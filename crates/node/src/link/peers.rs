@@ -517,6 +517,53 @@ pub(crate) async fn listen(dir: &Path, peers: Peers) -> Result<()> {
     }
 }
 
+/// Takes `beep-node agents` orders on the socket of a node that serves no
+/// mesh commands of its own, such as the one inside the desktop app, so a
+/// local program drives its agents the same way it drives a `beep-node`'s.
+pub async fn listen_agents(dir: &Path, agents: Arc<crate::agents::Agents>) -> Result<()> {
+    let mut listener = Listener::bind(&dir.join(MESH_SOCKET))?;
+    let mut orders = JoinSet::new();
+    log::info!("taking agent orders on the control socket");
+
+    loop {
+        let stream = listener.accept().await.context("taking an agent order")?;
+
+        if orders.len() >= MAX_COMMANDS {
+            log::warn!("refused an agent order: {MAX_COMMANDS} already open");
+            continue;
+        }
+
+        let agents = agents.clone();
+        orders.spawn(async move {
+            match timeout(COMMAND_LIMIT, answer_agents(stream, &agents)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => log::debug!("an agent order failed: {e:#}"),
+                Err(_) => log::debug!("an agent order took too long"),
+            }
+        });
+        while orders.try_join_next().is_some() {}
+    }
+}
+
+async fn answer_agents(stream: Stream, agents: &crate::agents::Agents) -> Result<()> {
+    let (read, mut write) = split(stream);
+    let request = BufReader::new(read.take(MAX_REQUEST))
+        .lines()
+        .next_line()
+        .await?
+        .unwrap_or_default();
+    let Some(order) = request.strip_prefix(AGENTS) else {
+        return Ok(());
+    };
+    let answer = match serde_json::from_str(order) {
+        Ok(order) => agents.control(order).await,
+        Err(e) => serde_json::json!({ "error": format!("not an order: {e}") }),
+    };
+    write.write_all(format!("{answer}\n").as_bytes()).await?;
+
+    Ok(())
+}
+
 /// The most mesh commands open at once.
 const MAX_COMMANDS: usize = 8;
 /// How long a command may take; a join dials a desktop, which has its own

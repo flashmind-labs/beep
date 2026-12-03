@@ -50,7 +50,7 @@ pub mod state;
 mod traffic;
 
 #[cfg(feature = "host")]
-pub use peers::{Bound, Offers};
+pub use peers::{Bound, Offers, listen_agents};
 #[cfg(feature = "host")]
 pub use serve::serve;
 #[cfg(feature = "host")]
