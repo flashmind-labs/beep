@@ -24,8 +24,8 @@ pub(crate) fn environment_on(cx: &Context, os: &str) -> String {
     let mut out = String::from("## Beep environment\n\n");
 
     out.push_str(
-        "You are running inside **Beep**, an agentic development environment (ADE): \
-         the user chats with you from Beep desktop or mobile while you run ",
+        "You run inside **Beep**, an agentic development environment: the user chats \
+         from Beep desktop or mobile while you run ",
     );
     match cx.machine.as_deref().filter(|name| !name.is_empty()) {
         Some(machine) => {
@@ -75,9 +75,9 @@ pub(crate) fn environment_on(cx: &Context, os: &str) -> String {
 
     out.push_str(
         "- **Devices**: use `device_*` to boot, screenshot, and drive Android \
-         emulators/phones and iOS simulators (visible to the user in the Device tab).\n\
-         - **Delegation & review**: `start_agent` launches a linked coding agent on any \
-         machine whose replies arrive here; `read_session_transcript` reads other sessions; \
+         emulators/phones and iOS simulators (shown in the Device tab).\n\
+         - **Delegation & review**: `start_agent` starts a linked agent on any machine that \
+         replies here; `read_session_transcript` reads other sessions; \
          `review` runs a read-only diff review; `ask_user` pauses for the user on desktop \
          and phone.\n\
          - **Beep itself**: if a `beep` tool fails or mesh/sync/chat misbehaves, check \
@@ -101,33 +101,29 @@ pub(crate) fn chat(image_titling: bool) -> String {
          Your replies render in Beep's chat next to a file pane and an Artifacts tab:\n\
          - **File links**: reference paths relative to the session folder (or repo root inside \
          a repo), including any worktree prefix (e.g. `src/main.rs:42`, \
-         `.worktrees/fix/src/main.rs`). Use inline code or Markdown links—never `file://` URLs, \
-         bare filenames, or `..`. Clicking opens the file pane at that line.\n\
-         - **Session links**: link to another Beep session with a Markdown link to \
-         `beep://session/<id>` or `beep://session/<id>@<machine>` (e.g. \
-         `[session title](beep://session/<id>)`). Clicking opens that session directly in Beep.\n\
-         - **Media & artifacts**: save mockups, previews, reports, images, and other files as \
-         local files inside the session folder (not harness-private artifact or temp folders) \
-         and link them by relative path. Clicking HTML or Markdown opens a rendered preview in \
-         the file pane (HTML runs with sandboxed scripts; prefer a visual preview over a wall of \
-         text when it helps); image, video, audio, 3D (`glb`, `gltf`, `obj`, `stl`), and PDF \
-         paths open in their pane viewers. Files made by a command, published with the Artifact \
-         tool, or written outside the session folder also appear in the Artifacts tab.\n\
-         - **Copyable text**: put prompts, messages, or handoffs meant to be copied in a \
-         Markdown blockquote (`>`), keeping explanations outside. Use fenced code blocks for \
-         code and commands.\n\
-         - **Diagrams over text**: for flows, architecture, plans or status, prefer a small \
-         fenced `mermaid` diagram plus a line or two over long prose or nested lists. Use plain \
-         labels (no init directives, HTML, links or external resources).\n\
-         - **Interactive UI**: for status cards, tables, charts, or quick forms with clickable \
-         actions, read the `openui` skill and emit a fenced `openui` block.",
+         `.worktrees/fix/src/main.rs`). Use inline code or Markdown links, never `file://` URLs, \
+         bare filenames or `..`; clicking opens the file pane at that line.\n\
+         - **Session links**: link another Beep session as `[title](beep://session/<id>)`, \
+         optionally `<id>@<machine>`; clicking opens it in Beep.\n\
+         - **Media & artifacts**: save previews, reports and images as files inside the \
+         session folder (not harness-private or temp folders) and link them by relative path. \
+         HTML and Markdown open as rendered previews (HTML scripts are sandboxed; prefer a \
+         preview over a wall of text); image, video, audio, 3D (`glb`, `gltf`, `obj`, `stl`) \
+         and PDF open in pane viewers. Command output, Artifact tool files and files outside \
+         the session folder also appear in the Artifacts tab.\n\
+         - **Copyable text**: put text meant to be copied (prompts, messages, handoffs) in a \
+         Markdown blockquote (`>`), explanations outside; code and commands go in fenced blocks.\n\
+         - **Diagrams over text**: for flows, plans or status, prefer a small fenced `mermaid` \
+         diagram plus a line or two over long prose. Use plain labels (no init directives, \
+         HTML, links or external resources).\n\
+         - **Interactive UI**: for cards, tables, charts or forms with actions, read the \
+         `openui` skill and emit a fenced `openui` block.",
     );
 
     if image_titling {
         out.push_str(
-            "\n- **Session title**: if the first prompt includes images, inspect them before \
-             naming the session; use their contents and the request rather than filenames or \
-             'screenshot', and preserve any user-chosen title.",
+            "\n- **Session title**: if the first prompt has images, name the session from their \
+             contents and the request, not filenames or 'screenshot'; keep any user-chosen title.",
         );
     }
 
@@ -165,11 +161,11 @@ pub(crate) const ASSISTANT: &str = "## Beep assistant\n\n\
     unless asked otherwise.\n\
     - **Threads**: delegate only via `start_thread` / `send_to_thread` / `stop_thread` \
     (harness subagents are hidden from the user). Threads can run a custom persona from the \
-    Agents tab. Check `list_threads` first to reuse active work or build on ended threads; \
-    stop threads once answered and seed each prompt with what's established.\n\
-    - **Parallelism & verification**: when the user writes `New thread: ...`, start it \
-    without waiting. Split independent parts into parallel non-blocking threads, merge their \
-    findings for gaps/contradictions, and verify key claims in a fresh thread before concluding.";
+    Agents tab. Check `list_threads` first to reuse or build on threads; stop them once \
+    answered and seed each prompt with what's known.\n\
+    - **Parallelism & verification**: start `New thread: ...` requests at once. Split \
+    independent parts into parallel threads, check their findings for gaps and contradictions, \
+    and verify key claims in a fresh thread before concluding.";
 
 /// What the home assistant hears after that when its conversation runs in a
 /// folder of its own (`conversation`): one from before those folders, or

@@ -896,7 +896,6 @@ fn the_tool_definitions_fit_the_budget() {
     for (assistant, budget) in [(false, TOKENS), (true, ASSISTANT_TOKENS)] {
         let listed = catalog::tools(false, false, assistant).to_string();
         let tokens = listed.len() / 4;
-        println!("tools {tokens} tokens, assistant {assistant}");
         assert!(tokens <= budget, "{tokens} tokens, assistant {assistant}");
     }
     let full = crate::agents::brief::Context {
@@ -909,6 +908,5 @@ fn the_tool_definitions_fit_the_budget() {
         + crate::agents::brief::ASSISTANT.len()
         + crate::agents::brief::chat(true).len())
         / 4;
-    println!("brief {brief} tokens");
     assert!(brief <= 1_000, "the assistant's brief is {brief} tokens");
 }
