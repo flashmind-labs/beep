@@ -1502,10 +1502,6 @@ async fn an_agent_runs_a_command_on_another_machine_with_no_server() {
         loop {
             let (listed, failed) = mcp.call("list_machines", json!({})).await;
             assert!(!failed, "{listed}");
-            eprintln!(
-                "DEBUG listed at {:?}:\n{listed}",
-                std::time::SystemTime::now()
-            );
             // Each machine says what it is, from its own status report, which comes after the link.
             let os_lines = listed
                 .lines()
