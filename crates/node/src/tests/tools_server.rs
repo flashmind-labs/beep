@@ -885,3 +885,30 @@ async fn only_sessions_in_a_team_project_get_the_team_tools() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].tool, Tool::TeamAsk);
 }
+
+#[test]
+fn the_tool_definitions_fit_the_budget() {
+    const TOKENS: usize = 4_350;
+    // The home assistant's list has the thread and project tools in place
+    // of review.
+    const ASSISTANT_TOKENS: usize = 5_050;
+
+    for (assistant, budget) in [(false, TOKENS), (true, ASSISTANT_TOKENS)] {
+        let listed = catalog::tools(false, false, assistant).to_string();
+        let tokens = listed.len() / 4;
+        println!("tools {tokens} tokens, assistant {assistant}");
+        assert!(tokens <= budget, "{tokens} tokens, assistant {assistant}");
+    }
+    let full = crate::agents::brief::Context {
+        machine: Some("workstation".into()),
+        project: Some("project".into()),
+        multi_machine: true,
+        rust_or_c: true,
+    };
+    let brief = (crate::agents::brief::environment(&full).len()
+        + crate::agents::brief::ASSISTANT.len()
+        + crate::agents::brief::chat(true).len())
+        / 4;
+    println!("brief {brief} tokens");
+    assert!(brief <= 1_000, "the assistant's brief is {brief} tokens");
+}
