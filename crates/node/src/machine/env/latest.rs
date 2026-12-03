@@ -1,7 +1,7 @@
 //! The machine's latest probe, shared by every `status/1` stream and
 //! `list_machines`. One task probes while anyone follows it: at once when
 //! the last report is old, every [`REPROBE`] and on [`changed`], never two
-//! probes at a time.
+//! probes at a time. A probe once started runs to its end.
 
 use beep_proto::node::EnvReport;
 use beep_proto::watched;
@@ -155,16 +155,14 @@ impl Probes {
                 }
             }
 
-            tokio::select! {
-                report = (self.probe)() => {
-                    self.latest.send_replace(Some(Probed { report, at: Instant::now() }));
-                }
-                () = self.latest.closed() => {
-                    if self.stop() {
-                        return;
-                    }
-                }
-            }
+            // A started probe finishes even when its followers leave, so the
+            // next one gets its report: a peer waits only a few seconds for
+            // it, less than a probe can take.
+            let report = (self.probe)().await;
+            self.latest.send_replace(Some(Probed {
+                report,
+                at: Instant::now(),
+            }));
         }
     }
 

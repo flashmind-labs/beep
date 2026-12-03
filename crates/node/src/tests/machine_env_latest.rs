@@ -56,6 +56,35 @@ async fn the_report_is_probed_again_after_reprobe() {
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_probe_its_followers_left_still_reports_to_the_next() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counter = runs.clone();
+    let probes = Probes::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            EnvReport::default()
+        })
+    });
+
+    // The follower gives up before the probe ends, as a peer's wait does.
+    let mut follower = probes.follow();
+    let waited = tokio::time::timeout(
+        Duration::from_secs(5),
+        watched::wait_for(&mut follower, Option::is_some),
+    )
+    .await;
+    assert!(waited.is_err());
+    drop(follower);
+
+    let mut next = probes.follow();
+    watched::wait_for(&mut next, Option::is_some)
+        .await
+        .expect("a report");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 fn a_probe_task_lost_with_its_runtime_is_started_again() {
     let (probes, runs) = counted();
