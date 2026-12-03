@@ -109,7 +109,7 @@ pub(crate) fn chat(image_titling: bool) -> String {
          session folder (not harness-private or temp folders) and link them by relative path. \
          HTML and Markdown open as rendered previews (HTML scripts are sandboxed; prefer a \
          preview over a wall of text); image, video, audio, 3D (`glb`, `gltf`, `obj`, `stl`) \
-         and PDF open in pane viewers. Command output, Artifact tool files and files outside \
+         and PDF open in pane viewers. Files written by a command or the Artifact tool, and files outside \
          the session folder also appear in the Artifacts tab.\n\
          - **Copyable text**: put text meant to be copied (prompts, messages, handoffs) in a \
          Markdown blockquote (`>`), explanations outside; code and commands go in fenced blocks.\n\

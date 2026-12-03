@@ -144,15 +144,17 @@ impl Probes {
                     .map_or_else(Instant::now, |probed| probed.at + REPROBE)
             });
 
+            // Leaving wins over a due or changed probe, so none starts unfollowed.
             tokio::select! {
-                _ = tokio::time::sleep_until(due) => {}
-                Ok(()) = changes.changed() => {}
+                biased;
                 () = self.latest.closed() => {
                     if self.stop() {
                         return;
                     }
                     continue;
                 }
+                _ = tokio::time::sleep_until(due) => {}
+                Ok(()) = changes.changed() => {}
             }
 
             // A started probe finishes even when its followers leave, so the
