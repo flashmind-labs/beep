@@ -248,3 +248,56 @@ test("a finished thought or Stopping never hides the session's live status", () 
   assert.ok(bar.querySelector(".dlive")?.textContent.includes("Stopping"));
   assert.ok(!bar.querySelector(".dlive")?.textContent.includes("Still thinking"));
 });
+
+test("a deferred redraw retries on focusout and selectionchange", () => {
+  globalThis.getSelection = () => null;
+  globalThis.getComputedStyle = () => ({ rowGap: "0" }) as CSSStyleDeclaration;
+  const frames: FrameRequestCallback[] = [];
+  const priorRaf = globalThis.requestAnimationFrame;
+  const priorCancel = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = cb => { frames.push(cb); return frames.length; };
+  globalThis.cancelAnimationFrame = () => {};
+  const flushFrames = () => { while (frames.length) frames.shift()?.(0); };
+
+  try {
+    const id = "deferred-redraw";
+    const page: AgentPage = {
+      session: { machine_id: "m1", machine_name: "build-box", id, agent: "codex", cwd: "/srv/project", status: "working", external: false, question: null },
+      entries: [{ kind: "user", text: "Question" }, { kind: "agent", text: "First", html: "<p>First</p><pre><code>one</code></pre>" }],
+      earlier: 0, plan: [], error: null, queued: 0, turns: 0, usage: null,
+    };
+    Object.assign(AG, { open: { machine_id: "m1", agent: "codex", session: id }, page, child: null });
+    showSessionBody();
+    drawAgentBody();
+    const reply = bar.querySelector<HTMLElement>('.dcoderen.agent[data-row="1"]');
+    const copy = reply?.querySelector<HTMLButtonElement>("[data-copy]");
+    assert.ok(reply && copy);
+
+    // Focused reply control defers the poll, then retries automatically on focusout.
+    copy.focus();
+    page.entries[1] = { kind: "agent", text: "Final", html: "<p>Final</p><pre><code>one</code></pre>" };
+    page.session.status = "idle";
+    drawAgentBody(undefined, true);
+    assert.ok(reply.textContent?.includes("First"));
+    copy.blur();
+    document.dispatchEvent(new Event("focusout", { bubbles: true }));
+    flushFrames();
+    assert.ok(bar.querySelector('.dcoderen.agent[data-row="1"]')?.textContent?.includes("Final"));
+
+    // Active text selection defers the poll, then retries automatically when collapsed.
+    const textNode = bar.querySelector('.dcoderen.agent[data-row="1"] p')?.firstChild;
+    assert.ok(textNode);
+    let collapsed = false;
+    globalThis.getSelection = () => ({ isCollapsed: collapsed, anchorNode: textNode, focusNode: textNode }) as unknown as Selection;
+    page.entries[1] = { kind: "agent", text: "After select", html: "<p>After select</p><pre><code>one</code></pre>" };
+    drawAgentBody(undefined, true);
+    assert.ok(bar.querySelector('.dcoderen.agent[data-row="1"]')?.textContent?.includes("Final"));
+    collapsed = true;
+    document.dispatchEvent(new Event("selectionchange"));
+    flushFrames();
+    assert.ok(bar.querySelector('.dcoderen.agent[data-row="1"]')?.textContent?.includes("After select"));
+  } finally {
+    globalThis.requestAnimationFrame = priorRaf;
+    globalThis.cancelAnimationFrame = priorCancel;
+  }
+});

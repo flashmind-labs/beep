@@ -110,7 +110,7 @@ export function drawAgentBody(keep?: string, polled = false, older: boolean | "p
     answering: !!question && question.id === AG.answering,
     error: p.error, external: s.external, switchModel: !!p.error && (canSwitchModel(s) || canContinueWith(s)), note, retry,
     onAction: !s.external && AG.note !== "gone" ? sendPrompt : null };
-  if (!showLog(b, shell, units, polled, scroll === "bottom")) { AG.rest = ""; return; }
+  const shown = showLog(b, shell, units, polled, scroll === "bottom");
   if (older !== "page") {
     // The pane follows the open conversation into its worktree.
     followAgent(p.entries, p.earlier, null);
@@ -132,6 +132,7 @@ export function drawAgentBody(keep?: string, polled = false, older: boolean | "p
     tickClocks();
     redrawAgentHints();
   }
+  if (!shown) { AG.rest = ""; return; }
 
   // A log goes to its end as `fillLog` draws it, with one layout.
   if (scroll === "bottom" && !units) pinEnd(b);
@@ -144,13 +145,17 @@ export function drawAgentBody(keep?: string, polled = false, older: boolean | "p
   syncJump(b);
 }
 
+function isEditable(el: Element) {
+  return el instanceof HTMLElement && (el.isContentEditable || el.matches("input, textarea, select"));
+}
+
 /// Puts the log's html in the page, replacing only the rows that changed.
-/// A poll leaves a row the reader is selecting in place until it is
-/// unselected: false then, with that row as it was.
+/// A poll leaves a row the reader is selecting or editing in place until
+/// released: false then, with that row as it was.
 function showLog(b: HTMLElement, shell: Parameters<typeof showLogShell>[1], units: Unit[] | null, polled: boolean, deferPublish = false) {
   const sel = getSelection(), held: Node[] = [];
   const focused = document.activeElement;
-  if (polled && focused && b.contains(focused)) held.push(focused);
+  if (polled && focused && b.contains(focused) && (!windowBlurred || isEditable(focused))) held.push(focused);
   if (polled && pressed !== null && b.contains(pressed)) held.push(pressed);
   if (polled && sel && (!sel.isCollapsed || (pressed !== null && b.contains(pressed)))) {
     if (sel.anchorNode) held.push(sel.anchorNode);
@@ -158,8 +163,8 @@ function showLog(b: HTMLElement, shell: Parameters<typeof showLogShell>[1], unit
   }
   const prepared = units?.map(unit => ({ ...unit, rows: () => preparedRows(unit.rows()) })) ?? null;
   const shown = showLogShell(b, shell, prepared, held, deferPublish);
-  if (shown) heldByPress = false;
-  else if (pressed !== null && b.contains(pressed)) heldByPress = true;
+  deferredDraw = !shown;
+  if (shown && retryFrame) { cancelAnimationFrame(retryFrame); retryFrame = 0; }
   return shown;
 }
 
@@ -229,24 +234,38 @@ export function syncJump(b: ChatBody) {
 /// Where a pointer is held down. Matching `:active` on every delta would force
 /// a style recalculation of the whole page.
 let pressed: Node | null = null;
-let heldByPress = false;
+let windowBlurred = false;
+let deferredDraw = false;
+let retryFrame = 0;
+
+function scheduleDeferredDraw() {
+  if (!deferredDraw || retryFrame) return;
+  retryFrame = requestAnimationFrame(() => {
+    retryFrame = 0;
+    if (!deferredDraw || pressed !== null) return;
+    drawAgentBody(undefined, true);
+  });
+}
 
 function releasePress() {
   if (pressed === null) return;
   pressed = null;
-  if (!heldByPress) return;
-  requestAnimationFrame(() => {
-    if (heldByPress && pressed === null) {
-      heldByPress = false;
-      drawAgentBody(undefined, true);
-    }
-  });
+  scheduleDeferredDraw();
+}
+
+function releaseWindow() {
+  windowBlurred = true;
+  pressed = null;
+  scheduleDeferredDraw();
 }
 
 if (typeof document !== "undefined") {
-  document.addEventListener("pointerdown", e => { pressed = e.target instanceof Node ? e.target : null; }, true);
+  document.addEventListener("pointerdown", e => { windowBlurred = false; pressed = e.target instanceof Node ? e.target : null; }, true);
   for (const type of ["pointerup", "pointercancel", "dragend"]) document.addEventListener(type, releasePress, true);
-  window.addEventListener("blur", releasePress);
+  document.addEventListener("focusout", scheduleDeferredDraw, true);
+  document.addEventListener("selectionchange", scheduleDeferredDraw);
+  window.addEventListener("focus", () => { windowBlurred = false; });
+  window.addEventListener("blur", releaseWindow);
 }
 
 // Elapsed clocks use when this window first saw the call running.
