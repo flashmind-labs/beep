@@ -6,7 +6,7 @@
 use super::catalog::REMOTE_RUN;
 use super::{Node, caller::Caller, peer_tools};
 use crate::agents::calls::command_name;
-use crate::agents::machine_list::{Machine, find_named, machines, no_machine};
+use crate::agents::machine_list::{Machine, find_or_id_named, machines, no_machine};
 use crate::agents::reply::{done, fail, ok};
 use crate::peer_stream::{handshake, over_the_mesh};
 use crate::{
@@ -52,7 +52,7 @@ async fn dispatch(node: &Node, mesh: &Mesh, request: &Request) -> Result<Reply, 
                 .get("machine")
                 .and_then(Value::as_str)
                 .ok_or("Give `machine`.")?;
-            let target = find_named(mesh, name)?;
+            let target = find_or_id_named(mesh, name)?;
 
             if request.tool == Tool::SendFiles {
                 send_files(node, mesh, &target, request, &args).await
