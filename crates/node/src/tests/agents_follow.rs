@@ -722,6 +722,7 @@ fn read_retained() -> Read<'static> {
         stale: true,
         retained: RETAINED_ENTRIES,
         from: None,
+        to: None,
     }
 }
 
@@ -794,4 +795,15 @@ fn initial_snapshot_counts_tool_and_thought_runs_as_single_rows() {
     assert_eq!(snap.earlier, 38);
     assert_eq!(snap.entries.len(), 38);
     assert_eq!(snap.entries[0].kind, EntryKind::User);
+}
+
+#[test]
+fn a_burst_past_the_live_tail_reads_back_to_what_the_view_holds() {
+    // The view holds entries up to 100, and the tail now starts at 140.
+    assert!(gap(Some(100), 140));
+    // The tail starts where the view ends, or before it.
+    assert!(!gap(Some(100), 100));
+    assert!(!gap(Some(100), 60));
+    // A view that holds nothing has nothing to reach.
+    assert!(!gap(None, 140));
 }

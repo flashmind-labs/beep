@@ -191,6 +191,8 @@ async fn follow(
     let mut exit = None;
     // Where the reader's held entries start, once it holds some.
     let mut held = None;
+    // Where they end.
+    let mut held_next = None;
     // A newly opened view reads enough entries to cover `last` folded rows at
     // once; later updates read the full retained window to validate and patch.
     let mut retained = match &request.after {
@@ -210,6 +212,7 @@ async fn follow(
             stale: stale.swap(false, Ordering::AcqRel),
             retained,
             from: held,
+            to: held_next,
         };
         retained = RETAINED_ENTRIES;
         let snapshot = match snapshot(agents, request, read).await {
@@ -261,6 +264,7 @@ async fn follow(
             SessionSource::Owned(_) => None,
         };
         held = Some(window.cursor.start);
+        held_next = Some(window.cursor.next);
         reader.keep(window);
 
         if changed {
@@ -918,6 +922,11 @@ fn next_update(
     Ok((window, SessionUpdate::Snapshot(Box::new(update))))
 }
 
+/// Whether entries before `earlier` came that a view holding up to `to` lacks.
+fn gap(to: Option<u64>, earlier: u64) -> bool {
+    to.is_some_and(|to| earlier > to)
+}
+
 /// How one snapshot reads its session.
 struct Read<'a> {
     /// The Claude Code session started outside Beep, when it is one.
@@ -928,6 +937,9 @@ struct Read<'a> {
     retained: usize,
     /// Where the reader's held entries start: earlier ones need not be read.
     from: Option<u64>,
+    /// Where the reader's held entries end: the live tail serves only when it
+    /// starts at or before this, else entries came that the view lacks.
+    to: Option<u64>,
 }
 
 async fn snapshot(
@@ -940,8 +952,10 @@ async fn snapshot(
         stale,
         retained,
         from,
+        to,
     } = read;
     let started = Instant::now();
+    let full = retained;
     let mut retained = retained;
     let source = match agents.sessions.get(&request.session) {
         Some(session) => {
@@ -1017,17 +1031,28 @@ async fn snapshot(
     let started = Instant::now();
     // Source readers already bound their retained transcript and memoize disk parsing.
     // Read enough to validate the cached window, including mutable tools before its tail.
-    let (entries, earlier) = agents
-        .transcripts
-        .transcript_window(
+    let read = |last: usize| {
+        agents.transcripts.transcript_window(
             &request.session,
-            retained,
+            last,
             None,
-            followed.map(|followed| (&*followed, from)),
+            followed.as_deref().map(|followed| (followed, from)),
             true,
         )
+    };
+    let mut page = read(retained)
         .await?
         .context("session transcript is no longer on the machine")?;
+
+    // More came since the view's last update than the tail holds: read back
+    // far enough to reach what it holds, instead of replacing its view.
+    if retained < full && gap(to, page.1) {
+        page = read(full)
+            .await?
+            .context("session transcript is no longer on the machine")?;
+    }
+
+    let (entries, earlier) = page;
     transcript_stage("transcript", started.into_std());
     let next = earlier
         .checked_add(u64::try_from(entries.len())?)
