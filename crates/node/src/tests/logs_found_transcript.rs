@@ -227,3 +227,68 @@ fn a_flsh_continued_reply_is_shown_once() {
         Some(1)
     );
 }
+
+/// What a flsh file of these `(type, content, tag, dropped)` lines shows.
+fn flsh_shown(lines: &[(&str, &str, Option<&str>, Option<u64>)]) -> Vec<String> {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let path = dir.path().join("session.jsonl");
+    let text: Vec<String> = lines
+        .iter()
+        .map(|(kind, content, tag, dropped)| {
+            let mut message = json!({"role": kind, "content": content});
+            if let Some(tag) = tag {
+                message["tag"] = json!(tag);
+            }
+            if let Some(dropped) = dropped {
+                message["metadata"] = json!({"dropped": dropped});
+            }
+            json!({"type": kind, "message": message}).to_string()
+        })
+        .collect();
+    fs::write(&path, text.join("\n") + "\n").expect("a session file");
+    flsh(&path)
+        .expect("the session reads")
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect()
+}
+
+#[test]
+fn a_flsh_rewind_counts_saved_lines_and_shows_what_is_left() {
+    let rewind = |n| ("developer", "", Some("rewind"), Some(n));
+    let plain = |kind, text| (kind, text, None, None);
+
+    // A continued reply: the half is undone and the whole saved.
+    assert_eq!(
+        flsh_shown(&[
+            ("system", "sys", None, None),
+            plain("user", "Hi"),
+            plain("assistant", "Hel"),
+            rewind(1),
+            plain("assistant", "Hello"),
+        ]),
+        ["Hi", "Hello"]
+    );
+    // An undo: the instructions line and a rebuilt memory do not count.
+    assert_eq!(
+        flsh_shown(&[
+            plain("user", "one"),
+            plain("assistant", "answer"),
+            ("developer", "rules", Some("acp_system_instructions"), None),
+            plain("user", "two"),
+            ("developer", "mem", Some("memory"), None),
+            rewind(1),
+        ]),
+        ["one", "answer"]
+    );
+    // A clear undoes every saved line.
+    assert_eq!(
+        flsh_shown(&[
+            plain("user", "one"),
+            plain("assistant", "answer"),
+            rewind(2),
+            plain("user", "fresh"),
+        ]),
+        ["fresh"]
+    );
+}
