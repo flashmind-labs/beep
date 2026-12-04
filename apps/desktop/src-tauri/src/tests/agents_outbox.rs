@@ -724,6 +724,39 @@ fn a_dropped_send_counts_as_taken_only_for_what_came_after_it() {
 }
 
 #[test]
+fn words_that_answer_a_form_settle_their_steer() {
+    let after = |entries| {
+        Some(Seen {
+            entries,
+            queued: Vec::new(),
+        })
+    };
+    let answered = entry(AgentEntryKind::Question {}, "Answered: Nah, lightning");
+    let message = kept("Nah, lightning", &[], after(1));
+
+    assert!(holds(
+        &log(&[], 0, &[agent("Which?"), answered.clone()]),
+        &message
+    ));
+    assert!(holds(
+        &log(&[], 0, &[answered.clone()]),
+        &kept("nah, lightning", &[], None)
+    ));
+    // An answer before the send, or with other words, is not it.
+    assert!(!holds(
+        &log(&[], 0, &[answered.clone(), agent("ok")]),
+        &message
+    ));
+    let other = entry(AgentEntryKind::Question {}, "Answered: Card");
+    assert!(!holds(&log(&[], 0, &[agent("Which?"), other]), &message));
+    // A steer with a picture is never a form's answer.
+    assert!(!holds(
+        &log(&[], 0, &[agent("Which?"), answered]),
+        &kept("Nah, lightning", &["a.png"], after(1))
+    ));
+}
+
+#[test]
 fn an_image_only_message_is_found_by_its_image_lines() {
     let message = kept("", &["shot.png"], Some(Seen::default()));
     let queued = ["[Image: shot.png]".to_string()];

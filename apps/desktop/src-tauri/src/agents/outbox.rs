@@ -2183,11 +2183,12 @@ fn holds_among(log: &Log, message: &Message, unseen: usize) -> bool {
         return true;
     }
 
-    let users = log
-        .entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| matches!(e.kind, AgentEntryKind::User {}));
+    let users = log.entries.iter().enumerate().filter(|(_, e)| {
+        matches!(
+            e.kind,
+            AgentEntryKind::User {} | AgentEntryKind::Question {}
+        )
+    });
 
     match &message.seen {
         Some(seen) => users
@@ -2197,11 +2198,24 @@ fn holds_among(log: &Log, message: &Message, unseen: usize) -> bool {
                     .and_then(|at| log.earlier.checked_add(at))
                     .is_some_and(|at| at >= seen.entries)
             })
-            .any(|(_, e)| is_message(&e.text, message)),
-        None => users
-            .rev()
-            .take(unseen)
-            .any(|(_, e)| is_message(&e.text, message)),
+            .any(|(_, e)| lists(e, message)),
+        None => users.rev().take(unseen).any(|(_, e)| lists(e, message)),
+    }
+}
+
+/// Whether a user or question entry is `message`. The node takes an imageless steer sent
+/// while a form asks as its answer, and logs it as "Answered: " and the words or the option
+/// they name.
+fn lists(entry: &AgentEntry, message: &Message) -> bool {
+    match entry.kind {
+        AgentEntryKind::Question {} => {
+            message.images.is_empty()
+                && entry
+                    .text
+                    .strip_prefix("Answered: ")
+                    .is_some_and(|said| said.eq_ignore_ascii_case(message.text.trim()))
+        }
+        _ => is_message(&entry.text, message),
     }
 }
 
