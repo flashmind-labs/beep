@@ -574,6 +574,8 @@ impl Actor {
         // Locked across the last publish, so a refile that sees the session
         // ended finds the sender.
         let mut kept = crate::lock(&kept);
+        // A session that ends with the node is resumed from its tail.
+        let on_disk = !node_stopped && super::keeps_history(&self.agent);
         self.live.send_modify(|live| {
             // A cost the agent reported after its last turn still counts.
             live.spent(TurnTokens::default());
@@ -595,6 +597,7 @@ impl Actor {
             if !closed {
                 live.info.state.error = Some(reason);
             }
+            live.release(on_disk);
         });
         // Released with the end, so a hold taken as `close` returns finds the folder free.
         drop(self.occupied.take());

@@ -68,6 +68,12 @@ pub(crate) use types::{Answered, Asking};
 pub(in crate::agents) use types::{CONTINUE, Command, NODE_STOPPED};
 use types::{Kept, Order};
 
+/// Whether the agent keeps a transcript file Beep reads, so a session's live
+/// state keeps only a tail.
+pub(super) fn keeps_history(agent: &str) -> bool {
+    matches!(agent, "claude" | "codex" | "pi" | "flsh" | "agy")
+}
+
 /// Whether the parent ended for good: not just with the node, which
 /// resumes it, and its children, after the restart.
 pub(super) fn ended_for_good(live: &Live) -> bool {

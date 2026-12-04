@@ -417,6 +417,22 @@ impl Live {
         }
     }
 
+    /// Frees what a session that ended no longer needs: its tool records,
+    /// commands and marks, and with `history_on_disk` its transcript too,
+    /// which the agent's own file then answers. Entry numbers go on.
+    pub(crate) fn release(&mut self, history_on_disk: bool) {
+        self.tools = Default::default();
+        self.codex_threads = Default::default();
+        self.commands = Vec::new();
+        self.compactions = Default::default();
+        self.seen = Default::default();
+
+        if history_on_disk && self.agent_session.is_some() {
+            self.dropped += self.transcript.len() as u64;
+            self.transcript = Default::default();
+        }
+    }
+
     pub(in crate::agents) fn retained_range(&self) -> (u64, usize) {
         (self.dropped, self.transcript.len())
     }

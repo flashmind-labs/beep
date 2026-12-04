@@ -306,6 +306,26 @@ fn the_tail_stays_within_its_bytes_and_a_running_call_outlives_its_entry() {
 }
 
 #[test]
+fn an_ended_session_frees_its_state_and_its_transcript_when_the_agent_keeps_it() {
+    let mut live = live();
+    live.agent_session = Some("native".into());
+    live.prompted("hello");
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "t", "title": "Read a file",
+        "status": "completed"
+    })));
+
+    live.release(false);
+    assert!(live.tools.is_empty());
+    assert_eq!(live.transcript(10).0.len(), 2);
+
+    live.release(true);
+    let (entries, earlier) = live.transcript(10);
+    assert!(entries.is_empty());
+    assert_eq!(earlier, 2);
+}
+
+#[test]
 fn a_tool_result_image_shows_on_its_tool_and_goes_to_the_server() {
     let mut live = live();
     live.prompted("take a screenshot");

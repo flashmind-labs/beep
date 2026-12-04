@@ -640,12 +640,12 @@ impl Listings {
     /// polling the newest page never moves it.
     pub(super) async fn history(&self, session: &Session, before: Option<u64>) -> Option<History> {
         let mut cached = session.history.as_ref()?.lock().await;
-        let (id, dropped) = watched::read(&session.live, |live| {
+        let (id, (dropped, kept)) = watched::read(&session.live, |live| {
             (
                 live.agent_session
                     .clone()
                     .filter(|_| live.status() != Status::Starting),
-                live.retained_range().0,
+                live.retained_range(),
             )
         });
         let id = id?;
@@ -660,8 +660,10 @@ impl Listings {
             let gone = dropped.saturating_sub(history.dropped);
             let reaches =
                 before.is_some_and(|at| at > history.native && at < history.native + gone);
+            // A session that ended gave its tail up: the file is all there is.
+            let emptied = kept == 0 && gone > 0;
 
-            if !reaches {
+            if !reaches && !emptied {
                 return Some(history.clone());
             }
         }
