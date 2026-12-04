@@ -104,7 +104,9 @@ impl Live {
                     .is_some_and(|meta| meta.get(FLSH_NOTICE) == Some(&Value::Bool(true))) =>
             {
                 if let ContentBlock::Text(text) = &chunk.content {
-                    self.push(EntryKind::Other, &text.text);
+                    self.end_thought(now);
+                    self.in_message = false;
+                    self.push_entry(EntryKind::Other, cut(&text.text, MAX_ENTRY));
                     self.info.state.summary = cut(&text.text, MAX_LINE);
                     self.active_at = Some(now);
                 }

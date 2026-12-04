@@ -123,6 +123,7 @@ fn a_flsh_notice_is_its_own_line_between_thoughts() {
         ]
     );
     assert_eq!(entries[1].text, "Looking.");
+    assert_eq!(entries[1].ms, Some(300_000), "ended by the notice");
     assert_eq!(entries[2].text, retry);
     assert_eq!(entries[3].text, "Again.");
     assert_eq!(entries[3].ms, Some(3_000), "timed from the notice");
