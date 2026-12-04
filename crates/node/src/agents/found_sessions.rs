@@ -658,8 +658,12 @@ impl Listings {
             && history.session == id
         {
             let gone = dropped.saturating_sub(history.dropped);
-            let reaches =
-                before.is_some_and(|at| at > history.native && at < history.native + gone);
+            // The edge: where the tail began when it was lined up, moved on by
+            // the entries it has dropped since. Live entries the file lacks
+            // (a note, a picture line) make it drift, so a page that reaches
+            // it lines up again.
+            let edge = history.native + gone;
+            let reaches = before.is_some_and(|at| at > history.native && at <= edge);
             // A session that ended gave its tail up: the file is all there is.
             let emptied = kept == 0 && gone > 0;
 
