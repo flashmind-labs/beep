@@ -120,7 +120,16 @@ fn read(path: &Path) -> Option<Option<String>> {
     };
     let mut text = String::new();
 
-    match file.take(MAX_CONFIG).read_to_string(&mut text) {
+    // One byte past the limit tells a large file apart, which is left alone
+    // rather than written back cut short.
+    match file.take(MAX_CONFIG + 1).read_to_string(&mut text) {
+        Ok(read) if read as u64 > MAX_CONFIG => {
+            log::info!(
+                "kache not set as Cargo's wrapper: {} is too large",
+                path.display()
+            );
+            None
+        }
         Ok(_) => Some(Some(text)),
         Err(e) => {
             log::info!("kache not set as Cargo's wrapper: {}: {e}", path.display());
