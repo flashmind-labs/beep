@@ -658,10 +658,16 @@ impl Listings {
         if let Some(Lined::Failed {
             session: failed,
             dropped: at,
+            len,
         }) = cached.as_ref()
             && *failed == id
             && before.is_none()
-            && dropped < at + TAIL_ENTRIES as u64
+            // A replay with too few entries to line up grows as the chat does.
+            && if dropped == 0 {
+                kept == *len
+            } else {
+                dropped < at + TAIL_ENTRIES as u64
+            }
         {
             return None;
         }
@@ -683,6 +689,10 @@ impl Listings {
             }
         }
 
+        let before_lined = match cached.as_ref() {
+            Some(Lined::Found(history)) if history.session == id => Some(history.clone()),
+            _ => None,
+        };
         let result: Result<History> = async {
             let (replay, dropped) = watched::read(&session.live, |live| {
                 live.transcript_before(usize::MAX, None)
@@ -708,11 +718,20 @@ impl Listings {
                 .await??;
                 (Source::Stores(id.clone()), native)
             };
-            Ok(History {
+            let lined = History {
                 session: id.clone(),
                 source,
                 native,
                 dropped,
+                shift: 0,
+            };
+
+            Ok(match before_lined {
+                Some(old) => History {
+                    source: lined.source,
+                    ..old.realigned(dropped, native)
+                },
+                None => lined,
             })
         }
         .await;
@@ -726,8 +745,15 @@ impl Listings {
                 *cached = Some(Lined::Failed {
                     session: id,
                     dropped,
+                    len: kept,
                 });
-                let _ = session.order(Command::KeepLonger).await;
+                drop(cached);
+
+                // Before anything has dropped the tail is all of the chat.
+                if dropped > 0 {
+                    session.tell(Command::KeepLonger);
+                }
+
                 None
             }
         }
@@ -740,15 +766,21 @@ impl Listings {
         last: usize,
         end: u64,
     ) -> Result<Excerpt> {
-        match history.source {
-            Source::Claude(path) => self.external().page(path, last, Some(end)).await,
+        let shift = history.shift;
+        let end = u64::try_from(i64::try_from(end).unwrap_or(i64::MAX) - shift).unwrap_or(0);
+        let mut page = match history.source {
+            Source::Claude(path) => self.external().page(path, last, Some(end)).await?,
             Source::Stores(id) => {
                 let stores = self.stores().clone();
                 spawn_blocking(move || stores.transcript(&id, last, Some(end)))
                     .await??
-                    .context("native transcript not found")
+                    .context("native transcript not found")?
             }
-        }
+        };
+        page.earlier =
+            u64::try_from(i64::try_from(page.earlier).unwrap_or(i64::MAX) + shift).unwrap_or(0);
+
+        Ok(page)
     }
 
     pub(super) async fn codex_transcript(

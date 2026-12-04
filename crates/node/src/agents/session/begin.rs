@@ -23,8 +23,33 @@ pub(in crate::agents) struct History {
     /// The agent's session it was lined up for.
     pub(in crate::agents) session: SessionId,
     pub(in crate::agents) source: Source,
+    /// The number clients give the live entry `dropped`. Numbers of live
+    /// entries stay as they were first given, whatever it is lined up with.
     pub(in crate::agents) native: u64,
     pub(in crate::agents) dropped: u64,
+    /// What a client's number of a history entry exceeds the entry's place in
+    /// the file by: zero when first lined up, else what the first numbering
+    /// drifted by (live entries the file lacks).
+    pub(in crate::agents) shift: i64,
+}
+
+impl History {
+    /// This, lined up again: the tail now begins at live entry `dropped`,
+    /// which is entry `file` of the history. Clients keep the numbers they
+    /// have, so the history's numbers move by `shift` to meet them.
+    pub(in crate::agents) fn realigned(&self, dropped: u64, file: u64) -> Self {
+        let native = self.native + dropped.saturating_sub(self.dropped);
+        let shift =
+            i64::try_from(native).unwrap_or(i64::MAX) - i64::try_from(file).unwrap_or(i64::MAX);
+
+        Self {
+            session: self.session.clone(),
+            source: self.source.clone(),
+            native,
+            dropped,
+            shift,
+        }
+    }
 }
 
 /// What lining a session's tail up with its history came to, kept so a lookup
@@ -32,7 +57,12 @@ pub(in crate::agents) struct History {
 #[derive(Clone)]
 pub(in crate::agents) enum Lined {
     Found(History),
-    Failed { session: SessionId, dropped: u64 },
+    /// `len` entries were retained at `dropped` when it failed.
+    Failed {
+        session: SessionId,
+        dropped: u64,
+        len: usize,
+    },
 }
 
 /// How a session begins: on a prompt, and as a new session (on a model
@@ -80,3 +110,7 @@ pub(crate) struct Begin {
     /// The team issue its first prompt names (`SessionInfo::issue`).
     pub(crate) issue: Option<u64>,
 }
+
+#[cfg(test)]
+#[path = "../../tests/agents_session_begin.rs"]
+mod tests;

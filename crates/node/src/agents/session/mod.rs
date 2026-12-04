@@ -627,6 +627,13 @@ impl Session {
     /// Hands `command` to the session and waits until it is done or refused.
     /// The actor answers an order at once; one stuck past `ORDER_WAIT` is
     /// an error and a line in the log, not a caller held for good (#427).
+    /// Gives the session an order without waiting for it to be taken or
+    /// answered; dropped when its queue is full or it has ended.
+    pub(super) fn tell(&self, command: Command) {
+        let (done, _) = oneshot::channel();
+        let _ = self.orders.try_send(Order { command, done });
+    }
+
     pub(super) async fn order(&self, command: Command) -> Result<(), String> {
         let (done, answer) = oneshot::channel();
         let ordered = async {
