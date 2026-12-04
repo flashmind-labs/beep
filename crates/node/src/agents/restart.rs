@@ -6,7 +6,7 @@ use super::{
     acp::Prompt,
     checkout, moving,
     reopen::{OpenSession, Reopen, SavedSession},
-    routines::Routine,
+    routines::{Routine, Schedule},
     running::Starter,
     session::{CONTINUE, Command, NODE_STOPPED, Session},
     sessions::find_session,
@@ -458,7 +458,8 @@ impl Starter {
     }
 
     /// Sends `routine`'s session its prompt, opening the session again when
-    /// it ended. A routine that fails waits for its next time.
+    /// it ended. A routine that fails waits for its next time; one that runs
+    /// once tries again after `BUSY_WAIT`.
     pub(crate) async fn fire(
         &self,
         routine: Routine,
@@ -486,12 +487,24 @@ impl Starter {
         }
 
         // Moved first, so a failing run never loops; gone when cancelled meanwhile.
-        if !self.routines.fired(&routine.id, now) {
+        // One that runs once is held back instead and dropped when it ran.
+        let once = matches!(routine.schedule, Schedule::At(_));
+        let kept = if once {
+            self.routines.postpone(&routine.id, now)
+        } else {
+            self.routines.fired(&routine.id, now)
+        };
+
+        if !kept {
             return;
         }
 
-        if let Err(e) = self.send_routine(&routine).await {
-            log::warn!("routine {} did not run: {e}", routine.id);
+        match self.send_routine(&routine).await {
+            Ok(()) if once => {
+                self.routines.fired(&routine.id, now);
+            }
+            Ok(()) => {}
+            Err(e) => log::warn!("routine {} did not run: {e}", routine.id),
         }
     }
 

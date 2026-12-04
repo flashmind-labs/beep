@@ -304,8 +304,9 @@ impl Routines {
         })
     }
 
-    /// Holds routine `id` back until `BUSY_WAIT` after `now`, keeping its next slot.
-    pub(crate) fn postpone(&self, id: &RoutineId, now: DateTime<Local>) {
+    /// Holds routine `id` back until `BUSY_WAIT` after `now`, keeping its next
+    /// slot; whether it was still kept.
+    pub(crate) fn postpone(&self, id: &RoutineId, now: DateTime<Local>) -> bool {
         let later = u64::try_from(now.timestamp()).unwrap_or_default() + BUSY_WAIT;
 
         self.change(|kept| {
@@ -313,7 +314,7 @@ impl Routines {
             routine.due_at = later;
 
             Some(routine.session.clone())
-        });
+        })
     }
 
     pub(crate) fn of(&self, session: &SessionId) -> Vec<Routine> {
