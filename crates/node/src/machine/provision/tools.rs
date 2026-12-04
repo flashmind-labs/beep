@@ -34,9 +34,8 @@ struct Asset {
     arch: &'static str,
     url: &'static str,
     sha256: &'static str,
-    /// The programs' paths inside the archive, the first being the one
-    /// installed under the tool's name; empty when the file is the program
-    /// itself.
+    /// The programs' paths inside the archive, installed in this order, the
+    /// last being the tool itself; empty when the file is the program itself.
     members: &'static [&'static str],
 }
 
@@ -105,7 +104,10 @@ const TEACLI: Pinned = Pinned {
 
 pub(super) const PINNED: &[Pinned] = &[GH, TEACLI];
 
-/// kache 2.5.0, a Rust compiler cache, from <https://github.com/kunobi-ninja/kache/releases>.
+/// The version of `KACHE`.
+pub(super) const KACHE_VERSION: &str = "2.5.0";
+
+/// kache, a Rust compiler cache, from <https://github.com/kunobi-ninja/kache/releases>.
 pub(super) const KACHE: Pinned = Pinned {
     name: "kache",
     release: None,
@@ -116,42 +118,42 @@ pub(super) const KACHE: Pinned = Pinned {
             arch: "x86_64",
             url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-x86_64-unknown-linux-musl.tar.gz",
             sha256: "483ddab1e0453cdf2c28285383e4ca16551fcd58ac6faed88c112edc44d3dca3",
-            members: &["kache", "kache-engine"],
+            members: &["kache-engine", "kache"],
         },
         Asset {
             os: "linux",
             arch: "aarch64",
             url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-aarch64-unknown-linux-musl.tar.gz",
             sha256: "c785a59884b10ce3d5f0468f697456effc70e2657bcad615933ddcbf508c65c0",
-            members: &["kache", "kache-engine"],
+            members: &["kache-engine", "kache"],
         },
         Asset {
             os: "macos",
             arch: "x86_64",
             url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-x86_64-apple-darwin.tar.gz",
             sha256: "fbb1111b16fab93fd841717b0d0dbd0bdcab0f6bb3944edba613f51a81e0a928",
-            members: &["kache", "kache-engine"],
+            members: &["kache-engine", "kache"],
         },
         Asset {
             os: "macos",
             arch: "aarch64",
             url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-aarch64-apple-darwin.tar.gz",
             sha256: "7dd1919c113afeb84a09aeb79de14f79b6ed60139da304872d2857a3fd92ed97",
-            members: &["kache", "kache-engine"],
+            members: &["kache-engine", "kache"],
         },
         Asset {
             os: "windows",
             arch: "x86_64",
             url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-x86_64-pc-windows-msvc.zip",
             sha256: "d34a084f1e34172a41477bdab6ae444986a8008cd1114dd864a33564631ed04c",
-            members: &["kache.exe", "kache-engine.exe"],
+            members: &["kache-engine.exe", "kache.exe"],
         },
         Asset {
             os: "windows",
             arch: "aarch64",
             url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-aarch64-pc-windows-msvc.zip",
             sha256: "c49eed9e8506e754b42da4d3862f3289e250a2a3b8ef26ddb0d8e90fcb884b6c",
-            members: &["kache.exe", "kache-engine.exe"],
+            members: &["kache-engine.exe", "kache.exe"],
         },
     ],
 };
@@ -286,9 +288,8 @@ struct Download {
     name: &'static str,
     url: String,
     sha256: Sha256Of,
-    /// The programs' paths inside the archive, the first being the one
-    /// installed under the tool's name; empty when the file is the program
-    /// itself.
+    /// The programs' paths inside the archive, installed in this order, the
+    /// last being the tool itself; empty when the file is the program itself.
     members: Vec<String>,
 }
 
@@ -361,7 +362,7 @@ impl Download {
                 })
                 .collect()
         };
-        let mut first = None;
+        let mut last = None;
 
         for (program, name) in programs {
             let executable = program.clone();
@@ -371,10 +372,10 @@ impl Download {
             tokio::fs::rename(&program, &target)
                 .await
                 .with_context(|| format!("moving {} into place", target.display()))?;
-            first.get_or_insert(target);
+            last = Some(target);
         }
 
-        first.with_context(|| format!("{} has no program", self.name))
+        last.with_context(|| format!("{} has no program", self.name))
     }
 }
 

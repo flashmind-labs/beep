@@ -1,5 +1,8 @@
-//! Points Cargo at the kache the node installed, once, in the user's Cargo
-//! config (`configure`). A wrapper the user chose stays.
+//! Points Cargo at the kache Beep installed, in the user's Cargo config
+//! (`configure`). kache lives in a versioned folder under the user's own
+//! data folder, not the node's, so removing a node's data never breaks the
+//! user's Cargo. A wrapper the user chose stays, and a line the user deleted
+//! is not written again.
 
 use anyhow::{Context, Result};
 use std::{
@@ -13,6 +16,9 @@ use toml_edit::{DocumentMut, Item, Table, value};
 
 /// The variables that set Cargo's compiler wrapper.
 const VARIABLES: [&str; 2] = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"];
+/// Made in the kache folder once the wrapper was written, so a line the
+/// user deletes later stays deleted.
+const MARKER: &str = "configured";
 /// The largest Cargo config read.
 const MAX_CONFIG: u64 = 1024 * 1024;
 
@@ -21,15 +27,39 @@ const MAX_CONFIG: u64 = 1024 * 1024;
 enum Wrapper {
     /// Nothing.
     Unset,
-    /// A path inside the node's own `bin`, which Beep may update.
+    /// A path inside Beep's kache folder, which Beep may update.
     Beep,
     /// The user's choice, or a setting that may hold one (an `include`).
     Theirs,
 }
 
-/// Sets `build.rustc-wrapper` in the Cargo home's config to `kache`, unless
-/// the environment or the config already chooses a wrapper. Blocking.
-pub(super) fn configure(kache: &Path, bin: &Path) -> Result<()> {
+/// The folder Beep keeps every kache version in.
+pub(super) fn parent() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|dir| dir.join("beep").join("kache"))
+}
+
+/// Where kache `version` lives under `parent`.
+pub(super) fn folder(parent: &Path, version: &str) -> PathBuf {
+    parent.join(version)
+}
+
+/// `kache` in `folder`.
+pub(super) fn program(folder: &Path) -> PathBuf {
+    folder.join(format!("kache{}", env::consts::EXE_SUFFIX))
+}
+
+/// Whether `folder` holds both programs.
+pub(super) fn complete(folder: &Path) -> bool {
+    program(folder).is_file()
+        && folder
+            .join(format!("kache-engine{}", env::consts::EXE_SUFFIX))
+            .is_file()
+}
+
+/// Sets `build.rustc-wrapper` in the Cargo home's config to `kache` (inside
+/// `parent`), unless the environment or the config already chooses a wrapper.
+/// Blocking.
+pub(super) fn configure(kache: &Path, parent: &Path) -> Result<()> {
     if VARIABLES.iter().any(|name| env::var_os(name).is_some()) {
         log::info!("kache not set as Cargo's wrapper: the environment sets one");
         return Ok(());
@@ -42,20 +72,24 @@ pub(super) fn configure(kache: &Path, bin: &Path) -> Result<()> {
     let (Some(plain_text), Some(toml_text)) = (read(&plain), read(&toml)) else {
         return Ok(());
     };
-    // Cargo prefers `config.toml`; the older `config` is kept when it is
-    // the only one.
-    let (path, text, other) = if plain_text.is_some() && toml_text.is_none() {
+    // Cargo reads `config` before `config.toml` when both exist.
+    let (path, text, other) = if plain_text.is_some() {
         (plain, plain_text, toml_text)
     } else {
         (toml, toml_text, plain_text)
     };
 
-    match edit(text.as_deref(), other.as_deref(), kache, bin) {
+    let marker = parent.join(MARKER);
+    let marked = marker.is_file();
+
+    match edit(text.as_deref(), other.as_deref(), kache, parent, marked) {
         Some(edited) => {
             let dir = path.parent().context("a config file has a folder")?;
             fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
             write_atomic(&path, edited.as_bytes())?;
             log::info!("kache set as Cargo's wrapper; path={}", path.display());
+            fs::create_dir_all(parent)?;
+            fs::write(&marker, "").with_context(|| format!("writing {}", marker.display()))?;
         }
         None => log::debug!("Cargo's wrapper left as it is"),
     }
@@ -97,16 +131,23 @@ fn read(path: &Path) -> Option<Option<String>> {
 
 /// `text` (the config to write, `None` when it is missing) with the wrapper
 /// set to `kache`, or `None` when nothing is to change. `other` is the
-/// config Cargo reads alongside it.
-fn edit(text: Option<&str>, other: Option<&str>, kache: &Path, bin: &Path) -> Option<String> {
-    if other.is_some_and(|other| wrapper_in(other, bin) != Some(Wrapper::Unset)) {
+/// config Cargo reads alongside it. With `marked`, an unset wrapper stays
+/// unset.
+fn edit(
+    text: Option<&str>,
+    other: Option<&str>,
+    kache: &Path,
+    parent: &Path,
+    marked: bool,
+) -> Option<String> {
+    if other.is_some_and(|other| wrapper_in(other, parent) != Some(Wrapper::Unset)) {
         return None;
     }
 
     let text = text.unwrap_or_default();
-    let found = wrapper_in(text, bin)?;
+    let found = wrapper_in(text, parent)?;
 
-    if found == Wrapper::Theirs {
+    if found == Wrapper::Theirs || (found == Wrapper::Unset && marked) {
         return None;
     }
 
@@ -123,7 +164,7 @@ fn edit(text: Option<&str>, other: Option<&str>, kache: &Path, bin: &Path) -> Op
 }
 
 /// The wrapper `text` sets, `None` when it is not valid TOML.
-fn wrapper_in(text: &str, bin: &Path) -> Option<Wrapper> {
+fn wrapper_in(text: &str, parent: &Path) -> Option<Wrapper> {
     let doc: DocumentMut = text.parse().ok()?;
     let root = doc.as_table();
     let env_set = root
@@ -144,13 +185,13 @@ fn wrapper_in(text: &str, bin: &Path) -> Option<Wrapper> {
 
     Some(match build.get("rustc-wrapper") {
         None => Wrapper::Unset,
-        Some(item) if item.as_str().is_some_and(|path| inside(path, bin)) => Wrapper::Beep,
+        Some(item) if item.as_str().is_some_and(|path| inside(path, parent)) => Wrapper::Beep,
         Some(_) => Wrapper::Theirs,
     })
 }
 
-fn inside(path: &str, bin: &Path) -> bool {
-    Path::new(path).starts_with(bin)
+fn inside(path: &str, parent: &Path) -> bool {
+    Path::new(path).starts_with(parent)
 }
 
 /// Replaces `path` with `bytes` in one rename, keeping its permissions.
