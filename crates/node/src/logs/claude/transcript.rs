@@ -813,10 +813,11 @@ pub(crate) fn prefix_len(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
     let details = entries
         .iter()
         .any(|entry| entry.kind == EntryKind::Tool && entry.tool.is_some());
+    let skipped = |entry: &Entry| !details && entry.kind == EntryKind::Tool;
     let anchors: Vec<_> = replay
         .iter()
+        .filter(|entry| !skipped(entry))
         .filter_map(anchor)
-        .filter(|anchor| details || !matches!(anchor, Anchor::Tool(..)))
         .collect();
     let native: Vec<_> = entries
         .iter()
@@ -826,6 +827,19 @@ pub(crate) fn prefix_len(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
 
     if anchors.is_empty() && replay.iter().all(|entry| entry.kind == EntryKind::Other) {
         return Some(entries.len());
+    }
+
+    // The file has the tools the replay begins with, ahead of the first entry
+    // that matches: the replay begins that many entries before it.
+    let leading = replay
+        .iter()
+        .take_while(|entry| skipped(entry) || anchor(entry).is_none())
+        .filter(|entry| skipped(entry))
+        .count();
+
+    // Tools alone say nothing of where the replay is.
+    if replay.iter().any(skipped) && anchors.len() < MATCH_AT_LEAST {
+        return None;
     }
 
     let needed = anchors.len().min(MATCH_AT_LEAST);
@@ -843,7 +857,7 @@ pub(crate) fn prefix_len(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
             (matched >= needed.max(1)).then_some((matched, *index))
         })
         .max_by_key(|(matched, _)| *matched)
-        .map(|(_, at)| at)
+        .map(|(_, at)| at.saturating_sub(leading))
 }
 
 #[derive(PartialEq, Eq)]

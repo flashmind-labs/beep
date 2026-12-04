@@ -149,7 +149,7 @@ fn a_replay_starting_with_a_tool_aligns_with_a_file_that_keeps_no_tool_details()
         user("five"),
     ];
     let replay = [tool("ls"), user("three"), agent("four"), user("five")];
-    assert_eq!(prefix_len(&native, &replay), Some(3));
+    assert_eq!(prefix_len(&native, &replay), Some(2));
 }
 
 #[test]
@@ -157,4 +157,41 @@ fn a_short_repeated_text_is_not_a_place_to_align() {
     let native = vec![user("yes"), agent("Done"), user("more"), agent("Ok")];
     let replay = [user("yes"), agent("Other"), user("x"), agent("y")];
     assert_eq!(prefix_len(&native, &replay), None);
+}
+
+#[test]
+fn a_replay_that_starts_with_tools_lines_up_at_its_first_tool() {
+    let tool = |title: &str| {
+        let mut entry = Entry::new(EntryKind::Tool, title.to_owned());
+        entry.tool = Some(beep_proto::AgentToolCall {
+            name: Some("Bash".into()),
+            input: Some(title.into()),
+            ..Default::default()
+        });
+        entry
+    };
+    let bare = |title: &str| Entry::new(EntryKind::Tool, title.to_owned());
+    let native = vec![
+        user("one"),
+        agent("two"),
+        bare("ls"),
+        bare("pwd"),
+        user("three"),
+        agent("four"),
+        user("five"),
+    ];
+    let replay = [
+        tool("ls"),
+        tool("pwd"),
+        user("three"),
+        agent("four"),
+        user("five"),
+    ];
+    assert_eq!(prefix_len(&native, &replay), Some(2));
+
+    // Tools and one reply are too little to find the place by.
+    assert_eq!(
+        prefix_len(&native, &[tool("ls"), tool("pwd"), agent("four")]),
+        None
+    );
 }
