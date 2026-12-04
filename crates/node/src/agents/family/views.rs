@@ -14,7 +14,7 @@ use anyhow::Result;
 use beep_mesh::Mesh;
 use beep_proto::SessionId;
 use beep_proto::node::{
-    agent::{SessionInfo, SessionsReply, Status},
+    agent::{SessionInfo, SessionsReply, Status, reply_line},
     events::{Topic, Value},
 };
 use beep_proto::watched;
@@ -179,6 +179,12 @@ pub(super) fn hear(sessions: &[SessionInfo], kids: &[RemoteKid], views: &Views) 
             view.error.clone_from(&old.error);
             view.issue = old.issue;
             view.notes_settles = old.notes_settles;
+
+            // A row holds the first line of the reply: the full text read
+            // before stays while it is that line.
+            if reply_line(&old.last_message).unwrap_or_default() == row.last_message {
+                view.last_message.clone_from(&old.last_message);
+            }
         }
 
         let ended = row.state.status == Status::Ended;
@@ -205,14 +211,16 @@ pub(super) fn hear(sessions: &[SessionInfo], kids: &[RemoteKid], views: &Views) 
 
 /// Reads `kid` from its machine once its turn is done or its session ended,
 /// for what a row leaves out. True when its session ended for good: an end
-/// with the node resumes with it, and one that cannot be read is ended.
-async fn read_again(mesh: &Mesh, views: &Views, kid: &RemoteKid, ended: bool) -> bool {
+/// with the node resumes with it, and one that cannot be read is not.
+async fn read_again(mesh: &Mesh, views: &Views, kid: &RemoteKid) -> bool {
     let view = match fetch_view(mesh, &kid.parent, kid).await {
         Ok(view) => view.named(&kid.name),
         Err(e) => {
+            // The machine may be going down: its next push or its return
+            // says how the child stands.
             log::debug!("child {} on {}: {e}", kid.id, kid.name);
 
-            return ended;
+            return false;
         }
     };
     let gone = view.state == "ended" && view.error.as_deref() != Some(NODE_STOPPED);
@@ -336,6 +344,8 @@ async fn follow_machine(feed: Feed, machine: EndpointId) {
                 // A machine from before it served its list to a node: its
                 // children are read when a transcript is.
                 log::debug!("the agents of {machine} are not followed: {e:#}");
+                crate::lock(&feed.following).remove(&machine);
+
                 return;
             }
             Err(e) => log::debug!("the agents of {machine} are not followed: {e:#}"),
@@ -373,7 +383,7 @@ async fn follow(feed: &Feed, mesh: &Mesh, machine: EndpointId) -> Result<()> {
             }
 
             if heard.settled {
-                let gone = read_again(mesh, &feed.views, &heard.kid, heard.ended).await;
+                let gone = read_again(mesh, &feed.views, &heard.kid).await;
 
                 if heard.ended && gone {
                     mark_ended(&feed.remote, &feed.following, &heard.kid);

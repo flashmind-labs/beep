@@ -224,16 +224,20 @@ pub struct SessionInfo {
 /// The longest reply a list row shows, in characters.
 const REPLY_CHARS: usize = 160;
 
+/// The first line of `message` that has words, cut to what a list row shows.
+pub fn reply_line(message: &str) -> Option<String> {
+    let line = message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    Some(line.chars().take(REPLY_CHARS).collect())
+}
+
 impl SessionInfo {
     /// The first line of the agent's last message that has words, cut to what
     /// a list row shows.
     pub fn reply(&self) -> Option<String> {
-        let line = self
-            .last_message
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())?;
-        Some(line.chars().take(REPLY_CHARS).collect())
+        reply_line(&self.last_message)
     }
 
     /// Only what a list of sessions shows. The per-turn fields (token counts,

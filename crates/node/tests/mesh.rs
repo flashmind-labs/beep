@@ -1696,7 +1696,9 @@ reply '{"sessionId":"s"}'
 while read -r line; do
   log "$1"
   case "$line" in
-    *'"method":"session/prompt"'*) reply '{"stopReason":"end_turn"}' ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done.\nSecond line."}}}}'
+      reply '{"stopReason":"end_turn"}' ;;
   esac
 done
 "#;
@@ -1888,6 +1890,8 @@ async fn a_card_for_a_child_on_another_machine_follows_the_child() {
     let steps = |turns: u32| move |card: &str| card.contains(&format!("[steps] {turns}\n"));
     let card = card_until(&mut follow, &mut seen, &child, steps(1)).await;
     assert!(card.contains(" idle "), "{card}");
+    // A reply of several lines shows whole, not as the first line a list row holds.
+    assert!(card.ends_with("Done.\nSecond line."), "{card}");
 
     // The child ends another turn, on its own machine.
     let mut own = ready(&conn_b, "codex/1").await;
@@ -1919,6 +1923,7 @@ async fn a_card_for_a_child_on_another_machine_follows_the_child() {
     .expect("the turn finished in time");
     let card = card_until(&mut follow, &mut seen, &child, steps(2)).await;
     assert!(card.contains(" idle "), "{card}");
+    assert!(card.ends_with("Done.\nSecond line."), "{card}");
 
     // The user closes it there: the card shows it ended.
     own.tx
@@ -1930,6 +1935,7 @@ async fn a_card_for_a_child_on_another_machine_follows_the_child() {
     })
     .await;
     assert!(card.contains("[steps] 2\n"), "{card}");
+    assert!(card.ends_with("Done.\nSecond line."), "{card}");
 }
 
 /// Files under `dir` whose bytes hold `needle`.
