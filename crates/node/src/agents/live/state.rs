@@ -55,11 +55,17 @@ pub(super) struct BeepCall {
 }
 
 impl ToolCall {
-    /// Frees what a subagent's step shows no more: its entry names the step
-    /// by its title and status alone. Its paths and pictures stay, as the
-    /// turn's files are found from them.
-    pub(super) fn shrink_step(&mut self) {
-        self.output = String::new();
+    /// Frees what a call that shows no more needs: a subagent's step is named
+    /// by its title and status alone, and a call whose entry left the tail
+    /// only serves the files its turn made. Its paths and pictures stay, and
+    /// so do the image names its command printed.
+    pub(super) fn shrink(&mut self) {
+        let names: Vec<&str> = if self.kind == ToolKind::Execute {
+            crate::agents::image_files::named_in(&self.output).collect()
+        } else {
+            Vec::new()
+        };
+        self.output = names.join("\n");
         self.details.input = None;
         self.details.result = None;
 

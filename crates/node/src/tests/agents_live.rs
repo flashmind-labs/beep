@@ -257,9 +257,10 @@ fn replayed_image_chunks_stay_apart_from_the_text_around_them() {
 }
 
 #[test]
-fn a_long_turn_releases_tool_records_with_discarded_entries() {
+fn tool_records_are_released_with_discarded_entries_once_the_turn_ends() {
     let mut live = live();
     live.prompted("keep working");
+    live.info.state.status = Status::Idle;
 
     for n in 0..TAIL_ENTRIES + 128 {
         let id = format!("t{n}");
@@ -344,6 +345,32 @@ fn a_recovered_codex_card_is_not_made_again_after_its_entry_leaves_the_tail() {
 
     assert!(live.codex_children(0).is_empty(), "the call was pruned");
     assert!(!live.recover_codex_children(std::slice::from_ref(&run)));
+}
+
+#[test]
+fn a_running_turn_keeps_its_tools_cut_down_and_its_linked_images() {
+    let mut live = live();
+    live.prompted("plot it");
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "plot", "title": "python plot.py",
+        "kind": "execute", "status": "completed",
+        "rawInput": {"command": "python plot.py"},
+        "content": [{"type": "content", "content": {"type": "text", "text": format!("saved plot.png\n{}", "x".repeat(5000))}}]
+    })));
+    live.apply(&said("The chart is chart.png"));
+
+    for n in 0..TAIL_ENTRIES + 5 {
+        live.push(EntryKind::Other, &format!("note {n}"));
+    }
+
+    let kept = &live.tools[&ToolCallId::new("plot")];
+    assert_eq!(kept.output, "plot.png");
+    assert!(kept.details.input.is_none());
+    assert!(live.turn_links.iter().any(|link| link == "chart.png"));
+
+    live.info.state.status = Status::Idle;
+    live.push(EntryKind::Other, "after");
+    assert!(!live.tools.contains_key(&ToolCallId::new("plot")));
 }
 
 #[test]

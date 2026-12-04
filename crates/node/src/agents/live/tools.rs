@@ -237,7 +237,7 @@ impl Live {
 
         match parent {
             Some(parent) => {
-                tool.shrink_step();
+                tool.shrink();
                 let mut fallen = None;
 
                 if let Some(owner) = self.tools.get_mut(&parent) {
@@ -473,7 +473,7 @@ impl Live {
         self.finish_tool(&call);
 
         if call.parent.is_some() {
-            call.shrink_step();
+            call.shrink();
         }
 
         let shown = call

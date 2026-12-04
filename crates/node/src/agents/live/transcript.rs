@@ -368,6 +368,15 @@ impl Live {
                 break;
             };
             bytes = bytes.saturating_sub(entry_bytes(&entry));
+
+            // A running turn still names the image files its messages link.
+            if self.turn_running()
+                && self.dropped > self.turn_start
+                && entry.kind == EntryKind::Agent
+            {
+                self.link(&entry.text);
+            }
+
             self.dropped += 1;
             popped = true;
         }
@@ -513,13 +522,21 @@ impl Live {
         }
     }
 
+    fn turn_running(&self) -> bool {
+        matches!(self.info.state.status, Status::Working | Status::Asking)
+    }
+
     /// Forgets the tools whose entries left the transcript, but not those
-    /// still running, nor the steps of a call that stays.
+    /// still running, nor those of the running turn (its files are found from
+    /// them when it ends, so they are cut down), nor the steps of a call that
+    /// stays.
     fn prune_tools(&mut self) {
         let dropped = self.dropped;
+        let turn = self.turn_running().then_some(self.turn_start);
         self.tools.retain(|_, tool| {
             tool.parent.is_some()
                 || tool.entry >= dropped
+                || turn.is_some_and(|start| tool.entry > start)
                 || matches!(
                     tool.shown_status(None),
                     ToolCallStatus::Pending | ToolCallStatus::InProgress
@@ -536,6 +553,10 @@ impl Live {
                 .as_ref()
                 .is_none_or(|owner| owners.contains(owner))
         });
+        for tool in self.tools.values_mut().filter(|tool| tool.entry < dropped) {
+            tool.shrink();
+        }
+
         self.codex_threads
             .retain(|_, call| self.tools.contains_key(call));
     }
