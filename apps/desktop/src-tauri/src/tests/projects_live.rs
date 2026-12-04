@@ -154,3 +154,25 @@ async fn one_windows_limit_cannot_stop_another_windows_source() {
         MAX_FOLLOWED
     );
 }
+
+#[tokio::test]
+async fn hidden_following_windows_pause_project_polls_until_one_shows() {
+    let followed = Followed::default();
+    let on_screen = crate::center::window::OnScreen::default();
+    let project = Uuid::new_v4();
+    let (stop, _stopped) = oneshot::channel();
+    followed.add("one", project, || true, || source(stop));
+    followed.add("two", project, || true, || panic!("duplicate source"));
+
+    // Untold windows default to shown.
+    assert!(followed.any_shown(Some(&on_screen), project));
+
+    on_screen.record("one", false);
+    assert!(followed.any_shown(Some(&on_screen), project));
+
+    on_screen.record("two", false);
+    assert!(!followed.any_shown(Some(&on_screen), project));
+
+    on_screen.record("two", true);
+    assert!(followed.any_shown(Some(&on_screen), project));
+}

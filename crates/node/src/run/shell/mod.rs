@@ -41,6 +41,7 @@ const MAX_WAITING: usize = 4;
 /// Serves one session stream until the caller closes it.
 pub async fn serve(mut tx: LinkTx, mut rx: LinkRx) -> Result<()> {
     let mut shell: Option<Shell> = None;
+    let mut started = false;
     // Requests that came while a command ran.
     let mut waiting: VecDeque<Request> = VecDeque::new();
 
@@ -62,15 +63,38 @@ pub async fn serve(mut tx: LinkTx, mut rx: LinkRx) -> Result<()> {
         else {
             continue;
         };
-        let fresh = shell.is_none();
-        let current = match &mut shell {
-            Some(current) => current,
-            None => shell.insert(Shell::start().await?),
-        };
+        let fresh = !started;
         let limit = Duration::from_secs(timeout_secs.clamp(1, MAX_TIMEOUT_SECS).into());
         let mut out = Output::new(&mut tx);
+        #[cfg(unix)]
+        let mut direct = if shell.is_none() {
+            DirectRun::try_start(&command)
+        } else {
+            None
+        };
         let end = {
-            let run = timeout(limit, current.run(&command, &mut out));
+            #[cfg(unix)]
+            let run = async {
+                match &mut direct {
+                    Some(direct) => direct.run(&mut out).await,
+                    None => {
+                        let current = match &mut shell {
+                            Some(current) => current,
+                            None => shell.insert(Shell::start().await?),
+                        };
+                        current.run(&command, &mut out).await
+                    }
+                }
+            };
+            #[cfg(not(unix))]
+            let run = async {
+                let current = match &mut shell {
+                    Some(current) => current,
+                    None => shell.insert(Shell::start().await?),
+                };
+                current.run(&command, &mut out).await
+            };
+            let run = timeout(limit, run);
             tokio::pin!(run);
 
             loop {
@@ -90,6 +114,8 @@ pub async fn serve(mut tx: LinkTx, mut rx: LinkRx) -> Result<()> {
             }
         };
         let Some(end) = end else {
+            #[cfg(unix)]
+            stop_direct(&mut direct).await;
             stop(&mut shell).await;
             return Ok(());
         };
@@ -101,8 +127,15 @@ pub async fn serve(mut tx: LinkTx, mut rx: LinkRx) -> Result<()> {
             End::TimedOut => (None, true, None, true),
         };
 
+        #[cfg(unix)]
+        if stop_shell {
+            stop_direct(&mut direct).await;
+        }
         if stop_shell {
             stop(&mut shell).await;
+            started = false;
+        } else {
+            started = true;
         }
 
         let done = Event::Done {
@@ -113,6 +146,13 @@ pub async fn serve(mut tx: LinkTx, mut rx: LinkRx) -> Result<()> {
             truncated,
         };
         tx.send(&done).await?;
+    }
+}
+
+#[cfg(unix)]
+async fn stop_direct(direct: &mut Option<DirectRun>) {
+    if let Some(mut old) = direct.take() {
+        old.child.stop(STOP_GRACE).await;
     }
 }
 
@@ -225,6 +265,271 @@ impl Shell {
             held = text.into_owned();
         }
     }
+}
+
+/// Runs a single external binary directly without starting `bash` when no
+/// persistent shell state exists yet and the command has no shell operators or
+/// expansions (aside from Beep's `GH_TOKEN="${VAR:-$GH_TOKEN}" ` owner prefix).
+#[cfg(unix)]
+struct DirectRun {
+    child: GroupLeader,
+    stdout: BufReader<tokio::net::unix::pipe::Receiver>,
+    cwd: String,
+}
+
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedDirect {
+    gh_token_fallback_var: Option<String>,
+    program: String,
+    args: Vec<String>,
+}
+
+#[cfg(unix)]
+impl DirectRun {
+    fn try_start(command: &str) -> Option<Self> {
+        let parsed = parse_direct(command)?;
+        let dir = dirs::home_dir().or_else(|| std::env::current_dir().ok())?;
+        let resolved = which::which_in(&parsed.program, spawn_env::search_path(), &dir).ok()?;
+        let (tx_pipe, rx_pipe) = tokio::net::unix::pipe::pipe().ok()?;
+        let writer = tx_pipe.into_blocking_fd().ok()?;
+        let writer_err = writer.try_clone().ok()?;
+        let vars = spawn_env::vars(&Scope::Shell);
+        let child = {
+            let mut cmd = Command::new(&resolved);
+            cmd.args(&parsed.args)
+                .current_dir(&dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(writer))
+                .stderr(Stdio::from(writer_err))
+                .kill_on_drop(true);
+            own_group(&mut cmd);
+            for (name, value) in &vars {
+                cmd.env(name, value);
+            }
+            if let Some(var) = &parsed.gh_token_fallback_var {
+                cmd.env("GH_TOKEN", resolve_gh_token(var, &vars));
+            }
+            cmd.spawn().ok()?
+        };
+        crate::process::counted(std::ffi::OsStr::new(&parsed.program));
+        Some(Self {
+            child: GroupLeader::new(child),
+            stdout: BufReader::new(rx_pipe),
+            cwd: dir.to_string_lossy().into_owned(),
+        })
+    }
+
+    async fn run<S: Sink>(&mut self, out: &mut Output<'_, S>) -> Result<End> {
+        let mut line = Vec::new();
+
+        loop {
+            line.clear();
+
+            if read_piece(&mut self.stdout, &mut line).await? == 0 {
+                break;
+            }
+
+            out.push(&String::from_utf8_lossy(&line)).await?;
+        }
+
+        match timeout(SHELL_EXIT, self.child.child_mut().wait()).await {
+            Ok(Ok(status)) => match status.code() {
+                Some(exit_code) => Ok(End::Finished {
+                    exit_code,
+                    cwd: self.cwd.clone(),
+                }),
+                None => Ok(End::ShellEnded { exit_code: None }),
+            },
+            Ok(Err(_)) | Err(_) => Ok(End::ShellEnded { exit_code: None }),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn resolve_gh_token(
+    fallback_var: &str,
+    vars: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> std::ffi::OsString {
+    let lookup = |name: &str| {
+        vars.iter()
+            .rfind(|(key, _)| key == std::ffi::OsStr::new(name))
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var_os(name))
+    };
+
+    if let Some(value) = lookup(fallback_var)
+        && !value.is_empty()
+    {
+        return value;
+    }
+
+    lookup("GH_TOKEN").unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn parse_direct(command: &str) -> Option<ParsedDirect> {
+    let mut rest = command.trim_matches([' ', '\t']);
+    let mut gh_token_fallback_var = None;
+
+    if let Some(after_prefix) = rest.strip_prefix("GH_TOKEN=\"${") {
+        let (var, after) = after_prefix.split_once(":-$GH_TOKEN}\"")?;
+        if var.is_empty()
+            || var.as_bytes()[0].is_ascii_digit()
+            || !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || !after.starts_with([' ', '\t'])
+        {
+            return None;
+        }
+        gh_token_fallback_var = Some(var.to_owned());
+        rest = after.trim_start_matches([' ', '\t']);
+    }
+
+    let mut words = Vec::new();
+
+    while !rest.is_empty() {
+        if rest.starts_with(['\n', '\r']) {
+            return None;
+        }
+
+        let mut word = String::new();
+        let mut saw_piece = false;
+
+        while !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+            if let Some(after_quote) = rest.strip_prefix('\'') {
+                let (inside, after_close) = after_quote.split_once('\'')?;
+                word.push_str(inside);
+                rest = after_close;
+                saw_piece = true;
+            } else if let Some(after_quote) = rest.strip_prefix('"') {
+                let (inside, after_close) = after_quote.split_once('"')?;
+                if inside.contains(['$', '`', '\\']) {
+                    return None;
+                }
+                word.push_str(inside);
+                rest = after_close;
+                saw_piece = true;
+            } else {
+                let ch = rest.chars().next()?;
+                if !(ch.is_ascii_alphanumeric()
+                    || matches!(
+                        ch,
+                        '_' | '-' | '.' | '/' | ':' | '@' | '+' | ',' | '=' | '%'
+                    ))
+                {
+                    return None;
+                }
+                word.push(ch);
+                rest = &rest[ch.len_utf8()..];
+                saw_piece = true;
+            }
+        }
+
+        if !saw_piece {
+            return None;
+        }
+
+        words.push(word);
+        rest = rest.trim_start_matches([' ', '\t']);
+    }
+
+    let mut iter = words.into_iter();
+    let program = iter.next()?;
+    if program.is_empty() || program.contains('=') || is_shell_word(&program) {
+        return None;
+    }
+
+    Some(ParsedDirect {
+        gh_token_fallback_var,
+        program,
+        args: iter.collect(),
+    })
+}
+
+#[cfg(unix)]
+fn is_shell_word(program: &str) -> bool {
+    matches!(
+        program,
+        "." | ":"
+            | "["
+            | "[["
+            | "!"
+            | "alias"
+            | "bg"
+            | "bind"
+            | "break"
+            | "builtin"
+            | "caller"
+            | "case"
+            | "cd"
+            | "command"
+            | "compgen"
+            | "complete"
+            | "compopt"
+            | "continue"
+            | "coproc"
+            | "declare"
+            | "dirs"
+            | "disown"
+            | "do"
+            | "done"
+            | "echo"
+            | "elif"
+            | "else"
+            | "enable"
+            | "esac"
+            | "eval"
+            | "exec"
+            | "exit"
+            | "export"
+            | "false"
+            | "fc"
+            | "fg"
+            | "fi"
+            | "for"
+            | "function"
+            | "getopts"
+            | "hash"
+            | "help"
+            | "history"
+            | "if"
+            | "in"
+            | "jobs"
+            | "kill"
+            | "let"
+            | "local"
+            | "logout"
+            | "mapfile"
+            | "popd"
+            | "printf"
+            | "pushd"
+            | "pwd"
+            | "read"
+            | "readarray"
+            | "readonly"
+            | "return"
+            | "select"
+            | "set"
+            | "shift"
+            | "shopt"
+            | "source"
+            | "suspend"
+            | "test"
+            | "then"
+            | "time"
+            | "times"
+            | "trap"
+            | "true"
+            | "type"
+            | "typeset"
+            | "ulimit"
+            | "umask"
+            | "unalias"
+            | "unset"
+            | "until"
+            | "wait"
+            | "while"
+    )
 }
 
 /// The shell that runs commands: bash, else sh; PowerShell on Windows.

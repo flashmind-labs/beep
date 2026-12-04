@@ -95,6 +95,25 @@ impl Followed {
             .any(|following| following.project_id == project_id)
     }
 
+    fn any_shown(
+        &self,
+        on_screen: Option<&crate::center::window::OnScreen>,
+        project_id: Uuid,
+    ) -> bool {
+        let windows: Vec<String> = lock(&self.tasks)
+            .iter()
+            .filter(|following| following.project_id == project_id)
+            .flat_map(|following| following.windows.iter().cloned())
+            .collect();
+        if windows.is_empty() {
+            return false;
+        }
+        let Some(on_screen) = on_screen else {
+            return true;
+        };
+        windows.iter().any(|window| !on_screen.is_hidden(window))
+    }
+
     fn selected(&self, project_id: Uuid) -> Vec<SelectedRun> {
         lock(&self.tasks)
             .iter()
@@ -296,6 +315,13 @@ async fn poll(app: AppHandle, fleet: Arc<beep_fleet::Session>, project_id: Uuid,
 
     loop {
         ticks.tick().await;
+        if !app.state::<Followed>().any_shown(
+            app.try_state::<crate::center::window::OnScreen>()
+                .as_deref(),
+            project_id,
+        ) {
+            continue;
+        }
         let selected = app.state::<Followed>().selected(project_id);
         let details = selected
             .iter()

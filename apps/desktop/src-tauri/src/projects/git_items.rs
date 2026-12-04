@@ -25,10 +25,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tauri::{AppHandle, Manager, State};
-use tokio::{
-    sync::{mpsc, watch},
-    time::MissedTickBehavior,
-};
+use tokio::sync::{mpsc, watch};
 
 /// What Home lists.
 #[derive(Debug, Clone, Serialize)]
@@ -154,38 +151,60 @@ pub async fn git_items(
     cache_view(&cache, View::GitItems, &done.kept);
     Ok(Some(done.items.into()))
 }
-/// Reads the git hosts every 60 s for as long as the app runs, for Home and the bell. Windows
-/// that follow the `forge` topic get the views as IPC events. Each read goes to `reads`,
-/// for the bell's notes. A phone reads only while a window follows.
+const ACTIVE_EVERY: Duration = Duration::from_secs(60);
+const HIDDEN_EVERY: Duration = Duration::from_secs(15 * 60);
+
+async fn wait_next_read(
+    active: &mut watch::Receiver<bool>,
+    immediate: &mut bool,
+    previous: &mut Option<serde_json::Value>,
+) -> bool {
+    loop {
+        // A phone reads only while a window follows, to spare its battery.
+        #[cfg(mobile)]
+        if watched::wait_for(active, |active| *active).await.is_err() {
+            return false;
+        }
+
+        if std::mem::take(immediate) {
+            return true;
+        }
+
+        let wait = if watched::read_and_update(active, |active| *active) {
+            ACTIVE_EVERY
+        } else {
+            HIDDEN_EVERY
+        };
+        tokio::select! {
+            changed = active.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+                // A window that starts following gets the current view at once.
+                if !watched::read_and_update(active, |active| *active) {
+                    continue;
+                }
+                *previous = None;
+                return true;
+            }
+            () = tokio::time::sleep(wait) => return true,
+        }
+    }
+}
+
+/// Reads the git hosts every 60 s while a shown window follows `forge`, or every 15 min in the
+/// background on desktop for Home and the bell. Windows that follow the `forge` topic get the
+/// views as IPC events. Each read goes to `reads`, for the bell's notes. A phone reads only while
+/// a window follows.
 pub(crate) async fn forge_source(
     app: AppHandle,
     mut active: watch::Receiver<bool>,
     reads: mpsc::UnboundedSender<Found>,
 ) {
     let mut previous = None;
-    let mut ticks = tokio::time::interval(Duration::from_secs(60));
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut immediate = true;
 
-    loop {
-        // A phone reads only while a window follows, to spare its battery.
-        #[cfg(mobile)]
-        if watched::wait_for(&mut active, |active| *active)
-            .await
-            .is_err()
-        {
-            return;
-        }
-
-        tokio::select! {
-            changed = active.changed() => {
-                if changed.is_err() { return; }
-                // A window that starts following gets the current view at once.
-                if !watched::read_and_update(&mut active, |active| *active) { continue; }
-                previous = None;
-            },
-            _ = ticks.tick() => {}
-        }
-
+    while wait_next_read(&mut active, &mut immediate, &mut previous).await {
         let read = git_items(
             app.state::<Arc<beep_fleet::Session>>(),
             app.state::<Arc<ViewCache>>(),
@@ -194,7 +213,10 @@ pub(crate) async fn forge_source(
             result = read => result,
             changed = active.changed() => {
                 if changed.is_err() { return; }
-                watched::read_and_update(&mut active, |active| *active);
+                if watched::read_and_update(&mut active, |active| *active) {
+                    previous = None;
+                    immediate = true;
+                }
                 continue;
             },
         };
@@ -233,3 +255,7 @@ pub(crate) async fn forge_source(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/projects_git_items.rs"]
+mod tests;

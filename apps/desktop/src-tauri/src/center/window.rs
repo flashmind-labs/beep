@@ -466,12 +466,20 @@ impl OnScreen {
     }
 
     /// Records that `label` shows or not, true if that changed.
-    fn record(&self, label: &str, shown: bool) -> bool {
+    pub(crate) fn record(&self, label: &str, shown: bool) -> bool {
         let mut told = self.told();
         let sender = told
             .entry(label.to_owned())
             .or_insert_with(|| watch::Sender::new(None));
         sender.send_replace(Some(shown)) != Some(shown)
+    }
+
+    /// Whether window `label` was last told it is hidden; one never told is
+    /// taken as shown.
+    pub(crate) fn is_hidden(&self, label: &str) -> bool {
+        self.told()
+            .get(label)
+            .is_some_and(|shown| watched::read_sent(shown, |shown| *shown == Some(false)))
     }
 
     /// Whether window `label` shows, as it changes. The receiver closes with
