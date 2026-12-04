@@ -100,6 +100,8 @@ for (const mode of ["original", "oversized", "aggregate", "separate batches"] as
     await picker.setInputFiles([files[1]]);
   } else await picker.setInputFiles(files);
   await expect(page.locator("#agfield .attachment-count")).toHaveText(`${count} ${count === 1 ? "file" : "files"}`);
+  // Every file read: a message sent before then takes the rest through the outbox, not this steer.
+  await expect(page.locator(".agupbar")).toHaveCount(0);
   await page.locator("#agmsg").fill("Read the screenshot");
   await page.locator("#agmsg").press("Enter");
   await expect.poll(async () => (await sentImages(page)).length).toBe(count);

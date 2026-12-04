@@ -2,6 +2,9 @@
 // gray, then color, the cells shrinking as the bytes arrive. Drawn once per
 // progress push; nothing here runs between pushes.
 
+/// Whether pictures show whole at once: with Reduce Motion a tile only counts the bytes.
+export const stillImages = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
 /// The size a tile's canvas is drawn at, twice its CSS size for sharp dots.
 export const TILE_WIDTH = 316;
 export const TILE_HEIGHT = 200;

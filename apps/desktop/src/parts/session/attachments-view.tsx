@@ -11,7 +11,7 @@ import { folderName } from "../../stores/agents/agent-kind.ts";
 import { previewsOf } from "./images.tsx";
 import { UploadTile } from "./upload-tile.tsx";
 import { answerUpload, cancelUpload } from "./workdrop.ts";
-import { MN, removeAttached, removeMention, setAttachError } from "../../stores/agents/mentions.ts";
+import { MN, currentMentions, endReveal, removeAttached, removeMention, setAttachError } from "../../stores/agents/mentions.ts";
 import { showAgentAttachments } from "./composer-ui.tsx";
 import { S } from "../../stores/bar/core.ts";
 import { redrawAgentHints } from "./session-head.tsx";
@@ -24,7 +24,7 @@ export const speedNote = (transfer: Transfer) => {
 
 /// The chips of waiting images above the field, as in the mock.
 export function drawAgentAttached() {
-  const visible = !!(AG.att.length || AG.attError || MN.paths.length || MN.uploads.length || MN.ask);
+  const visible = !!(AG.att.length || AG.attError || MN.paths.length || MN.uploads.length || MN.reveals.length || MN.ask);
   showAgentAttachments(visible ? <AgentAttachments /> : null);
   if (S.view === "agent") redrawAgentHints();
 }
@@ -59,10 +59,10 @@ function AgentAttachments() {
   const batches = [...MN.pending], uploading = batches.length ? batches : MN.uploads;
   const size = uploading.reduce((n, u) => n + u.size, 0), done = uploading.reduce((n, u) => n + u.done, 0);
   const uploaded = size ? Math.round(done / size * 100) : 0;
-  // A picture on its way shows as a tile above the field, the rest as chips in the batch.
-  const tiles = MN.uploads.filter(upload => upload.file.type.startsWith("image/")), chips = MN.uploads.filter(upload => !tiles.includes(upload));
+  // A picture just attached lands as a tile above the field; other files on their way are chips in the batch.
+  const state = currentMentions(), chips = MN.uploads.filter(upload => !MN.reveals.some(reveal => reveal.file === upload.file));
   return <>{uploaded > 0 && <ProgressBar pct={uploaded} label={`Uploading to ${machine}`} />}
-    {tiles.length > 0 && <div className="uptiles">{tiles.map(upload => <UploadTile key={upload.id} upload={upload} remove={() => cancelUpload(upload)} />)}</div>}
+    {MN.reveals.length > 0 && <div className="uptiles">{MN.reveals.map(reveal => <UploadTile key={reveal.id} reveal={reveal} upload={MN.uploads.find(upload => upload.file === reveal.file) ?? null} cancel={cancelUpload} landed={() => endReveal(state, reveal)} />)}</div>}
     <AttachmentBatch count={AG.att.length + loose.length + chips.length}>{AG.att.map((image, i) => <span className="att" key={identity(image)}><ImagePreview images={previewsOf(AG.att)} index={i} listed /><RemoveChip name={image.name} data="data-agatt" index={i} remove={() => removeImage(i)} /></span>)}
     {MN.paths.map((path, i) => {
       if (AG.att.some(image => image.original === path)) return null;

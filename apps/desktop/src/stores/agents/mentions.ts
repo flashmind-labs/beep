@@ -16,6 +16,10 @@ export interface Upload extends Transfer {
   cancelled: boolean;
 }
 
+/// A picture just attached, shown landing pixel by pixel above the field: as its upload
+/// comes in, and for a moment even when it is there at once.
+export interface Reveal { id: string; file: File }
+
 /// How far an upload has come, as the app pushes it.
 export interface UploadProgress { id: string; done: number; size: number }
 
@@ -51,6 +55,7 @@ interface UploadAsk {
 export interface MentionState {
   paths: string[];
   uploads: Upload[];
+  reveals: Reveal[];
   pending: Set<UploadBatch>;
   ask: UploadAsk | null;
   files: Map<string, AttachedFile>;
@@ -61,7 +66,7 @@ export interface MentionState {
 
 /// How long a failed upload stays said, as the field shows it (agentAttachError).
 export const ERROR_SHOWN_MS = 5000;
-const freshMentions = (): MentionState => ({ paths: [], uploads: [], pending: new Set(), ask: null, files: new Map(), reading: 0, images: [], error: "" });
+const freshMentions = (): MentionState => ({ paths: [], uploads: [], reveals: [], pending: new Set(), ask: null, files: new Map(), reading: 0, images: [], error: "" });
 const conversations = new Map<string, MentionState>();
 let current = freshMentions();
 export const currentMentions = () => current;
@@ -101,6 +106,8 @@ export const MN = {
   set paths(value: MentionState["paths"]) { current.paths = value; },
   get uploads() { return current.uploads; },
   set uploads(value: MentionState["uploads"]) { current.uploads = value; },
+  get reveals() { return current.reveals; },
+  set reveals(value: MentionState["reveals"]) { current.reveals = value; },
   get pending() { return current.pending; },
   set pending(value: MentionState["pending"]) { current.pending = value; },
   get ask() { return current.ask; },
@@ -117,6 +124,21 @@ export function resetMentions() { current = freshMentions(); }
 
 export function redrawUploads(state: MentionState) {
   if (state === current) MN.redraw();
+}
+
+/// Starts showing `file` land above the field of `state`'s message.
+export function startReveal(state: MentionState, file: File): Reveal {
+  const reveal = { id: crypto.randomUUID(), file };
+  state.reveals.push(reveal);
+  redrawUploads(state);
+  return reveal;
+}
+
+/// Stops showing `reveal`: it landed, or its picture did not attach.
+export function endReveal(state: MentionState, reveal: Reveal | null) {
+  if (!reveal || !state.reveals.includes(reveal)) return;
+  state.reveals = state.reveals.filter(r => r !== reveal);
+  redrawUploads(state);
 }
 
 /// Mentions `path` (relative to the session's folder) in the next message.

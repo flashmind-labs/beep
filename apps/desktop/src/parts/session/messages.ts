@@ -99,6 +99,7 @@ function takeMessage(input: HTMLTextAreaElement | null, reading = false): Waitin
   const text = withMentions(typed, paths, images.length);
   const root = paneSession()?.cwd ?? "";
   MN.paths = [];
+  MN.reveals = [];
   MN.files.forEach(releaseFile);
   MN.files.clear();
   MN.redraw();

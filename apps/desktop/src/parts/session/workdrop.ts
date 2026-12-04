@@ -3,7 +3,8 @@
 // cache, and the next message mentions them by absolute path.
 
 import { attachPreview, staysInline } from "./images.tsx";
-import { ERROR_SHOWN_MS, MAX_ATTACH_BYTES, MN, currentMentions, followUpload, mentionImages, redrawUploads, unfollowUpload, uploadProgressed, type MentionState, type Upload, type UploadBatch, type UploadProgress } from "../../stores/agents/mentions.ts";
+import { stillImages } from "./upload-reveal.ts";
+import { ERROR_SHOWN_MS, MAX_ATTACH_BYTES, MN, currentMentions, endReveal, followUpload, startReveal, mentionImages, redrawUploads, unfollowUpload, uploadProgressed, type MentionState, type Upload, type UploadBatch, type UploadProgress } from "../../stores/agents/mentions.ts";
 import { joinPath, uploadParts } from "../../stores/agentpane/files-state.ts";
 import { fileBase64, type PastedFiles } from "../../stores/chat/pics.ts";
 import { reloadFolder } from "./files.ts";
@@ -36,7 +37,10 @@ export async function uploadDropped(files: PastedFiles, folder: string | null = 
   batch.ready = work.then(() => {});
 
   try { await work; }
-  finally { pending.delete(batch); }
+  finally {
+    pending.delete(batch);
+    redrawUploads(state);
+  }
 }
 
 /// Attaches `files` to the next message. A picture that goes inline as it is
@@ -46,15 +50,19 @@ async function attachFiles(files: File[], preview: boolean, batch: UploadBatch, 
 
   for (const f of files) {
     const start = batch.done;
+    // A picture lands pixel by pixel above the field while it attaches. With Reduce Motion only
+    // an upload shows its tile, for its progress.
+    const inline = preview && staysInline(f);
+    const reveal = f.type.startsWith("image/") && !(inline && stillImages()) ? startReveal(state, f) : null;
 
     try {
       state.reading++;
-      if (preview && staysInline(f)) {
+      if (inline) {
         const added = await attachPreview(mentionImages(state), f, null);
         if (added) { batch.images.push(added); continue; }
       }
 
-      if (!session) continue;
+      if (!session) { endReveal(state, reveal); continue; }
 
       if (f.size > MAX_ATTACH_BYTES) {
         // Not attached: the app refuses it too, and it would only cross the window as one text.
@@ -62,11 +70,12 @@ async function attachFiles(files: File[], preview: boolean, batch: UploadBatch, 
         state.error = message;
         if (state === currentMentions()) MN.error(message);
         setTimeout(() => { if (state.error === message) state.error = ""; }, ERROR_SHOWN_MS);
+        endReveal(state, reveal);
         continue;
       }
 
       const path = await uploadOne(f, { attachment: { agent: session.agent, session: session.id } }, session, state, batch);
-      if (!path) continue;
+      if (!path) { endReveal(state, reveal); continue; }
       state.paths.push(path);
       state.files.set(path, { name: f.name || "file", mime: f.type || "application/octet-stream", size: f.size, preview: f.type.startsWith("image/") ? URL.createObjectURL(f) : null });
       batch.paths.push(path);
@@ -79,12 +88,15 @@ async function attachFiles(files: File[], preview: boolean, batch: UploadBatch, 
       const message = `${f.name || "That file"} did not upload: ${reason(e)}`;
       // The message waiting on this batch goes back to the field rather than without the file.
       batch.failed ||= message;
+      endReveal(state, reveal);
       state.error = message;
       if (state === currentMentions()) MN.error(message);
       setTimeout(() => { if (state.error === message) state.error = ""; }, ERROR_SHOWN_MS);
     } finally {
       state.reading--;
       batch.done = start + f.size;
+      // Only a tile on screen ends its landing: one in a conversation left meanwhile is done now.
+      if (state !== currentMentions()) endReveal(state, reveal);
       redrawUploads(state);
     }
   }
@@ -96,12 +108,16 @@ async function uploadFiles(files: File[], folder: string, root: string, batch: U
   for (const f of files) {
     const start = batch.done;
 
+    const reveal = f.type.startsWith("image/") ? startReveal(state, f) : null;
+
     try {
       state.reading++;
       const path = await uploadOne(f, { folder, root }, session, state, batch);
       if (path && !state.paths.includes(path)) state.paths.push(path);
+      if (!path) endReveal(state, reveal);
     } catch (e) {
       const message = `${f.name || "That file"} did not upload: ${reason(e)}`;
+      endReveal(state, reveal);
       state.error = message;
       if (state === currentMentions()) MN.error(message);
       // The field shows it for a few seconds; the conversation forgets it then too, so it does not come back.
@@ -109,6 +125,7 @@ async function uploadFiles(files: File[], folder: string, root: string, batch: U
     } finally {
       state.reading--;
       batch.done = start + f.size;
+      if (state !== currentMentions()) endReveal(state, reveal);
     }
 
     redrawUploads(state);

@@ -27,7 +27,7 @@ export function bindSessionStash(field: HTMLTextAreaElement) {
       };
     },
     clear: () => {
-      field.value = ""; setAttached([]); MN.paths = []; MN.files.forEach(releaseFile); MN.files.clear();
+      field.value = ""; setAttached([]); MN.paths = []; MN.reveals = []; MN.files.forEach(releaseFile); MN.files.clear();
       drawAgentAttached();
     },
     prepare: async message => {
