@@ -288,7 +288,7 @@ impl Agents {
             parts.launch,
             parts.skills_dir,
         ));
-        let links = Arc::new(family::links::Links::new(parts.mesh));
+        let links = Arc::new(family::links::Links::new(parts.mesh, events.clone()));
 
         let reviews = Arc::new(reviews::kept::Reviews::new(
             events.clone(),

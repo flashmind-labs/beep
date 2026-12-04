@@ -21,8 +21,9 @@ use beep_proto::SessionId;
 use beep_proto::node::{
     LinkRx, LinkTx, Open, Opened,
     agent::{
-        Event as AgentEvent, MovePhase, Request as AgentRequest, SESSIONS_PROTOCOL, SessionsReply,
-        SessionsRequest, Status,
+        Entry, Event as AgentEvent, FollowSession, MovePhase, Request as AgentRequest,
+        SESSION_FOLLOW_PROTOCOL, SESSIONS_PROTOCOL, SessionUpdate, SessionsReply, SessionsRequest,
+        Status,
     },
     link,
     process::{Reply as ProcessReply, Request as ProcessRequest},
@@ -1078,6 +1079,11 @@ async fn sync_names(conn: &Link) -> Vec<String> {
 
 /// The reason a start was turned down, or `None` when the session started.
 async fn start_refusal(conn: &Link, cwd: &Path) -> Option<String> {
+    started(conn, cwd).await.err()
+}
+
+/// The id of the session a start made, or the reason it was turned down.
+async fn started(conn: &Link, cwd: &Path) -> Result<SessionId, String> {
     let mut agent = ready(conn, "codex/1").await;
     agent
         .tx
@@ -1097,11 +1103,11 @@ async fn start_refusal(conn: &Link, cwd: &Path) -> Option<String> {
     timeout(LIMIT, async {
         loop {
             match agent.rx.recv::<AgentEvent>().await {
-                Ok(Some(AgentEvent::Attached { .. })) => return None,
-                Ok(Some(AgentEvent::Ended { reason })) => return Some(reason),
+                Ok(Some(AgentEvent::Attached { session })) => return Ok(session.id),
+                Ok(Some(AgentEvent::Ended { reason })) => return Err(reason),
                 Ok(Some(_)) => {}
-                Ok(None) => return Some("the stream closed".to_owned()),
-                Err(e) => return Some(format!("{e:#}")),
+                Ok(None) => return Err("the stream closed".to_owned()),
+                Err(e) => return Err(format!("{e:#}")),
             }
         }
     })
@@ -1676,6 +1682,254 @@ async fn an_agent_starts_a_child_on_a_desktop_that_shares_the_machine() {
         failed && text.contains("Let Beep use this computer is off"),
         "{text}"
     );
+}
+
+/// A fake agent that ends a turn for every prompt it is sent.
+const TURNS_ADAPTER: &str = r#"
+log() { printf '%s\n' "$line" >> "$1"; }
+id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
+reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
+read -r line; log "$1"
+reply '{"protocolVersion":1,"agentCapabilities":{}}'
+read -r line; log "$1"
+reply '{"sessionId":"s"}'
+while read -r line; do
+  log "$1"
+  case "$line" in
+    *'"method":"session/prompt"'*) reply '{"stopReason":"end_turn"}' ;;
+  esac
+done
+"#;
+
+/// A fake agent that shows the call of its first turn once it is sent the
+/// result (a JSON string) on the pipe `$2`: the way `start_agent` reads in a
+/// real agent's transcript. It ends a turn for every prompt it is sent.
+const CALLING_ADAPTER: &str = r#"
+log() { printf '%s\n' "$line" >> "$1"; }
+id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
+reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
+read -r line; log "$1"
+reply '{"protocolVersion":1,"agentCapabilities":{}}'
+read -r line; log "$1"
+reply '{"sessionId":"s"}'
+read -r line; log "$1"
+read -r result < "$2"
+call='{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Run mcp_beep_start_agent","status":"completed","rawInput":{"harness":"codex","machine":"box-b","prompt":"Work on it."},"content":[{"type":"content","content":{"type":"text","text":'"$result"'}}]}'
+printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":%s}}\n' "$call"
+reply '{"stopReason":"end_turn"}'
+while read -r line; do
+  log "$1"
+  case "$line" in
+    *'"method":"session/prompt"'*) reply '{"stopReason":"end_turn"}' ;;
+  esac
+done
+"#;
+
+/// A transcript as a follow stream builds it from its updates.
+#[derive(Default)]
+struct Followed {
+    first: u64,
+    entries: Vec<Entry>,
+}
+
+impl Followed {
+    fn apply(&mut self, update: SessionUpdate) {
+        match update {
+            SessionUpdate::Snapshot(snapshot) => {
+                self.first = snapshot.earlier;
+                self.entries = snapshot.entries;
+            }
+            SessionUpdate::Delta(delta) => {
+                let keep = usize::try_from(delta.earlier.saturating_sub(self.first))
+                    .expect("an index fits");
+                self.entries.truncate(keep);
+                self.entries.extend(delta.entries);
+            }
+            SessionUpdate::Error { reason } => panic!("the follow failed: {reason}"),
+            SessionUpdate::KeepAlive | SessionUpdate::Patch(_) => {}
+        }
+    }
+
+    /// The subagent card of the child `id`, as the transcript shows it now.
+    fn card(&self, id: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .find(|text| text.contains(&format!("[child] {id}@")))
+    }
+}
+
+/// How long a card may take to follow its child: the child's machine pushes
+/// it at once, and a parent that is only read again later shows it after
+/// much longer.
+const CARD_WITHIN: Duration = Duration::from_secs(20);
+
+/// Reads the follow stream until the card of the child `id` satisfies `done`.
+async fn card_until(
+    follow: &mut Stream,
+    seen: &mut Followed,
+    id: &str,
+    done: impl Fn(&str) -> bool,
+) -> String {
+    timeout(CARD_WITHIN, async {
+        loop {
+            if let Some(card) = seen.card(id).filter(|card| done(card)) {
+                return card.to_owned();
+            }
+
+            let update = follow
+                .rx
+                .recv::<SessionUpdate>()
+                .await
+                .expect("an update reads")
+                .expect("the follow stays open");
+            seen.apply(update);
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "the card of {id} did not come: {:?}",
+            seen.card(id).unwrap_or("no card")
+        )
+    })
+}
+
+/// A parent's subagent card for a child on another machine follows the child:
+/// each turn it ends and its close reach the card with nothing but the
+/// child's own doing, which only the child's machine pushes.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_card_for_a_child_on_another_machine_follows_the_child() {
+    let desktop = desktop().await;
+    let work = TempDir::new().expect("a temp folder");
+    let sent = work.path().join("sent.jsonl");
+    let child_sent = work.path().join("child.jsonl");
+    let pipe = work.path().join("result");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .expect("mkfifo runs")
+            .success()
+    );
+    let (program, mut args) = adapter_of(CALLING_ADAPTER, &sent);
+    args.push(pipe.display().to_string());
+    let a = Node::start(Config {
+        name: Some("box-a"),
+        agent: Some((program, args)),
+        ..Config::default()
+    })
+    .await;
+    let b = Node::start(Config {
+        name: Some("box-b"),
+        agent: Some(adapter_of(TURNS_ADAPTER, &child_sent)),
+        ..Config::default()
+    })
+    .await;
+    a.join(&desktop.ticket(DeviceKind::Node).await).await;
+    b.join(&desktop.ticket(DeviceKind::Node).await).await;
+    let conn_a = desktop.reach(a.id).await;
+    let conn_b = desktop.reach(b.id).await;
+    let parent = started(&conn_a, work.path())
+        .await
+        .expect("the parent starts");
+    let mut mcp = Mcp::start(&sent).await;
+    // The link to the other node may still be coming up.
+    let (text, failed) = timeout(LIMIT, async {
+        loop {
+            let (text, failed) = mcp
+                .call(
+                    "start_agent",
+                    json!({
+                        "machine": "box-b",
+                        "harness": "codex",
+                        "cwd": work.path(),
+                        "prompt": "Work on it.",
+                        "wait": false,
+                    }),
+                )
+                .await;
+
+            if !text.contains("Could not reach") && !text.contains("not online") {
+                return (text, failed);
+            }
+        }
+    })
+    .await
+    .expect("the child started in time");
+    assert!(!failed, "{text}");
+    let started: serde_json::Value = serde_json::from_str(&text).expect("a child view");
+    let id = started["id"].as_str().expect("an id");
+    let child = id.split('@').next().expect("a session").to_owned();
+    // The parent's agent shows the call with what it returned.
+    let result = serde_json::to_string(&text).expect("the text encodes");
+    tokio::task::spawn_blocking(move || fs::write(pipe, result))
+        .await
+        .expect("the pipe task ran")
+        .expect("the result is written");
+
+    // The parent's transcript, followed from here on: nothing more is sent to
+    // the parent session by this test.
+    let mut follow = ready(&conn_a, SESSION_FOLLOW_PROTOCOL).await;
+    follow
+        .tx
+        .send(&FollowSession {
+            agent: "codex".into(),
+            session: parent,
+            last: 100,
+            after: None,
+            patches: false,
+            shown: true,
+        })
+        .await
+        .expect("the follow is sent");
+    let mut seen = Followed::default();
+    let steps = |turns: u32| move |card: &str| card.contains(&format!("[steps] {turns}\n"));
+    let card = card_until(&mut follow, &mut seen, &child, steps(1)).await;
+    assert!(card.contains(" idle "), "{card}");
+
+    // The child ends another turn, on its own machine.
+    let mut own = ready(&conn_b, "codex/1").await;
+    own.tx
+        .send(&AgentRequest::Attach {
+            session: child.as_str().into(),
+        })
+        .await
+        .expect("the attach is sent");
+    own.tx
+        .send(&AgentRequest::Prompt {
+            text: "once more".to_owned(),
+        })
+        .await
+        .expect("the prompt is sent");
+    timeout(LIMIT, async {
+        loop {
+            match own.rx.recv::<AgentEvent>().await.expect("an event reads") {
+                Some(AgentEvent::TurnDone { turn: 2, .. }) => return,
+                Some(AgentEvent::Refused { reason } | AgentEvent::Ended { reason }) => {
+                    panic!("the child is gone: {reason}")
+                }
+                Some(_) => {}
+                None => panic!("the stream closed"),
+            }
+        }
+    })
+    .await
+    .expect("the turn finished in time");
+    let card = card_until(&mut follow, &mut seen, &child, steps(2)).await;
+    assert!(card.contains(" idle "), "{card}");
+
+    // The user closes it there: the card shows it ended.
+    own.tx
+        .send(&AgentRequest::Close {})
+        .await
+        .expect("the close is sent");
+    let card = card_until(&mut follow, &mut seen, &child, |card| {
+        card.contains(" ended ")
+    })
+    .await;
+    assert!(card.contains("[steps] 2\n"), "{card}");
 }
 
 /// Files under `dir` whose bytes hold `needle`.

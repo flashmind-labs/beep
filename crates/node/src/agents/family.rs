@@ -23,6 +23,7 @@ pub(crate) mod notes;
 mod orphans;
 pub(crate) mod peer;
 mod remote;
+mod views;
 
 pub(crate) use links::NO_AGENT;
 pub(crate) use links::{ChildNote, ChildStart, RemoteKid, Review, Waiting, Who};

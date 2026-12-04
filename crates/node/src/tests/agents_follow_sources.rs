@@ -99,7 +99,7 @@ fn bridge_over(root: &std::path::Path) -> Arc<EventBridge> {
         reviews: Arc::new(Reviews::new(events.clone(), sessions.clone())),
         reopen: Arc::new(Reopen {
             sessions: sessions.clone(),
-            links: Arc::new(Links::new(Default::default())),
+            links: Arc::new(Links::new(Default::default(), events.clone())),
             ..Default::default()
         }),
         on_disk: Default::default(),

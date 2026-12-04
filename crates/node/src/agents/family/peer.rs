@@ -3,7 +3,7 @@
 //! counting a root's agents, asking about a parent, and reading a child's
 //! state without making a transcript read wait for it.
 
-use super::links::{ChildNote, Links, NO_AGENT, Parent, RemoteKid, Views};
+use super::links::{ChildNote, Links, NO_AGENT, Parent, RemoteKid};
 use crate::agents::sessions::Sessions;
 use crate::agents::{
     child_view::ChildView,
@@ -18,8 +18,7 @@ use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{borrow::Cow, collections::BTreeSet, future::Future, time::Duration};
-use tokio::time::{Instant, sleep, timeout};
-use tokio_util::task::AbortOnDropHandle;
+use tokio::time::{sleep, timeout};
 
 /// What a call to a child on another machine carries besides its id.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -60,9 +59,6 @@ pub(crate) const REMOTE_LIMIT: Duration = Duration::from_secs(20);
 /// by, when the machine does not answer.
 const STOP_TRIES: u32 = 4;
 const STOP_PAUSE: Duration = Duration::from_secs(5);
-/// How long a child's state read for a transcript is shown before it is read
-/// again.
-const VIEW_FRESH: Duration = Duration::from_secs(5);
 
 /// What a parent's node answers a child that asks whether it is kept.
 pub(crate) const KEPT: &str = "kept";
@@ -317,40 +313,6 @@ pub(crate) async fn fetch_view(
         .await?;
 
     parse_view(&kid.name, &text)
-}
-
-impl Views {
-    /// The last state read of `kid`, `parent`'s child; none before the first
-    /// read comes back.
-    pub(crate) fn of(&self, mesh: &Mesh, parent: &SessionId, kid: &RemoteKid) -> Option<ChildView> {
-        let key = (kid.machine, kid.id.clone());
-        let mut seen = crate::lock(&self.0);
-        let entry = seen.entry(key.clone()).or_default();
-        let stale = entry.at.is_none_or(|at| at.elapsed() >= VIEW_FRESH);
-        let reading = entry
-            .reading
-            .as_ref()
-            .is_some_and(|task| !task.is_finished());
-
-        if stale && !reading {
-            let (views, mesh) = (self.clone(), mesh.clone());
-            let (parent, kid) = (parent.to_owned(), kid.clone());
-            entry.reading = Some(AbortOnDropHandle::new(tokio::spawn(async move {
-                let view = fetch_view(&mesh, &parent, &kid).await;
-
-                if let Some(entry) = crate::lock(&views.0).get_mut(&key) {
-                    entry.at = Some(Instant::now());
-
-                    match view {
-                        Ok(view) => entry.view = Some(view),
-                        Err(e) => log::debug!("child {} on {}: {e}", kid.id, kid.name),
-                    }
-                }
-            })));
-        }
-
-        entry.view.clone()
-    }
 }
 
 /// How long a machine has to list its agents.

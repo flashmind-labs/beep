@@ -256,6 +256,7 @@ impl SessionInfo {
             },
             question: self.question.clone(),
             last_message: self.reply().unwrap_or_default(),
+            turns: self.turns,
             model: self.model.clone(),
             assistant: self.assistant,
             changes: self.changes,

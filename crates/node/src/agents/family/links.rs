@@ -3,14 +3,14 @@
 //! starts under way, and the types the family files pass to one another.
 
 use crate::agents::{child_view::ChildView, live::Live};
-use crate::{logs::unix_now, membership::Membership, tags};
+use crate::{events::Hub, logs::unix_now, membership::Membership, tags};
 use beep_proto::SessionId;
 use beep_proto::node::agent::Effort;
 use beep_proto::{AccountName, CustomAgent, ModelId};
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -39,6 +39,9 @@ pub(crate) struct Links {
     /// Per parent with children elsewhere, the task that stops them when it
     /// ends for good.
     pub(super) watchers: Mutex<HashMap<SessionId, AbortOnDropHandle<()>>>,
+    /// Per machine that runs children of this node's sessions, the task that
+    /// follows its `agents` list for their cards.
+    pub(super) following: Following,
     /// The child starts under way here, each under its root. They count
     /// with the root's live agents, so two starts cannot both take the last
     /// place.
@@ -51,9 +54,10 @@ pub(crate) struct Links {
 }
 
 impl Links {
-    pub(crate) fn new(membership: Membership) -> Self {
+    pub(crate) fn new(membership: Membership, events: Hub) -> Self {
         Self {
             membership,
+            views: Views::new(events),
             ..Self::default()
         }
     }
@@ -333,12 +337,25 @@ impl Waits {
     }
 }
 
-/// The last state read of each child on another machine, for transcripts: a
-/// read of a transcript shows what is known and never waits on a machine,
-/// which may be off. A state older than `VIEW_FRESH` is read again in the
-/// background, for the next read.
+/// The tasks that follow a machine's `agents` list, by machine.
+pub(super) type Following = Arc<Mutex<HashMap<EndpointId, AbortOnDropHandle<()>>>>;
+
+/// What transcripts show of children on other machines: the state each was
+/// last seen in, pushed by its machine's `agents` list while that is
+/// followed, else read from the machine. A read of a transcript shows what
+/// is known and never waits on a machine, which may be off. A state older
+/// than `VIEW_FRESH` of a machine that is not followed is read again in the
+/// background, for the next read. A state that changes tells the followers of
+/// the parent's transcript.
 #[derive(Clone, Default)]
-pub(crate) struct Views(pub(super) Arc<Mutex<HashMap<(EndpointId, SessionId), Seen>>>);
+pub(crate) struct Views {
+    pub(super) seen: Arc<Mutex<HashMap<(EndpointId, SessionId), Seen>>>,
+    /// The machines whose list is being followed now.
+    pub(super) live: Arc<Mutex<HashSet<EndpointId>>>,
+    /// Each parent's id as its children's links name it, with its session id.
+    pub(super) parents: Arc<Mutex<HashMap<SessionId, SessionId>>>,
+    pub(super) events: Hub,
+}
 
 #[derive(Default)]
 pub(super) struct Seen {
@@ -346,4 +363,13 @@ pub(super) struct Seen {
     /// When the last read ended, well or not.
     pub(super) at: Option<Instant>,
     pub(super) reading: Option<AbortOnDropHandle<()>>,
+}
+
+impl Views {
+    pub(crate) fn new(events: Hub) -> Self {
+        Self {
+            events,
+            ..Self::default()
+        }
+    }
 }

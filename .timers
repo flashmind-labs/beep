@@ -140,6 +140,7 @@ crates/node/src/agents/family/orphans.rs | asks | sleep_until#1 | pace | at most
 crates/node/src/agents/family/orphans.rs | feed | sleep#1 | retry | redials the parent's machine after 5 s while it stays online
 crates/node/src/agents/family/orphans.rs | orphaned | sleep_until#1 | deadline | closes the child after the parent was gone or silent for 10 min
 crates/node/src/agents/family/peer.rs | retrying | sleep#1 | retry | pause before trying a failed peer call again
+crates/node/src/agents/family/views.rs | follow_machine | sleep#1 | retry | redials a child's machine after 5 s while it stays online
 crates/node/src/agents/follow.rs | follow | interval_at#1 | pace | sends a keep-alive frame every HEARTBEAT so a quiet session stream stays open
 crates/node/src/agents/follow.rs | follow | sleep_until#1 | deadline | marks an outside session stale when it stops counting as recent
 crates/node/src/agents/follow.rs | follow | sleep#1 | debounce | gathers changes for the coalesce gap before the session is read again

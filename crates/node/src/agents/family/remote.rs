@@ -3,11 +3,11 @@
 //! until the machine says so), and kept over a restart.
 
 use super::links::{Links, RemoteKid};
+use super::views::mark_ended;
 use crate::agents::Session;
 use crate::agents::session::parent_gone;
 use beep_proto::SessionId;
 use iroh::EndpointId;
-use std::sync::Mutex;
 use tokio_util::task::AbortOnDropHandle;
 
 impl Links {
@@ -23,7 +23,13 @@ impl Links {
 
             remote.push(kid.clone());
         }
+        crate::lock(&self.views.parents).insert(kid.parent.clone(), parent.id.clone());
         crate::events::open_changed();
+
+        if kid.counts() {
+            self.follow_kids(kid.machine);
+        }
+
         self.watch_kids(parent, kid.parent);
     }
 
@@ -75,7 +81,7 @@ impl Links {
     /// Notes that a child ended or was stopped: it stays in the parent's
     /// list to read, but frees its place.
     pub(crate) fn end_remote(&self, kid: &RemoteKid) {
-        mark_ended(&self.remote, kid);
+        mark_ended(&self.remote, &self.following, kid);
     }
 
     /// Watches `parent`, which started children on other machines under the
@@ -84,6 +90,7 @@ impl Links {
     fn watch_kids(&self, parent: &Session, name: SessionId) {
         let mut live = parent.live.clone();
         let remote = self.remote.clone();
+        let following = self.following.clone();
         let membership = self.membership.clone();
         let parent = name.clone();
         let task = tokio::spawn(async move {
@@ -101,7 +108,7 @@ impl Links {
                 .collect();
             let stops = kids.iter().map(|kid| async {
                 match super::peer::stop_remote_retrying(&mesh, &parent, kid).await {
-                    Ok(()) => mark_ended(&remote, kid),
+                    Ok(()) => mark_ended(&remote, &following, kid),
                     Err(e) => log::warn!(
                         "child {} on {} was not stopped: {e}; it closes itself once it finds \
                          its parent gone",
@@ -114,15 +121,4 @@ impl Links {
         });
         crate::lock(&self.watchers).insert(name, AbortOnDropHandle::new(task));
     }
-}
-
-/// `kid` ended: it frees its place.
-fn mark_ended(remote: &Mutex<Vec<RemoteKid>>, kid: &RemoteKid) {
-    for known in crate::lock(remote).iter_mut() {
-        if known.parent == kid.parent && known.machine == kid.machine && known.id == kid.id {
-            known.ended = true;
-        }
-    }
-
-    crate::events::open_changed();
 }
