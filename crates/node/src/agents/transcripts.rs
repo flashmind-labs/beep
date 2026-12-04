@@ -43,9 +43,8 @@ impl Transcripts {
     ) -> (Vec<agent::Entry>, u64) {
         let history = self.listings.history(session, before).await;
         let (native, dropped) = history.as_ref().map_or((0, 0), |h| (h.native, h.dropped));
-        let first = watched::read(&session.live, |live| live.retained_range().0);
         let live_before = before.map(|end| end.saturating_sub(native).saturating_add(dropped));
-        let (mut entries, earlier) = self
+        let (mut entries, earlier, first) = self
             .listings
             .codex_transcript(session, last, live_before)
             .await;

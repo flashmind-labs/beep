@@ -736,7 +736,7 @@ impl Listings {
         session: &Session,
         last: usize,
         before: Option<u64>,
-    ) -> (Vec<Entry>, u64) {
+    ) -> (Vec<Entry>, u64, u64) {
         if session.agent == "codex" {
             let parent = watched::read(&session.live, |live| live.agent_session.clone());
             if let Some(parent) = parent {
@@ -751,12 +751,15 @@ impl Listings {
             }
         }
 
-        let (mut entries, earlier) =
-            watched::read(&session.live, |live| live.transcript_before(last, before));
+        // The tail's first entry is read with the entries, so both are one tail.
+        let (mut entries, earlier, first) = watched::read(&session.live, |live| {
+            let (entries, earlier) = live.transcript_before(last, before);
+            (entries, earlier, live.retained_range().0)
+        });
         let children = watched::read(&session.live, |live| live.codex_children(earlier));
 
         if children.is_empty() {
-            return (entries, earlier);
+            return (entries, earlier, first);
         }
 
         let stores = self.stores().clone();
@@ -771,7 +774,7 @@ impl Listings {
             Ok(runs) => runs,
             Err(e) => {
                 log::warn!("subagent rollouts not read: {e}");
-                return (entries, earlier);
+                return (entries, earlier, first);
             }
         };
 
@@ -788,7 +791,7 @@ impl Listings {
                 }
             }
         });
-        (entries, earlier)
+        (entries, earlier, first)
     }
 
     /// The last `last` entries of a session this node does not run, read
