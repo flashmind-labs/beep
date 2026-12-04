@@ -5,7 +5,7 @@ use super::{
     limits::{DEFAULT_FOLDERS, DEFAULT_IN_FOLDERS, MAX_ASKED_FOLDERS, MAX_FOLDERS, MAX_IN_FOLDERS},
     listings::{Listed, Listings},
     running::Starter,
-    session::{Command, History, Source},
+    session::{Command, History, Lined, Source},
     sessions,
 };
 use crate::logs::found::{self, Agent};
@@ -654,7 +654,16 @@ impl Listings {
         if session.id != id && dropped == 0 {
             return None;
         }
-        if let Some(history) = cached.as_ref()
+        if let Some(Lined::Failed {
+            session: failed,
+            dropped: at,
+        }) = cached.as_ref()
+            && *failed == id
+            && *at == dropped
+        {
+            return None;
+        }
+        if let Some(Lined::Found(history)) = cached.as_ref()
             && history.session == id
         {
             let gone = dropped.saturating_sub(history.dropped);
@@ -707,11 +716,15 @@ impl Listings {
         .await;
         match result {
             Ok(history) => {
-                *cached = Some(history.clone());
+                *cached = Some(Lined::Found(history.clone()));
                 Some(history)
             }
             Err(error) => {
                 log::debug!("native history not recovered: {error:#}");
+                *cached = Some(Lined::Failed {
+                    session: id,
+                    dropped,
+                });
                 None
             }
         }

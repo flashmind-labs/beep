@@ -27,6 +27,14 @@ pub(in crate::agents) struct History {
     pub(in crate::agents) dropped: u64,
 }
 
+/// What lining a session's tail up with its history came to, kept so a lookup
+/// that fails is not repeated until the tail has dropped more.
+#[derive(Clone)]
+pub(in crate::agents) enum Lined {
+    Found(History),
+    Failed { session: SessionId, dropped: u64 },
+}
+
 /// How a session begins: on a prompt, and as a new session (on a model
 /// and thinking level when given) or an earlier one resumed by the agent's
 /// id.

@@ -63,7 +63,7 @@ const ORDER_WAIT: Duration = Duration::from_secs(20);
 /// one that has not after this is not going to.
 const STOP_WITHIN: Duration = Duration::from_secs(10);
 pub(crate) use begin::Begin;
-pub(in crate::agents) use begin::{History, Source};
+pub(in crate::agents) use begin::{History, Lined, Source};
 pub(crate) use types::{Answered, Asking};
 pub(in crate::agents) use types::{CONTINUE, Command, NODE_STOPPED};
 use types::{Kept, Order, keeps_history};
@@ -91,7 +91,7 @@ pub(crate) struct Session {
     orders: crate::actor::Sender<Order>,
     pub(crate) live: watch::Receiver<Live>,
     /// Where the live tail begins in the history the agent keeps on disk.
-    pub(super) history: Option<crate::AsyncMutex<Option<History>>>,
+    pub(super) history: Option<Arc<crate::AsyncMutex<Option<Lined>>>>,
     /// The session's state sender once its task ended, so a refile can
     /// write the new folder into the one copy. Held from the moment the
     /// last state is published, never before, so a task that dies without
@@ -437,7 +437,8 @@ impl Session {
         first.root_pid = agent.running.pid();
         let (live_tx, live) = watch::channel(first);
         let (orders, orders_rx) = crate::actor::channel("session", ORDERS);
-        let history = keeps_history(&kind.name).then(Default::default);
+        let history: Option<Arc<crate::AsyncMutex<Option<Lined>>>> =
+            keeps_history(&kind.name).then(Default::default);
         let actor = Actor {
             live: live_tx,
             alerts,
