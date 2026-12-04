@@ -25,7 +25,7 @@ mod tools;
 mod transcript;
 mod updates;
 
-pub(in crate::agents) use limits::keeps_history;
+pub(in crate::agents) use limits::{TAIL_ENTRIES, keeps_history};
 pub(in crate::agents) use mark::{Mark, Stand};
 pub(crate) use state::Sent;
 use state::ToolCall;
@@ -53,6 +53,9 @@ pub(crate) struct Live {
     /// The compactions already shown in the transcript.
     compactions: HashSet<CompactionId>,
     transcript: VecDeque<Entry>,
+    /// Its agent's file could not be read for what the tail dropped, so more
+    /// of the tail is kept.
+    unlined: bool,
     /// Entries dropped from the front of `transcript`.
     dropped: u64,
     /// The tool calls seen, by ACP id.

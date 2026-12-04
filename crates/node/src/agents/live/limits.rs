@@ -15,7 +15,7 @@ pub(in crate::agents) fn keeps_history(agent: &str) -> bool {
 
 /// The most transcript entries a live session keeps, and the most bytes of
 /// them: older ones are dropped, and read from the agent's own log.
-pub(super) const TAIL_ENTRIES: usize = 50;
+pub(in crate::agents) const TAIL_ENTRIES: usize = 50;
 pub(super) const TAIL_BYTES: usize = 64 * 1024;
 /// The longest entry kept.
 pub(super) const MAX_ENTRY: usize = 16 * 1024;

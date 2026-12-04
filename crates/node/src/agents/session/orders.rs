@@ -39,6 +39,11 @@ impl Actor {
                 Ok(Ok(()))
             }
 
+            Command::KeepLonger => {
+                self.live.send_if_modified(Live::keep_longer);
+                Ok(Ok(()))
+            }
+
             Command::Prompt(prompt) => self.enqueue(cx, prompt, false),
             Command::Steer(prompt) => self.enqueue(cx, prompt, true),
             Command::Answer { question, reply } => self.answer(cx, question, &reply),

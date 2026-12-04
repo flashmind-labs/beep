@@ -4,6 +4,7 @@ use super::{
     AgentKind, Begin, SavedSession, Session, claude,
     limits::{DEFAULT_FOLDERS, DEFAULT_IN_FOLDERS, MAX_ASKED_FOLDERS, MAX_FOLDERS, MAX_IN_FOLDERS},
     listings::{Listed, Listings},
+    live::TAIL_ENTRIES,
     running::Starter,
     session::{Command, History, Lined, Source},
     sessions,
@@ -659,7 +660,8 @@ impl Listings {
             dropped: at,
         }) = cached.as_ref()
             && *failed == id
-            && *at == dropped
+            && before.is_none()
+            && dropped < at + TAIL_ENTRIES as u64
         {
             return None;
         }
@@ -725,6 +727,7 @@ impl Listings {
                     session: id,
                     dropped,
                 });
+                let _ = session.order(Command::KeepLonger).await;
                 None
             }
         }

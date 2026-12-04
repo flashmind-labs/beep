@@ -396,6 +396,19 @@ fn an_agent_without_a_file_to_read_keeps_a_longer_tail() {
 }
 
 #[test]
+fn a_tail_that_cannot_be_lined_up_with_its_file_is_kept_longer() {
+    let mut live = live();
+    assert!(live.keep_longer());
+    assert!(!live.keep_longer(), "said once");
+
+    for n in 0..TAIL_ENTRIES * 2 {
+        live.push(EntryKind::Other, &format!("note {n}"));
+    }
+
+    assert_eq!(live.transcript(KEPT_ENTRIES).0.len(), TAIL_ENTRIES * 2);
+}
+
+#[test]
 fn a_tool_result_image_shows_on_its_tool_and_goes_to_the_server() {
     let mut live = live();
     live.prompted("take a screenshot");

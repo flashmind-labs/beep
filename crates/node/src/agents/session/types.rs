@@ -33,6 +33,9 @@ pub(super) const MAX_PLAN: usize = 32 * 1024;
 #[derive(Debug, strum::IntoStaticStr)]
 pub(in crate::agents) enum Command {
     RecoverCodexChildren(Vec<crate::logs::subagent::Run>),
+    /// The agent's file could not be lined up with the tail, so the tail is
+    /// all there is of the chat: keep more of it.
+    KeepLonger,
     Prompt(Prompt),
     /// A message for the running turn: it goes once the agent's current
     /// tool call finishes, ahead of the prompts waiting.

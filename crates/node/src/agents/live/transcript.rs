@@ -363,7 +363,7 @@ impl Live {
     fn trim(&mut self) {
         let mut bytes: usize = self.transcript.iter().map(entry_bytes).sum();
         let mut popped = false;
-        let (entries, budget) = if keeps_history(&self.info.agent) {
+        let (entries, budget) = if keeps_history(&self.info.agent) && !self.unlined {
             (TAIL_ENTRIES, TAIL_BYTES)
         } else {
             (KEPT_ENTRIES, KEPT_BYTES)
@@ -526,6 +526,11 @@ impl Live {
         {
             self.timeline.steered(&self.info.id, at, now, text);
         }
+    }
+
+    /// Keeps a longer tail from now on. True when that changed anything.
+    pub(crate) fn keep_longer(&mut self) -> bool {
+        !std::mem::replace(&mut self.unlined, true)
     }
 
     fn turn_running(&self) -> bool {
