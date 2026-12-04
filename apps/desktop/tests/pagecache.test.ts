@@ -37,6 +37,20 @@ test("restoring keeps what was read since, when newer", () => {
   assert.equal(cache.get("where", "q"), "saved q");
 });
 
+test("restoring names the ids of a section it took from the file, so they are read again", () => {
+  const c = clock();
+  const cache = new PageCache(null, c.tick);
+  cache.put("sessions", "p", "read now");
+  const file = { format: PAGE_CACHE_FORMAT, account: "a", slots: {
+    "sessions\np": { data: "saved p", at: c.now - 1000, used: c.now - 1000 },
+    "sessions\nq": { data: "saved q", at: c.now - 1000, used: c.now - 1000 },
+    "where\nr": { data: "saved r", at: c.now - 1000, used: c.now - 1000 },
+  } };
+  // "p" was read since, so the file's older list is not taken and needs no read.
+  assert.deepEqual(cache.restore(file, "a", "sessions"), ["q"]);
+  assert.equal(cache.get("sessions", "q"), "saved q");
+});
+
 test("a saved cache comes back for its account only", () => {
   const c = clock();
   const cache = new PageCache("acct-a", c.tick);

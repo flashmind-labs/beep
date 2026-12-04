@@ -145,7 +145,9 @@ export function pagesAccount(mac: MacControl | null) {
   if (!mac?.id) return;
 
   if (pagesFile !== undefined) {
-    pages.restore(pagesFile, mac.id);
+    // A session list from the file is from before this launch: it shows at once and is read
+    // again, else nothing reads it and a session that ended since stays under Running.
+    for (const name of pages.restore(pagesFile, mac.id, "sessions")) sessionsDue.add(name);
     pagesFile = undefined;
   } else {
     pages.setAccount(mac.id);

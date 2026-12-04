@@ -160,18 +160,23 @@ export class PageCache {
 
   /// Takes `account` and adds what `file` kept for it, keeping anything
   /// read since that is newer. A file for another account adds nothing.
-  restore(file: unknown, account: string | null) {
+  /// Returns the ids of `section` it took from the file.
+  restore(file: unknown, account: string | null, section?: PageSection): string[] {
     this.setAccount(account);
-    if (!account || !file || typeof file !== "object") return;
+    if (!account || !file || typeof file !== "object") return [];
     const f = file as Partial<PageCacheFile>;
-    if (f.format !== PAGE_CACHE_FORMAT || f.account !== account || !f.slots || typeof f.slots !== "object") return;
-    const now = this.clock();
+    if (f.format !== PAGE_CACHE_FORMAT || f.account !== account || !f.slots || typeof f.slots !== "object") return [];
+    const now = this.clock(), taken: string[] = [];
 
     for (const [key, slot] of Object.entries(f.slots)) {
       if (!knownKey(key) || !isSlot(slot) || now - slot.at >= MAX_AGE_MS) continue;
       const had = this.slots.get(key);
-      if (!had || had.at === null || had.at < slot.at) this.slots.set(key, slot);
+      if (had && had.at !== null && had.at >= slot.at) continue;
+      this.slots.set(key, slot);
+      if (section && key.startsWith(slotKey(section, ""))) taken.push(key.slice(section.length + 1));
     }
+
+    return taken;
   }
 
   /// The data kept for `section` of `id`.
