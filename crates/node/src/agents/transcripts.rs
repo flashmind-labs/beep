@@ -121,7 +121,8 @@ impl Transcripts {
                 {
                     Ok(mut page) => {
                         page.entries.extend(entries);
-                        return (page.entries, page.earlier);
+                        let earlier = ending_at(before, page.earlier, page.entries.len());
+                        return (page.entries, earlier);
                     }
                     Err(error) => log::warn!("native history page not recovered: {error:#}"),
                 }
@@ -163,3 +164,18 @@ impl Transcripts {
             .await
     }
 }
+
+/// Where a page of `len` entries starting at `earlier` is numbered so that it
+/// ends at `before`, when that was asked: a client takes a page that ends
+/// elsewhere for no answer and asks no more. Lining the history up again can
+/// move the numbering under a client that holds the old one.
+fn ending_at(before: Option<u64>, earlier: u64, len: usize) -> u64 {
+    match before {
+        Some(at) if earlier.saturating_add(len as u64) != at => at.saturating_sub(len as u64),
+        _ => earlier,
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/agents_transcripts.rs"]
+mod tests;
