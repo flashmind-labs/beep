@@ -3,7 +3,10 @@
 use super::{
     Live, TurnTokens,
     content::{cut, detail},
-    limits::{CLAUDE_RATE_LIMIT, CODEX_RATE_LIMIT, MAX_ENTRY, TAIL_BYTES, TAIL_ENTRIES},
+    limits::{
+        CLAUDE_RATE_LIMIT, CODEX_RATE_LIMIT, KEPT_BYTES, KEPT_ENTRIES, MAX_ENTRY, TAIL_BYTES,
+        TAIL_ENTRIES, keeps_history,
+    },
     tools::CodexChild,
 };
 use crate::agents::{
@@ -360,10 +363,13 @@ impl Live {
     fn trim(&mut self) {
         let mut bytes: usize = self.transcript.iter().map(entry_bytes).sum();
         let mut popped = false;
+        let (entries, budget) = if keeps_history(&self.info.agent) {
+            (TAIL_ENTRIES, TAIL_BYTES)
+        } else {
+            (KEPT_ENTRIES, KEPT_BYTES)
+        };
 
-        while self.transcript.len() > 1
-            && (self.transcript.len() > TAIL_ENTRIES || bytes > TAIL_BYTES)
-        {
+        while self.transcript.len() > 1 && (self.transcript.len() > entries || bytes > budget) {
             let Some(entry) = self.transcript.pop_front() else {
                 break;
             };

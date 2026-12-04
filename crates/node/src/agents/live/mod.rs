@@ -25,6 +25,7 @@ mod tools;
 mod transcript;
 mod updates;
 
+pub(in crate::agents) use limits::keeps_history;
 pub(in crate::agents) use mark::{Mark, Stand};
 pub(crate) use state::Sent;
 use state::ToolCall;

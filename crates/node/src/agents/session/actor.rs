@@ -238,6 +238,9 @@ pub(super) struct HeldEnd {
 
 pub(super) struct Actor {
     pub(super) live: watch::Sender<Live>,
+    /// How its tail lines up with the history the agent keeps on disk, once
+    /// someone read it.
+    pub(super) history: Option<Arc<crate::AsyncMutex<Option<super::Lined>>>>,
     /// Where what the user would want to hear about goes.
     pub(super) alerts: Arc<AlertHub>,
     /// What git says of the folder it works in.
@@ -571,11 +574,22 @@ impl Actor {
             });
         }
 
+        // The tail goes only when the agent's file was found and lined up with
+        // it, else it is all there is of the chat. A session that ends with
+        // the node is resumed from its tail.
+        let on_disk = match &self.history {
+            Some(history) if !node_stopped => {
+                let agent = watched::read_sent(&self.live, |live| live.agent_session.clone());
+                matches!(
+                    history.lock().await.as_ref(),
+                    Some(super::Lined::Found(found)) if Some(&found.session) == agent.as_ref()
+                )
+            }
+            _ => false,
+        };
         // Locked across the last publish, so a refile that sees the session
         // ended finds the sender.
         let mut kept = crate::lock(&kept);
-        // A session that ends with the node is resumed from its tail.
-        let on_disk = !node_stopped && super::types::keeps_history(&self.agent);
         self.live.send_modify(|live| {
             // A cost the agent reported after its last turn still counts.
             live.spent(TurnTokens::default());

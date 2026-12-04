@@ -631,6 +631,30 @@ async fn a_question_left_open_by_a_turn_is_answered_cancelled() {
     assert_eq!(answer["result"]["outcome"]["outcome"], "cancelled");
 }
 
+/// An ended session keeps its tail unless its agent's file was found and
+/// lined up with it: nothing read this one's history, so it is all there is.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_ended_session_keeps_its_tail_until_its_history_was_found() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let log = dir.join("sent.jsonl");
+    let session =
+        Session::start(start_on(&script("pi", ABANDONING_ADAPTER, &log), dir, None)).unwrap();
+    let mut live = session.live.clone();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        watched::wait_for(&mut live, |live| live.status() == Status::Ended),
+    )
+    .await
+    .expect("the session never ended")
+    .unwrap();
+    assert!(!watched::read(&session.live, |live| live
+        .transcript(10)
+        .0
+        .is_empty()));
+}
+
 /// An adapter that answers with whatever id each request carries, then
 /// writes a burst far larger than a pipe holds before it reads the
 /// prompt. A node that stops reading while it writes deadlocks on it.

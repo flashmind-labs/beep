@@ -9,7 +9,7 @@ use super::{
     checkouts::Checkouts,
     compaction::{Compactor, Policy, Route},
     images::Images,
-    live::{Live, Mark},
+    live::{Live, Mark, keeps_history},
     processes::Processes,
     timeline::TimelineLog,
     usage::UsageHub,
@@ -66,7 +66,7 @@ pub(crate) use begin::Begin;
 pub(in crate::agents) use begin::{History, Lined, Source};
 pub(crate) use types::{Answered, Asking};
 pub(in crate::agents) use types::{CONTINUE, Command, NODE_STOPPED};
-use types::{Kept, Order, keeps_history};
+use types::{Kept, Order};
 
 /// Whether the parent ended for good: not just with the node, which
 /// resumes it, and its children, after the restart.
@@ -441,6 +441,7 @@ impl Session {
             keeps_history(&kind.name).then(Default::default);
         let actor = Actor {
             live: live_tx,
+            history: history.clone(),
             alerts,
             checkouts,
             node_stopping: stopping,

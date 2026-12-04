@@ -23,6 +23,7 @@ fn live_titled(title: &str) -> Live {
     Live::new(
         SessionInfo {
             id: "a3f9c1".into(),
+            agent: "claude".into(),
             cwd: "/srv/project".into(),
             title: Some(title.into()),
             ..SessionInfo::default()
@@ -36,6 +37,7 @@ fn live() -> Live {
     Live::new(
         SessionInfo {
             id: "a3f9c1".into(),
+            agent: "claude".into(),
             cwd: "/srv/project".into(),
             ..SessionInfo::default()
         },
@@ -371,6 +373,26 @@ fn a_running_turn_keeps_its_tools_cut_down_and_its_linked_images() {
     live.info.state.status = Status::Idle;
     live.push(EntryKind::Other, "after");
     assert!(!live.tools.contains_key(&ToolCallId::new("plot")));
+}
+
+#[test]
+fn an_agent_without_a_file_to_read_keeps_a_longer_tail() {
+    let mut live = Live::new(
+        SessionInfo {
+            id: "a3f9c1".into(),
+            agent: "opencode".into(),
+            cwd: "/srv/project".into(),
+            ..SessionInfo::default()
+        },
+        Arc::default(),
+        Arc::default(),
+    );
+
+    for n in 0..TAIL_ENTRIES * 2 {
+        live.push(EntryKind::Other, &format!("note {n}"));
+    }
+
+    assert_eq!(live.transcript(KEPT_ENTRIES).0.len(), TAIL_ENTRIES * 2);
 }
 
 #[test]

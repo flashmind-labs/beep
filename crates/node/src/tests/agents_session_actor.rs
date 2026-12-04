@@ -7,6 +7,7 @@ fn actor() -> Actor {
     let (live, _) = watch::channel(Live::default());
     Actor {
         live,
+        history: None,
         alerts: Arc::default(),
         checkouts: Arc::default(),
         node_stopping: Arc::default(),

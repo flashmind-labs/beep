@@ -136,9 +136,3 @@ impl From<&Order> for &'static str {
 
 /// Where a session's task leaves its state sender when it ends.
 pub(super) type Kept = Arc<Mutex<Option<watch::Sender<Live>>>>;
-
-/// Whether the agent keeps a transcript file Beep reads, so a session's live
-/// state keeps only a tail.
-pub(super) fn keeps_history(agent: &str) -> bool {
-    matches!(agent, "claude" | "codex" | "pi" | "flsh" | "agy")
-}
