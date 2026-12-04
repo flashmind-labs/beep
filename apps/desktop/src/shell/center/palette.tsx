@@ -1,7 +1,7 @@
 import { createRef, Fragment, useLayoutEffect, useRef, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import { placeWindowParts } from "../../parts/center/window-root.tsx";
 import type { NavigationArgs } from "../../stores/center/state.ts";
-import { Button, NO_AUTO } from "../../ui/kit.tsx";
+import { Button, NO_AUTO, WindowMark } from "../../ui/kit.tsx";
 import { useDialogRef } from "../../ui/parts.tsx";
 import { commandKey } from "../../ui/platform.ts";
 // The Cmd+K palette: one search over actions, settings, projects, pull
@@ -23,7 +23,7 @@ import {
 } from "./palette-rank.ts";
 import { PaletteSearch } from "./palette-search.ts";
 import { projectWindowProps } from "../../parts/project/projectops.ts";
-import { opensNewWindow, type ProjectWindowProps } from "../../stores/project/projectwindow.ts";
+import { opensNewWindow, useOpenProjectWindows, type ProjectWindowProps } from "../../stores/project/projectwindow.ts";
 import { HarnessIcon, IC, Icon, type IconName } from "../../ui/icons.tsx";
 
 function Marked({ text, query }: { text: string; query: string }) {
@@ -42,12 +42,20 @@ function Marked({ text, query }: { text: string; query: string }) {
 
 const DEFAULT_PLACEHOLDER = "Search anything: projects, coding agents, machines, settings, PRs…";
 
-function PaletteView({ input, hits, selected, query, placeholder = DEFAULT_PLACEHOLDER, searchIcon, keys, group, icon, hint, search, choose, hover, windowProps }: {
-  input: RefObject<HTMLInputElement | null>; hits: Hit[]; selected: number; query: string;
+function hitProject(hit: Hit): string | null {
+  if (hit.kind === "project") return hit.id;
+  if (hit.kind === "agent_session") return hit.project ?? null;
+  if (hit.kind === "branch") return hit.id.slice(0, hit.id.indexOf(" "));
+  return null;
+}
+
+function PaletteView({ input, hits, selected, query, scoped = false, placeholder = DEFAULT_PLACEHOLDER, searchIcon, keys, group, icon, hint, search, choose, hover, windowProps }: {
+  input: RefObject<HTMLInputElement | null>; hits: Hit[]; selected: number; query: string; scoped?: boolean;
   placeholder?: string; searchIcon: string; keys: string[][];
   group(hit: Hit): string; icon(hit: Hit): ReactNode; hint(hit: Hit): readonly [string, string] | null; windowProps(hit: Hit): ProjectWindowProps | null;
   search(value: string): void; choose(hit: Hit): void; hover(index: number): void;
 }) {
+  const openProjects = useOpenProjectWindows();
   const active = useRef<HTMLButtonElement>(null), dialog = useDialogRef();
   useLayoutEffect(() => { input.current?.focus(); }, []);
   useLayoutEffect(() => { active.current?.scrollIntoView({ block: "nearest" }); }, [selected, query]);
@@ -57,9 +65,11 @@ function PaletteView({ input, hits, selected, query, placeholder = DEFAULT_PLACE
       const detail = hit.detail && hit.kind !== "action" && hit.kind !== "machine" ? hit.detail : null;
       const side = hit.detail && hit.kind === "machine" ? hit.detail : null;
       const rowHint = hint(hit);
+      const project = !scoped ? hitProject(hit) : null;
+      const otherWindow = !!project && openProjects.has(project);
       return <Fragment key={`${hit.kind}:${hit.id}`}>{title !== previous && <h5>{title}</h5>}<Button look="plain" {...windowProps(hit)?.clicks} {...windowProps(hit)?.menu} ref={i === selected ? active : null} type="button" className="it" tabIndex={-1} role="option" aria-selected={i === selected} id={`pal-opt-${i}`} onMouseMove={e => { if (e.movementX || e.movementY) hover(i); }} onClick={() => choose(hit)}>
         {hit.kind === "machine" ? <span className={`ddot${hit.detail === "online" ? "" : " off"}`} /> : icon(hit)}
-        <span className="t"><span><Marked text={hit.title} query={query} /></span>{detail && <small><Marked text={detail} query={query} /></small>}{hit.snippet && <small className="s"><Marked text={hit.snippet} query={query} /></small>}</span>{side && <span className="w">{side}</span>}{rowHint && <span className="pal-hint" aria-hidden="true"><kbd>{rowHint[0]}</kbd>{rowHint[1]}</span>}
+        <span className="t">{otherWindow ? <em className="cc-win-t"><span><Marked text={hit.title} query={query} /></span><WindowMark /></em> : <span><Marked text={hit.title} query={query} /></span>}{detail && <small><Marked text={detail} query={query} /></small>}{hit.snippet && <small className="s"><Marked text={hit.snippet} query={query} /></small>}</span>{side && <span className="w">{side}</span>}{rowHint && <span className="pal-hint" aria-hidden="true"><kbd>{rowHint[0]}</kbd>{rowHint[1]}</span>}
       </Button></Fragment>;
     })}{!hits.length && <div className="none">Nothing matches “{query}”.</div>}</div>
     <div className="foot">{keys.map(([key, label]) => <span key={key}><kbd>{key}</kbd>{label}</span>)}</div>
@@ -82,6 +92,7 @@ export interface PaletteDeps {
   /// The Coding agents page.
   providers(): void;
   project(name: string): void;
+  session?(agent: AgentRow, project: string | null): void;
   projects?(): void;
   terminals?(): void;
   timeline?(): void;
@@ -279,7 +290,7 @@ function draw(q: string) {
   const listing = inside?.title ?? null, more = !scoped && !inside && hits[sel] && sessionsOf(hits[sel]).length > 0;
   placeWindowParts({ palette: <div className="cc-scrim" onMouseDown={(e: ReactMouseEvent) => { if (e.target === e.currentTarget) { e.preventDefault(); close(); } }}>
     <PaletteView
-      input={field} hits={hits} selected={sel} query={q} searchIcon={IC.find}
+      input={field} hits={hits} selected={sel} query={q} scoped={!!scoped} searchIcon={IC.find}
       placeholder={scoped ? projectPalettePlaceholder(scoped.label) : undefined}
       group={(hit: Hit) => listing ? `Sessions · ${listing}` : hit.top ? "Top hit" : hit.recent ? "Recent" : scoped && hit.kind === "branch" ? "Branches" : GROUPS[hit.kind]}
       keys={[["↑↓", "move"], ["↵", "open"], ...(listing ? [["←", "back"]] : more ? [["→", "sessions"]] : []), ["esc", "close"]]}
@@ -338,7 +349,7 @@ function pick(hit: Hit) {
     case "project": return project(hit.id);
     // Only coding agents worked there: the sheet that imports it.
     case "folder": return addProject();
-    case "agent_session": return hit.session ? go("pane", { agent: hit.session }) : undefined;
+    case "agent_session": return hit.session ? (deps!.session ? deps!.session(hit.session, hit.project ?? null) : go("pane", { agent: hit.session })) : undefined;
     case "pr": return scopedProject ? deps!.openTile?.(scopedProject, `pr:${hit.id}`) : undefined;
     case "issue": return scopedProject ? deps!.openTile?.(scopedProject, `issue:${hit.id}`) : undefined;
     case "terminal": return scopedProject ? deps!.openTerminal?.(scopedProject, hit.id) : undefined;

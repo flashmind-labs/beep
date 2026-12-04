@@ -8,7 +8,7 @@ import { plural } from "../../ui/format.ts";
 import { Dropdown } from "../../ui/dropdown.tsx";
 import { Icon } from "../../ui/icons.tsx";
 import { projectWindowProps, setProjectOnTop } from "../../parts/project/projectops.ts";
-import { openProjects } from "../../parts/project/addflow.ts";
+import { openFromMain } from "../../parts/center/nav.ts";
 import { parseFolded, type Project } from "../../stores/project/projects-state.ts";
 import { PROJECT_SORTS, searchOverview, type ProjectSort, type OverviewGroup } from "../../stores/project/overview-state.ts";
 import { OverviewCardView, overviewCardModel } from "./overview-card.tsx";
@@ -26,6 +26,7 @@ const FOLDED_KEY = "beep.overviewFolded";
 let folded = new Set<string>();
 try { folded = parseFolded(localStorage.getItem(FOLDED_KEY)); } catch { /* none kept */ }
 const groupKey = (group: Group) => group.group ? `group:${group.group.id}` : `org:${group.org ?? ""}`;
+const openProjectCard = (name: string) => openFromMain({ view: "projects", arg: { project: name } }, name);
 
 /// `active` is the projects with open sessions and what each session does, over every project's card.
 export function ProjectsOverview({ groups: all, active, sync, editing, add, sort, changeSort }: { sort: ProjectSort; changeSort(sort: ProjectSort): void; groups: Group[]; active: ReactNode; sync(name: string): string | null; editing: { id: string; draft: string } | null; add(): void }) {
@@ -92,5 +93,5 @@ function OverviewGroupView({ group, sync, editing, folded, fold }: { group: Grou
     {g && editing ? <>{icon}<input ref={input} defaultValue={editing.draft} {...NO_AUTO} aria-label="Group name" onChange={e => { editing.draft = e.currentTarget.value; }} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); finish(true); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); } }} /><span className="gp-acts"><Button look="primary" onClick={() => finish(true)}>Save</Button><Button look="quiet" onClick={() => finish(false)}>Cancel</Button></span></>
       : g ? <>{name}<span className="gp-paths" title="Matched on every machine">{g.paths.map(p => p.startsWith("/") ? p : `~/${p}`).join(", ")}</span><span className="gp-acts"><Button look="quiet" onClick={() => startRename(g)}>Rename</Button><Button look="quiet" onClick={() => editGroup(g)}>Folders…</Button><Button look="quiet" danger onClick={() => removeGroup(g)}>Remove</Button></span></>
       : name}
-  </h3>{folded ? null : group.cards.length || !g ? <div className="pj-grid">{group.cards.map(c => <OverviewCardView key={c.name} model={overviewCardModel(c, sync(c.name))} open={openProjects} pin={setProjectOnTop} windowProps={projectWindowProps(c.name)} />)}</div> : <span className="gp-none">No projects in these folders yet.</span>}</>;
+  </h3>{folded ? null : group.cards.length || !g ? <div className="pj-grid">{group.cards.map(c => <OverviewCardView key={c.name} model={overviewCardModel(c, sync(c.name))} open={openProjectCard} pin={setProjectOnTop} windowProps={projectWindowProps(c.name)} />)}</div> : <span className="gp-none">No projects in these folders yet.</span>}</>;
 }

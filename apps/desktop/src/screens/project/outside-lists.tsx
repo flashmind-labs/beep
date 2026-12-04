@@ -1,9 +1,9 @@
-import type { ProjectWindowProps } from "../../stores/project/projectwindow.ts";
+import { useOpensInOtherWindow, type ProjectWindowProps } from "../../stores/project/projectwindow.ts";
 import { useState, type MouseEvent, type ReactNode } from "react";
 import { formatAgo, plural } from "../../ui/format.ts";
 import { Icon } from "../../ui/icons.tsx";
 import { AgentButton, type AgentButtonItem } from "../../parts/review/feedback-view.tsx";
-import { Button } from "../../ui/kit.tsx";
+import { Button, WindowMark } from "../../ui/kit.tsx";
 import { openMenu, type MenuItem } from "../../ui/menu.tsx";
 import { isMobile } from "../../ui/platform.ts";
 import { itemChips, itemTime, type GitItemRow, type GitSort } from "../../stores/center/openitems-state.ts";
@@ -30,7 +30,7 @@ function Fold({ id, title, count, note, children }: { id: string; title: string;
 
 /// A repository's line: `open` unfolds its items at first, `action` is its one button.
 /// `start` starts an agent on an item; only a project's items have it.
-export interface RepoLine { key: string; name: string; failed: string | null; last: number; open: boolean; items: GitItemRow[]; action: { windowProps?: ProjectWindowProps; label: string; primary?: boolean; disabled?: boolean; run(): void }; start: ItemStart | null }
+export interface RepoLine { key: string; name: string; failed: string | null; last: number; open: boolean; items: GitItemRow[]; action: { project?: string; windowProps?: ProjectWindowProps; label: string; primary?: boolean; disabled?: boolean; run(): void }; start: ItemStart | null }
 /// Continue and Review, agent buttons that start at once, and the item's menu.
 interface ItemStart { continue(item: GitItemRow): AgentButtonItem; review(item: GitItemRow): AgentButtonItem; menu(item: GitItemRow): MenuItem[] }
 
@@ -41,10 +41,11 @@ function counts(items: GitItemRow[]) {
 
 function RepoLines({ repo, open }: { repo: RepoLine; open(url: string): void }) {
   const [shown, toggle] = useFold(`repo:${repo.key}`, repo.open);
+  const otherWindow = useOpensInOtherWindow(repo.action.project);
   return <>
     <div className="pl-row repo" onClick={toggle}>
       <button type="button" className="t" aria-expanded={shown} title={repo.name}><span className="twist"><Icon name="twist" /></span><b>{repo.name}</b><span className="dim">{repo.failed ?? counts(repo.items)}</span></button>
-      <span className="r"><span className="age">{formatAgo(repo.last, "short")}</span><span className="acts"><Button {...repo.action.windowProps?.clicks} {...repo.action.windowProps?.menu} look={repo.action.primary ? "primary" : "secondary"} small disabled={repo.action.disabled} onClick={event => act(event, repo.action.run)}>{repo.action.label}</Button></span></span>
+      <span className="r"><span className="age">{formatAgo(repo.last, "short")}</span><span className="acts"><Button {...repo.action.windowProps?.clicks} {...repo.action.windowProps?.menu} look={repo.action.primary ? "primary" : "secondary"} small disabled={repo.action.disabled} onClick={event => act(event, repo.action.run)}>{repo.action.label}{otherWindow && <WindowMark />}</Button></span></span>
     </div>
     {shown && repo.items.map(item => <ItemLine key={item.url} item={item} repo={null} at={item.updated_at} start={repo.start} open={open} />)}
   </>;
@@ -77,20 +78,23 @@ export function RepoSection({ id, title, note, repos, sort, open }: { id: string
   </Fold>;
 }
 
+function RepoCard({ repo, sort, open }: { repo: RepoLine; sort: GitSort; open(url: string): void }) {
+  const otherWindow = useOpensInOtherWindow(repo.action.project);
+  const items = sort === "default" ? repo.items : [...repo.items].sort((a, b) => itemTime(sort, b) - itemTime(sort, a));
+
+  return <section className="cc-panel pl">
+    <div className="pl-row repo">
+      <span className="t"><b title={repo.name}>{repo.name}</b><span className="dim">{repo.failed ?? counts(repo.items)}</span></span>
+      <span className="r"><span className="age">{formatAgo(repo.last, "short")}</span><span className="acts"><Button {...repo.action.windowProps?.clicks} {...repo.action.windowProps?.menu} look={repo.action.primary ? "primary" : "secondary"} small disabled={repo.action.disabled} onClick={repo.action.run}>{repo.action.label}{otherWindow && <WindowMark />}</Button></span></span>
+    </div>
+    <div className="pl-body">{items.map(item => <ItemLine key={item.url} item={item} repo={null} at={itemTime(sort, item)} start={repo.start} open={open} />)}</div>
+  </section>;
+}
+
 /// Open PRs and issues as a card per repository, packed into two columns: its name, counts
 /// and button, then its items, newest first by `sort`. A card with many scrolls them.
 export function RepoCards({ repos, sort, open }: { repos: RepoLine[]; sort: GitSort; open(url: string): void }) {
-  return <div className="bd-projects">{repos.map(repo => {
-    const items = sort === "default" ? repo.items : [...repo.items].sort((a, b) => itemTime(sort, b) - itemTime(sort, a));
-
-    return <section className="cc-panel pl" key={repo.key}>
-      <div className="pl-row repo">
-        <span className="t"><b title={repo.name}>{repo.name}</b><span className="dim">{repo.failed ?? counts(repo.items)}</span></span>
-        <span className="r"><span className="age">{formatAgo(repo.last, "short")}</span><span className="acts"><Button {...repo.action.windowProps?.clicks} {...repo.action.windowProps?.menu} look={repo.action.primary ? "primary" : "secondary"} small disabled={repo.action.disabled} onClick={repo.action.run}>{repo.action.label}</Button></span></span>
-      </div>
-      <div className="pl-body">{items.map(item => <ItemLine key={item.url} item={item} repo={null} at={itemTime(sort, item)} start={repo.start} open={open} />)}</div>
-    </section>;
-  })}</div>;
+  return <div className="bd-projects">{repos.map(repo => <RepoCard key={repo.key} repo={repo} sort={sort} open={open} />)}</div>;
 }
 
 export function FoundSection({ rows, importing, error, importOne, add }: { rows: FoundRow[]; importing: string | null; error: { name: string; message: string } | null; importOne(row: FoundRow): void; add(): void }) {

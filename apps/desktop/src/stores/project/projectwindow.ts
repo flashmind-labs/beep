@@ -1,5 +1,7 @@
 // A project in a window of its own.
 import type { MouseEventHandler } from "react";
+import { createStore } from "zustand/vanilla";
+import { useStore } from "zustand";
 import type { PaneTarget } from "../../shell/bar/pane.ts";
 import { windowPreferenceKey } from "../../ui/window-layout.ts";
 import type { WorkPlace } from "../agents/place-state.ts";
@@ -28,6 +30,60 @@ export function opensNewWindow(e: ClickLike): boolean {
 
 /// What a window apart from the main one shows alone (`Alone` in window.rs).
 export type Alone = { kind: "project"; project: string } | { kind: "chat"; machine_id: string; session: string };
+
+/// Projects that have their own detached window open, apart from `currentAlone`.
+export function otherProjectWindows(open: readonly Alone[], currentAlone: Alone | null): ReadonlySet<string> {
+  const current = currentAlone?.kind === "project" ? currentAlone.project : null;
+  const projects = new Set<string>();
+  for (const item of open) {
+    if (item.kind === "project" && item.project !== current) projects.add(item.project);
+  }
+  return projects;
+}
+
+function sameProjects(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const name of a) if (!b.has(name)) return false;
+  return true;
+}
+
+interface OpenWindowsState {
+  open: readonly Alone[];
+  alone: Alone | null;
+  projects: ReadonlySet<string>;
+}
+
+const EMPTY_PROJECTS: ReadonlySet<string> = new Set();
+
+export const openWindowsStore = createStore<OpenWindowsState>(() => ({
+  open: [],
+  alone: null,
+  projects: EMPTY_PROJECTS,
+}));
+
+export function setOpenWindows(open: readonly Alone[]) {
+  openWindowsStore.setState(prev => {
+    const next = otherProjectWindows(open, prev.alone);
+    return { open, projects: sameProjects(prev.projects, next) ? prev.projects : next };
+  });
+}
+
+export function setCurrentWindowAlone(alone: Alone | null) {
+  openWindowsStore.setState(prev => {
+    const next = otherProjectWindows(prev.open, alone);
+    return { alone, projects: sameProjects(prev.projects, next) ? prev.projects : next };
+  });
+}
+
+/// Projects open in another window right now, reactive for views that mark several items.
+export function useOpenProjectWindows(): ReadonlySet<string> {
+  return useStore(openWindowsStore, s => s.projects);
+}
+
+/// Whether `project` opens in another window that is already open.
+export function useOpensInOtherWindow(project: string | null | undefined): boolean {
+  return useStore(openWindowsStore, s => !!project && s.projects.has(project));
+}
 
 /// The session or thread showing inside a detached window when the app exited.
 const LAST_SESSION = "beep.windowSession";

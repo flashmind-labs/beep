@@ -9,7 +9,7 @@ import {
   type PaletteIndex,
   type ProjectPaletteScope,
 } from "../src/shell/center/palette-rank.ts";
-import { mainTarget, route, type WindowScope } from "../src/stores/project/projectwindow.ts";
+import { mainTarget, openWindowsStore, otherProjectWindows, route, setCurrentWindowAlone, setOpenWindows, type Alone, type WindowScope } from "../src/stores/project/projectwindow.ts";
 
 const scope: WindowScope = {
   kind: "project",
@@ -157,4 +157,34 @@ test("a detached project palette keeps only that project's items and actions", (
   assert.equal(prompts.length, 1);
   assert.equal(prompts[0].id, "build-box s-site");
   assert.equal(prompts[0].detail, "build-box");
+});
+
+test("open project windows mark items in other windows and leave their own window unmarked", () => {
+  const open: Alone[] = [
+    { kind: "project", project: "org/site" },
+    { kind: "project", project: "org/docs" },
+    { kind: "chat", machine_id: "build-box", session: "c1" },
+  ];
+
+  assert.deepEqual([...otherProjectWindows(open, null)], ["org/site", "org/docs"]);
+  assert.deepEqual([...otherProjectWindows(open, { kind: "project", project: "org/site" })], ["org/docs"]);
+  assert.deepEqual([...otherProjectWindows(open, { kind: "chat", machine_id: "build-box", session: "c1" })], ["org/site", "org/docs"]);
+
+  setCurrentWindowAlone(null);
+  setOpenWindows(open);
+  const first = openWindowsStore.getState().projects;
+  assert.equal(first.has("org/site"), true);
+  assert.equal(first.has("org/other"), false);
+
+  // An unchanged project set keeps its Set identity so subscribed rows skip re-rendering.
+  setOpenWindows([...open, { kind: "chat", machine_id: "build-box", session: "c2" }]);
+  assert.equal(openWindowsStore.getState().projects, first);
+
+  setCurrentWindowAlone({ kind: "project", project: "org/site" });
+  assert.equal(openWindowsStore.getState().projects.has("org/site"), false);
+  assert.equal(openWindowsStore.getState().projects.has("org/docs"), true);
+
+  setCurrentWindowAlone(null);
+  setOpenWindows([]);
+  assert.equal(openWindowsStore.getState().projects.size, 0);
 });

@@ -166,3 +166,85 @@ test("each window remembers whether its tabs were collapsed or expanded", async 
   await expect(page.locator("#agpstrip-right").getByRole("tab", { name: /^sample.ts Close/ })).toBeVisible();
   await expect(other.locator("#agpane-right")).toBeVisible();
 });
+
+test("items whose project already has a window open show an open-window icon and hand off", async ({ page, context }) => {
+  const otherProject = "other/repo";
+  const projects = [
+    { display_name: null, name: projectName, url: "https://example.test/example/widget", machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", cloned: true },
+    { display_name: null, name: otherProject, url: "https://example.test/other/repo", machine_id: "build-box", machine_name: "build-box", folder: "/srv/other", cloned: true },
+  ];
+  const running = [
+    { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "s-widget", agent: "codex", title: "Widget session", cwd: "/srv/project", status: "working", doing: "Building", started_at: 2, last_activity: 2, external: false, question: null },
+    { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "s-other", agent: "codex", title: "Other session", cwd: "/srv/other", status: "working", doing: "Testing", started_at: 1, last_activity: 1, external: false, question: null },
+  ];
+  const note = { id: "build:1", at: 1, kind: "run", title: "Build passed", text: "", source: "build-box", read: false, done: false, target: { projects: { project: projectName } } };
+  const palette = {
+    actions: [], settings: [], code: [], machines: [],
+    projects: [
+      { kind: "project", id: projectName, title: "example/widget", detail: "build-box", keys: ["widget"] },
+      { kind: "project", id: otherProject, title: "other/repo", detail: "build-box", keys: ["other"] },
+    ],
+    sessions: [
+      { kind: "agent_session", id: "build-box s-widget", title: "Widget session", detail: projectName, keys: ["widget session"], project: projectName, session: running[0] },
+    ],
+  };
+
+  await openDesktop(page, false, {
+    center_home: { machines: [], projects, running, needs_you: [] },
+    center_open_windows: [{ kind: "project", project: projectName }],
+    center_open_other: true,
+    notes_list: [note],
+    center_palette_index: palette,
+    center_find_prompts: [],
+  });
+
+  // Sidebar marks only the project whose detached window is open.
+  await expect(page.locator("#side .cc-chat").filter({ hasText: "widget" }).locator(".cc-win-ic")).toBeVisible();
+  await expect(page.locator("#side .cc-chat").filter({ hasText: "repo" }).locator(".cc-win-ic")).toHaveCount(0);
+
+  // Home board marks the session in example/widget, not the one in other/repo.
+  await expect(page.locator(".bd-card").filter({ hasText: "Widget session" }).locator(".cc-win-ic")).toBeVisible();
+  await expect(page.locator(".bd-card").filter({ hasText: "Other session" }).locator(".cc-win-ic")).toHaveCount(0);
+
+  // Notifications and search palette mark items belonging to example/widget.
+  await page.getByRole("button", { name: /Notifications/ }).click();
+  await expect(page.locator('.nt-row[data-id="build:1"] .cc-win-ic')).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: /^Search/ }).click();
+  await page.getByRole("combobox").fill("widget");
+  await expect(page.getByRole("option", { name: /^example\/widget/ }).locator(".cc-win-ic")).toBeVisible();
+  await expect(page.getByRole("option", { name: /^Widget session/ }).locator(".cc-win-ic")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // Projects overview marks the active project group, its session row, and its overview card, and hands off card clicks.
+  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
+  const activeWidget = page.locator(".bd-projects > div").filter({ hasText: projectName });
+  const activeOther = page.locator(".bd-projects > div").filter({ hasText: otherProject });
+  await expect(activeWidget.locator(".cc-sec .cc-win-ic")).toBeVisible();
+  await expect(activeWidget.locator(".cc-line .cc-win-ic")).toBeVisible();
+  await expect(activeOther.locator(".cc-win-ic")).toHaveCount(0);
+
+  const widgetCard = page.locator('.pj-card[title="example/widget"]');
+  const otherCard = page.locator('.pj-card[title="other/repo"]');
+  await expect(widgetCard.locator(".cc-win-ic")).toBeVisible();
+  await expect(otherCard.locator(".cc-win-ic")).toHaveCount(0);
+
+  await widgetCard.click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "center_open_other").at(-1)?.args.project)).toBe(projectName);
+  await expect(page.locator(".pj-strip")).toHaveCount(0);
+
+  // Closing the detached window clears every icon immediately.
+  await page.evaluate(() => window.__navigation.emit("center-windows", []));
+  await expect(page.locator(".cc-win-ic")).toHaveCount(0);
+
+  // Inside the detached window itself, its own items are not marked as opening elsewhere.
+  const detached = await context.newPage();
+  await openDesktop(detached, false, {
+    center_home: { machines: [], projects, running, needs_you: [] },
+    center_window_alone: { kind: "project", project: projectName },
+    center_open_windows: [{ kind: "project", project: projectName }],
+  }, "project-sample");
+  await expect(detached.locator("body")).toHaveClass(/\bpw\b/);
+  await expect(detached.locator(".cc-win-ic")).toHaveCount(0);
+});

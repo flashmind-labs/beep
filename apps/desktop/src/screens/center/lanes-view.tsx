@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { flushSync } from "react-dom";
 import { Icon } from "../../ui/icons.tsx";
 import { AgentButton, type AgentButtonItem } from "../../parts/review/feedback-view.tsx";
-import { Button, LineRow, onRowKey } from "../../ui/kit.tsx";
+import { Button, LineRow, WindowMark, onRowKey } from "../../ui/kit.tsx";
 import { openMenu, type MenuAction } from "../../ui/menu.tsx";
 import { EASE_IN_OUT, heroCard, motionAllowed, movePlaying, setHeroCard, withMove } from "../../ui/motion.ts";
 import { isMobile, onPhone } from "../../ui/platform.ts";
@@ -29,6 +29,8 @@ export interface BoardCard {
   action: CardAction | null;
   /// True for a session, whose card grows into the session's head.
   session: boolean;
+  /// True when opening the card hands it to an already-open project window.
+  otherWindow?: boolean;
   dim: boolean;
   /// A teammate's card, a shade dimmer than the user's own.
   theirs: boolean;
@@ -88,7 +90,7 @@ function dot(card: BoardCard) {
 export function CardRow({ card }: { card: BoardCard }) {
   const action = card.action;
   const open = card.session ? () => { setHeroCard(null); withMove("open", card.open); } : card.open;
-  return <LineRow events={{ ...card.windowProps?.clicks, ...card.windowProps?.menu }} lead={card.lead} title={card.title} sub={<>{dot(card)}{card.sub}</>} dim={card.dim} rowTitle={card.hint ?? undefined} onOpen={open} onContext={card.menu ?? undefined}
+  return <LineRow events={{ ...card.windowProps?.clicks, ...card.windowProps?.menu }} lead={card.lead} title={card.title} sub={<>{dot(card)}{card.sub}</>} dim={card.dim} otherWindow={card.otherWindow} rowTitle={card.hint ?? undefined} onOpen={open} onContext={card.menu ?? undefined}
     right={action ? <ActionButton action={action} title={card.title}/> : card.foot}/>;
 }
 
@@ -140,7 +142,7 @@ export function Card({ card, open }: { card: BoardCard; open(): void }) {
 
   return <div {...card.windowProps?.clicks} {...card.windowProps?.menu} className={card.theirs ? "bd-card theirs" : "bd-card"} data-card={card.key} role="button" tabIndex={0} title={card.hint ?? undefined} style={style}
     onClick={open} onKeyDown={onRowKey(open)} onContextMenu={card.menu ? event => card.menu?.(event.nativeEvent) : card.windowProps?.menu.onContextMenu}>
-    <b>{card.title}</b>
+    {card.otherWindow ? <em className="cc-win-t"><b>{card.title}</b><WindowMark /></em> : <b>{card.title}</b>}
     <span className="sub">{card.lead}{dot(card)}<span>{card.sub}</span></span>
     {(card.foot || action) && <span className="ft">{card.foot}<span className="sp"/>
       {action && <ActionButton action={action} title={card.title}/>}

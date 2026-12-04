@@ -75,6 +75,17 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 .cc-note .ddot { margin-top: 1px }
 /* A project's swatch: its colour laid down in a few strokes. */
 .pj-swatch { flex: none; width: 14px; height: 12px; border-radius: 2px; background: linear-gradient(172deg, color-mix(in srgb, var(--c) 68%, #fff) 0 22%, var(--c) 22% 47%, color-mix(in srgb, var(--c) 60%, #000) 47% 68%, color-mix(in srgb, var(--c) 84%, #fff) 68% 85%, color-mix(in srgb, var(--c) 48%, #000) 85%) }
+/* Marks an item whose project already has its own window open. */
+.cc-win-ic { flex: none; display: inline-flex; align-items: center; font-style: normal; color: var(--muted) }
+.cc-win-ic svg { display: block }
+.cc-win-t { display: flex; align-items: center; gap: 5px; min-width: 0; font-style: normal }
+.cc-win-t > :is(b, span) { min-width: 0 }
+.cc-chat .cc-win-ic { margin-left: -3px }
+.bd-card > .cc-win-t { align-items: flex-start; justify-content: space-between; gap: 6px }
+.bd-card > .cc-win-t > b { font-weight: 500; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden }
+.bd-card > .cc-win-t > .cc-win-ic { margin-top: 3px }
+.bd-deck .cc-win-ic { margin-left: 6px; vertical-align: -1px }
+.mcard .tl-row .cc-win-ic { margin-left: 5px; vertical-align: -1px }
 .cc-empty { padding: 22px 18px; display: grid; justify-items: center; gap: 8px; text-align: center; font-size: 13px; line-height: 19px; color: var(--muted) }
 .cc-empty b { color: var(--fg); font-size: 14px; font-weight: 500 }
 .cc-empty ol { margin: 0; padding-left: 18px; text-align: left; display: grid; gap: 3px; color: color-mix(in srgb, var(--fg) 86%, transparent) }

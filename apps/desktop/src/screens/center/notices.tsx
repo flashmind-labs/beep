@@ -3,10 +3,10 @@ import { projectWindowProps } from "../../parts/project/projectops.ts";
 import { placeWindowParts } from "../../parts/center/window-root.tsx";
 import { windowHost } from "../../parts/center/window-shell.tsx";
 import { state, type ProjectsArg } from "../../stores/center/state.ts";
-import { mainTarget, type CenterTarget, type ProjectWindowProps } from "../../stores/project/projectwindow.ts";
+import { mainTarget, useOpensInOtherWindow, type CenterTarget, type ProjectWindowProps } from "../../stores/project/projectwindow.ts";
 import { formatAgo, reason } from "../../ui/format.ts";
 import { HarnessIcon, Icon } from "../../ui/icons.tsx";
-import { Button, onRowKey } from "../../ui/kit.tsx";
+import { Button, WindowMark, onRowKey } from "../../ui/kit.tsx";
 import { invoke, listen } from "../../ui/tauri.ts";
 import { commandKey, WINDOWS } from "../../ui/platform.ts";
 import { asks, badge, bellLabel, conflictProject, copies, copyLine, doneLabel, find, fromNote, markRead, noteAgent, noteProject, opens, skillName, subLine, unreadCount, unreadIds, without, type Held, type Note } from "../../stores/center/notices-state.ts";
@@ -44,15 +44,26 @@ function List({ p }: { p: NoticesProps }) {
   };
   return <div className="nt-pop" tabIndex={-1} onKeyDown={keys}><div className="nt-h"><b>Notifications</b>{!!unread && <span>{unread} unread</span>}{!!p.items.length && <Button look="quiet" small onClick={() => p.dismiss(p.items.map(i => i.id))}>Clear</Button>}</div><div className="nt-list" ref={list}>{p.items.length ? p.items.map(i => <Row key={i.id} item={i} p={p} />) : <div className="nt-empty">No notifications</div>}</div></div>;
 }
+function handoffProject(i: Note): string | null {
+  const to = opens(i);
+  if (to === "conflict") return conflictProject(i);
+  if (i.target && typeof i.target === "object" && "projects" in i.target) return i.target.projects.project ?? null;
+  if (to === "session" && i.target && typeof i.target === "object" && "agent" in i.target) {
+    return noteProject(i, sessions, state.home?.projects ?? [], r => placeOf(r)?.main);
+  }
+  return null;
+}
+
 function Row({ item: i, p }: { item: Note; p: NoticesProps }) {
   const over = p.keeping.has(i.id) && !i.done ? "Keeping" : doneLabel(i), why = p.failed.get(i.id), agent = noteAgent(i);
   const project = opens(i) === "conflict" ? conflictProject(i) : opens(i) === "project" && i.target && typeof i.target === "object" && "projects" in i.target ? i.target.projects.project ?? null : null;
+  const otherWindow = useOpensInOtherWindow(handoffProject(i));
   const props = project ? p.windowProps?.(project) ?? null : null;
   const openWindow: MouseEventHandler = event => {
     if (event.target instanceof Element && event.target.closest("button")) return;
     props?.clicks.onClickCapture(event);
   };
-  return <div {...props?.clicks} {...props?.menu} onClickCapture={openWindow} onAuxClick={openWindow} className={`nt-row${i.read ? "" : " unread"}${i.done ? " done" : ""}`} tabIndex={0} data-id={i.id} role="button" onClick={() => p.openItem(i)} onKeyDown={onRowKey(() => p.openItem(i))}><span className="nt-dot" />{agent ? <HarnessIcon agent={agent} className="dmag-ic" /> : <span />}<span className="nt-t"><b>{i.title}</b>{i.html ? <span className="nt-md" dangerouslySetInnerHTML={{ __html: i.html }} /> : i.text && <span>{i.text.split("\n").join(", ")}</span>}<span>{subLine(i, formatAgo(i.at, "since"), p.chatOf(i))}{over && <i className="nt-done">{over}</i>}</span>{asks(i) && <span className="nt-acts"><Button look="primary" small disabled={p.answering.has(i.id)} onClick={e => { e.stopPropagation(); p.answer(i, true); }}>Allow</Button><Button small disabled={p.answering.has(i.id)} onClick={e => { e.stopPropagation(); p.answer(i, false); }}>Deny</Button>{why && <span className="nt-err">{why}</span>}</span>}</span><Button look="quiet" aria-label="Dismiss" title="Dismiss (X)" onClick={e => { e.stopPropagation(); p.dismiss([i.id]); }}><Icon name="close" /></Button></div>;
+  return <div {...props?.clicks} {...props?.menu} onClickCapture={openWindow} onAuxClick={openWindow} className={`nt-row${i.read ? "" : " unread"}${i.done ? " done" : ""}`} tabIndex={0} data-id={i.id} role="button" onClick={() => p.openItem(i)} onKeyDown={onRowKey(() => p.openItem(i))}><span className="nt-dot" />{agent ? <HarnessIcon agent={agent} className="dmag-ic" /> : <span />}<span className="nt-t">{otherWindow ? <em className="cc-win-t"><b>{i.title}</b><WindowMark /></em> : <b>{i.title}</b>}{i.html ? <span className="nt-md" dangerouslySetInnerHTML={{ __html: i.html }} /> : i.text && <span>{i.text.split("\n").join(", ")}</span>}<span>{subLine(i, formatAgo(i.at, "since"), p.chatOf(i))}{over && <i className="nt-done">{over}</i>}</span>{asks(i) && <span className="nt-acts"><Button look="primary" small disabled={p.answering.has(i.id)} onClick={e => { e.stopPropagation(); p.answer(i, true); }}>Allow</Button><Button small disabled={p.answering.has(i.id)} onClick={e => { e.stopPropagation(); p.answer(i, false); }}>Deny</Button>{why && <span className="nt-err">{why}</span>}</span>}</span><Button look="quiet" aria-label="Dismiss" title="Dismiss (X)" onClick={e => { e.stopPropagation(); p.dismiss([i.id]); }}><Icon name="close" /></Button></div>;
 }
 function Skill({ item: i, p }: { item: Note; p: NoticesProps }) {
   const pending = p.keeping.get(i.id), why = p.failed.get(i.id);

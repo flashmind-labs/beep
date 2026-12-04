@@ -14,12 +14,12 @@ import { closeFocusedTab } from "../../parts/session/media.ts";
 import { isCloseKey, isZoomKey } from "../../stores/agentpane/media-state.ts";
 import { isNewKey } from "../../stores/terminals/newkey-state.ts";
 import { allTerms } from "../../parts/center/allterms.ts";
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, listen } from "../../ui/tauri.ts";
 import { initPalette, openPalette } from "./palette.tsx";
 import type { ProjectPaletteScope } from "./palette-rank.ts";
 import { windowRequests } from "../../stores/bar/core.ts";
 import { seed, type CachedViews } from "../../stores/center/cached.ts";
-import { savedWindowSession, windowTitle, type Alone, type CenterTarget } from "../../stores/project/projectwindow.ts";
+import { savedWindowSession, setCurrentWindowAlone, setOpenWindows, windowTitle, type Alone, type CenterTarget } from "../../stores/project/projectwindow.ts";
 import { ensureSessions } from "../../stores/agents/sessions.ts";
 import { sessionVisible } from "../../stores/agents/closing.ts";
 import { mountUsage } from "../../screens/center/usage.tsx";
@@ -31,7 +31,7 @@ import { mountVoice, orbShown } from "../../parts/voice/voice-button.tsx";
 import { state, pagesAccount, keepPagesFile, listsChanged, sessionsChanged, sessionsDue, sessionsOf } from "../../stores/center/state.ts";
 import { draw, homeTab, jump } from "../../screens/center/home.tsx";
 import { openDetachedWindow } from "./views.tsx";
-import { currentLocation, windowAlone, aloneProject, go, goHistory, hasHistory } from "../../parts/center/nav.ts";
+import { currentLocation, windowAlone, aloneProject, go, goHistory, hasHistory, openFromMain } from "../../parts/center/nav.ts";
 import { drawSide, paneOn, projectHere } from "./sidebar.tsx";
 import { openProjects, addProject, openAddMachine } from "../../parts/project/addflow.ts";
 import { openProjectWindow } from "../../parts/project/projectops.ts";
@@ -146,11 +146,13 @@ initPalette({
     sessionsChanged.follow(project => { if (project === null || project === aloneProject()) redraw(); });
   },
   settings: openSettings, providers: () => go("providers"),
-  project: openProjects, projects: () => void openProjects(null), terminals: () => void go("terminals"), timeline: onPhone() ? undefined : () => { if (!isMobile()) void go("timeline"); },
+  project: name => openFromMain({ view: "projects", arg: { project: name } }, name),
+  session: (agent, project) => openFromMain({ view: "pane", arg: { agent } }, project),
+  projects: () => void openProjects(null), terminals: () => void go("terminals"), timeline: onPhone() ? undefined : () => { if (!isMobile()) void go("timeline"); },
   newSession: newAgentHere, newTerminal: openProjectTerminal,
   addProject, joinTeam: onPhone() ? undefined : () => void import("../../screens/project/teamjoin.tsx").then(t => t.openTeamJoin(null)),
   addMachine: openAddMachine, shortcuts: showShortcuts, report: showReport,
-  branches: name => { void go("projects", { project: name, tile: "branches" }); },
+  branches: name => openFromMain({ view: "projects", arg: { project: name, tile: "branches" } }, name),
   openTile: (project, tile) => { void go("projects", { project, tile }); },
   openTerminal: (project, id) => {
     const row = terms.list(project)?.find(t => t.id === id);
@@ -265,8 +267,19 @@ windowRequests.follow(request => {
 type Opening = { alone: null; pending: CenterTarget | null }
   | { alone: Alone; pending: CenterTarget | null; saved: ReturnType<typeof savedWindowSession> };
 
+let windowsFromEvent = false;
+listen<Alone[]>("center-windows", ({ payload }) => {
+  windowsFromEvent = true;
+  setOpenWindows(payload ?? []);
+});
+
 async function readOpening(): Promise<Opening> {
-  const alone = await invoke<Alone | null>("center_window_alone").catch(() => null);
+  const [alone, openWindows] = await Promise.all([
+    invoke<Alone | null>("center_window_alone").catch(() => null),
+    invoke<Alone[]>("center_open_windows").catch(() => []),
+  ]);
+  setCurrentWindowAlone(alone);
+  if (!windowsFromEvent) setOpenWindows(openWindows ?? []);
   if (!alone) { mountNotices(); mountVoice(); }
   document.addEventListener("keydown", onWindowKey);
 

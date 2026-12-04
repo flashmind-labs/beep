@@ -276,7 +276,7 @@ function installNativeBoundary(data: Fixture & { responses: Record<string, unkno
     dictation_mic_enter: "00000000-0000-0000-0000-000000000099",
     dictation_mic_leave: true,
   };
-  const emptyLists = ["list_machines", "agent_hosts", "agent_reviews", "agent_tasks", "agent_artifacts", "agent_running", "agent_editors", "editors", "project_groups", "projects_on_top", "project_sync", "found_projects", "project_syncthing", "notes_list", "terminal_list", "terminals_list", "terminals_all", "dictation_local_models"];
+  const emptyLists = ["list_machines", "agent_hosts", "agent_reviews", "agent_tasks", "agent_artifacts", "agent_running", "agent_editors", "editors", "project_groups", "projects_on_top", "project_sync", "found_projects", "project_syncthing", "notes_list", "terminal_list", "terminals_list", "terminals_all", "dictation_local_models", "center_open_windows"];
   for (const command of emptyLists) answers[command] = [];
   Object.assign(answers, data.responses);
   // `failing` in the responses names commands that fail from the first call, until `allow`.

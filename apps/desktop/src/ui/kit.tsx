@@ -48,15 +48,20 @@ export function SkeletonRows({ widths }: { widths: readonly number[] }) {
   return <div className="dskel-rows">{widths.map(width => <div className="dskel" key={width} style={{ width: `${width}%` }} />)}</div>;
 }
 
+/// Marks a row, card or button that opens in an already-open project window.
+export function WindowMark() {
+  return <i className="cc-win-ic" title="Opens in its window" aria-hidden="true"><Icon name="openWindow" size={12} /></i>;
+}
+
 /// One row of a section: `lead` (a harness or icon), a title over one muted
 /// line, then `right`. A click anywhere opens it. `current` marks the row in hand.
-export function LineRow({ lead, title, sub, right, onOpen, onContext, dim = false, current = false, rowTitle, textTitle, dataKey, events }: {
+export function LineRow({ lead, title, sub, right, onOpen, onContext, dim = false, current = false, otherWindow = false, rowTitle, textTitle, dataKey, events }: {
   lead: ReactNode; title: string; sub: ReactNode; right?: ReactNode; onOpen(): void; onContext?(event: MouseEvent): void;
   events?: Pick<HTMLAttributes<HTMLDivElement>, "onClickCapture" | "onAuxClick" | "onMouseEnter" | "onMouseLeave" | "onContextMenu">;
-  dim?: boolean; current?: boolean; rowTitle?: string; textTitle?: string; dataKey?: string;
+  dim?: boolean; current?: boolean; otherWindow?: boolean; rowTitle?: string; textTitle?: string; dataKey?: string;
 }) {
   return <div data-key={dataKey} className={`cc-row cc-line${lead ? "" : " bare"}`} aria-current={current || undefined} title={rowTitle} style={dim ? { opacity: .55 } : undefined} onClick={onOpen} onContextMenu={onContext ? event => onContext(event.nativeEvent) : undefined} {...events}>
-    {lead}<button type="button" className="t" title={textTitle ?? title}><b>{title}</b><span>{sub}</span></button><span className="r">{right}</span>
+    {lead}<button type="button" className="t" title={textTitle ?? title}>{otherWindow ? <em className="cc-win-t"><b>{title}</b><WindowMark /></em> : <b>{title}</b>}<span>{sub}</span></button><span className="r">{right}</span>
   </div>;
 }
 

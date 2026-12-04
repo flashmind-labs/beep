@@ -21,13 +21,14 @@ import { continueButton, reviewButton } from "../../parts/center/openitems.ts";
 import { loadFound } from "../../parts/project/addflow.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { projectWindowProps } from "../../parts/project/projectops.ts";
+import { useOpenProjectWindows } from "../../stores/project/projectwindow.ts";
 import { HomeAssistant } from "./home-assistant.tsx";
 import { state } from "../../stores/center/state.ts";
 import { go, openFromMain } from "../../parts/center/nav.ts";
 import { formatAgo, linkified, reason } from "../../ui/format.ts";
 import { conflicted, invoke, openUrl } from "../../ui/tauri.ts";
 import { machinesReach } from "../../parts/machines/machine-state.ts";
-import { Button, LineRow, NO_AUTO, Section, SectionHead, EmptyPanel, Spinner, onRowKey } from "../../ui/kit.tsx";
+import { Button, LineRow, NO_AUTO, Section, SectionHead, EmptyPanel, Spinner, WindowMark, onRowKey } from "../../ui/kit.tsx";
 import { useRichHtml } from "../../ui/openui.tsx";
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { Dropdown } from "../../ui/dropdown.tsx";
@@ -58,7 +59,7 @@ function projectColor(project: string | null) {
 const sessionProject = (s: { machine_id: string; cwd: string }, home: HomeView) => projectOf(s, home.projects || [])?.name ?? null;
 
 /// What waits on the user: agents' questions, pull requests, sync conflicts.
-function needsCards(home: HomeView): BoardCard[] {
+function needsCards(home: HomeView, openWindows: ReadonlySet<string>): BoardCard[] {
   const cards: BoardCard[] = [];
 
   for (const need of home.needs_you) {
@@ -67,7 +68,7 @@ function needsCards(home: HomeView): BoardCard[] {
     const asks = home.running?.find(row => row.machine_id === need.machine_id && row.id === need.session);
     const project = asks ? sessionProject(asks, home) : null;
     cards.push({
-      project, color: projectColor(project),
+      project, color: projectColor(project), otherWindow: !!project && openWindows.has(project),
       key: runningKey({ machine_id: need.machine_id, id: need.session }), lane: "needs", session: true,
       lead: <HarnessIcon agent={need.agent} />, title: details.title, sub: [project, details.sub].filter(Boolean).join(" · "), foot: null,
       // A question answered in words, with nothing to allow, is answered in its chat.
@@ -97,8 +98,8 @@ function needsCards(home: HomeView): BoardCard[] {
   for (const project of syncProjects()) {
     const detail = fsync.detail(project), conflicts = conflictList(detail), first = conflicts[0];
     if (!first) continue;
-    const one = conflicts.length === 1, open = () => go("projects", { project, tile: "machines" });
-    cards.push({ windowProps: projectWindowProps(project), key: `${project}:conflicts`, lane: "needs", project, color: projectColor(project), session: false, lead: <span style={{ display: "contents" }}><Icon name="sync" /></span>,
+    const one = conflicts.length === 1, open = () => openFromMain({ view: "projects", arg: { project, tile: "machines" } }, project);
+    cards.push({ windowProps: projectWindowProps(project), key: `${project}:conflicts`, lane: "needs", project, color: projectColor(project), otherWindow: openWindows.has(project), session: false, lead: <span style={{ display: "contents" }}><Icon name="sync" /></span>,
       title: one ? first.path : `${conflicts.length} files have two copies`, sub: one ? conflictSub(project, first, detail?.machines ?? []) : project, foot: null,
       action: { kind: "run", label: "Resolve", primary: false, run: open, windowProps: projectWindowProps(project) }, dim: false, theirs: false, hint: conflicts.map(conflict => conflict.path).join("\n"), open, menu: null });
   }
@@ -108,7 +109,7 @@ function needsCards(home: HomeView): BoardCard[] {
 
 /// Everything that runs but the assistant's chats, the latest first. A `grouped` card says where
 /// it runs and what it does: its step, or the first line of its last reply.
-function runningCards(home: HomeView, assistants: ReadonlySet<string>, grouped: boolean): BoardCard[] {
+function runningCards(home: HomeView, assistants: ReadonlySet<string>, grouped: boolean, openWindows: ReadonlySet<string>): BoardCard[] {
   const projects = home.projects || [];
   return byRecent(visibleRunning(home.running).filter(row => !assistants.has(runningKey(row)))).map(row => {
     const line = runningLineAt(row, projects), work = grouped ? workLine(row) : "";
@@ -116,7 +117,7 @@ function runningCards(home: HomeView, assistants: ReadonlySet<string>, grouped: 
     const status = runningStatus(row, home, !grouped), lane = laneOf(row.status), project = sessionProject(row, home);
     // A finished turn can be closed from its lane's card, so Ready to review empties.
     const close = () => { closeSession(row).catch(error => console.warn("close:", error)); };
-    return { key: runningKey(row), lane, project, color: projectColor(project), session: true, lead: <HarnessIcon agent={row.agent} />,
+    return { key: runningKey(row), lane, project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, lead: <HarnessIcon agent={row.agent} />,
       title, sub, foot: status.foot, action: lane === "review" && !grouped ? { kind: "close", run: close } as const : null, dim: status.waiting, theirs: false, hint: status.why,
       open: () => openFromMain({ view: "pane", arg: { agent: row } }, null),
       menu: event => { void sessionMenu(event, row, s => go("pane", { agent: s })); } };
@@ -124,7 +125,7 @@ function runningCards(home: HomeView, assistants: ReadonlySet<string>, grouped: 
 }
 
 /// Home's board: what waits on the user, then every session once, by its lane.
-function boardCards(home: HomeView, needs: BoardCard[], running: BoardCard[], assistants: ReadonlySet<string>): BoardCard[] {
+function boardCards(home: HomeView, needs: BoardCard[], running: BoardCard[], assistants: ReadonlySet<string>, openWindows: ReadonlySet<string>): BoardCard[] {
   const projects = home.projects || [];
   const shown = new Set(needs.map(card => card.key));
   const cards = [...needs];
@@ -140,7 +141,7 @@ function boardCards(home: HomeView, needs: BoardCard[], running: BoardCard[], as
     if (shown.has(key)) continue;
     const { title, sub } = runningLine(session, projects);
     const project = sessionProject(session, home);
-    cards.push({ key, lane: "done", project, color: projectColor(project), session: true, lead: <HarnessIcon agent={session.agent} />, title, sub, foot: formatAgo(session.last_activity, "since"),
+    cards.push({ key, lane: "done", project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, lead: <HarnessIcon agent={session.agent} />, title, sub, foot: formatAgo(session.last_activity, "since"),
       action: null, dim: false, theirs: false, hint: null, open: () => openFromMain({ view: "pane", arg: { agent: { kind: "agent", ...session } } }, null), menu: null });
   }
 
@@ -158,8 +159,9 @@ const QUEUED_LANES = LANES.filter(({ lane }) => lane !== "needs");
 export function HomeOverview({ home, review }: { home: HomeView; review: boolean }) {
   // The assistant's chats have their own page.
   const assistants = new Set(sessions.filter(isAssistant).map(runningKey));
+  const openWindows = useOpenProjectWindows();
   const invites = useInvites();
-  const cards = boardCards(home, [...invites.map(inviteCard), ...needsCards(home)], runningCards(home, assistants, false), assistants);
+  const cards = boardCards(home, [...invites.map(inviteCard), ...needsCards(home, openWindows)], runningCards(home, assistants, false, openWindows), assistants, openWindows);
   // The review is of the open sessions: the ended ones are in the lanes.
   const queue = cards.filter(card => card.lane === "needs"), lanes = cards.filter(card => card.lane !== "needs" && !(review && card.lane === "done"));
 
@@ -209,7 +211,7 @@ function Review({ cards, rows }: { cards: readonly BoardCard[]; rows: ReadonlyMa
         if (!part.length) return null;
 
         return <Fragment key={stretch}><h5>{title}<span className="n">{part.length}</span></h5>{part.map(card =>
-          <LineRow key={card.key} lead={card.lead} title={card.title} sub="" dim={card.dim} current={card.key === inHand.key} rowTitle={card.hint ?? undefined} onContext={card.menu ?? undefined}
+          <LineRow key={card.key} lead={card.lead} title={card.title} sub="" dim={card.dim} otherWindow={card.otherWindow} current={card.key === inHand.key} rowTitle={card.hint ?? undefined} onContext={card.menu ?? undefined}
             onOpen={() => card.key === inHand.key ? open(card) : setPicked(card.key)} right={<><ProjectTag card={card}/>{card.foot}</>}/>)}</Fragment>;
       })}</div></div>
     </div>
@@ -305,7 +307,7 @@ function Deck({ card, row, done, expanded, toggleExpand, open, step }: { card: B
     </div>
     <div className="bar" aria-hidden><i style={{ width: `${done * 100}%` }}/></div>
     <div className="meta"><ProjectTag card={card}/><span className="bd-deck-end">{row && <LineCounts changes={row.changes}/>}<span>{card.foot}</span></span></div>
-    <b>{expanded ? <button type="button" className="bd-deck-title" onClick={open}>{card.title}</button> : card.title}</b>
+    <b>{expanded ? <button type="button" className="bd-deck-title" onClick={open}>{card.title}{card.otherWindow && <WindowMark />}</button> : <>{card.title}{card.otherWindow && <WindowMark />}</>}</b>
     {row && (expanded ? <ExpandedReply entry={fullReply.entry} fallback={workLine(row)}/> : <div className="reply">{workLine(row)}</div>)}
     {expanded && <div className="bd-deck-foot">
       <span>{fullReply.loading ? <><Spinner/> Loading full reply…</> : row ? `Last reply · ${agentName(row.agent)}` : null}</span>
@@ -371,14 +373,15 @@ const readOrder = (): Order => { try { return ORDERS.find(order => order.id === 
 /// Every project with open sessions as Home lists them, for the Projects page; null when
 /// nothing is open.
 export function OpenProjects({ home }: { home: HomeView }) {
+  const openWindows = useOpenProjectWindows();
   const assistants = new Set(sessions.filter(isAssistant).map(runningKey));
-  const cards = runningCards(home, assistants, true);
-  return cards.length ? <ByProject cards={cards}/> : null;
+  const cards = runningCards(home, assistants, true, openWindows);
+  return cards.length ? <ByProject cards={cards} openWindows={openWindows}/> : null;
 }
 
 /// The open sessions as rows under their projects, in two columns: a project by its latest
 /// session, with the sessions in no project last. A project lists its first `ROWS_SHOWN`.
-function ByProject({ cards }: { cards: readonly BoardCard[] }) {
+function ByProject({ cards, openWindows }: { cards: readonly BoardCard[]; openWindows: ReadonlySet<string> }) {
   const groups = new Map<string | null, BoardCard[]>();
 
   for (const card of cards) {
@@ -392,11 +395,12 @@ function ByProject({ cards }: { cards: readonly BoardCard[] }) {
   return <div className="bd-projects">{boxes.map(([project, rows]) => {
     // A listed project has its colour, and its name opens its page, where the rest of it is.
     const color = rows[0].color, listed = project !== null && color !== null;
+    const inWindow = listed && openWindows.has(project);
     const all = listed ? () => openFromMain({ view: "projects", arg: { project } }, project) : () => go("pane", "agents");
     const title = !listed ? project ?? "Other folders"
-      : <Button look="quiet" small {...projectWindowProps(project).clicks} {...projectWindowProps(project).menu} onClick={all}><span className="pj-swatch" style={{ "--c": color } as CSSProperties}/>{project}</Button>;
+      : <Button look="quiet" small {...projectWindowProps(project).clicks} {...projectWindowProps(project).menu} onClick={all}><span className="pj-swatch" style={{ "--c": color } as CSSProperties}/>{project}{inWindow && <WindowMark />}</Button>;
 
-    return <Section key={project ?? ""} title={title} action={rows.length > ROWS_SHOWN ? <Button look="quiet" small onClick={all}>All {rows.length}</Button> : null}>
+    return <Section key={project ?? ""} title={title} action={rows.length > ROWS_SHOWN ? <Button look="quiet" small onClick={all}>All {rows.length}{inWindow && <WindowMark />}</Button> : null}>
       {rows.slice(0, ROWS_SHOWN).map(card => <CardRow key={card.key} card={{ ...card, color: null }}/>)}
     </Section>;
   })}</div>;

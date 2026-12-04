@@ -4,16 +4,17 @@ import { Icon } from "../../ui/icons.tsx";
 import type { TerminalRow } from "../../stores/terminals/terminal-state.ts";
 import { ALL, byMachine, terminalNote, terminalWhere } from "../../stores/terminals/terminal-list.ts";
 import { allTerms, openTerminals, termMachines } from "../../parts/center/allterms.ts";
-import { openAddMachine, openProjects } from "../../parts/project/addflow.ts";
+import { openAddMachine } from "../../parts/project/addflow.ts";
+import { openFromMain } from "../../parts/center/nav.ts";
 import { projectWindowProps } from "../../parts/project/projectops.ts";
+import { useOpensInOtherWindow } from "../../stores/project/projectwindow.ts";
 import { state } from "../../stores/center/state.ts";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { fsync } from "../../parts/project/sections.ts";
-import { openTile } from "../project/tiles.tsx";
 import { machineCaps, machineDisk, machineDot, machineMemory, machineNow, machineOs, machineProjects, projectsSummary, thisMacRow, type MacRow, type MachineCard, type MachineProject } from "../../parts/machines/machine-state.ts";
 import { showMachineMenu, useThisMac } from "./table.ts";
 import { trafficRows, trafficSummary } from "../../stores/machines/traffic-state.ts";
-import { Button, Chip, SectionHead, type ButtonLook } from "../../ui/kit.tsx";
+import { Button, Chip, SectionHead, WindowMark, type ButtonLook } from "../../ui/kit.tsx";
 import { useBuildCapabilities } from "../../ui/tauri.ts";
 
 /// The machines whose project list is open, for as long as the window lives.
@@ -32,7 +33,8 @@ function Terminal({ terminal, online }: { terminal: TerminalRow; online: boolean
 }
 function Project({ project, compact = false }: { project: MachineProject; compact?: boolean }) {
   const props = projectWindowProps(project.project);
-  return <Button look="plain" className="cc-row tl-row" title={project.title} {...props.clicks} {...props.menu} onClick={() => { openProjects(project.project); openTile("sync"); }}><span className={`ddot${project.off ? " off" : ""}`} /><span className="t">{compact ? project.project : <><b>{project.project}</b><span>{project.meta.join(" · ")}</span></>}</span>{!compact && <span className="r">{project.pct == null ? <span className={`chip${project.chip.wait ? " wait" : ""}`}>{project.chip.text}</span> : <span className="fs-pct"><span className="fs-bar"><i style={{ width: `${project.pct}%` }} /></span>{project.pct}%</span>}</span>}</Button>;
+  const otherWindow = useOpensInOtherWindow(project.project);
+  return <Button look="plain" className="cc-row tl-row" title={project.title} {...props.clicks} {...props.menu} onClick={() => openFromMain({ view: "projects", arg: { project: project.project, tile: "sync" } }, project.project)}><span className={`ddot${project.off ? " off" : ""}`} /><span className="t">{compact ? <>{project.project}{otherWindow && <WindowMark />}</> : <><b>{project.project}</b>{otherWindow && <WindowMark />}<span>{project.meta.join(" · ")}</span></>}</span>{!compact && <span className="r">{project.pct == null ? <span className={`chip${project.chip.wait ? " wait" : ""}`}>{project.chip.text}</span> : <span className="fs-pct"><span className="fs-bar"><i style={{ width: `${project.pct}%` }} /></span>{project.pct}%</span>}</span>}</Button>;
 }
 function Stat({ label, title, bar, low = false, children }: { label: string; title?: string; bar?: number | null; low?: boolean; children: React.ReactNode }) {
   return <div className="mstat" title={title || undefined}><span className="ml">{label}</span>{children}{bar != null && <div className={`mbar${low ? " low" : ""}`}><i style={{ width: `${Math.round(100 * bar)}%` }} /></div>}</div>;

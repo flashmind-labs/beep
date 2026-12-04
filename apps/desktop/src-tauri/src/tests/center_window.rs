@@ -59,6 +59,33 @@ fn a_new_window_steps_past_the_other_project_and_chat_windows() {
 }
 
 #[test]
+fn open_detached_windows_leave_out_the_main_bar_and_closing_window() {
+    let docs = project("docs").label();
+    let site = project("site").label();
+    let chat = Alone::Chat {
+        machine_id: "build-box".into(),
+        session: "chat-one".into(),
+    };
+    let chat_label = chat.label();
+    let open = [
+        LABEL,
+        "bar",
+        site.as_str(),
+        chat_label.as_str(),
+        docs.as_str(),
+    ];
+
+    assert_eq!(
+        alone_windows(open, None),
+        vec![chat.clone(), project("docs"), project("site")]
+    );
+    assert_eq!(
+        alone_windows(open, Some(docs.as_str())),
+        vec![chat, project("site")]
+    );
+}
+
+#[test]
 fn a_page_hears_its_window_state_again_only_when_it_changes() {
     let told = OnScreen::default();
 

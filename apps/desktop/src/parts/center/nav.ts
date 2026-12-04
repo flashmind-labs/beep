@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
 import { invoke } from "../../ui/tauri.ts";
 import type { CenterTarget } from "../../stores/project/projectwindow.ts";
 import { createStore } from "zustand";
-import { mainTarget, type Alone } from "../../stores/project/projectwindow.ts";
+import { mainTarget, setCurrentWindowAlone, type Alone } from "../../stores/project/projectwindow.ts";
 import { state, type Location, type NavigationArgs, type ViewName } from "../../stores/center/state.ts";
 import { pa } from "../../stores/project/barstate.ts";
 import { signal } from "../../ui/signal.ts";
@@ -92,6 +92,7 @@ export let windowAlone: Alone | null = null;
 
 export function setWindowAlone(alone: Alone) {
   windowAlone = alone;
+  setCurrentWindowAlone(alone);
 }
 
 /// The project a project's window shows; null in any other.

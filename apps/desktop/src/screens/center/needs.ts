@@ -2,12 +2,12 @@
 import { conflicted, invoke } from "../../ui/tauri.ts";
 import type { NeedsYou } from "../../stores/center/home-state.ts";
 import { state } from "../../stores/center/state.ts";
-import { go } from "../../parts/center/nav.ts";
+import { openFromMain } from "../../parts/center/nav.ts";
 
 /// Opens the session an agent's question came from, where it is answered.
 export function openAsking(n: NeedsYou) {
   const r = state.home?.running?.find(r => r.machine_id === n.machine_id && r.id === n.session);
-  go("pane", { agent: r || { kind: "agent", machine_id: n.machine_id, machine_name: n.machine_name, id: n.session, agent: n.agent, title: n.title, cwd: "", status: "asking", external: false } });
+  openFromMain({ view: "pane", arg: { agent: r || { kind: "agent", machine_id: n.machine_id, machine_name: n.machine_name, id: n.session, agent: n.agent, title: n.title, cwd: "", status: "asking", external: false } } }, null);
 }
 
 /// Answers an agent's question from Home. A conflict means another device

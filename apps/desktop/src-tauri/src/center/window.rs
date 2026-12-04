@@ -36,6 +36,7 @@ const CASCADE: f64 = 28.0;
 const HIDDEN_EVENT: &str = "center-hidden";
 const SHOWN_EVENT: &str = "center-shown";
 const REOPENED_EVENT: &str = "center-reopened";
+const WINDOWS_EVENT: &str = "center-windows";
 
 /// Where a window opens on the screen under the mouse: at `size`, or
 /// `SHARE` of the screen without one, at least the minimum where the
@@ -192,6 +193,7 @@ fn build<R: Runtime>(
     if alone(label) {
         let window = window.as_ref().window();
         app.run_on_main_thread(move || crate::store::window_session::opened(&window))?;
+        tell_windows(app, None);
     }
     if focus {
         window.set_focus()?;
@@ -239,6 +241,9 @@ pub(crate) fn focus_open<R: Runtime>(app: &AppHandle<R>, label: &str) -> Result<
 /// False for any other window, which closes.
 pub(crate) fn hide_on_close<R: Runtime>(window: &Window<R>) -> bool {
     if window.label() != LABEL {
+        if alone(window.label()) {
+            tell_windows(window.app_handle(), Some(window.label()));
+        }
         return false;
     }
 
@@ -418,6 +423,33 @@ pub fn center_window_material(window: WebviewWindow, material: WindowMaterial) -
 #[tauri::command]
 pub fn center_window_alone(window: WebviewWindow) -> Option<Alone> {
     Alone::of(window.label())
+}
+
+/// The detached project and chat windows open right now.
+#[tauri::command]
+pub fn center_open_windows(app: AppHandle) -> Vec<Alone> {
+    let labels: Vec<String> = app.webview_windows().into_keys().collect();
+    alone_windows(labels.iter().map(String::as_str), None)
+}
+
+/// The detached project and chat windows in `open`, leaving out `closing`.
+fn alone_windows<'a>(open: impl IntoIterator<Item = &'a str>, closing: Option<&str>) -> Vec<Alone> {
+    let mut list: Vec<Alone> = open
+        .into_iter()
+        .filter(|label| Some(*label) != closing)
+        .filter_map(Alone::of)
+        .collect();
+    list.sort_by_cached_key(Alone::label);
+    list
+}
+
+/// Tells every window which detached project and chat windows are open.
+fn tell_windows<R: Runtime>(app: &AppHandle<R>, closing: Option<&str>) {
+    let labels: Vec<String> = app.webview_windows().into_keys().collect();
+    let open = alone_windows(labels.iter().map(String::as_str), closing);
+    if let Err(e) = app.emit(WINDOWS_EVENT, open) {
+        log::warn!("telling windows which detached windows are open: {e}");
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -697,10 +729,11 @@ pub(crate) fn forget<R: Runtime>(app: &AppHandle<R>, label: &str) {
     }
 
     // The next project window opens at the size this one had.
-    if alone(label)
-        && let Some(prefs) = app.try_state::<Prefs>()
-    {
-        prefs.save();
+    if alone(label) {
+        if let Some(prefs) = app.try_state::<Prefs>() {
+            prefs.save();
+        }
+        tell_windows(app, Some(label));
     }
 
     #[cfg(target_os = "macos")]
