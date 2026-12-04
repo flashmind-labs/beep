@@ -226,7 +226,10 @@ def release(root: Path, releases: list[tuple[App, Version]], urls: list[str]):
     for index, url in enumerate(urls, 1):
         print(f"Publishing main and {len(tags)} tags to destination {index}/{len(urls)}", flush=True)
         try:
-            git(root, "push", "--atomic", url, f"{release_commit}:refs/heads/main", *[f"refs/tags/{tag}" for tag in tags])
+            git(root, "push", url, f"{release_commit}:refs/heads/main")
+            # GitHub starts no workflow for a push carrying more than three tags.
+            for tag in tags:
+                git(root, "push", url, f"refs/tags/{tag}")
         except ValueError:
             print("The release commit and tags are preserved. Retry publishing the same tags; do not bump again.", file=sys.stderr)
             raise
