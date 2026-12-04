@@ -62,7 +62,10 @@ function AgentAttachments() {
   // A picture just attached lands as a tile above the field; other files on their way are chips in the batch.
   const state = currentMentions(), chips = MN.uploads.filter(upload => !MN.reveals.some(reveal => reveal.file === upload.file));
   return <>{uploaded > 0 && <ProgressBar pct={uploaded} label={`Uploading to ${machine}`} />}
-    {MN.reveals.length > 0 && <div className="uptiles">{MN.reveals.map(reveal => <UploadTile key={reveal.id} reveal={reveal} upload={MN.uploads.find(upload => upload.file === reveal.file) ?? null} cancel={cancelUpload} landed={() => endReveal(state, reveal)} />)}</div>}
+    {MN.reveals.length > 0 && <div className="uptiles">{MN.reveals.map(reveal => {
+      const upload = MN.uploads.find(up => up.file === reveal.file) ?? null;
+      return <UploadTile key={reveal.id} reveal={reveal} upload={upload} cancel={upload && (() => cancelUpload(upload))} landed={() => endReveal(state, reveal)} />;
+    })}</div>}
     <AttachmentBatch count={AG.att.length + loose.length + chips.length}>{AG.att.map((image, i) => <span className="att" key={identity(image)}><ImagePreview images={previewsOf(AG.att)} index={i} listed /><RemoveChip name={image.name} data="data-agatt" index={i} remove={() => removeImage(i)} /></span>)}
     {MN.paths.map((path, i) => {
       if (AG.att.some(image => image.original === path)) return null;

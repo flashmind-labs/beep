@@ -81,6 +81,9 @@ for (const typed of ["Inspect the attachment", ""]) test(`project composer submi
   await page.getByRole("menu", { name: "Folder" }).getByRole("menuitem", { name: "New worktree" }).click();
   await form.locator('input[type="file"]').setInputFiles({ name: "example.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") });
   await expect(form.locator(".attachment-count")).toHaveText("1 file");
+  // The picture lands above the field, then leaves its chip.
+  await expect(form.locator(".uptile")).toHaveCount(1);
+  await expect(form.locator(".uptile")).toHaveCount(0);
   const input = form.getByRole("textbox", { name: "Task for a coding agent" });
   await input.fill(typed);
   await input.press("Enter");

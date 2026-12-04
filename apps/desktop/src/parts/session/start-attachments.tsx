@@ -11,12 +11,21 @@ import { FilePicker } from "./file-picker.tsx";
 import type { StartComposer } from "./start-composer.tsx";
 import { StartFiles, type PendingFile } from "../../stores/agents/start-files.ts";
 import { ProgressBar, Spinner } from "../../ui/kit.tsx";
+import type { Reveal } from "../../stores/agents/mentions.ts";
+import { stillImages } from "./upload-reveal.ts";
+import { UploadTile } from "./upload-tile.tsx";
 import { identity } from "../../ui/parts.tsx";
 
-function StartAttachmentChips({ images, files, progress, remove }: { images: Attached[]; files: PendingFile[]; progress: { size: number; done: number } | null; remove(kind: "image" | "file", index: number): void }) {
+function StartAttachmentChips({ images, files, reveals, progress, remove, landed }: { images: Attached[]; files: PendingFile[]; reveals: Reveal[]; progress: { size: number; done: number } | null; remove(kind: "image" | "file", index: number): void; landed(reveal: Reveal): void }) {
   const loose = (file: File) => !images.some(image => image.original === file);
   const uploaded = progress?.size ? Math.round(progress.done / progress.size * 100) : 0;
   return <>{progress && <ProgressBar pct={uploaded} label="Uploading" />}
+    {reveals.length > 0 && <div className="uptiles">{reveals.map(reveal => {
+      // A picture waits for its upload only once it has a machine to go to.
+      const at = files.findIndex(entry => entry.file === reveal.file), entry = files[at];
+      const upload = entry?.at && !entry.path && !entry.error ? { done: entry.done, size: entry.file.size } : null;
+      return <UploadTile key={reveal.id} reveal={reveal} upload={upload} cancel={upload && (() => remove("file", at))} landed={() => landed(reveal)} />;
+    })}</div>}
     <AttachmentBatch count={images.length + files.filter(({ file }) => loose(file)).length}>{images.map((image, i) => <span className="att" key={identity(image)}><ImagePreview images={previewsOf(images)} index={i} listed /><RemoveChip name={image.name} data="data-startimage" index={i} remove={() => remove("image", i)} /></span>)}
     {files.map((entry, i) => loose(entry.file) && <span className="att" key={identity(entry)} title={entry.error ?? undefined}><LocalFile entry={entry} /><RemoveChip name={entry.file.name || "file"} data="data-startfile" index={i} remove={() => remove("file", i)} /></span>)}</AttachmentBatch></>;
 }
@@ -30,6 +39,8 @@ function LocalFile({ entry: { file, at, path, done, error, started } }: { entry:
 
 export function startAttachments(c: StartComposer, error: (text: string) => void, changed: () => void) {
   const images: Attached[] = [];
+  // The pictures landing above the field; with Reduce Motion their chips count the bytes instead.
+  let reveals: Reveal[] = [];
   const files = new StartFiles(() => draw(), error);
   let reading = 0, starting = false, stashing = false;
   const locked = () => starting || stashing;
@@ -41,13 +52,18 @@ export function startAttachments(c: StartComposer, error: (text: string) => void
       const at = files.pending.findIndex(entry => entry.file === image.original);
       if (at >= 0) files.remove(at);
     } else files.remove(index);
+    reveals = reveals.filter(reveal => files.pending.some(entry => entry.file === reveal.file));
     draw();
     c.input.focus();
   };
   const draw = () => {
-    c.update({ attachmentView: images.length || files.pending.length
-      ? <StartAttachmentChips images={[...images]} files={[...files.pending]} progress={files.progress} remove={remove} />
+    c.update({ attachmentView: images.length || files.pending.length || reveals.length
+      ? <StartAttachmentChips images={[...images]} files={[...files.pending]} reveals={reveals} progress={files.progress} remove={remove} landed={landed} />
       : null });
+  };
+  const landed = (reveal: Reveal) => {
+    reveals = reveals.filter(r => r !== reveal);
+    draw();
   };
   const add = (input: PastedFiles) => {
     if (locked()) return Promise.resolve();
@@ -58,6 +74,7 @@ export function startAttachments(c: StartComposer, error: (text: string) => void
     serial = serial.then(async () => {
       const dropped = await input;
       if (!field.isConnected || !dropped.length) return;
+      if (!stillImages()) reveals = [...reveals, ...dropped.filter(file => file.type.startsWith("image/")).map(file => ({ id: crypto.randomUUID(), file }))];
       files.add(dropped);
       for (const file of dropped) if (file.type.startsWith("image/") && files.pending.some(entry => entry.file === file)) await attachPreview(images, file, file);
       draw();
@@ -83,9 +100,9 @@ export function startAttachments(c: StartComposer, error: (text: string) => void
     get count() { return images.length + files.pending.length; },
     setBusy(value: boolean) { starting = value; drawPicker(); },
     /// After a start: the agent reads the uploaded files, so they stay.
-    clear() { images.length = 0; files.forget(); draw(); },
+    clear() { images.length = 0; reveals = []; files.forget(); draw(); },
     /// The draft is abandoned: its uploads are deleted.
-    discard() { images.length = 0; files.discardAll(); draw(); },
+    discard() { images.length = 0; reveals = []; files.discardAll(); draw(); },
     bindStash(project: () => string | null) {
       bindPromptStash(c.input, {
         canUse: () => !starting,
@@ -99,7 +116,7 @@ export function startAttachments(c: StartComposer, error: (text: string) => void
           if (reading) throw new Error("Wait for the attachments to finish loading");
           return { text: draftText(c.input.value), images: images.filter(image => image.original === null).map(({ name, mime, size, data }) => ({ name, mime, size, data })), paths: [], files: await Promise.all(files.pending.map(async ({ file }) => ({ name: file.name, mime: file.type, size: file.size, data: await fileBase64(file) }))) };
         },
-        clear: () => { c.setText(""); images.length = 0; files.discardAll(); draw(); c.input.dispatchEvent(new Event("input", { bubbles: true })); },
+        clear: () => { c.setText(""); images.length = 0; reveals = []; files.discardAll(); draw(); c.input.dispatchEvent(new Event("input", { bubbles: true })); },
         prepare: async message => {
           const restoredFiles = message.files.map(stashFile);
           message.images.forEach(stashFile);
