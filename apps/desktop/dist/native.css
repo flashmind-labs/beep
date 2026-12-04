@@ -562,7 +562,7 @@ body:not(.mobile) .ap-sheet .ap-remote summary, body:not(.mobile) .ap-sync summa
 /* A project board's pixel-art horizon floor (src/ui/painted-art.tsx): anchored to the card's
    bottom edge behind the board and floating composer, dimming smoothly as active cards arrive. */
 body:not(.mobile) .cc-box:has(.horizon-art) { position: relative; isolation: isolate }
-body:not(.mobile) .cc-view.split:has(> .horizon-art) > .pj-strip { position: relative; z-index: 2; border-radius: calc(var(--radius) + 2px); background: color-mix(in srgb, var(--surface) max(82%, var(--glass-solid)), transparent) }
+body:not(.mobile) .cc-view.split:has(> .horizon-art) > .pj-strip { position: relative; z-index: 2 }
 body:not(.mobile) .cc-view.split:has(> .horizon-art) > .pj-board { position: relative; z-index: 1 }
 body:not(.mobile) .cc-box:has(.horizon-art) > .cc-pjc { position: relative; z-index: 3 }
 body:not(.mobile) .cc-box:has(.horizon-art) > .cc-pjc .box { border-radius: calc(var(--radius) + 6px) }
