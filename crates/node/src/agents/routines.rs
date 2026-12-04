@@ -7,7 +7,7 @@ use crate::{fs::note, lock};
 use beep_proto::node::agent::RoutineView;
 use beep_proto::node::events::Topic;
 use beep_proto::{RoutineId, SessionId};
-use chrono::{DateTime, Local, TimeZone};
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use croner::{
     Cron,
     parser::{CronParser, Seconds, Year},
@@ -38,6 +38,8 @@ pub(crate) enum Schedule {
     Every(Duration),
     /// At the times a 5-field cron expression names, in local time.
     Cron(String),
+    /// Once, at these Unix seconds; the routine is dropped when it runs.
+    At(u64),
 }
 
 /// The longest interval of an `every` schedule.
@@ -56,10 +58,17 @@ fn parser(text: &str) -> Result<Cron, croner::errors::CronError> {
 }
 
 impl Schedule {
-    /// The schedule `every` or `cron` asks for; exactly one is given.
-    pub(crate) fn parse(every: Option<&str>, cron: Option<&str>) -> Result<Self, String> {
-        match (every, cron) {
-            (Some(every), None) => {
+    /// The schedule `every`, `cron` or `at` asks for; exactly one is given.
+    /// `once` keeps only the next time of `every` or `cron`.
+    pub(crate) fn parse(
+        every: Option<&str>,
+        cron: Option<&str>,
+        at: Option<&str>,
+        once: bool,
+        now: DateTime<Local>,
+    ) -> Result<Self, String> {
+        let schedule = match (every, cron, at) {
+            (Some(every), None, None) => {
                 let every = humantime::parse_duration(every.trim())
                     .map_err(|e| format!("every does not fit: {e}"))?;
 
@@ -67,20 +76,58 @@ impl Schedule {
                     return Err("every is between 1m and 366d.".to_owned());
                 }
 
-                Ok(Self::Every(Duration::from_secs(every.as_secs())))
+                Self::Every(Duration::from_secs(every.as_secs()))
             }
-            (None, Some(cron)) => {
+            (None, Some(cron), None) => {
                 let cron = cron.trim();
                 let parsed = parser(cron).map_err(|e| format!("cron does not fit: {e}"))?;
 
-                if parsed.find_next_occurrence(&Local::now(), false).is_err() {
+                if parsed.find_next_occurrence(&now, false).is_err() {
                     return Err("cron never runs.".to_owned());
                 }
 
-                Ok(Self::Cron(cron.to_owned()))
+                Self::Cron(cron.to_owned())
             }
-            _ => Err("Give exactly one of every and cron.".to_owned()),
+            (None, None, Some(at)) => return Self::at(at.trim(), now),
+            _ => return Err("Give exactly one of every, cron and at.".to_owned()),
+        };
+
+        Ok(if once {
+            Self::At(schedule.next_after(now))
+        } else {
+            schedule
+        })
+    }
+
+    /// A local time such as `2026-12-05 14:30`, or RFC 3339, within `MAX_EVERY`.
+    fn at(text: &str, now: DateTime<Local>) -> Result<Self, String> {
+        let at = DateTime::parse_from_rfc3339(text)
+            .map(|at| at.timestamp())
+            .or_else(|_| {
+                [
+                    "%Y-%m-%d %H:%M",
+                    "%Y-%m-%dT%H:%M",
+                    "%Y-%m-%d %H:%M:%S",
+                    "%Y-%m-%dT%H:%M:%S",
+                ]
+                .iter()
+                .find_map(|format| NaiveDateTime::parse_from_str(text, format).ok())
+                .and_then(|at| Local.from_local_datetime(&at).earliest())
+                .map(|at| at.timestamp())
+                .ok_or("at is a local time such as 2026-12-05 14:30.")
+            })?;
+        let ahead = at.saturating_sub(now.timestamp());
+
+        if ahead <= 0 {
+            return Err("at is in the past.".to_owned());
         }
+        if ahead.unsigned_abs() > MAX_EVERY.as_secs() {
+            return Err("at is within 366d.".to_owned());
+        }
+
+        u64::try_from(at)
+            .map(Self::At)
+            .map_err(|_| "at is in the past.".to_owned())
     }
 
     /// Unix seconds of the next run after `now`.
@@ -95,6 +142,7 @@ impl Schedule {
                 .and_then(|next| u64::try_from(next.timestamp()).ok())
                 // A stored expression that no longer works runs daily.
                 .unwrap_or_else(|| at.saturating_add(24 * 60 * 60)),
+            Self::At(once) => *once,
         }
     }
 }
@@ -104,6 +152,13 @@ impl fmt::Display for Schedule {
         match self {
             Self::Every(every) => write!(f, "every {}", humantime::format_duration(*every)),
             Self::Cron(cron) => write!(f, "cron {cron}"),
+            Self::At(at) => match i64::try_from(*at)
+                .ok()
+                .and_then(|at| Local.timestamp_opt(at, 0).single())
+            {
+                Some(at) => write!(f, "once at {}", at.format("%Y-%m-%d %H:%M")),
+                None => write!(f, "once"),
+            },
         }
     }
 }
@@ -233,10 +288,16 @@ impl Routines {
         });
     }
 
-    /// Moves routine `id` to its next run after `now`; whether it is still kept.
+    /// Moves routine `id` to its next run after `now`, or drops it when it
+    /// runs once; whether it was still kept.
     pub(crate) fn fired(&self, id: &RoutineId, now: DateTime<Local>) -> bool {
         self.change(|kept| {
-            let routine = kept.iter_mut().find(|routine| routine.id == *id)?;
+            let at = kept.iter().position(|routine| routine.id == *id)?;
+
+            if let Schedule::At(_) = kept[at].schedule {
+                return Some(kept.remove(at).session);
+            }
+            let routine = &mut kept[at];
             routine.due_at = routine.schedule.next_after(now);
 
             Some(routine.session.clone())

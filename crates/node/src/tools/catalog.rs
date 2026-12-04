@@ -372,11 +372,14 @@ fn beep() -> Vec<Value> {
             "prompt": Desc("What this chat is told when the routine runs; create only"),
             "every": Desc("Interval such as 5h, 90m or 2d; create only, exclusive with cron"),
             "cron": Desc("5-field cron in the machine's local time, such as 0 9 * * mon; create only"),
+            "at": Desc("Local time such as 2026-12-05 14:30; runs once"),
+            "once": Bool,
             "id": Desc("The routine to cancel"),
-        }, "Schedule a prompt for this chat: create runs it every interval or at cron times, \
-            on this machine while the chat lives here (it reopens the chat if needed and does not \
-            follow a move); list and cancel manage them. Routines survive restarts; a run missed \
-            while the machine was off happens once at start." },
+        }, "Schedule a prompt for this chat: create runs it every interval, at cron times or \
+            once (at, or once with every or cron), on this machine while the chat lives here (it \
+            reopens the chat if needed and does not follow a move); list and cancel manage them. \
+            Routines survive restarts; a run missed while the machine was off happens once at \
+            start." },
         spec! { "team_join", OpenAct("Join a team"), ["ticket"], {
             "ticket": Desc("The beepteam1 invite code"),
             "machine": Machine,

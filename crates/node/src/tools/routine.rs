@@ -26,6 +26,9 @@ struct RoutineArgs {
     prompt: Option<String>,
     every: Option<String>,
     cron: Option<String>,
+    at: Option<String>,
+    #[serde(default)]
+    once: bool,
     id: Option<String>,
 }
 
@@ -58,13 +61,20 @@ fn run(node: &Node, request: &Request) -> Result<Reply, String> {
             if prompt.is_empty() || prompt.chars().count() > MAX_PROMPT {
                 return Err(format!("Give a prompt of 1 to {MAX_PROMPT} characters."));
             }
-            let schedule = Schedule::parse(args.every.as_deref(), args.cron.as_deref())?;
+            let now = Local::now();
+            let schedule = Schedule::parse(
+                args.every.as_deref(),
+                args.cron.as_deref(),
+                args.at.as_deref(),
+                args.once,
+                now,
+            )?;
             agents.routines.create(Routine::new(
                 session.clone(),
                 caller.agent.clone(),
                 prompt.to_owned(),
                 schedule,
-                Local::now(),
+                now,
             ))?;
         }
         Action::Cancel => {

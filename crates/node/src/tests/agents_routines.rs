@@ -166,9 +166,10 @@ async fn routines_survive_a_restart_and_a_missed_run_fires_once() {
 
 #[test]
 fn a_cron_schedule_runs_at_the_next_local_time() {
-    let schedule = Schedule::parse(None, Some("0 9 * * mon")).expect("it parses");
     // A Wednesday.
     let now = Local.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap();
+    let parse = |every, cron, at| Schedule::parse(every, cron, at, false, now);
+    let schedule = parse(None, Some("0 9 * * mon"), None).expect("it parses");
     let next = schedule.next_after(now);
     let next = Local
         .timestamp_opt(i64::try_from(next).unwrap(), 0)
@@ -176,11 +177,63 @@ fn a_cron_schedule_runs_at_the_next_local_time() {
 
     assert_eq!(next.weekday(), Weekday::Mon);
     assert_eq!((next.hour(), next.minute()), (9, 0));
-    assert!(Schedule::parse(Some("30s"), None).is_err());
-    assert!(Schedule::parse(Some("400d"), None).is_err());
-    assert!(Schedule::parse(None, Some("* * * * * *")).is_err());
-    assert!(Schedule::parse(None, Some("0 0 30 2 *")).is_err());
-    assert!(Schedule::parse(Some("5h"), Some("0 9 * * *")).is_err());
+    assert!(parse(Some("30s"), None, None).is_err());
+    assert!(parse(Some("400d"), None, None).is_err());
+    assert!(parse(None, Some("* * * * * *"), None).is_err());
+    assert!(parse(None, Some("0 0 30 2 *"), None).is_err());
+    assert!(parse(Some("5h"), Some("0 9 * * *"), None).is_err());
+    assert!(parse(Some("5h"), None, Some("2026-12-03 09:00")).is_err());
+}
+
+#[test]
+fn a_once_schedule_keeps_only_its_next_time() {
+    let now = Local.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap();
+    let at = |text| Schedule::parse(None, None, Some(text), false, now);
+    let tomorrow = Local.with_ymd_and_hms(2026, 12, 3, 9, 30, 0).unwrap();
+    let tomorrow = u64::try_from(tomorrow.timestamp()).unwrap();
+
+    assert_eq!(at("2026-12-03 09:30"), Ok(Schedule::At(tomorrow)));
+    assert_eq!(at("2026-12-03T09:30:00"), Ok(Schedule::At(tomorrow)));
+    assert!(at("2026-12-02 11:00").is_err());
+    assert!(at("2028-01-01 09:00").is_err());
+    assert!(at("tomorrow").is_err());
+
+    let once = Schedule::parse(Some("90m"), None, None, true, now).expect("it parses");
+    let start = u64::try_from(now.timestamp()).unwrap();
+    assert_eq!(once, Schedule::At(start + 90 * 60));
+    assert_eq!(once.next_after(now), start + 90 * 60);
+
+    let once = Schedule::parse(None, Some("30 9 * * *"), None, true, now).expect("it parses");
+    assert_eq!(once, Schedule::At(tomorrow));
+    assert!(once.to_string().starts_with("once at 2026-12-03 09:30"));
+}
+
+#[test]
+fn a_once_routine_is_dropped_when_it_runs() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let routines = Routines::open(Some(dir.path()), crate::events::Hub::default());
+    let session = SessionId::new("held-1");
+    let now = Local::now();
+    let at = u64::try_from(now.timestamp()).unwrap();
+    routines
+        .create(Routine {
+            id: RoutineId::new("once"),
+            session: session.clone(),
+            agent: "fake".to_owned(),
+            prompt: "remind".to_owned(),
+            schedule: Schedule::At(at - 5),
+            due_at: at - 5,
+            created_at: 0,
+        })
+        .unwrap();
+    drop(routines);
+
+    let routines = Routines::open(Some(dir.path()), crate::events::Hub::default());
+    let due = routines.due(now);
+    assert_eq!(due.len(), 1);
+    assert!(routines.fired(&due[0].id, now));
+    assert!(routines.of(&session).is_empty());
+    assert!(!routines.fired(&due[0].id, now));
 }
 
 #[tokio::test]
