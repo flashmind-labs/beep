@@ -4,6 +4,9 @@
 use std::io;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
+/// The buffer capacity kept between lines; a longer line frees the rest.
+const KEEP_CAPACITY: usize = 64 * 1024;
+
 /// The longest message read from an agent; a longer one is dropped.
 pub(crate) const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 
@@ -71,6 +74,7 @@ impl<R: AsyncBufRead + Unpin> LineReader<R> {
         }
 
         let mut text = String::from_utf8_lossy(&self.line).into_owned();
+        self.line.shrink_to(KEEP_CAPACITY);
 
         if text.ends_with('\r') {
             text.pop();
