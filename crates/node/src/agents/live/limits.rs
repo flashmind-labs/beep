@@ -28,6 +28,9 @@ pub(super) const CLAUDE_RATE_LIMIT: &str = "_claude/rateLimit";
 /// The `_meta` key codex_direct forwards Codex's `account/rateLimits/updated`
 /// notifications under, in a `usage_update`.
 pub(super) const CODEX_RATE_LIMIT: &str = "_codex/rateLimits";
+/// The `_meta` key flsh sets on a thought chunk that is a status line, such
+/// as a retry after the model's stream broke, rather than thinking.
+pub(super) const FLSH_NOTICE: &str = "flsh/notice";
 
 /// The most background tasks kept.
 pub(super) const MAX_TASKS: usize = 20;

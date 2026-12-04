@@ -4,8 +4,8 @@ use super::{
     Live, OpenThought, TurnFiles, TurnMade, TurnWorktrees,
     content::{cut, image_picture, push_cut, replayed, thought_line},
     limits::{
-        ARTIFACT_TOOL, EDIT_KINDS, MAX_COMMANDS, MAX_COMPACTIONS, MAX_DESCRIPTION, MAX_ENTRY,
-        MAX_LAST_MESSAGE, MAX_LINE, MAX_PLAN, MAX_THOUGHT,
+        ARTIFACT_TOOL, EDIT_KINDS, FLSH_NOTICE, MAX_COMMANDS, MAX_COMPACTIONS, MAX_DESCRIPTION,
+        MAX_ENTRY, MAX_LAST_MESSAGE, MAX_LINE, MAX_PLAN, MAX_THOUGHT,
     },
     state::ToolCall,
 };
@@ -95,6 +95,18 @@ impl Live {
                         }
                     }
                     _ => {}
+                }
+            }
+            SessionUpdate::AgentThoughtChunk(chunk)
+                if chunk
+                    .meta
+                    .as_ref()
+                    .is_some_and(|meta| meta.get(FLSH_NOTICE) == Some(&Value::Bool(true))) =>
+            {
+                if let ContentBlock::Text(text) = &chunk.content {
+                    self.push(EntryKind::Other, &text.text);
+                    self.info.state.summary = cut(&text.text, MAX_LINE);
+                    self.active_at = Some(now);
                 }
             }
             SessionUpdate::AgentThoughtChunk(chunk) => self.thought_chunk(&chunk.content, now),

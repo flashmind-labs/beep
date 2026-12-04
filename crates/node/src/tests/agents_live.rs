@@ -96,6 +96,39 @@ fn a_thought_is_an_entry_that_says_how_long_it_took() {
 }
 
 #[test]
+fn a_flsh_notice_is_its_own_line_between_thoughts() {
+    let mut live = live();
+    live.prompted("fix it");
+    let start = Instant::now();
+    live.apply_at(&thought("Looking."), start);
+    let retry = "LLM provider stream error (502): Network connection lost. Retrying in 2s (1/10).";
+    live.apply_at(
+        &update(json!({"sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": retry},
+            "_meta": {FLSH_NOTICE: true}})),
+        start + Duration::from_secs(300),
+    );
+    assert_eq!(live.info.state.summary, retry);
+    live.apply_at(&thought("Again."), start + Duration::from_secs(302));
+    live.end_thought(start + Duration::from_secs(303));
+    let (entries, _) = live.transcript(10);
+    let kinds: Vec<_> = entries.iter().map(|entry| entry.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            EntryKind::User,
+            EntryKind::Thought,
+            EntryKind::Other,
+            EntryKind::Thought
+        ]
+    );
+    assert_eq!(entries[1].text, "Looking.");
+    assert_eq!(entries[2].text, retry);
+    assert_eq!(entries[3].text, "Again.");
+    assert_eq!(entries[3].ms, Some(3_000), "timed from the notice");
+}
+
+#[test]
 fn real_agents_thought_chunks_join_into_one_entry() {
     let mut live = live();
     live.prompted("is 391 prime?");
