@@ -81,10 +81,15 @@ for (const typed of ["Inspect the attachment", ""]) test(`project composer submi
   await page.getByRole("menu", { name: "Folder" }).getByRole("menuitem", { name: "New worktree" }).click();
   await form.locator('input[type="file"]').setInputFiles({ name: "example.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") });
   await expect(form.locator(".attachment-count")).toHaveText("1 file");
-  // The picture lands above the field, then leaves its chip.
-  await expect(form.locator(".uptile")).toHaveCount(1);
-  await expect(form.locator(".uptile")).toHaveCount(0);
+  // The picture lands above the field at its top-left corner, then leaves its chip there.
   const input = form.getByRole("textbox", { name: "Task for a coding agent" });
+  const tile = form.locator(".uptile");
+  await expect(tile).toHaveCount(1);
+  const [tileBox, inputBox] = await Promise.all([tile.boundingBox(), input.boundingBox()]);
+  expect(tileBox && inputBox && tileBox.y + tileBox.height <= inputBox.y && Math.abs(tileBox.x - inputBox.x) <= 2).toBe(true);
+  await expect(tile).toHaveCount(0);
+  const [countBox, afterInputBox] = await Promise.all([form.locator(".attachment-count").boundingBox(), input.boundingBox()]);
+  expect(countBox && afterInputBox && countBox.y + countBox.height <= afterInputBox.y && Math.abs(countBox.x - afterInputBox.x) <= 2).toBe(true);
   await input.fill(typed);
   await input.press("Enter");
   await expect.poll(async () => (await calls(page, "agent_begin")).length).toBe(1);
