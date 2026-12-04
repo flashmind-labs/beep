@@ -288,13 +288,13 @@ impl Store {
         replay: Vec<beep_proto::node::agent::Entry>,
     ) -> Result<u64> {
         let kept = self.transcripts.clone();
-        Ok(spawn_blocking(move || {
+        spawn_blocking(move || {
             kept.with(&path, |digest| {
                 transcript::prefix_len(&digest.entries, &replay).map(|len| len as u64)
             })
         })
         .await??
-        .context("the replay is not in the native transcript")?)
+        .context("the replay is not in the native transcript")
     }
 
     pub(crate) async fn page(
