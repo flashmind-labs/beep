@@ -16,8 +16,9 @@ use toml_edit::{DocumentMut, Item, Table, value};
 
 /// The variables that set Cargo's compiler wrapper.
 const VARIABLES: [&str; 2] = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"];
-/// Made in the kache folder once the wrapper was written, so a line the
-/// user deletes later stays deleted.
+/// Made in the kache folder once the wrapper was written, holding the path
+/// written. A line the user deletes later stays deleted, and a user's kache
+/// Beep pointed Cargo at stays Beep's to update.
 const MARKER: &str = "configured";
 /// The largest Cargo config read.
 const MAX_CONFIG: u64 = 1024 * 1024;
@@ -27,7 +28,8 @@ const MAX_CONFIG: u64 = 1024 * 1024;
 enum Wrapper {
     /// Nothing.
     Unset,
-    /// A path inside Beep's kache folder, which Beep may update.
+    /// A path inside Beep's kache folder, or the one Beep last wrote, which
+    /// Beep may update.
     Beep,
     /// The user's choice, or a setting that may hold one (an `include`).
     Theirs,
@@ -80,16 +82,21 @@ pub(super) fn configure(kache: &Path, parent: &Path) -> Result<()> {
     };
 
     let marker = parent.join(MARKER);
-    let marked = marker.is_file();
+    let written = fs::read_to_string(&marker).ok();
+    let owned = Owned {
+        parent,
+        written: written.as_deref(),
+    };
 
-    match edit(text.as_deref(), other.as_deref(), kache, parent, marked) {
+    match edit(text.as_deref(), other.as_deref(), kache, &owned) {
         Some(edited) => {
             let dir = path.parent().context("a config file has a folder")?;
             fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
             write_atomic(&path, edited.as_bytes())?;
             log::info!("kache set as Cargo's wrapper; path={}", path.display());
             fs::create_dir_all(parent)?;
-            fs::write(&marker, "").with_context(|| format!("writing {}", marker.display()))?;
+            fs::write(&marker, kache.to_string_lossy().as_bytes())
+                .with_context(|| format!("writing {}", marker.display()))?;
         }
         None => log::debug!("Cargo's wrapper left as it is"),
     }
@@ -140,23 +147,17 @@ fn read(path: &Path) -> Option<Option<String>> {
 
 /// `text` (the config to write, `None` when it is missing) with the wrapper
 /// set to `kache`, or `None` when nothing is to change. `other` is the
-/// config Cargo reads alongside it. With `marked`, an unset wrapper stays
-/// unset.
-fn edit(
-    text: Option<&str>,
-    other: Option<&str>,
-    kache: &Path,
-    parent: &Path,
-    marked: bool,
-) -> Option<String> {
-    if other.is_some_and(|other| wrapper_in(other, parent) != Some(Wrapper::Unset)) {
+/// config Cargo reads alongside it. Once Beep wrote one, an unset wrapper
+/// stays unset.
+fn edit(text: Option<&str>, other: Option<&str>, kache: &Path, owned: &Owned) -> Option<String> {
+    if other.is_some_and(|other| wrapper_in(other, owned) != Some(Wrapper::Unset)) {
         return None;
     }
 
     let text = text.unwrap_or_default();
-    let found = wrapper_in(text, parent)?;
+    let found = wrapper_in(text, owned)?;
 
-    if found == Wrapper::Theirs || (found == Wrapper::Unset && marked) {
+    if found == Wrapper::Theirs || (found == Wrapper::Unset && owned.written.is_some()) {
         return None;
     }
 
@@ -173,7 +174,7 @@ fn edit(
 }
 
 /// The wrapper `text` sets, `None` when it is not valid TOML.
-fn wrapper_in(text: &str, parent: &Path) -> Option<Wrapper> {
+fn wrapper_in(text: &str, owned: &Owned) -> Option<Wrapper> {
     let doc: DocumentMut = text.parse().ok()?;
     let root = doc.as_table();
     let env_set = root
@@ -194,13 +195,23 @@ fn wrapper_in(text: &str, parent: &Path) -> Option<Wrapper> {
 
     Some(match build.get("rustc-wrapper") {
         None => Wrapper::Unset,
-        Some(item) if item.as_str().is_some_and(|path| inside(path, parent)) => Wrapper::Beep,
+        Some(item) if item.as_str().is_some_and(|path| owned.owns(path)) => Wrapper::Beep,
         Some(_) => Wrapper::Theirs,
     })
 }
 
-fn inside(path: &str, parent: &Path) -> bool {
-    Path::new(path).starts_with(parent)
+/// The wrapper paths Beep may update.
+struct Owned<'a> {
+    /// Beep's kache folder.
+    parent: &'a Path,
+    /// The path Beep last wrote, from the marker; `None` before the first write.
+    written: Option<&'a str>,
+}
+
+impl Owned<'_> {
+    fn owns(&self, path: &str) -> bool {
+        Path::new(path).starts_with(self.parent) || self.written == Some(path)
+    }
 }
 
 /// Replaces `path` with `bytes` in one rename, keeping its permissions.

@@ -254,10 +254,10 @@ impl Provision {
             };
             let folder = kache::folder(&parent, tools::KACHE_VERSION);
 
-            // A kache the user installed is used as it is, not replaced.
+            // A working kache the user installed is used as it is, not replaced.
             let kache = if kache::complete(&folder) {
                 kache::program(&folder)
-            } else if let Some(theirs) = locate::find("kache", home.as_deref()) {
+            } else if let Some(theirs) = user_kache(home.as_deref()).await {
                 theirs
             } else {
                 log::info!("installing kache");
@@ -465,6 +465,29 @@ impl Provision {
             .into_iter()
             .chain(env::split_paths(&inherited));
         env::join_paths(dirs).unwrap_or(inherited)
+    }
+}
+
+/// The kache the user installed, when its engine is found too and it runs.
+/// A version-manager shim with no version set, or a lone `kache`, would
+/// break every Cargo build.
+async fn user_kache(home: Option<&Path>) -> Option<PathBuf> {
+    let kache = locate::find("kache", home)?;
+    locate::find("kache-engine", home)?;
+
+    let mut command = tokio::process::Command::new(&kache);
+    command.arg("--version");
+
+    if let Some(home) = home {
+        command.current_dir(home);
+    }
+
+    match setup::run(command, "kache --version").await {
+        Ok(()) => Some(kache),
+        Err(e) => {
+            log::info!("not using the installed kache: {e:#}");
+            None
+        }
     }
 }
 

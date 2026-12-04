@@ -188,7 +188,7 @@ fn brew() -> Option<PathBuf> {
 }
 
 /// Runs `command` to the end; fails with its output unless it succeeds.
-async fn run(mut command: tokio::process::Command, what: &str) -> Result<()> {
+pub(super) async fn run(mut command: tokio::process::Command, what: &str) -> Result<()> {
     spawn_env::apply(&mut command, Scope::Probe);
     let out = command
         .stdin(Stdio::null())
