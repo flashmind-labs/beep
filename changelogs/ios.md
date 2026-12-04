@@ -2,6 +2,169 @@
 
 Earlier releases predate this changelog.
 
+## [0.4.0] - 2026-12-04
+
+### Added
+
+- iOS: View and edit user MCP entries in Codex and Claude Code settings, and copy them to the same harness on other machines.
+- iOS: Discuss with agent prefills an editable prompt about an issue or pull request.
+- iOS: a project's card on the Projects page lists its running
+  sessions, up to three. Each shows its title, its state and what it
+  does now: the current step while it works, or the first line of its
+  last reply once it stops. Open a row to open its session.
+- iOS: Home's Board tab has a Lanes / Projects switch. Projects
+  lists each project that has open sessions, with a row per session
+  saying where it runs and what it does. The choice is remembered.
+- iOS: Home's PRs and issues tab can be kept to This week or to one day. The
+  arrows step back and forward a day at a time.
+- iOS: when a coding agent's turn fails, its error card offers
+  "Retry with another model". The model picker opens, and the model you
+  pick runs the failed prompt again, without retyping it.
+- iOS: the Assistant's list shows each chat's threads under it, and an
+  assistant chat's menu has "New thread" to start one.
+- iOS: the Assistant's list keeps a chat and its threads after they
+  ended, also once their machine's Beep restarted. A chat's ended threads
+  sit under an "Ended" fold of its own.
+- iOS: a thread started as a persona shows the persona's name, with its colour
+  dot, on its row in the chat's thread list and in the thread's header.
+- iOS: Home's Review deck displays checkout line additions and deletions, a Close button, and an inline quick-reply field to message idle sessions.
+- iOS: selected skills from Git libraries update automatically each day.
+- iOS: choose the flsh OpenRouter stream idle timeout in coding-agent settings. The default is 300 seconds.
+- iOS: SVG and PDF downloads from HTML previews save on this device and open in a new Beep tab.
+- iOS: pick thinking levels (Low, Medium, High, Extra high, Max; filtered per model when reported) when starting or switching models on Antigravity sessions.
+- iOS: Switch to an existing local branch from the project Git panel.
+- iOS: Open linked Beep sessions directly from chat messages (`beep://session/<id>` or `beep://session/<id>@<machine>`, plus inline code spans matching known session IDs), with a Copy link item in the session menu.
+- iOS: Added a System theme switch in Settings, Appearance to switch between your dark and light skins with the system appearance.
+- iOS: Antigravity subagents appear in chat and in the Subagents panel with their status and transcript.
+- Added native iOS rendering for fenced openui blocks in agent chat replies with interactive components.
+- iOS: A chat lists its routines above the message field, with the next run time and a Cancel button.
+- iOS: select text in an agent reply and tap Quote to append it as a Markdown blockquote in the session message input.
+
+### Changed
+
+- iOS: agent PR reviews run in the existing checkout without creating a worktree.
+- iOS: Continue opens the session that created a pull request when Beep can find it. Otherwise, Work on PR starts a new session.
+- iOS: Home's PRs and issues tab shows one card per repository in place of the
+  two long columns: the repository's name, its counts and its button, then its
+  pull requests and issues. A card with many items scrolls them. The sort menu
+  orders the cards and the rows in them.
+- iOS: The Projects page lists the projects with open sessions on top, a row per
+  session with where it runs and what it does. A project's own card no longer
+  lists its sessions.
+- iOS: The rows of Home's Projects view no longer have a Close button, so each
+  row's time stays in place.
+- iOS: Home's board opens on Review. It shows the idle session in hand with
+  Open, Close, Back and Next, then the running sessions, then every idle
+  session by time. A Review / Lanes switch brings the lanes back.
+- iOS: Home's machines strip no longer ends with "Add a machine". It stays
+  on the Machines tab.
+- iOS: repository owner and visibility now appear in separate labeled groups when creating a project.
+- iOS: The agent chat scroll-to-bottom button is larger, easier to see, and clearly labeled.
+- iOS: Light skins (`Light`, `Solarized`, `macOS`, `Warm`) use crisp light card fills, subtle top-edge highlights, and softer shadows.
+- iOS: the usage pill now shows Antigravity's and OpenRouter's icons instead of text labels.
+- iOS: usage has separate date, project, spend and token columns. Session totals with an unknown daily split appear in a historical table.
+- iOS: Gemini CLI is no longer listed under agent accounts or in
+  agent pickers. Antigravity replaces it.
+- iOS: assistant chats stay in creation order when chats or threads receive updates.
+- iOS: expand or collapse all Git panel sections with one control.
+- iOS: Moved coding agent configuration into tabs on the Agents settings page and updated account cards with semantic status dots.
+- iOS: Replaced circular progress spinners with a calm Neural Spark dot-matrix indicator and added an inline 7x7 dot-matrix next to live thinking and activity lines.
+- Prompt fields on phones use the keyboard's autocorrect, capitals and spellcheck.
+- iOS issues and pull requests follow changes to the project's Git remote automatically.
+- iOS: The Agents tab no longer repeats the harness name beside the icon on each row, so repository, worktree and machine names fit on narrow screens.
+- iOS: Files attached to an agent chat upload as soon as you add them, in one transfer that resumes after a lost connection.
+- iOS: Edge swipe-back responds to quick flicks, can be caught mid-settle, and ignores extra fingers, while tapped buttons and rows no longer leave hover highlights behind (#1328).
+- Rendered subagent inline summary outputs as formatted Markdown on iOS.
+- iOS: project issue numbers appear beneath the title with the issue details.
+- Settings > General on iOS is grouped into Notifications, Sessions and Help sections.
+
+### Fixed
+
+- Phone: Agent accounts no longer offers a Claude Code sign-in the phone
+  cannot run; it offers Paste a token instead.
+- iOS: Search finds conversations across your history.
+- iOS: copy each prompt's final reply without covering its timestamp.
+- iOS: session spend updates during a turn and includes known costs when some calls have no price.
+- iOS: shows the Codex question above its answer choices.
+- iOS: on networks that block DNS over TLS, lookups now use encrypted DNS
+  over HTTPS instead of the network's own DNS. A name that public DNS says
+  does not exist is no longer answered by the network's DNS, which some
+  hotel and filtering networks rewrite.
+- iOS: resumed Codex sessions use the selected model from the start, avoiding a misleading model mismatch warning.
+- iOS: a file linked in an Assistant chat opens over the screen: pictures show, audio and video play, text files show their text.
+- iOS: reopening a conversation now shows the latest message.
+- iOS: Claude conversations retain their scrollback after compaction and restart. Expand a compaction summary to read it.
+- iOS: install a skill from a library with a top-level `SKILL.md`.
+- iOS: assistant usage includes billed OpenRouter costs across models and keeps each machine's share when a chat moves.
+- iOS: resuming an older flsh conversation no longer counts its lifetime cost as spending today.
+- iOS: Search ranks projects with more path matches higher.
+- iOS: external links in HTML previews open in the system browser.
+- iOS: drafts and placeholders display correctly when switching between projects' new conversations.
+- iOS: repeated taps on timestamps or between messages no longer select conversation text.
+- iOS: show Antigravity's five-hour quotas alongside its weekly quotas when reported.
+- iOS: Delivered messages no longer reappear as sending in the chat queue.
+- iOS: Antigravity sessions start and resume with saved instructions.
+- iOS: attachments in the first message of a new Assistant or project chat use the machine cache, leaving project folders untouched.
+- iOS: Pi models show their provider beside the model name.
+- iOS: saved instructions now work with Pi and agents without system-prompt support.
+- iOS: a question you answered leaves "Needs you" on Home at once,
+  where it could stay for up to a minute.
+- iOS: after a restart, the sessions of a machine that is still
+  connecting stay on Home until it answers, where they used to disappear.
+- iOS: a deleted session does not come back in Home or the session lists
+  while its machine is being listed.
+- iOS: typing a folder path in Import a project's Clone into field now clones into that folder instead of appending `<org>/<repo>`, checks Syncthing for it, and offers Default to return to the machine's projects folder.
+- The model picker on phones shows icons only in the harness rail instead of cut-off names.
+- Machines on phones wrap their harness chips and details instead of running off the screen.
+- Machine cards on Home, sync conflict buttons and the Start screen's All sessions button fit on phones instead of being cut off.
+- The floating new-agent button no longer covers the last row of a list on phones.
+- Long conversations open at the latest message at once on iOS and read earlier messages as you scroll up, instead of loading the whole history first.
+- Scrolling up while a conversation loads no longer snaps back to the end, and a conversation keeps its place when the window is hidden and shown.
+- iOS: Antigravity and Hermes sessions hide the composer mode pill while in their starting full-access mode, showing it only after switching to Plan, Accept edits or another mode.
+- Opening Home's PRs and issues tab with many authored pull requests no longer freezes the iOS app while looking up sessions.
+- iOS: clicking a child agent that is gone no longer shows "That agent's session is no longer on its machine." on another session you switched to.
+- iOS: one slow request to a machine no longer drops every open session and status stream to it while the connection is still delivering data.
+- iOS: a session view whose machine stopped sending updates now reconnects after 35 seconds.
+- iOS: sending a message to an ended agent session no longer leaves the conversation stuck on the previous error card and queued banner after the agent resumes.
+- iOS: New and short conversations now display at the top of the screen again instead of sitting at the bottom, while long conversations still stay anchored at the latest message while older history loads.
+- iOS: The terminal key bar keeps the soft keyboard open when tapped, tapping the terminal opens the keyboard without the key bar jumping under your finger, and the key bar clears the home indicator when the keyboard is closed.
+- iOS: Reopening a session you had just resumed no longer gets stuck on "Starting the agent..." with an empty transcript (#1318).
+- iOS: Large sessions open from the local cache instead of reloading the full history each time (#1318).
+- iOS: A message that resumes an ended session after compaction no longer stays stuck in the queue bar (#1318).
+- iOS: Reopening a session evicted from memory now reloads its saved transcript and cursor so it shows current messages immediately and streams only new updates, and a failed stop no longer leaves the stop button stuck (#1320).
+- iOS: Pressing `continue` repeatedly on an ended session replaces the failed resume row in the queue bar instead of stacking duplicates (#1321).
+- iOS: Tapping a subagent row, the "Waiting for subagents" line, or a Subagents tab entry now opens its conversation instead of doing nothing or showing a blank view.
+- iOS: artifacts written by harnesses that emit `[diff]` output or `write_file`/`edit_file` calls (such as Antigravity) now show in the Artifacts tab, and tapping their chat links opens them there.
+- iOS: open HTML previews refresh after an agent edits the file, even when its size stays the same.
+- iOS: In coding agent sessions, the live status row below a reply no longer shows a finished thinking summary in place of the current session status, such as "Compacting the conversation" or "Stopping".
+- iOS: new agent launches keep their account and attachments when navigating.
+- iOS: Stop All restores queued messages to the correct session and finishes after navigation.
+- iOS: queued machine list refreshes run as requested.
+- iOS: detached terminals stay detached.
+- iOS: Open on GitHub and Open on Forgejo now open the pull request in your browser.
+- iOS: conversations load earlier messages automatically, including when recent messages fit on screen.
+- iOS: Files and Changes follow the active worktree and show the correct branch in the picker.
+- iOS: Files and Changes follow a Flashmind session’s worktree again after
+  a node restart.
+- Usage totals and plan limits now update automatically on iOS as tools run, turns finish and plans refresh, instead of only when opening the usage popover.
+- iOS: Coding agent sessions stay Working while their subagents or linked child agents still run, instead of showing Idle early.
+- iOS: Queued steer messages with attached images can now be removed and edited.
+- iOS: Removing or editing a queued steer message updates the queue immediately on click.
+- iOS: Keep five-hour plan usage readings on one line inside the top usage pill and prevent the Home title from truncating on phones.
+- iOS: Show the highest longer-window usage in the header and label five-hour usage separately once it reaches 1%.
+
+### Performance
+
+- iOS: Faster startup, smoother conversation scrolling, and GPU-accelerated living paintings.
+- iOS: Session actions, prompts, model switches, cleanup, terminal resizing, device power, and settings hand off in the background instead of stalling the UI on slow or unstable node connections.
+- iOS: Project sync, Git status, session lists, pickers, devices, reviews, usage, and tool updates serve cached state immediately and isolate slow nodes so healthy machines never wait on degraded links.
+- iOS: reduce repeated checks for finished session moves while keeping progress and later moves visible.
+- iOS: the Running tab of a conversation shows its last list of commands
+  and ports as soon as you switch back to it, and then keeps up to date
+  from changes the machine reports instead of reloading after every change.
+- iOS: Compresses network streams with zstd and requests incremental updates for session lists and live transcripts to reduce bandwidth.
+- iOS: Backs off mesh reconnect attempts to offline peers.
+
 ## [0.3.0] - 2026-11-17
 
 ### Added

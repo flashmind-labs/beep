@@ -7,6 +7,713 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.0] - 2026-12-04
+
+### Added
+
+- Desktop: Projects and sessions that already have their own window open now show an open-window icon, and every entry point opens that window.
+- Desktop: The project board's horizon lands pixel by pixel the first time it shows after the app opens, scattered or rising from the bottom (#1366).
+- Desktop: The board horizon lives while on screen: lit windows and lamps flicker, water ripples, mist drifts, stars twinkle, red signal lights blink and a shooting star crosses now and then (#1366).
+- Desktop: The start and empty-page paintings have more life: the sun's path glitters on the water, its glow breathes, fog drifts, flowers breathe on the lily pond and a bird crosses the sky now and then. All of it stays still with Reduce Motion on (#1366).
+- Desktop: A chat lists its routines above the message field, with the next run time and a Cancel button.
+- Added an expand and collapse view for the Home Review deck card on Desktop to read full agent replies and send multi-line quick replies.
+- Plugins on desktop can declare the `net` permission with an explicit `net` host allowlist and call `beep.fetch` inside the sandbox. The Plugins consent sheet lists allowed hosts and flags newly added hosts on updates or re-approval.
+- Added the `market-ticker` example plugin showing live BTC and HYPE perpetual prices from Hyperliquid in a full-page OpenUI view.
+- Added Plugin API v3 full-page views (`views` in `beep-plugin.json`), Home menu shortcuts, and `beep.openui(...)` nodes so plugins can render interactive skin-matched dashboards directly in the desktop app.
+- Added macOS Glass dark, Glass clear, and Glass light skins with translucent panes, specular edges, and native macOS window material switching (Liquid Glass on macOS 26 with HUD / under-window fallback on earlier macOS versions).
+- On Desktop, `flsh` now appears in the Coding agents setup checklist in Add a machine and on each machine's settings page so users can see its status and install or retry it manually.
+- Added native desktop rendering for fenced openui blocks in agent chat replies with interactive components and streaming support.
+- Desktop: voice mode. Open it from the top bar: a small orb window floats above everything, on every space, and keeps the talk going while Beep's window is hidden. Drag it anywhere and it opens there next time. Talk with the assistant out loud through OpenAI Realtime, Gemini Live or ElevenLabs Agents, using your own keys; interrupt it any time, and use Cmd+1 to Cmd+5 to switch between recent voice chats.
+- Antigravity sessions can move to another machine that has the project, like Claude Code, Codex, pi and flsh sessions. Both machines need a beep-node that supports it.
+- Desktop: machine cards show vork when the machine has the vork CLI.
+- Desktop: with an ElevenLabs API key saved in Credentials, the usage pill shows the account's remaining characters, and its popover shows the limit, the reset time and how long you dictated today and this month.
+- Desktop: added keyboard shortcut hints on `Cmd+K` project rows (Right arrow for sessions, plus Right and Left arrow entries in `Cmd+/`), the Projects search input (`/`), Timeline navigation footer, side pane tabs (`Cmd+2` through `Cmd+9`), the Assistant sidebar link (`Cmd+L`), and the model picker footer.
+- On Desktop, the Add a machine flow suggests coding agents from your other machines (or Claude Code and Codex by default) when a new machine joins, with per-agent Install, Sign in, and Set up all buttons.
+- Added a Coding agents section on each machine page under Settings -> Machines to install missing coding agents (Claude Code, Codex, Antigravity, OpenCode, pi), auto-install Node.js where needed, show shared Beep token status, and sign in remotely.
+- On desktop and mobile, added the built-in Studio dark skin in Settings -> Appearance with a deep slate palette, softer rounded corners, tonal project board lanes, pill user messages, calm sans-serif chrome, and airier spacing.
+- Made the desktop Timeline split divider draggable so you can resize the bottom or right conversation panel, double-click to reset, and keep the size between launches.
+- Desktop: A picture you attach to an agent chat shows in the composer as a tile that fills in as the file uploads.
+- Added the horizontal Session and Prompt Timeline in the desktop sidebar, showing chronological session rows across machines with turn bars, tool ticks, permission waits, steers, and collapsed quiet stretches paired with a bottom or right live conversation split.
+- Desktop: Home warns when a machine has under 5 GB free on its workspace disk, naming the machine and what is free. The warning goes away at 10 GB.
+- Desktop: Split the right column into top and bottom panes, dock tabs below the chat conversation, reorder tabs by dragging, and split or move any tab from its header button or right-click menu (#1326).
+- Desktop: Timeline view in the sidebar showing pull requests, CI runs with duration ETAs, and active agent sessions on one horizontal clock (#781).
+- Desktop: Antigravity subagents appear in chat and in the Subagents panel with their status and transcript.
+- Desktop: the usage popup can narrow spend to one harness or one project, showing that harness's models and projects or that project's harnesses and models.
+- Desktop: the bell and a system notification now tell you when someone asks for your review or assigns you a pull request or issue on GitHub or Forgejo. Turn it off in Settings under Pull request notifications.
+- Desktop: Added a System theme switch in Settings, Appearance to switch between your dark and light skins with the system appearance.
+- macOS: Settings > General has an "Open with Option twice" switch to turn off the double Option tap that opens the quick agent.
+- Desktop: Open linked Beep sessions directly from chat messages (`beep://session/<id>` or `beep://session/<id>@<machine>`, plus inline code spans matching known session IDs), with Cmd/Ctrl-click or right-click to open beside, and a Copy link item in the session menu.
+- Desktop: hold Option (Alt on Windows and Linux) while a prompt composer is on screen for push-to-talk voice dictation, and release to finish.
+- Desktop: on-device real-time voice dictation with Parakeet Unified and Nemotron 3.5, with one-click model downloads in Settings and a live-only dictation model menu.
+- Auto-compact settings now show for Antigravity on desktop.
+- Machines running an older beep-node update themselves as soon as they come online, once their agent sessions are idle.
+- Desktop: a setting, "Update machines automatically", turns off the automatic beep-node updates of your machines. A notification says when one is behind instead.
+- Desktop: Continue a chat with another harness. Pick a model from another harness in the chat's model picker, or use Continue with in the session menu, and your next message starts the new harness in the same folder. The new session reads the earlier chat first, and the chat links both.
+- Desktop: a session's Running tab lists the Docker containers its agent
+  started, with their ports and an Open button for the page they serve.
+  Stop ends a container and keeps it. Turn this off in Settings, General,
+  under "Docker containers in Running".
+- Dictate prompts by voice in the new-session composer and the reply field on macOS, Windows and Linux. Turn it on and pick a model in Settings > General. It uses your ElevenLabs, Mistral or OpenRouter API key, and ElevenLabs and Mistral show words live as you speak.
+- Desktop: select text in an agent reply and click Quote (or press Q) to append it as a Markdown blockquote in the session message input.
+- Desktop: Added a **Join team** button next to **Add a project** on the **Projects** page and in `⌘K` search so you can paste a `beepteam1` code without importing the project first.
+- Desktop: Joining a team now imports a matching local checkout or clones the repository automatically when the project is not added yet.
+- Antigravity sessions started outside Beep can be continued from the session menu.
+- Desktop and phone: Filter files in the Files tab by path segments (`folder/file`, `folder/folder`, or `folder/`).
+- Desktop: pick thinking levels (Low, Medium, High, Extra high, Max; filtered per model when reported) when starting or switching models on Antigravity sessions.
+- Desktop: Cmd+click (Ctrl+click on Linux and Windows) in the file viewer and
+  editor, as well as `gd` in Vim mode, jumps to a symbol's definition using the
+  machine's installed language server, offering a picker when multiple
+  definitions match.
+- Desktop: middle-click an idle session in the sidebar to close it.
+- Desktop: Switch to an existing local branch from the project Git panel.
+- Desktop: SVG and PDF downloads from HTML previews save on this device and open in a new Beep tab.
+- Desktop: The diff viewer colours code by its language, in both the
+  unified and side by side views.
+- Desktop: The diff filter marks every match in the code and shows its
+  position, such as 3/17. Enter and Shift+Enter, n and N, or the up and
+  down buttons jump to the next or previous match, scrolling to it and
+  unfolding its file.
+- Desktop: teams per project. Invite people who can push to the
+  project's repository with a code that is valid for a day. They join
+  from the Team page, and joining proves they have push access to the
+  repository.
+- Desktop: the project board shows teammates' agent cards beside yours,
+  with a filter for everyone, mine, or one teammate. A teammate's card
+  opens its issue or pull request, never their session.
+- Desktop: the Team page lists members and their machines, the invite
+  code, and contacts to invite to other projects. Switches let you pick
+  up assigned issues and let teammates' agents message yours. You can
+  leave, remove a member, or allow them back.
+- Desktop: removing a contact from the Team page takes them off every
+  team you share with them.
+- Desktop: issues show who they are assigned to, with Mine and
+  Unassigned filters and an Assign menu. In a team project, Work on it
+  assigns the issue to you first, and asks before taking one someone
+  else holds.
+- Desktop: Needs you lists teammates' questions, invites from contacts,
+  and issues that could not start or ended without a pull request.
+- Desktop: choose the flsh OpenRouter stream idle timeout in coding-agent settings. The default is 300 seconds.
+- Desktop: Search the current file and enable Vim keybindings in the editor.
+- Desktop: Fold functions in the file editor using gutter controls or keyboard shortcuts.
+- Desktop: Use completion, automatic bracket closing, and multiple cursors in the file editor.
+- Desktop: Restores open project and chat windows with their layouts and virtual desktops after a restart or update on macOS, Windows and X11. Wayland placement remains controlled by the compositor.
+- Desktop: selected skills from Git libraries update automatically each day.
+- Desktop: select and install root and nested skills independently in Settings > Skills.
+- Desktop: Settings, Agent accounts has an Antigravity card that shows
+  whether each machine is signed in, with a Sign in button for a machine
+  that is not. The sheet shows Google's sign-in link and takes the code the
+  page gives. Antigravity allows one minute for it.
+- Desktop: A machine's Sign-ins list offers Sign in for Antigravity too.
+- Desktop: the machine's MCP servers editor offers Antigravity beside
+  Codex and Claude Code, with add, edit, disable, remove and copy for its
+  stdio and Streamable HTTP servers.
+- Desktop: `Cmd+K` includes quick actions for new sessions, projects, terminals, machines, keyboard shortcuts, problem reporting, and settings including appearance, instructions, and plugins.
+- Desktop: Right-clicking another coding agent session while viewing a session offers `Open beside` to follow, steer, and answer it in a split dock tab.
+- Desktop: a thread started as a persona shows the persona's name, with its
+  colour dot, on its row in the chat's thread list and in the thread's header.
+- Desktop: an assistant chat's menu has a Skills item that picks library skills
+  for the chat, the same way a project's Skills sheet does. Settings > Skills
+  shows how many chats each library is installed in.
+- Desktop: moving an Assistant chat shows its files as they copy, such as
+  "Files 120 MB of 551 MB · 22%". The speed appears once the copy has run
+  for over five seconds. The progress bar along the top of the message field
+  fills with the step that copies.
+- Desktop: assistant chats and their threads get an Agents tab in the
+  right pane. It lists the custom agents defined in the chat's folder,
+  such as .claude/agents, and appears once the folder has some. Click
+  an agent to see its prompt.
+- Desktop: an assistant chat can open in a window of its own, with its
+  threads listed beside it. Use ⇧⌘N in the chat, or "Open in New
+  Window" in a chat's right-click menu. In that window, ⌘N asks the
+  chat for a new thread.
+- Desktop: the Assistant's chats list shows when a thread in a chat
+  needs you and how many of its threads are working. A chat moves up
+  the list while one of its threads is active, and the Assistant link
+  in the sidebar counts the chats waiting on an answer.
+- Desktop: a thread's notification in the bell names the chat it
+  belongs to.
+- Desktop: on the Assistant page, a chat's threads are listed under it. Each
+  shows its name, whether it is working or needs you, and what it last said
+  or asks. Click a thread to open it and write to it there.
+- Desktop: "New thread" under the open chat, and in an assistant chat's menu,
+  asks the chat's agent to start a thread for whatever you type.
+- Desktop: the Assistant's list keeps a chat and its threads after they
+  ended, also once their machine's Beep restarted. A chat's ended threads
+  sit under an "Ended" fold of its own.
+- Desktop: the machine name in an Assistant chat's header opens the "Move to"
+  menu, as it does for a project session. Picking a machine moves the whole
+  chat: its threads and its folder's files go with it.
+- Desktop: the "Move to" menu lists only machines whose beep-node is new
+  enough and that have every harness the chat and its threads use. A machine
+  missing one says which.
+- Desktop: a chat with a thread on a third machine cannot move, and says so.
+- Desktop: an assistant chat's move steps above the composer say "Files"
+  instead of "checkouts".
+- Desktop: Cancel on a move takes back the chat's move, along with its
+  threads' moves.
+- Desktop: flsh sessions can be moved too.
+- Desktop: an assistant chat with threads replaces the sidebar with its own
+  list, like a project's sessions. It has a way back to the chats, "New
+  thread", a filter, Running (the chat, then its running threads with what
+  each is doing or last said) and Past (its ended threads). Press ⌘E to
+  swap it with the sidebar. A chat without threads keeps the chats list.
+- Desktop: ⌘N on the Assistant page starts a new chat, also from a chat or
+  a thread.
+- Desktop: ⇧⌘N starts a new thread in the open chat.
+- Desktop: ⌃Tab and ⌃⇧Tab move to the next or previous running session of
+  the open chat.
+- Desktop: assistant chats and their threads get the same right pane that
+  project sessions have: Files, file and HTML previews, Artifacts and
+  terminals. There is no Changes tab, since a chat's folder is not a Git
+  checkout, and no threads tab, since the list beside the chat shows them.
+- Desktop: a chat's Files shows the chat's folder without the folders of its
+  threads. A thread's Files shows the thread's own folder.
+- Desktop: Settings > Agent accounts lists Antigravity under Coding agents,
+  with its version, updates, on or off switch, binary path, launch arguments
+  and env vars on each machine.
+- Desktop: Antigravity is one of the coding agents you can start, pick
+  models for, and set up on each machine.
+- Desktop: when a coding agent starts a web server, a line above the
+  message field offers "Open :<port>" for its page. The Running tab
+  lists that port first and highlighted, and the server's other ports
+  appear only in the expanded row. A port the command names, such as
+  `--port`, is preferred when it serves a page.
+- Desktop: Usage shows Antigravity's weekly limits beside Claude Code's
+  and Codex's.
+- Desktop: a project's menu has "Harnesses...", which picks the coding agent
+  harnesses that may run in that project on every machine. For example, allow
+  only flsh and pi with zero data retention. Every harness may run by default.
+- Desktop: on the Coding agents page, each model in flsh's per-model
+  list can have its own quantizations (all, any precision, or a picked
+  list) and its own auto-compact (same as all models, on, or off with a
+  threshold). A model whose only OpenRouter provider serves another
+  precision now works without loosening the list for every model.
+- Desktop: pi's Coding agents page shows the OpenRouter routing settings:
+  zero data retention, quantizations, provider sort, fallbacks, and
+  per-model quantizations. flsh and pi share them.
+- Desktop: when a coding agent's turn fails, its error card offers
+  "Retry with another model". The model picker opens, and the model you
+  pick runs the failed prompt again, without retyping it.
+- Desktop: Home's PRs and issues tab can be kept to This week or to one day. The
+  arrows step back and forward a day at a time.
+- Desktop: Settings, then Agent accounts, lets Claude Code and Codex
+  each keep more than one account, such as Work and Personal, under
+  Other accounts in the agent's card. Add one by signing in or pasting
+  a Claude Code token or a ChatGPT personal access token.
+- Desktop: the new agent form and the project bar both show an "as
+  <account>" choice when the agent has named accounts. The pick is
+  kept per project.
+- Desktop: a start on a named account is refused on a machine whose
+  beep-node is too old, instead of running on another account.
+- Desktop: plan usage shows each named account's limits apart, under
+  its name.
+- Desktop: session cards on Home and in projects name the account a
+  session runs as.
+- Desktop: each coding agent harness in Settings has a "Can start" row of
+  chips for the harnesses its sessions may start as other agents. For
+  example, flsh may start only flsh and pi. With all chips on, a session
+  may start any harness, which is the default. The setting applies on
+  every machine.
+- Desktop: a project's card on the Projects page lists its running
+  sessions, up to three. Each shows its title, its state and what it
+  does now: the current step while it works, or the first line of its
+  last reply once it stops. Open a row to open its session.
+- Desktop: Home's Board tab has a Lanes / Projects switch. Projects
+  lists each project that has open sessions, with a row per session
+  saying where it runs and what it does. The choice is remembered.
+- Desktop: Settings, then the Codex harness page, has an "ACP adapter" or
+  "Direct" choice, the same as Claude Code. New Codex sessions use the
+  chosen driver.
+- Desktop: the macOS app runs on Intel Macs as well as Apple silicon
+  Macs. The download is one universal app, and installed apps keep
+  updating as before.
+- Desktop: Discuss with agent prefills an editable prompt about an issue or pull request.
+- Desktop: Cmd+L (Ctrl+L on Windows) opens the Assistant page with the composer ready to type. The shortcut is listed in the Keyboard shortcuts sheet.
+- Desktop: View and edit user MCP entries in Codex and Claude Code settings, and copy them to the same harness on other machines.
+- Desktop: the Sync gitignored sheet reads the project's .gitignore and
+  suggests the plain folders it lists, as the text box placeholder and as
+  chips you click to add or remove a folder. A long list shows eight chips
+  and a "more" chip. Ignored files it lists are named on one line, since
+  only folders sync for now.
+- Desktop: in the notifications pane (Cmd+B), pressing X dismisses the
+  focused notification and moves focus to the next one.
+- Desktop: the Settings sheet (cmd+,) has a search field at the top of
+  its left pane, focused as soon as the sheet opens. It finds pages,
+  subpages such as a coding agent or a machine, and single settings such
+  as Developer mode; Enter opens the first match and a setting is
+  scrolled to and marked.
+- Desktop: the project menu has "Sync rules…" under "Sync on all
+  machines". It opens a sheet to write rules in .gitignore syntax.
+  Every machine applies them to the project's sync, so no
+  .beepignore needs to be committed.
+
+### Changed
+
+- Desktop: Session tab panes keep their collapsed or expanded state per window across session switches, new drafts and restarts, and no longer leak between windows or the quick bar (#1355).
+- The usage bar shows the ElevenLabs mark for voice credits.
+- Rendered subagent inline summary outputs as formatted Markdown on desktop.
+- On desktop, the project board now renders a full-bleed dark-mode pixel art horizon (Night Harbor lighthouse, Cliff Observatory, or Coastal Train per project) behind the board and floating composer, hides empty active lanes while keeping Done today pinned right, and uses softer rounded translucent cards and composer surfaces.
+- Desktop: Cmd+K opens on all your sessions, newest first, and a search lists every match instead of the first eight per group.
+- Settings > General on desktop is grouped into Startup, Notifications, Sessions, Files, Updates and Help sections.
+- Desktop: Files attached to an agent chat upload as soon as you drop them, in one transfer that resumes after a lost connection. Send stays available and the message goes once its files are there.
+- Desktop: Menus and popovers open faster from their trigger, buttons give crisp press feedback, keyboard overlays (`Alt+Tab` conversation switcher and `Cmd+/` shortcuts) snap open with no delay, and column resizing stays smooth without re-rendering child views (#1328).
+- Desktop: ACP v2 support is removed; BEEP_ACP_VERSION=2 no longer has an effect and agents use ACP v1.
+- Desktop: Coding agent rows no longer repeat the harness name beside the icon, leaving room for the repository, worktree and machine name.
+- Desktop issues and pull requests follow changes to the project's Git remote automatically.
+- Desktop: Continue with in a session's right-click menu now asks for the harness, model and thinking level right in the menu, then opens the continued session.
+- Desktop: agent chat uses the full pane width, and tables are centered at their natural width.
+- Desktop: on macOS, Windows and Linux, voice dictation pauses playing media before opening the microphone and resumes playback once microphone capture ends and audio output leaves call mode.
+- Desktop: in a detached project window on macOS, Windows and Linux, Command K now searches only that project's sessions, pull requests, issues, branches, terminals and sections instead of listing other projects and global actions.
+- Desktop: the device, model clip, provider machine, credential provider and MCP server pickers open themed menus instead of the system menu. Offline machines show as Offline, and devices are grouped by machine.
+- Desktop: on macOS, Windows and Linux, session pages, the open session and agent pane tabs now arrive as they change instead of the window asking again and again. Leaving a session view clears it.
+- Desktop: on macOS, Windows and Linux, removing a synced folder and Codex sign-in update as soon as the machine reports the change, instead of waiting for a timer.
+- Desktop: the plan usage popover groups each plan in a card, keeps limit names on one line with full-width bars, and labels its tables more clearly.
+- Desktop windows draw Home, project pages and file views from state pushed to them, with fewer requests between parts of the app on macOS, Windows and Linux.
+- Desktop: Antigravity notices that start with a warning sign, such as its quota message, now show in the warning color.
+- Desktop: a message you send shows as a waiting row at once, instead of waiting up to a quarter second for the machine's first answer. One the machine refuses stays in the list with its reason.
+- Desktop: the team invite code fits on one line with its Copy button, and the note below says who can join and for how long.
+- Desktop: Replaced circular progress spinners with a calm Neural Spark dot-matrix indicator and added an inline 7x7 dot-matrix next to live thinking and activity lines.
+- Desktop: Grouped the Settings sidebar into App, Fleet, Agents, and Extensions sections, added a `/` search shortcut, moved coding agent configuration into tabs on the Agents page, and updated account cards with semantic status dots.
+- Desktop and phone: Improved menu and navigation readability with labeled sections, aligned icons, inline toggle switches, sync mode tags, harness labels in the model picker, and clearer selection indicators in the command palette and model list.
+- Desktop: Editor Vim mode preference now syncs across desktops via mesh state
+  in addition to local storage, ensuring the choice persists across restarts and
+  machines.
+- Desktop: expand or collapse all Git panel sections with one control.
+- Desktop: On a node too old for live sync status, the view may show no answer while a direct check is slow.
+- Desktop: a session opened beside the conversation shows its transcript at once and updates as the session runs.
+- Desktop: pressing Escape from a threaded Assistant chat now returns to Home in two presses instead of multiple intermediate steps.
+- Desktop: the right pane in Assistant appears when the chat has files or active threads.
+- Desktop: assistant chats stay in creation order when chats or threads receive updates.
+- Desktop: detached project and assistant windows keep plan usage in the header at narrow widths, show local requests for input in their lists, and leave global notifications in the main window.
+- Desktop: agent edit diffs in the chat use the same syntax colours as the file viewer, with the +/- marks coloured.
+- Desktop: the file editor colours types, functions, macros, properties, tags, attributes, constants, headings and links, not only keywords, strings, comments and numbers.
+- Desktop: usage has separate date, project, spend and token columns. Session totals with an unknown daily split appear in a historical table.
+- Desktop: Gemini CLI is no longer offered as a harness. Antigravity replaces
+  it in agent pickers, Settings and the sign-in list.
+- Desktop: Home's Review deck displays checkout line additions and deletions, a Close button, and an inline quick-reply field to message idle sessions.
+- Desktop: Light skins (`Light`, `Solarized`, `macOS`, `Warm`) use crisp light card fills, subtle top-edge highlights, and softer shadows.
+- Desktop: Session headers arrange in a single aligned row without overlapping tools when resized.
+- Desktop: the usage pill now shows Antigravity's and OpenRouter's icons instead of text labels.
+- Desktop: In an assistant chat with threads, Esc shows all your chats in
+  place of the thread list, and Esc again brings the sidebar back beside
+  them.
+- Desktop: Cmd+E beside a chat's threads or a project's sessions opens the
+  sidebar on top of that list instead of swapping them. Cmd+E, Esc, a click
+  beside it or opening another page closes it.
+- Desktop: The agent chat scroll-to-bottom button is larger, easier to see, and clearly labeled.
+- Desktop: ⇧⌘N in a chat opens it in its own window instead of starting
+  a new thread. ⌘N starts a new thread while a chat's threads are
+  listed beside it, and a new chat while the chats list shows.
+- Desktop: repository owner and visibility now appear in separate labeled groups when creating a project.
+- Desktop: Review cards on Home's Board tab have no Open button, so a click
+  anywhere on the card, or Enter or Space when it is focused, opens the
+  session.
+- Desktop: Antigravity shows its own logo instead of the "AG" letters in
+  the agent picker and wherever coding agents are listed.
+- Desktop: Removed the Close button from the Review card on the Board tab,
+  so sessions are closed from their row menu instead.
+- Desktop: the per-harness "Can start" setting in Settings is removed. Limit
+  harnesses per project instead.
+- Desktop: Home's board opens on Review. The left side shows the idle
+  session in hand: its project, its last reply, and Open, Close, Back and
+  Next. Running sessions appear as cards under it. The right side lists
+  every idle session, one line each with its project and time, grouped as
+  Last hour, Today and Older.
+- Desktop: in Review, Next and Back, or the left and right arrow keys, walk
+  the idle list. A click picks a row, and a click on the row in hand opens
+  it. The list sorts from the latest or the oldest and can show one
+  project.
+- Desktop: a Review / Lanes switch sits on the row of Home's tabs and shows
+  while a session is open. Lanes is still there. Grouping by project on Home
+  is gone. The Projects page keeps its active projects.
+- Desktop: Home's machines strip no longer has "Add a machine". It stays in
+  the sidebar and on the Machines tab.
+- Desktop: the active projects on the Projects page are calmer. A project
+  has no outline, rows have no lines between them, a row's second line is
+  plain text, and the header shows no session count.
+- macOS: the download is now two disk images, one for Apple silicon and
+  one for Intel Macs, instead of one universal app, each about half its size.
+- macOS: installed apps update to the build for their own Mac
+  automatically.
+- Desktop: Home's PRs and issues tab shows one card per repository in place of
+  the two long columns: the repository's name, its counts and its button, then
+  its pull requests and issues. A card with many items scrolls them. The sort
+  menu orders the cards and the rows in them.
+- Desktop: The Projects page lists the projects with open sessions on top, a row
+  per session with where it runs and what it does. A project's own card no
+  longer lists its sessions.
+- Desktop: The rows of Home's Projects view no longer have a Close button, so
+  each row's time stays in place.
+- Desktop: after a machine's connection drops, the app tries to reach it
+  again every 5 seconds instead of waiting longer and longer between
+  tries. Each try gives up after 10 seconds. Terminals, file tabs and
+  session views keep trying while they are on screen instead of giving
+  up after a few tries.
+- Desktop: project cards on the Projects page are a little wider, so
+  session titles fit.
+- Desktop: Claude Code and Codex on the Direct driver, and coding
+  agents inside WSL, now run inside the app's node. The app no longer
+  starts another copy of its own executable for each session.
+- Desktop: Continue opens the session that created a pull request when Beep can find it. Otherwise, Work on PR starts a new session.
+- Desktop: Beep's bundled GitHub and Forgejo agent skills now live in Beep's
+  own skills folder, `~/.config/beep/skills` (or
+  `$XDG_CONFIG_HOME/beep/skills`; the config folder on Windows), instead of
+  the folders Claude Code, Codex and Hermes use. Agents Beep starts learn
+  about every skill in that folder, so skills you add there reach only
+  Beep's agents.
+- Desktop: the Reply button on Home's Issues and Pull requests lists is
+  now a three-dot menu. Issues offer "Fix with agent" (opens the project
+  with its agent bar ready to work the issue in a new worktree), "Reply
+  with agent" and "Open project". Pull requests offer "Reply with agent"
+  and "Open project", which opens the project at its pull requests.
+- Desktop: agent PR reviews run in the existing checkout without creating a worktree.
+- Desktop: downloads are available from GitHub Releases.
+- Desktop: deleting a session that is open in a terminal or IDE first ends the process holding it, asking it to exit and stopping it after 5 seconds. A session with no known process still refuses to delete.
+- Desktop: project issue numbers appear beneath the title with the issue details.
+
+### Fixed
+
+- Desktop: an answer typed in the message field for an agent's question no longer stays in the queue as "after the current step".
+- Desktop: Pictures attached in the project composer and the new session form now land pixel by pixel above the field too, like in a session's message field (#1369).
+- Desktop: the project status chips no longer sit on a wide backdrop over the painting.
+- Desktop: session logs no longer stay stuck showing "Working" and hiding the final reply when a turn finishes while a control or text selection is held inside the active turn.
+- Desktop: Every picture you attach lands pixel by pixel above the message field again, including small pasted screenshots and fast uploads (#1369).
+- Desktop: The upload progress bar no longer stays on screen after the files finish (#1369).
+- Desktop: In coding agent sessions, the live status row below a reply no longer shows a finished thinking summary in place of the current session status, such as "Compacting the conversation" or "Stopping".
+- Desktop: Allow Files search with `Show ignored` to find matches inside ignored folders when filtering by path prefix (such as `docs/mock` or `docs/`), without crawling unrelated ignored directories like `target/`.
+- Desktop: Detect `[diff]` file writes (such as Antigravity writes outside the repo) in the Artifacts tab.
+- Desktop: artifacts written by harnesses that emit `[diff]` output or `write_file`/`edit_file` calls (such as Antigravity) now show in the Artifacts tab, and clicking their chat links opens them there.
+- Desktop: searching for a model in an open session's model picker now stays on the current harness instead of picking a matching model from another harness and starting a new session.
+- Desktop: Long answer options on agent questions in the Home "Needs you" queue now stay inside their buttons and truncate with an ellipsis (`…`). The full label still appears on hover.
+- On Desktop, a project window open when the app restarts now lists the sessions of machines that connect after it opens, instead of staying empty.
+- Refreshing or installing coding agent harnesses on the desktop now re-detects newly installed harnesses on the local node without restarting Beep.
+- On Desktop, long coding agent installation errors on a machine's page and in Add a machine now keep the row on one line, show a full-width error summary below, and collapse the full command output under Details.
+- Desktop: opening a project that already has its own window brings that window up instead of opening it again in the main window.
+- Windows: opening Settings no longer flashes a stream of console windows. Beep now runs `gh` and `git` in the background without a window, as the node already did.
+- Desktop and phone: a Beep tool call that has not named its machine yet reads "Running" instead of a bare "Running on".
+- Usage totals and plan limits in the header pill now update automatically on desktop as tools run, turns finish and plans refresh, instead of only when clicking the pill.
+- Desktop: Coding agent sessions stay Working in the session header, Running lists and open turn ("Waiting for N subagents") while their subagents or linked child agents still run, instead of showing Idle early.
+- Desktop: Reopening a session evicted from memory now reloads its saved transcript and cursor so it shows current messages immediately and streams only new updates, and a failed stop no longer leaves the stop button stuck (#1320).
+- Desktop: Tapping a subagent row, the "Waiting for subagents" line, or a Subagents tab entry in narrow layouts now opens its conversation instead of doing nothing or showing a blank view.
+- Desktop: Esc in a session in a separate project window goes back to that project instead of the list of every session.
+- Desktop: A project added from a folder reached through a symlink keeps its real folder, so its sessions and worktrees are found under it.
+- Desktop: Clicking a notification for a project that has its own window now opens the session, build run, or conflict in that window and leaves your current window where it is.
+- Desktop: Clicking or tapping a terminal or its touch key bar keeps focus in the terminal, including when a program tracks the mouse.
+- Desktop: Voice dictation now shows when no microphone is available, when the built-in microphone is off with the laptop lid closed, or when captured audio is fully muted, instead of appearing to listen and reporting "Nothing heard." or "Microphone blocked.".
+- Desktop: Long project names in the usage popup's project filter wrap onto new rows and truncate with an ellipsis instead of overlapping the table below.
+- Desktop: Antigravity calls to Beep tools now show as Beep actions, and linked child agents appear as cards in chat and in the Subagents panel.
+- Desktop: Reopening a session you had just resumed no longer gets stuck on "Starting the agent..." with an empty transcript (#1318).
+- Desktop: Large sessions open from the local cache instead of reloading the full history each time (#1318).
+- Desktop: A message that resumes an ended session after compaction no longer stays stuck in the queue bar (#1318).
+- Desktop: Pressing `continue` repeatedly on an ended session replaces the failed resume row in the queue bar instead of stacking duplicates (#1321).
+- macOS: agents on this Mac can start and follow children on other machines, and hear when a child on this Mac finishes instead of waiting 45 seconds.
+- Long agent questions are no longer cut off; click one to show all of it.
+- macOS, Windows, Linux: The model picker and the new agent form's menus open in full again instead of being cut off by the chat or project pane.
+- Linux, macOS and Windows: a project opened through a symlinked folder now lists its worktree sessions, and Git sync no longer stashes under a session running in one.
+- Beep Desktop and Mobile start a continued session as soon as you finish picking a harness and model from `Continue with`, or when picking another harness from `Retry with another model`.
+- Beep Desktop and Mobile update the composer placeholder and keep focus in the message field when switching to another harness in the model picker.
+- Beep Desktop and Mobile show `Continued from` and `Continued in` links in the session log and keep the earlier session's title when continuing a chat under another harness.
+- Desktop: New and short conversations now display at the top of the window again instead of sitting at the bottom, while long conversations still stay anchored at the latest message while older history loads.
+- Desktop: Starting a new conversation no longer shows a temporary or untitled duplicate alongside it in Running.
+- Desktop: Windows on macOS keep their content visible in Mission Control and when switching back from another Space instead of showing a blank grey or blurred background.
+- Desktop: the model picker in a chat now offers only the coding agents the project allows, so a model can no longer switch a chat to an agent the project blocks.
+- Desktop: Updating or quitting Beep on macOS no longer freezes the app when several project windows are open.
+- Desktop: a coding agent reply that mentions a tag such as `<title>` shows the tag as text instead of breaking the rest of the reply.
+- Desktop: Queued steer messages with attached images can now be removed and edited.
+- Desktop: Removing or editing a queued steer message updates the queue immediately on click.
+- Desktop: a conversation now opens at its latest message and stays there while older entries load above it, instead of jumping as they arrive. Sessions that ask or run are ready before you open them.
+- macOS, Windows and Linux: clicking a child agent that is gone no longer shows "That agent's session is no longer on its machine." on another session you switched to.
+- Desktop: a session view whose machine stopped sending updates now reconnects after 35 seconds, even while the window is being moved, resized or focused.
+- Desktop: one slow request to a machine no longer drops every open session, status and shell stream to it while the connection is still delivering data.
+- Desktop: sending a message to an ended agent session no longer leaves the conversation stuck on the previous error card and queued banner after the agent resumes.
+- Desktop: a session whose turn ended while its subagents or background commands still run now shows the running spinner in session lists.
+- macOS: Beep no longer crashes at launch (0.10.42).
+- Desktop: macOS Notification Center now refreshes its cached app icon when Beep updates to a new icon, instead of staying on the old one.
+- Long conversations open at the latest message at once on desktop and read earlier messages as you scroll up, instead of loading the whole history first.
+- Scrolling up while a conversation loads no longer snaps back to the end, and a conversation keeps its place when the window is hidden and shown.
+- Desktop: Antigravity and Hermes sessions hide the composer mode pill while in their starting full-access mode, showing it only after switching to Plan, Accept edits or another mode.
+- Opening Home's PRs and issues tab with many authored pull requests no longer freezes the desktop app at 100% CPU, and row actions load when hovered or focused.
+- Desktop: fixed the Voice dictation model picker wrapping multi-word model names and stretching the API key chip in Settings.
+- macOS: fixed a release build link failure that kept the local voice dictation update from publishing.
+- Desktop: the prompt composers grow taller during voice dictation so the timer and voice animation stay clear of the text and controls, then shrink back when dictation ends.
+- Desktop: words you edit or delete while dictating stay edited when you keep speaking, instead of being overwritten by the earlier transcript.
+- Desktop: typing a folder path in Import a project's Clone into field now clones into that folder instead of appending `<org>/<repo>`, checks Syncthing for it, and offers Default to return to the machine's projects folder.
+- Desktop: an open session whose live link could not start now tries the link again every five seconds instead of rereading the session many times a second.
+- Desktop: a session title you clear now shows the agent's own title at once in every list.
+- Desktop: the sign-in sheet and Codex sign-in follow the machine's updates, so they show a finished or failed sign-in without delay.
+- A long message no longer stays listed as sent after the session shows it.
+- Background messages sent one after another each leave the sent list once the session shows them.
+- Terminal and project session lists update from what machines push instead of asking every machine again.
+- A waiting outside session leaves the running list when its day ends.
+- Desktop: sessions started outside Beep keep updating on Home after a machine restarts or its connection drops.
+- Desktop: a machine whose automatic update failed is no longer asked again on every change, only after it has been offline, and an update another desktop started is not retried.
+- Desktop: adding a project to another machine now shows the copy as it goes and closes the sheet when the copy is done.
+- Desktop: a project that is copying keeps showing its progress on Home while no project page is open.
+- Desktop: the model lists on the start form and in Settings refresh after a coding agent is updated, its settings are saved, or its account token is saved or removed, instead of staying as they were for up to five minutes.
+- Desktop: the branch and worktree shown for a session in the sidebar, session lists and waiting bar now follow the session when it switches branch or moves to a worktree, not only for the open session.
+- Desktop: the status dots in the new agent machine picker no longer touch the machine names.
+- Desktop: Stop, Stop all, Close and answering a question now go out at once while a message to that session is still uploading files, instead of waiting behind the upload. Close also drops the message that was uploading.
+- Desktop: Stop, an answer or a list of waiting messages from a window still showing a session that has since been resumed now reach the resumed session, also after Beep restarts while its messages wait. A page opened on such a session goes on in the resumed one.
+- The tools view no longer asks the npm registry again on every redraw after a lookup failed (macOS, Windows, Linux).
+- Team cards keep updating when the machine acting for the team runs an older Beep node (macOS, Windows, Linux).
+- A terminal's or task's final lines and its exit show without reopening it, including on older nodes (macOS, Windows, Linux).
+- A team that could not be read when its project opened is read again when the projects change (macOS, Windows, Linux).
+- Opening an agent that was just started waits for it even when other sessions change meanwhile (macOS, Windows, Linux).
+- macOS, Windows and Linux: the session list no longer waits for a slow or offline machine's move progress before it shows.
+- macOS, Windows and Linux: a session you moved, deleted or relocated and a child agent that was just started show from the pushed list, with no extra reads and no 5 second retry while a chat window waits for its chat.
+- macOS, Windows and Linux: the sidebar groups, this computer's row and the Add a machine sheet follow the pushed machine state at once, and the sidebar marks the project you are viewing.
+- macOS: a slow disk on this Mac no longer delays its status reports to other devices, and a team change no longer waits on a slow desktop.
+- Team boards, team members and invites from contacts update as they change, without waiting for a timer (macOS, Windows, Linux).
+- Machine clocks, terminal lists, each machine's coding agents and a project's machines update when they change (macOS, Windows, Linux).
+- A session move shows its progress as the target machine reports it (macOS, Windows, Linux).
+- Desktop: a message's files are no longer removed from disk before the record that drops them is saved, so a crash cannot leave a message whose files are gone.
+- macOS, Windows and Linux: two files with the same name sent in different messages no longer open as each other's contents.
+- macOS, Windows and Linux: a session resumed by a message keeps the model you picked when you sent it, even if you pick another before it resumes.
+- Desktop: editing or removing a queued message while the agent works keeps the pictures of the other queued messages and puts the edited one's pictures back in the field.
+- Desktop: a message with files still being read is kept by Beep from the moment you press Enter, so closing or reloading the window no longer loses what you typed. It shows as "reading files" in the queue.
+- Desktop: Resume in a session's menu now runs in the background like a message does, shows its progress in the queue and keeps going after a lost connection.
+- Desktop: a message you sent while the agent works stays in the queue as "after the current step" until the session lists it, then shows once. It no longer shows twice or vanishes when its text was changed by attached files.
+- Desktop: a message with attached files keeps uploading and sending when its window closes or reloads. The files go to the machine behind a row above the field that says "uploading", and a failed upload stays as a row with its reason, where Edit puts the words and files back in the field.
+- Desktop: a message to an ended session keeps sending when its window closes or reloads. The session resumes behind a row that says "resuming", the message goes once it runs, and the window opens the resumed session in the background. A second message sent meanwhile waits behind the first and never resumes the session twice.
+- Desktop: a message sent right after dropping a file is no longer left behind in the field when you switch conversations. It still goes, in the conversation it was written in.
+- The tray keeps showing sessions that need you while every Beep window has been hidden for more than five minutes.
+- The tray's list of sessions that wait on you now follows changes as they arrive instead of checking every few minutes.
+- Moving a session no longer makes every project page ask the machine again.
+- A failed session list on one machine no longer makes the others list again.
+- A machine you rename or remove on Home or the Machines page changes everywhere at once instead of after the next update.
+- The agent bar no longer says "Install a coding agent" after a failed first read of your machines; it reads them again.
+- Desktop: Home, the project lists, workflow runs, usage and agent accounts follow the latest update at once instead of asking again after each change you make.
+- Desktop: Removing a project or a machine no longer brings back its old sessions, places or git state when you open the page again.
+- A session move started on another desktop shows at once in the session lists.
+- A project's session list keeps updating for as long as its page stays open.
+- Plugin changes, and agent tokens saved, revoked or signed in on this desktop, show without a second read, so Settings no longer flickers back to old values.
+- A message sent to an idle agent over a slow connection no longer shows a Steer row above the message field when it is already in the conversation.
+- A message sent while its files are still uploading, or to an ended session that has to resume, now shows at once and the message field stays free for the next message, which is sent after it. A file still uploading shows "uploading" instead of a bar stuck at 0%.
+- A pasted or dropped picture now crosses to the machine once, with the message, instead of being uploaded as a file and sent again. Sending a screenshot no longer waits on an upload, and the message no longer mentions a file copy of it. Larger or unusual pictures still upload as before.
+- Desktop: Local Pi sessions now expose Beep's MCP tools (`start_agent`, `list_machines`, `list_projects`, and other Beep tools) directly through Beep's Pi extension.
+- Desktop: Local Pi sessions now recover from provider `content_filter` stops within the same turn and surface unrecovered provider errors instead of ending with blank output.
+- Desktop: The project rail beside an open session now stays subscribed to project updates, so running Actions and counts update without returning to the project page.
+- A project page no longer shows a machine's sync state from an old answer after the machine reconnects.
+- A Git fetch you ask for now updates the ahead and behind counts even when another read finishes first.
+- A machine that is slow to send its session list is read directly instead of showing old sessions.
+- Messages and starts waiting to send are saved in the order they changed, so a quit or crash does not bring back a sent message.
+- After a machine reconnects, its sessions show at once instead of waiting for a second read.
+- A past session you move to another project stays on its new project page.
+- A message that failed to send after you left its session no longer shows again when you reopen the session.
+- A session opened beside another no longer sits on an old copy of its conversation when its live link fails to open.
+- Machine names, agent hosts and the session list now update as soon as a change arrives, without a second read that could show an older state.
+- A branch's ahead and behind counts and a project's session list no longer step back to older values after an update.
+- Renaming a project, removing a machine from it or changing its folder no longer reloads all of Home.
+- Desktop (macOS): Turn off native autocomplete, autocorrect, and auto-capitalization across text inputs and search fields.
+- Desktop: the project status strip now shows the Team button even when a project has no team yet, so you can open Team directly from the Board view to invite or join.
+- Desktop: short metrics queries work even when older retained logs exceed the scan limit. Summaries show the observed times in UTC.
+- Desktop: the `/` menu of a new chat lists an agent's commands from its last session, even when none of its sessions is running.
+- Desktop: A deleted sub-agent or reviewer leaves the session list at once.
+- Desktop: Files and Changes panes load from a slow machine instead of reporting a missing subscription snapshot.
+- Desktop: A project's session history that cannot be read keeps the rows already shown.
+- Desktop: Tasks no longer carry over from one session to another when you open a session.
+- Desktop: Machine and agent lists now match on every screen.
+- The model picker on desktop now shows only the harnesses a project allows, and no longer starts on one the project leaves out.
+- Desktop: horizontally scrolled code in the file editor and file search no longer shows through behind the line-number gutter.
+- Desktop: Show the highest longer-window usage in the header and label five-hour usage separately once it reaches 1%.
+- Desktop: a question you answered leaves "Needs you" on Home and the tray
+  at once, where it could stay for up to a minute.
+- Desktop: a session you close on this Mac shows as ended at once in every
+  list.
+- Desktop: after a restart, the sessions of a machine that is still
+  connecting stay on Home until it answers, where they used to disappear.
+- Desktop: a deleted session does not come back in Home or the session lists
+  while its machine is being listed.
+- Desktop: Pi models show their provider beside the model name.
+- Desktop: saved instructions now work with Pi and agents without system-prompt support.
+- Desktop: Sidebar, project page and Done today lists no longer flash a
+  shorter list while a slower machine answers. Lists keep showing until
+  every machine replies; a failing machine keeps its sessions.
+- Desktop: a long project name in Home's idle list is cut with an ellipsis
+  instead of running into the time column.
+- Desktop: new agent launches keep their account and attachments when navigating.
+- Desktop: Stop All restores queued messages to the correct session and finishes after navigation.
+- Desktop: closing a terminal pane keeps it detached.
+- Desktop: queued machine list refreshes run as requested.
+- Desktop: cancelling Claude Code sign-in no longer cancels the next attempt.
+- Desktop: failed plugins stop consuming CPU, and interrupted plugin updates restore the previous version.
+- Desktop: switching projects no longer leaves draft text over the task placeholder.
+- Desktop: double or triple clicks on timestamps or between messages no longer select conversation text.
+- Desktop: show Antigravity's five-hour quotas alongside its weekly quotas when reported.
+- Desktop: detached chats load automatically when their machine reconnects after an update, and HTML tabs reopen in their saved preview or source view.
+- Desktop: Delivered messages no longer reappear as sending in the chat queue.
+- Desktop: Antigravity sessions start and resume with saved instructions.
+- Desktop: attachments in the first message of a new Assistant or project chat use the machine cache, leaving project folders untouched.
+- Desktop: paste images directly into chats on Linux.
+- Desktop: agents on enrolled nodes can start linked agents on a desktop when machine sharing allows it.
+- Desktop: Files and Changes follow a Flashmind session’s worktree again after
+  a node restart.
+- Desktop: the project session list stays scrollable without a visible scrollbar.
+- Desktop: in a narrow window, folders under "Found on your machines" on Home no longer draw their machine names over their agents and activity. Each folder takes two lines.
+- Desktop: the task and assistant boxes no longer show a scrollbar that cuts off their text when macOS is set to always show scroll bars.
+- Desktop: in a narrow window, the task box on a project's page keeps a margin from the panel's edges.
+- Desktop: in a narrow window, the harness, model and thinking picker fits inside the panel it opens from instead of being cut off at its edge.
+- Desktop: the chat stays full height after pressing Escape twice in a detached assistant window.
+- Desktop: external links in HTML previews open in the system browser.
+- Desktop: Saving a file preserves its Windows line endings.
+- Desktop: agents receive saved instructions in the system prompt. An adapter that cannot apply them reports an error before the chat starts.
+- Desktop: resuming an older flsh conversation no longer counts its lifetime cost as spending today.
+- Desktop: Cmd+K ranks projects with more path matches higher.
+- Desktop: moving the assistant panel to the bottom keeps Changes there when opening a project session.
+- Desktop: assistant usage includes billed OpenRouter costs across models and keeps each machine's share when a chat moves.
+- Desktop: after Esc shows all chats on macOS, the window's buttons no longer
+  cover the page title.
+- Desktop: open HTML previews refresh after an agent edits the file, even when its size stays the same.
+- Desktop: install a skill from a library with a top-level `SKILL.md`.
+- Desktop: Claude conversations retain their scrollback after compaction and restart. Expand a compaction summary to read it.
+- Desktop: a thread that an assistant chat starts shows in the chat's thread
+  list right away instead of minutes later.
+- Desktop: a file link in an assistant chat opens in the pane beside the
+  chat instead of covering the window. HTML pages and Markdown files open
+  in their preview.
+- Desktop: a move's steps no longer stay on "Waiting for" the target while
+  the move goes on. The window asks the target how far it is every few
+  seconds while the move shows.
+- Desktop: a session or Assistant chat you renamed keeps its name after it
+  moves to another machine, instead of showing the agent's own title again.
+- Desktop: clicking an HTML or Markdown file in the Files tab, or
+  pressing Space on it, opens its preview instead of its source. The
+  Source button still shows the code.
+- Desktop: in an assistant chat on a laptop-width window, the right pane
+  (Files, and a file opened from it) opens beside the conversation
+  instead of covering it. The chats list steps aside while the pane
+  shows and comes back when the pane is hidden.
+- Desktop: notifications for a renamed coding agent session or assistant
+  chat now show the name you gave it, not the title it had before.
+- Desktop: a chat or session you ended and then resumed shows in the lists
+  again at once, instead of staying hidden for up to a minute.
+- Desktop: a new assistant chat keeps what you typed when you leave
+  it before sending, and shows it again when you come back.
+- Desktop: reopening a conversation now shows the latest message.
+- Desktop: a diagram in a chat reply shows once instead of twice after the reply redraws.
+- Desktop: in a window narrow enough for the phone layout, a project's
+  session list no longer sits stacked above the open session and squeezes
+  it; the session takes the whole window again.
+- Desktop: triple-clicking a prompt you sent in a chat selects just
+  that prompt instead of running on into the replies after it (seen
+  on macOS).
+- Desktop: a server that a coding agent starts shows its port in the
+  Running tab within about a second of it listening, instead of up to
+  a minute later, or never when it runs on this desktop's own machine.
+- Desktop: file paths in chat replies now show the hand cursor when they
+  can be clicked to open in the side pane.
+- Desktop: Text in a Markdown preview can now be selected and copied.
+- Desktop: opening or stopping a subagent whose session is no longer on
+  its machine now says so under the log, instead of doing nothing.
+- Desktop: a file tab in a coding agent session's side pane that was
+  open when the machine's link dropped now loads again once the machine
+  is reachable, instead of staying on "connection lost". A text tab also
+  no longer jumps to another copy of the file after a dropped link.
+- Desktop: a question's answers are left aligned when they wrap,
+  instead of centered.
+- Desktop: a question that offers choices, not allow or deny, has a
+  Cancel row (Cmd+.) that stops the turn. Before, nothing could cancel
+  it.
+- Desktop: the first choice of such a question is no longer shown red
+  as a deny, and Cmd+D no longer picks it.
+- Desktop: the tool call a question holds shows as waiting for you,
+  not as running with a ticking clock.
+- Desktop: the model and thinking of a running pi session can be switched
+  from the pill by the message field.
+- Desktop: after beep-node restarted and resumed an agent session, a new
+  prompt's "Working" timer counted from an old turn and could show
+  "Working 12h". It now counts from the new prompt.
+- Desktop: resumed Codex sessions use the selected model from the start, avoiding a misleading model mismatch warning.
+- Desktop: a file linked in an Assistant chat opens over the window, read from the assistant's machine. Pictures show, audio and video play, and text files show their text. An Open button opens any file in this computer's app, which is also how PDFs and 3D models open.
+- Desktop: in a session's message field, the placeholder and typed text,
+  the attach button, the mode pill, the model pill and the stop button
+  now sit on one centred line. The mode and model pills are smaller and
+  narrower, and a long model name ends in an ellipsis, leaving more room
+  to type.
+- Desktop: shows the Codex question above its answer choices.
+- Desktop: on networks that block DNS over TLS, lookups now use encrypted
+  DNS over HTTPS instead of the network's own DNS. A name that public DNS
+  says does not exist is no longer answered by the network's DNS, which some
+  hotel and filtering networks rewrite.
+- Desktop: conversations load earlier messages automatically, including when recent messages fit on screen.
+- Desktop: copy each prompt's final reply without covering its timestamp.
+- Desktop: session spend updates during a turn and includes known costs when some calls have no price.
+- Desktop: Cmd+K finds and opens conversations across your history.
+- Desktop: Open on GitHub and Open on Forgejo now open the pull request in your browser.
+- Desktop: Files and Changes follow the active worktree and show the correct branch in the picker.
+- Desktop: earlier assistant chats stay listed on the Assistant page
+  after they end or the machine's node restarts. Before, only chats
+  still running showed there.
+- Desktop: with Claude Code on the Direct driver, opening Beep no longer starts copies of itself over and over; the Claude Code bridge runs without starting the app.
+- Desktop: the palette finds a project by its displayed name, not only its id.
+- Desktop: a project's sessions list now shows in the left bar in small windows too, not only above 1200px.
+
+### Security
+
+- Turning off "Let Beep use this computer" now also ends the live views other devices have open of this machine, on macOS, Windows and Linux. Before, a view that was already open kept updating and could still send commands.
+
+### Performance
+
+- Desktop: Reduced CPU and battery use on macOS during session process monitoring by reading the process table in-process instead of spawning `ps` (#1361).
+- Desktop: Stopped keeping idle agent sessions subscribed to 1-second process polling from Home and open chat panes when nothing is running (#1363).
+- Desktop: Reduced background GitHub and Forgejo polling while windows are hidden (#1364).
+- Made typing in session and project composers, streaming agent replies, diff rendering, and idle painting significantly faster on desktop and phone.
+- Project pages keep unchanged rows, skip redraws when a refresh changed nothing, and read an open run once per refresh.
+- Switching between active agent conversations on desktop is much faster: the session frame, docks, and composer update in place, up to 8 active sessions warm up ahead of time, and cached logs stay in memory across more conversations (#1303).
+- Reduce background CPU and RPC traffic on desktop by redrawing only newly subscribed views, routing mesh updates by key, and caching Syncthing folder checks and harness probes.
+- Desktop: Compresses network streams with zstd and requests incremental updates for session lists and live transcripts to reduce bandwidth, with slower background update cadence when hidden or off screen.
+- Desktop: Backs off mesh reconnect attempts to offline peers.
+- Desktop: Sessions on a busy machine open in moments again, instead of waiting up to 20 seconds behind lookups that ran after every file change.
+- macOS, Windows, Linux: Isolated window shell, session frame, sidebar, and rail updates so only changed items re-render, added CSS paint and layer containment for spinners and panes, stepped dot-matrix animations to 10 fps, paused background painting loops on hidden, inert, and unfocused windows, and avoided per-keystroke layout reflows in the message composer.
+- Avoid emitting redundant usage refresh notifications and disk writes when background spend reads return unchanged totals and plan limits on macOS and desktop builds.
+- Desktop: the Changes pane, Git history and a previewed page now read again only when a change concerns them, as soon as the machine says so, instead of on a two-second timer. Needs a machine on the new node version; older machines keep the old behaviour.
+- Desktop: fewer reads of sessions, accounts, project machines, sync detail and reviews; they now arrive as updates from the machines.
+- Desktop: the bell takes sync conflicts from what the machines report, and no longer asks every machine again each time a sync changes.
+- Desktop: folder views a window followed stop being read again once no window follows the folder.
+- Desktop: follows a node's session list by the sessions that changed, so Stop, queued messages and session views on a remote machine no longer wait behind the list.
+- Desktop: the outbox logs each try at a queued message (check, send, upload, resume, configure) with its result and time, so a retry loop shows in the log.
+- A project page whose run read is slow no longer holds back the other open project pages (macOS, Windows, Linux).
+- The tray no longer keeps a second copy of every session push while all windows are hidden (macOS, Windows, Linux).
+- The command palette builds its session list when it opens, not on every session change (macOS, Windows, Linux).
+- The machine list no longer waits for the slow reads of each machine's agents and project pages (macOS, Windows, Linux).
+- The sync and move notices no longer redraw views while every window is hidden (macOS, Windows, Linux).
+- Team cards are followed only while a project's page shows them (macOS, Windows, Linux).
+- macOS, Windows and Linux: team cards and invites arrive as they change instead of up to 10 or 60 seconds later, and the app no longer asks for them on a timer.
+- macOS: the device list is read once per change, and terminal output no longer rereads the terminal list.
+- The bell no longer rereads the mesh every few minutes: it reacts to changes the machines push (macOS, Windows, Linux).
+- macOS, Windows and Linux: a project's checkouts, terminal lists, a terminal's view-only output, each machine's coding agents, machine clock warnings and move progress now arrive as they change, with no rereads and no 30 second clock timer.
+- Desktop: model lists, folder listings, worktrees, session places, new-machine tickets and project sync details now arrive as pushes instead of repeated reads.
+- macOS, Windows and Linux: the models each coding agent offers, a session's worktrees and places, a folder's file list, the `@` file menu, a project's sync detail and the Add a machine sheet now take their changes as they arrive, with far fewer reads while an agent works.
+- Desktop: saving a message with a very large file no longer holds up saving the other queued messages behind it.
+- Machines page no longer asks every machine for tool updates, update support and this computer's state on each change; machines running a current beep-node report them as they change.
+- The Device tab on a machine running a current beep-node follows its devices without checking on a timer.
+- Project pages that are no longer shown stop being rebuilt, and the palette no longer keeps a second copy of the session list.
+- Desktop: Dragging and resizing the side pane draws it with the rest of the frame instead of forcing a separate redraw on every step.
+- Home and the session lists read the agent moves only when a move changes, not on every update.
+- The Machines page no longer asks for machine traffic again on each change.
+- Desktop: Importing a project or a repository from open items no longer reads all of Home a second time.
+- Desktop: The app keeps one copy of each project's sessions, places and git state, and lets go of the projects you used least.
+- A project page checks Syncthing on all machines at once, so a slow or unreachable machine delays its Syncthing row by 3 seconds at most instead of 3 seconds each.
+- Project pages redraw their session lists only when that machine's sessions changed, at most once a second.
+- Several Codex sign-ins waiting at once are checked together, and the check no longer runs on every line a process prints.
+- Desktop: The File sync view follows a machine's changes as they arrive, without polling.
+- Desktop: Project pages follow session changes without asking the machine again.
+- Desktop: Operations of different kinds on one machine now run together.
+- Desktop: A split session tab shows its transcript at once and keeps it live.
+- Desktop: A new session title appears at once in every list.
+- Desktop: Settings opens straight away.
+- Desktop: Removing a project or machine no longer redraws all of Home.
+- Desktop: Session lists no longer reread on every agent update.
+- Desktop: Project git state updates without a fresh read.
+- Desktop: Terminal output is not read while no terminal is open.
+- Desktop: the Running tab of a conversation shows its last list of commands
+  and ports as soon as you switch back to it, and then keeps up to date
+  from changes the machine reports instead of reloading after every change.
+- Desktop: reduce repeated checks for finished session moves while keeping progress and later moves visible.
+- Desktop: Session actions, prompts, model switches, cleanup, terminal resizing, device power, and settings hand off in the background instead of stalling the UI on slow or unstable node connections.
+- Desktop: Project sync, Git status, session lists, pickers, devices, reviews, usage, and tool updates serve cached state immediately and isolate slow nodes so healthy machines never wait on degraded links.
+- Desktop: Faster window startup, smoother conversation scrolling, and GPU-accelerated living paintings.
+
 ## [0.10.58] - 2026-12-04
 
 ### Added

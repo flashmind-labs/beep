@@ -2,6 +2,392 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.0] - 2026-12-04
+
+### Added
+
+- Node: A chat can schedule prompts for itself with the `routine` tool, every few hours or at set times, and `beep-node` runs them while the chat lives on that machine.
+- `UpdateHarness` now supports installing and updating `flsh` directly from its verified release channel into `~/.local/bin`.
+- Shipped a built-in `openui` skill and compact chat brief pointer so coding agents can load the OpenUI component catalog on demand.
+- Antigravity conversations move between machines and keep their history and working folder. A conversation that is still running moves once it ends.
+- Machines with the vork CLI now show a vork badge, and Auto picks one of them when a prompt mentions vork.
+- Recorded top-level agent session turns, tool calls, permission waits, and steers in a persistent turn log on `beep-node` to power the desktop Timeline across restarts.
+- Node: Reports native Antigravity subagents and their transcripts to Beep.
+- Antigravity chats found on a machine now open with their prompts, replies, thinking and tool calls instead of an error.
+- Beep Node supports live in-turn steering for `pi` sessions through ACP `_session/steering`.
+- Node: Document `beep://session/<id>` session links in the Beep chat prompt brief so agents can link directly to other sessions.
+- Node: a folder's update now says which paths changed, so desktops read only what a change concerns.
+- Node: A session can carry on an earlier one on another harness. It reads the earlier transcript before its first answer, and the earlier session closes.
+- Node: on Linux and macOS, sessions give their agent a Docker socket of
+  their own, so the containers it starts with `docker run` or
+  `docker compose up` show in the session with their published ports.
+  Closing the session stops them, and nothing is removed. It applies to
+  sessions started after the setting changes.
+- Node: Beep ships a `report` skill in its skills folder, next to GitHub and Forgejo, and tells agent sessions to use it to generate their final response. Delete the installed skill file to turn this off; edit it to change what agents follow.
+- Node: Added the `team_join` MCP tool (with user confirmation) and the built-in `beep_join_team` skill so coding agents can help users join teams and troubleshoot team setup.
+- Antigravity sessions started outside Beep now show in a project's sessions and in the folders suggested when adding a project, and can be continued in Beep.
+- Subagents started through pi's `subagent` tool now show as subagents, with their agent, task and model, in live and saved pi chats.
+- Node: accept thinking levels for Antigravity sessions and report per-model thinking levels from Antigravity's model catalog.
+- Node: Lazily runs installed language servers (such as `rust-analyzer`,
+  `vtsls`, `typescript-language-server`, `basedpyright`/`pyright`, `gopls`, and
+  `clangd`) per workspace with an idle timeout to answer editor go-to-definition
+  requests.
+- Node: metrics for how long each internal worker's messages wait and take
+  to handle, and how long its background jobs take (process scans, git
+  reads, sync changes). `beep_metrics` shows them as `beep_actor_wait_seconds`,
+  `beep_actor_handle_seconds` and `beep_actor_job_seconds`.
+- Node: a log line when one of those messages waits or runs long, naming the
+  worker and the kind of message.
+- Node: beep-node serves a team's board to teammates over a new peer-to-peer
+  link, with no server in between.
+- Node: agents get `team` and `team_ask` tools. `team` shows the
+  team's work. `team_ask` messages a teammate's agent, at most 10
+  messages an hour per session.
+- Node: beep-node starts an agent on each issue newly assigned to you on
+  GitHub or Forgejo, once per issue. An optional limit caps how many
+  of these agents run at once.
+- Node: everyone on a team must be able to push to the repository, when
+  they join and after. A teammate is taken on only when GitHub or Forgejo
+  confirms they can push (on Forgejo, where only admins see others'
+  access, their push proof counts). Once a day beep-node checks you can
+  still push, and leaves the team for you when you can't.
+- Node: apply the synced flsh OpenRouter stream idle timeout. The default is 300 seconds.
+- Node: discover and install root and nested skills independently from the same repository.
+- Node: reports whether Antigravity is signed in on its machine and runs
+  its sign-in for a desktop.
+- Node: the node reads and edits the MCP server list that Antigravity
+  keeps for the desktop.
+- Node: counts what Antigravity sessions spend, read from Antigravity's
+  own conversation history on this machine. Antigravity shows in the
+  Usage view's "By harness" and in per-session spend, as a subscription.
+  Requests from Antigravity's subagents count toward the session
+  that started them.
+- beep-node: an assistant chat can start a thread as a custom agent, such as
+  a `.claude/agents/researcher.md` file or a Codex, OpenCode, pi or flsh agent
+  file, from the chat's folder or the user's agents on that machine. The
+  thread follows that agent's instructions, runs on its harness unless the
+  chat names another, and keeps the agent across restarts and moves; an
+  unknown name is refused with the names that exist.
+- Node: library skills picked for an assistant chat are installed in the
+  chat's folder and in each of its threads' folders, including threads started
+  later. They follow the chat when it moves to another machine.
+- Node: a machine that takes a chat says how much of its files have come,
+  so the moving machine can show the copy's progress.
+- Node: agents can name the agents they start. The assistant starts each
+  thread of a chat with a summary of the conversation so far.
+- Node: when you write to a session, its agent first hears what the agents
+  it started came to since its last turn. An agent started by another hears
+  what that one last said.
+- Node: each new assistant conversation gets its own folder under
+  `~/.beep/assistant/`, and each of its threads a subfolder named after it,
+  for notes and findings. Deleting the conversation removes its folder.
+- Node: a moved chat arrives with its threads and its folder's files.
+- Node: running threads resume on the new machine, still linked to their
+  chat.
+- Node: ended threads arrive ended and are listed under their chat. They are
+  not started again.
+- Node: a chat that moves away does not stop the threads that move with it.
+- Node: the assistant has its own tools for a chat's threads:
+  `start_thread`, `thread_status`, `send_to_thread`, `stop_thread` and
+  `list_threads`. A thread starts on the chat's machine, in a subfolder of
+  the chat's folder, on the chat's harness unless another is named.
+- Node: Google's Antigravity CLI (`agy`), a coding agent harness, is
+  supported. The node finds it on the machine and starts it over ACP
+  with every tool approved. When it is missing, the node installs it
+  with Google's install script, and Antigravity updates itself.
+- Node: a session's running commands report which of their ports
+  answer as a web page, so the desktop can offer the right one.
+- Node: the node reads how much of Antigravity's weekly limits is left
+  for each model group: Gemini models, and Claude and GPT models. It
+  reads this from the Antigravity CLI, so checking uses none of your
+  quota.
+- beep-node: a session cannot start or resume with a harness that its project
+  does not allow. This applies when you start it, when another agent starts it
+  with start_agent or review, and when a session moves in. The error names the
+  allowed harnesses.
+- Node: flsh's config now carries each model's own quantizations.
+- Node: before pi starts, the OpenRouter routing settings are written into
+  pi's models.json, and the user's other entries are kept. A models.json
+  with comments is left alone, and pi does not start. The error says so.
+- Node: beep-node runs a session signed in as the named account it was
+  started with, and keeps that account when the session resumes or the
+  node restarts. Agents and reviewers that a session starts use the
+  account of the same name.
+- Node: beep-node refuses a start on an account it does not have yet.
+- Node: beep-node reads the plan limits of each named account it holds,
+  apart from the default account's.
+- beep-node: refuses a start_agent or review child agent whose harness the
+  parent's harness may not start. The error names the harnesses the parent
+  may start.
+- Node: Codex can run on a Direct driver. beep-node now drives
+  `codex app-server` itself instead of the npm ACP adapter, so Codex
+  sessions no longer need the adapter or Node.js. Modes, model, reasoning
+  effort, fast mode, approvals, questions, steering, compaction,
+  proposed plans and history, images included, work as before. Codex
+  inside WSL keeps using its adapter.
+- Node: on the Direct driver, a Codex command's output shows in its tool
+  entry.
+- Node: a machine with the Codex CLI but no Codex ACP adapter or npx
+  runs Codex on the Direct driver instead of leaving it out, as Claude
+  Code already does.
+- beep-node: release archives include an Intel Mac build
+  (x86_64-apple-darwin). The install script and the node's self-update
+  pick it on Intel Macs instead of refusing.
+- Node: Manage user MCP servers in Codex and Claude Code’s native configuration through Beep settings.
+- Node: applies a project's sync rules from the mesh after its
+  .beepignore, and rescans the project when those rules change.
+
+### Changed
+
+- Coding agents now prefer a short mermaid diagram over long text when explaining flows, plans or status.
+- Files attached to an agent chat are fetched by the node from the app in one transfer, so large files no longer go through the 2 MB part limit. Older apps keep working.
+- Node: ACP v2 support is removed; BEEP_ACP_VERSION=2 no longer has an effect and agents use ACP v1.
+- Node: beep-node notices sooner when the parent session stops keeping one of its agents. It follows the parent's agent list as the parent sends it, which means less network traffic.
+- Node: the machine that watches CI runs is picked from live reachability updates, and picked again when it stops reporting.
+- The desktop on this machine hears of a team invite the moment it arrives or is dropped, instead of asking again on a timer.
+- A terminal's state reaches a window that follows that one terminal alone, instead of the whole terminal list.
+- A machine that acts for no team no longer wakes every 10 seconds to elect a team's gateway: it elects when the mesh, a roster or a host's reach changes.
+- Agent spend figures update when an agent's log changes, instead of on a 60 second timer.
+- Asking a node to sync a project returns as soon as the project settles, with no half-second wait loop.
+- Syncthing coming back, or changing a folder, is noticed from its event stream instead of a 5 minute recheck.
+- Node: agent sessions now receive structured Beep ADE framing, runtime context, explicit precedence for Beep links and artifacts, and clean MCP initialize instructions.
+- Node: the log of a failed request now says whether the node refused it,
+  with the reason, or could not send the answer. A stream that ends is no
+  longer logged as a slow or cancelled request.
+- Node: dated usage and historical session totals are reported separately.
+- Node: Gemini CLI is no longer detected, installed or run as a harness. Use
+  Antigravity instead.
+- Node: An assistant chat ends each thread once it has its answer, and reuses
+  a thread that is already working on the same thing instead of starting
+  another.
+- Node: assistant chats now hand off work only as threads the user can
+  see and open. The coding agent's own hidden subagent tools are
+  switched off in those chats for Claude Code, Codex and OpenCode, and
+  for flsh once it supports it.
+- Node: an agent that another agent started no longer makes its idle parent
+  run a turn when you wrote to it or stopped it. The parent hears of it at
+  its next turn instead.
+- beep-node: the harness "Can start" limit no longer applies to agents that
+  a session starts. Limit harnesses per project instead.
+- beep-node: a node tries to reach another machine, and syncs files with
+  it, again every 5 seconds instead of waiting up to a minute. Each try
+  gives up after 10 seconds.
+- Node: Claude Code and Codex on the Direct driver, and coding agents
+  inside WSL, now run inside the node itself. beep-node no longer starts
+  a second copy of itself for each session.
+- Node: Beep's bundled GitHub and Forgejo agent skills now live in Beep's
+  own skills folder, `~/.config/beep/skills` (or
+  `$XDG_CONFIG_HOME/beep/skills`; the config folder on Windows), instead of
+  the folders Claude Code, Codex and Hermes use. Agents Beep starts learn
+  about every skill in that folder, so skills you add there reach only
+  Beep's agents.
+- Node: downloads are available from GitHub Releases, and container images are published to GitHub Container Registry.
+- Node: deleting a session that is open in a terminal or IDE first ends the process holding it, asking it to exit and stopping it after 5 seconds. A session with no known process still refuses to delete.
+- Node: read-only PR reviews inspect the PR head by ref and keep the current checkout intact.
+
+### Fixed
+
+- Claude Code sessions in Beep recover on their own when the agent loses the session ("Resource not found"): beep-node resumes it and resends the message instead of failing until the session is reopened.
+- Node: Agent sessions now show each model retry, such as a provider 502, as its own line instead of a "Thinking" spinner that runs for minutes (#1368).
+- beep-node memory no longer grows with long agent sessions; older chat history is read from the agent's own log.
+- Node: Agent exit errors now name the signal or exit code, such as `SIGTERM` or `code 143, SIGTERM`, instead of only saying the agent exited (#1365).
+- Node: On Linux, the systemd service now lowers its out-of-memory kill score (`OOMScoreAdjust=0`), so running coding agents are less likely to be killed before larger processes (#1365).
+- Node: on machines with many tools (seen on macOS), another machine's
+  details (OS, tools, sign-ins) now appear in the machine list. Before,
+  its status check was cancelled after 5 seconds and never finished.
+- Node: agents that ask to run a command on their own machine by its id
+  are refused again with the "run it here" message instead of "No machine
+  called".
+- Node: When an automatic `/compact` is stopped, fails, or leaves the conversation above the compaction limit, `beep-node` waits for 10% more tokens before retrying instead of compacting after every turn. It shows "Stopping" while a cancelled compaction ends.
+- Node: allows read-only access to Antigravity's `brain` artifacts folder so the Artifacts tab can preview them, and instructs agents to save previews and deliverables as local files inside the session folder linked by relative path.
+- Re-run coding agent detection on `beep-node` when the desktop refreshes or installs harnesses, so newly installed harnesses appear without restarting the node.
+- Git LFS files in commits made after a machine joins a project now come from the other machines, so they no longer need an LFS server that has them.
+- Adding a machine to a project that uses Git LFS now finishes: LFS files are copied from the other machine instead of fetched from a server that may not have them.
+- Immediately detects newly installed coding agents, installs their ACP adapters, and refreshes the machine environment report after harness installation or Node.js and Git setup.
+- Finds newly installed coding agent CLIs in standard home install directories even when omitted from the service PATH.
+- Nodes now forward live Claude Code and Codex rate-limit updates during turns and wake the plan reader after tool completions, turns and log spend changes.
+- Node: Idle sessions now report active native Antigravity (`agy`) subagents, and child agents stay `working` while their nested subagents run.
+- Plan usage (5-hour and weekly limits) now refreshes right after an agent turn ends instead of up to 5 minutes later.
+- Node: Antigravity calls to Beep tools are now recognized, so they show as Beep actions and their linked child agents are reported to the desktop.
+- Node: Steering an Antigravity session or delivering child agent updates now sends a follow-up prompt immediately instead of waiting for a tool call to finish and canceling running background commands and subagents.
+- Node: Resuming an ended Antigravity (`agy`) or Beep-owned session no longer reports a false terminal or IDE lock after a recent write (#1321).
+- An agent that starts a child on a Mac now hears it finish instead of waiting 45 seconds.
+- Agents on a Mac can start and follow children on other machines.
+- Long agent questions are no longer cut off; click one to show all of it.
+- Linux, macOS and Windows: a project opened through a symlinked folder now lists its worktree sessions, and Git sync no longer stashes under a session running in one.
+- Node: Send messages and steers queued while an agent works on a background task update instead of leaving them stuck after the session returns to idle.
+- Beep Node finishes stopping `pi` turns as soon as the model stream aborts instead of timing out on slow extension `agent_settled` hooks, and preserves queued steers if an unstoppable session is later resumed.
+- Beep Node inherits the earlier session's title when starting a continued session across harnesses.
+- Node: Format `flsh` and `pi` Beep MCP tool calls in live turns and saved transcripts, and show subagent cards for `flsh` `start_agent` calls.
+- Node: Opening a tool-heavy conversation now includes enough folded turns in the initial snapshot to fill the view without extra history reads.
+- Node: Agent sessions that Beep is starting or running no longer appear a second time as untitled external sessions.
+- Node: Antigravity sessions treat their starting default mode as full access, ordering Full access then Plan first for mode switching and allowing child agents on other harnesses.
+- Node: one slow stream open to another machine no longer closes the whole connection while it is still delivering data.
+- Antigravity sessions now compact at the auto-compact percent or token count set in Beep.
+- Node: Android phones appear in the device list when adb is installed after the node started, without restarting it.
+- Node: Issue pickup no longer starts a second agent on an issue you assigned to yourself, or on one a session already works on when its first prompt names the issue by its link or as "issue #N".
+- Linux, macOS and Windows: a team invite or card that is a day old goes at once, not at the next read.
+- Linux, macOS and Windows: a team keeps a machine acting for it after the acting machine steps down.
+- Linux, macOS and Windows: the spend report ends with an error, not silently, when the agents' logs cannot be watched.
+- Linux, macOS and Windows: one background task's output and exit reach a desktop that follows only that task.
+- Linux, macOS and Windows nodes: a parent agent waiting on an agent on another machine now hears when it finishes even if the first message was lost on a dropped link.
+- Linux, macOS and Windows nodes: a deleted conversation no longer comes back in the list for up to a minute.
+- Linux, macOS and Windows nodes: background agents that finish are removed at once, not up to a minute later.
+- Linux, macOS and Windows: a slow or stuck disk no longer delays a machine's other status reports.
+- Linux, macOS and Windows: one unreachable peer no longer holds up the other file fetches of a synced project.
+- Linux, macOS and Windows: a team change or a project import reaches the team board without waiting for a slow desktop.
+- A wait on an agent running on another machine now ends the moment that agent settles, with no 5 second lag, when both machines run this version.
+- A call or ping sent right after switching watched topics is answered without waiting for the topic lookup.
+- A project's file view no longer stays on an old folder when two devices watch it at once.
+- A team's board and your teammates' cards keep updating while a machine of the mesh or the forge is slow to answer.
+- A team gateway acts on a changed team or project as soon as the mesh reports it, not at its next ten-second round.
+- Node: Pi sessions now register Beep's MCP server directly through Beep's Pi extension so Pi can call `start_agent`, `list_machines`, `list_projects`, and other Beep tools even though `pi-acp` drops `mcpServers`.
+- Node: Pi sessions now recover from provider `content_filter` stops by informing the agent within the same turn, and surface unrecovered provider errors instead of ending with blank output.
+- Opening a file in a folder known only from the agents' logs no longer waits behind a session listing.
+- CI pass and fail notices no longer wait for a machine that does not answer.
+- If the agent refused a queued message you had taken back to edit, Beep no longer sends the old version as your next prompt.
+- Node: When Claude Code starts working on its own, such as after a
+  background command finishes, the chat now shows it as working instead of
+  idle.
+- Antigravity multiple-choice questions no longer appear twice in Beep, and typing your own answer fills the free-form field.
+- Node: With two desktops or phones open, each now gets every usage and spend update.
+- Node: A session moved to another folder resumes in that folder after a node restart.
+- Pi's compaction summary now shows as the compaction note instead of being appended to the agent's last reply.
+- Taking back a waiting message while the agent is still receiving it now removes it, and it is no longer sent again with its old text.
+- Node: short metrics queries work even when older retained logs exceed the scan limit. Summaries show the observed times in UTC.
+- Node: if the desktop or phone disconnected while a project's file sync was
+  starting over, the project stayed off until the node restarted. The start
+  over now finishes.
+- Node: a project no longer disappears from the sync status for a moment
+  while its sync is stopped and started again.
+- Node: a terminal that exits stays in the list for 30 seconds, so every
+  connected desktop and phone sees that it ended. Before, only the first
+  one to look saw it, and it vanished for the others.
+- Node: a background command that was still starting when the desktop app
+  quit is now stopped with the others instead of running on.
+- Node: a port that a session's command opens after one desktop or phone
+  already looked is now shown to the others too.
+- Node: Pi model lists include provider metadata for model pickers.
+- Node: saved instructions now work with Pi and agents without system-prompt support.
+- Node: report each model group's five-hour quota when Antigravity provides it.
+- Node: Antigravity sessions start and resume with saved instructions.
+- Node: replacing a move rolls back the earlier uncommitted attempt first.
+- Node: stopping a terminal after its process exits preserves the actual exit result.
+- Node: agents receive saved instructions in the system prompt. An adapter that cannot apply them reports an error before the chat starts.
+- Node: assistant usage includes billed OpenRouter costs across models and keeps each machine's share when a chat moves.
+- Node: resuming an older flsh conversation no longer counts its lifetime cost as spending today.
+- Node: watched folders report nested file edits, including changes that keep the same file size.
+- Node: recognize a library with a top-level `SKILL.md` as one installable skill.
+- Node: Claude conversations retain their scrollback after compaction and restart.
+- Node: when a chat's files cannot be read yet, both machines log why at
+  warning level instead of retrying silently.
+- Node: the assistant no longer uses its harness's hidden subagents in place
+  of threads, so the threads it says it started show under the chat.
+- Node: flsh is installed and updated in `~/.local/bin`, where flsh's own
+  installer puts it, instead of beep-node's own folder. A copy left in
+  beep-node's folder moves there, or is removed when `~/.local/bin` already
+  has flsh. Before, sessions kept running the node's older copy after flsh
+  was updated with its own installer, so assistant chats on flsh could not
+  reach Beep's tools and started no threads.
+- Node: a resumed session keeps its title. Before, flsh could rename it
+  after the resume from Beep's context text, such as the user's standing
+  rules.
+- Node: after a Claude Code session resumes, for example after the
+  node restarts, its Files and Changes tabs stay on the linked
+  worktree the session works in instead of jumping back to the main
+  checkout.
+- Node: a Claude Code session resumes in the folder it was started in,
+  even after it worked in a worktree that was later removed. If that
+  folder is gone too, it resumes in the home folder. Resuming no longer
+  fails with "Recreate that folder to resume it."
+- Node: a server that a coding agent starts shows its port in the
+  Running tab within about a second of it listening, instead of up to
+  a minute later.
+- Node: in a Claude Code session, when the agent keeps working on its
+  own after a background task finishes, without a new prompt from you,
+  each of its messages now shows as a separate message with its own
+  time. Before, they ran together into the previous message with no
+  space between them.
+- Node: usage and cost views counted all of a flsh session's spend in
+  the hour of its last message, so a resumed session showed its whole
+  cost as today's. Each flsh turn's spend now counts in the hour it
+  happened, for sessions written by a flsh version that logs turns.
+  Older sessions keep their earlier spend in one lump.
+- beep-node: A subagent started with start_agent and then stopped, whose
+  session is no longer on its machine, now shows as ended in its parent's
+  Subagents list instead of working forever.
+- Node: a pi session's header shows what it has cost so far, updated as
+  it works.
+- Node: a finished agent review no longer sends a notification that opens a session that is already gone.
+- Node: resumed Codex sessions use the selected model from the start, avoiding a misleading model mismatch warning.
+- Node: skill libraries added from the desktop install on every machine,
+  even one that cannot reach the library's Git repo. Only the machine that
+  added the library clones it; the others copy the skills from a peer.
+- Node: a pi session no longer opens with the adapter's startup message
+  listing its version, context files and skills.
+- Node: the agents list shows when a newer pi version is out. It checks the
+  current pi package instead of the deprecated one.
+- Node: a pi session no longer shows a separate thinking mode pill beside
+  the model pill, which already shows the thinking level.
+- Node: Flashmind session usage continues reporting known costs when some calls have no price.
+- Node: sends the actual question with Codex answer choices.
+- beep-node: on networks that block DNS over TLS, lookups now use encrypted
+  DNS over HTTPS instead of the network's own DNS. A name that public DNS
+  says does not exist is no longer answered by the network's DNS, which some
+  hotel and filtering networks rewrite.
+- Node: ended assistant chats are remembered across restarts and
+  reported as assistant chats, so they stay listed on the Assistant
+  page after they end or the node restarts. Before, only chats still
+  running showed there.
+- Node: Conversation search includes supported agent histories outside imported projects.
+- Node: file sync no longer misses changes after abrupt restarts.
+
+### Performance
+
+- Node: Reduced CPU and battery use on macOS during session process monitoring by reading the process table in-process instead of spawning `ps` (#1361).
+- Node: Scoped 1-second process polling to the watched session instead of waking every idle session on the machine (#1363).
+- Node: Ran simple `gh`, `teacli` and `git` commands directly without spawning a `bash` wrapper (#1364).
+- Back off failed file-sync scans instead of retrying every 5 seconds and cache agent harness probes on nodes when refresh is not requested.
+- Node: Syncs projects only when mesh peers are connected, sharing single connections across projects and backing off reconnect attempts to offline peers.
+- Node: Compresses large network messages with zstd when supported by peers to reduce bandwidth usage.
+- Node: Sends incremental updates for session queries and live transcripts instead of retransmitting full snapshots on every change, with slower update cadence for background sessions.
+- Stop short-lived usage streams and timestamp-only plan updates from repeatedly spawning agent CLIs on every background spend refresh on macOS and Linux nodes.
+- Filter noisy non-session files (logs, SQLite `-shm` sidecars, empty `-wal` files, and hidden skill directories) and debounce `agent` change notifications so idle nodes avoid filesystem watcher storms and redundant session snapshot reads.
+- Node: the session list sent to a desktop or phone no longer carries token counts, context use, touched files or the rest of the last message, and a desktop that understands it gets only the sessions that changed. A node with several running sessions sent about 75 KB every second before, which slowed Stop, queued messages and session views on remote machines.
+- Linux, macOS and Windows nodes: several open usage views share one read of the agents' logs instead of one each.
+- Linux, macOS and Windows: the device list is read once per change, and only polled while a simulator is listed or a device boots.
+- Linux, macOS and Windows: terminal output no longer makes every listener read the terminal list again.
+- The list of tools with a newer release is ready sooner after the node starts, because the releases are looked up together.
+- Sessions started outside Beep are read from disk once per change instead of twice, so lists and search catch up sooner.
+- A desktop or phone watching files on a machine with many projects gets its first data sooner, because the machine looks up the folders together.
+- Node: A wait on a sub-agent or review returns as soon as it finishes.
+- Node: Reopening many sessions after a restart now happens at the same time for sessions that do not depend on each other.
+- Node: Resuming, deleting or moving one session no longer waits on another session.
+- Node: Moving several sessions to one machine places their worktrees at the same time.
+- Node: Files and Changes views open without waiting for file watching to finish starting.
+- Node: Work on one synced project no longer waits behind work on another project.
+- Node: Credentials and agent settings from the mesh apply without waiting for projects to load.
+- Node: CI checks for one project no longer wait behind slow forge calls for other projects.
+- Node: Installing a tool from the desktop no longer waits for pinned tools to install.
+- Node: when one agent starts several agents at once, they now start side
+  by side instead of one after another. The limit of 8 agents under one
+  session still applies.
+- Node: session lists, project session pages, search and file previews no
+  longer each read every coding agent's session files from disk. The node
+  reads them once and shares the result, which cuts its disk work when many
+  sessions are stored.
+- Node: listing sessions no longer looks through every Claude Code project
+  folder for each running session.
+- Node: sessions in one folder and every connected desktop or phone now
+  share a single git read of its changes, instead of each running git for
+  the same diff. Opening Changes again answers without running git until
+  the folder changes.
+- Node: refreshing a conversation's Files tree no longer runs git once per
+  open folder for each connected desktop or phone. Git's status is read once
+  per change of the checkout and shared.
+- Node: a change in one session's running commands no longer makes the
+  other sessions' Running lists read again.
+
 ## [0.8.44] - 2026-12-04
 
 ### Fixed
