@@ -15,7 +15,7 @@ use beep_proto::SessionId;
 use beep_proto::node::agent::{Entry, EntryKind};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -390,11 +390,18 @@ fn pi(path: &Path) -> io::Result<Vec<Entry>> {
 }
 
 /// A flsh session file: one line per message, `user`, `assistant` (its
-/// text, `metadata.reasoning` and `toolCalls`) or `tool`.
+/// text, `metadata.reasoning` and `toolCalls`) or `tool`. A `rewind` line
+/// undoes the saved lines before it, which are left out.
 fn flsh(path: &Path) -> io::Result<Vec<Entry>> {
+    let values: Vec<Value> = lines(path)?.collect();
+    let undone = flsh_undone(&values);
     let mut entries = Vec::new();
 
-    for value in lines(path)? {
+    for (number, value) in values.iter().enumerate() {
+        if undone.contains(&number) {
+            continue;
+        }
+
         let message = &value["message"];
         let content = message["content"].as_str().unwrap_or_default();
 
@@ -414,6 +421,71 @@ fn flsh(path: &Path) -> io::Result<Vec<Entry>> {
     }
 
     Ok(entries)
+}
+
+/// The lines of a flsh session a rewind undid, by their place in the file.
+/// This counts as flsh does: its window holds every line but the system
+/// prompt, the extra system instructions and the lines it rebuilds for each
+/// turn (memories, reminders, progress, the interaction mode). A rewind
+/// removes the last `dropped` of them. A compaction keeps the last `kept`
+/// before it and puts its summary ahead of them, and a summary without `kept`
+/// replaces the window.
+fn flsh_undone(values: &[Value]) -> HashSet<usize> {
+    let mut window: Vec<usize> = Vec::new();
+    let mut undone = HashSet::new();
+
+    for (number, value) in values.iter().enumerate() {
+        let message = &value["message"];
+        let developer = match value["type"].as_str() {
+            Some("user" | "assistant" | "tool") => None,
+            Some("developer") => Some(message["tag"].as_str()),
+            _ => continue,
+        };
+        let tag = developer.flatten();
+
+        if matches!(
+            tag,
+            Some(
+                "acp_system_instructions"
+                    | "memory"
+                    | "reminder"
+                    | "agent_progress"
+                    | "interaction_mode"
+            )
+        ) {
+            continue;
+        }
+
+        let number_in = |field: &str| {
+            message["metadata"][field]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+        };
+
+        match tag {
+            Some("rewind") if number_in("dropped").is_some() => {
+                let dropped = number_in("dropped").unwrap_or_default();
+                let keep = window.len().saturating_sub(dropped);
+                undone.extend(window.split_off(keep));
+            }
+            Some("summary" | "native_compaction") => match number_in("kept") {
+                Some(kept) => {
+                    let tail = window.split_off(window.len().saturating_sub(kept));
+                    window.clear();
+                    window.push(number);
+                    window.extend(tail);
+                }
+                None if tag == Some("summary") => {
+                    window.clear();
+                    window.push(number);
+                }
+                None => window.push(number),
+            },
+            _ => window.push(number),
+        }
+    }
+
+    undone
 }
 
 #[cfg(test)]

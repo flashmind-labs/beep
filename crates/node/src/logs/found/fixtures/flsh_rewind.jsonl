@@ -1,0 +1,17 @@
+{"type": "system", "subtype": "session_metadata", "version": 2, "sessionId": "session_0b1c2d3e00004000800001234567890a", "metadata": {"title": null, "model": "openrouter:example/model", "working_dir": "/srv/laptop/app"}}
+{"type": "system", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "system", "content": "You are flsh."}}
+{"type": "user", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "user", "content": "first question"}}
+{"type": "assistant", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "assistant", "content": "first answer"}}
+{"type": "developer", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "developer", "content": "extra rules", "tag": "acp_system_instructions"}}
+{"type": "user", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "user", "content": "second question"}}
+{"type": "assistant", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "assistant", "content": "Half of the reply"}}
+{"type": "developer", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "developer", "content": "", "tag": "rewind", "metadata": {"dropped": 1}}}
+{"type": "assistant", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "assistant", "content": "Half of the reply and the rest"}}
+{"type": "developer", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "developer", "content": "old memory", "tag": "memory"}}
+{"type": "developer", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "developer", "content": "summary of the chat", "tag": "summary", "metadata": {"kept": 2}}}
+{"type": "developer", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "developer", "content": "", "tag": "rewind", "metadata": {"dropped": 3}}}
+{"type": "user", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "user", "content": "after the clear"}}
+{"type": "assistant", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "assistant", "content": "clear answer one"}}
+{"type": "user", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "user", "content": "a question to undo"}}
+{"type": "developer", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "developer", "content": "", "tag": "rewind", "metadata": {"dropped": 1}}}
+{"type": "assistant", "sessionId": "session_0b1c2d3e00004000800001234567890a", "timestamp": "2026-11-04T09:30:00Z", "message": {"role": "assistant", "content": "clear answer two"}}

@@ -172,3 +172,58 @@ fn saved_pi_provider_errors_appear_in_transcript_and_custom_messages_stay_hidden
         ]
     );
 }
+
+#[test]
+fn a_flsh_rewind_drops_the_lines_it_undid() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let path = dir.path().join("session.jsonl");
+    fs::write(
+        &path,
+        include_str!("../logs/found/fixtures/flsh_rewind.jsonl"),
+    )
+    .expect("a session file");
+    let entries = flsh(&path).expect("the session reads");
+    let read: Vec<(EntryKind, &str)> = entries
+        .iter()
+        .map(|entry| (entry.kind, entry.text.as_str()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            // A compaction hides the lines from the window, not the chat.
+            (EntryKind::User, "first question"),
+            (EntryKind::Agent, "first answer"),
+            // The clear undid the second question, the reply and the summary.
+            (EntryKind::User, "after the clear"),
+            (EntryKind::Agent, "clear answer one"),
+            (EntryKind::Agent, "clear answer two"),
+        ]
+    );
+}
+
+#[test]
+fn a_flsh_continued_reply_is_shown_once() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let path = dir.path().join("session.jsonl");
+    let fixture = include_str!("../logs/found/fixtures/flsh_rewind.jsonl");
+    // Up to the continued reply, before the summary and the clear.
+    let head: Vec<&str> = fixture.lines().take(9).collect();
+    fs::write(&path, head.join("\n") + "\n").expect("a session file");
+    let entries = flsh(&path).expect("the session reads");
+    let read: Vec<&str> = entries.iter().map(|entry| entry.text.as_str()).collect();
+    assert_eq!(
+        read,
+        [
+            "first question",
+            "first answer",
+            "second question",
+            "Half of the reply and the rest"
+        ]
+    );
+    // The replay of its tail still lines up with the file.
+    let replay = &entries[1..];
+    assert_eq!(
+        crate::logs::claude::transcript::prefix_len(&entries, replay),
+        Some(1)
+    );
+}
