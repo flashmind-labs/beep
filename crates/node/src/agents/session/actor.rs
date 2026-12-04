@@ -575,7 +575,7 @@ impl Actor {
         // ended finds the sender.
         let mut kept = crate::lock(&kept);
         // A session that ends with the node is resumed from its tail.
-        let on_disk = !node_stopped && super::keeps_history(&self.agent);
+        let on_disk = !node_stopped && super::types::keeps_history(&self.agent);
         self.live.send_modify(|live| {
             // A cost the agent reported after its last turn still counts.
             live.spent(TurnTokens::default());
