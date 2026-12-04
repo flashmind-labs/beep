@@ -12,7 +12,7 @@ pub use skills::beep_dir as skills_dir;
 pub(crate) use skills::{brief as skills_brief, installed_by_beep};
 pub(crate) use tools::{curl, listed_sha256, remove_dir, unpack, verify};
 
-use crate::{AsyncMutex, lock, process::spawn_env};
+use crate::{AsyncMutex, lock, machine::env::locate, process::spawn_env};
 use anyhow::{Context, Result};
 use beep_proto::node::events::Topic;
 use beep_proto::node::{
@@ -237,14 +237,15 @@ impl Provision {
     }
 
     /// Installs kache separately so it never delays other tools, then sets it
-    /// as Cargo's wrapper. Only where Cargo is. kache goes into a versioned
-    /// folder of the user's own data, so it outlives this node's folder.
+    /// as Cargo's wrapper. Only where Cargo is. A kache the user installed is
+    /// used instead. Beep's goes into a versioned folder of the user's own
+    /// data, so it outlives this node's folder.
     pub fn start_kache(self: &Arc<Self>) -> AbortOnDropHandle<()> {
         let provision = self.clone();
         AbortOnDropHandle::new(tokio::spawn(async move {
             let home = dirs::home_dir();
 
-            if crate::machine::env::locate::find("cargo", home.as_deref()).is_none() {
+            if locate::find("cargo", home.as_deref()).is_none() {
                 return;
             }
 
@@ -253,12 +254,12 @@ impl Provision {
             };
             let folder = kache::folder(&parent, tools::KACHE_VERSION);
 
-            if !kache::complete(&folder) {
-                // A kache the user installed is theirs to set up.
-                if which::which_in("kache", env::var_os("PATH"), "/").is_ok() {
-                    return;
-                }
-
+            // A kache the user installed is used as it is, not replaced.
+            let kache = if kache::complete(&folder) {
+                kache::program(&folder)
+            } else if let Some(theirs) = locate::find("kache", home.as_deref()) {
+                theirs
+            } else {
                 log::info!("installing kache");
 
                 if !installed_ok("kache", install_kache(&folder).await) {
@@ -266,9 +267,9 @@ impl Provision {
                 }
 
                 provision.notify_changed();
-            }
+                kache::program(&folder)
+            };
 
-            let kache = kache::program(&folder);
             let set = spawn_blocking(move || kache::configure(&kache, &parent)).await;
 
             if let Err(e) = set.map_err(anyhow::Error::from).and_then(|done| done) {
