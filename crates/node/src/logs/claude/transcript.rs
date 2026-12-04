@@ -967,6 +967,11 @@ fn page(digest: &Digest, range: Range<usize>) -> Page {
 /// read, to tell an append from a file written again.
 const CHECKED: u64 = 256;
 
+/// The most the parsed transcripts take together, by their entries' bytes.
+/// Past it the least recently read ones are dropped and parsed again when next
+/// asked for.
+const CACHE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Parsed transcripts by path, at most `cap`. Each is kept while its file
 /// only grows: an append parses just the new lines, carrying the tool,
 /// subagent and picture state of the lines before, so it reads as a whole
@@ -974,6 +979,8 @@ const CHECKED: u64 = 256;
 #[derive(Debug)]
 pub(crate) struct Transcripts {
     cap: usize,
+    /// The most bytes the parses take together.
+    limit: usize,
     kept: Mutex<Slots>,
 }
 
@@ -981,7 +988,18 @@ pub(crate) struct Transcripts {
 struct Slots {
     /// Counts lookups, to drop the slot used longest ago.
     clock: u64,
-    slots: HashMap<PathBuf, (u64, Slot)>,
+    /// What the slots' parses take together, by `Held::bytes`.
+    bytes: usize,
+    slots: HashMap<PathBuf, Held>,
+}
+
+/// A slot and when and how large it was last used.
+#[derive(Debug)]
+struct Held {
+    used: u64,
+    /// The bytes of its parsed entries as of the last read.
+    bytes: usize,
+    slot: Slot,
 }
 
 /// One file's parse, locked while it is brought up to date and read.
@@ -1001,13 +1019,53 @@ struct Parsed {
     id: FileId,
     /// The `CHECKED` bytes before `end`.
     check: Vec<u8>,
+    /// How many of the digest's entries `bytes` counts.
+    counted: usize,
+    /// The bytes of the entries counted: an estimate, as an entry changes in
+    /// place when its tool call ends.
+    bytes: usize,
+}
+
+impl Parsed {
+    /// Counts the entries added since the last count.
+    fn measure(&mut self) -> usize {
+        let entries = &self.digest.entries;
+
+        if entries.len() < self.counted {
+            (self.counted, self.bytes) = (0, 0);
+        }
+
+        self.bytes += entries[self.counted..]
+            .iter()
+            .map(|entry| {
+                let tool = entry.tool.as_ref().map_or(0, |tool| {
+                    tool.input.as_ref().map_or(0, String::len)
+                        + tool.result.as_ref().map_or(0, String::len)
+                });
+
+                size_of::<Entry>() + entry.text.len() + tool
+            })
+            .sum::<usize>();
+        self.counted = entries.len();
+
+        self.bytes
+    }
 }
 
 impl Transcripts {
     pub(crate) fn new(cap: usize) -> Self {
         Self {
             cap,
+            limit: CACHE_BYTES,
             kept: Mutex::new(Slots::default()),
+        }
+    }
+
+    #[cfg(test)]
+    fn within(cap: usize, limit: usize) -> Self {
+        Self {
+            limit,
+            ..Self::new(cap)
         }
     }
 
@@ -1022,9 +1080,39 @@ impl Transcripts {
             *parsed = None;
         }
 
+        let bytes = parsed.as_mut().map_or(0, Parsed::measure);
+        self.sized(path, bytes);
         result?;
         let digest = &parsed.as_ref().ok_or(io::ErrorKind::NotFound)?.digest;
         Ok(read(digest))
+    }
+
+    /// Notes that the parse of `path` takes `bytes`, and drops the least
+    /// recently read others while all take more than the limit.
+    fn sized(&self, path: &Path, bytes: usize) {
+        let mut kept = crate::lock(&self.kept);
+
+        let Some(held) = kept.slots.get_mut(path) else {
+            return;
+        };
+        let before = std::mem::replace(&mut held.bytes, bytes);
+        kept.bytes = kept.bytes.saturating_sub(before).saturating_add(bytes);
+
+        while kept.bytes > self.limit {
+            let Some(oldest) = kept
+                .slots
+                .iter()
+                .filter(|(other, held)| other.as_path() != path && held.bytes > 0)
+                .min_by_key(|(_, held)| held.used)
+                .map(|(path, _)| path.clone())
+            else {
+                break;
+            };
+
+            if let Some(gone) = kept.slots.remove(&oldest) {
+                kept.bytes = kept.bytes.saturating_sub(gone.bytes);
+            }
+        }
     }
 
     fn slot(&self, path: &Path) -> Slot {
@@ -1032,23 +1120,31 @@ impl Transcripts {
         kept.clock += 1;
         let now = kept.clock;
 
-        if let Some((used, slot)) = kept.slots.get_mut(path) {
-            *used = now;
-            return slot.clone();
+        if let Some(held) = kept.slots.get_mut(path) {
+            held.used = now;
+            return held.slot.clone();
         }
 
         if kept.slots.len() >= self.cap
             && let Some(oldest) = kept
                 .slots
                 .iter()
-                .min_by_key(|(_, (used, _))| *used)
+                .min_by_key(|(_, held)| held.used)
                 .map(|(path, _)| path.clone())
+            && let Some(gone) = kept.slots.remove(&oldest)
         {
-            kept.slots.remove(&oldest);
+            kept.bytes = kept.bytes.saturating_sub(gone.bytes);
         }
 
         let slot = Arc::new(Mutex::new(None));
-        kept.slots.insert(path.to_owned(), (now, slot.clone()));
+        kept.slots.insert(
+            path.to_owned(),
+            Held {
+                used: now,
+                bytes: 0,
+                slot: slot.clone(),
+            },
+        );
         slot
     }
 }
@@ -1086,6 +1182,8 @@ fn refresh(path: &Path, parsed: &mut Option<Parsed>) -> io::Result<()> {
         modified,
         id,
         check: bytes_before(&mut file, end)?,
+        counted: 0,
+        bytes: 0,
     });
     Ok(())
 }

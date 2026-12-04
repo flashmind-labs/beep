@@ -107,3 +107,24 @@ fn pages_reach_the_first_record_of_a_large_transcript() {
     assert_eq!(first.entries[0].text, "Prompt 0");
     assert_eq!(first.earlier, 0);
 }
+
+#[test]
+fn parsed_transcripts_past_the_byte_limit_drop_the_least_recently_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str| {
+        let path = dir.path().join(name);
+        let lines: String = (0..200)
+            .map(|n| format!("{{\"type\":\"user\",\"message\":{{\"content\":\"Prompt {n}\"}}}}\n"))
+            .collect();
+        std::fs::write(&path, lines).unwrap();
+        path
+    };
+    let (one, two) = (write("one.jsonl"), write("two.jsonl"));
+    let kept = Transcripts::within(8, 1);
+    entries(&one, 1, None, &kept).unwrap();
+    entries(&two, 1, None, &kept).unwrap();
+
+    let slots = &crate::lock(&kept.kept).slots;
+    assert!(!slots.contains_key(&one), "the older parse was dropped");
+    assert!(slots.contains_key(&two), "the one just read stays");
+}
