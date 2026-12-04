@@ -1121,10 +1121,6 @@ pub(crate) fn compact_topics(mut topics: Vec<Topic>) -> Vec<Topic> {
         .cloned()
         .collect()
 }
-pub(crate) fn home_sources() -> [Topic; 3] {
-    [
-        Topic::new("agents"),
-        Topic::new("processes"),
-        Topic::new("moves"),
-    ]
+pub(crate) fn home_sources() -> [Topic; 2] {
+    [Topic::new("agents"), Topic::new("moves")]
 }

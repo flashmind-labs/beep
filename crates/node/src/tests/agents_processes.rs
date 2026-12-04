@@ -43,46 +43,75 @@ fn adapters_and_harness_helpers_are_hidden_but_commands_are_not() {
 
 #[tokio::test(start_paused = true)]
 async fn the_process_table_is_read_every_second_only_while_followed() {
-    let (demand, mut seen) = tokio::sync::watch::channel(0usize);
-    let (_session, mut idle) = tokio::sync::watch::channel(false);
+    let target = SessionId::from("sess-a");
+    let other = SessionId::from("sess-b");
+    let (demand, mut seen) = tokio::sync::watch::channel(DemandState::default());
+    let (_session, mut idle) = tokio::sync::watch::channel((target.clone(), false));
     let unfollowed = tokio::spawn(async move {
         let started = Instant::now();
-        // Woken for a follower, the read wants a table no older than a second.
+        // Woken for a follower of this session, the read wants a table no older than a second.
         assert_eq!(
-            pace(&mut seen, &mut idle, |works: &bool| *works).await,
+            pace(&mut seen, &mut idle, |(id, _)| id, |(_, works)| *works).await,
             Some(WATCHED)
         );
         (started.elapsed(), seen, idle)
     });
     tokio::time::sleep(WATCHED * 2).await;
+    // Following another session leaves this idle session asleep on its slow pace.
+    demand.send_modify(|state| {
+        state.sessions.insert(other.clone(), 1);
+    });
+    tokio::task::yield_now().await;
     assert!(!unfollowed.is_finished());
-    // A follower arriving is answered at once, without waiting out the slow pace.
+
+    // A follower arriving for this session is answered at once, without waiting out the slow pace.
     let waited_from = Instant::now();
-    demand.send_replace(1);
+    demand.send_modify(|state| {
+        state.sessions.insert(target.clone(), 1);
+    });
     let (elapsed, mut seen, mut idle) = unfollowed.await.unwrap();
     assert_eq!(elapsed, WATCHED * 2);
     assert_eq!(Instant::now(), waited_from);
 
     let started = Instant::now();
     assert_eq!(
-        pace(&mut seen, &mut idle, |works: &bool| *works).await,
+        pace(&mut seen, &mut idle, |(id, _)| id, |(_, works)| *works).await,
         Some(WATCHED)
     );
     assert_eq!(started.elapsed(), WATCHED);
 
-    demand.send_replace(0);
+    demand.send_modify(|state| {
+        state.sessions.remove(&target);
+    });
     let started = Instant::now();
-    // Unwatched, the read may share a table as old as the time it waited.
+    // Unwatched (even while another session is followed), the read waits UNWATCHED.
     assert_eq!(
-        pace(&mut seen, &mut idle, |works: &bool| *works).await,
+        pace(&mut seen, &mut idle, |(id, _)| id, |(_, works)| *works).await,
         Some(UNWATCHED)
     );
     assert_eq!(started.elapsed(), UNWATCHED);
     drop(demand);
     assert_eq!(
-        pace(&mut seen, &mut idle, |works: &bool| *works).await,
+        pace(&mut seen, &mut idle, |(id, _)| id, |(_, works)| *works).await,
         None
     );
+}
+
+#[test]
+fn unkeyed_processes_topic_does_not_demand_session_polling() {
+    assert!(Demand::for_topic(&Topic::new("processes")).is_none());
+    assert!(Demand::for_topic(&Topic::parse("processes.prefix.*").unwrap()).is_none());
+
+    let id = SessionId::from("demand-scoped-session");
+    let other = SessionId::from("demand-other-session");
+    let before = watched::read_sent(&DEMAND, |d| (d.followers(&id), d.followers(&other)));
+    let held = Demand::for_topic(&Topic::keyed("processes", id.to_string()));
+    assert!(held.is_some());
+    let during = watched::read_sent(&DEMAND, |d| (d.followers(&id), d.followers(&other)));
+    assert_eq!(during, (before.0 + 1, before.1));
+    drop(held);
+    let after = watched::read_sent(&DEMAND, |d| (d.followers(&id), d.followers(&other)));
+    assert_eq!(after, before);
 }
 
 /// Processes of this test's parent, watched by a poll task of their own.

@@ -88,8 +88,7 @@ impl Source {
             #[cfg(test)]
             after_lookup: Mutex::default(),
             _agent_sources: agent_sources,
-            _processes: matches!(topic.name(), "processes" | "*")
-                .then(crate::agents::ProcessDemand::new),
+            _processes: crate::agents::ProcessDemand::for_topic(topic),
             _devices: matches!(
                 topic.name(),
                 crate::run::device::LIST_TOPIC | crate::run::device::TOPIC

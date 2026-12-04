@@ -2,7 +2,7 @@
 // `RunningPane` in running-view.tsx draws `runningModel`.
 import { createStore } from "zustand";
 import type { RunningActions, RunningModel } from "./running-view.tsx";
-import { topic } from "../../ui/mesh-events.ts";
+import { refreshTopicSubscriptions, topic } from "../../ui/mesh-events.ts";
 import { TopicValues } from "../../ui/topic-values-state.ts";
 import { parseProcesses, runningTrees, type ProcessesValue, type RunningContainer, type RunningProcess } from "../../stores/agentpane/running-state.ts";
 import { paneSession, redraw } from "../../stores/agentpane/pane-state.ts";
@@ -11,6 +11,8 @@ import { viewKey } from "../../stores/agentpane/view-memory.ts";
 import { paneShown } from "../../ui/active.ts";
 import { invoke } from "../../ui/tauri.ts";
 import type { AgentTask } from "../../stores/agents/agents-state.ts";
+import { AGENT_ACTIVE } from "../../stores/agents/sessionmenu-state.ts";
+import { sessions, sessionsRead } from "../../stores/agents/sessions.ts";
 import { runs, transcriptKey, transcripts } from "../../stores/agents/transcript-cache-state.ts";
 import { readError } from "../../stores/agentpane/read-file.ts";
 
@@ -23,6 +25,9 @@ let containers: RunningContainer[] = [];
 let error = "";
 /// Set while `syncSession` takes the kept list, which its caller draws.
 let syncing = false;
+/// Set once the current session's live process snapshot has arrived.
+let primed = false;
+let lastWanted = false;
 
 /// The Stop clicks of the background commands the session's agent runs, which the Running tab lists
 /// above its processes. The commands are the open session's `transcripts` extras; the log shows only
@@ -54,7 +59,11 @@ export function paneTasks(tasks: readonly AgentTask[] = transcripts.tasks(paneKe
 /// The pane's count of commands when last drawn: the tab shows while there are some, and its count
 /// follows at once.
 let drawnTasks = 0;
-transcripts.subscribe(() => { if (paneTasks().length !== drawnTasks) redraw(); });
+sessionsRead.add(syncWanted);
+transcripts.subscribe(() => {
+  syncWanted();
+  if (paneTasks().length !== drawnTasks) redraw();
+});
 
 /// What the view draws, for the session the pane shows.
 export const runningModel = createStore<{ model: RunningModel; actions: RunningActions } | null>(() => null);
@@ -77,11 +86,14 @@ function syncSession() {
   runningModel.setState(null, true);
   stopping.clear();
   stoppingContainers.clear();
+  primed = false;
+  lastWanted = false;
   if (!s?.id || s.external) return;
 
   // The kept list is applied before this returns, with no draw: the caller draws.
   syncing = true;
-  unfollow = lists.watch(s.machine_id, topic("processes", s.id), update, visible);
+  lastWanted = wanted();
+  unfollow = lists.watch(s.machine_id, topic("processes", s.id), update, wanted);
   syncing = false;
   if (list.length || containers.length || error) queueMicrotask(() => { if (key === next) { render(); redraw(); } });
 }
@@ -98,6 +110,11 @@ function update(value: ProcessesValue) {
     error = value.message;
   }
 
+  if (!syncing) {
+    primed = true;
+    syncWanted();
+  }
+
   if (syncing || !visible()) return;
   render();
   if (list.length + containers.length !== count) redraw();
@@ -105,11 +122,29 @@ function update(value: ProcessesValue) {
 
 export function runningCount() {
   syncSession();
+  syncWanted();
   drawnTasks = paneTasks().length;
   return runningTrees(list).length + containers.length + drawnTasks;
 }
 
 const visible = () => paneShown() && shellSize().width > 0 && shownDocks().length > 0;
+
+function wanted() {
+  if (!visible()) return false;
+  if (!primed || list.length > 0 || containers.length > 0) return true;
+  const s = paneSession();
+  if (!s) return false;
+  const row = sessions.find(item => item.machine_id === s.machine_id && item.id === s.id);
+  const page = transcripts.get(paneKey() ?? "")?.page.session;
+  return AGENT_ACTIVE.has(row?.status) || AGENT_ACTIVE.has(page?.status);
+}
+
+function syncWanted() {
+  const now = wanted();
+  if (now === lastWanted) return;
+  lastWanted = now;
+  refreshTopicSubscriptions();
+}
 
 // The list changed while the pane was hidden: it draws now.
 window.addEventListener("agent-pane-shown", () => { syncSession(); render(); });

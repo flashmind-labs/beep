@@ -119,3 +119,28 @@ test("a container the session started shows as a row with its page and stops", a
   await page.evaluate(() => window.__navigation.release("agent_stop_container"));
   await expect(row).toHaveCount(0);
 });
+
+test("idle session drops its process subscription after an empty snapshot and resumes when working", async ({ page }) => {
+  const idle = { kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "idle-one", agent: "codex", title: "Idle session", cwd: "/srv/project", status: "idle" as const, doing: null, started_at: 1, last_activity: 1, external: false, question: null, assistant: false };
+  await openDesktop(page, false, {
+    agent_sessions: [idle],
+    agent_view: { session: idle, plan: [], entries: [], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 0, usage: null },
+  });
+  const watchedTopics = () => page.evaluate(() => {
+    const calls = window.__navigation.calls().filter(c => c.command === "mesh_watch" || c.command === "mesh_topics");
+    const last = calls.at(-1)?.args.topics;
+    return Array.isArray(last) ? last.map((t: { topic?: string }) => t.topic) : [];
+  });
+
+  await page.evaluate(value => window.__navigation.open({ agent: value }), idle);
+  await expect.poll(watchedTopics).toContain("processes.idle-one");
+
+  await page.evaluate(() => window.__navigation.processes([], "idle-one"));
+  await expect.poll(watchedTopics).not.toContain("processes.idle-one");
+
+  await page.evaluate(row => {
+    window.__navigation.respond("agent_sessions", [row]);
+    window.__navigation.notify("home", [{ command: "agent_sessions", value: [row] }]);
+  }, { ...idle, status: "working" });
+  await expect.poll(watchedTopics).toContain("processes.idle-one");
+});

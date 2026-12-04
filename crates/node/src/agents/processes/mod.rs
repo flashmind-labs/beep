@@ -101,38 +101,88 @@ pub(crate) fn watch_ports() {
     WATCH_PORTS.store(true, Ordering::Relaxed);
 }
 
-/// How many topic sources follow `processes` right now.
-static DEMAND: LazyLock<watch::Sender<usize>> = LazyLock::new(|| watch::channel(0).0);
+/// Which sessions have a client following their `processes` topic right now.
+#[derive(Clone, Default)]
+struct DemandState {
+    all: usize,
+    sessions: HashMap<SessionId, usize>,
+}
 
-/// Held while a client follows `processes`: sessions read their processes
-/// every second then, and seldom otherwise.
-pub(crate) struct Demand(());
+impl DemandState {
+    fn followers(&self, session: &SessionId) -> usize {
+        self.all
+            .saturating_add(self.sessions.get(session).copied().unwrap_or(0))
+    }
+}
+
+static DEMAND: LazyLock<watch::Sender<DemandState>> =
+    LazyLock::new(|| watch::channel(DemandState::default()).0);
+
+/// Held while a client follows a session's `processes` (or `*`): that session
+/// reads its processes every second then, and seldom otherwise.
+pub(crate) struct Demand(Option<SessionId>);
 
 impl Demand {
-    pub(crate) fn new() -> Self {
-        DEMAND.send_modify(|count| *count += 1);
-        Self(())
+    pub(crate) fn for_topic(topic: &Topic) -> Option<Self> {
+        if topic.name() == "*" {
+            return Some(Self::all());
+        }
+
+        if topic.name() == "processes"
+            && let Some(session) = topic.key().filter(|_| !topic.is_pattern())
+        {
+            return Some(Self::session(Into::<SessionId>::into(session)));
+        }
+
+        None
+    }
+
+    fn all() -> Self {
+        DEMAND.send_modify(|state| state.all += 1);
+        Self(None)
+    }
+
+    fn session(id: SessionId) -> Self {
+        DEMAND.send_modify(|state| *state.sessions.entry(id.clone()).or_default() += 1);
+        Self(Some(id))
     }
 }
 
 impl Drop for Demand {
     fn drop(&mut self) {
-        DEMAND.send_modify(|count| *count = count.saturating_sub(1));
+        match &self.0 {
+            None => DEMAND.send_modify(|state| state.all = state.all.saturating_sub(1)),
+            Some(id) => DEMAND.send_modify(|state| {
+                if let Some(count) = state.sessions.get_mut(id) {
+                    *count = count.saturating_sub(1);
+
+                    if *count == 0 {
+                        state.sessions.remove(id);
+                    }
+                }
+            }),
+        }
     }
 }
 
 /// Waits until the next read of the process table: a second while someone
-/// follows `processes` or the session works, longer otherwise, and at once
-/// when a follower comes or the session starts working. Returns how old a
-/// shared table that read may use, the time it waited or a second when it
-/// was woken; `None` once the demand can no longer change.
+/// follows this session's `processes` or the session works, longer otherwise,
+/// and at once when a follower comes or the session starts working. Returns
+/// how old a shared table that read may use, the time it waited or a second
+/// when it was woken; `None` once the demand can no longer change.
 async fn pace<T>(
-    demand: &mut watch::Receiver<usize>,
+    demand: &mut watch::Receiver<DemandState>,
     session: &mut watch::Receiver<T>,
+    id_of: impl Fn(&T) -> &SessionId,
     works: impl Fn(&T) -> bool,
 ) -> Option<Duration> {
-    let working = watched::read_and_update(session, &works);
-    let wait = if watched::read_and_update(demand, |demand| *demand) > 0 || working {
+    if demand.has_changed().is_err() {
+        return None;
+    }
+
+    let (id, working) = watched::read_and_update(session, |s| (id_of(s).clone(), works(s)));
+    let followed = watched::read_and_update(demand, |d| d.followers(&id) > 0);
+    let wait = if followed || working {
         WATCHED
     } else {
         UNWATCHED
@@ -140,8 +190,12 @@ async fn pace<T>(
 
     tokio::select! {
         () = sleep(wait) => Some(wait),
-        changed = demand.changed() => changed.is_ok().then_some(WATCHED),
-        Ok(()) = watched::wait_for(session, &works), if !working => Some(WATCHED),
+        changed = watched::wait_for(demand, |d| d.followers(&id) > 0), if !followed => {
+            changed.is_ok().then_some(WATCHED)
+        }
+        Ok(()) = watched::wait_for(session, |s| {
+            works(s) || (!id_of(s).is_empty() && id_of(s) != &id)
+        }), if !working => Some(WATCHED),
     }
 }
 
@@ -310,7 +364,8 @@ impl Processes {
                 let age = if forced { Duration::ZERO } else { max_age };
                 let result =
                     actor::job("processes", "table", processes.refresh(&mut observed, age)).await;
-                let followers_now = watched::read_sent(&DEMAND, |demand| *demand);
+                let id = watched::read(&session, |live| live.info.id.clone());
+                let followers_now = watched::read_sent(&DEMAND, |demand| demand.followers(&id));
                 let starting = observed
                     .changed_at
                     .is_some_and(|at| at.elapsed() < STARTING);
@@ -341,7 +396,12 @@ impl Processes {
                 }
 
                 tokio::select! {
-                    age = pace(&mut demand, &mut session, super::live::Live::works) => match age {
+                    age = pace(
+                        &mut demand,
+                        &mut session,
+                        |live| &live.info.id,
+                        super::live::Live::works,
+                    ) => match age {
                         Some(age) => max_age = age,
                         None => return,
                     },
