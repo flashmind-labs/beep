@@ -28,10 +28,6 @@ use tokio::{select, task::spawn_blocking, time::sleep_until};
 /// The first line of a resumed session's transcript.
 const RESUMED: &str = "Resumed after beep-node restarted";
 
-/// The most transcript entries kept across a restart for an agent that
-/// does not replay its sessions.
-const KEPT_ENTRIES: usize = 1000;
-
 /// The most sessions the note keeps, for sessions taken over later.
 const KEPT_SAVED: usize = 500;
 
@@ -214,7 +210,7 @@ impl Reopen {
             }
             // Keep dates even for adapters that replay their history.
             let transcript = if keep == Keep::Open {
-                live.transcript_before(KEPT_ENTRIES, None).0
+                live.transcript_before(usize::MAX, None).0
             } else {
                 Vec::new()
             };

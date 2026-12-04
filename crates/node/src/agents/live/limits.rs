@@ -2,8 +2,10 @@
 
 use agent_client_protocol::v1::schema::ToolKind;
 
-/// The most transcript entries kept; older ones are dropped.
-pub(super) const MAX_ENTRIES: usize = 5000;
+/// The most transcript entries a live session keeps, and the most bytes of
+/// them: older ones are dropped, and read from the agent's own log.
+pub(super) const TAIL_ENTRIES: usize = 50;
+pub(super) const TAIL_BYTES: usize = 64 * 1024;
 /// The longest entry kept.
 pub(super) const MAX_ENTRY: usize = 16 * 1024;
 /// The longest last message sent to the caller.

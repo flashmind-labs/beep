@@ -3,7 +3,7 @@
 use super::{
     Live, TurnTokens,
     content::{cut, detail},
-    limits::{CLAUDE_RATE_LIMIT, CODEX_RATE_LIMIT, MAX_ENTRIES, MAX_ENTRY},
+    limits::{CLAUDE_RATE_LIMIT, CODEX_RATE_LIMIT, MAX_ENTRY, TAIL_BYTES, TAIL_ENTRIES},
     tools::CodexChild,
 };
 use crate::agents::{
@@ -18,7 +18,9 @@ use crate::logs::picture::Picture;
 use crate::logs::subagent::Run;
 use crate::logs::unix_now;
 use crate::logs::window::window;
-use agent_client_protocol::v1::schema::{RequestPermissionRequest, SessionUpdate, ToolCallId};
+use agent_client_protocol::v1::schema::{
+    RequestPermissionRequest, SessionUpdate, ToolCallId, ToolCallStatus,
+};
 use beep_proto::{
     AgentSlug, SessionId,
     node::{
@@ -30,6 +32,7 @@ use beep_proto::{
 };
 use serde_json::Value;
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::Arc,
     time::{Instant, SystemTime},
@@ -344,18 +347,34 @@ impl Live {
     }
 
     fn push_whole(&mut self, entry: Entry) -> u64 {
-        if self.transcript.len() >= MAX_ENTRIES {
-            self.transcript.pop_front();
+        self.transcript.push_back(entry);
+        let at = self.dropped + self.transcript.len() as u64 - 1;
+        self.trim();
+
+        at
+    }
+
+    /// Drops the oldest entries until the tail is within `TAIL_ENTRIES` and
+    /// `TAIL_BYTES`, always keeping the newest, and the tools whose entries
+    /// went with them.
+    fn trim(&mut self) {
+        let mut bytes: usize = self.transcript.iter().map(entry_bytes).sum();
+        let mut popped = false;
+
+        while self.transcript.len() > 1
+            && (self.transcript.len() > TAIL_ENTRIES || bytes > TAIL_BYTES)
+        {
+            let Some(entry) = self.transcript.pop_front() else {
+                break;
+            };
+            bytes = bytes.saturating_sub(entry_bytes(&entry));
             self.dropped += 1;
-            // Long turns also evict entries. Batch the scan so pruning does
-            // not walk every retained tool for every incoming entry.
-            if self.dropped.is_multiple_of(64) {
-                self.prune_tools();
-            }
+            popped = true;
         }
 
-        self.transcript.push_back(entry);
-        self.dropped + self.transcript.len() as u64 - 1
+        if popped {
+            self.prune_tools();
+        }
     }
 
     /// Shows again `earlier`, the transcript the session had before the
@@ -477,9 +496,29 @@ impl Live {
         }
     }
 
+    /// Forgets the tools whose entries left the transcript, but not those
+    /// still running, nor the steps of a call that stays.
     fn prune_tools(&mut self) {
         let dropped = self.dropped;
-        self.tools.retain(|_, tool| tool.entry >= dropped);
+        self.tools.retain(|_, tool| {
+            tool.parent.is_some()
+                || tool.entry >= dropped
+                || matches!(
+                    tool.shown_status(None),
+                    ToolCallStatus::Pending | ToolCallStatus::InProgress
+                )
+        });
+        let owners: HashSet<ToolCallId> = self
+            .tools
+            .iter()
+            .filter(|(_, tool)| tool.parent.is_none())
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.tools.retain(|_, tool| {
+            tool.parent
+                .as_ref()
+                .is_none_or(|owner| owners.contains(owner))
+        });
         self.codex_threads
             .retain(|_, call| self.tools.contains_key(call));
     }
@@ -547,4 +586,14 @@ impl Live {
     pub(crate) fn apply(&mut self, update: &SessionUpdate) -> bool {
         self.apply_at(update, Instant::now())
     }
+}
+
+/// What an entry holds, for the tail's byte budget: its text and its tool's
+/// input and result.
+fn entry_bytes(entry: &Entry) -> usize {
+    let tool = entry.tool.as_ref().map_or(0, |tool| {
+        tool.input.as_ref().map_or(0, String::len) + tool.result.as_ref().map_or(0, String::len)
+    });
+
+    entry.text.len() + tool
 }

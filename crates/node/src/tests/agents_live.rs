@@ -261,7 +261,7 @@ fn a_long_turn_releases_tool_records_with_discarded_entries() {
     let mut live = live();
     live.prompted("keep working");
 
-    for n in 0..MAX_ENTRIES + 128 {
+    for n in 0..TAIL_ENTRIES + 128 {
         let id = format!("t{n}");
         live.apply(&update(json!({
             "sessionUpdate": "tool_call", "toolCallId": id,
@@ -272,17 +272,37 @@ fn a_long_turn_releases_tool_records_with_discarded_entries() {
             .insert(format!("thread{n}"), ToolCallId::new(id));
     }
 
-    assert_eq!(live.transcript.len(), MAX_ENTRIES);
-    assert!(live.tools.len() <= MAX_ENTRIES + 63);
-    assert!(live.codex_threads.len() <= MAX_ENTRIES + 63);
+    assert_eq!(live.transcript.len(), TAIL_ENTRIES);
+    assert!(live.tools.len() <= TAIL_ENTRIES);
+    assert!(live.codex_threads.len() <= TAIL_ENTRIES);
     assert!(!live.tools.contains_key(&ToolCallId::new("t0")));
 
-    let last = format!("t{}", MAX_ENTRIES + 127);
+    let last = format!("t{}", TAIL_ENTRIES + 127);
     live.apply(&update(json!({
         "sessionUpdate": "tool_call_update", "toolCallId": last,
         "content": [{"type": "content", "content": {"type": "text", "text": "still updates"}}]
     })));
     assert!(live.transcript(1).0[0].text.contains("still updates"));
+}
+
+#[test]
+fn the_tail_stays_within_its_bytes_and_a_running_call_outlives_its_entry() {
+    let mut live = live();
+    live.prompted("keep working");
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "slow", "title": "Run the build",
+        "status": "in_progress"
+    })));
+
+    for _ in 0..20 {
+        live.push(EntryKind::Other, &"x".repeat(MAX_ENTRY));
+    }
+
+    let (entries, earlier) = live.transcript(TAIL_ENTRIES);
+    let bytes: usize = entries.iter().map(|entry| entry.text.len()).sum();
+    assert!(bytes <= TAIL_BYTES, "{bytes} bytes kept");
+    assert!(earlier > 0);
+    assert!(live.tools.contains_key(&ToolCallId::new("slow")));
 }
 
 #[test]
@@ -409,7 +429,7 @@ fn read_done(id: &str, png: Option<&[u8]>) -> SessionUpdate {
 }
 
 fn agent_lines(live: &Live) -> Vec<String> {
-    live.transcript(MAX_ENTRIES)
+    live.transcript(TAIL_ENTRIES)
         .0
         .into_iter()
         .filter(|entry| entry.kind == EntryKind::Agent)
