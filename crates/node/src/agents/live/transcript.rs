@@ -559,7 +559,14 @@ impl Live {
                 .as_ref()
                 .is_none_or(|owner| owners.contains(owner))
         });
-        for tool in self.tools.values_mut().filter(|tool| tool.entry < dropped) {
+        // A call still running needs its input and output.
+        for tool in self.tools.values_mut().filter(|tool| {
+            tool.entry < dropped
+                && matches!(
+                    tool.status,
+                    ToolCallStatus::Completed | ToolCallStatus::Failed
+                )
+        }) {
             tool.shrink();
         }
 
