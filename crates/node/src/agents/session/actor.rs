@@ -447,13 +447,17 @@ impl Actor {
             .await;
 
         // A bridge that failed says why as it ends.
-        if matches!(end, Ok(End::Exited)) {
-            running.settle(STOP_GRACE).await;
+        let exit = if matches!(end, Ok(End::Exited)) {
+            let exit = running.settle(STOP_GRACE).await;
 
             while let Ok(line) = stderr.try_recv() {
                 self.heard(&line);
             }
-        }
+
+            exit
+        } else {
+            None
+        };
 
         // The node stopping ends its sessions, whether it closed them or the
         // service manager stopped the agents first.
@@ -502,10 +506,10 @@ impl Actor {
                 "the agent did not stop within {} s, so Beep stopped it; send a message to continue",
                 within.as_secs()
             ),
-            Ok(End::Exited) => match self.stderr.back() {
-                Some(line) => format!("the agent exited: {line}"),
-                None => "the agent exited".to_owned(),
-            },
+            Ok(End::Exited) => exited_reason(
+                exit.and_then(crate::process::exit_detail),
+                self.stderr.back(),
+            ),
             Ok(End::Failed(reason)) => reason,
             Err(e) => format!("lost the agent: {e:#}"),
         };
@@ -1528,6 +1532,15 @@ pub(in crate::agents) fn joined(first: Option<String>, then: Option<&str>) -> Op
     match (first, then) {
         (Some(first), Some(then)) => Some(format!("{first}\n\n{then}")),
         (first, then) => first.or(then.map(str::to_owned)),
+    }
+}
+
+fn exited_reason(detail: Option<String>, stderr: Option<&String>) -> String {
+    match (detail, stderr) {
+        (Some(detail), Some(line)) => format!("the agent exited ({detail}): {line}"),
+        (Some(detail), None) => format!("the agent exited ({detail})"),
+        (None, Some(line)) => format!("the agent exited: {line}"),
+        (None, None) => "the agent exited".to_owned(),
     }
 }
 

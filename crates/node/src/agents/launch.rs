@@ -11,7 +11,7 @@ use std::{
     ffi::OsStr,
     future::pending,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     time::Duration,
 };
 use tokio::{
@@ -84,13 +84,18 @@ impl Running {
         }
     }
 
-    /// Waits up to `grace` for a bridge that ended on its own to finish, so
-    /// what it said on its way out is read.
-    pub async fn settle(&mut self, grace: Duration) {
+    /// Waits up to `grace` for an agent or bridge that ended on its own to
+    /// finish, so what it said on its way out and how it exited are read.
+    pub async fn settle(&mut self, grace: Duration) -> Option<ExitStatus> {
         if let Some(task) = &mut self.task
             && timeout(grace, task).await.is_ok()
         {
             self.task = None;
+        }
+
+        match &mut self.process {
+            Some(process) => process.exited(grace).await,
+            None => None,
         }
     }
 
@@ -116,12 +121,25 @@ impl Running {
 pub(super) struct Process {
     leader: GroupLeader,
     held: Vec<Held>,
-    _stderr: AbortOnDropHandle<()>,
+    stderr: Option<AbortOnDropHandle<()>>,
 }
 
 impl Process {
     pub(super) fn id(&self) -> Option<u32> {
         self.leader.id()
+    }
+
+    pub(super) async fn exited(&mut self, grace: Duration) -> Option<ExitStatus> {
+        let status = self.leader.exited(grace).await;
+
+        if status.is_some()
+            && let Some(stderr) = &mut self.stderr
+            && timeout(grace, stderr).await.is_ok()
+        {
+            self.stderr = None;
+        }
+
+        status
     }
 
     /// Asks the group to end, then kills what is left of it after `grace`.
@@ -180,7 +198,7 @@ pub(super) fn spawn(
     let process = Process {
         leader,
         held,
-        _stderr: AbortOnDropHandle::new(tokio::spawn(forward)),
+        stderr: Some(AbortOnDropHandle::new(tokio::spawn(forward))),
     };
 
     Ok((process, stdin, stdout))

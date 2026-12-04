@@ -184,7 +184,16 @@ impl Bridge {
                 () = self.cx.incoming_closed() => return Ok(()),
                 frame = next_frame(&mut self.session) => match frame {
                     Some(frame) => self.frame(frame)?,
-                    None => anyhow::bail!("Claude Code exited"),
+                    None => {
+                        let detail = match &mut self.session {
+                            Some(session) => session.cli.pipe.exited().await,
+                            None => None,
+                        };
+                        match detail {
+                            Some(detail) => anyhow::bail!("Claude Code exited ({detail})"),
+                            None => anyhow::bail!("Claude Code exited"),
+                        }
+                    }
                 },
                 Some(answer) = self.answers.next() => {
                     if let Some(session) = &mut self.session {

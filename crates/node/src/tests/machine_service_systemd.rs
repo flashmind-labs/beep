@@ -27,14 +27,19 @@ fn the_unit_passes_the_workspace_and_escapes_it() {
 fn an_older_unit_is_rewritten_with_its_command_and_path() {
     let current = unit(&launch(Some("/home/user/work")), Scope::User);
     assert_eq!(refreshed(&current, Scope::User), None);
-    // What `service install` wrote before KillMode and the node's own
-    // log filter.
+    // What `service install` wrote before KillMode, OOMScoreAdjust and the
+    // node's own log filter.
     let older = current
-        .replace("KillMode=mixed\nTimeoutStopSec=20\n", "")
+        .replace("KillMode=mixed\nTimeoutStopSec=20\nOOMScoreAdjust=0\n", "")
         .replace("\n\n[Install]", "\nEnvironment=RUST_LOG=info\n\n[Install]");
     assert_ne!(older, current);
     assert_eq!(
         refreshed(&older, Scope::User).as_deref(),
+        Some(current.as_str())
+    );
+    let without_oom = current.replace("OOMScoreAdjust=0\n", "");
+    assert_eq!(
+        refreshed(&without_oom, Scope::User).as_deref(),
         Some(current.as_str())
     );
 }
@@ -60,6 +65,7 @@ fn the_unit_names_its_folder() {
 fn a_system_unit_starts_with_the_machine() {
     let user = unit(&launch(None), Scope::User);
     let system = unit(&launch(None), Scope::System);
+    assert!(user.contains("\nOOMScoreAdjust=0\n"), "{user}");
     assert!(user.ends_with("WantedBy=default.target\n"), "{user}");
     assert_eq!(user.replace("default.target", "multi-user.target"), system);
 }

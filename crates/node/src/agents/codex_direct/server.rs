@@ -86,7 +86,12 @@ impl AppServer {
                     }
                     .into());
                 }
-                None => anyhow::bail!("Codex exited before it answered {method}"),
+                None => match self.pipe.exited().await {
+                    Some(detail) => {
+                        anyhow::bail!("Codex exited ({detail}) before it answered {method}")
+                    }
+                    None => anyhow::bail!("Codex exited before it answered {method}"),
+                },
             };
 
             if frame.get("method").is_none() && frame["id"] == id {
@@ -123,6 +128,12 @@ impl AppServer {
         self.backlog
             .iter()
             .any(|incoming| matches!(incoming, Incoming::Notification { method: sent, .. } if sent == method))
+    }
+
+    /// How Codex ended once its stdout closed, when a signal or non-zero
+    /// exit code says why.
+    pub(super) async fn exited(&mut self) -> Option<String> {
+        self.pipe.exited().await
     }
 
     /// Ends Codex, gently first.

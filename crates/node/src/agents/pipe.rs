@@ -119,6 +119,15 @@ impl Pipe {
         let _ = self.lines.send(line);
     }
 
+    /// How the CLI ended once its stdout closed, when a signal or non-zero
+    /// exit code says why.
+    pub(super) async fn exited(&mut self) -> Option<String> {
+        self.process
+            .exited(STOP_GRACE)
+            .await
+            .and_then(crate::process::exit_detail)
+    }
+
     /// Ends the CLI as a session ends its agent: its stdin closes and its
     /// group is asked to end, then killed after `STOP_GRACE`.
     pub(super) async fn stop(self) {

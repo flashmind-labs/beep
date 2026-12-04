@@ -3738,3 +3738,25 @@ cat > /dev/null
     })
     .await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_killed_without_stderr_reports_its_signal() {
+    let temp = tempfile::tempdir().unwrap();
+    let log = temp.path().join("requests.jsonl");
+    let kind = script(
+        "test-agent",
+        r#"
+handshake "$1"
+read -r line; log "$1"
+kill -TERM $$
+"#,
+        &log,
+    );
+    let session = Session::start(start_on(&kind, temp.path(), None)).unwrap();
+    until(&session, |live| live.status() == Status::Ended).await;
+    assert_eq!(
+        session.info().state.error.as_deref(),
+        Some("the agent exited (SIGTERM)")
+    );
+}

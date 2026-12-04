@@ -158,7 +158,16 @@ impl Bridge {
                 incoming = next(&mut self.session) => match incoming {
                     Some(Incoming::Notification { method, params }) => self.notified(&method, params)?,
                     Some(Incoming::Request { id, method, params }) => self.asked(id, &method, &params),
-                    None => anyhow::bail!("Codex exited"),
+                    None => {
+                        let detail = match &mut self.session {
+                            Some(session) => session.server.exited().await,
+                            None => None,
+                        };
+                        match detail {
+                            Some(detail) => anyhow::bail!("Codex exited ({detail})"),
+                            None => anyhow::bail!("Codex exited"),
+                        }
+                    }
                 },
                 Some(answer) = self.answers.next() => {
                     if let Some(session) = &self.session {

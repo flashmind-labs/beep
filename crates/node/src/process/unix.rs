@@ -2,7 +2,11 @@
 
 use std::{
     io,
-    os::fd::{AsFd, OwnedFd},
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::process::ExitStatusExt,
+    },
+    process::ExitStatus,
 };
 use tokio::process::{Child, Command};
 
@@ -75,5 +79,45 @@ fn killpg(group: libc::pid_t, signal: libc::c_int) {
         if error.raw_os_error() != Some(libc::ESRCH) {
             log::warn!("could not signal process group {group}: {error}");
         }
+    }
+}
+
+pub(super) fn exit_detail(status: ExitStatus) -> Option<String> {
+    if let Some(sig) = status.signal() {
+        return Some(
+            signal_name(sig)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("signal {sig}")),
+        );
+    }
+
+    let code = status.code()?;
+    if code == 0 {
+        return None;
+    }
+
+    if let Some(sig) = code.checked_sub(128).and_then(signal_name) {
+        return Some(format!("code {code}, {sig}"));
+    }
+
+    Some(format!("code {code}"))
+}
+
+fn signal_name(signal: i32) -> Option<&'static str> {
+    match signal {
+        libc::SIGHUP => Some("SIGHUP"),
+        libc::SIGINT => Some("SIGINT"),
+        libc::SIGQUIT => Some("SIGQUIT"),
+        libc::SIGILL => Some("SIGILL"),
+        libc::SIGTRAP => Some("SIGTRAP"),
+        libc::SIGABRT => Some("SIGABRT"),
+        libc::SIGBUS => Some("SIGBUS"),
+        libc::SIGFPE => Some("SIGFPE"),
+        libc::SIGKILL => Some("SIGKILL"),
+        libc::SIGSEGV => Some("SIGSEGV"),
+        libc::SIGPIPE => Some("SIGPIPE"),
+        libc::SIGALRM => Some("SIGALRM"),
+        libc::SIGTERM => Some("SIGTERM"),
+        _ => None,
     }
 }

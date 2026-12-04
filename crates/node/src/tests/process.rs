@@ -65,3 +65,39 @@ async fn dropping_a_group_leader_stops_what_it_started() {
     drop(leader);
     wait_closed(&mut stdout).await;
 }
+
+#[tokio::test]
+async fn exited_reads_the_signal_and_stops_what_the_leader_left_behind() {
+    let (mut leader, mut stdout) = start("sleep 300 & echo ready; kill -TERM $$").await;
+    let status = leader
+        .exited(Duration::from_secs(5))
+        .await
+        .expect("the signalled leader exits");
+    assert_eq!(exit_detail(status).as_deref(), Some("SIGTERM"));
+    wait_closed(&mut stdout).await;
+}
+
+#[test]
+fn exit_detail_names_signals_and_nonzero_codes() {
+    assert_eq!(exit_detail(ExitStatus::from_raw(0)), None);
+    assert_eq!(
+        exit_detail(ExitStatus::from_raw(libc::SIGTERM)).as_deref(),
+        Some("SIGTERM")
+    );
+    assert_eq!(
+        exit_detail(ExitStatus::from_raw(libc::SIGKILL)).as_deref(),
+        Some("SIGKILL")
+    );
+    assert_eq!(
+        exit_detail(ExitStatus::from_raw(143 << 8)).as_deref(),
+        Some("code 143, SIGTERM")
+    );
+    assert_eq!(
+        exit_detail(ExitStatus::from_raw(137 << 8)).as_deref(),
+        Some("code 137, SIGKILL")
+    );
+    assert_eq!(
+        exit_detail(ExitStatus::from_raw(2 << 8)).as_deref(),
+        Some("code 2")
+    );
+}

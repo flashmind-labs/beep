@@ -240,7 +240,8 @@ fn refreshed(unit: &str, scope: Scope) -> Option<String> {
 /// The unit file around its command line and quoted `PATH=` setting.
 /// `KillMode=mixed` stops only the node at first, so it closes its agent
 /// sessions itself and says they ended with it; what is left is killed
-/// once the node exits.
+/// once the node exits. `OOMScoreAdjust=0` drops a user unit from
+/// `app.slice`'s 200 to the user manager's floor without root.
 fn unit_text(exec: &str, search: &str, scope: Scope) -> String {
     let wanted = scope.wanted_by();
     format!(
@@ -255,6 +256,7 @@ fn unit_text(exec: &str, search: &str, scope: Scope) -> String {
          RestartSec=5\n\
          KillMode=mixed\n\
          TimeoutStopSec=20\n\
+         OOMScoreAdjust=0\n\
          Environment={search}\n\
          \n\
          [Install]\n\

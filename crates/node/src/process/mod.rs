@@ -6,7 +6,7 @@
 use spawn_env::Scope;
 use std::{
     ffi::OsStr,
-    process::{Output, Stdio},
+    process::{ExitStatus, Output, Stdio},
     time::Duration,
 };
 use tokio::{
@@ -157,6 +157,12 @@ pub(crate) fn probe(program: impl AsRef<OsStr>) -> Command {
     command(program)
 }
 
+/// Why `status` ended abnormally: the signal or non-zero exit code, or
+/// `None` when it exited with code 0.
+pub(crate) fn exit_detail(status: ExitStatus) -> Option<String> {
+    imp::exit_detail(status)
+}
+
 /// Makes `command` start in a group of its own, for `GroupLeader`.
 pub(crate) fn own_group(command: &mut Command) -> &mut Command {
     imp::own_group(command)
@@ -200,6 +206,23 @@ impl GroupLeader {
     /// the readers are gone, rather than killing it with SIGPIPE.
     pub(crate) fn hold_output(&self) -> Vec<Held> {
         imp::hold_output(&self.child)
+    }
+
+    /// Waits up to `grace` for a child that closed its output to exit on
+    /// its own, without signalling it first, and kills anything it left in
+    /// its group before the group id can be reused.
+    pub(crate) async fn exited(&mut self, grace: Duration) -> Option<ExitStatus> {
+        if self.reaped() {
+            return self.child.try_wait().ok().flatten();
+        }
+
+        let status = timeout(grace, self.child.wait()).await.ok()?.ok()?;
+
+        if let Some(group) = self.group.take() {
+            group.kill();
+        }
+
+        Some(status)
     }
 
     /// Asks the group to end, waits up to `grace` for the child to exit,

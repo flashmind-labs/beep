@@ -109,3 +109,10 @@ pub(super) fn hold_output(child: &Child) -> Vec<Held> {
         })
         .collect()
 }
+
+pub(super) fn exit_detail(status: std::process::ExitStatus) -> Option<String> {
+    match status.code() {
+        Some(0) | None => None,
+        Some(code) => Some(format!("code {code}")),
+    }
+}
