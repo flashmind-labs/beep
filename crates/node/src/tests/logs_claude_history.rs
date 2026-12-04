@@ -18,8 +18,8 @@ fn repeated_messages_recover_the_prefix_before_the_replayed_suffix() {
         user("yes"),
         agent("Done"),
     ];
-    assert_eq!(prefix_len(&native, &native[4..]), 4);
-    assert_eq!(prefix_len(&native, &native), 0);
+    assert_eq!(prefix_len(&native, &native[4..]), Some(4));
+    assert_eq!(prefix_len(&native, &native), Some(0));
 }
 
 #[test]
@@ -38,7 +38,7 @@ fn replayed_compaction_is_not_added_twice() {
         user("Continue"),
         agent("Done"),
     ];
-    assert_eq!(prefix_len(&native, &replay), 2);
+    assert_eq!(prefix_len(&native, &replay), Some(2));
 }
 
 #[test]
@@ -52,25 +52,25 @@ fn a_tool_only_replay_recovers_older_conversation() {
     let native = vec![user("Inspect the project"), agent("Checking"), tool.clone()];
     tool.text = "pwd [completed]".into();
     tool.tool.as_mut().unwrap().result = Some("/srv/project".into());
-    assert_eq!(prefix_len(&native, &[tool]), 2);
+    assert_eq!(prefix_len(&native, &[tool]), Some(2));
 }
 
 #[test]
 fn replay_text_blocks_match_native_spacing_and_size_limits() {
     let native = vec![user("Original request"), agent("first\n\nsecond")];
-    assert_eq!(prefix_len(&native, &[agent(" firstsecond ")]), 1);
+    assert_eq!(prefix_len(&native, &[agent(" firstsecond ")]), Some(1));
     let long = "text ".repeat(2000);
     let native = vec![
         user("Original request"),
         agent(&cut(long.trim(), MAX_ENTRY)),
     ];
-    assert_eq!(prefix_len(&native, &[agent(&long)]), 1);
+    assert_eq!(prefix_len(&native, &[agent(&long)]), Some(1));
 }
 
 #[test]
 fn an_empty_replay_keeps_available_native_history() {
     let native = vec![user("Original request"), agent("Original reply")];
-    assert_eq!(prefix_len(&native, &[]), native.len());
+    assert_eq!(prefix_len(&native, &[]), Some(native.len()));
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn long_adjacent_blocks_still_locate_the_replayed_prefix() {
         agent(&cut(&format!("{first}\n\n{second}"), MAX_ENTRY)),
     ];
     let replay = vec![agent(&format!("{first}{second}"))];
-    assert_eq!(prefix_len(&native, &replay), 1);
+    assert_eq!(prefix_len(&native, &replay), Some(1));
 }
 
 #[test]
@@ -127,4 +127,34 @@ fn parsed_transcripts_past_the_byte_limit_drop_the_least_recently_read() {
     let slots = &crate::lock(&kept.kept).slots;
     assert!(!slots.contains_key(&one), "the older parse was dropped");
     assert!(slots.contains_key(&two), "the one just read stays");
+}
+
+#[test]
+fn a_replay_starting_with_a_tool_aligns_with_a_file_that_keeps_no_tool_details() {
+    let tool = |title: &str| {
+        let mut entry = Entry::new(EntryKind::Tool, title.to_owned());
+        entry.tool = Some(beep_proto::AgentToolCall {
+            name: Some("Bash".into()),
+            input: Some(title.into()),
+            ..Default::default()
+        });
+        entry
+    };
+    let native = vec![
+        user("one"),
+        agent("two"),
+        Entry::new(EntryKind::Tool, "ls".into()),
+        user("three"),
+        agent("four"),
+        user("five"),
+    ];
+    let replay = [tool("ls"), user("three"), agent("four"), user("five")];
+    assert_eq!(prefix_len(&native, &replay), Some(3));
+}
+
+#[test]
+fn a_short_repeated_text_is_not_a_place_to_align() {
+    let native = vec![user("yes"), agent("Done"), user("more"), agent("Ok")];
+    let replay = [user("yes"), agent("Other"), user("x"), agent("y")];
+    assert_eq!(prefix_len(&native, &replay), None);
 }

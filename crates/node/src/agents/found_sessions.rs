@@ -686,10 +686,9 @@ impl Listings {
                     let all = stores
                         .transcript(&found, usize::MAX, None)?
                         .context("native transcript not found")?;
-                    Ok::<_, anyhow::Error>(crate::logs::claude::transcript::prefix_len(
-                        &all.entries,
-                        &replay,
-                    ) as u64)
+                    let len = crate::logs::claude::transcript::prefix_len(&all.entries, &replay)
+                        .context("the replay is not in the native transcript")?;
+                    Ok::<_, anyhow::Error>(len as u64)
                 })
                 .await??;
                 (Source::Stores(id.clone()), native)

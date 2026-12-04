@@ -290,10 +290,11 @@ impl Store {
         let kept = self.transcripts.clone();
         Ok(spawn_blocking(move || {
             kept.with(&path, |digest| {
-                transcript::prefix_len(&digest.entries, &replay) as u64
+                transcript::prefix_len(&digest.entries, &replay).map(|len| len as u64)
             })
         })
-        .await??)
+        .await??
+        .context("the replay is not in the native transcript")?)
     }
 
     pub(crate) async fn page(

@@ -800,33 +800,50 @@ pub(crate) fn head(path: &Path) -> io::Result<Digest> {
     Ok(Digest::for_file(path, &head.text, true))
 }
 
-/// Recover history omitted by ACP without duplicating the replay. Prefer
-/// the longest match, then the newest one when conversations repeat.
-pub(crate) fn prefix_len(entries: &[Entry], replay: &[Entry]) -> usize {
-    let anchors: Vec<_> = replay.iter().filter_map(anchor).collect();
+/// The most anchors of the replay that must match for a position to count.
+const MATCH_AT_LEAST: usize = 3;
+
+/// Recover history omitted by ACP without duplicating the replay: how many
+/// of `entries` come before the first retained replay entry. Prefer the
+/// longest match, then the newest one when conversations repeat. `None` when
+/// no position matches enough of the replay: a short text such as "yes"
+/// matches anywhere and says nothing about where the replay begins.
+pub(crate) fn prefix_len(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
+    // Files that keep no tool details give tool entries nothing to match.
+    let details = entries
+        .iter()
+        .any(|entry| entry.kind == EntryKind::Tool && entry.tool.is_some());
+    let anchors: Vec<_> = replay
+        .iter()
+        .filter_map(anchor)
+        .filter(|anchor| details || !matches!(anchor, Anchor::Tool(..)))
+        .collect();
     let native: Vec<_> = entries
         .iter()
         .enumerate()
         .filter_map(|(at, entry)| Some((at, anchor(entry)?)))
         .collect();
+
     if anchors.is_empty() && replay.iter().all(|entry| entry.kind == EntryKind::Other) {
-        entries.len()
-    } else {
-        native
-            .iter()
-            .enumerate()
-            .filter_map(|(at, (index, _))| {
-                let matched = native[at..]
-                    .iter()
-                    .map(|(_, anchor)| anchor)
-                    .zip(&anchors)
-                    .take_while(|(native, replay)| native.matches(replay))
-                    .count();
-                (matched > 0).then_some((matched, *index))
-            })
-            .max_by_key(|(matched, _)| *matched)
-            .map_or(0, |(_, at)| at)
+        return Some(entries.len());
     }
+
+    let needed = anchors.len().min(MATCH_AT_LEAST);
+
+    native
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (index, _))| {
+            let matched = native[at..]
+                .iter()
+                .map(|(_, anchor)| anchor)
+                .zip(&anchors)
+                .take_while(|(native, replay)| native.matches(replay))
+                .count();
+            (matched >= needed.max(1)).then_some((matched, *index))
+        })
+        .max_by_key(|(matched, _)| *matched)
+        .map(|(_, at)| at)
 }
 
 #[derive(PartialEq, Eq)]
