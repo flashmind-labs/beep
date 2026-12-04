@@ -739,7 +739,7 @@ fn words_that_answer_a_form_settle_their_steer() {
         &message
     ));
     assert!(holds(
-        &log(&[], 0, &[answered.clone()]),
+        &log(&[], 0, std::slice::from_ref(&answered)),
         &kept("nah, lightning", &[], None)
     ));
     // An answer before the send, or with other words, is not it.
