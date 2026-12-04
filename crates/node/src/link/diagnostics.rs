@@ -24,6 +24,48 @@ fn lagged(delay: Duration) {
     }
 }
 
+/// The process's resident memory in bytes, or `None` where it is not read.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn resident_bytes() -> Option<u64> {
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+    // SAFETY: sysconf only reads a system constant.
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+
+    pages.checked_mul(page)
+}
+
+#[cfg(target_os = "macos")]
+fn resident_bytes() -> Option<u64> {
+    use std::mem::{MaybeUninit, size_of};
+
+    let size = i32::try_from(size_of::<libc::proc_taskinfo>()).ok()?;
+    let mut info = MaybeUninit::<libc::proc_taskinfo>::uninit();
+    // SAFETY: info points to a writable buffer of the given size, and is read
+    // only when the kernel reports it wrote the whole struct.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            i32::try_from(std::process::id()).ok()?,
+            libc::PROC_PIDTASKINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+
+    if read != size {
+        return None;
+    }
+
+    // SAFETY: the kernel initialized the whole struct above.
+    Some(unsafe { info.assume_init() }.pti_resident_size)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+fn resident_bytes() -> Option<u64> {
+    None
+}
+
 /// Installs the recorder the application's metrics go to; what was recorded
 /// before it is lost. The recorder's clock calibrates as it is made, for
 /// 200 ms on Apple silicon, so an app with a window to open calls this on a
@@ -59,6 +101,11 @@ pub fn start(
                 }
             };
             handle.run_upkeep();
+
+            if let Some(bytes) = resident_bytes() {
+                metrics::gauge!("beep_process_rss_bytes").set(bytes as f64);
+            }
+
             let application = handle.render();
             let file = file.clone();
             match tokio::task::spawn_blocking(move || {

@@ -27,6 +27,8 @@ async fn metrics_snapshots_include_transport_and_application_values() {
     .expect("snapshot");
     assert!(text.contains("# snapshot unix_seconds="));
     assert!(text.contains("socket_recv_datagrams_total"));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert!(text.contains("beep_process_rss_bytes"));
     drop(task);
     endpoint.close().await;
 }
