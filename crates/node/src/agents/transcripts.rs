@@ -41,8 +41,9 @@ impl Transcripts {
         last: usize,
         before: Option<u64>,
     ) -> (Vec<agent::Entry>, u64) {
-        let history = self.listings.claude_history(session, last, before).await;
+        let history = self.listings.history(session, before).await;
         let (native, dropped) = history.as_ref().map_or((0, 0), |h| (h.native, h.dropped));
+        let first = watched::read(&session.live, |live| live.retained_range().0);
         let live_before = before.map(|end| end.saturating_sub(native).saturating_add(dropped));
         let (mut entries, earlier) = self
             .listings
@@ -107,15 +108,16 @@ impl Transcripts {
         child_reach::show_children(&self.family, session, &mut entries);
         let start = native + earlier.saturating_sub(dropped);
         if let Some(history) = history
-            && earlier == dropped
+            && earlier == first
             && entries.len() < last
         {
-            let end = before.unwrap_or(native).min(native);
+            // Where the live tail begins among the history's entries.
+            let boundary = start;
+            let end = before.map_or(boundary, |at| at.min(boundary));
             if end > 0 {
                 match self
                     .listings
-                    .external()
-                    .page(history.path, last - entries.len(), Some(end))
+                    .history_page(history, last - entries.len(), end)
                     .await
                 {
                     Ok(mut page) => {

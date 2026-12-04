@@ -5,12 +5,12 @@ use super::{
     limits::{DEFAULT_FOLDERS, DEFAULT_IN_FOLDERS, MAX_ASKED_FOLDERS, MAX_FOLDERS, MAX_IN_FOLDERS},
     listings::{Listed, Listings},
     running::Starter,
-    session::{Command, History},
+    session::{Command, History, Source},
     sessions,
 };
 use crate::logs::found::{self, Agent};
 use crate::logs::picture::Picture;
-use crate::logs::window::clamp_limit;
+use crate::logs::window::{Excerpt, clamp_limit};
 use crate::logs::{claude::Store, found::Stores};
 use crate::occupancy::Holding;
 use anyhow::{Context, Result};
@@ -634,19 +634,18 @@ impl Listings {
         sessions
     }
 
-    pub(super) async fn claude_history(
-        &self,
-        session: &Session,
-        last: usize,
-        before: Option<u64>,
-    ) -> Option<History> {
+    /// How the live tail of `session` lines up with the history its agent
+    /// keeps on disk, lined up once and kept. It is lined up again only when
+    /// a page back (`before`) reaches the entries the tail dropped since, so
+    /// polling the newest page never moves it.
+    pub(super) async fn history(&self, session: &Session, before: Option<u64>) -> Option<History> {
         let mut cached = session.history.as_ref()?.lock().await;
-        let (id, (dropped, retained)) = watched::read(&session.live, |live| {
+        let (id, dropped) = watched::read(&session.live, |live| {
             (
                 live.agent_session
                     .clone()
                     .filter(|_| live.status() != Status::Starting),
-                live.retained_range(),
+                live.retained_range().0,
             )
         });
         let id = id?;
@@ -656,25 +655,46 @@ impl Listings {
             return None;
         }
         if let Some(history) = cached.as_ref()
-            && (history.dropped == dropped || (before.is_none() && last <= retained))
+            && history.session == id
         {
-            return Some(history.clone());
+            let gone = dropped.saturating_sub(history.dropped);
+            let reaches =
+                before.is_some_and(|at| at > history.native && at < history.native + gone);
+
+            if !reaches {
+                return Some(history.clone());
+            }
         }
 
-        // Realign after live entries were evicted only when a page needs disk
-        // history. Newest-page polls can keep their existing position.
         let result: Result<History> = async {
-            let path = self
-                .external()
-                .file(&id)
-                .await?
-                .context("native transcript not found")?;
             let (replay, dropped) = watched::read(&session.live, |live| {
                 live.transcript_before(usize::MAX, None)
             });
-            let native = self.external().prefix_len(path.clone(), replay).await?;
+            let (source, native) = if session.agent == "claude" {
+                let path = self
+                    .external()
+                    .file(&id)
+                    .await?
+                    .context("native transcript not found")?;
+                let native = self.external().prefix_len(path.clone(), replay).await?;
+                (Source::Claude(path), native)
+            } else {
+                let (stores, found) = (self.stores().clone(), id.clone());
+                let native = spawn_blocking(move || {
+                    let all = stores
+                        .transcript(&found, usize::MAX, None)?
+                        .context("native transcript not found")?;
+                    Ok::<_, anyhow::Error>(crate::logs::claude::transcript::prefix_len(
+                        &all.entries,
+                        &replay,
+                    ) as u64)
+                })
+                .await??;
+                (Source::Stores(id.clone()), native)
+            };
             Ok(History {
-                path,
+                session: id.clone(),
+                source,
                 native,
                 dropped,
             })
@@ -688,6 +708,24 @@ impl Listings {
             Err(error) => {
                 log::warn!("native history not recovered: {error:#}");
                 None
+            }
+        }
+    }
+
+    /// The entries of `history` before entry `end`, at most `last`.
+    pub(super) async fn history_page(
+        &self,
+        history: History,
+        last: usize,
+        end: u64,
+    ) -> Result<Excerpt> {
+        match history.source {
+            Source::Claude(path) => self.external().page(path, last, Some(end)).await,
+            Source::Stores(id) => {
+                let stores = self.stores().clone();
+                spawn_blocking(move || stores.transcript(&id, last, Some(end)))
+                    .await??
+                    .context("native transcript not found")
             }
         }
     }

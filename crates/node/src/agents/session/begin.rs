@@ -6,9 +6,23 @@ use beep_proto::{AccountName, ModelId, SessionId, Upload};
 use std::{borrow::Cow, path::PathBuf};
 use tokio::sync::watch;
 
+/// Where the agent keeps the history a session's live tail leaves out.
+#[derive(Clone)]
+pub(in crate::agents) enum Source {
+    /// Claude Code's transcript file.
+    Claude(PathBuf),
+    /// A file Codex, pi, flsh or Antigravity keeps, found by the agent's id.
+    Stores(SessionId),
+}
+
+/// How a session's live tail lines up with the history its agent keeps on
+/// disk: the history's first `native` entries come before the tail, which
+/// began at live entry `dropped`.
 #[derive(Clone)]
 pub(in crate::agents) struct History {
-    pub(in crate::agents) path: PathBuf,
+    /// The agent's session it was lined up for.
+    pub(in crate::agents) session: SessionId,
+    pub(in crate::agents) source: Source,
     pub(in crate::agents) native: u64,
     pub(in crate::agents) dropped: u64,
 }
