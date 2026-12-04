@@ -34,9 +34,10 @@ struct Asset {
     arch: &'static str,
     url: &'static str,
     sha256: &'static str,
-    /// The program's path inside the archive; `None` when the file is the
-    /// program itself.
-    member: Option<&'static str>,
+    /// The programs' paths inside the archive, the first being the one
+    /// installed under the tool's name; empty when the file is the program
+    /// itself.
+    members: &'static [&'static str],
 }
 
 /// gh 2.103.3, from <https://github.com/cli/cli/releases>.
@@ -104,53 +105,53 @@ const TEACLI: Pinned = Pinned {
 
 pub(super) const PINNED: &[Pinned] = &[GH, TEACLI];
 
-/// sccache 0.19.0, from <https://github.com/mozilla/sccache/releases>.
-pub(super) const SCCACHE: Pinned = Pinned {
-    name: "sccache",
+/// kache 2.5.0, a Rust compiler cache, from <https://github.com/kunobi-ninja/kache/releases>.
+pub(super) const KACHE: Pinned = Pinned {
+    name: "kache",
     release: None,
     sums: &[],
     assets: &[
         Asset {
             os: "linux",
             arch: "x86_64",
-            url: "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-unknown-linux-musl.tar.gz",
-            sha256: "aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd",
-            member: Some("sccache-v0.19.0-x86_64-unknown-linux-musl/sccache"),
+            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-x86_64-unknown-linux-musl.tar.gz",
+            sha256: "483ddab1e0453cdf2c28285383e4ca16551fcd58ac6faed88c112edc44d3dca3",
+            members: &["kache", "kache-engine"],
         },
         Asset {
             os: "linux",
             arch: "aarch64",
-            url: "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-aarch64-unknown-linux-musl.tar.gz",
-            sha256: "3e47fc4a71b1ddd1b4294a0de9d34498922fdf41e3cd0bda5df3954e3d6deb9d",
-            member: Some("sccache-v0.19.0-aarch64-unknown-linux-musl/sccache"),
+            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-aarch64-unknown-linux-musl.tar.gz",
+            sha256: "c785a59884b10ce3d5f0468f697456effc70e2657bcad615933ddcbf508c65c0",
+            members: &["kache", "kache-engine"],
         },
         Asset {
             os: "macos",
             arch: "x86_64",
-            url: "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-apple-darwin.tar.gz",
-            sha256: "2db7344bb96de350df79cd9f0124dd4e9baa47b3de2fac1e63e1346b66b20684",
-            member: Some("sccache-v0.19.0-x86_64-apple-darwin/sccache"),
+            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-x86_64-apple-darwin.tar.gz",
+            sha256: "fbb1111b16fab93fd841717b0d0dbd0bdcab0f6bb3944edba613f51a81e0a928",
+            members: &["kache", "kache-engine"],
         },
         Asset {
             os: "macos",
             arch: "aarch64",
-            url: "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-aarch64-apple-darwin.tar.gz",
-            sha256: "a35a0b7d622618774bc1bb8102d72562dfb21e619f88b153b370d7f89bc286af",
-            member: Some("sccache-v0.19.0-aarch64-apple-darwin/sccache"),
+            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-aarch64-apple-darwin.tar.gz",
+            sha256: "7dd1919c113afeb84a09aeb79de14f79b6ed60139da304872d2857a3fd92ed97",
+            members: &["kache", "kache-engine"],
         },
         Asset {
             os: "windows",
             arch: "x86_64",
-            url: "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-pc-windows-msvc.tar.gz",
-            sha256: "130e4f8eb672e76590e9993c2ab890c4763b88238577bb11d8062158c7698353",
-            member: Some("sccache-v0.19.0-x86_64-pc-windows-msvc/sccache.exe"),
+            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-x86_64-pc-windows-msvc.zip",
+            sha256: "d34a084f1e34172a41477bdab6ae444986a8008cd1114dd864a33564631ed04c",
+            members: &["kache.exe", "kache-engine.exe"],
         },
         Asset {
             os: "windows",
             arch: "aarch64",
-            url: "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-aarch64-pc-windows-msvc.tar.gz",
-            sha256: "a680e8e6058b033cd6ff56d56b2219ca13f1c1a45f50fb3b04f4ed80851f5c2b",
-            member: Some("sccache-v0.19.0-aarch64-pc-windows-msvc/sccache.exe"),
+            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-aarch64-pc-windows-msvc.zip",
+            sha256: "c49eed9e8506e754b42da4d3862f3289e250a2a3b8ef26ddb0d8e90fcb884b6c",
+            members: &["kache.exe", "kache-engine.exe"],
         },
     ],
 };
@@ -179,7 +180,7 @@ impl Pinned {
                 name: self.name,
                 url: asset.url.to_owned(),
                 sha256: Sha256Of::Pinned(asset.sha256),
-                member: asset.member.map(str::to_owned),
+                members: asset.members.iter().map(|m| (*m).to_owned()).collect(),
             }
         };
         download.install(bin).await
@@ -237,7 +238,7 @@ fn release(tool: Tool, version: &str, os: &str, arch: &str) -> Result<Download> 
                 name: "gh",
                 url: format!("{base}/{stem}.{ext}"),
                 sha256: Sha256Of::Listed(format!("{base}/gh_{version}_checksums.txt")),
-                member: Some(format!("{stem}/bin/gh")),
+                members: vec![format!("{stem}/bin/gh")],
             }
         }
         Tool::Teacli => {
@@ -252,7 +253,7 @@ fn release(tool: Tool, version: &str, os: &str, arch: &str) -> Result<Download> 
                 name: "teacli",
                 url: format!("{base}/teacli-{os}-{arch}{ext}"),
                 sha256: Sha256Of::Listed(format!("{base}/checksums.txt")),
-                member: None,
+                members: Vec::new(),
             }
         }
         Tool::Flsh => {
@@ -263,7 +264,7 @@ fn release(tool: Tool, version: &str, os: &str, arch: &str) -> Result<Download> 
                 name: "flsh",
                 sha256: Sha256Of::Alone(format!("{url}.sha256")),
                 url,
-                member: None,
+                members: Vec::new(),
             }
         }
     })
@@ -285,9 +286,10 @@ struct Download {
     name: &'static str,
     url: String,
     sha256: Sha256Of,
-    /// The program's path inside the archive; `None` when the file is the
-    /// program itself.
-    member: Option<String>,
+    /// The programs' paths inside the archive, the first being the one
+    /// installed under the tool's name; empty when the file is the program
+    /// itself.
+    members: Vec<String>,
 }
 
 /// Where the SHA-256 a download must have comes from.
@@ -341,21 +343,38 @@ impl Download {
         curl(&self.url, Some(&download)).await?;
         let file = download.clone();
         tokio::task::spawn_blocking(move || verify(&file, &sha256)).await??;
-        let program = match &self.member {
-            Some(member) => {
-                unpack(&download, work).await?;
-                work.join(member)
-            }
-            None => download,
+        let programs = if self.members.is_empty() {
+            vec![(
+                download,
+                format!("{}{}", self.name, env::consts::EXE_SUFFIX),
+            )]
+        } else {
+            unpack(&download, work).await?;
+            self.members
+                .iter()
+                .map(|member| {
+                    let name = Path::new(member).file_name().map_or_else(
+                        || member.clone(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    (work.join(member), name)
+                })
+                .collect()
         };
-        let executable = program.clone();
-        tokio::task::spawn_blocking(move || crate::fs::fsat::set_mode(&executable, 0o755))
-            .await??;
-        let target = bin.join(format!("{}{}", self.name, env::consts::EXE_SUFFIX));
-        tokio::fs::rename(&program, &target)
-            .await
-            .with_context(|| format!("moving {} into place", self.name))?;
-        Ok(target)
+        let mut first = None;
+
+        for (program, name) in programs {
+            let executable = program.clone();
+            tokio::task::spawn_blocking(move || crate::fs::fsat::set_mode(&executable, 0o755))
+                .await??;
+            let target = bin.join(name);
+            tokio::fs::rename(&program, &target)
+                .await
+                .with_context(|| format!("moving {} into place", target.display()))?;
+            first.get_or_insert(target);
+        }
+
+        first.with_context(|| format!("{} has no program", self.name))
     }
 }
 

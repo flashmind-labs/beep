@@ -86,8 +86,8 @@ pub(crate) fn environment_on(cx: &Context, os: &str) -> String {
 
     if cx.rust_or_c {
         out.push_str(
-            "\n- **Build caching**: local Cargo already uses `sccache` when installed; on \
-             remote or C/C++ builds, use `sccache` if installed without changing global config.",
+            "\n- **Build caching**: Cargo uses `kache` through the Cargo config when installed; do \
+             not change the user's global configuration unless asked.",
         );
     }
 

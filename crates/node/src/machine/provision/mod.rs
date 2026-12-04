@@ -2,6 +2,7 @@
 //! `flsh` (in `~/.local/bin`) and Beep's skills, and `Provision::apply` hands the processes the
 //! node starts the user's credentials, kept in memory.
 
+mod kache;
 mod setup;
 mod skills;
 mod teacli;
@@ -235,18 +236,39 @@ impl Provision {
         tx.finish().await
     }
 
-    /// Installs the compiler cache separately so it never delays other tools.
-    pub fn start_sccache(self: &Arc<Self>) -> AbortOnDropHandle<()> {
+    /// Installs kache separately so it never delays other tools, then sets it
+    /// as Cargo's wrapper. Only where Cargo is.
+    pub fn start_kache(self: &Arc<Self>) -> AbortOnDropHandle<()> {
         let provision = self.clone();
         AbortOnDropHandle::new(tokio::spawn(async move {
-            if which::which_in("sccache", Some(provision.tool_path()), "/").is_ok() {
+            let on_path = |name| which::which_in(name, Some(provision.tool_path()), "/").ok();
+
+            if on_path("cargo").is_none() {
                 return;
             }
 
-            log::info!("installing sccache");
+            let bin = provision.bin();
+            let kache = bin.join(format!("kache{}", env::consts::EXE_SUFFIX));
 
-            if installed_ok("sccache", tools::SCCACHE.install(&provision.bin()).await) {
+            if !kache.is_file() {
+                // A kache the user installed is theirs to set up.
+                if on_path("kache").is_some() {
+                    return;
+                }
+
+                log::info!("installing kache");
+
+                if !installed_ok("kache", tools::KACHE.install(&bin).await) {
+                    return;
+                }
+
                 provision.notify_changed();
+            }
+
+            let set = spawn_blocking(move || kache::configure(&kache, &bin)).await;
+
+            if let Err(e) = set.map_err(anyhow::Error::from).and_then(|done| done) {
+                log::warn!("kache not set as Cargo's wrapper: {e:#}");
             }
         }))
     }

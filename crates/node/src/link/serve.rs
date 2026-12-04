@@ -88,7 +88,7 @@ pub async fn serve(
     // stops with the node.
     let provision = Provision::new(&state.dir);
     let _provision = provision.start();
-    let _sccache = provision.start_sccache();
+    let _kache = provision.start_kache();
     // Files only when the owner shared folders in node.toml or a workspace.
     let shared: Vec<_> = workspace
         .map(Path::to_path_buf)

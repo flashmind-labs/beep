@@ -63,7 +63,7 @@ fn flsh_releases_use_the_platform_binary_and_checksum() {
             format!("https://releases.flashmind.com/flashmind/cli/0.3.2/flsh-{target}{suffix}");
         assert_eq!(flsh.name, "flsh");
         assert_eq!(flsh.url, url);
-        assert!(flsh.member.is_none());
+        assert!(flsh.members.is_empty());
 
         let Sha256Of::Alone(checksum) = flsh.sha256 else {
             panic!("flsh must use its binary's checksum file");

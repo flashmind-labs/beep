@@ -43,7 +43,6 @@ use tokio_util::task::AbortOnDropHandle;
 mod actor;
 mod backlog;
 mod begin;
-mod cargo;
 mod orders;
 mod pi;
 mod tokens;
@@ -364,10 +363,6 @@ impl Session {
             add_json_env(&mut process, OPENCODE_PERMISSION, deny)?;
         }
 
-        if let Some(wrapper) = cargo::wrapper(cwd, &kind.env) {
-            process.env("RUSTC_WRAPPER", wrapper);
-        }
-
         let in_wsl = super::kinds::in_wsl(kind);
         let pi_files = pi::setup(
             kind,
@@ -379,11 +374,6 @@ impl Session {
         )?;
         if instructions.is_some() {
             standing = actor::joined(instructions, standing.as_deref());
-        }
-
-        // A WSL agent cannot use a Windows path as its Cargo target.
-        if !in_wsl && let Some(target) = cargo::target_dir(cwd, &kind.env) {
-            process.env("CARGO_TARGET_DIR", target);
         }
 
         if let Some(docker) = &docker {
