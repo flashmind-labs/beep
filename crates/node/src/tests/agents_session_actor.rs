@@ -605,20 +605,7 @@ fn recovery() -> Recovery {
         cwd: PathBuf::from("/srv/project"),
         mcp_servers: Vec::new(),
         subagents: true,
-    }
-}
-
-fn reopening() -> Opening {
-    Opening {
-        cwd: PathBuf::from("/srv/project"),
-        resume: None,
-        earlier: Vec::new(),
-        model: None,
-        effort: None,
-        fast: None,
-        first_mode: None,
-        mcp_servers: Vec::new(),
-        subagents: true,
+        system: None,
     }
 }
 
@@ -641,7 +628,7 @@ async fn a_lost_session_is_resumed_and_the_prompt_sent_again_once() {
 
         assert!(
             actor
-                .reply(&cx, Reply::Recovered(Ok(json!({})), reopening()))
+                .reply(&cx, Reply::Recovered(Ok(json!({}))))
                 .unwrap()
                 .is_none()
         );
@@ -691,6 +678,82 @@ async fn another_sessions_lost_error_fails_the_turn() {
             watched::read_sent(&actor.live, |live| live.info.state.last_stop),
             Some(StopReason::Failed)
         );
+    })
+    .await;
+}
+
+/// A turn lost its session and is waiting for the resume.
+fn recovering(actor: &mut Actor, cx: &ConnectionTo<Agent>) {
+    actor.recovery = Some(recovery());
+    actor.backlog.push(Prompt::from("hello".to_owned()), false);
+    actor.next_prompt(cx);
+    let request = actor.sent;
+    actor
+        .prompt_replied(cx, request, Err(lost("session-test")))
+        .unwrap();
+    assert!(actor.resend.is_some());
+}
+
+fn last_turn(actor: &Actor) -> (Option<StopReason>, Option<String>) {
+    watched::read_sent(&actor.live, |live| {
+        (live.info.state.last_stop, live.info.state.error.clone())
+    })
+}
+
+#[tokio::test]
+async fn stopping_while_the_session_resumes_sends_nothing() {
+    with_actor(async |mut actor, cx| {
+        recovering(&mut actor, &cx);
+
+        actor
+            .command(&cx, Command::Cancel { by_user: true })
+            .unwrap()
+            .unwrap();
+        assert_eq!(last_turn(&actor).0, Some(StopReason::Cancelled));
+
+        actor.reply(&cx, Reply::Recovered(Ok(json!({})))).unwrap();
+
+        assert!(actor.turn.is_none());
+        assert!(actor.can_prompt());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_resume_fails_the_turn_and_takes_prompts() {
+    with_actor(async |mut actor, cx| {
+        recovering(&mut actor, &cx);
+
+        actor
+            .reply(
+                &cx,
+                Reply::Recovered(Err(agent_client_protocol::Error::internal_error())),
+            )
+            .unwrap();
+
+        let (stop, error) = last_turn(&actor);
+        assert_eq!(stop, Some(StopReason::Failed));
+        assert!(error.unwrap().contains("reopen the session"));
+        assert!(actor.resend.is_none());
+        assert!(actor.can_prompt());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_lost_session_without_resume_fails_with_a_hint() {
+    with_actor(async |mut actor, cx| {
+        actor.backlog.push(Prompt::from("hello".to_owned()), false);
+        actor.next_prompt(&cx);
+        let request = actor.sent;
+
+        actor
+            .prompt_replied(&cx, request, Err(lost("session-test")))
+            .unwrap();
+
+        let (stop, error) = last_turn(&actor);
+        assert_eq!(stop, Some(StopReason::Failed));
+        assert!(error.unwrap().contains("reopen it to continue"));
     })
     .await;
 }

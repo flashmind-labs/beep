@@ -277,7 +277,31 @@ impl Actor {
         else {
             return false;
         };
-        let opening = watched::read_sent(&self.live, |live| Opening {
+        let Ok(request) = acp::resume_session(
+            acp::ResumeMethod::Resume,
+            session,
+            &recovery.cwd,
+            recovery.mcp_servers.clone(),
+            recovery
+                .system
+                .as_ref()
+                .map(|(format, text)| format.append(text)),
+            recovery.subagents,
+        ) else {
+            return false;
+        };
+
+        self.ready_for_prompts = false;
+        self.resend = Some(sent);
+        self.send(cx, request, Reply::Recovered);
+        true
+    }
+
+    /// What the resumed session is set to: what the session is on now.
+    pub(super) fn recovered_opening(&self) -> Option<Opening> {
+        let recovery = self.recovery.as_ref()?;
+
+        Some(watched::read_sent(&self.live, |live| Opening {
             cwd: recovery.cwd.clone(),
             resume: None,
             earlier: Vec::new(),
@@ -287,28 +311,13 @@ impl Actor {
             first_mode: live.info.mode.clone(),
             mcp_servers: Vec::new(),
             subagents: recovery.subagents,
-        });
-        let Ok(request) = acp::resume_session(
-            acp::ResumeMethod::Resume,
-            session,
-            &recovery.cwd,
-            recovery.mcp_servers.clone(),
-            None,
-            recovery.subagents,
-        ) else {
-            return false;
-        };
-
-        self.ready_for_prompts = false;
-        self.resend = Some(sent);
-        self.note("The agent lost the session; Beep resumed it and sent the message again");
-        self.send(cx, request, |result| Reply::Recovered(result, opening));
-        true
+        }))
     }
 
     /// Sends the prompt of the turn the agent lost its session for, which
     /// is already shown, as a turn that is not sent again.
     fn send_again(&mut self, cx: &ConnectionTo<Agent>, session: &SessionId, sent: Resend) {
+        self.note("The agent lost the session; Beep resumed it and sent the message again");
         self.sent += 1;
         let request = self.sent;
         self.turn = Some(Turn::new(request));

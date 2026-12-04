@@ -17,7 +17,7 @@ use anyhow::Result;
 use beep_proto::ModelId;
 use beep_proto::node::agent::{
     Alert, AlertKind, AnswerOption, Effort, EntryKind, MAX_QUESTION_LINE, OptionKind, Question,
-    Status,
+    Status, StopReason,
 };
 use beep_proto::watched;
 
@@ -208,6 +208,11 @@ impl Actor {
             turn.by_user |= by_user;
         }
         self.show_queued();
+
+        // A prompt waiting for the session to resume is dropped.
+        if self.resend.take().is_some() {
+            self.turn_done(cx, StopReason::Cancelled, None, by_user);
+        }
 
         while let Some(asked) = self.asked.pop_front() {
             asked.waiting.cancel()?;

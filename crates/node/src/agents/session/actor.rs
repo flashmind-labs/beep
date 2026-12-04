@@ -114,10 +114,7 @@ pub(super) enum Reply {
     ),
     /// The answer to resuming a session the agent lost, which sends the
     /// turn's prompt again once the session is ready.
-    Recovered(
-        Result<serde_json::Value, agent_client_protocol::Error>,
-        Opening,
-    ),
+    Recovered(Result<serde_json::Value, agent_client_protocol::Error>),
     /// The answer to `session/set_mode` to the `mode` it starts in.
     FirstMode {
         mode: String,
@@ -221,6 +218,9 @@ pub(super) struct Recovery {
     pub(super) cwd: PathBuf,
     pub(super) mcp_servers: Vec<McpServer>,
     pub(super) subagents: bool,
+    /// The system prompt the session opened with, which a resume sends
+    /// again.
+    pub(super) system: Option<(acp::SystemPromptFormat, String)>,
 }
 
 /// A prompt as it went to the agent, to send again.
@@ -515,12 +515,11 @@ impl Actor {
                     watched::read_sent(&self.live, Live::status),
                     Status::Working | Status::Asking
                 );
-                let continuation =
-                    interrupted.then(|| Prompt::from(crate::tags::context(super::types::CONTINUE)));
-                continuation
-                    .into_iter()
-                    .chain(self.backlog.drain())
-                    .collect()
+                // A prompt the agent never got goes again as it was.
+                let again = self.resend.take().map(|sent| sent.prompt).or_else(|| {
+                    interrupted.then(|| Prompt::from(crate::tags::context(super::types::CONTINUE)))
+                });
+                again.into_iter().chain(self.backlog.drain()).collect()
             }
             Ok(End::Unstoppable(_)) => self.backlog.drain().collect(),
             _ => Vec::new(),
@@ -1000,24 +999,35 @@ impl Actor {
                 let offered = acp::offers(&answer);
                 return Ok(self.ready(cx, session, offered, opening));
             }
-            Reply::Recovered(Ok(answer), opening) => {
-                let Some(session) = self.acp_session.clone() else {
+            Reply::Recovered(Ok(answer)) => {
+                let (Some(session), Some(opening)) =
+                    (self.acp_session.clone(), self.recovered_opening())
+                else {
                     return Ok(None);
                 };
                 let offered = acp::offers(&answer);
-                return Ok(self.ready(cx, session, offered, opening));
+                // The resume says the agent's own mode, which is not a
+                // change of the user's.
+                let (left_plan_for, returning) =
+                    (self.left_plan_for.clone(), self.returning.clone());
+                let end = self.ready(cx, session, offered, opening);
+                self.left_plan_for = left_plan_for;
+                self.returning = returning;
+                return Ok(end);
             }
-            Reply::Recovered(Err(e), _) => {
-                self.resend = None;
+            Reply::Recovered(Err(e)) => {
                 self.ready_for_prompts = true;
-                self.turn_done(
-                    cx,
-                    StopReason::Failed,
-                    Some(format!(
-                        "the agent lost this session and could not resume it: {e}; reopen the session to continue"
-                    )),
-                    false,
-                );
+
+                if self.resend.take().is_some() {
+                    self.turn_done(
+                        cx,
+                        StopReason::Failed,
+                        Some(format!(
+                            "the agent lost this session and could not resume it: {e}; reopen the session to continue"
+                        )),
+                        false,
+                    );
+                }
             }
             Reply::ModelSet {
                 model,
@@ -1197,6 +1207,7 @@ impl Actor {
             cwd: opening.cwd.clone(),
             mcp_servers: opening.mcp_servers.clone(),
             subagents: opening.subagents,
+            system: None,
         });
         self.replays = method == Some(acp::ResumeMethod::Load);
         let Some(session) = opening.resume.take() else {
@@ -1207,6 +1218,10 @@ impl Actor {
                 self.brief = brief;
                 None
             };
+
+            if let Some(recovery) = &mut self.recovery {
+                recovery.system = system_format.zip(system.clone());
+            }
 
             match acp::new_session(
                 &opening.cwd,
@@ -1229,6 +1244,9 @@ impl Actor {
             self.brief = joined(self.brief.take(), standing.as_deref());
             None
         };
+        if let Some(recovery) = &mut self.recovery {
+            recovery.system = system_format.zip(system.clone());
+        }
         let session = SessionId::from(String::from(session));
         let Some(method) = method else {
             return Some(End::Failed("the agent cannot resume a session".into()));
