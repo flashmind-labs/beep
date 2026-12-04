@@ -452,6 +452,8 @@ impl Session {
             reading_cost: false,
             offers: Offers::new(),
             ready_for_prompts: false,
+            recovery: None,
+            resend: None,
             backlog: Backlog::new(prompt),
             sent: 0,
             context_turn: false,

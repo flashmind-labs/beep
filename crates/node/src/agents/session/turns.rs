@@ -1,7 +1,9 @@
 //! A session's turns: prompts, steers, stops and compaction.
 
 use super::{
-    actor::{Actor, HeldEnd, Reply, Stopping, Turn, lost_server_tools, stop_reason},
+    actor::{
+        Actor, HeldEnd, Opening, Reply, Resend, Stopping, Turn, lost_server_tools, stop_reason,
+    },
     tokens::turn_tokens,
     types::MAX_RUNNING_TOOLS,
 };
@@ -223,7 +225,7 @@ impl Actor {
             return Ok(());
         }
 
-        let Some(turn) = self.turn.take_if(|turn| turn.request == request) else {
+        let Some(mut turn) = self.turn.take_if(|turn| turn.request == request) else {
             return Ok(());
         };
         self.running.clear();
@@ -233,10 +235,88 @@ impl Actor {
                 log::warn!("the turn ended with server tool calls that never ran: {e}");
                 (StopReason::EndTurn, None)
             }
+            Err(e) if self.lost_session(&e, &turn) => {
+                if self.recover(cx, turn.sent.take()) {
+                    return Ok(());
+                }
+
+                (
+                    StopReason::Failed,
+                    Some(format!(
+                        "{e}; the agent lost this session, reopen it to continue"
+                    )),
+                )
+            }
             Err(e) => (StopReason::Failed, Some(e.to_string())),
         };
         self.turn_done(cx, stop, error, turn.by_user);
         Ok(())
+    }
+
+    /// Whether `e`, the answer to the prompt that began `turn`, says the
+    /// agent no longer has this session.
+    fn lost_session(&self, e: &agent_client_protocol::Error, turn: &Turn) -> bool {
+        let lost = self.acp_session.as_ref().is_some_and(|session| {
+            e.data
+                .as_ref()
+                .is_some_and(|data| data["sessionId"] == *session.0)
+        });
+
+        e.code == agent_client_protocol::ErrorCode::RESOURCE_NOT_FOUND
+            && lost
+            && turn.request == turn.number
+    }
+
+    /// Resumes the session the agent lost on the same connection, to send
+    /// `sent` again once it is ready. Gives whether it started; not when
+    /// the agent cannot resume without replaying, or `sent` was already
+    /// sent again.
+    fn recover(&mut self, cx: &ConnectionTo<Agent>, sent: Option<Resend>) -> bool {
+        let (Some(sent), Some(recovery), Some(session)) =
+            (sent, &self.recovery, self.acp_session.clone())
+        else {
+            return false;
+        };
+        let opening = watched::read_sent(&self.live, |live| Opening {
+            cwd: recovery.cwd.clone(),
+            resume: None,
+            earlier: Vec::new(),
+            model: live.info.model.clone(),
+            effort: live.effort,
+            fast: live.fast,
+            first_mode: live.info.mode.clone(),
+            mcp_servers: Vec::new(),
+            subagents: recovery.subagents,
+        });
+        let Ok(request) = acp::resume_session(
+            acp::ResumeMethod::Resume,
+            session,
+            &recovery.cwd,
+            recovery.mcp_servers.clone(),
+            None,
+            recovery.subagents,
+        ) else {
+            return false;
+        };
+
+        self.ready_for_prompts = false;
+        self.resend = Some(sent);
+        self.note("The agent lost the session; Beep resumed it and sent the message again");
+        self.send(cx, request, |result| Reply::Recovered(result, opening));
+        true
+    }
+
+    /// Sends the prompt of the turn the agent lost its session for, which
+    /// is already shown, as a turn that is not sent again.
+    fn send_again(&mut self, cx: &ConnectionTo<Agent>, session: &SessionId, sent: Resend) {
+        self.sent += 1;
+        let request = self.sent;
+        self.turn = Some(Turn::new(request));
+        self.send(
+            cx,
+            acp::prompt(session, &sent.prompt, sent.brief.as_deref()),
+            move |result| Reply::Prompt { request, result },
+        );
     }
 
     pub(super) fn show_steer(&mut self) {
@@ -650,6 +730,11 @@ impl Actor {
             return;
         };
 
+        if let Some(sent) = self.resend.take() {
+            self.send_again(cx, &session, sent);
+            return;
+        }
+
         let waiting = self.backlog.has_prompts();
 
         // A conversation past the threshold compacts as soon as its turn
@@ -689,7 +774,13 @@ impl Actor {
         let brief = self.brief.take();
         self.sent += 1;
         let request = self.sent;
-        self.turn = Some(Turn::new(request));
+        self.turn = Some(Turn {
+            sent: Some(Resend {
+                prompt: prompt.clone(),
+                brief: brief.clone(),
+            }),
+            ..Turn::new(request)
+        });
         self.send(
             cx,
             acp::prompt(&session, &prompt, brief.as_deref()),

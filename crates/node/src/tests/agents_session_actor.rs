@@ -24,6 +24,8 @@ fn actor() -> Actor {
             ..Offers::new()
         },
         ready_for_prompts: true,
+        recovery: None,
+        resend: None,
         left_plan_for: None,
         returning: None,
         compactor: Compactor::new(Route::Advertised, Policy::Off),
@@ -587,4 +589,108 @@ async fn prompt_steering_waits_behind_forms_and_permission_rejections() {
         })
         .await
         .unwrap();
+}
+
+fn lost(session: &str) -> agent_client_protocol::Error {
+    let mut e = agent_client_protocol::Error::new(
+        agent_client_protocol::ErrorCode::RESOURCE_NOT_FOUND,
+        "Resource not found",
+    );
+    e.data = Some(json!({"sessionId": session}));
+    e
+}
+
+fn recovery() -> Recovery {
+    Recovery {
+        cwd: PathBuf::from("/srv/project"),
+        mcp_servers: Vec::new(),
+        subagents: true,
+    }
+}
+
+fn reopening() -> Opening {
+    Opening {
+        cwd: PathBuf::from("/srv/project"),
+        resume: None,
+        earlier: Vec::new(),
+        model: None,
+        effort: None,
+        fast: None,
+        first_mode: None,
+        mcp_servers: Vec::new(),
+        subagents: true,
+    }
+}
+
+#[tokio::test]
+async fn a_lost_session_is_resumed_and_the_prompt_sent_again_once() {
+    with_actor(async |mut actor, cx| {
+        actor.recovery = Some(recovery());
+        actor.backlog.push(Prompt::from("hello".to_owned()), false);
+        actor.next_prompt(&cx);
+        let request = actor.sent;
+
+        actor
+            .prompt_replied(&cx, request, Err(lost("session-test")))
+            .unwrap();
+
+        assert!(actor.turn.is_none());
+        assert!(actor.resend.is_some());
+        assert!(!actor.can_prompt());
+        assert_eq!(watched::read_sent(&actor.live, |live| live.info.turns), 0);
+
+        assert!(
+            actor
+                .reply(&cx, Reply::Recovered(Ok(json!({})), reopening()))
+                .unwrap()
+                .is_none()
+        );
+
+        assert!(actor.resend.is_none());
+        let turn = actor.turn.as_ref().expect("the prompt went again");
+        assert!(turn.sent.is_none());
+        let users = watched::read_sent(&actor.live, |live| {
+            live.transcript(10)
+                .0
+                .iter()
+                .filter(|entry| entry.kind == EntryKind::User)
+                .count()
+        });
+        assert_eq!(users, 1);
+
+        // Lost again: the turn fails rather than resuming a second time.
+        let request = turn.request;
+        actor
+            .prompt_replied(&cx, request, Err(lost("session-test")))
+            .unwrap();
+
+        assert!(actor.turn.is_none());
+        assert!(actor.resend.is_none());
+        assert_eq!(
+            watched::read_sent(&actor.live, |live| live.info.state.last_stop),
+            Some(StopReason::Failed)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn another_sessions_lost_error_fails_the_turn() {
+    with_actor(async |mut actor, cx| {
+        actor.recovery = Some(recovery());
+        actor.backlog.push(Prompt::from("hello".to_owned()), false);
+        actor.next_prompt(&cx);
+        let request = actor.sent;
+
+        actor
+            .prompt_replied(&cx, request, Err(lost("another-session")))
+            .unwrap();
+
+        assert!(actor.resend.is_none());
+        assert_eq!(
+            watched::read_sent(&actor.live, |live| live.info.state.last_stop),
+            Some(StopReason::Failed)
+        );
+    })
+    .await;
 }

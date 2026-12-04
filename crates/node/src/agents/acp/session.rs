@@ -26,6 +26,8 @@ pub(in crate::agents) struct Capabilities {
     pub steering: Steering,
     pub system_prompt: Option<SystemPromptFormat>,
     pub resume: Option<ResumeMethod>,
+    /// The agent offers `session/resume`, which a lost session recovers by.
+    pub resumes: bool,
 }
 
 /// Reads the capabilities from an `initialize` answer; only ACP v1 is spoken.
@@ -42,6 +44,11 @@ pub(in crate::agents) fn initialized(answer: Value) -> Result<Capabilities, Erro
         steering: steering_mode(&initialized),
         system_prompt: system_prompt_format(&initialized),
         resume: resume_method(&initialized),
+        resumes: initialized
+            .agent_capabilities
+            .session_capabilities
+            .resume
+            .is_some(),
     })
 }
 

@@ -112,6 +112,12 @@ pub(super) enum Reply {
         Result<serde_json::Value, agent_client_protocol::Error>,
         Opening,
     ),
+    /// The answer to resuming a session the agent lost, which sends the
+    /// turn's prompt again once the session is ready.
+    Recovered(
+        Result<serde_json::Value, agent_client_protocol::Error>,
+        Opening,
+    ),
     /// The answer to `session/set_mode` to the `mode` it starts in.
     FirstMode {
         mode: String,
@@ -210,6 +216,19 @@ pub(super) struct Opening {
     pub(super) subagents: bool,
 }
 
+/// What resuming the session again takes, kept from when it opened.
+pub(super) struct Recovery {
+    pub(super) cwd: PathBuf,
+    pub(super) mcp_servers: Vec<McpServer>,
+    pub(super) subagents: bool,
+}
+
+/// A prompt as it went to the agent, to send again.
+pub(super) struct Resend {
+    pub(super) prompt: Prompt,
+    pub(super) brief: Option<String>,
+}
+
 /// A turn's end, held while subagents it started run.
 pub(super) struct HeldEnd {
     pub(super) ended: AlertKind,
@@ -244,6 +263,12 @@ pub(super) struct Actor {
     pub(super) reading_cost: bool,
     pub(super) offers: Offers,
     pub(super) ready_for_prompts: bool,
+    /// How to resume the session if the agent loses it; `None` when the
+    /// agent cannot resume without replaying.
+    pub(super) recovery: Option<Recovery>,
+    /// The prompt of a turn the agent lost its session for, sent again once
+    /// the session is resumed.
+    pub(super) resend: Option<Resend>,
     /// The last mode the session was in other than plan mode.
     pub(super) left_plan_for: Option<String>,
     /// The mode to go back to once the agent left plan mode for an approved
@@ -304,6 +329,9 @@ pub(super) struct Turn {
     pub(super) steer_after: bool,
     /// The user asked it to stop.
     pub(super) by_user: bool,
+    /// What went to the agent, until the turn is resent after the agent
+    /// lost the session; `None` for a turn that was or cannot be.
+    pub(super) sent: Option<Resend>,
 }
 
 impl Turn {
@@ -316,6 +344,7 @@ impl Turn {
             stopping: None,
             steer_after: false,
             by_user: false,
+            sent: None,
         }
     }
 }
@@ -971,6 +1000,25 @@ impl Actor {
                 let offered = acp::offers(&answer);
                 return Ok(self.ready(cx, session, offered, opening));
             }
+            Reply::Recovered(Ok(answer), opening) => {
+                let Some(session) = self.acp_session.clone() else {
+                    return Ok(None);
+                };
+                let offered = acp::offers(&answer);
+                return Ok(self.ready(cx, session, offered, opening));
+            }
+            Reply::Recovered(Err(e), _) => {
+                self.resend = None;
+                self.ready_for_prompts = true;
+                self.turn_done(
+                    cx,
+                    StopReason::Failed,
+                    Some(format!(
+                        "the agent lost this session and could not resume it: {e}; reopen the session to continue"
+                    )),
+                    false,
+                );
+            }
             Reply::ModelSet {
                 model,
                 result: Ok(()),
@@ -1145,6 +1193,11 @@ impl Actor {
             self.standing.clone()
         };
         let method = initialized.resume;
+        self.recovery = initialized.resumes.then(|| Recovery {
+            cwd: opening.cwd.clone(),
+            mcp_servers: opening.mcp_servers.clone(),
+            subagents: opening.subagents,
+        });
         self.replays = method == Some(acp::ResumeMethod::Load);
         let Some(session) = opening.resume.take() else {
             let brief = joined(self.brief.take(), standing.as_deref());
@@ -1474,7 +1527,7 @@ impl Actor {
         self.ready_for_prompts = true;
         // A prompt that goes out at once leaves no moment of Idle to read:
         // only a session with nothing to do waits for a prompt.
-        let goes_now = self.backlog.has_prompts();
+        let goes_now = self.backlog.has_prompts() || self.resend.is_some();
         if !goes_now {
             self.live
                 .send_modify(|live| live.info.state.status = Status::Idle);
