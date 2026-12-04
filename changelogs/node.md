@@ -2,6 +2,25 @@
 
 Earlier releases predate this changelog.
 
+## [0.8.44] - 2026-12-04
+
+### Fixed
+
+- Node: Agent exit errors now name the signal or exit code, such as `SIGTERM` or `code 143, SIGTERM`, instead of only saying the agent exited (#1365).
+- Node: On Linux, the systemd service now lowers its out-of-memory kill score (`OOMScoreAdjust=0`), so running coding agents are less likely to be killed before larger processes (#1365).
+- Node: on machines with many tools (seen on macOS), another machine's
+  details (OS, tools, sign-ins) now appear in the machine list. Before,
+  its status check was cancelled after 5 seconds and never finished.
+- Node: agents that ask to run a command on their own machine by its id
+  are refused again with the "run it here" message instead of "No machine
+  called".
+
+### Performance
+
+- Node: Reduced CPU and battery use on macOS during session process monitoring by reading the process table in-process instead of spawning `ps` (#1361).
+- Node: Scoped 1-second process polling to the watched session instead of waking every idle session on the machine (#1363).
+- Node: Ran simple `gh`, `teacli` and `git` commands directly without spawning a `bash` wrapper (#1364).
+
 ## [0.8.43] - 2026-12-03
 
 ### Added

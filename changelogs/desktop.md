@@ -7,6 +7,27 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.10.58] - 2026-12-04
+
+### Added
+
+- Desktop: Projects and sessions that already have their own window open now show an open-window icon, and every entry point opens that window.
+- Desktop: The project board's horizon lands pixel by pixel the first time it shows after the app opens, scattered or rising from the bottom (#1366).
+- Desktop: The board horizon lives while on screen: lit windows and lamps flicker, water ripples, mist drifts, stars twinkle, red signal lights blink and a shooting star crosses now and then (#1366).
+- Desktop: The start and empty-page paintings have more life: the sun's path glitters on the water, its glow breathes, fog drifts, flowers breathe on the lily pond and a bird crosses the sky now and then. All of it stays still with Reduce Motion on (#1366).
+
+### Fixed
+
+- Desktop: session logs no longer stay stuck showing "Working" and hiding the final reply when a turn finishes while a control or text selection is held inside the active turn.
+- Desktop: Every picture you attach lands pixel by pixel above the message field again, including small pasted screenshots and fast uploads (#1369).
+- Desktop: The upload progress bar no longer stays on screen after the files finish (#1369).
+
+### Performance
+
+- Desktop: Reduced CPU and battery use on macOS during session process monitoring by reading the process table in-process instead of spawning `ps` (#1361).
+- Desktop: Stopped keeping idle agent sessions subscribed to 1-second process polling from Home and open chat panes when nothing is running (#1363).
+- Desktop: Reduced background GitHub and Forgejo polling while windows are hidden (#1364).
+
 ## [0.10.57] - 2026-12-03
 
 ### Added
