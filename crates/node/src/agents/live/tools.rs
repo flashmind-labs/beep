@@ -236,11 +236,22 @@ impl Live {
 
         match parent {
             Some(parent) => {
+                tool.shrink_step();
+                let mut fallen = None;
+
                 if let Some(owner) = self.tools.get_mut(&parent) {
                     tool.entry = owner.entry;
                     if !owner.steps.contains(&call.tool_call_id) {
                         owner.steps.push(call.tool_call_id.clone());
+                        owner.steps_count += 1;
+
+                        if owner.steps.len() > MAX_STEPS {
+                            fallen = Some(owner.steps.remove(0));
+                        }
                     }
+                }
+                if let Some(fallen) = fallen {
+                    self.tools.remove(&fallen);
                 }
                 self.tools.insert(call.tool_call_id.clone(), tool);
                 self.write_tool(&parent);
@@ -249,6 +260,7 @@ impl Live {
                 if let Some(previous) = self.tools.get(&call.tool_call_id) {
                     tool.entry = previous.entry;
                     tool.steps.clone_from(&previous.steps);
+                    tool.steps_count = previous.steps_count;
                 } else {
                     // Only a call with an entry of its own ends the message
                     // being written; a subagent's call arrives in the middle.
@@ -457,6 +469,11 @@ impl Live {
             None => Vec::new(),
         };
         self.finish_tool(&call);
+
+        if call.parent.is_some() {
+            call.shrink_step();
+        }
+
         let shown = call
             .parent
             .clone()
@@ -532,7 +549,7 @@ pub(super) struct Step<'a> {
 impl ToolCall {
     /// How the call stands as its entry shows it: a Codex subagent works
     /// until it says it ended, or its rollout says it finished.
-    fn shown_status(&self, run: Option<&Run>) -> ToolCallStatus {
+    pub(super) fn shown_status(&self, run: Option<&Run>) -> ToolCallStatus {
         if self.backgrounded && self.status == ToolCallStatus::Completed {
             return ToolCallStatus::InProgress;
         }
@@ -565,7 +582,7 @@ impl ToolCall {
         // A skill that forks runs as a subagent: its calls name the Skill
         // call as their parent, or its result says it went to the background.
         if let Some(skill) = &self.skill
-            && (!self.steps.is_empty() || self.output.contains(FORKED_SKILL))
+            && (self.steps_count > 0 || self.output.contains(FORKED_SKILL))
         {
             return Cow::Owned(format!("Skill: {skill} (subagent)"));
         }
@@ -618,7 +635,7 @@ impl ToolCall {
             .unwrap_or_default();
         let (steps, count) = match run {
             Some(run) => (run_steps.as_slice(), run.count),
-            None => (steps, steps.len()),
+            None => (steps, self.steps_count.max(steps.len())),
         };
 
         if !steps.is_empty() || self.subagent.is_some() {

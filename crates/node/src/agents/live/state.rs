@@ -22,6 +22,9 @@ pub(super) struct ToolCall {
     pub(super) parent: Option<ToolCallId>,
     /// The calls a subagent this tool started ran, in order.
     pub(super) steps: Vec<ToolCallId>,
+    /// How many calls it ran in all, of which `steps` keeps the last
+    /// `MAX_STEPS`.
+    pub(super) steps_count: usize,
     /// The subagent it started, when the call says it starts one.
     pub(super) subagent: Option<Subagent>,
     /// A call to the node's own `beep` server, titled from its arguments.
@@ -49,4 +52,19 @@ pub(crate) struct Sent {
 pub(super) struct BeepCall {
     pub(super) tool: BeepTool,
     pub(super) input: Option<Value>,
+}
+
+impl ToolCall {
+    /// Frees what a subagent's step shows no more: its entry names the step
+    /// by its title and status alone. Its paths and pictures stay, as the
+    /// turn's files are found from them.
+    pub(super) fn shrink_step(&mut self) {
+        self.output = String::new();
+        self.details.input = None;
+        self.details.result = None;
+
+        if let Some(beep) = &mut self.beep {
+            beep.input = None;
+        }
+    }
 }

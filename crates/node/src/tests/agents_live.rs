@@ -632,6 +632,39 @@ fn a_subagents_calls_go_on_the_call_that_started_it() {
     );
 }
 
+#[test]
+fn a_subagents_steps_keep_a_title_and_a_status_and_the_last_few() {
+    let mut live = live();
+    live.prompted("look around");
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "task", "title": "Explore the code",
+        "status": "in_progress", "_meta": {"claudeCode": {"toolName": "Agent"}}
+    })));
+
+    for n in 0..MAX_STEPS + 5 {
+        live.apply(&update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": format!("r{n}"),
+            "title": format!("Read file {n}"), "status": "completed",
+            "rawInput": {"file_path": "/srv/project/big"},
+            "content": [{"type": "content", "content": {"type": "text", "text": "file contents"}}],
+            "_meta": {"claudeCode": {"toolName": "Read", "parentToolUseId": "task"}}
+        })));
+    }
+
+    let kept = &live.tools[&ToolCallId::new(format!("r{}", MAX_STEPS + 4))];
+    assert_eq!(kept.title, format!("Read file {}", MAX_STEPS + 4));
+    assert!(kept.output.is_empty());
+    assert!(kept.details.input.is_none());
+    assert_eq!(live.tools.len(), MAX_STEPS + 1);
+    assert!(!live.tools.contains_key(&ToolCallId::new("r0")));
+
+    let (entries, _) = live.transcript(10);
+    assert!(entries[1].text.starts_with(&format!(
+        "Explore the code [in_progress]\n[steps] {}\n",
+        MAX_STEPS + 5
+    )));
+}
+
 /// A background subagent keeps calling tools while the agent writes; its
 /// calls add no entry, so the message stays one entry.
 #[test]
