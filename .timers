@@ -118,7 +118,7 @@ apps/desktop/src/ui/kit.tsx | CopyButton | setTimeout#1 | ui | resets the copied
 apps/desktop/src/ui/mesh-events.ts | retryLater | setTimeout#1 | retry | resubscribes topics every 5 s after a failure
 apps/desktop/src/ui/mesh-events.ts | schedule | setTimeout#1 | debounce | reads once after a burst of pushed updates
 apps/desktop/src/ui/motion.ts | main | setTimeout#1 | ui | settles a swipe transition after a rest time
-apps/desktop/src/ui/painted-art.tsx | paint | setTimeout#1 | ui | wakes the painting for its next beat while visible
+apps/desktop/src/ui/painted-art.tsx | run | setTimeout#1 | ui | wakes a painting or board horizon for its next beat while visible
 apps/desktop/src/ui/perf.ts | start | setTimeout#1 | pace | the recorder batches and sends its samples after a delay
 apps/desktop/src/ui/tauri.ts | recordTiming | setTimeout#1 | pace | sends collected timings in one batch every 5 s
 apps/desktop/src/ui/tauri.ts | trace | setTimeout#1 | deadline | fails a command that has not answered by its limit
