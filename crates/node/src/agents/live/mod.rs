@@ -58,6 +58,9 @@ pub(crate) struct Live {
     tools: HashMap<ToolCallId, ToolCall>,
     /// The call that started each Codex subagent, by its thread.
     codex_threads: HashMap<String, ToolCallId>,
+    /// Every Codex subagent thread seen, kept after its call is pruned so a
+    /// finished subagent's card is not made again.
+    codex_known: HashSet<String>,
     /// The turn Claude Code runs on its own now, by its task id: one starts
     /// when a background subagent ends after its turn was stopped.
     autonomous_turn: Option<AutonomousTurn>,

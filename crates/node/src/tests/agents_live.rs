@@ -326,6 +326,27 @@ fn an_ended_session_frees_its_state_and_its_transcript_when_the_agent_keeps_it()
 }
 
 #[test]
+fn a_recovered_codex_card_is_not_made_again_after_its_entry_leaves_the_tail() {
+    let mut live = live();
+    live.prompted("check the code");
+    let run = Run {
+        session: Some("subagent:codex:child-1".into()),
+        working: false,
+        task: Some("check_code".into()),
+        ..Default::default()
+    };
+    live.info.state.status = Status::Idle;
+    assert!(live.recover_codex_children(std::slice::from_ref(&run)));
+
+    for n in 0..TAIL_ENTRIES + 5 {
+        live.push(EntryKind::Other, &format!("note {n}"));
+    }
+
+    assert!(live.codex_children(0).is_empty(), "the call was pruned");
+    assert!(!live.recover_codex_children(std::slice::from_ref(&run)));
+}
+
+#[test]
 fn a_tool_result_image_shows_on_its_tool_and_goes_to_the_server() {
     let mut live = live();
     live.prompted("take a screenshot");

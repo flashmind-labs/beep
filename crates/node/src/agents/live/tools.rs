@@ -84,7 +84,7 @@ impl Live {
             let Ok(Conversation::Codex(thread)) = Conversation::try_from(session.as_ref()) else {
                 continue;
             };
-            if self.codex_threads.contains_key(thread) {
+            if self.codex_threads.contains_key(thread) || self.codex_known.contains(thread) {
                 continue;
             }
             let saved = self.transcript.iter().position(|entry| {
@@ -115,6 +115,7 @@ impl Live {
                 },
             );
             self.codex_threads.insert(thread.to_owned(), id);
+            self.codex_known.insert(thread.to_owned());
             changed = true;
         }
 
@@ -285,6 +286,7 @@ impl Live {
         if let Some(subagent) = subagent.filter(|sub| sub.codex) {
             for thread in &subagent.threads {
                 self.codex_threads.insert(thread.clone(), id.clone());
+                self.codex_known.insert(thread.clone());
             }
         }
     }

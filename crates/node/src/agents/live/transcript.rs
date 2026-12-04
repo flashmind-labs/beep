@@ -423,6 +423,7 @@ impl Live {
     pub(crate) fn release(&mut self, history_on_disk: bool) {
         self.tools = Default::default();
         self.codex_threads = Default::default();
+        self.codex_known = Default::default();
         self.commands = Vec::new();
         self.compactions = Default::default();
         self.seen = Default::default();
