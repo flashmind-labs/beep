@@ -708,7 +708,7 @@ impl Listings {
                 Some(history)
             }
             Err(error) => {
-                log::warn!("native history not recovered: {error:#}");
+                log::debug!("native history not recovered: {error:#}");
                 None
             }
         }

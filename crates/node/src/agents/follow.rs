@@ -34,7 +34,9 @@ use tokio::{
 /// Every desktop window and phone shares these; a desktop window may hold
 /// several sessions. A refused reader hears `FOLLOW_READERS_FULL`.
 static READERS: Semaphore = Semaphore::const_new(128);
-const RETAINED_ENTRIES: usize = 5000;
+/// The most entries a reconnecting or opening view reads, to find what it
+/// already holds. Later updates of a session this node runs read its live tail.
+const RETAINED_ENTRIES: usize = 1000;
 /// Most raw entries read for an opening view when consecutive tool and thought
 /// entries fold into single progress rows.
 const INITIAL_ENTRIES: usize = 1000;
@@ -940,9 +942,21 @@ async fn snapshot(
         from,
     } = read;
     let started = Instant::now();
+    let mut retained = retained;
     let source = match agents.sessions.get(&request.session) {
         Some(session) => {
             let mut info = session.info();
+
+            // A view that holds entries needs only what the session still
+            // keeps live, which is all that can change: the history on disk
+            // is read when it opens. A session that gave its tail up has none.
+            if from.is_some() {
+                let tail = watched::read(&session.live, |live| live.retained_range().1);
+
+                if tail > 0 {
+                    retained = tail;
+                }
+            }
 
             if info.agent != request.agent.as_ref() {
                 bail!("session belongs to another agent");
