@@ -11,7 +11,7 @@ use crate::Cli;
 /// may be named with its parent, as `mesh join`.
 const GROUPS: &[(&str, &[&str])] = &[
     ("Mesh", &["mesh join", "mesh devices", "mesh leave"]),
-    ("Agents", &["sessions", "hooks"]),
+    ("Agents", &["agents", "sessions", "hooks"]),
     ("Service", &["run", "service", "update"]),
     ("Diagnostics", &["status", "logs", "report", "env", "id"]),
     ("Other", &["version"]),

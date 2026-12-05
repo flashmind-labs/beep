@@ -1,0 +1,3 @@
+### Added
+
+- Linux, macOS and Windows: `beep-node agents` lets programs on the same machine, such as scripts, launchers or a personal assistant, work with its coding agents the way the app does. It lists sessions, coding agents, models, named accounts, plan usage and sessions started outside Beep. It starts sessions with a model, thinking level, named account, new branch or worktree, or carrying on another session, and takes over sessions started outside Beep. It sends messages and steers running turns, answers questions, stops turns, switches model, thinking level or mode, reads a session's conversation and waits until a session's turn ends. Orders go over the node's own control socket, which only your user can open, and every answer is one line of JSON.

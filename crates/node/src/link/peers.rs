@@ -61,6 +61,9 @@ const LEAVE: &str = "leave";
 /// `Share` of a problem report, a `Vec<Share>` in compact msgpack, then
 /// closes. A node from before it closes without answering.
 const REPORT: &str = "report ";
+/// `agents <json order>`: an order for this machine's coding agents
+/// (`agents::control`); the node answers one JSON line.
+const AGENTS: &str = "agents ";
 
 /// How long a channel may wait for its opening frame.
 pub(super) const CHANNEL_OPEN_WAIT: Duration = Duration::from_secs(10);
@@ -564,6 +567,12 @@ async fn answer(stream: Stream, peers: &Peers) -> Result<()> {
         write.write_all(&rmp_serde::to_vec(&status)?).await?;
         write.shutdown().await?;
         return Ok(());
+    } else if let Some(order) = request.strip_prefix(AGENTS) {
+        let answer = match serde_json::from_str(order) {
+            Ok(order) => peers.inner.node().agents.control(order).await,
+            Err(e) => serde_json::json!({ "error": format!("not an order: {e}") }),
+        };
+        format!("{answer}\n")
     } else if let Some(since) = request.strip_prefix(REPORT) {
         let since: i64 = since.trim().parse().context("reading the report's start")?;
         let node = peers.inner.node();
@@ -714,6 +723,17 @@ pub async fn collect_report_within(
 
     let shares = beep_proto::lenient::from_slice(&bytes).context("reading the node's report")?;
     Ok(Some(shares))
+}
+
+/// Hands a JSON `order` for the coding agents to the node running from
+/// `dir` and returns its JSON answer (`agents::control`).
+#[cfg(feature = "cli")]
+pub async fn agents(dir: &Path, order: &serde_json::Value) -> Result<String> {
+    let mut lines = ask(dir, &format!("{AGENTS}{order}")).await?;
+    if lines.is_empty() {
+        bail!("the node closed without answering; it may be older than this command");
+    }
+    Ok(lines.remove(0))
 }
 
 #[cfg(feature = "cli")]
