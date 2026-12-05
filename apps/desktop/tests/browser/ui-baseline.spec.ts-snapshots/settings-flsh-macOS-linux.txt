@@ -279,21 +279,10 @@ body.cbody
                       button.dswitch [aria-checked="true" aria-label="Auto-compact for all models" role="switch" type="button"]
                       input.hv-in [aria-label="Auto-compact threshold" autocapitalize="off" autocomplete="off" autocorrect="off" inputmode="text" placeholder="Model's default trigger" spellcheck="false" value] value=""
                   h4 "Per model"
-                  div.hv-note "Settings that replace the ones above for one model, or all models from an OpenRouter vendor (openrouter:vendor/*)."
-                  table.fl-tbl
-                    tbody
-                      tr
-                        th "Model"
-                        th.fl-c "Auto-compact"
-                        th.fl-t "Threshold (tokens)"
-                        th.fl-x
-                      tr
-                        td
-                          span.hv-note "No model has its own settings."
-                        td
-                        td
-                        td
-                          button.dbtn.small [type="button"] "Add model"
+                  div.hv-note "Overrides for one model, or an OpenRouter vendor (openrouter:vendor/*)."
+                  div.fl-foot
+                    span.hv-note "No model has its own settings."
+                    button.dbtn.small [type="button"] "Add model"
                   div.hv-acts
                     button.dbtn.pri [disabled type="button"] "Save"
                     span.derr

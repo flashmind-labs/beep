@@ -3,6 +3,7 @@
 // every machine.
 
 export const QUANTIZATIONS = ["int4", "int8", "fp4", "fp6", "fp8", "fp16", "bf16", "fp32", "unknown"] as const;
+export const UNKNOWN_VENDORS = ["openai", "anthropic", "google", "x-ai"] as const;
 export const SORTS = ["price", "throughput", "latency"] as const;
 export type Sort = (typeof SORTS)[number];
 
@@ -37,6 +38,7 @@ export interface FlshSettings {
 export interface FlshDraft {
   zdr: boolean | null;
   quantizations: string[];
+  unknown_vendors: string[];
   sort: Sort | null;
   allow_fallbacks: boolean | null;
   compact_on: boolean;
@@ -50,20 +52,38 @@ export const NEW_MODEL: ModelDraft = { model: "", compact: "all", tokens: "", qu
 export const EMPTY: FlshSettings = { zdr: null, quantizations: [], sort: null, allow_fallbacks: null, autocompact: null, models: [], stream_idle_timeout_secs: null };
 
 export function flshDraft(s: FlshSettings): FlshDraft {
+  const unknown_vendors: string[] = [];
+  const models: ModelDraft[] = [];
+
+  for (const m of s.models) {
+    const vendor = openRouterVendorWildcard(m.model);
+    const unknownOnly = vendor !== null
+      && m.inherits_compaction
+      && m.quantizations !== null
+      && m.quantizations.length === 1
+      && m.quantizations[0] === "unknown";
+    if (unknownOnly) {
+      unknown_vendors.push(vendor.toLowerCase());
+      continue;
+    }
+    models.push({
+      model: m.model,
+      compact: m.inherits_compaction ? "all" : m.enabled ? "on" : "off",
+      tokens: !m.inherits_compaction && m.tokens != null ? String(m.tokens) : "",
+      quantizations: m.quantizations && ordered(m.quantizations),
+    });
+  }
+
   return {
     zdr: s.zdr,
     quantizations: ordered(s.quantizations),
+    unknown_vendors: orderedVendors(unknown_vendors),
     sort: s.sort,
     idle_seconds: s.stream_idle_timeout_secs?.toString() ?? "",
     allow_fallbacks: s.allow_fallbacks,
     compact_on: s.autocompact?.enabled ?? true,
     compact_tokens: s.autocompact?.tokens != null ? String(s.autocompact.tokens) : "",
-    models: s.models.map(m => ({
-      model: m.model,
-      compact: m.inherits_compaction ? "all" : m.enabled ? "on" : "off",
-      tokens: !m.inherits_compaction && m.tokens != null ? String(m.tokens) : "",
-      quantizations: m.quantizations && ordered(m.quantizations),
-    })),
+    models,
   };
 }
 
@@ -79,9 +99,35 @@ function parseTokens(text: string): number | null {
 
 const tokensOk = (n: number | null) => n === null || (Number.isInteger(n) && n >= MIN_TOKENS && n <= MAX_TOKENS);
 
+/// The OpenRouter vendor prefix when `model` is a vendor wildcard (`openrouter:<vendor>/*`).
+export function openRouterVendorWildcard(model: string): string | null {
+  const match = /^openrouter:([^/*\s]+)\/\*$/i.exec(model.trim());
+  return match ? match[1] : null;
+}
+
 /// Whether `model` is an OpenRouter vendor wildcard (`openrouter:<vendor>/*`).
 export function isOpenRouterVendorWildcard(model: string): boolean {
-  return /^openrouter:([^/*\s]+)\/\*$/i.test(model.trim());
+  return openRouterVendorWildcard(model) !== null;
+}
+
+/// Normalizes a vendor name typed into "Allow unknown for vendors" (`openai`, `openai/*`,
+/// or `openrouter:openai/*`) to its lowercase slug, or `null` when invalid.
+export function parseVendorSlug(raw: string): string | null {
+  let slug = raw.trim().toLowerCase();
+  if (slug.startsWith("openrouter:")) slug = slug.slice("openrouter:".length);
+  if (slug.endsWith("/*")) slug = slug.slice(0, -2);
+  return /^[^/*:\s]+$/.test(slug) ? slug : null;
+}
+
+export function toggleUnknownVendor(list: string[], vendor: string): string[] {
+  const slug = vendor.toLowerCase();
+  return list.includes(slug) ? list.filter(v => v !== slug) : orderedVendors([...list, slug]);
+}
+
+export function addUnknownVendor(list: string[], raw: string): string[] {
+  const slug = parseVendorSlug(raw);
+  if (!slug || list.includes(slug)) return list;
+  return orderedVendors([...list, slug]);
 }
 
 /// Why the draft cannot be saved; "" when it can.
@@ -96,8 +142,10 @@ export function flshProblem(d: FlshDraft): string {
     if (!/^[^:\s,]+:\S/.test(name)) return `Name each model provider:model, such as openrouter:vendor/model.`;
     if (seen.has(name.toLowerCase())) return `${name} is listed twice.`;
     seen.add(name.toLowerCase());
-    const wildcard = isOpenRouterVendorWildcard(name);
+    const wildcardVendor = openRouterVendorWildcard(name);
+    const wildcard = wildcardVendor !== null;
     if (name.includes("*") && !wildcard) return `${name} is not a valid vendor wildcard; use openrouter:vendor/* to match all models from a vendor.`;
+    if (wildcard && d.unknown_vendors.includes(wildcardVendor.toLowerCase())) return `${name} is already listed under Allow unknown for vendors.`;
     if (wildcard && m.compact !== "all") return `${name} matches a whole vendor, so it can only set quantizations, not auto-compact.`;
     if (m.compact !== "all" && !tokensOk(parseTokens(m.tokens))) return `The threshold for ${name} is a token count from ${MIN_TOKENS.toLocaleString("en")} to ${MAX_TOKENS.toLocaleString("en")}.`;
     if (m.quantizations !== null && !/^openrouter:/i.test(name)) return `${name} is not an OpenRouter model, so it has no quantizations to allow.`;
@@ -117,17 +165,26 @@ export function flshInput(d: FlshDraft): FlshSettings {
     stream_idle_timeout_secs: d.idle_seconds.trim() ? Number(d.idle_seconds) : null,
     allow_fallbacks: d.allow_fallbacks,
     autocompact: d.compact_on && tokens === null ? null : { enabled: d.compact_on, tokens },
-    models: d.models.map(m => {
-      const wildcard = isOpenRouterVendorWildcard(m.model);
-      const compact = wildcard ? "all" : m.compact;
-      return {
-        model: m.model.trim(),
-        inherits_compaction: compact === "all",
-        enabled: compact !== "off",
-        tokens: compact === "all" ? null : parseTokens(m.tokens),
-        quantizations: m.quantizations && ordered(m.quantizations),
-      };
-    }),
+    models: [
+      ...d.models.map(m => {
+        const wildcard = isOpenRouterVendorWildcard(m.model);
+        const compact = wildcard ? "all" : m.compact;
+        return {
+          model: m.model.trim(),
+          inherits_compaction: compact === "all",
+          enabled: compact !== "off",
+          tokens: compact === "all" ? null : parseTokens(m.tokens),
+          quantizations: m.quantizations && ordered(m.quantizations),
+        };
+      }),
+      ...orderedVendors(d.unknown_vendors).map(vendor => ({
+        model: `openrouter:${vendor}/*`,
+        inherits_compaction: true,
+        enabled: true,
+        tokens: null,
+        quantizations: ["unknown"],
+      })),
+    ],
   };
 }
 
@@ -141,3 +198,11 @@ export function toggleQuantization(list: string[], q: string): string[] {
 
 /// `list` in the page's order.
 function ordered(list: string[]) { return QUANTIZATIONS.filter(q => list.includes(q)); }
+
+/// Known vendors in preset order, followed by custom vendors sorted alphabetically.
+function orderedVendors(list: string[]) {
+  const unique = new Set(list.map(v => v.toLowerCase()));
+  const preset = UNKNOWN_VENDORS.filter(v => unique.has(v));
+  const custom = [...unique].filter(v => !(UNKNOWN_VENDORS as readonly string[]).includes(v)).sort();
+  return [...preset, ...custom];
+}

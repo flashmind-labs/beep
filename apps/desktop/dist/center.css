@@ -725,14 +725,27 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .pj-ov .cc-sec:not(:first-child), .hv-view.in-set > .hv-d > .hv-acts:first-child, .hv-view.in-set > .hv-d > .hv-note:first-child { margin-top: 0 }
 /* flsh's own settings under its runtime ones. */
 .fl-seg, .fl-chips { display: flex; flex-wrap: wrap; gap: 4px }
+.fl-nowrap { flex-wrap: nowrap }
 .fl-chips .dchip { font-family: var(--mono); font-size: 11.5px }
 .fl-row { display: flex; gap: 8px; align-items: center }
+.fl-vendors { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
+.fl-vadd { height: var(--ctl-h); width: 108px; padding: 0 8px; border: 1px dashed var(--border-hi); border-radius: var(--radius-sm); background: transparent; color: var(--fg); font: 11.5px var(--mono); outline: none }
+.fl-vadd::placeholder { color: var(--dim) }
+.fl-vadd:focus-visible { border-style: solid; border-color: var(--accent) }
+.fl-list { display: grid; gap: 10px; margin-top: 10px }
+.fl-card { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--fg) 2%, transparent); box-shadow: inset 0 1px 0 var(--lit) }
+.fl-card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center }
+.fl-opt { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 6px 10px; align-items: center }
+.fl-lbl { font: 500 10.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); white-space: nowrap }
+.fl-val { display: flex; align-items: center; gap: 8px; min-width: 0 }
+.fl-val .hv-in { flex: 1; min-width: 120px }
+.fl-opt-chips { grid-column: 2; overflow-x: auto }
+.fl-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px }
+.fl-foot .hv-note { margin-top: 0 }
+@container hvset (max-width: 520px) { .fl-opt { grid-template-columns: minmax(0, 1fr) } .fl-opt-chips { grid-column: 1 } .fl-val { flex-wrap: wrap } }
 .fl-tbl { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 10px; border: 1px solid var(--border); border-radius: var(--radius) }
 .fl-tbl th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; font-size: 12px; font-weight: 500; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--border) }
 .fl-tbl td { padding: 6px 10px; border-bottom: 1px solid var(--border); vertical-align: middle }
-.fl-tbl .fl-head td { border-bottom: 0; padding-bottom: 2px }
-.fl-tbl small { font-family: var(--mono); font-size: 11px; color: var(--muted) }
-.fl-tbl .fl-c { width: 196px } .fl-tbl .fl-t { width: 28% } .fl-tbl .fl-x { width: 96px }
 .cc-ag.pi { color: #B18CE0 } .cc-ag.flsh { color: #3B9B7A } .cc-ag.opencode { color: var(--warn) }
 /* Terminals on every machine: the page's machine list beside the open terminal. */
 .tl-view { display: flex; flex-direction: column; padding: 0; overflow: hidden }

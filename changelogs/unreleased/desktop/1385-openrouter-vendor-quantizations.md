@@ -1,3 +1,3 @@
 ### Added
 
-- Desktop: OpenRouter vendor wildcards (`openrouter:vendor/*`) can be added in flsh and pi per-model quantization settings (#1385).
+- Desktop: Added "Allow unknown for vendors" under OpenRouter routing (`openrouter:vendor/*` rules) and redesigned `Per model` rows as stacked cards in flsh and pi settings (#1385).

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY, NEW_MODEL, flshChanged, flshDraft, flshInput, flshProblem, toggleQuantization, type FlshSettings } from "../src/stores/settings/flsh-state.ts";
+import { EMPTY, NEW_MODEL, addUnknownVendor, flshChanged, flshDraft, flshInput, flshProblem, toggleQuantization, toggleUnknownVendor, type FlshSettings } from "../src/stores/settings/flsh-state.ts";
 
 const saved: FlshSettings = {
   zdr: true,
@@ -51,6 +51,33 @@ test("bad values are named before saving", () => {
   }
   assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:openai/*", compact: "on", quantizations: ["unknown"] }] }), /only set quantizations/);
   assert.equal(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:openai/*", quantizations: ["unknown"] }] }), "");
+  assert.match(flshProblem({ ...d, unknown_vendors: ["openai"], models: [{ ...NEW_MODEL, model: "openrouter:openai/*", quantizations: ["fp8"] }] }), /Allow unknown for vendors/);
+});
+
+test("unknown vendor shortcuts map to openrouter:vendor/* rules", () => {
+  const withVendors: FlshSettings = {
+    ...EMPTY,
+    quantizations: ["fp8", "fp16"],
+    models: [
+      { model: "openrouter:google/*", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["unknown"] },
+      { model: "openrouter:openai/*", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["unknown"] },
+      { model: "openrouter:deepseek/*", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["fp8"] },
+    ],
+  };
+  const d = flshDraft(withVendors);
+  assert.deepEqual(d.unknown_vendors, ["openai", "google"]);
+  assert.deepEqual(d.models.map(m => m.model), ["openrouter:deepseek/*"]);
+  assert.equal(flshChanged(withVendors, d), false);
+
+  const toggled = toggleUnknownVendor(addUnknownVendor(d.unknown_vendors, "openrouter:Anthropic/*"), "google");
+  assert.deepEqual(toggled, ["openai", "anthropic"]);
+  const next = flshInput({ ...d, unknown_vendors: addUnknownVendor(toggled, "cohere") });
+  assert.deepEqual(next.models.map(m => [m.model, m.quantizations]), [
+    ["openrouter:deepseek/*", ["fp8"]],
+    ["openrouter:openai/*", ["unknown"]],
+    ["openrouter:anthropic/*", ["unknown"]],
+    ["openrouter:cohere/*", ["unknown"]],
+  ]);
 });
 
 test("a model's own settings save as it set them", () => {

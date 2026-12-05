@@ -48,22 +48,32 @@ test("flsh routing preserves edits and focus during save and reuses the panel on
     fireEvent.click(pi.getByRole("button", { name: "Add model" }));
     assert.equal(pi.queryByLabelText("Auto-compact for model 1"), null);
     fireEvent.change(pi.getByLabelText("Model 1"), { target: { value: "openrouter:vendor/fp4-only" } });
+    fireEvent.click(within(pi.getByRole("group", { name: "Quantizations for model 1" })).getByRole("button", { name: "Custom" }));
     fireEvent.click(within(pi.getByRole("group", { name: "Allowed quantizations for model 1" })).getByRole("button", { name: "fp4" }));
     fireEvent.click(pi.getByRole("button", { name: "Save" }));
     assert.deepEqual(submitted, { ...saved, models: [{ model: "openrouter:vendor/fp4-only", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["fp4"] }] });
     await act(async () => { finish(); await Promise.resolve(); });
     pi.unmount();
 
-    // Vendor wildcards hide per-model compaction controls in flsh settings.
-    saved = { ...EMPTY };
+    // Allow unknown for vendors writes openrouter:<vendor>/* rules, and custom wildcards hide compaction.
+    saved = { ...EMPTY, quantizations: ["fp8"] };
     const wildcardView = render(createElement(FlshView, { panel, agent: "flsh" }));
+    await waitFor(() => assert.ok(wildcardView.getByRole("group", { name: "Vendors allowed unknown quantization" })));
+    fireEvent.click(within(wildcardView.getByRole("group", { name: "Vendors allowed unknown quantization" })).getByRole("button", { name: "openai" }));
     fireEvent.click(wildcardView.getByRole("button", { name: "Add model" }));
     assert.ok(wildcardView.getByRole("group", { name: "Auto-compact for model 1" }));
-    fireEvent.change(wildcardView.getByLabelText("Model 1"), { target: { value: "openrouter:openai/*" } });
+    fireEvent.change(wildcardView.getByLabelText("Model 1"), { target: { value: "openrouter:deepseek/*" } });
     assert.equal(wildcardView.queryByRole("group", { name: "Auto-compact for model 1" }), null);
-    fireEvent.click(within(wildcardView.getByRole("group", { name: "Allowed quantizations for model 1" })).getByRole("button", { name: "unknown" }));
+    fireEvent.click(within(wildcardView.getByRole("group", { name: "Quantizations for model 1" })).getByRole("button", { name: "Custom" }));
+    fireEvent.click(within(wildcardView.getByRole("group", { name: "Allowed quantizations for model 1" })).getByRole("button", { name: "bf16" }));
     fireEvent.click(wildcardView.getByRole("button", { name: "Save" }));
-    assert.deepEqual(submitted, { ...EMPTY, models: [{ model: "openrouter:openai/*", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["unknown"] }] });
+    assert.deepEqual(submitted, {
+      ...saved,
+      models: [
+        { model: "openrouter:deepseek/*", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["bf16"] },
+        { model: "openrouter:openai/*", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["unknown"] },
+      ],
+    });
     await act(async () => { finish(); await Promise.resolve(); });
   } finally {
     cleanup();
