@@ -12,7 +12,24 @@ export const agentKey = (s: SessionId) => `${s.machine_id}\n${s.agent}\n${s.id}`
 /// A session by machine and id alone, for what is kept per session.
 export const sessionKey = (s: Pick<AgentRow, "machine_id" | "id">) => `${s.machine_id}\n${s.id}`;
 
-/// Visits change when a conversation opens, never while the picker cycles.
+function activeConversations(rows: readonly AgentRow[]): AgentRow[] {
+  const unique = new Map<string, AgentRow>();
+
+  for (const row of rows) {
+    unique.set(conversationKey(row), row);
+  }
+
+  return [...unique.values()].filter(row => !row.parent && !isNativeSession(row.id) && row.status !== "ended" && row.status !== "closing");
+}
+
+const activityAt = (row: AgentRow) => row.last_activity || row.started_at || 0;
+
+/// Active top-level conversations, the most recently active first.
+export function recentConversations(rows: readonly AgentRow[]): AgentRow[] {
+  return activeConversations(rows).sort((a, b) => activityAt(b) - activityAt(a));
+}
+
+/// Visits change when a conversation opens, for warming the latest visited off screen.
 export class ConversationHistory {
   private visits: string[] = [];
   visit(s: AgentRow) {
@@ -24,19 +41,13 @@ export class ConversationHistory {
     return this.order(rows, null).filter(row => this.visits.includes(conversationKey(row)));
   }
   order(rows: readonly AgentRow[], current: AgentRow | null): AgentRow[] {
-    const unique = new Map<string, AgentRow>();
-
-    for (const row of rows) {
-      unique.set(conversationKey(row), row);
-    }
-
     const rank = (s: AgentRow) => {
       const key = conversationKey(s);
       if (current && key === conversationKey(current)) return -1;
       const i = this.visits.indexOf(key);
       return i < 0 ? Infinity : i;
     };
-    return [...unique.values()].filter(row => !row.parent && !isNativeSession(row.id) && row.status !== "ended" && row.status !== "closing").sort((a, b) => rank(a) - rank(b) || (b.last_activity ?? b.started_at ?? 0) - (a.last_activity ?? a.started_at ?? 0));
+    return activeConversations(rows).sort((a, b) => rank(a) - rank(b) || activityAt(b) - activityAt(a));
   }
 }
 export const conversationHistory = new ConversationHistory();
@@ -144,13 +155,16 @@ export function conversationState(row: AgentRow): string {
 }
 
 /// The first press from the current conversation passes over the rows under
-/// it, so a quick Option+Tab still returns to the one used before.
+/// it, wrapping to the top if none follow, so a quick Option+Tab still steps
+/// to another top-level conversation.
 export function firstConversation(choices: readonly ConversationChoice[], index: number, backwards: boolean) {
   const next = nextConversation(index, choices.length, backwards);
   if (backwards || index < 0 || index >= choices.length) return next;
   const depth = choices[index].depth;
   const after = choices.findIndex((c, i) => i > index && c.depth <= depth);
-  return after < 0 ? next : after;
+  if (after >= 0) return after;
+  const before = choices.findIndex((c, i) => i < index && c.depth <= depth);
+  return before >= 0 ? before : next;
 }
 
 export function nextConversation(index: number, count: number, backwards: boolean) {
