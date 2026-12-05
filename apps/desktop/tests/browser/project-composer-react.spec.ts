@@ -87,6 +87,9 @@ for (const typed of ["Inspect the attachment", ""]) test(`project composer submi
   await expect(tile).toHaveCount(1);
   const [tileBox, inputBox] = await Promise.all([tile.boundingBox(), input.boundingBox()]);
   expect(tileBox && inputBox && tileBox.y + tileBox.height <= inputBox.y && Math.abs(tileBox.x - inputBox.x) <= 2).toBe(true);
+  // The file count leads, with the landing picture on the row under it.
+  const leadBox = await form.locator(".attachment-count").boundingBox();
+  expect(leadBox && tileBox && leadBox.y + leadBox.height <= tileBox.y && Math.abs(leadBox.x - tileBox.x) <= 2).toBe(true);
   await expect(tile).toHaveCount(0);
   const [countBox, afterInputBox] = await Promise.all([form.locator(".attachment-count").boundingBox(), input.boundingBox()]);
   expect(countBox && afterInputBox && countBox.y + countBox.height <= afterInputBox.y && Math.abs(countBox.x - afterInputBox.x) <= 2).toBe(true);
