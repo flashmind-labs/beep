@@ -90,12 +90,36 @@ pub(crate) fn flsh_conversation((parent, uuid): (&str, &str)) -> Option<String> 
     })
 }
 
+/// The 32 lowercase hex digits of a flsh agent `uuid`.
+pub(crate) fn flsh_hex_id(uuid: &str) -> Option<String> {
+    let simple = uuid.replace('-', "").to_ascii_lowercase();
+    (simple.len() == 32 && simple.bytes().all(|b| b.is_ascii_hexdigit())).then_some(simple)
+}
+
 /// The key flsh saves the agent `uuid` under: `agent_<id>` with the dashes
 /// left out.
 pub(crate) fn flsh_agent_key(uuid: &str) -> Option<String> {
-    let simple = uuid.replace('-', "").to_ascii_lowercase();
-    (simple.len() == 32 && simple.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| format!("agent_{simple}"))
+    flsh_hex_id(uuid).map(|simple| format!("agent_{simple}"))
+}
+
+/// Parses flsh's `delegate` result (`Agent spawned: <name> (<short id>)` or
+/// `Agent spawned: <short id>`), returning any agent name, the 8-hex-digit
+/// short id and any lines after the spawn line.
+pub(crate) fn flsh_spawned(output: &str) -> Option<(Option<&str>, &str, &str)> {
+    let rest = output.strip_prefix("Agent spawned: ")?;
+    let (line, tail) = rest
+        .split_once('\n')
+        .map_or((rest, ""), |(line, tail)| (line, tail.trim()));
+    let line = line.trim();
+    let (name, short) = match line.strip_suffix(')') {
+        Some(before) => {
+            let (name, short) = before.rsplit_once(" (")?;
+            (Some(name.trim()).filter(|name| !name.is_empty()), short)
+        }
+        None => (None, line),
+    };
+    (short.len() == 8 && short.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some((name, short, tail))
 }
 
 /// The title codex-acp gives the call that starts subagents.
@@ -121,6 +145,14 @@ pub(crate) struct Subagent {
     pub(crate) ended: bool,
     /// Started by Codex, which sends none of its calls.
     pub(crate) codex: bool,
+    /// Sent asynchronously by flsh on a spawned agent's first event, after
+    /// the `delegate` call that started it.
+    pub(crate) flsh_agent: bool,
+    /// Started by flsh's `delegate` tool, waiting for its `flsh_agent` card.
+    pub(crate) flsh_delegate: bool,
+    /// The 8-hex-digit short id `delegate` reported, or the full hex id
+    /// `flsh_agent` carries without dashes.
+    pub(crate) flsh_id: Option<String>,
     /// The conversation a flsh agent saves, `subagent:flsh:<parent>:<agent>`.
     /// flsh 0.4.6 and older save none: it is shown once its file exists.
     pub(crate) session: Option<String>,
@@ -138,14 +170,25 @@ impl Subagent {
         input: Option<&Value>,
         parent: Option<&str>,
     ) -> Option<Self> {
-        let input = input?;
+        let Some(input) = input else {
+            return (tool.is_none() || tool == Some("delegate"))
+                .then(|| flsh_delegate_title(title))
+                .flatten();
+        };
 
         if tool == Some("flsh_agent") && input["flshAgent"] == true {
-            let name = text(input, "name");
+            let id = text(input, "name");
+            let flsh_id = id.as_deref().and_then(flsh_hex_id);
+            let session = parent.zip(id.as_deref()).and_then(flsh_conversation);
+            // Newer flsh puts the agent's UUID in `name` (its human name came
+            // on `delegate`); older flsh put the human name there.
+            let name = id.filter(|_| flsh_id.is_none());
             return Some(Self {
-                session: parent.zip(name.as_deref()).and_then(flsh_conversation),
+                session,
                 name,
                 model: text(input, "model"),
+                flsh_agent: true,
+                flsh_id,
                 ..Self::default()
             });
         }
@@ -155,6 +198,7 @@ impl Subagent {
                 name: text(input, "name").or_else(|| text(input, "persona")),
                 model: text(input, "model"),
                 title: text(input, "task"),
+                flsh_delegate: true,
                 ..Self::default()
             });
         }
@@ -393,12 +437,50 @@ fn threads(input: &Value) -> Vec<String> {
         .collect()
 }
 
+/// A live flsh `delegate` call, which carries its summary in `title` without
+/// `rawInput`: `delegate: Delegating: <task>` plus optional `Name:`,
+/// `Persona:` and `Model:` lines.
+fn flsh_delegate_title(title: &str) -> Option<Subagent> {
+    if title == "delegate" {
+        return Some(Subagent {
+            flsh_delegate: true,
+            ..Subagent::default()
+        });
+    }
+
+    let rest = title.strip_prefix("delegate: Delegating: ")?;
+    let mut lines = rest.lines();
+    let task = lines.next().and_then(trimmed);
+    let mut name = None;
+    let mut persona = None;
+    let mut model = None;
+
+    for line in lines {
+        if let Some(value) = line.strip_prefix("Name: ") {
+            name = trimmed(value);
+        } else if let Some(value) = line.strip_prefix("Persona: ") {
+            persona = trimmed(value);
+        } else if let Some(value) = line.strip_prefix("Model: ") {
+            model = trimmed(value);
+        }
+    }
+
+    Some(Subagent {
+        name: name.or(persona),
+        model,
+        title: task,
+        flsh_delegate: true,
+        ..Subagent::default()
+    })
+}
+
+fn trimmed(value: &str) -> Option<String> {
+    let text = value.trim();
+    (!text.is_empty()).then(|| crate::text::cut(text, MAX_NAME))
+}
+
 fn text(input: &Value, key: &str) -> Option<String> {
-    input[key]
-        .as_str()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(|text| crate::text::cut(text, MAX_NAME))
+    input[key].as_str().and_then(trimmed)
 }
 
 #[cfg(test)]

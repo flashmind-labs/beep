@@ -349,6 +349,50 @@ impl Live {
         self.push_whole(entry)
     }
 
+    /// Inserts an out-of-band entry (such as a late background subagent card
+    /// with no prior spawn call) before any open thought or reply, so
+    /// streaming text is never split across two entries.
+    pub(super) fn push_background_entry(&mut self, kind: EntryKind, text: String) -> u64 {
+        let mut entry = Entry::new(kind, text);
+
+        if self.info.state.status != Status::Starting {
+            entry.sent_at = Some(unix_now());
+        }
+
+        let len = self.transcript.len();
+        let open_thought = self.open_thought.as_ref().and_then(|open| open.entry);
+        let mut index = len;
+
+        let open_back = len > 0
+            && ((self.in_message && self.transcript[len - 1].kind == EntryKind::Agent)
+                || (open_thought == Some(self.dropped + (len - 1) as u64)
+                    && self.transcript[len - 1].kind == EntryKind::Thought));
+
+        if open_back {
+            index = len - 1;
+        } else if self.turn_running() && self.autonomous_turn.is_none() {
+            while index > 0 {
+                let pos = self.dropped + (index - 1) as u64;
+                if pos < self.turn_start || self.transcript[index - 1].kind != EntryKind::Agent {
+                    break;
+                }
+                index -= 1;
+            }
+        }
+
+        let at = self.dropped + index as u64;
+        self.transcript.insert(index, entry);
+        if let Some(open) = &mut self.open_thought
+            && let Some(pos) = &mut open.entry
+            && *pos >= at
+        {
+            *pos += 1;
+        }
+        self.trim();
+
+        at
+    }
+
     fn push_whole(&mut self, entry: Entry) -> u64 {
         self.transcript.push_back(entry);
         let at = self.dropped + self.transcript.len() as u64 - 1;

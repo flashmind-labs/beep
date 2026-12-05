@@ -1976,6 +1976,117 @@ fn flsh_beep_mcp_calls_with_summarized_arguments_format_as_beep_calls() {
 }
 
 #[test]
+fn a_late_flsh_agent_card_reuses_its_delegate_entry_without_splitting_a_table() {
+    let uuid = "5f1c8a2e-7b3d-4e6f-9a0b-1c2d3e4f5a6b";
+    let mut live = live();
+    live.agent_session = Some("session_abc".into());
+    live.prompted("Simplify the modules");
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "delegate-1",
+        "title": "delegate: Delegating: Simplify src/a.rs...\nName: worker-a\nModel: provider:model",
+        "status": "in_progress"
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "delegate-1",
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "Agent spawned: worker-a (5f1c8a2e)"}}]
+    })));
+    assert_eq!(live.info.state.subagents, 1);
+
+    let first_half = "Running on disjoint files:\n\n| agent | files |\n|---|---|\n| worker";
+    let second_half = "-a | `src/a.rs` |\n| worker-b | `src/b.rs` |";
+    live.apply(&said(first_half));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": format!("flsh-agent:{uuid}"),
+        "name": "flsh_agent", "title": "Simplify src/a.rs and keep tests green.",
+        "status": "in_progress",
+        "rawInput": {"flshAgent": true, "name": uuid, "model": "provider:model"}
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": format!("flsh-agent:{uuid}:read"),
+        "title": "read: src/a.rs", "status": "completed",
+        "_meta": {"flsh": {"parentToolUseId": format!("flsh-agent:{uuid}")}}
+    })));
+    live.apply(&said(second_half));
+
+    let whole = format!("{first_half}{second_half}");
+    let (entries, _) = live.transcript(10);
+    assert_eq!(entries.len(), 3, "{entries:?}");
+    assert!(
+        entries[1]
+            .text
+            .starts_with("Simplify src/a.rs and keep tests green. [in_progress]")
+    );
+    assert!(
+        entries[1].text.contains("[agent] worker-a"),
+        "{}",
+        entries[1].text
+    );
+    assert!(entries[1].text.contains("[model] provider:model"));
+    assert!(entries[1].text.contains("[step completed] read: src/a.rs"));
+    assert!(!entries[1].text.contains("Agent spawned:"));
+    assert_eq!(entries[2].kind, EntryKind::Agent);
+    assert_eq!(entries[2].text, whole);
+    assert_eq!(live.info.last_message, whole);
+    assert_eq!(
+        live.linkable_calls(0)[0].1.as_deref(),
+        Some("subagent:flsh:session_abc:agent_5f1c8a2e7b3d4e6f9a0b1c2d3e4f5a6b")
+    );
+
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": format!("flsh-agent:{uuid}"),
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "Done."}}]
+    })));
+    assert_eq!(live.info.state.subagents, 0);
+    assert!(
+        live.transcript(10).0[1]
+            .text
+            .starts_with("Simplify src/a.rs and keep tests green. [completed]")
+    );
+}
+
+#[test]
+fn an_unmatched_flsh_agent_card_mid_thought_or_reply_does_not_split_it() {
+    let mut live = live();
+    live.prompted("Check");
+    live.apply(&thought("**Planning"));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "flsh-agent:one",
+        "name": "flsh_agent", "title": "First task", "status": "in_progress",
+        "rawInput": {"flshAgent": true, "name": "one"}
+    })));
+    live.apply(&thought(" the work**\nReady."));
+    live.apply(&said("| name | file |\n|---|---|\n| work"));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "flsh-agent:two",
+        "name": "flsh_agent", "title": "Second task", "status": "in_progress",
+        "rawInput": {"flshAgent": true, "name": "two"}
+    })));
+    live.apply(&said("er | `src/lib.rs` |"));
+
+    let (entries, _) = live.transcript(10);
+    let kinds: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.kind, entry.text.lines().next().unwrap_or("")))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (EntryKind::User, "Check"),
+            (EntryKind::Tool, "First task [in_progress]"),
+            (EntryKind::Thought, "**Planning the work**"),
+            (EntryKind::Tool, "Second task [in_progress]"),
+            (EntryKind::Agent, "| name | file |"),
+        ]
+    );
+    assert_eq!(
+        entries[4].text,
+        "| name | file |\n|---|---|\n| worker | `src/lib.rs` |"
+    );
+}
+
+#[test]
 fn antigravity_window_keeps_native_invocation_ids_beside_beep_children() {
     let mut live = live();
     live.apply(&update(json!({

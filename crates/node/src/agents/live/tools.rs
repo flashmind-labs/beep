@@ -10,7 +10,7 @@ use crate::agents::{acp::wire_name, tool_diff::diff_text};
 use crate::calls::Tool as BeepTool;
 use crate::logs::found::{agy::SPAWN_TOOL, folder_place::call_folder};
 use crate::logs::picture::{Picture, image_line, picture_of};
-use crate::logs::subagent::{Activity, Conversation, Run, Subagent};
+use crate::logs::subagent::{Activity, Conversation, Run, Subagent, flsh_spawned};
 use crate::logs::tool_details;
 use agent_client_protocol::v1::schema::{
     ContentBlock, EmbeddedResourceResource, ToolCall as AcpToolCall, ToolCallContent, ToolCallId,
@@ -189,6 +189,40 @@ impl Live {
         self.count_subagents();
     }
 
+    /// Whether `call` comes from a background subagent rather than the parent
+    /// turn: a subagent's own step, a synthetic `flsh_agent` card, or a Codex
+    /// child activity update.
+    pub(super) fn is_background_call(&self, call: &AcpToolCall) -> bool {
+        if parent_tool(call.meta.as_ref()).is_some_and(|id| self.tools.contains_key(&id)) {
+            return true;
+        }
+        if call.name.as_deref() == Some("flsh_agent")
+            && call
+                .raw_input
+                .as_ref()
+                .is_some_and(|input| input["flshAgent"] == true)
+        {
+            return true;
+        }
+        call.raw_input
+            .as_ref()
+            .and_then(|input| Activity::try_from(input).ok())
+            .is_some_and(|activity| self.codex_threads.contains_key(&activity.thread))
+    }
+
+    /// Whether an update to tool `id` belongs to a background subagent or
+    /// background command rather than the parent's foreground step.
+    pub(super) fn is_background_update(&self, id: &ToolCallId) -> bool {
+        self.tools.get(id).is_some_and(|tool| {
+            tool.parent.is_some()
+                || tool.backgrounded
+                || tool
+                    .subagent
+                    .as_ref()
+                    .is_some_and(|sub| sub.flsh_agent || sub.codex)
+        })
+    }
+
     pub(super) fn tool_call(&mut self, call: &AcpToolCall) {
         // Codex saying a subagent it started began or ended goes on the
         // call that started it.
@@ -251,7 +285,9 @@ impl Live {
 
         tool.subagent = subagent;
         let pictures = self.tool_output(&mut tool, &call.content);
-        self.info.state.summary = cut(&tool.own_title(), MAX_LINE);
+        if self.open_thought.is_none() {
+            self.info.state.summary = cut(&tool.own_title(), MAX_LINE);
+        }
         self.finish_tool(&tool);
 
         match parent {
@@ -281,6 +317,22 @@ impl Live {
                     tool.entry = previous.entry;
                     tool.steps.clone_from(&previous.steps);
                     tool.steps_count = previous.steps_count;
+                } else if let Some(spawned) = self.take_flsh_delegate(&tool) {
+                    tool.entry = spawned.entry;
+                    if let (Some(sub), Some(from)) = (&mut tool.subagent, spawned.subagent) {
+                        if sub.name.is_none() {
+                            sub.name = from.name;
+                        }
+                        if sub.model.is_none() {
+                            sub.model = from.model;
+                        }
+                    }
+                } else if tool.subagent.as_ref().is_some_and(|sub| sub.flsh_agent) {
+                    tool.entry =
+                        self.push_background_entry(EntryKind::Tool, tool.entry_with(&[], None));
+                    if self.info.state.status != Status::Starting {
+                        self.timeline_tool_started();
+                    }
                 } else {
                     // Only a call with an entry of its own ends the message
                     // being written; a subagent's call arrives in the middle.
@@ -308,6 +360,58 @@ impl Live {
                 self.codex_known.insert(thread.clone());
             }
         }
+    }
+
+    /// Takes the `delegate` call that started a `flsh_agent` card, so the
+    /// subagent reuses `delegate`'s transcript slot instead of inserting a
+    /// second card when the child emits its first event.
+    fn take_flsh_delegate(&mut self, tool: &ToolCall) -> Option<ToolCall> {
+        let sub = tool.subagent.as_ref().filter(|sub| sub.flsh_agent)?;
+        let full_id = sub.flsh_id.as_deref();
+        let matched = full_id
+            .and_then(|full| {
+                self.tools
+                    .iter()
+                    .filter(|(_, candidate)| {
+                        candidate.parent.is_none()
+                            && candidate.subagent.as_ref().is_some_and(|cand| {
+                                cand.flsh_delegate
+                                    && cand
+                                        .flsh_id
+                                        .as_deref()
+                                        .is_some_and(|short| full.starts_with(short))
+                            })
+                    })
+                    .min_by_key(|(_, candidate)| candidate.entry)
+                    .map(|(id, _)| id.clone())
+            })
+            .or_else(|| {
+                let task_line = tool
+                    .title
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or("");
+                self.tools
+                    .iter()
+                    .filter(|(_, candidate)| {
+                        candidate.parent.is_none()
+                            && candidate.status == ToolCallStatus::InProgress
+                            && candidate.subagent.as_ref().is_some_and(|cand| {
+                                cand.flsh_delegate
+                                    && cand.flsh_id.is_none()
+                                    && cand
+                                        .model
+                                        .as_deref()
+                                        .zip(sub.model.as_deref())
+                                        .is_none_or(|(a, b)| a == b)
+                            })
+                            && delegate_matches_task(&candidate.title, task_line)
+                    })
+                    .min_by_key(|(_, candidate)| candidate.entry)
+                    .map(|(id, _)| id.clone())
+            })?;
+        self.tools.remove(&matched)
     }
 
     /// Codex's report that the subagent `owner` started began or ended:
@@ -426,7 +530,9 @@ impl Live {
                 call.title.clone_from(title);
             }
 
-            self.info.state.summary = cut(title, MAX_LINE);
+            if self.open_thought.is_none() {
+                self.info.state.summary = cut(title, MAX_LINE);
+            }
         }
         // Claude Code sends a call's arguments once they have all come.
         if call.beep.is_none() {
@@ -490,6 +596,25 @@ impl Live {
             Some(content) => self.tool_output(&mut call, content),
             None => Vec::new(),
         };
+        if let Some((name, short, rest)) = flsh_spawned(&call.output)
+            && let Some(subagent) = call.subagent.as_mut().filter(|sub| sub.flsh_delegate)
+        {
+            let short = short.to_ascii_lowercase();
+            let name = name.map(|name| cut(name, MAX_LINE));
+            let rest = rest.to_owned();
+            subagent.flsh_id = Some(short);
+            if subagent.name.is_none() {
+                subagent.name = name;
+            }
+            call.output = rest;
+            // A live `delegate` returns once the background subagent starts;
+            // the card stays running until its `flsh_agent` updates finish it.
+            if self.info.state.status != Status::Starting
+                && call.status == ToolCallStatus::Completed
+            {
+                call.status = ToolCallStatus::InProgress;
+            }
+        }
         self.finish_tool(&call);
 
         if call.parent.is_some() {
@@ -547,6 +672,19 @@ impl Live {
         let extra = files.len().saturating_sub(MAX_FILES);
         files.drain(..extra);
     }
+}
+
+/// Whether `delegate`'s humanized task excerpt matches the first line of the
+/// spawned agent's `task`.
+fn delegate_matches_task(delegate_title: &str, task_line: &str) -> bool {
+    if delegate_title == "delegate" {
+        return true;
+    }
+    let prefix = delegate_title
+        .strip_suffix("...")
+        .unwrap_or(delegate_title)
+        .trim();
+    !prefix.is_empty() && task_line.starts_with(prefix)
 }
 
 /// What the result of a skill that forked to the background says.

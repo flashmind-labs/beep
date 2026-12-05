@@ -401,9 +401,15 @@ fn a_finished_notice_gives_the_id_of_its_subagent() {
         flsh_finished("Subagent worker (a-b) is still running."),
         None
     );
-    assert_eq!(flsh_short_id("worker (5f1c8a2e)"), Some("5f1c8a2e"));
-    assert_eq!(flsh_short_id("5f1c8a2e"), Some("5f1c8a2e"));
-    assert_eq!(flsh_short_id("worker (5f1c)"), None);
+    assert_eq!(
+        flsh_spawned("Agent spawned: worker (5f1c8a2e)"),
+        Some((Some("worker"), "5f1c8a2e", ""))
+    );
+    assert_eq!(
+        flsh_spawned("Agent spawned: 5f1c8a2e"),
+        Some((None, "5f1c8a2e", ""))
+    );
+    assert_eq!(flsh_spawned("Agent spawned: worker (5f1c)"), None);
 }
 
 /// A pi session file at `path` that forks `parent` and starts with a line

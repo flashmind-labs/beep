@@ -5,7 +5,9 @@ use super::common::{Agent, Launches, unix_millis};
 use super::{Stores, agy, codex_run};
 use crate::calls::Tool as BeepTool;
 use crate::logs::subagent::Subagent;
-use crate::logs::subagent::{Conversation, Run as SubagentRun, flsh_agent_key, flsh_conversation};
+use crate::logs::subagent::{
+    Conversation, Run as SubagentRun, flsh_agent_key, flsh_conversation, flsh_spawned,
+};
 use crate::logs::window::Excerpt;
 use crate::logs::window::{
     MAX_READ, content_text, finish_tool_call, tail_lines, titled_call, window,
@@ -505,13 +507,11 @@ fn flsh(path: &Path) -> io::Result<Vec<Entry>> {
                 }
             }
             Some("tool") => {
-                let spawned = message["toolCallId"]
-                    .as_str()
-                    .zip(content.strip_prefix("Agent spawned: "));
-                if let Some((call, label)) = spawned
+                if let Some((call, (_, short, _))) =
+                    message["toolCallId"].as_str().zip(flsh_spawned(content))
                     && let Some(one) = delegations.iter_mut().find(|one| one.call == call)
                 {
-                    one.short = flsh_short_id(label).map(str::to_owned);
+                    one.short = Some(short.to_ascii_lowercase());
                 }
             }
             Some("developer") => {
@@ -554,16 +554,6 @@ struct Delegation {
     /// The first 8 characters of the agent's id.
     short: Option<String>,
     linked: bool,
-}
-
-/// The short id in a spawn's label: `<name> (<short id>)`, or the id alone.
-fn flsh_short_id(label: &str) -> Option<&str> {
-    let label = label.lines().next()?.trim();
-    let short = match label.strip_suffix(')') {
-        Some(rest) => rest.rsplit_once(" (")?.1,
-        None => label,
-    };
-    (short.len() == 8 && short.bytes().all(|b| b.is_ascii_hexdigit())).then_some(short)
 }
 
 /// The id of the subagent a finished-notice to its parent names:

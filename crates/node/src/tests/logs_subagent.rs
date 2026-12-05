@@ -142,4 +142,31 @@ fn a_flsh_agent_names_its_saved_conversation_by_its_id() {
     )
     .expect("an agent");
     assert_eq!(sub.session, None, "only an id names a conversation");
+    assert_eq!(sub.name.as_deref(), Some("worker"));
+    assert_eq!(
+        of(Some("session_abc")).expect("an agent").name,
+        None,
+        "a UUID id is not shown as the agent's role badge"
+    );
+}
+
+#[test]
+fn live_flsh_delegate_titles_and_spawn_results_parse_without_raw_input() {
+    let title =
+        "delegate: Delegating: Check the parser...\nName: parser-worker\nModel: provider:model";
+    let sub = Subagent::of_call(None, title, None, None).expect("a live flsh delegation");
+    assert!(sub.flsh_delegate);
+    assert_eq!(sub.title.as_deref(), Some("Check the parser..."));
+    assert_eq!(sub.name.as_deref(), Some("parser-worker"));
+    assert_eq!(sub.model.as_deref(), Some("provider:model"));
+
+    assert_eq!(
+        flsh_spawned("Agent spawned: parser-worker (5f1c8a2e)\nImported persona"),
+        Some((Some("parser-worker"), "5f1c8a2e", "Imported persona"))
+    );
+    assert_eq!(
+        flsh_spawned("Agent spawned: 5f1c8a2e"),
+        Some((None, "5f1c8a2e", ""))
+    );
+    assert_eq!(flsh_spawned("Unknown persona: reviewer"), None);
 }

@@ -36,16 +36,17 @@ impl Live {
     pub(super) fn apply_at(&mut self, update: &SessionUpdate, now: Instant) -> bool {
         let before = self.info.state.clone();
         let title = self.info.title.clone();
-        // Usage, commands and the like arrive in the middle of a thought.
-        let ends_thought = matches!(
-            update,
+        // Usage, commands and background subagent updates arrive in the middle
+        // of a thought without ending the parent's thinking.
+        let ends_thought = match update {
             SessionUpdate::AgentMessageChunk(_)
-                | SessionUpdate::UserMessageChunk(_)
-                | SessionUpdate::ToolCall(_)
-                | SessionUpdate::ToolCallUpdate(_)
-                | SessionUpdate::Plan(_)
-                | SessionUpdate::CompactionUpdate(_)
-        );
+            | SessionUpdate::UserMessageChunk(_)
+            | SessionUpdate::Plan(_)
+            | SessionUpdate::CompactionUpdate(_) => true,
+            SessionUpdate::ToolCall(call) => !self.is_background_call(call),
+            SessionUpdate::ToolCallUpdate(call) => !self.is_background_update(&call.tool_call_id),
+            _ => false,
+        };
         if ends_thought {
             self.end_thought(now);
             self.active_at = Some(now);
