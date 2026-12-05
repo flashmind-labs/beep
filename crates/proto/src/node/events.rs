@@ -11,6 +11,9 @@ pub const TEAM_CARDS_TOPIC: &str = "team-cards";
 /// The topic of how each move to a node stands, as `SessionsReply::Moves`
 /// answers it. Only a topic that names it gets it, never `*`.
 pub const MOVE_PROGRESS_TOPIC: &str = "move-progress";
+/// The topic of every routine on a node, as `SessionsReply::Routines` answers
+/// `SessionsRequest::AllRoutines`. Only a topic that names it gets it, never `*`.
+pub const ROUTINE_LIST_TOPIC: &str = "routine-list";
 /// The topic of the contacts' team invites waiting for a desktop on this
 /// node: `Value::TeamInvites`.
 pub const TEAM_INVITES_TOPIC: &str = "team-invites";
@@ -56,6 +59,7 @@ impl Read {
                 S::Live { session } | S::Commands { session } => Topic::keyed("agent", session),
                 S::MoveProgress { session } => Topic::keyed("moves", session),
                 S::Copies {} => Topic::new("moves"),
+                S::AllRoutines {} => Topic::new(ROUTINE_LIST_TOPIC),
                 S::Review { .. } | S::Reviews { .. } => Topic::new("reviews"),
                 S::Processes { .. } => Topic::new("processes"),
                 // Transcript paging and media are finite reads. The conversation stream

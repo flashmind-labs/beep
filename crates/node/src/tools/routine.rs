@@ -72,6 +72,7 @@ fn run(node: &Node, request: &Request) -> Result<Reply, String> {
             agents.routines.create(Routine::new(
                 session.clone(),
                 caller.agent.clone(),
+                caller.info().cwd,
                 prompt.to_owned(),
                 schedule,
                 now,

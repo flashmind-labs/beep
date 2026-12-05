@@ -538,6 +538,32 @@ fn move_progress_has_a_source_of_its_own() {
 }
 
 #[test]
+fn the_routine_list_has_a_source_of_its_own() {
+    let topic = Topic::new(ROUTINE_LIST_TOPIC);
+
+    assert_eq!(
+        sources(std::slice::from_ref(&topic)),
+        vec![(
+            topic.clone(),
+            Projected::Read(Read::Sessions(Box::new(SessionsRequest::AllRoutines {})))
+        )]
+    );
+    // Not for `*`, and not for one session's routines.
+    assert!(
+        sources(&[Topic::new("*")])
+            .iter()
+            .all(|(topic, _)| topic.name() != ROUTINE_LIST_TOPIC)
+    );
+    assert!(
+        sources(&[Topic::new("routines")])
+            .iter()
+            .all(|(topic, _)| topic.name() != ROUTINE_LIST_TOPIC)
+    );
+    // A change to one session's routines reads the list again.
+    assert!(affected(&topic, &Topic::keyed("routines", "x")));
+}
+
+#[test]
 fn the_invites_have_a_source_of_their_own() {
     let topic = Topic::new(TEAM_INVITES_TOPIC);
 

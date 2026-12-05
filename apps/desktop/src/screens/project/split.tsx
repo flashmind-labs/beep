@@ -1,7 +1,7 @@
 import { moveStore } from "../../stores/agents/move-store.ts";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { Fragment, type ReactNode } from "react";
-import { LabelGroup, ProjectNavigation, ProjectOverview, ProjectStatus, Row, RunningStatus, SessionTabs } from "./split-view.tsx";
+import { LabelGroup, ProjectNavigation, ProjectOverview, ProjectStatus, Row, RoutinesBox, RunningStatus, SessionTabs } from "./split-view.tsx";
 import { projectCards } from "./lanes.tsx";
 import { isMobile } from "../../ui/platform.ts";
 import { Board } from "../center/lanes-view.tsx";
@@ -44,6 +44,10 @@ import { byRecent, type RunningAgent, runningKey } from "../../stores/agents/run
 import { runningLineAt } from "../../stores/agents/place.ts";
 import { HarnessIcon } from "../../ui/icons.tsx";
 import { Button, Checkbox, Chip, EmptyPanel } from "../../ui/kit.tsx";
+import { RoutinesFollow } from "../../parts/session/routines-view.tsx";
+import { ProjectRoutines, routineRowsOf } from "./routines-page.tsx";
+import { RoutineMark } from "../../parts/session/routine-mark.tsx";
+import { routineSnapshot } from "../../parts/session/routines.ts";
 import { HorizonArt } from "../../ui/painted-art.tsx";
 import { boardFiltered, IssueOwners, IssueOwnersCell, myIssues, TeamFilter, TeamPage, teamIssues } from "./team-view.tsx";
 
@@ -110,6 +114,8 @@ export interface SplitItem {
   /// What Start N agents takes of an issue.
   start?: StartEntry;
   right?: ReactNode;
+  /// Shown after the title.
+  mark?: ReactNode;
   open?: () => void;
   /// What right-clicking the row does.
   menu?: (e: MouseEvent) => void;
@@ -158,6 +164,7 @@ export function projectSplit(p: Project, rows: WhereRow[], known: boolean, runni
   }
 
   const sessions = sessionsOf(p.name);
+  const routineCount = routineRowsOf(routineSnapshot(), sessions ?? []).filter(row => row.project === p.name).length;
   if (sessions === undefined || sessionsDue.has(p.name)) loadSessions(p.name);
   if (terms.list(p.name) === undefined) terms.load(p.name);
   thr.ensure(pid);
@@ -173,7 +180,7 @@ export function projectSplit(p: Project, rows: WhereRow[], known: boolean, runni
     { key: "machines", title: "Machines", sub: [syncCount || machineTile(rows, sync).count, terminalTile(terms.list(p.name), ms => formatAgo(ms, "short")).count].filter(Boolean).join(" · "), detail: () => [viewPart("where", whereSection(p, rows, known))] },
   ];
   const runItems: SplitItem[] = byRecent(running).map(r => ({
-    key: `run:${runningKey(r)}`, lead: <HarnessIcon agent={r.agent} />, ...runningLineAt(r, state.home?.projects || []),
+    key: `run:${runningKey(r)}`, lead: <HarnessIcon agent={r.agent} />, ...runningLineAt(r, state.home?.projects || []), mark: <RoutineMark machine={r.machine_id} session={r.id}/>,
     right: <RunningStatus row={r} />, open: () => go("pane", { agent: r }),
     menu: e => void sessionMenu(e, r, s => go("pane", { agent: s })),
   }));
@@ -186,6 +193,7 @@ export function projectSplit(p: Project, rows: WhereRow[], known: boolean, runni
   groups.push({ title: "", items: [
     // Running agents have their own rows above; this keeps past sessions and the custom agents.
     { key: "agents", title: "Sessions", sub: past.length ? `${past.length} past` : "None yet", detail: () => sessionTabs(p, running, rows) },
+    { key: "routines", title: "Routines", sub: routineCount ? plural(routineCount, "routine", "routines") : "None", detail: () => [viewPart("routines", <ProjectRoutines project={p.name} sessions={sessions ?? []}/>)] },
     { key: "branches", title: "Git", sub: "History and worktrees", detail: () => [] },
   ] });
   const num = (n: number) => <span className="num">{`#${n}`}</span>;
@@ -255,9 +263,10 @@ export function projectSplit(p: Project, rows: WhereRow[], known: boolean, runni
     { label: plural(prItems.length, "PR", "PRs"), text: "open", key: "prs" },
     { label: plural(issues?.length ?? 0, "issue", "issues"), text: mine ? `open, ${mine} yours` : "open", key: "issues" },
     { label: "Sessions", text: past.length ? `${past.length} past` : null, key: "agents" },
+    { label: "Routines", text: routineCount ? String(routineCount) : null, key: "routines" },
   ];
   renderProjectShell(currentShell);
-  const strip = <div className="cc-mstrip pj-strip"><ProjectStatus cells={cells} openTile={openTile} /></div>;
+  const strip = <div className="cc-mstrip pj-strip"><ProjectStatus cells={cells} openTile={openTile} /><RoutinesFollow changed={() => projectChanged.notify()}/></div>;
   // A picked row a filter hides keeps the list on screen, so the filter can be cleared.
   if (board && (!pa.tile || pa.tile === "overview")) {
     const cards = projectCards({ project: p.name, url: p.url, running, past, openTile });
@@ -301,7 +310,7 @@ function openTerminal(name: string, t: TerminalRow) {
 function projectOverview(p: Project, running: RunningAgent[], open: { run: SplitItem[]; prs: SplitItem[]; issues: SplitItem[]; prNote: string | undefined; issueNote: string | undefined }, where: ReturnType<typeof machineTile>) {
   const current = projectShell(p.name);
   current.overviewView = <ProjectOverview {...open} machines={where} terminals={terms.list(p.name) || []}
-    session={sessionsList(p, running)} openTile={openTile} openTerminal={terminal => openTerminal(p.name, terminal)} />;
+    session={sessionsList(p, running)} routines={<RoutinesBox project={p.name} sessions={sessionsOf(p.name) ?? []} openTile={openTile}/>} openTile={openTile} openTerminal={terminal => openTerminal(p.name, terminal)} />;
   return current.overview;
 }
 

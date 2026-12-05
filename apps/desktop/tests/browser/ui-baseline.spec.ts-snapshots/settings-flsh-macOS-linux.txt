@@ -188,6 +188,9 @@ body.cbody
           button.cc-si [data-goto="assistant"]
             svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Assistant"
+          button.cc-si [data-goto="routines"]
+            svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Routines"
           button.cc-si [data-goto="voice"]
             svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Voice"

@@ -174,6 +174,9 @@ pub(crate) struct Routine {
     /// Unix seconds of the next run.
     pub due_at: u64,
     pub created_at: u64,
+    /// The folder the session worked in when it made the routine.
+    #[serde(default)]
+    pub cwd: String,
 }
 
 impl Routine {
@@ -181,6 +184,7 @@ impl Routine {
     pub(crate) fn new(
         session: SessionId,
         agent: String,
+        cwd: String,
         prompt: String,
         schedule: Schedule,
         now: DateTime<Local>,
@@ -191,6 +195,7 @@ impl Routine {
             id: RoutineId::new(&id[..6]),
             session,
             agent,
+            cwd,
             prompt,
             due_at: schedule.next_after(now),
             schedule,
@@ -216,6 +221,8 @@ impl From<Routine> for RoutineView {
             schedule: routine.schedule.to_string(),
             next: routine.due_at,
             created_at: routine.created_at,
+            agent: routine.agent,
+            cwd: routine.cwd,
         }
     }
 }
@@ -323,6 +330,14 @@ impl Routines {
             .filter(|routine| routine.session == *session)
             .cloned()
             .collect()
+    }
+
+    /// Every routine, the soonest first.
+    pub(crate) fn all(&self) -> Vec<Routine> {
+        let mut all = lock(&self.kept).clone();
+        all.sort_by_key(|routine| routine.due_at);
+
+        all
     }
 
     /// The routines whose time came by `now`.

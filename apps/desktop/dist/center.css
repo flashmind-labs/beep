@@ -81,6 +81,10 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 .cc-win-t { display: flex; align-items: center; gap: 5px; min-width: 0; font-style: normal }
 .cc-win-t > :is(b, span) { min-width: 0 }
 .cc-chat .cc-win-ic { margin-left: -3px }
+/* Marks a chat that has routines. */
+.cc-rmark { display: inline-flex; align-items: center; margin-left: 5px; color: var(--muted); vertical-align: middle }
+.cc-rmark svg { display: block }
+.cc-rp { display: block; font: 11px var(--mono); overflow: hidden; text-overflow: ellipsis }
 .bd-card > .cc-win-t { align-items: flex-start; justify-content: space-between; gap: 6px }
 .bd-card > .cc-win-t > b { font-weight: 500; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden }
 .bd-card > .cc-win-t > .cc-win-ic { margin-top: 3px }

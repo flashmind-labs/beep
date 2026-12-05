@@ -436,7 +436,7 @@ body:not(.mobile) .cc-set .dset-tabs { border-color: color-mix(in srgb, var(--fg
 body:not(.mobile) .cc-set .dset-tabs button { height: calc(var(--ctl-h) - 2px); padding: 0 11px; font-family: var(--mono); font-size: 11.5px }
 body:not(.mobile) .cc-set .dset-tabs button[aria-selected="true"] { background: var(--ctl-fill-hi) }
 @media (hover: hover) and (pointer: fine) {
-  body:not(.mobile) .mcp-servers .cc-line:not(:hover, :focus-within) .r, body:not(.mobile) .dnamed:not(:hover, :focus-within) .dbtn, body:not(.mobile) .pm-machine:has(> .pm-body):not(:hover, :focus-within) .pm-head > .pm-actions, body:not(.mobile) .ap-sheet :is(.ap-row:not(:hover, :focus-within, :focus-visible) .acts, .ap-rm:not(:hover, :focus-within, :focus-visible)) .dbtn, body:not(.mobile) .mcard:not(:hover, :focus-within) .act:not(.keep) { opacity: 0 }
+  body:not(.mobile) :is(.mcp-servers, .cc-routines) .cc-line:not(:hover, :focus-within) .r, body:not(.mobile) .dnamed:not(:hover, :focus-within) .dbtn, body:not(.mobile) .pm-machine:has(> .pm-body):not(:hover, :focus-within) .pm-head > .pm-actions, body:not(.mobile) .ap-sheet :is(.ap-row:not(:hover, :focus-within, :focus-visible) .acts, .ap-rm:not(:hover, :focus-within, :focus-visible)) .dbtn, body:not(.mobile) .mcard:not(:hover, :focus-within) .act:not(.keep) { opacity: 0 }
   body:not(.mobile) .dmt > .dmach:hover { background: color-mix(in srgb, var(--fg) 3%, transparent) }
 }
 body:not(.mobile) .dmach + .dmach { border-top-color: color-mix(in srgb, var(--fg) 6%, transparent) }

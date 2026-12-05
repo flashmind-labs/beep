@@ -39,6 +39,7 @@ import { LineCounts, RunningStatus, workLine } from "../project/split-view.tsx";
 import { sessions } from "../../stores/agents/sessions.ts";
 import { isAssistant } from "../../stores/agents/assistant-state.ts";
 import { inviteCard, useInvites } from "../project/teamjoin.tsx";
+import { RoutineMark } from "../../parts/session/routine-mark.tsx";
 
 /// What a running row says at its end: a move or a close, that it asks, or since when. `doing`
 /// puts its step there while it works.
@@ -69,7 +70,7 @@ function needsCards(home: HomeView, openWindows: ReadonlySet<string>): BoardCard
     const project = asks ? sessionProject(asks, home) : null;
     cards.push({
       project, color: projectColor(project), otherWindow: !!project && openWindows.has(project),
-      key: runningKey({ machine_id: need.machine_id, id: need.session }), lane: "needs", session: true,
+      key: runningKey({ machine_id: need.machine_id, id: need.session }), lane: "needs", session: true, mark: <RoutineMark machine={need.machine_id} session={need.session}/>,
       lead: <HarnessIcon agent={need.agent} />, title: details.title, sub: [project, details.sub].filter(Boolean).join(" · "), foot: null,
       // A question answered in words, with nothing to allow, is answered in its chat.
       action: need.question.options.some(option => option.allow) ? { kind: "answer", question: need.question, answer: reply => answerNeed(need, reply) } : { kind: "run", label: "Answer", primary: true, run: open },
@@ -117,7 +118,7 @@ function runningCards(home: HomeView, assistants: ReadonlySet<string>, grouped: 
     const status = runningStatus(row, home, !grouped), lane = laneOf(row.status), project = sessionProject(row, home);
     // A finished turn can be closed from its lane's card, so Ready to review empties.
     const close = () => { closeSession(row).catch(error => console.warn("close:", error)); };
-    return { key: runningKey(row), lane, project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, lead: <HarnessIcon agent={row.agent} />,
+    return { key: runningKey(row), lane, project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, mark: <RoutineMark machine={row.machine_id} session={row.id}/>, lead: <HarnessIcon agent={row.agent} />,
       title, sub, foot: status.foot, action: lane === "review" && !grouped ? { kind: "close", run: close } as const : null, dim: status.waiting, theirs: false, hint: status.why,
       open: () => openFromMain({ view: "pane", arg: { agent: row } }, null),
       menu: event => { void sessionMenu(event, row, s => go("pane", { agent: s })); } };
@@ -141,7 +142,7 @@ function boardCards(home: HomeView, needs: BoardCard[], running: BoardCard[], as
     if (shown.has(key)) continue;
     const { title, sub } = runningLine(session, projects);
     const project = sessionProject(session, home);
-    cards.push({ key, lane: "done", project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, lead: <HarnessIcon agent={session.agent} />, title, sub, foot: formatAgo(session.last_activity, "since"),
+    cards.push({ key, lane: "done", project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, mark: <RoutineMark machine={session.machine_id} session={session.id}/>, lead: <HarnessIcon agent={session.agent} />, title, sub, foot: formatAgo(session.last_activity, "since"),
       action: null, dim: false, theirs: false, hint: null, open: () => openFromMain({ view: "pane", arg: { agent: { kind: "agent", ...session } } }, null), menu: null });
   }
 

@@ -433,6 +433,9 @@ pub enum SessionsRequest {
         session: SessionId,
         id: RoutineId,
     },
+    /// Every routine on this node. Answered with `Routines`. Older nodes
+    /// refuse it.
+    AllRoutines {},
 }
 
 /// One session `SessionsRequest::Search` found.

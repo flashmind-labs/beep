@@ -21,6 +21,8 @@ import { FreshNote } from "./page-view.tsx";
 import { ProjectSessions } from "./sessions-view.tsx";
 import { PersonaTag } from "../../parts/project/customagents-view.tsx";
 import type { SessionRow } from "../../stores/project/projects-state.ts";
+import { RoutinesList } from "../../parts/session/routines-view.tsx";
+import { useRoutineRows } from "./routines-page.tsx";
 
 export function ProjectNavigation({ groups, picked, openTile }: { groups: readonly SplitGroup[]; picked: string; openTile: (key: string) => void }) {
   return <>{groups.map((group, index) => <Fragment key={`${index}:${group.title}`}>
@@ -47,7 +49,7 @@ export function Row({ item, picked, filter, nav, openTile, onMiddleClick }: { it
       onMiddleClick();
     })}>
     {nav ? <><span className="t"><b>{item.title}</b></span><span className="c">{item.sub}</span></> : <>
-      {item.lead && <span className="lead">{item.lead}</span>}<span className="t"><b>{item.title}</b><span>{item.sub}{item.tags?.map(label => filter ? <Label key={label} label={label} filter={filter}/> : <i className="pj-tag" key={label}>{label}</i>)}</span></span>
+      {item.lead && <span className="lead">{item.lead}</span>}<span className="t"><b>{item.title}{item.mark}</b><span>{item.sub}{item.tags?.map(label => filter ? <Label key={label} label={label} filter={filter}/> : <i className="pj-tag" key={label}>{label}</i>)}</span></span>
       <span className="r">{item.right}</span>
     </>}
   </button>;
@@ -208,21 +210,28 @@ function RecentSessionsSection({ session }: { session: RecentSessions }) {
   return <div id="sec-sessions"><div className="cc-sec"><h4>Past sessions{!!session.count && <span className="n">{session.count}</span>}{session.freshness && <FreshNote freshness={session.freshness} className=" ss-updating"/>}</h4></div>{session.rows ? <div style={{ display: "contents" }}><div className="cc-panel"><ProjectSessions rows={session.rows} all={false}/></div></div> : <EmptyPanel text={session.empty} />}</div>;
 }
 
-export function ProjectFallback({ session, machines, running, agents }: { session: RecentSessions; machines: ReactElement; running: ReactElement; agents: ReactElement }) {
-  return <><RecentSessionsSection session={session}/><div className="ca-col">{machines}{running}{agents}</div></>;
+export function ProjectFallback({ session, machines, running, agents, routines }: { session: RecentSessions; machines: ReactElement; running: ReactElement; agents: ReactElement; routines: ReactElement }) {
+  return <><RecentSessionsSection session={session}/><div className="ca-col">{machines}{running}{routines}{agents}</div></>;
+}
+
+/// The first routines of project `project`'s chats, titled to open them all when `openTile` is given; nothing without any.
+export function RoutinesBox({ project, sessions, openTile }: { project: string; sessions: readonly SessionRow[]; openTile?: (key: string) => void }) {
+  const rows = useRoutineRows(sessions).filter(row => row.project === project);
+
+  return rows.length ? <OverviewBox title="Routines" count={rows.length} open={openTile && (() => openTile("routines"))}><RoutinesList rows={rows.slice(0, 5)}/></OverviewBox> : null;
 }
 
 function OverviewRow({ item, openTile }: { item: SplitItem; openTile: (key: string) => void }) {
-  return <LineRow lead={item.lead} title={item.title} sub={item.sub} right={<>{item.right}{item.tags?.slice(0, 3).map(label => <i className="pj-tag" key={label}>{label}</i>)}</>} onOpen={() => item.open ? item.open() : openTile(item.key)} onContext={item.menu} />;
+  return <LineRow lead={item.lead} title={item.title} mark={item.mark} sub={item.sub} right={<>{item.right}{item.tags?.slice(0, 3).map(label => <i className="pj-tag" key={label}>{label}</i>)}</>} onOpen={() => item.open ? item.open() : openTile(item.key)} onContext={item.menu} />;
 }
 
-function OverviewBox({ title, count, open, children }: { title: string; count: number | string; open: () => void; children: ReactNode }) {
-  return <Section id="" title={<Button className="lk" onClick={open}>{title}</Button>} count={count}>{children}</Section>;
+function OverviewBox({ title, count, open, children }: { title: string; count: number | string; open?: () => void; children: ReactNode }) {
+  return <Section id="" title={open ? <Button className="lk" onClick={open}>{title}</Button> : title} count={count}>{children}</Section>;
 }
 
-export function ProjectOverview({ run, prs, issues, prNote, issueNote, machines, terminals, session, openTile, openTerminal }: {
+export function ProjectOverview({ run, prs, issues, prNote, issueNote, machines, terminals, session, routines, openTile, openTerminal }: {
   run: SplitItem[]; prs: SplitItem[]; issues: SplitItem[]; prNote: string | undefined; issueNote: string | undefined;
-  machines: TileData; terminals: TerminalRow[]; session: RecentSessions;
+  machines: TileData; terminals: TerminalRow[]; session: RecentSessions; routines: ReactElement;
   openTile: (key: string) => void; openTerminal: (terminal: TerminalRow) => void;
 }) {
   const rows = (items: SplitItem[]) => items.map(item => <OverviewRow key={item.key} item={item} openTile={openTile}/>);
@@ -232,6 +241,7 @@ export function ProjectOverview({ run, prs, issues, prNote, issueNote, machines,
     <RecentSessionsSection session={session}/>
     {!!machines.rows.length && <OverviewBox title="Machines" count={machines.count} open={() => openTile("machines")}>{machines.rows.slice(0, 5).map((row, index) => <LineRow key={row.id ?? index} lead={<span className={`ddot${row.dot ? " off" : ""}`}/>} title={row.text ?? ""} sub={row.note} rowTitle={row.title || row.text || ""} textTitle={row.text || ""} onOpen={() => openTile("machines")} />)}</OverviewBox>}
     {!!terminals.length && <OverviewBox title="Terminals" count={terminals.length} open={() => openTile("machines")}>{terminals.slice(0, 5).map(terminal => <LineRow key={`${terminal.machine_id}:${terminal.id}`} lead={<span className={`ddot${terminal.state === "running" ? "" : " off"}`}/>} title={terminal.name} sub={<>{terminal.machine_name} · {terminalWhere(terminal)}</>} right={terminalNote(terminal, ms => formatAgo(ms, "short"))} rowTitle={`${terminal.machine_name}: ${terminal.command} in ${terminal.cwd}`} onOpen={() => openTerminal(terminal)} />)}</OverviewBox>}
+    {routines}
   </div><div>
     {prs.length ? <OverviewBox title="Pull requests" count={prs.length} open={() => openTile(prs[0].key)}>{rows(prs.slice(0, 5))}</OverviewBox> : empty("Pull requests", prNote)}
     {issues.length ? <div id=""><SectionHead title={<Button className="lk" onClick={() => openTile("issues")}>Issues</Button>} count={issues.length} /><div className="cc-panel pj-scroll pj-ov-issues">{rows(issues)}</div></div> : empty("Issues", issueNote)}

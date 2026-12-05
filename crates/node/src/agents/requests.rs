@@ -626,6 +626,9 @@ pub async fn serve_sessions(
                 .map(Into::into)
                 .collect(),
         },
+        SessionsRequest::AllRoutines {} => SessionsReply::Routines {
+            routines: agents.routines.all().into_iter().map(Into::into).collect(),
+        },
         SessionsRequest::CancelRoutine { session, id } => {
             if agents.routines.cancel(&session, &id) {
                 SessionsReply::RoutineCancelled {}

@@ -7,6 +7,7 @@ import { AGENT_ICON, agentsList, listedMenu, openListed, toggleEnded, type Liste
 import { HarnessIcon } from "../../ui/icons.tsx";
 import { SessionRowSlot } from "../plugins/slot-view.tsx";
 import type { MachinesReach } from "../machines/machine-state.ts";
+import { RoutineMark } from "./routine-mark.tsx";
 
 export interface AgentListRow { key: string; depth: number; agent: string; title: string; sub: string; tail: { kind: "review" } | { kind: "move"; label: string; why: string | null } | { kind: "asking" } | { kind: "running"; doing: string } | { kind: "plain"; label: string } | { kind: "connecting" } }
 
@@ -49,7 +50,7 @@ function SessionRow({ index, entry, gone, picked, pickedRef }: { index: number; 
   return <button ref={pickedRef} className={cls} style={row.depth ? { "--depth": row.depth } as React.CSSProperties : undefined} role="option" aria-selected={picked} data-agi={index}
     onClick={() => openListed(session)} onContextMenu={e => listedMenu(e.nativeEvent, session)}>
     <HarnessIcon agent={row.agent} className="dapp dcoderav" />
-    <span className="t"><span>{row.title}</span><small>{row.sub}</small></span>
+    <span className="t"><span>{row.title}<RoutineMark machine={session.machine_id} session={session.id}/></span><small>{row.sub}</small></span>
     <SessionRowSlot machine={session.machine_id} session={session.id} title={row.title} />
     <Tail tail={row.tail} />
   </button>;

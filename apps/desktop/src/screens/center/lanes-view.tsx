@@ -22,6 +22,8 @@ export interface BoardCard {
   /// Its project's colour, shown as a dot before the muted line; null shows none.
   color: string | null;
   lead: ReactNode;
+  /// Shown after the title, such as the loop of a chat with routines.
+  mark?: ReactNode;
   title: string;
   sub: ReactNode;
   foot: ReactNode;
@@ -90,7 +92,7 @@ function dot(card: BoardCard) {
 export function CardRow({ card }: { card: BoardCard }) {
   const action = card.action;
   const open = card.session ? () => { setHeroCard(null); withMove("open", card.open); } : card.open;
-  return <LineRow events={{ ...card.windowProps?.clicks, ...card.windowProps?.menu }} lead={card.lead} title={card.title} sub={<>{dot(card)}{card.sub}</>} dim={card.dim} otherWindow={card.otherWindow} rowTitle={card.hint ?? undefined} onOpen={open} onContext={card.menu ?? undefined}
+  return <LineRow events={{ ...card.windowProps?.clicks, ...card.windowProps?.menu }} lead={card.lead} title={card.title} mark={card.mark} sub={<>{dot(card)}{card.sub}</>} dim={card.dim} otherWindow={card.otherWindow} rowTitle={card.hint ?? undefined} onOpen={open} onContext={card.menu ?? undefined}
     right={action ? <ActionButton action={action} title={card.title}/> : card.foot}/>;
 }
 
@@ -142,7 +144,7 @@ export function Card({ card, open }: { card: BoardCard; open(): void }) {
 
   return <div {...card.windowProps?.clicks} {...card.windowProps?.menu} className={card.theirs ? "bd-card theirs" : "bd-card"} data-card={card.key} role="button" tabIndex={0} title={card.hint ?? undefined} style={style}
     onClick={open} onKeyDown={onRowKey(open)} onContextMenu={card.menu ? event => card.menu?.(event.nativeEvent) : card.windowProps?.menu.onContextMenu}>
-    {card.otherWindow ? <em className="cc-win-t"><b>{card.title}</b><WindowMark /></em> : <b>{card.title}</b>}
+    {card.otherWindow ? <em className="cc-win-t"><b>{card.title}{card.mark}</b><WindowMark /></em> : <b>{card.title}{card.mark}</b>}
     <span className="sub">{card.lead}{dot(card)}<span>{card.sub}</span></span>
     {(card.foot || action) && <span className="ft">{card.foot}<span className="sp"/>
       {action && <ActionButton action={action} title={card.title}/>}

@@ -176,3 +176,12 @@ test("A machine card folds its quiet projects and keeps the ones that need a loo
   await page.getByRole("tab", { name: "Machines" }).click();
   await expect(page.locator("#m-one .mfold")).toHaveAttribute("aria-expanded", "true");
 });
+
+test("Home marks a chat with a routine only after its node lists one", async ({ page }) => {
+  await openDesktop(page);
+  await expect(page.locator("#view .cc-line, #view .bd-card").first()).toBeVisible();
+  await expect(page.locator("#view .cc-rmark")).toHaveCount(0);
+  const routine = { id: "a1b2c3", session: "notice-one", prompt: "check", schedule: "every 5h", next: 1, created_at: 1, agent: "codex", cwd: "/srv/project" };
+  await page.evaluate(data => window.__navigation.publish("routine-list.*", null, data, "build-box"), { Sessions: { Routines: { routines: [routine] } } });
+  await expect(page.locator("#view .cc-rmark")).not.toHaveCount(0);
+});

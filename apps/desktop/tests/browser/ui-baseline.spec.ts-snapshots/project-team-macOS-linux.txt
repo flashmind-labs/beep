@@ -166,6 +166,10 @@ body.cbody
                 span.t
                   b "Sessions"
                 span.c "6 past"
+              button.nav.pj-li [title="Routines" type="button"]
+                span.t
+                  b "Routines"
+                span.c "None"
               button.nav.pj-li [title="Git" type="button"]
                 span.t
                   b "Git"

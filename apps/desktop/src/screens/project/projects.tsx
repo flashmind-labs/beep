@@ -3,7 +3,7 @@ import { projectChanged } from "../../stores/project/barstate.ts";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { removeWindowPart, showWindowParts } from "../../parts/center/window-root.tsx";
 import { ProjectsOverview } from "./overview-view.tsx";
-import { ProjectFallback } from "./split-view.tsx";
+import { ProjectFallback, RoutinesBox } from "./split-view.tsx";
 import { moveStore } from "../../stores/agents/move-store.ts";
 // The Projects page's overview: the list, groups and cards of every
 // project, and a picked project's detail sections.
@@ -104,5 +104,6 @@ export function projectDetail(p: Project): PagePart[] {
   return [viewPart("fallback", <div key={p.name} className="pj-cols pj-half"><ProjectFallback
     session={sessionsList(p, running)}
     machines={whereSection(p, rows, !!machines)} running={agentsSection(running)} agents={customAgentsSection(rows)}
+    routines={<RoutinesBox project={p.name} sessions={sessionsOf(p.name) ?? []}/>}
   /></div>)];
 }

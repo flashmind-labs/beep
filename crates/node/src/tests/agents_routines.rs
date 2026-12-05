@@ -33,6 +33,7 @@ fn routine(session: &Session, schedule: Schedule, due_at: u64) -> Routine {
         schedule,
         due_at,
         created_at: 0,
+        cwd: String::new(),
     }
 }
 
@@ -140,6 +141,7 @@ async fn routines_survive_a_restart_and_a_missed_run_fires_once() {
         schedule: hour.clone(),
         due_at,
         created_at: 0,
+        cwd: String::new(),
     };
 
     // Two hours missed, one hour ahead, and one cancelled.
@@ -224,6 +226,7 @@ fn a_once_routine_is_dropped_when_it_runs() {
             schedule: Schedule::At(at - 5),
             due_at: at - 5,
             created_at: 0,
+            cwd: String::new(),
         })
         .unwrap();
     drop(routines);
@@ -283,4 +286,32 @@ async fn a_busy_chat_waits_and_a_cancelled_routine_is_not_sent() {
     agents.starter.fire(busy, now, &|_| false).await;
     assert!(!sent(&log));
     agents.shutdown().await;
+}
+
+#[test]
+fn every_routine_is_listed_soonest_first_and_keeps_its_folder() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let events = crate::events::Hub::default();
+    let routines = Routines::open(Some(dir.path()), events.clone());
+    let new = |id: &str, session: &str, due_at: u64| Routine {
+        id: RoutineId::new(id),
+        session: SessionId::new(session),
+        agent: "fake".to_owned(),
+        prompt: "again".to_owned(),
+        schedule: Schedule::Every(Duration::from_secs(3600)),
+        due_at,
+        created_at: 0,
+        cwd: "/srv/project".to_owned(),
+    };
+    routines.create(new("late", "one", 300)).unwrap();
+    routines.create(new("soon", "two", 100)).unwrap();
+    routines.create(new("mid", "one", 200)).unwrap();
+    drop(routines);
+
+    let routines = Routines::open(Some(dir.path()), events);
+    let all = routines.all();
+    let ids: Vec<_> = all.iter().map(|routine| routine.id.to_string()).collect();
+
+    assert_eq!(ids, ["soon", "mid", "late"]);
+    assert!(all.iter().all(|routine| routine.cwd == "/srv/project"));
 }

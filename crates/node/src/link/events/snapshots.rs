@@ -10,7 +10,8 @@ use beep_proto::node::{
     agent::{SessionsReply, SessionsRequest},
     events::{
         self, CallReply, ExternalDelta, FORGE_REACH_TOPIC, MOVE_PROGRESS_TOPIC, Operation, Query,
-        Read, SessionsDelta, Snapshot, TEAM_CARDS_TOPIC, TEAM_INVITES_TOPIC, Topic, Value,
+        ROUTINE_LIST_TOPIC, Read, SessionsDelta, Snapshot, TEAM_CARDS_TOPIC, TEAM_INVITES_TOPIC,
+        Topic, Value,
     },
 };
 use beep_proto::{node::device::Device, watched};
@@ -398,6 +399,15 @@ impl Snapshots {
             .any(|topic| topic.name() == MOVE_PROGRESS_TOPIC)
         {
             wanted.push((Topic::new(MOVE_PROGRESS_TOPIC), Projected::Moves));
+        }
+        if topics
+            .iter()
+            .any(|topic| topic.name() == ROUTINE_LIST_TOPIC)
+        {
+            wanted.push((
+                Topic::new(ROUTINE_LIST_TOPIC),
+                Projected::Read(Read::Sessions(Box::new(SessionsRequest::AllRoutines {}))),
+            ));
         }
         if selected("moves") {
             wanted.push((
@@ -821,7 +831,7 @@ fn named(value: Value, touched: Touched) -> Value {
 
 /// The names `replace` gives a source of their own. An exact topic of any other name is a
 /// plugin's, and a name missing here would be overwritten by `Projected::Plugin`.
-const PROJECTED: [&str; 19] = [
+const PROJECTED: [&str; 20] = [
     "files",
     "agents",
     "agent",
@@ -834,6 +844,7 @@ const PROJECTED: [&str; 19] = [
     "sync",
     "moves",
     MOVE_PROGRESS_TOPIC,
+    ROUTINE_LIST_TOPIC,
     "reviews",
     "sign-in",
     crate::run::device::LIST_TOPIC,
@@ -949,6 +960,7 @@ fn affected(read: &Topic, change: &Topic) -> bool {
             (read.name(), change.name()),
             ("agents", "agent" | "moves")
                 | ("agent", "agents")
+                | (ROUTINE_LIST_TOPIC, "routines")
                 | ("processes", "process-output")
                 | ("process-output", "processes")
                 | ("terminal-output", "terminals")

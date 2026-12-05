@@ -23,6 +23,7 @@ import { PersonaTag } from "../../parts/project/customagents-view.tsx";
 import { formatAgo } from "../../ui/format.ts";
 import { isMobile } from "../../ui/platform.ts";
 import { CHATS, WidthGrip } from "../../ui/width-grip.tsx";
+import { RoutineMark } from "../../parts/session/routine-mark.tsx";
 
 /// What the Assistant page opens on: its chats (the phone shows only the list), or a new chat.
 export type AssistantOpen = "chats" | "new";
@@ -111,7 +112,7 @@ export function AssistantList() {
   const threadsOf = threadsByChat(listed);
   const { running, ended } = assistantRows(listed);
   const item = (session: AgentSession, title: string, lead: ReactNode, sub: ReactNode, right: ReactNode = null) => <Row key={runningKey(session)} picked={chat} nav={false} openTile={() => {}} item={{
-    key: runningKey(session), lead, title, sub,
+    key: runningKey(session), lead, title, sub, mark: <RoutineMark machine={session.machine_id} session={session.id}/>,
     right: right ?? (session.status === "ended" ? formatAgo(session.last_activity, "since") : <RunningStatus row={{ kind: "agent", ...session }} />),
     open: () => goChat(session),
     // Also how a phone, whose list hides while a chat shows, reaches New thread.

@@ -15,4 +15,10 @@ pub struct RoutineView {
     /// Unix seconds of the next run.
     pub next: u64,
     pub created_at: u64,
+    /// The harness of the session, such as `claude`.
+    #[serde(default)]
+    pub agent: String,
+    /// The folder the session worked in when it made the routine.
+    #[serde(default)]
+    pub cwd: String,
 }
