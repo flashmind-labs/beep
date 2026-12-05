@@ -160,15 +160,18 @@ impl Live {
 
     /// The turn was cancelled: the adapter never closes the subagent calls
     /// it interrupted, so they end here and stop counting as running. Codex
-    /// subagents report their own end, and background ones follow their
-    /// task.
+    /// and flsh background subagents report their own end, and Claude Code's
+    /// background ones follow their task.
     pub(crate) fn close_interrupted_subagents(&mut self) {
         let open: Vec<ToolCallId> = self
             .tools
             .iter()
             .filter(|(_, tool)| {
                 tool.parent.is_none()
-                    && tool.subagent.as_ref().is_some_and(|sub| !sub.codex)
+                    && tool
+                        .subagent
+                        .as_ref()
+                        .is_some_and(|sub| !sub.survives_turn_cancel())
                     && matches!(
                         tool.status,
                         ToolCallStatus::Pending | ToolCallStatus::InProgress

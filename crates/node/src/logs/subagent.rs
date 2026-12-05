@@ -246,6 +246,12 @@ impl Subagent {
         })
     }
 
+    /// Whether this subagent runs outside the parent turn and reports its own
+    /// end when the parent turn is cancelled.
+    pub(crate) fn survives_turn_cancel(&self) -> bool {
+        self.codex || self.flsh_agent || (self.flsh_delegate && self.flsh_id.is_some())
+    }
+
     /// Takes the threads a later update of a Codex spawn names.
     pub(crate) fn update(&mut self, input: Option<&Value>) {
         for thread in input.map(threads).unwrap_or_default() {

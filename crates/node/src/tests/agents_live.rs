@@ -2047,6 +2047,71 @@ fn a_late_flsh_agent_card_reuses_its_delegate_entry_without_splitting_a_table() 
 }
 
 #[test]
+fn a_cancelled_turn_keeps_running_flsh_subagents_and_closes_unspawned_delegates() {
+    let uuid = "5f1c8a2e-7b3d-4e6f-9a0b-1c2d3e4f5a6b";
+    let mut live = live();
+    live.prompted("Run the workers");
+
+    // A live `flsh_agent` card already reporting progress.
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": format!("flsh-agent:{uuid}"),
+        "name": "flsh_agent", "title": "First worker", "status": "in_progress",
+        "rawInput": {"flshAgent": true, "name": uuid, "model": "provider:model"}
+    })));
+    // A `delegate` call whose background subagent already spawned, waiting for its first event.
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "delegate-spawned",
+        "title": "delegate: Delegating: Second worker...\nName: worker-b",
+        "status": "in_progress"
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "delegate-spawned",
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "Agent spawned: worker-b (a1b2c3d4)"}}]
+    })));
+    // An in-flight `delegate` call that has not spawned anything yet.
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "delegate-pending",
+        "title": "delegate: Delegating: Third worker...\nName: worker-c",
+        "status": "in_progress"
+    })));
+    assert_eq!(live.info.state.subagents, 3);
+
+    live.close_interrupted_subagents();
+
+    assert_eq!(live.info.state.subagents, 2);
+    let (entries, _) = live.transcript(10);
+    assert!(
+        entries[1].text.starts_with("First worker [in_progress]"),
+        "{}",
+        entries[1].text
+    );
+    assert!(
+        entries[2].text.contains("[in_progress]"),
+        "{}",
+        entries[2].text
+    );
+    assert!(entries[3].text.contains("[failed]"), "{}", entries[3].text);
+
+    // Without an unspawned call, cancelling does not flag orphaned subagents either.
+    let mut running_only = live_flsh_only(uuid);
+    running_only.close_interrupted_subagents();
+    assert_eq!(running_only.info.state.subagents, 1);
+    assert!(!running_only.orphaned_subagents);
+}
+
+fn live_flsh_only(uuid: &str) -> Live {
+    let mut live = live();
+    live.prompted("Run one worker");
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": format!("flsh-agent:{uuid}"),
+        "name": "flsh_agent", "title": "Worker", "status": "in_progress",
+        "rawInput": {"flshAgent": true, "name": uuid}
+    })));
+    live
+}
+
+#[test]
 fn an_unmatched_flsh_agent_card_mid_thought_or_reply_does_not_split_it() {
     let mut live = live();
     live.prompted("Check");
