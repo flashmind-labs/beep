@@ -2,6 +2,20 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.3] - 2026-12-05
+
+### Added
+
+- Node: OpenRouter vendor wildcard quantization rules (`openrouter:vendor/*`) write to `flsh` config and expand across matching OpenRouter models in `pi` (`models.json`) (#1385).
+
+### Fixed
+
+- In flsh sessions, a background subagent's card no longer arrives mid-reply as a second entry that cuts a streaming message or table in two. It reuses the `delegate` call that started it and keeps the subagent's chosen name.
+
+### Performance
+
+- Linux node: watch only write and structural inotify events instead of `IN_OPEN`, stopping read-driven inotify queue overflows, repeated full sync scans, and excessive sync snapshot traffic to desktop clients.
+
 ## [0.9.2] - 2026-12-05
 
 ### Added

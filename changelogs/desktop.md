@@ -7,6 +7,25 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.2] - 2026-12-05
+
+### Added
+
+- A Routines page in each project and under Settings lists every routine of your chats with its schedule, machine, next run and prompt, opens its chat and cancels it. On macOS, Windows, Linux and phones.
+- Chats that run on a schedule show a small loop next to their title in every list and on the board.
+- Desktop: Added "Allow unknown for vendors" under OpenRouter routing (`openrouter:vendor/*` rules) and redesigned `Per model` rows as stacked cards in flsh and pi settings (#1385).
+- A subagent card in a pi or flsh session opens the subagent's own conversation.
+- Desktop: Filter the Projects overview by Today to focus on active sessions and projects from today (#1383).
+
+### Fixed
+
+- Desktop: In the project composer and the new session form, the file count sits above a picture landing in the field instead of beside it (#1379).
+- Desktop: Copying selected text from a code block, inline code or plain prose in an agent reply keeps underscores, backslashes and line breaks intact instead of Markdown-escaping them.
+
+### Performance
+
+- macOS, Windows, and Linux desktop: cut idle battery and CPU usage by moving spinner and live-thinking animations to GPU-composited opacity, keeping sidebar project paintings still after drawing, slowing pixel-art horizon beats, pausing animations and 1 s clocks when a window loses focus, pacing repeated sync view renders, dropping redundant raw sync IPC emits, and debouncing view cache writes to 15 s.
+
 ## [0.11.1] - 2026-12-05
 
 ### Changed
