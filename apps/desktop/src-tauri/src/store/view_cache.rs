@@ -23,7 +23,7 @@ use tauri::State;
 const FORMAT: u32 = 1;
 /// How long a changed view waits for the file, so a burst of changes, such
 /// as a streaming session's, writes it once.
-const WRITE_AFTER: Duration = Duration::from_secs(2);
+const WRITE_AFTER: Duration = Duration::from_secs(15);
 
 /// One view the window draws from the mesh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

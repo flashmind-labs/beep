@@ -6,7 +6,7 @@ use crate::fleet::outbox::{WindowOutbox, controller_topic};
 use crate::fleet::{
     Fleet, agents as direct,
     session_mirror::SessionMirror,
-    view_signal::{Change, Update, moving, ring},
+    view_signal::{Change, Update, ring},
 };
 use beep_mesh::{Heard, Snapshots};
 use beep_proto::node::{
@@ -193,7 +193,9 @@ async fn connect(app: &AppHandle, fleet: &Fleet, machine: EndpointId, topic: &To
                             }
                         } else if !initial || snapshot.topic.name() == "agents" { invalidate(app, machine, &snapshot.topic, Some(&snapshot.value)); }
                         if !initial && snapshot.topic.name() == "sync" {
-                            ring(app, Change::Sync { moving: moving(&snapshot.value) });
+                            // Node sync snapshots (scanning, transferring, settling) can arrive
+                            // many times a second across machines: pace them like local sync.
+                            ring(app, Change::Sync { moving: true });
                         } else if !initial && snapshot.topic.name() != "agents" && (machine == fleet.me || matches!(snapshot.topic.name(), "agent" | "processes" | "terminals" | "moves" | events::MOVE_PROGRESS_TOPIC)) {
                             // "agents" draws when `invalidate` changes the mirror's rows, which Home follows.
                             ring(app, Change::Sessions(snapshot.topic.clone()));
@@ -207,7 +209,8 @@ async fn connect(app: &AppHandle, fleet: &Fleet, machine: EndpointId, topic: &To
                         if matches!(snapshot.topic.name(), "terminal-output" | "process-output") && snapshot.topic.key().is_some() {
                             // The windows get the screen as the view the command gives.
                             ring(app, Change::OutputPushed { machine, topic: snapshot.topic.clone(), value: snapshot.value.clone() });
-                        } else if (machine != fleet.me || !controller_topic(&snapshot.topic))
+                        } else if snapshot.topic.name() != "sync"
+                            && (machine != fleet.me || !controller_topic(&snapshot.topic))
                             && watched::read_sent(&app.state::<WindowOutbox>().wants, |wants| wants.node_wanted(machine, &snapshot.topic)) {
                             let data = serde_json::to_value(&snapshot.value).ok();
                             let update = Update { machine_id: machine.to_string(), revision: snapshot.revision, query: snapshot.query, initial, data, topic: snapshot.topic.clone(), seq: 0 };
@@ -238,7 +241,7 @@ async fn connect(app: &AppHandle, fleet: &Fleet, machine: EndpointId, topic: &To
                             ring(app, Change::Failed { topic: topic.clone(), reason: reason.clone() });
                         }
 
-                        if (machine != fleet.me || !controller_topic(&topic)) && watched::read_sent(&app.state::<WindowOutbox>().wants, |wants| wants.node_wanted(machine, &topic)) {
+                        if topic.name() != "sync" && (machine != fleet.me || !controller_topic(&topic)) && watched::read_sent(&app.state::<WindowOutbox>().wants, |wants| wants.node_wanted(machine, &topic)) {
                             app.state::<WindowOutbox>().dispatch_node(Update { machine_id: machine.to_string(), revision, query, initial: false, data: Some(serde_json::json!({ "error": reason })), topic, seq: 0 });
                         }
                     },

@@ -1,7 +1,7 @@
 // Shared command-center building blocks. Each one draws the exact markup the
 // views wrote by hand (`cc-sec`, `cc-panel cc-empty`, `cc-line`, `chip`,
 // `dspin`), so a view can switch to it without a visible change.
-import { Children, cloneElement, isValidElement, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref, type SyntheticEvent } from "react";
+import { Children, cloneElement, isValidElement, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref, type SyntheticEvent } from "react";
 import parse from "html-react-parser";
 import { copy } from "./clipboard.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -148,24 +148,16 @@ export function ProgressBar({ pct, label }: { pct: number; label: string }) {
 
 /// A progress indicator: the 4x4 Neural Spark dot-matrix (`dspin`, or with `dot`
 /// the smaller `drun` for background work). A `label` makes it an image screen
-/// readers announce. It starts at the page clock's point in the cycle so one
-/// drawn again continues where the last left off instead of starting over.
+/// readers announce.
 export function Spinner({ dot = false, className, label, title }: { dot?: boolean; className?: string; label?: string; title?: string }) {
-  const [style] = useState(matrixPhase);
-  return <span className={`${dot ? "drun" : "dspin"}${className ? ` ${className}` : ""}`} style={style} role={label ? "img" : undefined} aria-label={label} title={title}><DotMatrix size="sm" synced /></span>;
+  return <span className={`${dot ? "drun" : "dspin"}${className ? ` ${className}` : ""}`} role={label ? "img" : undefined} aria-label={label} title={title}><DotMatrix size="sm" /></span>;
 }
 
-type MatrixStyle = CSSProperties & { "--mx-t"?: string; "--p"?: string };
-interface MatrixCell { key: number; x: number; y: number; cls: string; delay: MatrixStyle | undefined }
+interface MatrixCell { key: number; x: number; y: number; cls: string }
 
-/// One cycle of `dspark` in style.css.
-const MATRIX_MS = 1600;
-
-/// How far into the cycle every dot-matrix is now, as a negative offset shared by its cells.
-const matrixPhase = (): MatrixStyle => ({ "--mx-t": `${-Math.round(performance.now() % MATRIX_MS)}ms` });
-
-/// Builds a grid of rounded dot-matrix cells where two braided spark paths fire
-/// with phosphor decay and adjacent cells catch a softer halo.
+/// Builds a static grid of rounded dot-matrix cells along two braided spark paths.
+/// The enclosing composited layer pulses smoothly on the GPU so SVG cells never
+/// trigger main-thread style resolution or software repaints.
 function buildMatrix(grid: number, paths: readonly (readonly (readonly [number, number])[])[], offset: number): readonly MatrixCell[] {
   const stepOf = new Map<number, number>();
   paths.forEach((path, pathIndex) => {
@@ -182,7 +174,7 @@ function buildMatrix(grid: number, paths: readonly (readonly (readonly [number, 
       const direct = stepOf.get(idx);
       if (direct !== undefined) {
         const lit = direct < 0.28;
-        cells.push({ key: idx, x: x * 4, y: y * 4, cls: lit ? "hi lit" : "hi", delay: { "--p": `${-Math.round(direct * MATRIX_MS)}ms` } });
+        cells.push({ key: idx, x: x * 4, y: y * 4, cls: lit ? "lit" : "mid" });
         continue;
       }
 
@@ -196,9 +188,9 @@ function buildMatrix(grid: number, paths: readonly (readonly (readonly [number, 
       }
       if (near !== undefined) {
         const phase = (near + 0.04) % 1;
-        cells.push({ key: idx, x: x * 4, y: y * 4, cls: phase < 0.25 ? "lo mid" : "lo", delay: { "--p": `${-Math.round(phase * MATRIX_MS)}ms` } });
+        cells.push({ key: idx, x: x * 4, y: y * 4, cls: phase < 0.25 ? "mid" : "off" });
       } else {
-        cells.push({ key: idx, x: x * 4, y: y * 4, cls: "off", delay: undefined });
+        cells.push({ key: idx, x: x * 4, y: y * 4, cls: "off" });
       }
     }
   }
@@ -218,14 +210,13 @@ const MATRIX_4 = buildMatrix(4, [
 ], 4);
 
 /// Inline Neural Spark dot-matrix: `md` (7x7) for live thinking/activity lines,
-/// or `sm` (4x4) inside `Spinner`. Pure SVG + CSS keyframes so hidden windows
-/// and Reduce Motion stop it with no timers.
-export function DotMatrix({ size = "md", synced = false }: { size?: "sm" | "md"; synced?: boolean }) {
-  const [style] = useState(() => synced ? undefined : matrixPhase());
+/// or `sm` (4x4) inside `Spinner`. Pure SVG with GPU-composited opacity pulse
+/// so hidden/unfocused windows and Reduce Motion stop it with no timers.
+export function DotMatrix({ size = "md" }: { size?: "sm" | "md"; synced?: boolean }) {
   const cells = size === "sm" ? MATRIX_4 : MATRIX_7;
   const box = size === "sm" ? "0 0 15 15" : "0 0 27 27";
-  return <svg className={`dmx ${size}`} viewBox={box} style={style} aria-hidden="true">
-    {cells.map(cell => <rect key={cell.key} x={cell.x} y={cell.y} width="3" height="3" rx="0.9" className={cell.cls} style={cell.delay} />)}
+  return <svg className={`dmx ${size}`} viewBox={box} aria-hidden="true">
+    {cells.map(cell => <rect key={cell.key} x={cell.x} y={cell.y} width="3" height="3" rx="0.9" className={cell.cls} />)}
   </svg>;
 }
 

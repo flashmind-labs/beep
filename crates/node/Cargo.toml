@@ -195,7 +195,7 @@ http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, features = ["client", "server", "http1"], optional = true }
 hyper-util = { workspace = true, features = ["tokio"], optional = true }
 libc = { workspace = true, optional = true }
-rustix = { workspace = true, features = ["fs", "process"], optional = true }
+rustix = { workspace = true, features = ["event", "fs", "pipe", "process"], optional = true }
 
 # idb_companion listens on a Unix socket.
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -7,8 +7,10 @@
 let windowHidden: boolean | null = null;
 let nativeHidden: boolean | null = null;
 let paneOff = false;
+let focused = typeof document === "undefined" || (document.hasFocus?.() ?? true);
 let lastEvent = "initial";
 const told: (() => void)[] = [];
+const focusTold: (() => void)[] = [];
 
 /// Native events and interaction take precedence over WebKit's visibility
 /// and focus, which can both stay stale. Before either, use the page's state.
@@ -25,6 +27,26 @@ export const visibilitySnapshot = () => ({
   windowHidden, nativeHidden, paneOff, visibility: document.visibilityState,
   focused: !!document.hasFocus?.(), pageShown: pageShown(), paneShown: paneShown(), lastEvent,
 });
+
+/// Whether this window currently has focus. Background windows pause
+/// ambient animations and 1 s clocks even when partly visible on screen.
+export const windowFocused = () => focused;
+
+/// Runs `fn` each time this window gains or loses focus. Returns a callback that stops listening.
+export function onFocusChange(fn: (focused: boolean) => void): () => void {
+  let was = focused;
+  const listener = () => {
+    const is = focused;
+    if (is !== was) { was = is; fn(is); }
+  };
+  focusTold.push(listener);
+  return () => {
+    const at = focusTold.indexOf(listener);
+    if (at >= 0) focusTold.splice(at, 1);
+  };
+}
+
+const focusChanged = () => { for (const fn of focusTold) fn(); };
 
 /// Runs `fn` each time the window shows or hides, or with `pane` each
 /// time `paneShown()` changes. Returns a callback that stops listening.
@@ -146,6 +168,12 @@ export function setPaneShown(on: boolean) {
   changed();
 }
 
+function setFocused(on: boolean) {
+  if (focused === on) return;
+  focused = on;
+  focusChanged();
+}
+
 function setHidden(hidden: boolean, event: string) {
   lastEvent = event;
   if (windowHidden === hidden) return;
@@ -160,18 +188,22 @@ if (typeof window !== "undefined") {
   const own = window.__TAURI__?.webviewWindow?.getCurrentWebviewWindow?.();
   if (own) {
     for (const [name, hidden] of [["center-hidden", true], ["center-shown", false], ["bar-hidden", true], ["bar-shown", false]] as const) {
-      void own.listen(name, () => { nativeHidden = hidden; setHidden(hidden, name); });
+      void own.listen(name, () => { nativeHidden = hidden; setHidden(hidden, name); if (hidden) setFocused(false); });
     }
   }
 
   document.addEventListener("visibilitychange", () => { lastEvent = "visibilitychange"; changed(); });
-  // Focus, a key or a click means the window is on screen.
-  for (const name of ["focus", "keydown", "pointerdown"]) window.addEventListener?.(name, () => { setHidden(false, name); changed(); }, true);
+  // Focus, a key or a click means the window is on screen and active.
+  for (const name of ["focus", "keydown", "pointerdown"]) window.addEventListener?.(name, () => { setFocused(true); setHidden(false, name); changed(); }, true);
+  window.addEventListener?.("blur", () => { setFocused(false); }, true);
 
-  // Spinners stop while the window is hidden (style.css). Test pages may have no root.
+  // Spinners stop while the window is hidden or unfocused (style.css). Test pages may have no root.
   const mark = () => document.documentElement?.toggleAttribute?.("data-hidden", !pageShown());
+  const markFocus = () => document.documentElement?.toggleAttribute?.("data-unfocused", !focused);
   told.push(mark);
+  focusTold.push(markFocus);
   mark();
+  markFocus();
 }
 
 /// Resolves at the next call of one of `listeners`, or after `ms`: for a page that looks for a row

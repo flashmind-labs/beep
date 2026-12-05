@@ -17,7 +17,7 @@ Object.assign(globalThis, {
   },
 });
 
-const { pageShown, paneShown, onShownChange, setPaneShown, visibilitySnapshot } = await import("../src/ui/active.ts");
+const { pageShown, paneShown, windowFocused, onFocusChange, onShownChange, setPaneShown, visibilitySnapshot } = await import("../src/ui/active.ts");
 
 test("native show and hide events override stale WebKit visibility and focus", () => {
   const changes: boolean[] = [];
@@ -93,6 +93,21 @@ test("ambient runs once per wait, runs at once when urgent, and waits while hidd
   native.get("center-shown")!();
   t.mock.timers.tick(0);
   assert.equal(runs, 4, "a hidden window catches up when it shows");
+});
+
+test("focus and blur update windowFocused and notify listeners", () => {
+  const seen: boolean[] = [];
+  const off = onFocusChange(on => seen.push(on));
+  events.dispatchEvent(new Event("focus"));
+  assert.equal(windowFocused(), true);
+  events.dispatchEvent(new Event("blur"));
+  assert.equal(windowFocused(), false);
+  events.dispatchEvent(new Event("pointerdown"));
+  assert.equal(windowFocused(), true);
+  native.get("center-hidden")!();
+  assert.equal(windowFocused(), false);
+  off();
+  assert.deepEqual(seen, [true, false, true, false]);
 });
 
 test("latest gives only the newest read its answer or error", async () => {

@@ -1,5 +1,4 @@
 use super::*;
-use crate::fleet::view_signal::moving;
 use serde_json::Value;
 
 #[test]
@@ -28,24 +27,19 @@ fn failed_views_replace_values_and_successful_null_is_still_a_value() {
 }
 
 #[test]
-fn only_a_status_with_files_in_transit_is_moving() {
-    use beep_proto::node::{
-        events::Value,
-        sync::{Progress, ProjectStatus, Reply},
-    };
+fn frequent_changes_coalesce_within_gap_while_immediate_changes_run_now() {
+    let mut pace = DrawPace::default();
+    let start = Instant::now();
+    assert_eq!(pace.next(start, SYNC_GAP, true), Pace::Now);
+    pace.drawn = Some(start);
 
-    let status = |progress| {
-        Value::Sync(Box::new(Reply::Status {
-            projects: vec![ProjectStatus {
-                name: "acme/widget".into(),
-                progress,
-                ..ProjectStatus::default()
-            }],
-        }))
-    };
-    assert!(moving(&status(Some(Progress::default()))));
-    assert!(!moving(&status(None)));
-    assert!(!moving(&Value::Missing));
+    let soon = start + Duration::from_millis(200);
+    assert_eq!(pace.next(soon, SYNC_GAP, true), Pace::At(start + SYNC_GAP));
+    assert_eq!(pace.next(soon, SYNC_GAP, true), Pace::Waiting);
+    assert_eq!(pace.next(soon, SYNC_GAP, false), Pace::Now);
+
+    pace.waiting = false;
+    assert_eq!(pace.next(start + SYNC_GAP, SYNC_GAP, true), Pace::Now);
 }
 
 #[test]

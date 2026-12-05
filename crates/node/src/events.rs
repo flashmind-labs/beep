@@ -20,6 +20,8 @@ pub(crate) const HEARTBEAT: Duration = Duration::from_secs(15);
 pub(crate) mod exits;
 #[cfg(feature = "host")]
 pub(crate) mod paths;
+#[cfg(feature = "host")]
+pub(crate) mod watch;
 const SIGNAL_CAPACITY: usize = 1024;
 const MAX_PLUGIN_TOPICS: usize = 128;
 const MAX_PLUGIN_STATE: usize = 1024 * 1024;

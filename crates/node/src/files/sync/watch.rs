@@ -3,9 +3,9 @@
 //! retain changed paths; overflow and errors request reconciliation.
 
 use super::{gitdir, rules::Rules};
-use crate::{lock, read_lock};
+use crate::{events::watch::FileWatcher, lock, read_lock};
 use notify::{
-    Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _,
+    Event, EventKind, RecursiveMode,
     event::{AccessKind, AccessMode},
 };
 use std::{
@@ -201,7 +201,7 @@ struct Watched {
 
 struct Inner {
     /// `None` when no watcher could be made; every project rescans then.
-    watcher: Option<RecommendedWatcher>,
+    watcher: Option<FileWatcher>,
     budget: Option<Budget>,
     /// Counts other programs' watches again; none in tests.
     recount: Option<fn() -> u64>,
@@ -286,7 +286,7 @@ impl Watcher {
     pub(super) fn with_budget(budget: Option<Budget>, recount: Option<fn() -> u64>) -> Self {
         let routes: Arc<Mutex<HashMap<Key, Route>>> = Arc::default();
         let events = routes.clone();
-        let watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+        let watcher = FileWatcher::new(true, move |event: notify::Result<Event>| {
             crate::events::paths::counted("sync", &event);
 
             match event {

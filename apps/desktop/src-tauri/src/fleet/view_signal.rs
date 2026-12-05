@@ -261,11 +261,3 @@ impl View {
         }
     }
 }
-
-/// Whether a sync snapshot shows files in transit on that machine.
-pub(crate) fn moving(value: &beep_proto::node::events::Value) -> bool {
-    use beep_proto::node::{events::Value, sync::Reply};
-
-    matches!(value, Value::Sync(reply) if matches!(reply.as_ref(),
-        Reply::Status { projects } if projects.iter().any(|project| project.progress.is_some())))
-}

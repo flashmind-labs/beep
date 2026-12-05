@@ -72,13 +72,12 @@ kbd { font-family: var(--body); font-size: 11px; line-height: 16px; min-width: 1
 .dmx rect { fill: var(--accent); opacity: .15 }
 .dmx rect.lit { opacity: .85 }
 .dmx rect.mid { opacity: .4 }
-/* Stepped on its own layer so SVG cells never repaint the enclosing pane at 120 Hz. */
-.dmx rect.hi { animation: dspark 1.6s steps(20) infinite; animation-delay: calc(var(--mx-t, 0ms) + var(--p, 0ms)) }
-.dmx rect.lo { animation: dspark-lo 1.6s steps(20) infinite; animation-delay: calc(var(--mx-t, 0ms) + var(--p, 0ms)) }
-@keyframes dspark { 0% { opacity: .15 } 8% { opacity: 1 } 24% { opacity: .55 } 46% { opacity: .2 } 100% { opacity: .15 } }
-@keyframes dspark-lo { 0% { opacity: .15 } 10% { opacity: .48 } 32% { opacity: .22 } 100% { opacity: .15 } }
-/* Hidden windows and concealed panels keep nothing moving (ui/active.ts sets data-hidden). */
-:is(:root[data-hidden], [inert], .cwin.rail-on:not(.side-over) > .cc-side, .cwin:not(.rail-on) > .cc-rail) :is(.dmx rect, .dthink.live .lb, .dict-dots i, .dict-status .dot) { animation-play-state: paused }
+/* Smooth opacity pulse on the promoted layer itself so CoreAnimation runs it
+   on the GPU without waking WebContent or software-repainting SVG rects. */
+.dspin, .drun, .dmx.md { animation: dspark 1.8s var(--ease-in-out) infinite }
+@keyframes dspark { 0%, 100% { opacity: .42 } 50% { opacity: 1 } }
+/* Hidden/unfocused windows and concealed panels keep nothing moving (ui/active.ts sets data-hidden / data-unfocused). */
+:is(:root[data-hidden], :root[data-unfocused], [inert], .cwin.rail-on:not(.side-over) > .cc-side, .cwin:not(.rail-on) > .cc-rail) :is(.dspin, .drun, .dmx.md, .dthink.live .lb, .dict-dots i, .dict-status .dot) { animation-play-state: paused }
 /* A Mermaid block not yet drawn announces itself to chat/diagrams.ts as it shows. */
 /* Found even with Reduce motion on, which removes every other animation. */
 pre:not([data-diagram]) > code.language-mermaid { animation: diagram-found 1ms !important }
@@ -145,7 +144,7 @@ pre:not([data-diagram]) > code.language-mermaid { animation: diagram-found 1ms !
 /* Cut spatial travel and infinite loops under Reduce Motion while keeping opacity and color fades. */
 @media (prefers-reduced-motion: reduce) {
   :is(.dropdown-popover, .dict-popover, .cc-menu, .agctx, .agc-pick, .agc-menu, .us-pop, .nt-pop, .agwtm, .tlg-pop) { animation: dover var(--dur-press) var(--ease-out) }
-  :is(.dmx rect, .dthink.live .lb, .agc-word, .agc-pick.steps .agc-list, .dict-dots i, .dict-status .dot) { animation: none !important }
+  :is(.dspin, .drun, .dmx.md, .dthink.live .lb, .agc-word, .agc-pick.steps .agc-list, .dict-dots i, .dict-status .dot) { animation: none !important }
   :is(.cc-menu-sw::after, .dswitch::after, .dtrun .bd, .dtrun .cv, .dthink .bd, .dthink .cv, .dcoderen.mf .mf-car, .dcoderturn button.hd svg, .agpload i, .agupbar > span) { transition: none !important }
 }
 
@@ -677,12 +676,12 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
   :is(.dcoderen.agent.md, .res.md) pre.dcode:hover .dcopy { opacity: 1 }
 }
 .dthink .lb { flex: none; font-size: 12.5px; color: var(--muted) }
-/* One light passes over the whole dim line, however long it is, in 15 frames a
-   second: it reads as a sweep and repaints a quarter as often. */
-.dthink.live .lb { color: transparent; background: linear-gradient(90deg, var(--muted) 35%, var(--fg) 50%, var(--muted) 65%) 100% 0 / 300% 100% no-repeat; -webkit-background-clip: text; background-clip: text; animation: dthinksweep 2.4s steps(36) infinite; contain: paint; transform: translateZ(0) }
-@keyframes dthinksweep { to { background-position: 0 0 } }
+/* GPU-composited opacity pulse on its own layer so live status text never
+   triggers software background-position repaints on the main thread. */
+.dthink.live .lb { color: var(--fg); animation: dthinksweep 2.4s var(--ease-in-out) infinite; contain: paint; transform: translateZ(0) }
+@keyframes dthinksweep { 0%, 100% { opacity: .48 } 50% { opacity: .95 } }
 .dlive { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 4px 0; font-size: 12.5px }
-.dlive .since { flex: none; color: var(--dim); font-variant-numeric: tabular-nums }
+.dlive .since { flex: none; display: inline-block; min-width: 5ch; color: var(--dim); font-variant-numeric: tabular-nums; contain: layout style paint }
 .dlive .lb { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .dthink .cv { display: grid; flex: none; color: var(--dim); transition: transform var(--dur-move) var(--ease-out) }
 .dthink .cv svg { width: 12px; height: 12px }

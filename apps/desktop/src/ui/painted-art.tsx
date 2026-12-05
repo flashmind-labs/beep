@@ -19,7 +19,7 @@
 // its mist drifts, its stars twinkle and its red signal lights blink. The dawn haze lies behind
 // lists and stays still, and with Reduce motion on every scene is drawn finished and still.
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { onShownChange, pageShown } from "./active.ts";
+import { onFocusChange, onShownChange, pageShown, windowFocused } from "./active.ts";
 import harbor from "./scenes/harbor.svg";
 import haystacks from "./scenes/haystacks.svg";
 import haze from "./scenes/haze.svg";
@@ -64,9 +64,9 @@ function projectHash(project: string): number {
 }
 
 /// A project's own painting, one of the scenes picked by its name, so projects differ and each
-/// keeps the same one.
+/// keeps the same one. Painted once in the rail and kept still so session windows stay idle.
 export function ProjectArt({ project }: { project: string }) {
-  return <PaintedArt key={project} scene={PROJECT_SCENES[projectHash(project) % PROJECT_SCENES.length]} />;
+  return <PaintedArt key={project} scene={PROJECT_SCENES[projectHash(project) % PROJECT_SCENES.length]} staticAfterPaint />;
 }
 
 /// A project board's pixel-art horizon floor, picked by its name so each project keeps its own scene.
@@ -121,7 +121,7 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
 /// screen or after a resize, goes on from there instead of starting over.
 const began = new Map<Scene, number>();
 
-function PaintedArt({ scene }: { scene: Scene }) {
+function PaintedArt({ scene, staticAfterPaint = false }: { scene: Scene; staticAfterPaint?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const target = canvas.current;
@@ -131,7 +131,7 @@ function PaintedArt({ scene }: { scene: Scene }) {
     // `picture` is the scene's SVG drawn at the canvas's size; nothing is painted before it.
     let strokes: Stroke[] = [], last = 0, life: Life | null = null, glLife: GlLife | null = null, picture: Picture | null = null, gone = false;
     const still = reducedMotion();
-    const alive = !still && scene !== "haze";
+    const alive = !still && scene !== "haze" && !staticAfterPaint;
     const glView = alive ? initGl(target) : null;
     const stage = glView ? document.createElement("canvas") : target;
     const loop = sceneLoop(target, alive, now => {
@@ -196,15 +196,15 @@ function reducedMotion() {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-/// What a scene asks for after a frame: the next display frame while it paints, a beat later while
-/// it lives, or nothing.
-type Next = "paint" | "beat" | "rest";
+/// What a scene asks for after a frame: the next display frame while it paints, a short meteor
+/// step, a beat later while it lives, or nothing.
+type Next = "paint" | "meteor" | "beat" | "rest";
 
 /// Runs a scene's frames on its canvas. It paints while the page shows it. A living scene beats on
 /// a timer, so the page wakes once a beat instead of on every display frame, and only while it is
 /// on screen in a focused window.
 function sceneLoop(target: HTMLCanvasElement, alive: boolean, step: (now: number) => Next) {
-  let frame = 0, timer = 0, seen = false, focused = true, living = false;
+  let frame = 0, timer = 0, seen = false, focused = windowFocused(), living = false;
   const concealed = () => !pageShown() || !!target.closest("[inert], [hidden]");
   const mayBeat = () => seen && focused && !concealed();
   const stop = () => {
@@ -213,17 +213,17 @@ function sceneLoop(target: HTMLCanvasElement, alive: boolean, step: (now: number
   };
   const run = (now: number) => {
     frame = 0;
-    if (living && !mayBeat()) return;
+    if (!focused || (living && !mayBeat())) return;
     const next = step(now);
-    living = next === "beat";
+    living = next === "beat" || next === "meteor";
 
-    if (next === "paint" && !concealed()) frame = requestAnimationFrame(run);
-    else if (living && mayBeat()) timer = window.setTimeout(wake, BEAT_MS);
+    if (next === "paint" && focused && !concealed()) frame = requestAnimationFrame(run);
+    else if (living && mayBeat()) timer = window.setTimeout(wake, next === "meteor" ? METEOR_FRAME_MS : BEAT_MS);
   };
   function wake() {
     window.clearTimeout(timer);
     timer = 0;
-    if (!frame && (living ? mayBeat() : !concealed())) frame = requestAnimationFrame(run);
+    if (!frame && focused && (living ? mayBeat() : !concealed())) frame = requestAnimationFrame(run);
   }
   const rest = () => { if (living) stop(); };
 
@@ -235,8 +235,7 @@ function sceneLoop(target: HTMLCanvasElement, alive: boolean, step: (now: number
     else rest();
   }, { threshold: [0, 0.001] }) : null;
   seen = watch === null;
-  const onFocus = () => { focused = true; wake(); };
-  const onBlur = () => { focused = false; rest(); };
+  const unwatchFocus = onFocusChange(on => { focused = on; if (on) wake(); else stop(); });
   const unwatchShown = onShownChange(shown => { if (shown) wake(); else stop(); });
   // Rail and sidebar hide via `inert` / `visibility: hidden` without unmounting; pause while concealed.
   const parent = target.parentElement;
@@ -247,8 +246,6 @@ function sceneLoop(target: HTMLCanvasElement, alive: boolean, step: (now: number
   if (parent) attrs?.observe(parent, { attributes: true, attributeFilter: ["inert", "hidden"] });
   if (alive) {
     watch?.observe(target);
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("blur", onBlur);
   }
 
   return {
@@ -262,9 +259,8 @@ function sceneLoop(target: HTMLCanvasElement, alive: boolean, step: (now: number
     dispose() {
       watch?.disconnect();
       attrs?.disconnect();
+      unwatchFocus();
       unwatchShown();
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("blur", onBlur);
       stop();
     },
   };
@@ -274,7 +270,7 @@ function sceneLoop(target: HTMLCanvasElement, alive: boolean, step: (now: number
 const PLAY_MS: Record<Scene, number> = { sunrise: 9000, haze: 2600, wanderer: 4200, haystacks: 4200, lilies: 4200, parliament: 4200 }, FRAME_MS = 33;
 /// A living painting: the time between two beats, the share of its pixels that take a new light at
 /// each, the longest run that changes together and how far its light moves either way.
-const BEAT_MS = 250, BEAT_SHARE = 0.03, RUN = 4, SWING = 0.13;
+const BEAT_MS = 1000, METEOR_FRAME_MS = 100, BEAT_SHARE = 0.03, RUN = 4, SWING = 0.13;
 /// How far a row sways to either side, in painted pixels: everywhere, and at the near edge of water
 /// and open ground, where the waves are widest.
 const SWAY = 1.1, SWAY_NEAR = 3;
@@ -871,7 +867,7 @@ function liveFrame(context: CanvasRenderingContext2D, art: HorizonPixels, life: 
     context.fillStyle = `rgba(220, 226, 240, ${(1 - k / METEOR_TAIL) * Math.max(0, Math.min(1, (METEOR_MS - age) / 400))})`;
     context.fillRect(x, y, 1, 1);
   }
-  if (age < METEOR_MS) return "paint";
+  if (age < METEOR_MS) return "meteor";
 
   life.meteor = null;
   life.nextMeteor = now + 12_000 + Math.random() * 18_000;

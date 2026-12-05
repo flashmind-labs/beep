@@ -6,7 +6,7 @@ import { duration } from "../../ui/format.ts";
 import { clock } from "../../ui/format.ts";
 import { Icon } from "../../ui/icons.tsx";
 import { Spinner } from "../../ui/kit.tsx";
-import { onShownChange, paneShown } from "../../ui/active.ts";
+import { onFocusChange, onShownChange, paneShown, windowFocused } from "../../ui/active.ts";
 
 export interface TurnHeading {
   kind: "heading";
@@ -84,7 +84,7 @@ function placeClock(el: HTMLElement | null) {
   return () => { placed.delete(el); };
 }
 
-const shownClock = () => clocks.size > 0 && paneShown() && [...placed].some(el => el.isConnected);
+const shownClock = () => clocks.size > 0 && paneShown() && windowFocused() && [...placed].some(el => el.isConnected);
 
 /// Starts the clocks' timer when one shows. Clocks stopped while away, as in a kept log put
 /// back, show the time at once.
@@ -107,12 +107,15 @@ function nextSecond() {
   for (const listener of clocks) listener();
 }
 
-onShownChange(shown => {
+const syncClocks = (active: boolean) => {
   const started = ticking === null;
   tickClocks();
-  // What was hidden catches up at once; a timer started now did so already.
-  if (shown && !(started && ticking !== null)) nextSecond();
-}, true);
+  // What was hidden or unfocused catches up at once; a timer started now did so already.
+  if (active && !(started && ticking !== null)) nextSecond();
+};
+
+onShownChange(syncClocks, true);
+onFocusChange(syncClocks);
 
 /// A recorded send time, never an estimate for undated history.
 export function EntryTime({ at }: { at: number | null }) {

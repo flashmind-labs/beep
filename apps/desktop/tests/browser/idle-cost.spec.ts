@@ -70,3 +70,18 @@ test("center-hidden stops paintings and infinite animations even when document.h
   expect(hidden.frames).toBe(0);
   expect(hidden.infinite).toBe(0);
 });
+
+test("blurring a window pauses infinite animations and paintings even while still on screen", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.addInitScript(countCallbacks);
+  await openDesktop(page);
+  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
+
+  await page.evaluate(() => { window.dispatchEvent(new Event("blur")); });
+  await page.waitForTimeout(300);
+  const unfocused = await idle(page, 2000);
+  test.info().annotations.push({ type: "idle-normal-motion-unfocused", description: JSON.stringify(unfocused) });
+
+  expect(unfocused.frames).toBe(0);
+  expect(unfocused.infinite).toBe(0);
+});

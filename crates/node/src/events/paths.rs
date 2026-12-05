@@ -4,8 +4,9 @@
 //! leaves out `UNWATCHED`: on a large checkout its build output alone took
 //! longer to watch than a reader waits.
 
+use super::watch::FileWatcher;
 use anyhow::{Context, Result, bail};
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{EventKind, RecursiveMode};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -76,7 +77,7 @@ struct Reader {
 }
 
 struct Inner {
-    watcher: RecommendedWatcher,
+    watcher: FileWatcher,
     state: Arc<State>,
     installed: BTreeMap<PathBuf, RecursiveMode>,
     /// The folders each recursive watch holds, one inotify watch each.
@@ -230,10 +231,9 @@ impl Shared {
             refresh,
         });
         let notified = state.clone();
-        let watcher = RecommendedWatcher::new(
-            move |event: notify::Result<notify::Event>| notified.notify(event),
-            notify::Config::default().with_follow_symlinks(false),
-        )?;
+        let watcher = FileWatcher::new(false, move |event: notify::Result<notify::Event>| {
+            notified.notify(event);
+        })?;
         let shared = Arc::new(Self {
             inner: Mutex::new(Inner {
                 watcher,
@@ -675,7 +675,7 @@ impl Inner {
 /// during the walk is left out; running out of inotify watches is an error.
 #[cfg(target_os = "linux")]
 fn watch_folders(
-    watcher: &mut RecommendedWatcher,
+    watcher: &mut FileWatcher,
     start: &Path,
     held: &mut std::collections::BTreeSet<PathBuf>,
 ) -> notify::Result<()> {
