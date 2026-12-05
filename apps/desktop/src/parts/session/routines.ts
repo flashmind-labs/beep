@@ -5,6 +5,7 @@ import { normalizeTopic } from "../../ui/topic-state.ts";
 import { TopicValues } from "../../ui/topic-values-state.ts";
 import { invoke } from "../../ui/tauri.ts";
 import { reason } from "../../ui/format.ts";
+import { MACHINES, machinesChanged } from "../../stores/machines/machine-store.ts";
 import { hasRoutine, parseRoutines, type RoutineView } from "../../stores/agentpane/routines-state.ts";
 
 /// The lists of the sessions seen lately, so one shows at once when its conversation opens again.
@@ -53,9 +54,23 @@ let byMachine: ReadonlyMap<string, RoutineView[]> = new Map();
 const watchers = new Set<() => void>();
 let unfollow: (() => void) | null = null;
 
+/// Forgets the routines of machines the fleet no longer lists.
+function dropGone() {
+  if (!MACHINES.list) return;
+
+  const here = new Set(MACHINES.list.map(machine => machine.id));
+  const kept = [...byMachine].filter(([id]) => here.has(id));
+  if (kept.length === byMachine.size) return;
+
+  byMachine = new Map(kept);
+  for (const watcher of watchers) watcher();
+}
+
 /// Follows the list while anything watches it: the first watcher subscribes, the last unsubscribes.
 function watchList(changed: () => void) {
   watchers.add(changed);
+  machinesChanged.add(dropGone);
+  dropGone();
   unfollow ??= subscribeEach(LIST_TOPIC, event => {
     // The topic's own update, not an answer to a query.
     if (event.query != null || normalizeTopic(event.topic) !== LIST_TOPIC) return;
@@ -69,6 +84,7 @@ function watchList(changed: () => void) {
   return () => {
     watchers.delete(changed);
     if (watchers.size) return;
+    machinesChanged.delete(dropGone);
     unfollow?.();
     unfollow = null;
   };

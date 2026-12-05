@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { EmptyPanel, Section } from "../../ui/kit.tsx";
-import { MACHINES } from "../../stores/machines/machine-store.ts";
-import { state } from "../../stores/center/state.ts";
+import { MACHINES, machinesChanged } from "../../stores/machines/machine-store.ts";
+import { homeDataChanged, state } from "../../stores/center/state.ts";
 import { routineRows, type RoutineRow, type RoutineView } from "../../stores/agentpane/routines-state.ts";
 import type { SessionRow } from "../../stores/project/projects-state.ts";
 import { RoutinesList } from "../../parts/session/routines-view.tsx";
@@ -16,8 +16,27 @@ export function routineRowsOf(byMachine: ReadonlyMap<string, readonly RoutineVie
   return routineRows(byMachine, [...sessions, ...homeSessions()], names, state.home?.projects ?? []);
 }
 
-/// `routineRowsOf` for a view: it draws again when a node pushes its routines.
+let homeVersion = 0;
+const homeWatchers = new Set<() => void>();
+const homeMoved = () => { homeVersion++; for (const watcher of homeWatchers) watcher(); };
+homeDataChanged.follow(homeMoved);
+
+/// Counts the changes of the chats, projects and machine names the rows are named from.
+function watchHome(changed: () => void) {
+  homeWatchers.add(changed);
+  machinesChanged.add(homeMoved);
+
+  return () => {
+    homeWatchers.delete(changed);
+    if (!homeWatchers.size) machinesChanged.delete(homeMoved);
+  };
+}
+
+/// `routineRowsOf` for a view: it draws again when a node pushes its routines, and when the chats,
+/// projects or machine names they are named from change.
 export function useRoutineRows(sessions: readonly SessionRow[] = []): RoutineRow[] {
+  useSyncExternalStore(watchHome, () => homeVersion);
+
   return routineRowsOf(useRoutineList(), sessions);
 }
 

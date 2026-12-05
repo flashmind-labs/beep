@@ -47,3 +47,31 @@ test("a chat with a routine shows the mark only once its node lists it", async (
   await page.evaluate(data => window.__navigation.publish("routine-list.*", null, data, "build-box"), push([]));
   await expect(page.locator(".cc-rmark")).toHaveCount(0);
 });
+
+const listed = (...machines: { id: string; name: string }[]) => ({ command: "list_machines", value: machines.map(machine => ({ ...machine, online: true })) });
+
+test("routines of a machine the fleet drops leave the chat marks", async ({ page }) => {
+  await openDesktop(page);
+  await page.evaluate(name => window.__navigation.open({ projects: { project: name } }), projectName);
+  await page.locator(".pj-strip button").filter({ hasText: "running" }).click();
+  const row = page.locator("#sec-project-agents .cc-line").filter({ hasText: "First notification" });
+  await page.evaluate(data => window.__navigation.notify("machines", [data]), listed({ id: "build-box", name: "Build box" }));
+  await page.evaluate(data => window.__navigation.publish("routine-list.*", null, data, "build-box"), push([routine("a1b2c3", "every 5h", "check", 1)]));
+  await expect(row.locator(".cc-rmark")).toHaveCount(1);
+
+  await page.evaluate(data => window.__navigation.notify("machines", [data]), listed({ id: "other-box", name: "Other box" }));
+  await expect(page.locator(".cc-rmark")).toHaveCount(0);
+});
+
+test("a routine row takes a machine's new name when the list changes", async ({ page }) => {
+  await openDesktop(page);
+  await page.evaluate(name => window.__navigation.open({ projects: { project: name } }), projectName);
+  await page.locator(".pj-strip button").filter({ hasText: "running" }).click();
+  await page.locator('.pj-list .pj-li[title="Routines"]').click();
+  await page.evaluate(data => window.__navigation.notify("machines", [data]), listed({ id: "build-box", name: "Build box" }));
+  await page.evaluate(data => window.__navigation.publish("routine-list.*", null, data, "build-box"), push([routine("a1b2c3", "every 5h", "check", 1)]));
+  await expect(page.locator(".cc-routines .cc-line")).toContainText("Build box");
+
+  await page.evaluate(data => window.__navigation.notify("machines", [data]), listed({ id: "build-box", name: "Renamed box" }));
+  await expect(page.locator(".cc-routines .cc-line")).toContainText("Renamed box");
+});
