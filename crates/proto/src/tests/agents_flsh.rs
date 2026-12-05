@@ -13,6 +13,7 @@ fn rule(name: &str, tokens: Option<u32>) -> FlshModelRule {
         },
         inherits_compaction: false,
         quantizations: None,
+        only: None,
     }
 }
 
@@ -138,6 +139,52 @@ fn bad_values_are_refused() {
         valid_wildcard.models[0].openrouter_vendor_wildcard(),
         Some("openai")
     );
+
+    let bad_provider = FlshSettings {
+        models: vec![FlshModelRule {
+            only: Some(vec!["google vertex".into()]),
+            ..rule("openrouter:anthropic/claude-opus-5.5", None)
+        }],
+        ..FlshSettings::default()
+    };
+    assert_eq!(bad_provider.check(), Err(FlshSettingsError::BadProvider));
+
+    let dup_provider = FlshSettings {
+        models: vec![FlshModelRule {
+            only: Some(vec![
+                "google-vertex/global".into(),
+                "Google-Vertex/Global".into(),
+            ]),
+            ..rule("openrouter:anthropic/claude-opus-5.5", None)
+        }],
+        ..FlshSettings::default()
+    };
+    assert!(matches!(
+        dup_provider.check(),
+        Err(FlshSettingsError::DuplicateProvider(_))
+    ));
+
+    let non_or_only = FlshSettings {
+        models: vec![FlshModelRule {
+            only: Some(vec!["google-vertex/global".into()]),
+            ..rule("anthropic:claude-opus-5.5", None)
+        }],
+        ..FlshSettings::default()
+    };
+    assert!(matches!(
+        non_or_only.check(),
+        Err(FlshSettingsError::NotOpenRouter(_))
+    ));
+
+    let valid_only = FlshSettings {
+        models: vec![FlshModelRule {
+            inherits_compaction: true,
+            only: Some(vec!["google-vertex/global".into()]),
+            ..rule("openrouter:anthropic/*", None)
+        }],
+        ..FlshSettings::default()
+    };
+    assert_eq!(valid_only.check(), Ok(()));
 }
 
 /// A rule a released desktop wrote, with only a model and its compaction,

@@ -9,6 +9,12 @@ test("flsh routing preserves edits and focus during save and reuses the panel on
   const { dom, close } = startDom(async (cmd, args) => {
     if (cmd === "flsh_settings_get") { reads++; return saved; }
     if (cmd === "flsh_settings_save") { submitted = args.settings; return new Promise<void>(resolve => { finish = resolve; }); }
+    if (cmd === "flsh_openrouter_model_providers") {
+      return [
+        { tag: "google-vertex/global", provider_name: "Google", quantization: "unknown", prompt_price: "0.000004", completion_price: "0.00002", cache_read_price: "0.0000002", status: 0 },
+        { tag: "amazon-bedrock", provider_name: "Amazon Bedrock", quantization: "unknown", prompt_price: "0.000004", completion_price: "0.00002", cache_read_price: "0.0000002", status: 0 },
+      ];
+    }
     return null;
   });
   const { act, render, fireEvent, waitFor, cleanup, within } = await import("@testing-library/react");
@@ -50,8 +56,11 @@ test("flsh routing preserves edits and focus during save and reuses the panel on
     fireEvent.change(pi.getByLabelText("Model 1"), { target: { value: "openrouter:vendor/fp4-only" } });
     fireEvent.click(within(pi.getByRole("group", { name: "Quantizations for model 1" })).getByRole("button", { name: "Custom" }));
     fireEvent.click(within(pi.getByRole("group", { name: "Allowed quantizations for model 1" })).getByRole("button", { name: "fp4" }));
+    fireEvent.click(pi.getByRole("button", { name: "List providers" }));
+    await waitFor(() => assert.ok(pi.getByRole("button", { name: "google-vertex/global" })));
+    fireEvent.click(pi.getByRole("button", { name: "google-vertex/global" }));
     fireEvent.click(pi.getByRole("button", { name: "Save" }));
-    assert.deepEqual(submitted, { ...saved, models: [{ model: "openrouter:vendor/fp4-only", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["fp4"] }] });
+    assert.deepEqual(submitted, { ...saved, models: [{ model: "openrouter:vendor/fp4-only", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["fp4"], only: ["google-vertex/global"] }] });
     await act(async () => { finish(); await Promise.resolve(); });
     pi.unmount();
 
@@ -70,8 +79,8 @@ test("flsh routing preserves edits and focus during save and reuses the panel on
     assert.deepEqual(submitted, {
       ...saved,
       models: [
-        { model: "openrouter:deepseek/*", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["bf16"] },
-        { model: "openrouter:openai/*", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["unknown"] },
+        { model: "openrouter:deepseek/*", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["bf16"], only: null },
+        { model: "openrouter:openai/*", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["unknown"], only: null },
       ],
     });
     await act(async () => { finish(); await Promise.resolve(); });

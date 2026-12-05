@@ -27,6 +27,10 @@ const MAX_COMPACT_TOKENS: u32 = 10_000_000;
 const MAX_MODEL_RULES: usize = 64;
 /// The longest model name in a rule.
 const MAX_MODEL_LEN: usize = 200;
+/// The most whitelisted upstream providers in one model rule.
+const MAX_PROVIDERS_PER_RULE: usize = 32;
+/// The longest OpenRouter provider tag (e.g. `google-vertex/global`).
+const MAX_PROVIDER_LEN: usize = 100;
 
 wire_structs! {
     /// flsh's settings as the user set them in Beep.
@@ -81,6 +85,11 @@ wire_structs! {
         /// for all models.
         #[serde(default)]
         pub quantizations: Option<Vec<FlshQuantization>>,
+        /// `[settings."<model>".routing].only`: OpenRouter upstream provider
+        /// tags allowed for this model (for example `google-vertex/global`).
+        /// `None` or empty allows any provider.
+        #[serde(default)]
+        pub only: Option<Vec<String>>,
     }
 }
 
@@ -153,14 +162,22 @@ pub enum FlshSettingsError {
         "A model is named provider:model, such as openrouter:vendor/model, in at most {MAX_MODEL_LEN} characters."
     )]
     BadModel,
-    #[error("{0} is not an OpenRouter model, so it has no quantizations to allow.")]
+    #[error("{0} is not an OpenRouter model, so it has no OpenRouter routing options.")]
     NotOpenRouter(String),
     #[error(
         "{0} is not a valid vendor wildcard; use openrouter:vendor/* to match all models from a vendor."
     )]
     BadWildcard(String),
-    #[error("{0} matches a whole vendor, so it can only set quantizations, not auto-compact.")]
+    #[error("{0} matches a whole vendor, so it can only set OpenRouter routing, not auto-compact.")]
     WildcardCompaction(String),
+    #[error(
+        "A provider tag must be non-empty, plain text in at most {MAX_PROVIDER_LEN} characters."
+    )]
+    BadProvider,
+    #[error("{0} is listed twice in the allowed providers.")]
+    DuplicateProvider(String),
+    #[error("At most {MAX_PROVIDERS_PER_RULE} providers can be whitelisted for one model.")]
+    TooManyProviders,
 }
 
 impl FlshModelRule {
@@ -244,10 +261,42 @@ impl FlshSettings {
 
                 unique(quantizations)?;
             }
+
+            if let Some(only) = &rule.only {
+                if rule.model.provider != FlshProvider::OpenRouter {
+                    return Err(FlshSettingsError::NotOpenRouter(name));
+                }
+
+                check_providers(only)?;
+            }
         }
 
         Ok(())
     }
+}
+
+/// Validates an OpenRouter provider tag whitelist (`only`).
+fn check_providers(providers: &[String]) -> Result<(), FlshSettingsError> {
+    if providers.len() > MAX_PROVIDERS_PER_RULE {
+        return Err(FlshSettingsError::TooManyProviders);
+    }
+
+    let mut seen = HashSet::new();
+    for provider in providers {
+        let valid = !provider.is_empty()
+            && provider.len() <= MAX_PROVIDER_LEN
+            && !provider
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace());
+        if !valid {
+            return Err(FlshSettingsError::BadProvider);
+        }
+        if !seen.insert(provider.to_ascii_lowercase()) {
+            return Err(FlshSettingsError::DuplicateProvider(provider.clone()));
+        }
+    }
+
+    Ok(())
 }
 
 /// An error when a quantization is listed twice.

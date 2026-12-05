@@ -2,7 +2,7 @@
 // auto-compact, the same on every machine.
 import { createStore } from "zustand";
 import type { invoke as Invoke } from "../../ui/tauri.ts";
-import { EMPTY, flshDraft, flshInput, flshProblem, type FlshDraft, type FlshSettings } from "./flsh-state.ts";
+import { EMPTY, flshDraft, flshInput, flshProblem, type FlshDraft, type FlshSettings, type OpenRouterEndpoint } from "./flsh-state.ts";
 import { reason } from "../../ui/format.ts";
 
 export interface FlshState {
@@ -45,7 +45,11 @@ export function flshPanel(invoke: typeof Invoke) {
     set({ draft: { ...(draft ?? flshDraft(saved)), ...value } });
   }
 
-  return { state, load, save, change, discard: () => set({ draft: null, error: "" }) };
+  async function listProviders(model: string): Promise<OpenRouterEndpoint[]> {
+    return invoke<OpenRouterEndpoint[]>("flsh_openrouter_model_providers", { model });
+  }
+
+  return { state, load, save, change, listProviders, discard: () => set({ draft: null, error: "" }) };
 }
 
 export type FlshPanel = ReturnType<typeof flshPanel>;

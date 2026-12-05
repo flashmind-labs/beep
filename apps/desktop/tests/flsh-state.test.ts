@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY, NEW_MODEL, addUnknownVendor, flshChanged, flshDraft, flshInput, flshProblem, toggleQuantization, toggleUnknownVendor, type FlshSettings } from "../src/stores/settings/flsh-state.ts";
+import { EMPTY, NEW_MODEL, addProvider, addUnknownVendor, flshChanged, flshDraft, flshInput, flshProblem, toggleProvider, toggleQuantization, toggleUnknownVendor, type FlshSettings } from "../src/stores/settings/flsh-state.ts";
 
 const saved: FlshSettings = {
   zdr: true,
@@ -10,8 +10,8 @@ const saved: FlshSettings = {
   allow_fallbacks: false,
   autocompact: { enabled: true, tokens: 300_000 },
   models: [
-    { model: "openrouter:vendor/model", inherits_compaction: false, enabled: false, tokens: null, quantizations: null },
-    { model: "openrouter:vendor/fp4-only", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["fp4"] },
+    { model: "openrouter:vendor/model", inherits_compaction: false, enabled: false, tokens: null, quantizations: null, only: ["google-vertex/global"] },
+    { model: "openrouter:vendor/fp4-only", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["fp4"], only: null },
   ],
 };
 
@@ -49,9 +49,12 @@ test("bad values are named before saving", () => {
   for (const bad of ["openrouter:*", "openrouter:*/m", "openrouter:*/*", "openrouter:vendor/foo*", "openrouter:vendor/sub/*", "anthropic:claude-*"]) {
     assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: bad, quantizations: ["unknown"] }] }), /valid vendor wildcard/);
   }
-  assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:openai/*", compact: "on", quantizations: ["unknown"] }] }), /only set quantizations/);
+  assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:openai/*", compact: "on", quantizations: ["unknown"] }] }), /only set OpenRouter routing/);
   assert.equal(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:openai/*", quantizations: ["unknown"] }] }), "");
   assert.match(flshProblem({ ...d, unknown_vendors: ["openai"], models: [{ ...NEW_MODEL, model: "openrouter:openai/*", quantizations: ["fp8"] }] }), /Allow unknown for vendors/);
+  assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "anthropic:x", only: ["google-vertex/global"] }] }), /not an OpenRouter model/);
+  assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:anthropic/x", only: ["google vertex"] }] }), /Invalid provider tag/);
+  assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:anthropic/x", only: ["google-vertex/global", "Google-Vertex/Global"] }] }), /listed twice/);
 });
 
 test("unknown vendor shortcuts map to openrouter:vendor/* rules", () => {
@@ -88,8 +91,11 @@ test("a model's own settings save as it set them", () => {
     { ...NEW_MODEL, model: "openrouter:vendor/c", compact: "off" },
   ] });
   assert.deepEqual(input.models, [
-    { model: "openrouter:vendor/a", inherits_compaction: true, enabled: true, tokens: null, quantizations: [] },
-    { model: "openrouter:vendor/b", inherits_compaction: false, enabled: true, tokens: 90_000, quantizations: ["fp4", "fp8"] },
-    { model: "openrouter:vendor/c", inherits_compaction: false, enabled: false, tokens: null, quantizations: null },
+    { model: "openrouter:vendor/a", inherits_compaction: true, enabled: true, tokens: null, quantizations: [], only: null },
+    { model: "openrouter:vendor/b", inherits_compaction: false, enabled: true, tokens: 90_000, quantizations: ["fp4", "fp8"], only: null },
+    { model: "openrouter:vendor/c", inherits_compaction: false, enabled: false, tokens: null, quantizations: null, only: null },
   ]);
+  const added = addProvider(null, "google-vertex/global");
+  assert.deepEqual(added, ["google-vertex/global"]);
+  assert.equal(toggleProvider(added, "google-vertex/global"), null);
 });

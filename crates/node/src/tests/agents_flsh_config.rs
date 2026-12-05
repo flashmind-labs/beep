@@ -57,6 +57,7 @@ fn rule(name: &str, enabled: bool, tokens: Option<u32>) -> FlshModelRule {
         autocompact: FlshAutoCompact { enabled, tokens },
         inherits_compaction: false,
         quantizations: None,
+        only: None,
     }
 }
 
@@ -346,4 +347,37 @@ fn vendor_wildcard_quantizations_are_written_and_cleared_without_compaction() {
             .model_quantizations
             .is_empty()
     );
+}
+
+#[test]
+fn per_model_only_providers_are_written_and_cleared_without_touching_user_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join(CONFIG),
+        "[settings.\"openrouter:anthropic/claude-opus-5.5\".routing]\nsort = \"latency\"\n",
+    )
+    .unwrap();
+    let mut settings = FlshSettings {
+        models: vec![FlshModelRule {
+            inherits_compaction: true,
+            only: Some(vec!["google-vertex/global".to_owned()]),
+            ..rule("openrouter:anthropic/claude-opus-5.5", true, None)
+        }],
+        ..FlshSettings::default()
+    };
+    apply(dir.path(), Some(&settings)).unwrap();
+    let doc: toml::Value = toml::from_str(&read(dir.path())).unwrap();
+    let routing = &doc["settings"]["openrouter:anthropic/claude-opus-5.5"]["routing"];
+    assert_eq!(
+        routing["only"],
+        toml::Value::Array(vec!["google-vertex/global".into()])
+    );
+    assert_eq!(routing["sort"], toml::Value::String("latency".into()));
+
+    settings.models.clear();
+    apply(dir.path(), Some(&settings)).unwrap();
+    let doc: toml::Value = toml::from_str(&read(dir.path())).unwrap();
+    let routing = &doc["settings"]["openrouter:anthropic/claude-opus-5.5"]["routing"];
+    assert!(routing.get("only").is_none());
+    assert_eq!(routing["sort"], toml::Value::String("latency".into()));
 }

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { useStore } from "zustand";
-import { NEW_MODEL, QUANTIZATIONS, SORTS, UNKNOWN_VENDORS, addUnknownVendor, flshChanged, flshDraft, flshProblem, isOpenRouterVendorWildcard, toggleQuantization, toggleUnknownVendor, type FlshDraft, type ModelCompact, type ModelDraft, type RoutingAgent, type Sort } from "../../stores/settings/flsh-state.ts";
+import { NEW_MODEL, QUANTIZATIONS, SORTS, UNKNOWN_VENDORS, addProvider, addUnknownVendor, flshChanged, flshDraft, flshProblem, isOpenRouterSingleModel, isOpenRouterVendorWildcard, toggleProvider, toggleQuantization, toggleUnknownVendor, type FlshDraft, type ModelCompact, type ModelDraft, type OpenRouterEndpoint, type RoutingAgent, type Sort } from "../../stores/settings/flsh-state.ts";
 import type { FlshPanel } from "../../stores/settings/flsh.ts";
-import { cap } from "../../ui/format.ts";
-import { Button, NO_AUTO, SettingField, Switch } from "../../ui/kit.tsx";
+import { cap, reason } from "../../ui/format.ts";
+import { Button, NO_AUTO, SettingField, Spinner, Switch } from "../../ui/kit.tsx";
 
 const DEFAULT_TRIGGER = "Model's default trigger";
 const MODEL_COMPACT: [string, ModelCompact][] = [["All models", "all"], ["On", "on"], ["Off", "off"]];
@@ -38,7 +38,7 @@ export function FlshView({ panel, agent }: { panel: FlshPanel; agent: RoutingAge
     {flsh && <SettingField label="Stream idle timeout (seconds)" help="How long flsh waits between OpenRouter updates. Leave blank to use the host setting, or 300 seconds on a new host."><Input numeric label="Stream idle timeout (seconds)" placeholder="300" value={draft.idle_seconds} change={v => set({ idle_seconds: v })} /></SettingField>}
     {flsh && <><h4>Auto-compact</h4><SettingField label="All models" help="Compact once the prompt passes this many tokens. flsh only."><span className="fl-row"><Switch on={draft.compact_on} label="Auto-compact for all models" flip={() => set({ compact_on: !draft.compact_on })} /><Input value={draft.compact_tokens} placeholder={draft.compact_on ? DEFAULT_TRIGGER : "Off: waits for the window to overflow"} label="Auto-compact threshold" change={v => set({ compact_tokens: v })} /></span></SettingField></>}
     <h4>Per model</h4><div className="hv-note">Overrides for one model, or an OpenRouter vendor (openrouter:vendor/*).</div>
-    {draft.models.length > 0 && <div className="fl-list">{draft.models.map((m, i) => <ModelCard key={i} m={m} n={i + 1} flsh={flsh} change={value => models(draft.models.map((model, index) => index === i ? { ...model, ...value } : model))} remove={() => models(draft.models.filter((_, index) => index !== i))} />)}</div>}
+    {draft.models.length > 0 && <div className="fl-list">{draft.models.map((m, i) => <ModelCard key={i} m={m} n={i + 1} flsh={flsh} listProviders={panel.listProviders} change={value => models(draft.models.map((model, index) => index === i ? { ...model, ...value } : model))} remove={() => models(draft.models.filter((_, index) => index !== i))} />)}</div>}
     <div className="fl-foot"><span className="hv-note">{summaryParts.length ? summaryParts.join(" · ") : "No model has its own settings."}</span><Button small onClick={() => models([...draft.models, NEW_MODEL])}>Add model</Button></div>
     <div className="hv-acts"><Button look="primary" disabled={state.saving || !changed || !!problem} onClick={() => void panel.save()}>{state.saving ? "Saving…" : "Save"}</Button><Button look="quiet" hidden={!changed} onClick={panel.discard}>Discard</Button><span className="derr">{problem || state.error}</span></div>
   </>;
@@ -46,11 +46,15 @@ export function FlshView({ panel, agent }: { panel: FlshPanel; agent: RoutingAge
 
 /// One model's overrides as a stacked card: model id on top, compact and
 /// quantization rows underneath without squeezing controls onto wrapped lines.
-function ModelCard({ m, n, flsh, change, remove }: { m: ModelDraft; n: number; flsh: boolean; change: (value: Partial<ModelDraft>) => void; remove: () => void }) {
+function ModelCard({ m, n, flsh, listProviders, change, remove }: { m: ModelDraft; n: number; flsh: boolean; listProviders: FlshPanel["listProviders"]; change: (value: Partial<ModelDraft>) => void; remove: () => void }) {
   const [picking, setPicking] = useState(false);
+  const [endpoints, setEndpoints] = useState<{ model: string; items: OpenRouterEndpoint[] } | null>(null);
+  const [loadingProviders, setLoadingProviders] = useState(false);
+  const [providersError, setProvidersError] = useState("");
   const trimmed = m.model.trim();
   const wildcard = isOpenRouterVendorWildcard(trimmed);
-  const openRouter = !trimmed || /^openrouter:/i.test(trimmed) || m.quantizations !== null;
+  const singleOpenRouter = isOpenRouterSingleModel(trimmed);
+  const openRouter = !trimmed || /^openrouter:/i.test(trimmed) || m.quantizations !== null || (m.only !== null && m.only.length > 0);
   const custom = picking || (m.quantizations !== null && m.quantizations.length > 0);
   const quantMode: QuantMode = custom ? "custom" : m.quantizations === null ? "default" : "any";
   const pickQuantMode = (mode: QuantMode) => {
@@ -69,8 +73,39 @@ function ModelCard({ m, n, flsh, change, remove }: { m: ModelDraft; n: number; f
     const patch: Partial<ModelDraft> = { model: v };
     if (nextWildcard) { patch.compact = "all"; patch.tokens = ""; }
     if (!nextOpenRouter && m.quantizations !== null) { setPicking(false); patch.quantizations = null; }
+    if (!nextOpenRouter && m.only !== null) patch.only = null;
+    setProvidersError("");
     change(patch);
   };
+  const loadProviders = async () => {
+    if (!singleOpenRouter || loadingProviders) return;
+    setLoadingProviders(true);
+    setProvidersError("");
+    try {
+      const items = await listProviders(trimmed);
+      setEndpoints({ model: trimmed, items });
+    } catch (e) {
+      setProvidersError(reason(e));
+    } finally {
+      setLoadingProviders(false);
+    }
+  };
+  const loaded = endpoints && endpoints.model === trimmed ? endpoints.items : null;
+  const selectedTags = m.only ?? [];
+  const providerTags: [string, string][] = [];
+  const seenTags = new Set<string>();
+  for (const ep of loaded ?? []) {
+    const key = ep.tag.toLowerCase();
+    if (seenTags.has(key)) continue;
+    seenTags.add(key);
+    providerTags.push([ep.tag, endpointHint(ep)]);
+  }
+  for (const tag of selectedTags) {
+    const key = tag.toLowerCase();
+    if (seenTags.has(key)) continue;
+    seenTags.add(key);
+    providerTags.push([tag, tag]);
+  }
   return <div className="fl-card">
     <div className="fl-card-head">
       <Input value={m.model} placeholder="openrouter:vendor/model or openrouter:vendor/*" label={`Model ${n}`} change={onModelChange} />
@@ -93,7 +128,54 @@ function ModelCard({ m, n, flsh, change, remove }: { m: ModelDraft; n: number; f
         <Chips label={`Allowed quantizations for model ${n}`} className="fl-chips fl-nowrap" values={QUANTIZATIONS.map(q => [q, q])} selected={v => m.quantizations?.includes(v) ?? false} onPick={v => { setPicking(true); change({ quantizations: toggleQuantization(m.quantizations ?? [], v) }); }} />
       </div>}
     </div>}
+    {openRouter && <div className="fl-opt">
+      <span className="fl-lbl">Providers</span>
+      <span className="fl-val fl-prov">
+        {providerTags.length > 0 && <span className="fl-chips" role="group" aria-label={`Allowed providers for model ${n}`}>
+          {providerTags.map(([tag, hint]) => <Button className="dchip" key={tag} title={hint} aria-pressed={selectedTags.some(p => p.toLowerCase() === tag.toLowerCase())} onClick={() => change({ only: toggleProvider(m.only, tag) })}>{tag}</Button>)}
+        </span>}
+        <ProviderAdd label={`Add allowed provider for model ${n}`} onAdd={tag => change({ only: addProvider(m.only, tag) })} />
+        {singleOpenRouter && <Button small look="quiet" disabled={loadingProviders} onClick={() => void loadProviders()}>{loadingProviders ? <Spinner /> : loaded ? "Refresh providers" : "List providers"}</Button>}
+        {providersError && <span className="derr">{providersError}</span>}
+      </span>
+    </div>}
   </div>;
+}
+
+function endpointHint(ep: OpenRouterEndpoint): string {
+  const parts = [ep.provider_name || ep.tag];
+  if (ep.quantization) parts.push(ep.quantization);
+  if (ep.prompt_price && ep.completion_price) {
+    const p = perMillion(ep.prompt_price);
+    const c = perMillion(ep.completion_price);
+    if (p && c) parts.push(`$${p}/$${c} per M`);
+  }
+  return parts.join(" · ");
+}
+
+function perMillion(raw: string): string | null {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return (n * 1_000_000).toFixed(4).replace(/\.?0+$/, "");
+}
+
+function ProviderAdd({ label, onAdd }: { label: string; onAdd: (provider: string) => void }) {
+  const [value, setValue] = useState("");
+  const submit = () => {
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    onAdd(trimmed);
+    setValue("");
+  };
+  return <input
+    className="fl-padd"
+    value={value}
+    placeholder="+ provider"
+    aria-label={label}
+    {...NO_AUTO}
+    onChange={e => setValue(e.currentTarget.value)}
+    onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); submit(); } }}
+  />;
 }
 
 function VendorAdd({ onAdd }: { onAdd: (vendor: string) => void }) {

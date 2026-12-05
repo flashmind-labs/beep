@@ -18,6 +18,7 @@ fn view() -> FlshView {
                 enabled: false,
                 tokens: None,
                 quantizations: None,
+                only: Some(vec!["google-vertex/global".into()]),
             },
             ModelRuleView {
                 model: "openrouter:vendor/fp4-only".into(),
@@ -25,6 +26,7 @@ fn view() -> FlshView {
                 enabled: true,
                 tokens: Some(300_000),
                 quantizations: Some(vec!["fp4".into()]),
+                only: None,
             },
         ],
     }
@@ -63,6 +65,7 @@ fn bad_text_is_refused() {
             enabled: true,
             tokens: None,
             quantizations: None,
+            only: None,
         }],
         ..view()
     };
@@ -83,4 +86,18 @@ fn bad_text_is_refused() {
         ..view()
     };
     assert!(FlshSettings::try_from(rule_quant).is_err());
+}
+
+#[test]
+fn parse_openrouter_slug_validates_model_names() {
+    assert_eq!(
+        parse_openrouter_slug("openrouter:anthropic/claude-opus-5.5").unwrap(),
+        ("anthropic", "claude-opus-5.5")
+    );
+    assert_eq!(
+        parse_openrouter_slug("~anthropic/claude-opus-5.5:nitro").unwrap(),
+        ("anthropic", "claude-opus-5.5")
+    );
+    assert!(parse_openrouter_slug("openrouter:anthropic/*").is_err());
+    assert!(parse_openrouter_slug("no-slash").is_err());
 }

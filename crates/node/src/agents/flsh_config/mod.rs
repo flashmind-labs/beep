@@ -59,6 +59,8 @@ struct Owned {
     models: BTreeSet<String>,
     /// The `openrouter.model_quantizations` keys.
     quantizations: BTreeSet<String>,
+    /// The `settings."<model>".routing.only` keys, as Beep wrote them.
+    only: BTreeSet<String>,
 }
 
 /// Writes `settings` into the `config.toml` in flsh's config folder `dir`,
@@ -202,6 +204,33 @@ fn edit(doc: &mut DocumentMut, settings: &FlshSettings, before: &Owned) -> Resul
         &owned.quantizations,
     );
 
+    for rule in &settings.models {
+        let Some(only) = rule.only.as_deref().filter(|only| !only.is_empty()) else {
+            continue;
+        };
+        let key = rule.model.to_string();
+        let all_settings = table(root, "settings")?;
+        let model_table = table(all_settings, &key)?;
+        table(model_table, "routing")?.insert("only", value(strings(only)));
+        owned.only.insert(key);
+    }
+
+    for key in before.only.difference(&owned.only) {
+        if let Some(routing) = existing(root, &["settings", key, "routing"]) {
+            routing.remove("only");
+        }
+        if existing(root, &["settings", key, "routing"]).is_some_and(|t| t.is_empty())
+            && let Some(model_table) = existing(root, &["settings", key])
+        {
+            model_table.remove("routing");
+        }
+        if existing(root, &["settings", key]).is_some_and(|t| t.is_empty())
+            && let Some(all_settings) = existing(root, &["settings"])
+        {
+            all_settings.remove(key);
+        }
+    }
+
     Ok(owned)
 }
 
@@ -227,6 +256,11 @@ fn drop_unset(
 /// Quantizations as flsh spells them.
 fn names(quantizations: &[FlshQuantization]) -> Array {
     quantizations.iter().map(<&str>::from).collect()
+}
+
+/// Plain string list as a TOML array.
+fn strings(items: &[String]) -> Array {
+    items.iter().map(String::as_str).collect()
 }
 
 /// Sets `rule` in `table` under the key `name`, dropping its other name

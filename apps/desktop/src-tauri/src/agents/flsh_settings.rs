@@ -11,7 +11,10 @@ use beep_proto::{
     FlshAutoCompact, FlshModel, FlshModelRule, FlshQuantization, FlshSettings, FlshSort,
 };
 use serde::{Deserialize, Serialize};
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, time::Duration};
+
+const ENDPOINTS_TIMEOUT: Duration = Duration::from_secs(15);
+const OPENROUTER_API_BASE: &str = "https://openrouter.ai/api/v1";
 
 /// The settings as the page reads and writes them. Null or empty means
 /// flsh's own default.
@@ -37,6 +40,28 @@ pub struct ModelRuleView {
     tokens: Option<u32>,
     /// Null keeps the list for all models; empty allows any.
     quantizations: Option<Vec<String>>,
+    /// OpenRouter provider tags allowed for this model (`only`).
+    #[serde(default)]
+    only: Option<Vec<String>>,
+}
+
+/// One upstream OpenRouter provider endpoint for a model.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OpenRouterEndpointView {
+    /// Provider tag accepted by OpenRouter's `provider.only` (for example `google-vertex/global`).
+    pub tag: String,
+    /// Human-readable provider name (for example `Google`).
+    pub provider_name: String,
+    /// Reported quantization (for example `fp8` or `unknown`).
+    pub quantization: Option<String>,
+    /// Input price per token in USD.
+    pub prompt_price: Option<String>,
+    /// Output price per token in USD.
+    pub completion_price: Option<String>,
+    /// Cache read price per token in USD.
+    pub cache_read_price: Option<String>,
+    /// Endpoint status (`0` is active).
+    pub status: Option<i32>,
 }
 
 impl From<FlshSettings> for FlshView {
@@ -57,6 +82,7 @@ impl From<FlshSettings> for FlshView {
                     enabled: rule.autocompact.enabled,
                     tokens: rule.autocompact.tokens,
                     quantizations: rule.quantizations.map(names),
+                    only: rule.only,
                 })
                 .collect(),
         }
@@ -100,11 +126,18 @@ impl TryFrom<FlshView> for FlshSettings {
                         tokens: rule.tokens,
                     },
                 };
+                let only = rule.only.map(|providers| {
+                    providers
+                        .into_iter()
+                        .map(|provider| provider.trim().to_owned())
+                        .collect()
+                });
                 Ok(FlshModelRule {
                     model,
                     autocompact,
                     inherits_compaction: rule.inherits_compaction,
                     quantizations: rule.quantizations.as_deref().map(parsed).transpose()?,
+                    only,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -153,6 +186,123 @@ pub async fn flsh_settings_get(fleet: FleetState<'_>) -> Result<Option<FlshView>
 pub async fn flsh_settings_save(fleet: FleetState<'_>, settings: FlshView) -> Result<()> {
     let settings = FlshSettings::try_from(settings)?;
     Ok(desk(&fleet).await?.save_flsh(&settings).await?)
+}
+
+/// Lists upstream OpenRouter provider endpoints serving `model`.
+#[tauri::command]
+pub async fn flsh_openrouter_model_providers(model: String) -> Result<Vec<OpenRouterEndpointView>> {
+    fetch_openrouter_endpoints(OPENROUTER_API_BASE, &model).await
+}
+
+#[derive(Deserialize)]
+struct EndpointsResponse {
+    data: EndpointsData,
+}
+
+#[derive(Deserialize)]
+struct EndpointsData {
+    #[serde(default)]
+    endpoints: Vec<RawEndpoint>,
+}
+
+#[derive(Deserialize)]
+struct RawEndpoint {
+    tag: String,
+    #[serde(default)]
+    provider_name: String,
+    #[serde(default)]
+    quantization: Option<String>,
+    #[serde(default)]
+    pricing: RawPricing,
+    #[serde(default)]
+    status: Option<i32>,
+}
+
+#[derive(Default, Deserialize)]
+struct RawPricing {
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    completion: Option<String>,
+    #[serde(default)]
+    input_cache_read: Option<String>,
+}
+
+/// Normalizes an OpenRouter model name (`openrouter:author/slug`, `author/slug`,
+/// with optional leading `~` or `:variant`) into `(author, slug)`.
+fn parse_openrouter_slug(model: &str) -> Result<(&str, &str)> {
+    let bad = |msg: String| DesktopError::BadRequest(msg);
+    let trimmed = model.trim();
+    let without_provider = trimmed
+        .get(..11)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("openrouter:"))
+        .map_or(trimmed, |_| &trimmed[11..]);
+    let without_tilde = without_provider.trim_start_matches('~');
+    let canonical = without_tilde
+        .split_once(':')
+        .map_or(without_tilde, |(base, _)| base);
+    let Some((author, slug)) = canonical.split_once('/') else {
+        return Err(bad(format!(
+            "{model} is not an OpenRouter model (expected openrouter:vendor/model)."
+        )));
+    };
+    let ok = |part: &str| {
+        !part.is_empty()
+            && !part.contains('/')
+            && !part.contains('*')
+            && !part.contains('?')
+            && !part.contains('#')
+            && !part.chars().any(char::is_whitespace)
+            && part != "."
+            && part != ".."
+    };
+    if !ok(author) || !ok(slug) {
+        return Err(bad(format!("{model} is not a single OpenRouter model id.")));
+    }
+    Ok((author, slug))
+}
+
+async fn fetch_openrouter_endpoints(
+    base_url: &str,
+    model: &str,
+) -> Result<Vec<OpenRouterEndpointView>> {
+    let (author, slug) = parse_openrouter_slug(model)?;
+    let url = format!(
+        "{}/models/{author}/{slug}/endpoints",
+        base_url.trim_end_matches('/')
+    );
+    let client = reqwest::Client::builder()
+        .timeout(ENDPOINTS_TIMEOUT)
+        .build()
+        .map_err(|e| DesktopError::Other(anyhow::anyhow!("HTTP client error: {e}")))?;
+    let resp = client.get(&url).send().await.map_err(|e| {
+        DesktopError::Other(anyhow::anyhow!("OpenRouter endpoints request failed: {e}"))
+    })?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(DesktopError::BadRequest(format!(
+            "OpenRouter returned {status} for {author}/{slug}."
+        )));
+    }
+    let parsed: EndpointsResponse = resp.json().await.map_err(|e| {
+        DesktopError::Other(anyhow::anyhow!(
+            "Invalid OpenRouter endpoints response: {e}"
+        ))
+    })?;
+    Ok(parsed
+        .data
+        .endpoints
+        .into_iter()
+        .map(|endpoint| OpenRouterEndpointView {
+            tag: endpoint.tag,
+            provider_name: endpoint.provider_name,
+            quantization: endpoint.quantization,
+            prompt_price: endpoint.pricing.prompt,
+            completion_price: endpoint.pricing.completion,
+            cache_read_price: endpoint.pricing.input_cache_read,
+            status: endpoint.status,
+        })
+        .collect())
 }
 
 #[cfg(test)]

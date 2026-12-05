@@ -43,15 +43,17 @@ struct Owned {
     routing: BTreeSet<RoutingKey>,
     /// The `modelOverrides` keys whose quantizations Beep set.
     quantizations: BTreeSet<String>,
+    /// The `modelOverrides` keys whose `only` provider whitelist Beep set.
+    only: BTreeSet<String>,
 }
 
 /// Whether `settings` has any OpenRouter vendor wildcard (`openrouter:vendor/*`)
 /// that must be expanded into concrete `modelOverrides` keys for pi.
 pub(in crate::agents) fn has_vendor_wildcards(settings: &FlshSettings) -> bool {
-    settings
-        .models
-        .iter()
-        .any(|rule| rule.quantizations.is_some() && rule.openrouter_vendor_wildcard().is_some())
+    settings.models.iter().any(|rule| {
+        (rule.quantizations.is_some() || rule.only.as_deref().is_some_and(|only| !only.is_empty()))
+            && rule.openrouter_vendor_wildcard().is_some()
+    })
 }
 
 /// Lists pi's OpenRouter model ids via `pi --list-models openrouter`.
@@ -277,7 +279,75 @@ fn edit(
         remove(doc, &overridden(model), "quantizations");
     }
 
+    let only_wildcards: Vec<(&str, &[String])> = settings
+        .models
+        .iter()
+        .filter_map(|rule| {
+            let vendor = rule.openrouter_vendor_wildcard()?;
+            let only = rule.only.as_deref().filter(|only| !only.is_empty())?;
+            Some((vendor, only))
+        })
+        .collect();
+
+    if !only_wildcards.is_empty() {
+        match openrouter_models {
+            Some(models) => {
+                for model in models {
+                    let Some(vendor) = openrouter_vendor(model) else {
+                        continue;
+                    };
+                    let Some((_, only)) = only_wildcards
+                        .iter()
+                        .find(|(rule_vendor, _)| rule_vendor.eq_ignore_ascii_case(vendor))
+                    else {
+                        continue;
+                    };
+                    write_model_only(doc, &mut owned, model, only)?;
+                }
+            }
+            None => {
+                for model in &before.only {
+                    let Some(vendor) = openrouter_vendor(model) else {
+                        continue;
+                    };
+                    if only_wildcards
+                        .iter()
+                        .any(|(rule_vendor, _)| rule_vendor.eq_ignore_ascii_case(vendor))
+                    {
+                        owned.only.insert(model.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    for rule in &settings.models {
+        if rule.openrouter_vendor_wildcard().is_some() {
+            continue;
+        }
+        let Some(only) = rule.only.as_deref().filter(|only| !only.is_empty()) else {
+            continue;
+        };
+        write_model_only(doc, &mut owned, rule.model.capability_name(), only)?;
+    }
+
+    for model in before.only.difference(&owned.only) {
+        remove(doc, &overridden(model), "only");
+    }
+
     Ok(owned)
+}
+
+fn write_model_only(
+    doc: &mut Value,
+    owned: &mut Owned,
+    model: &str,
+    only: &[String],
+) -> Result<()> {
+    let list = Value::Array(only.iter().cloned().map(Value::String).collect());
+    object(doc, &overridden(model))?.insert("only".to_owned(), list);
+    owned.only.insert(model.to_owned());
+    Ok(())
 }
 
 fn write_model_quantizations(

@@ -16,6 +16,7 @@ fn rule(name: &str, quantizations: Option<Vec<FlshQuantization>>) -> FlshModelRu
         },
         inherits_compaction: true,
         quantizations,
+        only: None,
     }
 }
 
@@ -193,5 +194,44 @@ anthropic   claude-opus                 1M       128K     yes       yes
     assert_eq!(
         parse_openrouter_models(sample),
         vec!["~openai/gpt-latest", "openai/gpt-5"]
+    );
+}
+
+#[test]
+fn only_provider_whitelist_expands_wildcards_and_cleans_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = vec![
+        "anthropic/claude-opus-5.5".to_owned(),
+        "anthropic/claude-sonnet-5.5".to_owned(),
+    ];
+    let mut settings = FlshSettings {
+        models: vec![
+            FlshModelRule {
+                only: Some(vec!["google-vertex/global".to_owned()]),
+                ..rule("openrouter:anthropic/*", None)
+            },
+            FlshModelRule {
+                only: Some(vec!["anthropic".to_owned()]),
+                ..rule("openrouter:anthropic/claude-opus-5.5", None)
+            },
+        ],
+        ..FlshSettings::default()
+    };
+    assert!(has_vendor_wildcards(&settings));
+    apply(dir.path(), &settings, Some(&catalog)).unwrap();
+    assert_eq!(
+        read(dir.path())["providers"]["openrouter"]["modelOverrides"],
+        json!({
+            "anthropic/claude-sonnet-5.5": {"compat": {"openRouterRouting": {"only": ["google-vertex/global"]}}},
+            "anthropic/claude-opus-5.5": {"compat": {"openRouterRouting": {"only": ["anthropic"]}}},
+        })
+    );
+
+    settings.models.clear();
+    apply(dir.path(), &settings, Some(&catalog)).unwrap();
+    assert!(
+        read(dir.path())["providers"]["openrouter"]
+            .get("modelOverrides")
+            .is_none()
     );
 }

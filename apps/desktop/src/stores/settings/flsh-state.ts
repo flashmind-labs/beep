@@ -10,17 +10,30 @@ export type Sort = (typeof SORTS)[number];
 /// The bounds Beep holds a compaction threshold to.
 const MIN_TOKENS = 1_000;
 const MAX_TOKENS = 10_000_000;
+const MAX_PROVIDERS_PER_RULE = 32;
+const MAX_PROVIDER_LEN = 100;
 
 /// The agents that take these settings: flsh all of them, pi the routing.
 export type RoutingAgent = "flsh" | "pi";
 
+export interface OpenRouterEndpoint {
+  tag: string;
+  provider_name: string;
+  quantization: string | null;
+  prompt_price: string | null;
+  completion_price: string | null;
+  cache_read_price: string | null;
+  status: number | null;
+}
+
 interface AutoCompact { enabled: boolean; tokens: number | null }
 /// `enabled` and `tokens` are unused while the rule inherits compaction.
 /// `quantizations` null keeps the list for all models; empty allows any.
-interface ModelRule { model: string; inherits_compaction: boolean; enabled: boolean; tokens: number | null; quantizations: string[] | null }
+/// `only` null or empty allows any OpenRouter upstream provider.
+interface ModelRule { model: string; inherits_compaction: boolean; enabled: boolean; tokens: number | null; quantizations: string[] | null; only?: string[] | null }
 /// How one model compacts: as all models do, or by its own rule.
 export type ModelCompact = "all" | "on" | "off";
-export interface ModelDraft { model: string; compact: ModelCompact; tokens: string; quantizations: string[] | null }
+export interface ModelDraft { model: string; compact: ModelCompact; tokens: string; quantizations: string[] | null; only: string[] | null }
 
 /// What `flsh_settings_get` gives and `flsh_settings_save` takes. Null or
 /// empty is flsh's own default.
@@ -47,7 +60,7 @@ export interface FlshDraft {
   models: ModelDraft[];
 }
 
-export const NEW_MODEL: ModelDraft = { model: "", compact: "all", tokens: "", quantizations: null };
+export const NEW_MODEL: ModelDraft = { model: "", compact: "all", tokens: "", quantizations: null, only: null };
 
 export const EMPTY: FlshSettings = { zdr: null, quantizations: [], sort: null, allow_fallbacks: null, autocompact: null, models: [], stream_idle_timeout_secs: null };
 
@@ -57,11 +70,13 @@ export function flshDraft(s: FlshSettings): FlshDraft {
 
   for (const m of s.models) {
     const vendor = openRouterVendorWildcard(m.model);
+    const only = m.only && m.only.length > 0 ? [...m.only] : null;
     const unknownOnly = vendor !== null
       && m.inherits_compaction
       && m.quantizations !== null
       && m.quantizations.length === 1
-      && m.quantizations[0] === "unknown";
+      && m.quantizations[0] === "unknown"
+      && only === null;
     if (unknownOnly) {
       unknown_vendors.push(vendor.toLowerCase());
       continue;
@@ -71,6 +86,7 @@ export function flshDraft(s: FlshSettings): FlshDraft {
       compact: m.inherits_compaction ? "all" : m.enabled ? "on" : "off",
       tokens: !m.inherits_compaction && m.tokens != null ? String(m.tokens) : "",
       quantizations: m.quantizations && ordered(m.quantizations),
+      only,
     });
   }
 
@@ -130,6 +146,32 @@ export function addUnknownVendor(list: string[], raw: string): string[] {
   return orderedVendors([...list, slug]);
 }
 
+/// Whether `model` is a single OpenRouter model id (`openrouter:vendor/model`, not a wildcard).
+export function isOpenRouterSingleModel(model: string): boolean {
+  const trimmed = model.trim();
+  if (!/^openrouter:/i.test(trimmed)) return false;
+  const slug = trimmed.slice("openrouter:".length).replace(/^~+/, "").split(":")[0] ?? "";
+  const parts = slug.split("/");
+  return parts.length === 2 && parts.every(p => p.length > 0 && !/[*?\#\s]/.test(p) && p !== "." && p !== "..");
+}
+
+export function toggleProvider(list: string[] | null, tag: string): string[] | null {
+  const current = list ?? [];
+  const lower = tag.toLowerCase();
+  const next = current.some(p => p.toLowerCase() === lower)
+    ? current.filter(p => p.toLowerCase() !== lower)
+    : [...current, tag];
+  return next.length > 0 ? next : null;
+}
+
+export function addProvider(list: string[] | null, raw: string): string[] | null {
+  const tag = raw.trim();
+  if (!tag || /[\s\x00-\x1f\x7f]/.test(tag) || tag.length > MAX_PROVIDER_LEN) return list;
+  const current = list ?? [];
+  if (current.some(p => p.toLowerCase() === tag.toLowerCase())) return current;
+  return [...current, tag];
+}
+
 /// Why the draft cannot be saved; "" when it can.
 export function flshProblem(d: FlshDraft): string {
   const seconds = d.idle_seconds.trim();
@@ -146,9 +188,19 @@ export function flshProblem(d: FlshDraft): string {
     const wildcard = wildcardVendor !== null;
     if (name.includes("*") && !wildcard) return `${name} is not a valid vendor wildcard; use openrouter:vendor/* to match all models from a vendor.`;
     if (wildcard && d.unknown_vendors.includes(wildcardVendor.toLowerCase())) return `${name} is already listed under Allow unknown for vendors.`;
-    if (wildcard && m.compact !== "all") return `${name} matches a whole vendor, so it can only set quantizations, not auto-compact.`;
+    if (wildcard && m.compact !== "all") return `${name} matches a whole vendor, so it can only set OpenRouter routing, not auto-compact.`;
     if (m.compact !== "all" && !tokensOk(parseTokens(m.tokens))) return `The threshold for ${name} is a token count from ${MIN_TOKENS.toLocaleString("en")} to ${MAX_TOKENS.toLocaleString("en")}.`;
-    if (m.quantizations !== null && !/^openrouter:/i.test(name)) return `${name} is not an OpenRouter model, so it has no quantizations to allow.`;
+    if ((m.quantizations !== null || (m.only !== null && m.only.length > 0)) && !/^openrouter:/i.test(name)) return `${name} is not an OpenRouter model, so it has no OpenRouter routing options.`;
+    if (m.only !== null) {
+      if (m.only.length > MAX_PROVIDERS_PER_RULE) return `At most ${MAX_PROVIDERS_PER_RULE} providers can be whitelisted for ${name}.`;
+      const seenProviders = new Set<string>();
+      for (const raw of m.only) {
+        const tag = raw.trim();
+        if (!tag || tag.length > MAX_PROVIDER_LEN || /[\s\x00-\x1f\x7f]/.test(tag)) return `Invalid provider tag for ${name}.`;
+        if (seenProviders.has(tag.toLowerCase())) return `${tag} is listed twice for ${name}.`;
+        seenProviders.add(tag.toLowerCase());
+      }
+    }
   }
 
   return "";
@@ -175,6 +227,7 @@ export function flshInput(d: FlshDraft): FlshSettings {
           enabled: compact !== "off",
           tokens: compact === "all" ? null : parseTokens(m.tokens),
           quantizations: m.quantizations && ordered(m.quantizations),
+          only: m.only && m.only.length > 0 ? m.only.map(p => p.trim()) : null,
         };
       }),
       ...orderedVendors(d.unknown_vendors).map(vendor => ({
@@ -183,6 +236,7 @@ export function flshInput(d: FlshDraft): FlshSettings {
         enabled: true,
         tokens: null,
         quantizations: ["unknown"],
+        only: null,
       })),
     ],
   };

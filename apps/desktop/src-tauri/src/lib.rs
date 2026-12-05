@@ -247,6 +247,7 @@ pub fn run() {
             agents::files::agent_discard_draft_attachment,
             agents::flsh_settings::flsh_settings_get,
             agents::flsh_settings::flsh_settings_save,
+            agents::flsh_settings::flsh_openrouter_model_providers,
             agents::harnesses::agent_adapters_install,
             agents::harnesses::agent_harness_update,
             agents::harnesses::agent_harnesses,
