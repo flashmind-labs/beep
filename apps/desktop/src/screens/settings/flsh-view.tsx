@@ -1,9 +1,14 @@
 import { useEffect, useState } from "react";
+import { Button as AriaButton } from "react-aria-components/Button";
+import { Dialog, DialogTrigger } from "react-aria-components/Dialog";
+import { Popover } from "react-aria-components/Popover";
 import { useStore } from "zustand";
 import { NEW_MODEL, QUANTIZATIONS, SORTS, UNKNOWN_VENDORS, addProvider, addUnknownVendor, flshChanged, flshDraft, flshProblem, isOpenRouterSingleModel, isOpenRouterVendorWildcard, toggleProvider, toggleQuantization, toggleUnknownVendor, type FlshDraft, type ModelCompact, type ModelDraft, type OpenRouterEndpoint, type RoutingAgent, type Sort } from "../../stores/settings/flsh-state.ts";
 import type { FlshPanel } from "../../stores/settings/flsh.ts";
-import { cap, reason } from "../../ui/format.ts";
+import { cap, reason, spoken } from "../../ui/format.ts";
+import { Icon } from "../../ui/icons.tsx";
 import { Button, NO_AUTO, SettingField, Spinner, Switch } from "../../ui/kit.tsx";
+import { useDialogRef } from "../../ui/parts.tsx";
 
 const DEFAULT_TRIGGER = "Model's default trigger";
 const MODEL_COMPACT: [string, ModelCompact][] = [["All models", "all"], ["On", "on"], ["Off", "off"]];
@@ -48,12 +53,8 @@ export function FlshView({ panel, agent }: { panel: FlshPanel; agent: RoutingAge
 /// quantization rows underneath without squeezing controls onto wrapped lines.
 function ModelCard({ m, n, flsh, listProviders, change, remove }: { m: ModelDraft; n: number; flsh: boolean; listProviders: FlshPanel["listProviders"]; change: (value: Partial<ModelDraft>) => void; remove: () => void }) {
   const [picking, setPicking] = useState(false);
-  const [endpoints, setEndpoints] = useState<{ model: string; items: OpenRouterEndpoint[] } | null>(null);
-  const [loadingProviders, setLoadingProviders] = useState(false);
-  const [providersError, setProvidersError] = useState("");
   const trimmed = m.model.trim();
   const wildcard = isOpenRouterVendorWildcard(trimmed);
-  const singleOpenRouter = isOpenRouterSingleModel(trimmed);
   const openRouter = !trimmed || /^openrouter:/i.test(trimmed) || m.quantizations !== null || (m.only !== null && m.only.length > 0);
   const custom = picking || (m.quantizations !== null && m.quantizations.length > 0);
   const quantMode: QuantMode = custom ? "custom" : m.quantizations === null ? "default" : "any";
@@ -74,38 +75,8 @@ function ModelCard({ m, n, flsh, listProviders, change, remove }: { m: ModelDraf
     if (nextWildcard) { patch.compact = "all"; patch.tokens = ""; }
     if (!nextOpenRouter && m.quantizations !== null) { setPicking(false); patch.quantizations = null; }
     if (!nextOpenRouter && m.only !== null) patch.only = null;
-    setProvidersError("");
     change(patch);
   };
-  const loadProviders = async () => {
-    if (!singleOpenRouter || loadingProviders) return;
-    setLoadingProviders(true);
-    setProvidersError("");
-    try {
-      const items = await listProviders(trimmed);
-      setEndpoints({ model: trimmed, items });
-    } catch (e) {
-      setProvidersError(reason(e));
-    } finally {
-      setLoadingProviders(false);
-    }
-  };
-  const loaded = endpoints && endpoints.model === trimmed ? endpoints.items : null;
-  const selectedTags = m.only ?? [];
-  const providerTags: [string, string][] = [];
-  const seenTags = new Set<string>();
-  for (const ep of loaded ?? []) {
-    const key = ep.tag.toLowerCase();
-    if (seenTags.has(key)) continue;
-    seenTags.add(key);
-    providerTags.push([ep.tag, endpointHint(ep)]);
-  }
-  for (const tag of selectedTags) {
-    const key = tag.toLowerCase();
-    if (seenTags.has(key)) continue;
-    seenTags.add(key);
-    providerTags.push([tag, tag]);
-  }
   return <div className="fl-card">
     <div className="fl-card-head">
       <Input value={m.model} placeholder="openrouter:vendor/model or openrouter:vendor/*" label={`Model ${n}`} change={onModelChange} />
@@ -131,24 +102,183 @@ function ModelCard({ m, n, flsh, listProviders, change, remove }: { m: ModelDraf
     {openRouter && <div className="fl-opt">
       <span className="fl-lbl">Providers</span>
       <span className="fl-val fl-prov">
-        {providerTags.length > 0 && <span className="fl-chips" role="group" aria-label={`Allowed providers for model ${n}`}>
-          {providerTags.map(([tag, hint]) => <Button className="dchip" key={tag} title={hint} aria-pressed={selectedTags.some(p => p.toLowerCase() === tag.toLowerCase())} onClick={() => change({ only: toggleProvider(m.only, tag) })}>{tag}</Button>)}
+        <ProviderChecklistPicker
+          model={trimmed}
+          label={`Allowed providers for model ${n}`}
+          selected={m.only ?? []}
+          listProviders={listProviders}
+          onToggle={tag => change({ only: toggleProvider(m.only, tag) })}
+          onAdd={tag => change({ only: addProvider(m.only, tag) })}
+          onClear={() => change({ only: null })}
+        />
+        {(m.only ?? []).length > 0 && <span className="fl-chips" role="group" aria-label={`Selected providers for model ${n}`}>
+          {(m.only ?? []).map(tag => <Button className="dchip" key={tag} aria-pressed={true} title={`Remove ${tag}`} onClick={() => change({ only: toggleProvider(m.only, tag) })}>{tag} ×</Button>)}
         </span>}
-        <ProviderAdd label={`Add allowed provider for model ${n}`} onAdd={tag => change({ only: addProvider(m.only, tag) })} />
-        {singleOpenRouter && <Button small look="quiet" disabled={loadingProviders} onClick={() => void loadProviders()}>{loadingProviders ? <Spinner /> : loaded ? "Refresh providers" : "List providers"}</Button>}
-        {providersError && <span className="derr">{providersError}</span>}
       </span>
     </div>}
   </div>;
 }
 
-function endpointHint(ep: OpenRouterEndpoint): string {
-  const parts = [ep.provider_name || ep.tag];
+/// Multi-select searchable checklist popover for OpenRouter `provider.only`.
+/// Auto-fetches model endpoints for concrete models, or the full OpenRouter
+/// provider catalog for vendor wildcards and blank models.
+function ProviderChecklistPicker({
+  model,
+  label,
+  selected,
+  listProviders,
+  onToggle,
+  onAdd,
+  onClear,
+}: {
+  model: string;
+  label: string;
+  selected: readonly string[];
+  listProviders: FlshPanel["listProviders"];
+  onToggle: (tag: string) => void;
+  onAdd: (tag: string) => void;
+  onClear: () => void;
+}) {
+  const dialog = useDialogRef<HTMLDivElement>();
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [cache, setCache] = useState<{ key: string; items: OpenRouterEndpoint[] } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const singleModel = isOpenRouterSingleModel(model);
+  const queryKey = singleModel ? model : "";
+
+  const fetchList = async (force = false) => {
+    if (loading) return;
+    if (!force && cache && cache.key === queryKey) return;
+    setLoading(true);
+    setError("");
+    try {
+      const items = await listProviders(queryKey);
+      setCache({ key: queryKey, items });
+    } catch (e) {
+      setError(reason(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const onOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (next) {
+      setFilter("");
+      void fetchList(false);
+    }
+  };
+
+  const loaded = cache && cache.key === queryKey ? cache.items : null;
+  const rows: { tag: string; name: string; meta: string; pill: string }[] = [];
+  const seen = new Set<string>();
+  for (const ep of loaded ?? []) {
+    const key = ep.tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const name = ep.provider_name && ep.provider_name.toLowerCase() !== key ? ep.provider_name : ep.tag;
+    const meta = name.toLowerCase() !== key ? ep.tag : "";
+    rows.push({ tag: ep.tag, name, meta, pill: endpointPill(ep) });
+  }
+  for (const tag of selected) {
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.unshift({ tag, name: tag, meta: "custom", pill: "" });
+  }
+
+  const query = filter.trim();
+  const qLower = query.toLowerCase();
+  const visible = qLower
+    ? rows.filter(r => r.tag.toLowerCase().includes(qLower) || r.name.toLowerCase().includes(qLower))
+    : rows;
+  const canAddCustom = Boolean(query) && !/[\s\x00-\x1f\x7f]/.test(query) && !seen.has(qLower);
+
+  const summary = selected.length === 0
+    ? "Any provider"
+    : selected.length === 1
+      ? selected[0]
+      : `${selected.length} providers`;
+
+  return <DialogTrigger isOpen={open} onOpenChange={onOpenChange}>
+    <AriaButton className="fl-prov-trigger" aria-label={spoken(label, summary)}>
+      <span>{summary}</span>
+      <Icon name="caretDown" size={12} />
+    </AriaButton>
+    <Popover ref={dialog} className="fl-prov-pop" placement="bottom start" offset={6}>
+      <Dialog className="fl-prov-dlg" aria-label={label}>
+        <div className="fl-prov-top">
+          <input
+            className="fl-prov-search"
+            value={filter}
+            placeholder={singleModel ? "Filter or add provider…" : "Search OpenRouter providers…"}
+            aria-label={`Filter ${label}`}
+            autoFocus
+            {...NO_AUTO}
+            onChange={e => setFilter(e.currentTarget.value)}
+            onKeyDown={e => {
+              if (e.key === "Enter" && canAddCustom) {
+                e.preventDefault();
+                onAdd(query);
+                setFilter("");
+              }
+            }}
+          />
+        </div>
+        <div className="fl-prov-list" role="group" aria-label={label}>
+          {loading && !loaded && <div className="fl-prov-empty"><Spinner /> Loading providers…</div>}
+          {error && <div className="fl-prov-empty"><span className="derr">{error}</span><Button small look="quiet" onClick={() => void fetchList(true)}>Retry</Button></div>}
+          {!loading && !error && visible.length === 0 && !canAddCustom && <div className="fl-prov-empty">{loaded ? "No matching providers." : "OpenRouter returned no providers."}</div>}
+          {visible.map(row => {
+            const checked = selected.some(p => p.toLowerCase() === row.tag.toLowerCase());
+            return <button
+              type="button"
+              role="checkbox"
+              aria-checked={checked}
+              key={row.tag}
+              className="fl-prov-opt"
+              data-selected={checked || undefined}
+              onClick={() => onToggle(row.tag)}
+            >
+              <span className="chk" aria-hidden="true"><Icon name="check" size={12} /></span>
+              <span className="main">
+                <span className="nm">{row.name}</span>
+                {row.meta && <span className="meta">{row.meta}</span>}
+              </span>
+              {row.pill && <span className="tag">{row.pill}</span>}
+            </button>;
+          })}
+          {canAddCustom && <button
+            type="button"
+            className="fl-prov-opt fl-prov-add"
+            onClick={() => { onAdd(query); setFilter(""); }}
+          >
+            <span className="chk" aria-hidden="true">+</span>
+            <span className="main"><span className="nm">Add "{query}"</span></span>
+          </button>}
+        </div>
+        <div className="fl-prov-foot">
+          <span className="fl-prov-note">{singleModel ? "Model endpoints" : "All OpenRouter providers"}</span>
+          <span className="fl-prov-acts">
+            {selected.length > 0 && <Button small look="quiet" onClick={onClear}>Clear</Button>}
+            <Button small look="quiet" disabled={loading} onClick={() => void fetchList(true)}>{loading ? <Spinner /> : "Refresh"}</Button>
+          </span>
+        </div>
+      </Dialog>
+    </Popover>
+  </DialogTrigger>;
+}
+
+function endpointPill(ep: OpenRouterEndpoint): string {
+  const parts: string[] = [];
   if (ep.quantization) parts.push(ep.quantization);
   if (ep.prompt_price && ep.completion_price) {
     const p = perMillion(ep.prompt_price);
     const c = perMillion(ep.completion_price);
-    if (p && c) parts.push(`$${p}/$${c} per M`);
+    if (p && c) parts.push(`$${p}/$${c}`);
   }
   return parts.join(" · ");
 }
@@ -157,25 +287,6 @@ function perMillion(raw: string): string | null {
   const n = Number(raw);
   if (!Number.isFinite(n)) return null;
   return (n * 1_000_000).toFixed(4).replace(/\.?0+$/, "");
-}
-
-function ProviderAdd({ label, onAdd }: { label: string; onAdd: (provider: string) => void }) {
-  const [value, setValue] = useState("");
-  const submit = () => {
-    const trimmed = value.trim();
-    if (!trimmed) return;
-    onAdd(trimmed);
-    setValue("");
-  };
-  return <input
-    className="fl-padd"
-    value={value}
-    placeholder="+ provider"
-    aria-label={label}
-    {...NO_AUTO}
-    onChange={e => setValue(e.currentTarget.value)}
-    onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); submit(); } }}
-  />;
 }
 
 function VendorAdd({ onAdd }: { onAdd: (vendor: string) => void }) {

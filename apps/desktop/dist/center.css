@@ -729,11 +729,37 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .fl-chips .dchip { font-family: var(--mono); font-size: 11.5px }
 .fl-row { display: flex; gap: 8px; align-items: center }
 .fl-vendors { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
-.fl-vadd, .fl-padd { height: var(--ctl-h); width: 108px; padding: 0 8px; border: 1px dashed var(--border-hi); border-radius: var(--radius-sm); background: transparent; color: var(--fg); font: 11.5px var(--mono); outline: none }
-.fl-padd { width: 148px }
-.fl-vadd::placeholder, .fl-padd::placeholder { color: var(--dim) }
-.fl-vadd:focus-visible, .fl-padd:focus-visible { border-style: solid; border-color: var(--accent) }
+.fl-vadd { height: var(--ctl-h); width: 108px; padding: 0 8px; border: 1px dashed var(--border-hi); border-radius: var(--radius-sm); background: transparent; color: var(--fg); font: 11.5px var(--mono); outline: none }
+.fl-vadd::placeholder { color: var(--dim) }
+.fl-vadd:focus-visible { border-style: solid; border-color: var(--accent) }
 .fl-prov { flex-wrap: wrap; gap: 6px }
+.fl-prov-trigger { flex: none; height: var(--ctl-h); padding: 0 8px 0 9px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--ink); color: var(--fg); font: 500 12px/1 var(--body); white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; outline: 0; transition: scale var(--dur-press) var(--ease-out), border-color var(--dur-press) var(--ease-out), background-color var(--dur-press) var(--ease-out) }
+@media (prefers-reduced-motion: no-preference) { .fl-prov-trigger:not([data-disabled]):is(:active, [data-pressed]) { scale: .97 } }
+@media (hover: hover) and (pointer: fine) { .fl-prov-trigger:hover:not([data-disabled]) { border-color: var(--border-hi); background: var(--elev) } }
+.fl-prov-trigger:is([data-pressed], [aria-expanded="true"], [data-focus-visible]) { border-color: var(--accent) }
+.fl-prov-trigger > svg { flex: none; color: var(--muted) }
+.fl-prov-pop { position: relative; z-index: 60; width: 340px; max-width: calc(100vw - 24px); padding: 6px; border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--fg) 14%, var(--border)); color: var(--fg); box-shadow: inset 0 1px 0 var(--lit-edge), 0 16px 40px color-mix(in srgb, var(--shade) 55%, transparent); font: 12.5px var(--body); overflow: hidden; outline: none; transform-origin: var(--trigger-anchor-point, top left) }
+.fl-prov-pop::before { content: ""; position: absolute; inset: 0; z-index: -1; background: color-mix(in srgb, var(--elev) max(84%, var(--glass-solid)), transparent); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass) }
+.fl-prov-dlg { display: grid; gap: 6px; outline: none }
+.fl-prov-top { display: flex }
+.fl-prov-search { width: 100%; height: var(--ctl-h); padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--ink); color: var(--fg); font: 12px var(--body); outline: none }
+.fl-prov-search::placeholder { color: var(--dim) }
+.fl-prov-search:focus-visible { border-color: var(--accent) }
+.fl-prov-list { display: grid; gap: 2px; max-height: 240px; overflow-y: auto }
+.fl-prov-opt { width: 100%; padding: 6px 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg); display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; column-gap: 6px; text-align: left; outline: none; cursor: default; font: inherit }
+@media (hover: hover) and (pointer: fine) { .fl-prov-opt:hover { background: color-mix(in srgb, var(--fg) 8%, transparent) } }
+.fl-prov-opt:focus-visible { background: color-mix(in srgb, var(--fg) 8%, transparent) }
+.fl-prov-opt[data-selected] { background: color-mix(in srgb, var(--accent) 14%, transparent) }
+.fl-prov-opt .chk { width: 14px; height: 14px; display: grid; place-items: center; color: var(--accent); visibility: hidden; font: 600 12px var(--mono) }
+.fl-prov-opt[data-selected] .chk, .fl-prov-add .chk { visibility: visible }
+.fl-prov-opt .main { min-width: 0; display: flex; align-items: baseline; gap: 6px }
+.fl-prov-opt .nm { font-size: 12.5px; font-weight: 500; color: var(--fg); white-space: nowrap }
+.fl-prov-opt .meta { font: 11px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.fl-prov-opt .tag { font: 500 10.5px/16px var(--mono); padding: 0 6px; border-radius: calc(var(--radius-sm) * .8); background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap }
+.fl-prov-empty { display: flex; align-items: center; gap: 8px; padding: 10px 8px; color: var(--muted); font-size: 12px }
+.fl-prov-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 4px; border-top: 1px solid var(--border) }
+.fl-prov-note { font: 10.5px var(--mono); color: var(--dim) }
+.fl-prov-acts { display: flex; align-items: center; gap: 4px }
 .fl-list { display: grid; gap: 10px; margin-top: 10px }
 .fl-card { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--fg) 2%, transparent); box-shadow: inset 0 1px 0 var(--lit) }
 .fl-card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center }

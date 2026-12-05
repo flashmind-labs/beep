@@ -56,9 +56,9 @@ test("flsh routing preserves edits and focus during save and reuses the panel on
     fireEvent.change(pi.getByLabelText("Model 1"), { target: { value: "openrouter:vendor/fp4-only" } });
     fireEvent.click(within(pi.getByRole("group", { name: "Quantizations for model 1" })).getByRole("button", { name: "Custom" }));
     fireEvent.click(within(pi.getByRole("group", { name: "Allowed quantizations for model 1" })).getByRole("button", { name: "fp4" }));
-    fireEvent.click(pi.getByRole("button", { name: "List providers" }));
-    await waitFor(() => assert.ok(pi.getByRole("button", { name: "google-vertex/global" })));
-    fireEvent.click(pi.getByRole("button", { name: "google-vertex/global" }));
+    fireEvent.click(pi.getByRole("button", { name: /Allowed providers for model 1/ }));
+    await waitFor(() => assert.ok(pi.getByRole("checkbox", { name: /Google/ })));
+    fireEvent.click(pi.getByRole("checkbox", { name: /Google/ }));
     fireEvent.click(pi.getByRole("button", { name: "Save" }));
     assert.deepEqual(submitted, { ...saved, models: [{ model: "openrouter:vendor/fp4-only", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["fp4"], only: ["google-vertex/global"] }] });
     await act(async () => { finish(); await Promise.resolve(); });
