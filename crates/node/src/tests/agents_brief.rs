@@ -20,3 +20,31 @@ fn has_native_build_detects_markers_and_stops_at_git_root() {
     fs::write(nested.join("CMakeLists.txt"), "").unwrap();
     assert!(has_native_build(&sub));
 }
+
+#[test]
+fn environment_names_the_running_harness_when_known() {
+    let with_harness = environment_on(
+        &Context {
+            harness: Some("flsh".into()),
+            machine: Some("build-box".into()),
+            project: Some("app".into()),
+            multi_machine: false,
+            rust_or_c: false,
+        },
+        "linux",
+    );
+    assert!(
+        with_harness.contains("while you run under `flsh` on `build-box` (linux) in project `app`"),
+        "{with_harness}"
+    );
+    assert!(
+        with_harness.contains("omit `harness` and `model` to reuse yours unless asked otherwise"),
+        "{with_harness}"
+    );
+
+    let without_harness = environment_on(&Context::default(), "linux");
+    assert!(
+        without_harness.contains("while you run on this machine (linux)"),
+        "{without_harness}"
+    );
+}

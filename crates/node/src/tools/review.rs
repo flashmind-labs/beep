@@ -7,7 +7,7 @@ use crate::agents::reply::{fail, json_done, ok, parse};
 use crate::agents::{Agents, family::WAIT_LIMIT, reviews::MAX_FINDINGS};
 use beep_proto::SessionId;
 use beep_proto::node::{
-    agent::{ReviewOrder, ReviewRun, SubmittedReview},
+    agent::{ReviewOrder, ReviewRun, SessionInfo, SubmittedReview},
     tools::{Reply, Request},
 };
 use serde::{Deserialize, Serialize};
@@ -93,14 +93,11 @@ async fn run_review(node: &Node, request: &Request) -> Result<Reply, String> {
         }
         None => {
             let info = caller.info();
+            let (agent, model) = target(&info, args.harness, args.model);
             let order = ReviewOrder {
                 cwd: info.cwd,
-                agent: args
-                    .harness
-                    .map(|harness| harness.trim().to_owned())
-                    .filter(|harness| !harness.is_empty())
-                    .unwrap_or(info.agent),
-                model: args.model,
+                agent,
+                model,
                 effort: None,
                 fast: None,
                 base: args.base.unwrap_or_default(),
@@ -112,6 +109,27 @@ async fn run_review(node: &Node, request: &Request) -> Result<Reply, String> {
     };
 
     Ok(answer(&waited(&node.agents, &who, run).await))
+}
+
+fn target(
+    caller: &SessionInfo,
+    harness: Option<String>,
+    model: Option<String>,
+) -> (String, Option<String>) {
+    let agent = harness
+        .map(|harness| harness.trim().to_owned())
+        .filter(|harness| !harness.is_empty())
+        .unwrap_or_else(|| caller.agent.clone());
+    let model = model
+        .map(|model| model.trim().to_owned())
+        .filter(|model| !model.is_empty())
+        .or_else(|| {
+            (agent == caller.agent)
+                .then(|| caller.model.as_ref().map(|model| model.as_ref().to_owned()))
+                .flatten()
+        });
+
+    (agent, model)
 }
 
 fn answer(view: &ReviewView) -> Reply {

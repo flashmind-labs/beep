@@ -5,6 +5,8 @@ use std::{fmt::Write, path::Path};
 /// Runtime context woven into the Beep system prompt.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Context {
+    /// The coding harness running this session, when known.
+    pub(crate) harness: Option<String>,
     /// This machine's name in the mesh, when known.
     pub(crate) machine: Option<String>,
     /// The project name for the session's folder, when it belongs to one.
@@ -27,6 +29,9 @@ pub(crate) fn environment_on(cx: &Context, os: &str) -> String {
         "You run inside **Beep**, an agentic development environment: the user chats \
          from Beep desktop or mobile while you run ",
     );
+    if let Some(harness) = cx.harness.as_deref().filter(|name| !name.is_empty()) {
+        let _ = write!(out, "under `{harness}` ");
+    }
     match cx.machine.as_deref().filter(|name| !name.is_empty()) {
         Some(machine) => {
             let _ = write!(out, "on `{machine}` ({os})");
@@ -77,7 +82,8 @@ pub(crate) fn environment_on(cx: &Context, os: &str) -> String {
         "- **Devices**: use `device_*` to boot, screenshot, and drive Android \
          emulators/phones and iOS simulators (shown in the Device tab).\n\
          - **Delegation & review**: `start_agent` starts a linked agent on any machine that \
-         replies here; `read_session_transcript` reads other sessions; \
+         replies here (omit `harness` and `model` to reuse yours unless asked otherwise); \
+         `read_session_transcript` reads other sessions; \
          `review` runs a read-only diff review; `ask_user` pauses for the user on desktop \
          and phone.\n\
          - **Beep itself**: if a `beep` tool fails or mesh/sync/chat misbehaves, check \

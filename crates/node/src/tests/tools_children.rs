@@ -881,3 +881,111 @@ async fn an_idle_child_lists_as_working_while_its_grandchild_runs() {
 
     node.agents.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn start_agent_defaults_to_the_parents_harness_and_model() {
+    const MODEL_ADAPTER: &str = r#"
+id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
+reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
+while read -r line; do
+  case "$line" in
+    *'"initialize"'*) reply '{"protocolVersion":1,"agentCapabilities":{}}' ;;
+    *'"session/new"'*) reply '{"sessionId":"s-'$$'","models":{"availableModels":[{"modelId":"fast"},{"modelId":"deep"}],"currentModelId":"fast"}}' ;;
+    *'"session/set_model"'*) reply '{}' ;;
+    *'"session/prompt"'*) reply '{"stopReason":"end_turn"}' ;;
+    *'"id"'*) reply '{}' ;;
+  esac
+done
+"#;
+    let model_kind = |name: &str| AgentKind {
+        args: vec!["-c".into(), MODEL_ADAPTER.into(), "fake-adapter".into()],
+        ..kind(name)
+    };
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut node = Node::test(dir.path()).await;
+    node.agents = Arc::new(Agents::new(Parts {
+        kinds: vec![model_kind("top"), model_kind("kid")],
+        mesh: node.mesh.clone(),
+        ..Parts::default()
+    }));
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let parent = node
+        .agents
+        .starter
+        .start(
+            &node.agents.catalog.kinds()[0],
+            Some(&cwd),
+            Begin {
+                prompt: Some("hello".to_owned()),
+                model: Some(ModelId::new("deep")),
+                ..Begin::default()
+            },
+        )
+        .await
+        .expect("parent starts");
+    let mut live = parent.live.clone();
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        watched::wait_for(&mut live, |live| {
+            live.agent_session.is_some() && live.info.turns == 1
+        }),
+    )
+    .await
+    .expect("parent settles")
+    .expect("parent kept");
+    assert_eq!(parent.info().model, Some(ModelId::new("deep")));
+    let parent_id = parent.link_name();
+
+    // Omitting both harness and model inherits the parent's harness and live model.
+    let (failed, text) = tool(
+        &node,
+        &parent_id,
+        Tool::StartAgent,
+        json!({ "prompt": "work", "wait": true }),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    let inherited = view(&text);
+    assert_eq!(inherited.harness, "top");
+    let session = node
+        .agents
+        .sessions
+        .get(&inherited.key)
+        .expect("child runs");
+    assert_eq!(session.info().model, Some(ModelId::new("deep")));
+
+    // Explicit model overrides the parent's model on the same harness.
+    let (failed, text) = tool(
+        &node,
+        &parent_id,
+        Tool::StartAgent,
+        json!({ "prompt": "work", "model": "fast", "wait": true }),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    let overridden = view(&text);
+    assert_eq!(overridden.harness, "top");
+    let session = node
+        .agents
+        .sessions
+        .get(&overridden.key)
+        .expect("child runs");
+    assert_eq!(session.info().model, Some(ModelId::new("fast")));
+
+    // Switching to another harness does not carry over the parent's model.
+    let (failed, text) = tool(
+        &node,
+        &parent_id,
+        Tool::StartAgent,
+        json!({ "harness": "kid", "prompt": "work", "wait": true }),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    let other = view(&text);
+    assert_eq!(other.harness, "kid");
+    let session = node.agents.sessions.get(&other.key).expect("child runs");
+    assert_eq!(session.info().model, Some(ModelId::new("fast")));
+
+    node.agents.shutdown().await;
+}

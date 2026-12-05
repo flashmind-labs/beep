@@ -59,3 +59,25 @@ fn an_agents_review_reads_typed_and_answers_as_json() {
     assert!(failed);
     assert!(text.contains("\"state\":\"failed\""), "{text}");
 }
+
+#[test]
+fn review_inherits_the_callers_harness_and_model_when_omitted() {
+    let caller = SessionInfo {
+        agent: "flsh".into(),
+        model: Some("deepseek-v4".into()),
+        ..SessionInfo::default()
+    };
+
+    assert_eq!(
+        target(&caller, None, None),
+        ("flsh".into(), Some("deepseek-v4".into()))
+    );
+    assert_eq!(
+        target(&caller, None, Some("other".into())),
+        ("flsh".into(), Some("other".into()))
+    );
+    assert_eq!(
+        target(&caller, Some("codex".into()), None),
+        ("codex".into(), None)
+    );
+}

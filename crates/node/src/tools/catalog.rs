@@ -109,11 +109,11 @@ pub(super) fn tools(reviewer: bool, alone: bool, assistant: bool) -> Value {
     ];
     tools.extend(devices());
     tools.extend([
-        spec! { "start_agent", Act("Start an agent"), ["harness", "prompt"], {
-            "harness": Desc("claude, codex... as list_machines names it"),
+        spec! { "start_agent", Act("Start an agent"), ["prompt"], {
+            "harness": Desc("Default: yours (or persona's); omit unless asked for another"),
             "prompt": Str, "machine": Machine,
             "project": Desc("A project name; mutually exclusive with cwd"),
-            "cwd": Str, "model": Desc("A model ID from harness_info"),
+            "cwd": Str, "model": Desc("Model ID from harness_info; default: yours on same harness"),
             "title": Desc("A short name for it, which the user sees"),
             "persona": Desc("A custom agent, here only"),
             "wait": Bool, "background": Bool,
@@ -270,7 +270,7 @@ fn threads() -> Vec<Value> {
             "title": Raw(json!({ "type": "string", "pattern": "\\S", "description": "Its name, which the user sees" })),
             "prompt": Str,
             "harness": Desc("Default the persona's or yours"),
-            "model": Desc("From harness_info"),
+            "model": Desc("From harness_info; default: yours on same harness"),
             "persona": Str,
         }, "Start a thread of this chat: an agent on this machine, in a subfolder of the \
             chat's folder, which the user sees under the chat and can open. prompt is its only \
@@ -393,8 +393,8 @@ fn review() -> Value {
     let mut review = spec! { REVIEW, Act("Review changes"), [], {
         "base": Desc("The branch or commit to compare against; HEAD for the uncommitted changes only"),
         "focus": Desc("What the reviewer should look at most"),
-        "harness": Desc("The reviewer's coding agent, such as claude or codex; yours when left out"),
-        "model": Desc("The reviewer's model, when not the agent's own"),
+        "harness": Desc("Reviewer harness; yours when omitted"),
+        "model": Desc("Reviewer model; yours on same harness when omitted"),
         "id": Desc("A review started before, to check on instead of starting one"),
     }, "Have your changes since the merge base with base (default branch when left out, HEAD \
         for uncommitted changes only) reviewed by a read-only reviewer agent; returns its \

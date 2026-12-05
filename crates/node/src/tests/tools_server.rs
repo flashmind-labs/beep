@@ -899,6 +899,7 @@ fn the_tool_definitions_fit_the_budget() {
         assert!(tokens <= budget, "{tokens} tokens, assistant {assistant}");
     }
     let full = crate::agents::brief::Context {
+        harness: Some("flsh".into()),
         machine: Some("workstation".into()),
         project: Some("project".into()),
         multi_machine: true,
@@ -909,4 +910,9 @@ fn the_tool_definitions_fit_the_budget() {
         + crate::agents::brief::chat(true).len())
         / 4;
     assert!(brief <= 1_000, "the assistant's brief is {brief} tokens");
+}
+
+#[test]
+fn start_agent_accepts_omitted_harness() {
+    assert!(catalog::validate("start_agent", &json!({ "prompt": "check the build" })).is_ok());
 }

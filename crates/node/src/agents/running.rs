@@ -221,6 +221,7 @@ impl Starter {
         };
         let mesh = self.links.mesh();
         let context = super::brief::Context {
+            harness: Some(kind.name.clone()),
             machine: mesh
                 .as_ref()
                 .map(|mesh| machine_list::machine_name(Some(mesh)))

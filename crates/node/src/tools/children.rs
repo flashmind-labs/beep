@@ -87,7 +87,7 @@ pub(crate) async fn answer_peer(agents: &Agents, peer: EndpointId, request: Requ
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartArgs {
-    /// None for a thread, which runs on its chat's harness unless it names one.
+    /// None runs on the caller's harness (or the persona's, when available).
     harness: Option<String>,
     prompt: String,
     machine: Option<String>,
@@ -236,6 +236,12 @@ impl Calls<'_> {
             (None, _) => parent.agent.clone(),
         };
 
+        let model = model.map(ModelId::new).or_else(|| {
+            (harness == parent.agent)
+                .then(|| parent.info().model)
+                .flatten()
+        });
+
         let link = ParentLink {
             background,
             ..self.agents.family.link_for(parent, self.reach.who)?
@@ -244,7 +250,7 @@ impl Calls<'_> {
             harness,
             prompt,
             cwd,
-            model: model.map(ModelId::new),
+            model,
             review: None,
             account: parent.account.clone(),
             title,
