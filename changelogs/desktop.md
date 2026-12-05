@@ -7,6 +7,17 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.4] - 2026-12-05
+
+### Changed
+
+- OpenRouter provider whitelisting (`only`) in `flsh` and `pi` settings on desktop and phone now opens a searchable checklist dropdown that loads model endpoints automatically (or OpenRouter's full provider catalog for vendor wildcards).
+
+### Fixed
+
+- Fixed `List providers` hanging on desktop due to missing rustls crypto provider initialization (`beep_proto::https::client()`).
+- Desktop and phone: Stop showing "The agent no longer keeps the entries before this one." above the first message when a live session's entry numbering shifted ahead of the agent's on-disk log (#1389).
+
 ## [0.11.3] - 2026-12-05
 
 ### Added
