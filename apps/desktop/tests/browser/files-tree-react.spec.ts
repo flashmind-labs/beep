@@ -406,7 +406,7 @@ test("a text file edits in the pane, saves with the shortcut and stops when it c
   expect(await writes()).toHaveLength(1);
 });
 
-test("a double click on a text file edits it from there, with a selection that shows on a light skin", async ({ page }) => {
+test("double click selects a word and triple click edits from there, with a selection that shows on a light skin", async ({ page }) => {
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
   await openDesktop(page, true, { agent_tree: listing(["notes.txt"]), agent_tree_text: { size: 18, text: "first\nlet value = 1\n", cut: false, binary: false, editable: true }, agent_tree_edit: null });
   await page.evaluate(() => { document.documentElement.dataset.skin = "warm"; });
@@ -414,21 +414,31 @@ test("a double click on a text file edits it from there, with a selection that s
   await page.getByRole("tab", { name: "Files", exact: true }).click();
   await page.locator('[data-fpath="notes.txt"]').click();
 
-  // The middle of "value", on the second line.
-  const at = await page.locator(".agcode pre").evaluate(pre => {
+  const pointFor = (word: string, atStart: boolean) => page.locator(".agcode pre").evaluate((pre, { word, atStart }) => {
     const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const start = node.textContent?.indexOf("value") ?? -1;
+      const start = node.textContent?.indexOf(word) ?? -1;
       if (start < 0) continue;
       const range = document.createRange();
-      range.setStart(node, start + 2); range.setEnd(node, start + 3);
+      const offset = atStart ? start : start + 2;
+      range.setStart(node, offset); range.setEnd(node, offset + 1);
       const box = range.getBoundingClientRect();
-      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      return { x: atStart ? box.x + 1 : box.x + box.width / 2, y: box.y + box.height / 2 };
     }
     return null;
-  });
+  }, { word, atStart });
+
+  const first = await pointFor("first", false);
+  if (!first) throw new Error("The code view does not show the first line.");
+  await page.mouse.dblclick(first.x, first.y);
+  await expect(page.locator(".agcm")).toHaveCount(0);
+  await expect(page.locator("[data-tedit]")).toBeVisible();
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe("first");
+
+  // The start of "value", on the second line.
+  const at = await pointFor("value", true);
   if (!at) throw new Error("The code view does not show the text.");
-  await page.mouse.dblclick(at.x, at.y);
+  await page.mouse.click(at.x, at.y, { clickCount: 3 });
 
   const editor = page.locator(".agcm .cm-content");
   await expect(editor).toBeFocused();

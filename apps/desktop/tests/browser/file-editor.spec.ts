@@ -146,3 +146,37 @@ test("record and replay a Vim macro and substitute across the file", async ({ pa
   await page.keyboard.press("Enter");
   await expect(editor.locator(".cm-line")).toHaveText(["new score", "new score"]);
 });
+
+test("double click selects a word without editing and triple click opens the editor there", async ({ page }) => {
+  await openFile(page, true, "notes.txt", "first\nlet value = 1\n");
+
+  const pointFor = (word: string, atStart: boolean) => page.locator(".agcode pre").evaluate((pre, { word, atStart }) => {
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const start = node.textContent?.indexOf(word) ?? -1;
+      if (start < 0) continue;
+      const range = document.createRange();
+      const offset = atStart ? start : start + 2;
+      range.setStart(node, offset); range.setEnd(node, offset + 1);
+      const box = range.getBoundingClientRect();
+      return { x: atStart ? box.x + 1 : box.x + box.width / 2, y: box.y + box.height / 2 };
+    }
+    return null;
+  }, { word, atStart });
+
+  const first = await pointFor("first", false);
+  if (!first) throw new Error("The code view does not show the first line.");
+  await page.mouse.dblclick(first.x, first.y);
+  await expect(page.locator(".agcm")).toHaveCount(0);
+  await expect(page.locator("[data-tedit]")).toBeVisible();
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe("first");
+
+  const at = await pointFor("value", true);
+  if (!at) throw new Error("The code view does not show the text.");
+  await page.mouse.click(at.x, at.y, { clickCount: 3 });
+
+  const editor = page.locator(".agcm .cm-content");
+  await expect(editor).toBeFocused();
+  await page.keyboard.type("my");
+  await expect(editor).toContainText("let myvalue = 1");
+});

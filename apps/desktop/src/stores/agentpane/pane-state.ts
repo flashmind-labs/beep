@@ -43,7 +43,7 @@ export interface FileEdit {
   saving: boolean;
   /// A save found the file changed since `base`; Overwrite or Reload decide.
   conflict: boolean;
-  /// Where the cursor starts, such as the place double-clicked to edit.
+  /// Where the cursor starts, such as the place triple-clicked to edit.
   at: TextPlace | null;
 }
 

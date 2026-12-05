@@ -117,7 +117,7 @@ function placeInPre(pre: HTMLPreElement, node: Node, offset: number): TextPlace 
   return { line, column: Math.max(0, (before.at(-1)?.length ?? 0) - String(line + 1).length) };
 }
 
-/// The place in the code view that the selection starts at, as a double click leaves it.
+/// The place in the code view that the selection starts at, when no pointer offset is available.
 function selectedPlace(pre: HTMLPreElement): TextPlace | null {
   const selection = getSelection();
   if (!selection?.rangeCount || !selection.anchorNode) return null;
@@ -374,16 +374,18 @@ export function TextView({ tab, text }: { tab: MediaTab; text: TreeText }) {
         ref={code}
         onScroll={scrolled}
         onClick={event => {
-          if (onPhone() || !primaryModifier(event) || !pre.current) return;
-          if (event.target instanceof Element && event.target.closest(".ln")) return;
-          const place = placeFromPoint(pre.current, event.clientX, event.clientY);
-          if (!place || !wordSpanAt(lines[place.line] ?? "", place.column)) return;
-          event.preventDefault();
-          void lookupDefinition(tab, place.line, place.column, null, event.clientX, event.clientY, false);
-        }}
-        onDoubleClick={event => {
-          if (primaryModifier(event)) return;
-          if (editable && pre.current) startEdit(tab, event.currentTarget, selectedPlace(pre.current));
+          if (onPhone() || !pre.current) return;
+          if (primaryModifier(event)) {
+            if (event.target instanceof Element && event.target.closest(".ln")) return;
+            const place = placeFromPoint(pre.current, event.clientX, event.clientY);
+            if (!place || !wordSpanAt(lines[place.line] ?? "", place.column)) return;
+            event.preventDefault();
+            void lookupDefinition(tab, place.line, place.column, null, event.clientX, event.clientY, false);
+            return;
+          }
+          if (event.detail === 3 && editable) {
+            startEdit(tab, event.currentTarget, placeFromPoint(pre.current, event.clientX, event.clientY) ?? selectedPlace(pre.current));
+          }
         }}
       ><pre ref={pre} dangerouslySetInnerHTML={{ __html: html }} /></div>}
     <div className="agpacts"><span className="meta mono" title={rel}>{tab.note ?? about}</span><span className="sp" />
