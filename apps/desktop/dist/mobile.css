@@ -101,7 +101,8 @@ body.mobile .pj-strip { margin: 8px 12px; overflow-x: auto; flex-wrap: nowrap; s
 body.mobile .pj-cols, body.mobile .pj-cols.pj-half, body.mobile .pj-ov, body.mobile .in-cols, body.mobile .pj-grid, body.mobile .tl, body.mobile .pj-add { grid-template-columns: minmax(0, 1fr) }
 /* The Projects overview stays inside the screen: headings and outside items wrap, the
    header's buttons are icons and the search takes the full width. */
-body.mobile .pj-find { max-width: none }
+body.mobile .pj-toolbar .pj-find { flex: 1 0 100%; max-width: none }
+body.mobile .pj-toolbar .pj-tools { width: 100%; justify-content: space-between }
 body.mobile .pj-org h3.gp { display: block }
 body.mobile .pj-org h3.gp svg { display: inline; vertical-align: -1px; margin-right: 6px }
 body.mobile .pj-fold { min-height: 44px; align-items: center }

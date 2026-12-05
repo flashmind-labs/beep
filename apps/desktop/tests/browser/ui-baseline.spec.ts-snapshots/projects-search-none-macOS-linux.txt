@@ -124,10 +124,14 @@ body.cbody
             div.pj-toolbar
               div.pj-find [data-rac]
                 input#<id>.react-aria-Input [aria-label="Search projects" autocapitalize="off" autocomplete="off" autocorrect="off" data-focus-visible="true" data-focused="true" data-rac placeholder="Search projects" spellcheck="false" tabindex="0" title type="search" value="nothing"] value="nothing" (focused)
-              button#<id>.dbtn.dropdown-trigger.quiet.small [aria-expanded="false" aria-haspopup="true" aria-label="Sort projects Default" data-rac data-react-aria-pressable="true" tabindex="0" type="button"]
-                svg [fill="none" height="14" stroke-linecap="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-                span "Default"
-                svg [fill="none" height="16" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="16"]
+              div.pj-tools
+                div.hv-seg [aria-label="Filter projects" aria-orientation="horizontal" data-orientation="horizontal" data-rac role="radiogroup"]
+                  button.react-aria-ToggleButton [aria-checked="true" data-rac data-react-aria-pressable="true" data-selected="true" role="radio" tabindex="0" type="button"] "All"
+                  button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "Today"
+                button#<id>.dbtn.dropdown-trigger.quiet.small [aria-expanded="false" aria-haspopup="true" aria-label="Sort projects Default" data-rac data-react-aria-pressable="true" tabindex="0" type="button"]
+                  svg [fill="none" height="14" stroke-linecap="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+                  span "Default"
+                  svg [fill="none" height="16" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="16"]
             div.cc-empty.cc-panel.pj-none
               span "No projects match."
             div.cc-panel.cc-row.pj-add style(flex-basis,flex-grow,flex-shrink)

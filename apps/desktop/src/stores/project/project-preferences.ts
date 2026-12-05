@@ -1,6 +1,7 @@
-import { parseProjectSort, type ProjectSort } from "./overview-state.ts";
+import { parseProjectFilter, parseProjectSort, type ProjectFilter, type ProjectSort } from "./overview-state.ts";
 
 const SORT_KEY = "beep.projects.sort";
+const FILTER_KEY = "beep.projects.filter";
 
 export function readProjectSort(): ProjectSort {
   try { return parseProjectSort(localStorage.getItem(SORT_KEY)); } catch { return "default"; }
@@ -8,6 +9,14 @@ export function readProjectSort(): ProjectSort {
 
 export function saveProjectSort(sort: ProjectSort) {
   try { localStorage.setItem(SORT_KEY, sort); } catch { /* kept for this launch only */ }
+}
+
+export function readProjectFilter(): ProjectFilter {
+  try { return parseProjectFilter(localStorage.getItem(FILTER_KEY)); } catch { return "all"; }
+}
+
+export function saveProjectFilter(filter: ProjectFilter) {
+  try { localStorage.setItem(FILTER_KEY, filter); } catch { /* kept for this launch only */ }
 }
 
 const VISITS_KEY = "beep.projects.visited";

@@ -516,8 +516,10 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .pj-reply textarea { box-sizing: border-box; width: 100%; min-height: 72px; resize: vertical; padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--deep); color: var(--fg); font: inherit; font-size: 13px; outline: 0; -webkit-user-select: text; user-select: text }
 
 /* Its search, filtering as the user types. */
-.pj-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none }
-.pj-prow > .pj-li, .pj-toolbar .pj-find { flex: 1; min-width: 0 }
+.pj-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; flex: none }
+.pj-tools { display: flex; align-items: center; gap: 8px; flex: none }
+.pj-prow > .pj-li { flex: 1; min-width: 0 }
+.pj-toolbar .pj-find { flex: 1 1 180px; min-width: 0 }
 .pj-find { position: relative; display: block; width: 100%; max-width: 320px }
 .pj-find input { display: block; box-sizing: border-box; width: 100%; padding: 6px 28px 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--fg) 3%, transparent); color: var(--fg); font: inherit; font-size: 13px; outline: 0 }
 .pj-find-key { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); pointer-events: none; font-family: var(--mono); font-size: 10.5px; line-height: 16px; padding: 0 5px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: color-mix(in srgb, var(--fg) 4%, transparent); color: var(--dim) }

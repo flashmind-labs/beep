@@ -46,6 +46,18 @@ const activelyWorking = (r: { status?: string; subagents?: number }) =>
 const runningAt = (r: Pick<RunningAgent, "started_at" | "last_activity"> & { status?: string; subagents?: number }) =>
   activelyWorking(r) ? Date.now() : r.last_activity || r.started_at;
 
+/// Whether a running session has been active since `since` (milliseconds):
+/// a session currently running or waiting on subagents counts as active now.
+export function runningActiveSince(
+  r: Pick<RunningAgent, "started_at" | "last_activity"> & { status?: string; subagents?: number },
+  since: number,
+  now = Date.now(),
+): boolean {
+  if (since <= 0) return true;
+  const at = activelyWorking(r) || r.status === "running" || r.status === "starting" ? now : (r.last_activity || r.started_at);
+  return at >= since;
+}
+
 /// Whether a session shows as running: a turn runs, or its turn ended while
 /// its subagents or background commands still run.
 export const sessionRuns = (s: { status: string; subagents?: number }) =>

@@ -6,11 +6,12 @@ import { SearchField } from "react-aria-components/SearchField";
 import { commandKey } from "../../ui/platform.ts";
 import { plural } from "../../ui/format.ts";
 import { Dropdown } from "../../ui/dropdown.tsx";
+import { Segmented } from "../../ui/aria-kit.tsx";
 import { Icon } from "../../ui/icons.tsx";
 import { projectWindowProps, setProjectOnTop } from "../../parts/project/projectops.ts";
 import { openFromMain } from "../../parts/center/nav.ts";
 import { parseFolded, type Project } from "../../stores/project/projects-state.ts";
-import { PROJECT_SORTS, searchOverview, type ProjectSort, type OverviewGroup } from "../../stores/project/overview-state.ts";
+import { PROJECT_FILTERS, PROJECT_SORTS, searchOverview, type ProjectFilter, type ProjectSort, type OverviewGroup } from "../../stores/project/overview-state.ts";
 import { OverviewCardView, overviewCardModel } from "./overview-card.tsx";
 import { editGroup, groupMenu, removeGroup, renameGroup, startRename } from "./groups.tsx";
 import { state } from "../../stores/center/state.ts";
@@ -29,7 +30,7 @@ const groupKey = (group: Group) => group.group ? `group:${group.group.id}` : `or
 const openProjectCard = (name: string) => openFromMain({ view: "projects", arg: { project: name } }, name);
 
 /// `active` is the projects with open sessions and what each session does, over every project's card.
-export function ProjectsOverview({ groups: all, active, sync, editing, add, sort, changeSort }: { sort: ProjectSort; changeSort(sort: ProjectSort): void; groups: Group[]; active: ReactNode; sync(name: string): string | null; editing: { id: string; draft: string } | null; add(): void }) {
+export function ProjectsOverview({ groups: all, active, sync, editing, add, sort, changeSort, filter, changeFilter }: { sort: ProjectSort; changeSort(sort: ProjectSort): void; filter: ProjectFilter; changeFilter(filter: ProjectFilter): void; groups: Group[]; active: ReactNode; sync(name: string): string | null; editing: { id: string; draft: string } | null; add(): void }) {
   const [query, setQuery] = useState(kept);
   const groups = useMemo(() => searchOverview(all, query), [all, query]);
   const field = useRef<HTMLInputElement>(null);
@@ -44,10 +45,12 @@ export function ProjectsOverview({ groups: all, active, sync, editing, add, sort
     setShut(next);
     try { localStorage.setItem(FOLDED_KEY, JSON.stringify([...next])); } catch { /* kept for this launch only */ }
   };
-  // A search shows every match, folded or not.
+  // A search or Today filter shows every match, folded or not.
   const searching = !!query.trim();
+  const filtered = searching || filter === "today";
+  const empty = !groups.length && (searching || (filter === "today" && !active));
 
-  return <><HazeArt /><div className="pj-toolbar"><SearchField className="pj-find" aria-label="Search projects" value={query} onChange={search}><Input ref={field} placeholder="Search projects" {...NO_AUTO}/>{!query && <kbd className="pj-find-key" aria-hidden="true">/</kbd>}</SearchField><Dropdown label="Sort projects" options={PROJECT_SORTS} value={sort} onChange={changeSort} icon={<Icon name="sort"/>}/></div>{!searching && active}{!groups.length && query.trim() && <div className="cc-panel cc-empty pj-none"><span>No projects match.</span></div>}{groups.slice(0, count).map((group, index) => <section className="pj-org" style={{ flex: "none" }} ref={index === 0 ? first : null} key={groupKey(group)}><OverviewGroupView group={group} editing={group.group && editing?.id === group.group.id ? editing : null} sync={sync} folded={!searching && shut.has(groupKey(group))} fold={() => fold(groupKey(group))}/></section>)}{count < groups.length && <div ref={end} style={{ flex: "none", gridColumn: "1 / -1", height: height ? `${(groups.length - count) * height}px` : undefined }}/>}<div className="cc-panel cc-row pj-add" style={{ flex: "none" }}><span className="t"><b>Add a project</b><span>A folder or a repository to clone.</span></span><Button onClick={add}>Add</Button></div></>;
+  return <><HazeArt /><div className="pj-toolbar"><SearchField className="pj-find" aria-label="Search projects" value={query} onChange={search}><Input ref={field} placeholder="Search projects" {...NO_AUTO}/>{!query && <kbd className="pj-find-key" aria-hidden="true">/</kbd>}</SearchField><div className="pj-tools"><Segmented label="Filter projects" options={PROJECT_FILTERS} value={filter} onChange={changeFilter}/><Dropdown label="Sort projects" options={PROJECT_SORTS} value={sort} onChange={changeSort} icon={<Icon name="sort"/>}/></div></div>{!searching && active}{empty && <div className="cc-panel cc-empty pj-none"><span>{searching ? "No projects match." : "No projects active today."}</span>{filter === "today" && <Button look="quiet" small onClick={() => changeFilter("all")}>Show all</Button>}</div>}{groups.slice(0, count).map((group, index) => <section className="pj-org" style={{ flex: "none" }} ref={index === 0 ? first : null} key={groupKey(group)}><OverviewGroupView group={group} editing={group.group && editing?.id === group.group.id ? editing : null} sync={sync} folded={!filtered && shut.has(groupKey(group))} fold={() => fold(groupKey(group))}/></section>)}{count < groups.length && <div ref={end} style={{ flex: "none", gridColumn: "1 / -1", height: height ? `${(groups.length - count) * height}px` : undefined }}/>}<div className="cc-panel cc-row pj-add" style={{ flex: "none" }}><span className="t"><b>Add a project</b><span>A folder or a repository to clone.</span></span><Button onClick={add}>Add</Button></div></>;
 }
 /// `/` or Cmd/Ctrl+F focuses the search while the overview shows and no
 /// field, dialog or other handler has the key.

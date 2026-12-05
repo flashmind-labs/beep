@@ -4,7 +4,7 @@ import { closeSession, sessionVisible, visibleRunning } from "../../stores/agent
 import { openOf, where } from "../../stores/agents/conversation-state.ts";
 import { moveLabel } from "../../stores/agents/move-store.ts";
 import { runningLineAt } from "../../stores/agents/place.ts";
-import { agentName, byRecent, projectOf, runningKey, runningLine, type RunningAgent } from "../../stores/agents/running-state.ts";
+import { agentName, byRecent, projectOf, runningActiveSince, runningKey, runningLine, type RunningAgent } from "../../stores/agents/running-state.ts";
 import { transcriptKey, transcripts } from "../../stores/agents/transcript-cache-state.ts";
 import { Board, Card, CardRow, type BoardCard } from "./lanes-view.tsx";
 import { LANES, STRETCHES, byLane, endedToday, laneOf, stretchOf } from "../../stores/center/lanes-state.ts";
@@ -109,9 +109,9 @@ function needsCards(home: HomeView, openWindows: ReadonlySet<string>): BoardCard
 
 /// Everything that runs but the assistant's chats, the latest first. A `grouped` card says where
 /// it runs and what it does: its step, or the first line of its last reply.
-function runningCards(home: HomeView, assistants: ReadonlySet<string>, grouped: boolean, openWindows: ReadonlySet<string>): BoardCard[] {
+function runningCards(home: HomeView, assistants: ReadonlySet<string>, grouped: boolean, openWindows: ReadonlySet<string>, since = 0, now = Date.now()): BoardCard[] {
   const projects = home.projects || [];
-  return byRecent(visibleRunning(home.running).filter(row => !assistants.has(runningKey(row)))).map(row => {
+  return byRecent(visibleRunning(home.running).filter(row => !assistants.has(runningKey(row)) && runningActiveSince(row, since, now))).map(row => {
     const line = runningLineAt(row, projects), work = grouped ? workLine(row) : "";
     const title = line.title, sub = !grouped ? line.sub : work ? <>{row.machine_name} · {work}</> : row.machine_name;
     const status = runningStatus(row, home, !grouped), lane = laneOf(row.status), project = sessionProject(row, home);
@@ -370,12 +370,18 @@ type Order = typeof ORDERS[number]["id"];
 const ORDER_KEY = "beep.home.order";
 const readOrder = (): Order => { try { return ORDERS.find(order => order.id === localStorage.getItem(ORDER_KEY))?.id ?? "latest"; } catch { return "latest"; } };
 
+/// Non-assistant open sessions active since `since` (milliseconds), for the Projects overview.
+export function openProjectSessions(home: HomeView, since = 0, now = Date.now()): RunningAgent[] {
+  const assistants = new Set(sessions.filter(isAssistant).map(runningKey));
+  return visibleRunning(home.running).filter(row => !assistants.has(runningKey(row)) && runningActiveSince(row, since, now));
+}
+
 /// Every project with open sessions as Home lists them, for the Projects page; null when
 /// nothing is open.
-export function OpenProjects({ home }: { home: HomeView }) {
+export function OpenProjects({ home, since = 0 }: { home: HomeView; since?: number }) {
   const openWindows = useOpenProjectWindows();
   const assistants = new Set(sessions.filter(isAssistant).map(runningKey));
-  const cards = runningCards(home, assistants, true, openWindows);
+  const cards = runningCards(home, assistants, true, openWindows, since);
   return cards.length ? <ByProject cards={cards} openWindows={openWindows}/> : null;
 }
 

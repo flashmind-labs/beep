@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { overviewGroups, projectActivity, projectSortTime, parseProjectSort, searchOverview } from "../src/stores/project/overview-state.ts";
+import { filterOverviewSince, overviewGroups, parseProjectFilter, parseProjectSort, projectActivity, projectSortTime, searchOverview, startOfToday } from "../src/stores/project/overview-state.ts";
+import { runningActiveSince } from "../src/stores/agents/running-state.ts";
 
 const row = (name: string, folder: string, url: string | null = null) => ({ name, url, machines: [{ id: "m", name: "build-box", folder }] });
 const rows = [
@@ -62,4 +63,33 @@ test("sort choices separate visits from agent activity without changing pins or 
   assert.equal(parseProjectSort(null), "default");
   assert.equal(parseProjectSort("invalid"), "default");
   assert.equal(parseProjectSort("opened"), "opened");
+});
+
+test("today filter keeps projects active since local midnight and running sessions", () => {
+  const now = new Date(2026, 4, 10, 14, 30, 0).getTime();
+  const midnight = startOfToday(now);
+  const yesterday = midnight - 60_000;
+  const earlierToday = midnight + 60_000;
+
+  assert.equal(parseProjectFilter(null), "all");
+  assert.equal(parseProjectFilter("invalid"), "all");
+  assert.equal(parseProjectFilter("today"), "today");
+
+  const data = [
+    { ...row("acme/today", "/srv/today"), last: earlierToday },
+    { ...row("acme/yesterday", "/srv/yesterday"), last: yesterday },
+    { ...row("acme/running", "/srv/running"), last: yesterday },
+    { ...row("other/never", "/srv/never"), last: null },
+  ];
+  const groups = overviewGroups(data, [], [{ id: "empty", name: "Empty", paths: ["/nowhere"] }]);
+  assert.equal(filterOverviewSince(groups, 0).length, groups.length);
+  const kept = filterOverviewSince(groups, midnight, new Set(["acme/running"]));
+  assert.deepEqual(kept.map(g => g.org), ["acme"]);
+  assert.deepEqual(names(kept), [["acme/today", "acme/running"]]);
+
+  assert.equal(runningActiveSince({ status: "idle", started_at: yesterday, last_activity: earlierToday }, midnight, now), true);
+  assert.equal(runningActiveSince({ status: "idle", started_at: yesterday, last_activity: yesterday }, midnight, now), false);
+  assert.equal(runningActiveSince({ status: "working", started_at: yesterday, last_activity: yesterday }, midnight, now), true);
+  assert.equal(runningActiveSince({ status: "idle", subagents: 1, started_at: yesterday, last_activity: yesterday }, midnight, now), true);
+  assert.equal(runningActiveSince({ status: "idle", started_at: yesterday, last_activity: yesterday }, 0, now), true);
 });

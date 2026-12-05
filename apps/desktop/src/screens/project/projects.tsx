@@ -1,4 +1,4 @@
-import { lastProjectVisit, leaveProject, noteProjectVisit, readProjectSort, saveProjectSort } from "../../stores/project/project-preferences.ts";
+import { lastProjectVisit, leaveProject, noteProjectVisit, readProjectFilter, readProjectSort, saveProjectFilter, saveProjectSort } from "../../stores/project/project-preferences.ts";
 import { projectChanged } from "../../stores/project/barstate.ts";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { removeWindowPart, showWindowParts } from "../../parts/center/window-root.tsx";
@@ -8,8 +8,9 @@ import { moveStore } from "../../stores/agents/move-store.ts";
 // The Projects page's overview: the list, groups and cards of every
 // project, and a picked project's detail sections.
 import { sessionVisible } from "../../stores/agents/closing.ts";
+import { projectOf } from "../../stores/agents/running-state.ts";
 import { projectRunning, whereRows, syncedBy, type Project } from "../../stores/project/projects-state.ts";
-import { projectActivity, projectSortTime, overviewGroups, type ProjectSort } from "../../stores/project/overview-state.ts";
+import { filterOverviewSince, projectActivity, projectSortTime, overviewGroups, startOfToday, type ProjectFilter, type ProjectSort } from "../../stores/project/overview-state.ts";
 import { state, whereOf, peekSessions, sessionsOf, gitOf } from "../../stores/center/state.ts";
 import { addProject } from "../../parts/project/addflow.ts";
 import { splitOn, projectSplit } from "./split.tsx";
@@ -17,7 +18,7 @@ import { disposeProjectShell } from "./tiles.tsx";
 import { hostPart, retainedHost, viewPart, type PagePart } from "./page-view.tsx";
 import { agentsSection, customAgentsSection, whereSection } from "./detailsections.tsx";
 import { whereDue, loadWhere, gitDue, loadGit, sessionsList } from "./loads.tsx";
-import { OpenProjects } from "../center/home-overview.tsx";
+import { OpenProjects, openProjectSessions } from "../center/home-overview.tsx";
 import { homeForDisplay } from "../../stores/center/home-state.ts";
 
 /// Every project as a card, grouped by org: its agents, when it was last
@@ -36,20 +37,32 @@ export function overviewSection(listed: Project[]): PagePart[] {
   leaveProject();
   // A card shows when something last happened, as Recent activity sorts it.
   const rows = listed.map(p => ({ ...p, last: projectActivity(p, peekSessions(p.name), null) || null }));
-  const groups = overviewGroups(rows, state.top, state.groups, overviewOrder(rows));
+  const home = state.home ? homeForDisplay(state.home) : null;
+  const now = Date.now();
+  const since = projectFilter === "today" ? startOfToday(now) : 0;
+  const activeSessions = home ? openProjectSessions(home, since, now) : [];
+  const activeProjects = since > 0 ? new Set(activeSessions.flatMap(row => projectOf(row, home?.projects || [])?.name ?? [])) : undefined;
+  const groups = filterOverviewSince(overviewGroups(rows, state.top, state.groups, overviewOrder(rows)), since, activeProjects);
   overviewHost ??= retainedHost(null);
-  showWindowParts([{ part: "project-overview", host: overviewHost, content: <ProjectsOverview groups={groups} active={state.home ? <OpenProjects home={homeForDisplay(state.home)} /> : null} editing={state.renaming} sort={projectSort} changeSort={changeSort}
+  showWindowParts([{ part: "project-overview", host: overviewHost, content: <ProjectsOverview groups={groups} active={home && activeSessions.length ? <OpenProjects home={home} since={since} /> : null} editing={state.renaming} sort={projectSort} changeSort={changeSort} filter={projectFilter} changeFilter={changeFilter}
     sync={(name: string) => syncedBy(name, state.sync, whereOf(name))} add={addProject}
   /> }]);
   return [hostPart(overviewHost)];
 }
 
 let projectSort = readProjectSort();
+let projectFilter = readProjectFilter();
 
 function changeSort(sort: ProjectSort) {
   projectSort = sort;
   ranked = null;
   saveProjectSort(sort);
+  projectChanged.notify();
+}
+
+function changeFilter(filter: ProjectFilter) {
+  projectFilter = filter;
+  saveProjectFilter(filter);
   projectChanged.notify();
 }
 

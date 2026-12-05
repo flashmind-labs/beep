@@ -15,6 +15,21 @@ export function parseProjectSort(value: string | null): ProjectSort {
   return PROJECT_SORTS.find(sort => sort.id === value)?.id ?? "default";
 }
 
+export const PROJECT_FILTERS = [
+  { id: "all", label: "All" },
+  { id: "today", label: "Today" },
+] as const;
+export type ProjectFilter = typeof PROJECT_FILTERS[number]["id"];
+
+export function parseProjectFilter(value: string | null): ProjectFilter {
+  return PROJECT_FILTERS.find(filter => filter.id === value)?.id ?? "all";
+}
+
+/// Local midnight of `now`, in milliseconds.
+export function startOfToday(now: number): number {
+  return new Date(now).setHours(0, 0, 0, 0);
+}
+
 export function projectSortTime(sort: ProjectSort, project: Pick<Project, "last">, sessions: readonly Pick<SessionRow, "last_activity">[] | null, visited: number | null): number {
   switch (sort) {
     case "default": return projectActivity(project, sessions, visited);
@@ -67,6 +82,19 @@ export function projectActivity(project: Pick<Project, "last">, sessions: readon
   let at = Math.max(project.last ?? 0, visited ?? 0);
   for (const s of sessions ?? []) if (s.last_activity > at) at = s.last_activity;
   return at;
+}
+
+/// `groups` with only the cards active since `since` (milliseconds) or in
+/// `active` (projects with a session currently running); groups left without a
+/// card go.
+export function filterOverviewSince<T extends { name: string; last?: number | null }>(
+  groups: readonly OverviewGroup<T>[],
+  since: number,
+  active: ReadonlySet<string> = new Set(),
+): OverviewGroup<T>[] {
+  if (since <= 0) return [...groups];
+  const hit = (card: T) => (card.last ?? 0) >= since || active.has(card.name);
+  return groups.map(g => ({ ...g, cards: g.cards.filter(hit) })).filter(g => g.cards.length);
 }
 
 /// `groups` with only the cards whose name, folder on any machine or remote
