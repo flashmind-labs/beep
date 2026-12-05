@@ -72,9 +72,10 @@ pub(crate) async fn transcript_reply(
     let read = transcripts.read_transcript(session, last, before).await;
 
     match read {
-        Ok(Some((entries, earlier))) => SessionsReply::Transcript {
-            entries: shown_entries(entries, thoughts),
-            earlier: u32::try_from(earlier).unwrap_or(u32::MAX),
+        Ok(Some(page)) => SessionsReply::Transcript {
+            entries: shown_entries(page.entries, thoughts),
+            earlier: u32::try_from(page.earlier).unwrap_or(u32::MAX),
+            at_start: page.at_start,
         },
         Ok(None) => SessionsReply::Error {
             message: format!("there is no session {session}"),

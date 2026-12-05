@@ -817,12 +817,17 @@ pub(crate) struct ReplayStart {
 }
 
 /// Where the replay begins among `entries`: where `prefix_len` lines it up,
-/// else at the end, as the replay is the newest of the conversation. A guess
-/// can show an entry twice or skip one where the two meet, which beats
+/// else the earliest entry of the longest in-order subsequence of shared
+/// anchors, else at the end, as the replay is the newest of the conversation.
+/// A guess can show an entry twice or skip one where the two meet, which beats
 /// losing every older entry.
 pub(crate) fn replay_start(entries: &[Entry], replay: &[Entry]) -> ReplayStart {
     if let Some(at) = prefix_len(entries, replay) {
         return ReplayStart { at, guessed: false };
+    }
+    if let Some(at) = subsequence_start(entries, replay) {
+        log::debug!("the replay lined up only by shared entries at {at}");
+        return ReplayStart { at, guessed: true };
     }
 
     // Notes are the live session's own; the file has the rest.
@@ -835,6 +840,75 @@ pub(crate) fn replay_start(entries: &[Entry], replay: &[Entry]) -> ReplayStart {
         at: entries.len().saturating_sub(kept),
         guessed: true,
     }
+}
+
+/// The most matched native entries considered by subsequence alignment.
+const MAX_SUBSEQ_NATIVE: usize = 1024;
+
+/// When exact prefix alignment fails (for instance because extra live-only
+/// entries are interleaved in `replay`), find the earliest `entries` index
+/// of the longest in-order subsequence of shared anchors, preferring the
+/// newest start on ties.
+fn subsequence_start(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
+    let details = entries
+        .iter()
+        .any(|entry| entry.kind == EntryKind::Tool && entry.tool.is_some());
+    let skipped = |entry: &Entry| !details && entry.kind == EntryKind::Tool;
+    let anchors: Vec<_> = replay
+        .iter()
+        .filter(|entry| !skipped(entry))
+        .filter_map(anchor)
+        .collect();
+    if anchors.is_empty() || (replay.iter().any(skipped) && anchors.len() < MATCH_AT_LEAST) {
+        return None;
+    }
+
+    let needed = anchors.len().clamp(1, MATCH_AT_LEAST);
+    let exact: HashSet<&Anchor> = anchors.iter().filter(|item| !item.is_fuzzy()).collect();
+    let fuzzy: Vec<&Anchor> = anchors.iter().filter(|item| item.is_fuzzy()).collect();
+    let mut native: Vec<(usize, Anchor)> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(at, entry)| {
+            let item = anchor(entry)?;
+            let hits = if item.is_fuzzy() {
+                anchors.iter().any(|other| item.matches_one(other))
+            } else {
+                exact.contains(&item) || fuzzy.iter().any(|other| item.matches_one(other))
+            };
+            hits.then_some((at, item))
+        })
+        .collect();
+
+    if native.len() < needed {
+        return None;
+    }
+    if native.len() > MAX_SUBSEQ_NATIVE {
+        native.drain(..native.len() - MAX_SUBSEQ_NATIVE);
+    }
+
+    // `dp[r]` holds `(matched_count, earliest_native_index)` for matching
+    // `native[n..]` against `anchors[r..]`. Tuple `max` prefers longer matches
+    // and, on ties, the newest (largest) starting index in `entries`.
+    let cols = anchors.len();
+    let mut dp = vec![(0usize, 0usize); cols + 1];
+    let mut row = vec![(0usize, 0usize); cols + 1];
+
+    for (index, left) in native.iter().rev() {
+        row[cols] = (0, 0);
+        for r in (0..cols).rev() {
+            let mut best = dp[r].max(row[r + 1]);
+            if left.matches_one(&anchors[r]) {
+                let cand = (dp[r + 1].0 + 1, *index);
+                best = best.max(cand);
+            }
+            row[r] = best;
+        }
+        std::mem::swap(&mut dp, &mut row);
+    }
+
+    let (matched, start) = dp[0];
+    (matched >= needed).then_some(start)
 }
 
 /// The most anchors of the replay that must match for a position to count.
@@ -991,7 +1065,7 @@ impl Run {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Hash)]
 enum Anchor {
     Text {
         kind: EntryKind,
@@ -1012,6 +1086,41 @@ impl Anchor {
                 truncated,
             } => Some((*kind, text, *truncated)),
             _ => None,
+        }
+    }
+
+    /// Whether a single anchor can match by prefix rather than exact equality.
+    fn is_fuzzy(&self) -> bool {
+        matches!(
+            self,
+            Self::Text {
+                truncated: true,
+                ..
+            } | Self::Compacted(_)
+        )
+    }
+
+    /// Whether one anchor matches another directly (without joining adjacent runs).
+    fn matches_one(&self, replay: &Self) -> bool {
+        match (self, replay) {
+            (
+                Self::Text {
+                    kind,
+                    text,
+                    truncated,
+                },
+                Self::Text {
+                    kind: other_kind,
+                    text: other,
+                    truncated: other_truncated,
+                },
+            ) => {
+                kind == other_kind
+                    && (text == other
+                        || (*truncated && other.starts_with(text))
+                        || (*other_truncated && text.starts_with(other)))
+            }
+            _ => self.matches(replay),
         }
     }
 

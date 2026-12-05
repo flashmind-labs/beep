@@ -2173,6 +2173,32 @@ fn antigravity_window_keeps_native_invocation_ids_beside_beep_children() {
     );
 }
 
+#[test]
+fn an_orphan_subagent_call_never_leaks_into_the_parent_transcript() {
+    let mut live = live();
+    live.prompted("Audit modules");
+    live.apply(&said("Working on "));
+    // A subagent step whose parent tool card is absent from `self.tools`
+    // (for instance already pruned) stays background and adds no parent entry.
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "flsh-agent:missing:exec-1",
+        "title": "exec: cargo test", "status": "completed",
+        "_meta": {"flsh": {"parentToolUseId": "flsh-agent:missing"}}
+    })));
+    live.apply(&said("the audit."));
+
+    let (entries, _) = live.transcript(10);
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert_eq!(entries[0].kind, EntryKind::User);
+    assert_eq!(entries[1].kind, EntryKind::Agent);
+    assert_eq!(entries[1].text, "Working on the audit.");
+    assert!(
+        !live
+            .tools
+            .contains_key(&ToolCallId::new("flsh-agent:missing:exec-1"))
+    );
+}
+
 /// The next finished turn, taken as a stream does: read, then sent.
 async fn next_turn(
     turns: &crate::agents::alerts::Follow<'_, beep_proto::node::usage::TurnUsage>,

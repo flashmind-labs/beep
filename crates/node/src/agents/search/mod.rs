@@ -232,6 +232,7 @@ impl SearchIndex {
 struct Page {
     earlier: u64,
     entries: u64,
+    at_start: bool,
 }
 
 /// How far the session is indexed once `page` is.
@@ -249,7 +250,7 @@ fn advance(progress: Progress, page: Page) -> Progress {
             progress
         };
 
-        return if page.earlier <= progress.done {
+        return if page.at_start || page.earlier <= progress.done {
             Progress {
                 done: progress.done.max(end),
                 walk: None,
@@ -268,7 +269,7 @@ fn advance(progress: Progress, page: Page) -> Progress {
     // A store that cannot read before an entry answers with its newest
     // page again, and past entries a session dropped the answer is empty:
     // either way nothing older can be read.
-    let reached = !valid_page(walk.low, page) || page.earlier <= progress.done;
+    let reached = !valid_page(walk.low, page) || page.at_start || page.earlier <= progress.done;
 
     if reached {
         return Progress {

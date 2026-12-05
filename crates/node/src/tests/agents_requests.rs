@@ -86,7 +86,12 @@ async fn a_codex_session_started_outside_beep_lists_then_reads() {
     assert_eq!(listed[0].id, CODEX_ID);
     assert_eq!(listed[0].agent, "codex");
 
-    let SessionsReply::Transcript { entries, earlier } = read(&agents, CODEX_ID, 50).await else {
+    let SessionsReply::Transcript {
+        entries,
+        earlier,
+        at_start,
+    } = read(&agents, CODEX_ID, 50).await
+    else {
         panic!("a transcript");
     };
     let shown: Vec<(EntryKind, &str)> = entries
@@ -105,13 +110,20 @@ async fn a_codex_session_started_outside_beep_lists_then_reads() {
         ]
     );
     assert_eq!(earlier, 0);
+    assert!(at_start);
 
-    let SessionsReply::Transcript { entries, earlier } = read(&agents, CODEX_ID, 2).await else {
+    let SessionsReply::Transcript {
+        entries,
+        earlier,
+        at_start,
+    } = read(&agents, CODEX_ID, 2).await
+    else {
         panic!("a transcript");
     };
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[1].text, "Docs updated.");
     assert_eq!(earlier, 4);
+    assert!(!at_start);
 }
 
 #[tokio::test]
@@ -134,7 +146,9 @@ async fn pages_before_an_entry_cover_a_found_session_without_a_gap_or_a_repeat()
     let mut before = None;
 
     loop {
-        let SessionsReply::Transcript { entries, earlier } = transcript_reply(
+        let SessionsReply::Transcript {
+            entries, earlier, ..
+        } = transcript_reply(
             &agents.transcripts,
             &SessionId::from(CODEX_ID),
             4,
@@ -235,7 +249,10 @@ async fn a_native_codex_conversation_reads_only_its_own_messages_and_outputs() {
         listed[0].presence,
         beep_proto::node::agent::Presence::Stopped
     );
-    let SessionsReply::Transcript { entries, earlier } = read(&agents, &id, 50).await else {
+    let SessionsReply::Transcript {
+        entries, earlier, ..
+    } = read(&agents, &id, 50).await
+    else {
         panic!("transcript")
     };
     assert_eq!(earlier, 0);
@@ -249,6 +266,7 @@ async fn a_native_codex_conversation_reads_only_its_own_messages_and_outputs() {
     let SessionsReply::Transcript {
         entries: tail,
         earlier,
+        ..
     } = read(&agents, &id, 1).await
     else {
         panic!("last entry")
@@ -258,11 +276,13 @@ async fn a_native_codex_conversation_reads_only_its_own_messages_and_outputs() {
     let SessionsReply::Transcript {
         entries: first,
         earlier,
+        at_start,
     } = transcript_reply(&agents.transcripts, &SessionId::from(&id), 2, true, Some(2)).await
     else {
         panic!("older entries")
     };
     assert_eq!(earlier, 0);
+    assert!(at_start);
     assert_eq!(first, entries[..2]);
 }
 
@@ -328,4 +348,61 @@ async fn an_upload_does_not_write_through_a_link_at_its_part_path() {
 
     assert!(landing.create().await.is_err());
     assert_eq!(fs::read(&target).unwrap(), b"keep");
+}
+
+#[tokio::test]
+async fn a_shifted_history_page_marks_at_start_when_reaching_entry_zero() {
+    use crate::agents::session::{History, Source};
+
+    let codex = tempfile::tempdir().expect("a temp folder");
+    let pi = tempfile::tempdir().expect("a temp folder");
+    let dir = codex.path().join("sessions/2026/11/02");
+    fs::create_dir_all(&dir).expect("folders");
+    fs::write(
+        dir.join(format!("rollout-2026-11-02T02-32-34-{CODEX_ID}.jsonl")),
+        codex_rollout(),
+    )
+    .expect("a rollout");
+    let agents = agents(codex.path(), pi.path());
+
+    // 6 entries on disk, live numbering shifted ahead by 10 (client 16 -> file 6).
+    let history = History {
+        session: SessionId::from(CODEX_ID),
+        source: Source::Stores(SessionId::from(CODEX_ID)),
+        native: 16,
+        dropped: 16,
+        shift: 10,
+        guessed: false,
+    };
+
+    // First page before 16 (file 6), limit 2 -> file[4..6], not yet at entry 0.
+    let mid = agents
+        .listings
+        .history_page(history.clone(), 2, 16)
+        .await
+        .expect("mid page");
+    assert_eq!(mid.entries.len(), 2);
+    assert_eq!(mid.earlier, 14);
+    assert!(!mid.at_start);
+
+    // Remaining page before 14 (file 4), limit 10 -> file[0..4], shifted earlier=10, at_start=true.
+    let first = agents
+        .listings
+        .history_page(history.clone(), 10, 14)
+        .await
+        .expect("first page");
+    assert_eq!(first.entries.len(), 4);
+    assert_eq!(first.earlier, 10);
+    assert!(first.at_start);
+    assert_eq!(first.entries[0].text, "fix the retry flag");
+
+    // Asking at the shifted start (10 -> file 0) returns empty with at_start=true.
+    let empty = agents
+        .listings
+        .history_page(history, 10, 10)
+        .await
+        .expect("empty at start");
+    assert!(empty.entries.is_empty());
+    assert_eq!(empty.earlier, 10);
+    assert!(empty.at_start);
 }

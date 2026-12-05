@@ -1,12 +1,11 @@
 //! A session's transcript as the apps and the search index read it.
 
 use super::{
-    Session, child_reach, family::Family, limits::MAX_TRANSCRIPT, listings::Listings,
-    sessions::Sessions,
+    Session, child_reach, family::Family, found_sessions::TranscriptPage, limits::MAX_TRANSCRIPT,
+    listings::Listings, sessions::Sessions,
 };
 use anyhow::Result;
 use beep_proto::SessionId;
-use beep_proto::node::agent::{self, Entry};
 use beep_proto::watched;
 use std::sync::Arc;
 
@@ -40,7 +39,7 @@ impl Transcripts {
         session: &Session,
         last: usize,
         before: Option<u64>,
-    ) -> (Vec<agent::Entry>, u64) {
+    ) -> TranscriptPage {
         let history = self.listings.history(session, before).await;
         let (native, dropped) = history.as_ref().map_or((0, 0), |h| (h.native, h.dropped));
         let live_before = before.map(|end| end.saturating_sub(native).saturating_add(dropped));
@@ -122,16 +121,28 @@ impl Transcripts {
                     Ok(mut page) => {
                         page.entries.extend(entries);
                         let earlier = ending_at(before, page.earlier, page.entries.len());
-                        return (page.entries, earlier);
+                        return TranscriptPage {
+                            entries: page.entries,
+                            earlier,
+                            at_start: page.at_start,
+                        };
                     }
                     Err(error) => log::warn!("native history page not recovered: {error:#}"),
                 }
             } else if entries.is_empty() {
-                return (entries, 0);
+                return TranscriptPage {
+                    entries,
+                    earlier: 0,
+                    at_start: true,
+                };
             }
         }
 
-        (entries, start)
+        TranscriptPage {
+            entries,
+            earlier: start,
+            at_start: start == 0,
+        }
     }
 
     pub(crate) async fn transcript_window(
@@ -141,7 +152,7 @@ impl Transcripts {
         before: Option<u64>,
         followed: Option<(&crate::logs::claude::Followed, Option<u64>)>,
         _keep_pictures: bool,
-    ) -> Result<Option<(Vec<Entry>, u64)>> {
+    ) -> Result<Option<TranscriptPage>> {
         if let Some(found) = self.sessions.get(session) {
             return Ok(Some(self.live_transcript(&found, last, before).await));
         }
@@ -158,7 +169,7 @@ impl Transcripts {
         session: &SessionId,
         last: u32,
         before: Option<u64>,
-    ) -> Result<Option<(Vec<agent::Entry>, u64)>> {
+    ) -> Result<Option<TranscriptPage>> {
         let last = usize::try_from(last.min(MAX_TRANSCRIPT)).unwrap_or(usize::MAX);
         self.transcript_window(session, last, before, None, false)
             .await

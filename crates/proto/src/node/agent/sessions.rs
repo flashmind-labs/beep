@@ -669,6 +669,10 @@ pub enum SessionsReply {
         entries: Vec<Entry>,
         /// Entries before these ones.
         earlier: u32,
+        /// True when this page reaches entry 0 of the conversation, even if
+        /// `earlier` stays non-zero because live numbering shifted ahead of disk.
+        #[serde(default)]
+        at_start: bool,
     },
     Error {
         message: String,

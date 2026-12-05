@@ -291,3 +291,85 @@ fn a_replay_that_starts_with_tools_lines_up_at_its_first_tool() {
         None
     );
 }
+
+#[test]
+fn replay_with_interleaved_extra_live_entries_aligns_on_shared_anchors() {
+    let tool = |cmd: &str| {
+        let mut entry = Entry::new(EntryKind::Tool, cmd.to_owned());
+        entry.tool = Some(beep_proto::AgentToolCall {
+            name: Some("exec".into()),
+            input: Some(cmd.into()),
+            ..Default::default()
+        });
+        entry
+    };
+    let native = vec![
+        user("Audit the modules"),
+        tool("ls src"),
+        agent("Started five subagents"),
+        user("Focus on the core ones"),
+        agent("Module A landed"),
+        agent("Module B landed"),
+        agent("Module C landed"),
+        user("did you check module D?"),
+        agent("Yes, first pass done"),
+        user("all done?"),
+        agent("Not fully yet"),
+    ];
+    // Live tail has more entries than the whole file due to extra live-only
+    // calls interleaved before and between the parent's messages.
+    let replay = vec![
+        tool("sub-1"),
+        tool("sub-2"),
+        tool("sub-3"),
+        tool("sub-4"),
+        tool("sub-5"),
+        tool("sub-6"),
+        agent("Module B landed"),
+        tool("sub-7"),
+        agent("Module C landed"),
+        tool("sub-8"),
+        user("did you check module D?"),
+        tool("sub-9"),
+        agent("Yes, first pass done"),
+        tool("sub-10"),
+        user("all done?"),
+        tool("sub-11"),
+        agent("Not fully yet"),
+    ];
+    assert_eq!(prefix_len(&native, &replay), None);
+    assert_eq!(
+        replay_start(&native, &replay),
+        ReplayStart {
+            at: 5,
+            guessed: true,
+        }
+    );
+}
+
+#[test]
+fn subsequence_alignment_prefers_newest_start_when_messages_repeat() {
+    let native = vec![
+        user("ok"),
+        agent("ready"),
+        user("middle"),
+        user("ok"),
+        agent("ready"),
+        user("done"),
+    ];
+    let replay = vec![
+        agent("live-only"),
+        user("ok"),
+        agent("live-only-2"),
+        agent("ready"),
+        agent("live-only-3"),
+        user("done"),
+    ];
+    assert_eq!(
+        replay_start(&native, &replay),
+        ReplayStart {
+            at: 3,
+            guessed: true,
+        }
+    );
+}

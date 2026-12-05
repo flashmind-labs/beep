@@ -1046,13 +1046,14 @@ async fn snapshot(
 
     // More came since the view's last update than the tail holds: read back
     // far enough to reach what it holds, instead of replacing its view.
-    if retained < full && gap(to, page.1) {
+    if retained < full && gap(to, page.earlier) {
         page = read(full)
             .await?
             .context("session transcript is no longer on the machine")?;
     }
 
-    let (entries, earlier) = page;
+    let entries = page.entries;
+    let earlier = page.earlier;
     transcript_stage("transcript", started.into_std());
     let next = earlier
         .checked_add(u64::try_from(entries.len())?)

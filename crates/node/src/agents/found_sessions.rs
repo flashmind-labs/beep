@@ -12,7 +12,7 @@ use super::{
 use crate::logs::found::{self, Agent};
 use crate::logs::picture::Picture;
 use crate::logs::subagent::Run as SubagentRun;
-use crate::logs::window::{Excerpt, clamp_limit};
+use crate::logs::window::clamp_limit;
 use crate::logs::{claude::Store, found::Stores};
 use crate::occupancy::Holding;
 use anyhow::{Context, Result};
@@ -33,6 +33,14 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio::{task::spawn_blocking, time::Instant};
+
+/// One page of a session's transcript and whether it reaches entry 0 of the
+/// conversation, even when a positive shift leaves `earlier` non-zero.
+pub(crate) struct TranscriptPage {
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) earlier: u64,
+    pub(crate) at_start: bool,
+}
 
 /// How long `close_external` waits for the process to end.
 const CLOSE_WAIT: Duration = Duration::from_secs(8);
@@ -777,10 +785,10 @@ impl Listings {
         history: History,
         last: usize,
         end: u64,
-    ) -> Result<Excerpt> {
+    ) -> Result<TranscriptPage> {
         let shift = history.shift;
         let end = u64::try_from(i64::try_from(end).unwrap_or(i64::MAX) - shift).unwrap_or(0);
-        let mut page = match history.source {
+        let page = match history.source {
             Source::Claude(path) => self.external().page(path, last, Some(end)).await?,
             Source::Stores(id) => {
                 let stores = self.stores().clone();
@@ -789,10 +797,15 @@ impl Listings {
                     .context("native transcript not found")?
             }
         };
-        page.earlier =
+        let at_start = page.earlier == 0;
+        let earlier =
             u64::try_from(i64::try_from(page.earlier).unwrap_or(i64::MAX) + shift).unwrap_or(0);
 
-        Ok(page)
+        Ok(TranscriptPage {
+            entries: page.entries,
+            earlier,
+            at_start,
+        })
     }
 
     pub(super) async fn codex_transcript(
@@ -898,7 +911,7 @@ impl Listings {
         before: Option<u64>,
         followed: Option<(&crate::logs::claude::Followed, Option<u64>)>,
         _keep_pictures: bool,
-    ) -> Result<Option<(Vec<Entry>, u64)>> {
+    ) -> Result<Option<TranscriptPage>> {
         let read = match followed {
             Some((f, from)) => Some(self.external().followed_transcript(f, last, from).await?),
             None => match self.external().transcript(session, last, before).await? {
@@ -909,7 +922,11 @@ impl Listings {
                 }
             },
         };
-        Ok(read.map(|read| (read.entries, read.earlier)))
+        Ok(read.map(|read| TranscriptPage {
+            at_start: read.earlier == 0,
+            entries: read.entries,
+            earlier: read.earlier,
+        }))
     }
 }
 

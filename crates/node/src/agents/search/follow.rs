@@ -284,14 +284,16 @@ async fn read_page(
     session: &SessionId,
     before: Option<u64>,
 ) -> anyhow::Result<(Vec<String>, Page)> {
-    let Some((entries, earlier)) = transcripts.read_transcript(session, PAGE, before).await? else {
+    let Some(read) = transcripts.read_transcript(session, PAGE, before).await? else {
         anyhow::bail!("the session is gone");
     };
     let page = Page {
-        earlier,
-        entries: entries.len() as u64,
+        earlier: read.earlier,
+        entries: read.entries.len() as u64,
+        at_start: read.at_start,
     };
-    let texts = entries
+    let texts = read
+        .entries
         .into_iter()
         .filter_map(|entry| match entry.kind {
             EntryKind::User => Some(crate::tags::own_words(&entry.text)),

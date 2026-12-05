@@ -57,6 +57,27 @@ test("an empty answer says the agent no longer keeps them", () => {
   assert.match(olderNote(out.run, out.stop, false), /no longer keeps/);
 });
 
+test("a shifted page at the start of the conversation stops without a missing-history banner", () => {
+  const held = run(137, 160);
+  const got = { earlier: 126, entries: at(126, 137), at_start: true };
+  const out = takeOlder(held, got);
+  assert.equal(out.stop, "start");
+  assert.equal(out.run.earlier, 126);
+  assert.equal(out.run.entries.length, 34);
+  assert.equal(olderBefore(out.run, out.stop), null);
+  assert.equal(olderNote(out.run, out.stop, false), "");
+
+  // Subsequent live polls stay aligned with the shifted earlier offset.
+  const polled = joinRuns(out.run, run(155, 162));
+  assert.equal(polled.earlier, 126);
+  assert.equal(polled.entries.length, 36);
+
+  // An empty at_start reply also stops cleanly without showing the gone banner.
+  const empty = takeOlder(run(126, 160), { earlier: 126, entries: [], at_start: true });
+  assert.equal(empty.stop, "start");
+  assert.equal(olderNote(empty.run, empty.stop, false), "");
+});
+
 test("a user's prompt starts a turn and shows whatever the turn holds", () => {
   const log = [{ kind: "user", text: "go" }, { kind: "other", text: "[compacted]" }, { kind: "user", text: "again" }];
 

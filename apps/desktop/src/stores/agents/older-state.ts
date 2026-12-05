@@ -5,10 +5,12 @@
 
 import type { LogEntry } from "../../parts/session/agentturns.ts";
 
-/// A run of the log: its entries, and how many came before them.
+/// A run of the log: its entries, how many came before them, and whether it
+/// reached entry 0 of the conversation even if `earlier` is shifted non-zero.
 export interface Run {
   entries: LogEntry[];
   earlier: number;
+  at_start?: boolean;
 }
 
 /// The most entries a node answers one read with.
@@ -29,9 +31,10 @@ export const viewRead = (height: number) =>
 /// none are held, so a session opens with the view full at once, else `poll`.
 export const newestRead = (held: Run | null, poll: number, height: number) => held?.entries.length ? poll : viewRead(height);
 
-/// Why no older entries will come: `old` when the machine's node does not
-/// read older entries, `gone` when it no longer has them.
-export type OlderStop = "" | "old" | "gone";
+/// Why no older entries will come: `start` when the conversation's first entry
+/// is already loaded, `old` when the machine's node does not read older
+/// entries, `gone` when it no longer has them.
+export type OlderStop = "" | "start" | "old" | "gone";
 
 /// The held run with the newest read joined on. The newest read replaces
 /// the held entries from its own place on; what is older stays. A newest
@@ -54,9 +57,9 @@ export function answersBefore(got: Run, before: number) {
 /// and why no more should be asked, if so.
 export function takeOlder(held: Run, got: Run): { run: Run; stop: OlderStop } {
   if (!answersBefore(got, held.earlier)) return { run: held, stop: got.entries.length ? "old" : "gone" };
-  if (!got.entries.length) return { run: held, stop: "gone" };
+  if (!got.entries.length) return { run: held, stop: got.at_start ? "start" : "gone" };
   const entries = [...got.entries, ...held.entries];
-  return { run: { entries, earlier: got.earlier }, stop: "" };
+  return { run: { entries, earlier: got.earlier }, stop: got.at_start ? "start" : "" };
 }
 
 /// The place to read older entries before, or null when there is nothing
@@ -68,7 +71,7 @@ export function olderBefore(run: Run, stop: OlderStop) {
 /// What the top of the log says when older entries are not all shown, or
 /// "" when they are.
 export function olderNote(run: Run, stop: OlderStop, loading: boolean) {
-  if (run.earlier === 0) return "";
+  if (run.earlier === 0 || stop === "start") return "";
   if (stop === "old") return "Older entries cannot be read from this machine. Update Beep on it to see them.";
   if (stop === "gone") return "The agent no longer keeps the entries before this one.";
   return loading ? "Loading earlier entries…" : "";

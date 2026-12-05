@@ -196,7 +196,7 @@ impl Live {
     /// turn: a subagent's own step, a synthetic `flsh_agent` card, or a Codex
     /// child activity update.
     pub(super) fn is_background_call(&self, call: &AcpToolCall) -> bool {
-        if parent_tool(call.meta.as_ref()).is_some_and(|id| self.tools.contains_key(&id)) {
+        if parent_tool(call.meta.as_ref()).is_some() {
             return true;
         }
         if call.name.as_deref() == Some("flsh_agent")
@@ -239,8 +239,8 @@ impl Live {
             return;
         }
         // A subagent's own call goes on the entry of the call that started
-        // it, not in the transcript.
-        let parent = parent_tool(call.meta.as_ref()).filter(|id| self.tools.contains_key(id));
+        // it, never as a top-level entry in the parent transcript.
+        let parent = parent_tool(call.meta.as_ref());
         self.note_folder(call.kind, &call.locations, call.raw_input.as_ref());
         let name = tool_name(call.name.as_deref(), call.meta.as_ref());
         let mut subagent = Subagent::of_call(
@@ -298,15 +298,16 @@ impl Live {
                 tool.shrink();
                 let mut fallen = None;
 
-                if let Some(owner) = self.tools.get_mut(&parent) {
-                    tool.entry = owner.entry;
-                    if !owner.steps.contains(&call.tool_call_id) {
-                        owner.steps.push(call.tool_call_id.clone());
-                        owner.steps_count += 1;
+                let Some(owner) = self.tools.get_mut(&parent) else {
+                    return;
+                };
+                tool.entry = owner.entry;
+                if !owner.steps.contains(&call.tool_call_id) {
+                    owner.steps.push(call.tool_call_id.clone());
+                    owner.steps_count += 1;
 
-                        if owner.steps.len() > MAX_STEPS {
-                            fallen = Some(owner.steps.remove(0));
-                        }
+                    if owner.steps.len() > MAX_STEPS {
+                        fallen = Some(owner.steps.remove(0));
                     }
                 }
                 if let Some(fallen) = fallen {

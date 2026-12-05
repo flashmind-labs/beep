@@ -705,6 +705,7 @@ pub async fn agent_view(
 pub struct OlderPage {
     entries: Vec<EntryRow>,
     earlier: u32,
+    at_start: bool,
 }
 
 /// The newest `last` entries of a session, or the entries before `before`.
@@ -727,7 +728,7 @@ pub async fn agent_older(
     };
     let machine = fleet.machine(&request.machine_id)?;
     let read = direct::older(&fleet, machine, &request);
-    let (entries, earlier) = fleet
+    let (entries, earlier, at_start) = fleet
         .asked(
             machine,
             &request.session,
@@ -740,6 +741,7 @@ pub async fn agent_older(
     Ok(OlderPage {
         entries: entries.into_iter().map(EntryRow::from).collect(),
         earlier,
+        at_start,
     })
 }
 

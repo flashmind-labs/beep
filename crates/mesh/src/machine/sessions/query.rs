@@ -24,6 +24,14 @@ pub async fn list_all<S: Sessions + ?Sized>(node: &S) -> Result<Vec<SessionInfo>
     }
 }
 
+/// One page of a session's transcript, with whether it reaches entry 0.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TranscriptPage {
+    pub entries: Vec<Entry>,
+    pub earlier: u32,
+    pub at_start: bool,
+}
+
 /// The last `last` transcript entries of `session` and how many came before them.
 pub async fn transcript(
     node: &PeerClient,
@@ -31,7 +39,8 @@ pub async fn transcript(
     last: u32,
     thoughts: bool,
 ) -> Result<(Vec<Entry>, u32), MeshError> {
-    transcript_before(node, session, last, thoughts, None).await
+    let page = transcript_before(node, session, last, thoughts, None).await?;
+    Ok((page.entries, page.earlier))
 }
 
 /// As `transcript`, the `last` entries before entry `before` when given. A
@@ -43,14 +52,25 @@ pub async fn transcript_before(
     last: u32,
     thoughts: bool,
     before: Option<u64>,
-) -> Result<(Vec<Entry>, u32), MeshError> {
+) -> Result<TranscriptPage, MeshError> {
     let request = SessionsRequest::Transcript {
         session: session.clone(),
         last,
         thoughts,
         before,
     };
-    query_reply!(once(node, request).await?, SessionsReply::Transcript { entries, earlier } => (entries, earlier))
+    query_reply!(
+        once(node, request).await?,
+        SessionsReply::Transcript {
+            entries,
+            earlier,
+            at_start,
+        } => TranscriptPage {
+            entries,
+            earlier,
+            at_start,
+        }
+    )
 }
 
 /// Sessions of `agent` started outside Beep, newest first: at most `limit`,

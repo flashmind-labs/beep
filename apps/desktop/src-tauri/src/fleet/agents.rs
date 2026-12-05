@@ -559,9 +559,9 @@ pub(crate) async fn session(
     };
 
     match read {
-        Ok((entries, earlier)) => {
-            view.entries = machine::entries_for(entries, true);
-            view.earlier = earlier;
+        Ok(page) => {
+            view.entries = machine::entries_for(page.entries, true);
+            view.earlier = page.earlier;
         }
         Err(e) => {
             log::warn!("transcript not read; session={} error={e:#}", get.session);
@@ -584,10 +584,10 @@ pub(crate) async fn older(
     fleet: &Fleet,
     machine: EndpointId,
     get: &GetAgentSession,
-) -> Result<(Vec<beep_proto::AgentEntry>, u32)> {
+) -> Result<(Vec<beep_proto::AgentEntry>, u32, bool)> {
     let client = fleet.client(machine).await?;
     let last = get.last.clamp(1, MAX_ENTRIES);
-    let (entries, earlier) = limited(sessions::transcript_before(
+    let page = limited(sessions::transcript_before(
         &client,
         &get.session,
         last,
@@ -595,7 +595,11 @@ pub(crate) async fn older(
         get.before,
     ))
     .await?;
-    Ok((machine::entries_for(entries, true), earlier))
+    Ok((
+        machine::entries_for(page.entries, true),
+        page.earlier,
+        page.at_start,
+    ))
 }
 
 /// The session `session` of `agent` as the node lists it now.

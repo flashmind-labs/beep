@@ -55,6 +55,7 @@ fn a_read_walks_back_from_the_newest_page_to_what_was_indexed() {
     let newest = Page {
         earlier: 400,
         entries: 200,
+        at_start: false,
     };
     let walking = advance(indexed, newest);
     assert_eq!(
@@ -68,6 +69,7 @@ fn a_read_walks_back_from_the_newest_page_to_what_was_indexed() {
     let older = Page {
         earlier: 200,
         entries: 200,
+        at_start: false,
     };
     let walking = advance(walking, older);
     assert_eq!(walking.walk, Some(Walk { top: 600, low: 200 }));
@@ -75,6 +77,7 @@ fn a_read_walks_back_from_the_newest_page_to_what_was_indexed() {
     let reaching = Page {
         earlier: 0,
         entries: 200,
+        at_start: true,
     };
     assert_eq!(
         advance(walking, reaching),
@@ -94,6 +97,7 @@ fn a_newest_page_that_reaches_what_was_indexed_needs_no_walk() {
     let newest = Page {
         earlier: 450,
         entries: 200,
+        at_start: false,
     };
     assert_eq!(
         advance(indexed, newest),
@@ -118,19 +122,29 @@ fn stores_that_ignore_before_and_dropped_entries_end_a_walk() {
     let newest = Page {
         earlier: 450,
         entries: 200,
+        at_start: false,
     };
     assert_eq!(advance(walking, newest), finished);
     // Past dropped entries the answer is empty.
     let dropped = Page {
         earlier: 400,
         entries: 0,
+        at_start: false,
     };
     assert_eq!(advance(walking, dropped), finished);
+    // A shifted history page reaching entry 0 stops the walk even with earlier > done.
+    let shifted_start = Page {
+        earlier: 200,
+        entries: 200,
+        at_start: true,
+    };
+    assert_eq!(advance(walking, shifted_start), finished);
     assert!(!valid_page(
         400,
         Page {
             earlier: 250,
-            entries: 200
+            entries: 200,
+            at_start: false,
         }
     ));
 }
@@ -145,6 +159,7 @@ fn a_transcript_numbered_again_is_read_again_from_the_start() {
     let newest = Page {
         earlier: 1800,
         entries: 200,
+        at_start: false,
     };
     assert_eq!(
         advance(indexed, newest),

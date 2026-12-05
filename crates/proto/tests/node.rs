@@ -1251,6 +1251,43 @@ mod agent {
         }
 
         #[test]
+        fn a_transcript_reply_with_at_start_interoperates_with_older_peers() {
+            #[derive(Debug, PartialEq, Serialize, Deserialize)]
+            enum OlderReply {
+                Sessions { sessions: Vec<SessionInfo> },
+                Transcript { entries: Vec<Entry>, earlier: u32 },
+            }
+            let entry = Entry::new(EntryKind::User, "first".into());
+            let old = OlderReply::Transcript {
+                entries: vec![entry.clone()],
+                earlier: 4,
+            };
+            let old_bytes = rmp_serde::to_vec(&old).unwrap();
+            assert_eq!(
+                beep_proto::lenient::from_slice::<SessionsReply>(&old_bytes).unwrap(),
+                SessionsReply::Transcript {
+                    entries: vec![entry.clone()],
+                    earlier: 4,
+                    at_start: false,
+                }
+            );
+
+            let new = SessionsReply::Transcript {
+                entries: vec![entry],
+                earlier: 126,
+                at_start: true,
+            };
+            let new_bytes = rmp_serde::to_vec(&new).unwrap();
+            assert_eq!(
+                beep_proto::lenient::from_slice::<OlderReply>(&new_bytes).unwrap(),
+                OlderReply::Transcript {
+                    entries: vec![Entry::new(EntryKind::User, "first".into())],
+                    earlier: 126,
+                }
+            );
+        }
+
+        #[test]
         fn protocols_name_their_agent() {
             assert_eq!(protocol("claude"), "claude/1");
             assert_eq!(agent_of("codex/1"), Some("codex"));

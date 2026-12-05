@@ -33,6 +33,7 @@ fn preserves_cursor_and_bounds_unicode_text_without_exposing_thoughts() {
     let Reply::Done { text, failed } = render(SessionsReply::Transcript {
         entries,
         earlier: 7,
+        at_start: false,
     })
     .unwrap() else {
         panic!("done")
@@ -62,6 +63,19 @@ fn missing_sessions_and_old_peers_are_errors_not_empty_context() {
     let Reply::Done { text, .. } = render(SessionsReply::Transcript {
         entries: vec![],
         earlier: 0,
+        at_start: true,
+    })
+    .unwrap() else {
+        panic!("done")
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["next_before"],
+        Value::Null
+    );
+    let Reply::Done { text, .. } = render(SessionsReply::Transcript {
+        entries: vec![Entry::new(EntryKind::User, "first".into())],
+        earlier: 126,
+        at_start: true,
     })
     .unwrap() else {
         panic!("done")

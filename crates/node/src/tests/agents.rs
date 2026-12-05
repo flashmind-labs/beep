@@ -1338,7 +1338,8 @@ done
         } else {
             "yes".to_owned()
         };
-        let (recent, earlier) = agents.transcripts.live_transcript(&session, 2, None).await;
+        let recent_page = agents.transcripts.live_transcript(&session, 2, None).await;
+        let (recent, earlier) = (recent_page.entries, recent_page.earlier);
         assert_eq!(
             recent
                 .iter()
@@ -1347,11 +1348,13 @@ done
             [expected.as_str(), "Recent answer"]
         );
         assert_eq!(earlier, if compacted { 4 } else { 2 });
-        let (older, start) = agents
+        let older_page = agents
             .transcripts
             .live_transcript(&session, 20, Some(earlier))
             .await;
+        let (older, start) = (older_page.entries, older_page.earlier);
         assert_eq!(start, 0);
+        assert!(older_page.at_start);
         assert_eq!(older[0].text, "yes");
         assert_eq!(older[1].text, "Original answer");
         assert_eq!(older.len(), earlier as usize);
@@ -1361,8 +1364,10 @@ done
             assert_eq!(older[3].text, "Intermediate reply");
             assert_eq!(recent[0].kind, EntryKind::Compacted);
         }
-        let (joined, start) = agents.transcripts.live_transcript(&session, 20, None).await;
+        let joined_page = agents.transcripts.live_transcript(&session, 20, None).await;
+        let (joined, start) = (joined_page.entries, joined_page.earlier);
         assert_eq!(start, 0);
+        assert!(joined_page.at_start);
         assert_eq!(joined.len(), older.len() + recent.len());
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
@@ -1381,8 +1386,10 @@ done
         .await
         .unwrap()
         .unwrap();
-        let (updated, start) = agents.transcripts.live_transcript(&session, 20, None).await;
+        let updated_page = agents.transcripts.live_transcript(&session, 20, None).await;
+        let (updated, start) = (updated_page.entries, updated_page.earlier);
         assert_eq!(start, 0);
+        assert!(updated_page.at_start);
         assert_eq!(&updated[..joined.len()], joined);
         assert_eq!(updated.last().unwrap().text, "New answer");
         session.close().await;
@@ -1531,7 +1538,11 @@ done
     .unwrap()
     .unwrap();
 
-    let (entries, _) = agents.transcripts.live_transcript(&session, 10, None).await;
+    let entries = agents
+        .transcripts
+        .live_transcript(&session, 10, None)
+        .await
+        .entries;
     let card = entries
         .iter()
         .find(|entry| entry.text.contains("[agent] scout"));
