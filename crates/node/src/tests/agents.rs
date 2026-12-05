@@ -1463,3 +1463,81 @@ done
     earlier.close().await;
     continued.close().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_live_pi_subagent_card_opens_the_child_pi_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let sessions = root.path().join("sessions");
+    let parent = sessions.join("--srv-project--/2026-08-27T23-01-39-077Z_s.jsonl");
+    let child = parent
+        .with_extension("")
+        .join("forks/2026-08-27T23-05-00-000Z_child-1.jsonl");
+    std::fs::create_dir_all(child.parent().unwrap()).unwrap();
+    std::fs::write(
+        &child,
+        "{\"type\":\"session\",\"id\":\"child-1\",\"timestamp\":\"2026-08-27T23:05:00.000Z\",\"cwd\":\"/srv/project\"}\n",
+    )
+    .unwrap();
+    let result = serde_json::json!({"type": "message", "message": {
+        "role": "toolResult", "toolCallId": "call-1", "toolName": "subagent", "content": [],
+        "details": {"mode": "single", "results": [{"sessionFile": child}]}}});
+    std::fs::write(
+        &parent,
+        format!("{{\"type\":\"session\",\"id\":\"s\",\"cwd\":\"/srv/project\"}}\n{result}\n"),
+    )
+    .unwrap();
+    let agents = Agents::new(Parts {
+        occupancy: crate::occupancy::Occupancy::over(
+            Default::default(),
+            crate::logs::found::Stores::at(None, Some(&sessions), None),
+        ),
+        ..Parts::default()
+    });
+    let script = r#"
+read -r line
+reply '{"protocolVersion":1,"agentCapabilities":{}}'
+read -r line
+reply '{"sessionId":"s"}'
+while read -r line; do
+  case "$line" in
+    *session/prompt*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"subagent","status":"in_progress","rawInput":{"agent":"scout","task":"Look around"}}}}\n'
+      reply '{"stopReason":"end_turn"}' ;;
+    *) reply '{}' ;;
+  esac
+done
+"#;
+    let session = agents
+        .starter
+        .start(
+            &sh_agent("pi", script),
+            Some(root.path().to_str().unwrap()),
+            Begin {
+                prompt: Some("scout it".into()),
+                ..Begin::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mut live = session.live.clone();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        watched::wait_for(&mut live, |live| {
+            live.status() == Status::Idle && live.transcript(10).0.len() > 1
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let (entries, _) = agents.transcripts.live_transcript(&session, 10, None).await;
+    let card = entries
+        .iter()
+        .find(|entry| entry.text.contains("[agent] scout"));
+    assert!(
+        card.is_some_and(|card| card.text.contains("[session] subagent:pi:s:child-1")),
+        "{entries:?}"
+    );
+    session.close().await;
+}

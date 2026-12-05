@@ -11,6 +11,7 @@ use super::{
 };
 use crate::logs::found::{self, Agent};
 use crate::logs::picture::Picture;
+use crate::logs::subagent::Run as SubagentRun;
 use crate::logs::window::{Excerpt, clamp_limit};
 use crate::logs::{claude::Store, found::Stores};
 use crate::occupancy::Holding;
@@ -808,18 +809,48 @@ impl Listings {
             let (entries, earlier) = live.transcript_before(last, before);
             (entries, earlier, live.retained_range().0)
         });
-        let children = watched::read(&session.live, |live| live.codex_children(earlier));
+        let (children, calls, parent) = watched::read(&session.live, |live| {
+            let calls = if matches!(session.agent.as_str(), "pi" | "flsh") {
+                live.linkable_calls(earlier)
+            } else {
+                Vec::new()
+            };
+            (
+                live.codex_children(earlier),
+                calls,
+                live.agent_session.clone(),
+            )
+        });
 
-        if children.is_empty() {
+        if children.is_empty() && calls.is_empty() {
             return (entries, earlier, first);
         }
 
-        let stores = self.stores().clone();
+        let (stores, agent) = (self.stores().clone(), session.agent.clone());
         let read = spawn_blocking(move || {
-            children
+            let mut runs: Vec<_> = children
                 .into_iter()
                 .filter_map(|child| Some((child.call, stores.codex_run(&child.threads)?)))
-                .collect::<Vec<_>>()
+                .collect();
+            // pi's subagents are found in its files, flsh's are named by the
+            // call and saved only by newer flsh.
+            let pi = match parent.filter(|_| agent == "pi" && !calls.is_empty()) {
+                Some(parent) => stores.pi_children(&parent),
+                None => HashMap::new(),
+            };
+            runs.extend(calls.into_iter().filter_map(|(call, saved)| {
+                let session = match saved {
+                    Some(link) if stores.flsh_saved(&link) => link.into(),
+                    _ => pi.get(call.0.as_ref())?.clone(),
+                };
+                let run = SubagentRun {
+                    session: Some(session),
+                    ..SubagentRun::default()
+                };
+                Some((call, run))
+            }));
+
+            runs
         })
         .await;
         let runs = match read {

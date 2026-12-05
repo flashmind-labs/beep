@@ -56,6 +56,20 @@ impl Live {
             .collect()
     }
 
+    /// The subagent calls of a pi or flsh session shown at entry `from` or
+    /// later, with the conversation a flsh call would save (when it has
+    /// one, it is shown once its file exists).
+    pub(crate) fn linkable_calls(&self, from: u64) -> Vec<(ToolCallId, Option<String>)> {
+        self.tools
+            .iter()
+            .filter(|(_, call)| call.entry >= from && call.parent.is_none())
+            .filter_map(|(id, call)| {
+                let sub = call.subagent.as_ref().filter(|sub| !sub.codex)?;
+                Some((id.clone(), sub.session.clone()))
+            })
+            .collect()
+    }
+
     /// Recover omitted spawns once, retaining their transcript positions on later reads.
     pub(crate) fn recover_codex_children(&mut self, runs: &[Run]) -> bool {
         // A synthetic tool inserted between message chunks would split the reply.
@@ -192,7 +206,12 @@ impl Live {
         let parent = parent_tool(call.meta.as_ref()).filter(|id| self.tools.contains_key(id));
         self.note_folder(call.kind, &call.locations, call.raw_input.as_ref());
         let name = tool_name(call.name.as_deref(), call.meta.as_ref());
-        let mut subagent = Subagent::of_call(name.as_deref(), &call.title, call.raw_input.as_ref());
+        let mut subagent = Subagent::of_call(
+            name.as_deref(),
+            &call.title,
+            call.raw_input.as_ref(),
+            self.agent_session.as_ref().map(AsRef::as_ref),
+        );
         let mut tool = ToolCall {
             title: call.title.clone(),
             kind: call.kind,
@@ -436,6 +455,7 @@ impl Live {
                 call.details.name.as_deref(),
                 &call.title,
                 fields.raw_input.as_ref(),
+                self.agent_session.as_ref().map(AsRef::as_ref),
             );
         }
 
@@ -635,7 +655,8 @@ impl ToolCall {
                     .collect()
             })
             .unwrap_or_default();
-        let (steps, count) = match run {
+        // A run that holds only its conversation leaves the live steps.
+        let (steps, count) = match run.filter(|run| run.count > 0 || !run.steps.is_empty()) {
             Some(run) => (run_steps.as_slice(), run.count),
             None => (steps, self.steps_count.max(steps.len())),
         };

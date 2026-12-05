@@ -14,6 +14,8 @@ pub(crate) enum Conversation<'a> {
     Codex(&'a str),
     Agy(&'a str),
     Claude { parent: &'a str, agent: &'a str },
+    Pi { parent: &'a str, child: &'a str },
+    Flsh { parent: &'a str, agent: &'a str },
 }
 
 impl<'a> TryFrom<&'a str> for Conversation<'a> {
@@ -32,13 +34,26 @@ impl<'a> TryFrom<&'a str> for Conversation<'a> {
         let found = match harness {
             "codex" => Self::Codex(first),
             "agy" => Self::Agy(first),
-            "claude" => Self::Claude {
-                parent: first,
-                agent: parts
+            "claude" | "pi" | "flsh" => {
+                let second = parts
                     .next()
                     .filter(|part| valid_id(part))
-                    .context("invalid Claude agent id")?,
-            },
+                    .context("invalid subagent child id")?;
+                match harness {
+                    "claude" => Self::Claude {
+                        parent: first,
+                        agent: second,
+                    },
+                    "pi" => Self::Pi {
+                        parent: first,
+                        child: second,
+                    },
+                    _ => Self::Flsh {
+                        parent: first,
+                        agent: second,
+                    },
+                }
+            }
             _ => bail!("unknown subagent harness"),
         };
 
@@ -56,8 +71,31 @@ impl std::fmt::Display for Conversation<'_> {
             Self::Codex(thread) => write!(f, "subagent:codex:{thread}"),
             Self::Agy(child) => write!(f, "subagent:agy:{child}"),
             Self::Claude { parent, agent } => write!(f, "subagent:claude:{parent}:{agent}"),
+            Self::Pi { parent, child } => write!(f, "subagent:pi:{parent}:{child}"),
+            Self::Flsh { parent, agent } => write!(f, "subagent:flsh:{parent}:{agent}"),
         }
     }
+}
+
+/// The conversation of the flsh agent `uuid` (as its parent's tools name
+/// it) run by the flsh session `parent`.
+pub(crate) fn flsh_conversation((parent, uuid): (&str, &str)) -> Option<String> {
+    let agent = flsh_agent_key(uuid)?;
+    valid_id(parent).then(|| {
+        Conversation::Flsh {
+            parent,
+            agent: &agent,
+        }
+        .to_string()
+    })
+}
+
+/// The key flsh saves the agent `uuid` under: `agent_<id>` with the dashes
+/// left out.
+pub(crate) fn flsh_agent_key(uuid: &str) -> Option<String> {
+    let simple = uuid.replace('-', "").to_ascii_lowercase();
+    (simple.len() == 32 && simple.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("agent_{simple}"))
 }
 
 /// The title codex-acp gives the call that starts subagents.
@@ -83,6 +121,9 @@ pub(crate) struct Subagent {
     pub(crate) ended: bool,
     /// Started by Codex, which sends none of its calls.
     pub(crate) codex: bool,
+    /// The conversation a flsh agent saves, `subagent:flsh:<parent>:<agent>`.
+    /// flsh 0.4.6 and older save none: it is shown once its file exists.
+    pub(crate) session: Option<String>,
     /// The title its entry shows in place of the call's: a Codex
     /// subagent's task, else the first line of what it was asked.
     pub(crate) title: Option<String>,
@@ -90,13 +131,20 @@ pub(crate) struct Subagent {
 
 impl Subagent {
     /// The subagent the call `title` of tool `tool` with `input` starts, if
-    /// it starts one.
-    pub(crate) fn of_call(tool: Option<&str>, title: &str, input: Option<&Value>) -> Option<Self> {
+    /// it starts one. `parent` is the flsh session that makes the call.
+    pub(crate) fn of_call(
+        tool: Option<&str>,
+        title: &str,
+        input: Option<&Value>,
+        parent: Option<&str>,
+    ) -> Option<Self> {
         let input = input?;
 
         if tool == Some("flsh_agent") && input["flshAgent"] == true {
+            let name = text(input, "name");
             return Some(Self {
-                name: text(input, "name"),
+                session: parent.zip(name.as_deref()).and_then(flsh_conversation),
+                name,
                 model: text(input, "model"),
                 ..Self::default()
             });

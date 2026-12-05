@@ -1866,6 +1866,33 @@ fn flsh_agents_show_progress_and_stop_counting_when_finished() {
 }
 
 #[test]
+fn a_live_flsh_agent_call_names_the_conversation_flsh_would_save() {
+    let uuid = "5f1c8a2e-7b3d-4e6f-9a0b-1c2d3e4f5a6b";
+    let mut live = live();
+    live.agent_session = Some("session_abc".into());
+    live.prompted("Check files");
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": format!("flsh-agent:{uuid}"),
+        "name": "flsh_agent", "title": "Check files", "status": "in_progress",
+        "rawInput": {"flshAgent": true, "name": uuid}
+    })));
+    // The card links only once the node finds the file (`Stores::flsh_saved`).
+    assert!(!live.transcript(10).0[1].text.contains("[session]"));
+    let calls = live.linkable_calls(0);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1.as_deref(),
+        Some("subagent:flsh:session_abc:agent_5f1c8a2e7b3d4e6f9a0b1c2d3e4f5a6b")
+    );
+
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": format!("flsh-agent:{uuid}"),
+        "status": "completed"
+    })));
+    assert_eq!(live.linkable_calls(0)[0].1, calls[0].1, "kept when it ends");
+}
+
+#[test]
 fn replayed_flsh_delegations_keep_the_agent_card() {
     let mut live = live();
     live.apply(&update(json!({

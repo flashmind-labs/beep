@@ -329,6 +329,23 @@ impl Stores {
             .collect()
     }
 
+    /// The conversations the `subagent` calls of the pi session `parent`
+    /// started, by call id.
+    pub(crate) fn pi_children(&self, parent: &SessionId) -> HashMap<String, SessionId> {
+        self.pi
+            .as_deref()
+            .map(|root| pi::children(root, &self.memos, parent))
+            .unwrap_or_default()
+    }
+
+    /// Whether flsh saved the conversation `id` of an agent (`Conversation::Flsh`).
+    pub(crate) fn flsh_saved(&self, id: &str) -> bool {
+        let Some(root) = self.flsh.as_deref() else {
+            return false;
+        };
+        flsh::saved(root, &self.memos, id)
+    }
+
     /// What the first of `threads` with a rollout here did, for a Codex
     /// subagent's entry; `None` when Codex has no folder or no rollout of
     /// them.
@@ -365,6 +382,12 @@ impl Stores {
                     let database =
                         self.agy_database(self.agy.as_deref(), &SessionId::from(child))?;
                     agy::native(&database, id, &self.memos)
+                }
+                Conversation::Pi { .. } if agent.is_none_or(|agent| agent == Agent::Pi) => {
+                    pi::native(self.pi.as_deref()?, &self.memos, id)
+                }
+                Conversation::Flsh { .. } if agent.is_none_or(|agent| agent == Agent::Flsh) => {
+                    flsh::native(self.flsh.as_deref()?, &self.memos, id)
                 }
                 _ => None,
             };

@@ -11,7 +11,7 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -107,8 +107,52 @@ pub(crate) struct Memos {
     pub(super) agy: Memo<Arc<Summaries>>,
     pub(super) agy_logs: Memo<Arc<AgyTranscript>>,
     pub(super) agy_child_heads: Memo<Option<Seen>>,
+    /// What each pi session file says of its subagent calls.
+    pub(super) pi_launches: Memo<Arc<Launches>>,
+    /// The file of a session by its id, for those found by a walk.
+    parents: Mutex<HashMap<SessionId, PathBuf>>,
     /// The entries of the few Codex or pi session files read last.
     pub(super) transcripts: Memo<Arc<Vec<beep_proto::node::agent::Entry>>>,
+}
+
+impl Memos {
+    /// The file of session `id`, kept once `find` found it, so it is not
+    /// looked for again on each read.
+    pub(super) fn parent_file(
+        &self,
+        id: &SessionId,
+        find: impl FnOnce() -> Option<PathBuf>,
+    ) -> Option<PathBuf> {
+        let kept = crate::lock(&self.parents)
+            .get(id)
+            .cloned()
+            .filter(|file| file.is_file());
+
+        if kept.is_some() {
+            return kept;
+        }
+
+        let found = find()?;
+        crate::lock(&self.parents).insert(id.clone(), found.clone());
+        Some(found)
+    }
+}
+
+/// What a pi session file says of the calls that start subagents, read
+/// from the file once (`pi::Launches`).
+#[derive(Debug, Default)]
+pub(crate) struct Launches {
+    /// Each `subagent` result: the call, its run and the file it names.
+    pub(super) calls: Vec<Launch>,
+    /// The texts of the notices that runs ended.
+    pub(super) notices: Vec<String>,
+}
+
+#[derive(Debug)]
+pub(super) struct Launch {
+    pub(super) call: String,
+    pub(super) run: Option<String>,
+    pub(super) file: Option<PathBuf>,
 }
 
 /// How many sessions' parsed transcripts are kept at once.
@@ -127,6 +171,8 @@ impl Default for Memos {
             agy: Memo::new(4),
             agy_logs: Memo::new(TRANSCRIPTS_KEPT),
             agy_child_heads: Memo::new(MAX_FILES),
+            pi_launches: Memo::new(TRANSCRIPTS_KEPT),
+            parents: Mutex::default(),
             transcripts: Memo::new(TRANSCRIPTS_KEPT),
         }
     }

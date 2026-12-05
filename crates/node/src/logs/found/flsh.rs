@@ -9,9 +9,11 @@ use super::common::unix_seconds;
 use super::common::{
     Agent, Memos, Seen, is_jsonl, newest_files, prompt_title, read_databases, xdg_data_dir,
 };
+use crate::logs::subagent::Conversation;
 use crate::logs::window::{MAX_HEAD, head_lines};
 use beep_proto::SessionId;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     env, fs,
@@ -66,16 +68,8 @@ pub(crate) fn databases(root: &Path) -> impl Iterator<Item = PathBuf> {
 /// The sessions under the sessions folder `root`: its JSONL files, then
 /// those of the databases flsh has not imported.
 pub(crate) fn sessions(root: &Path, memos: &Memos) -> Vec<Seen> {
-    let mut seen: Vec<Seen> = newest_files(root, 1, &is_jsonl)
-        .into_iter()
-        .filter_map(|(path, at)| {
-            let read = || Ok::<_, std::convert::Infallible>(head(&path));
-            let Ok(found) = memos.heads.read(&path, read);
-            let mut seen = found?;
-            seen.last_activity = seen.last_activity.max(at);
-            seen.file = Some(path);
-            Some(seen)
-        })
+    let mut seen: Vec<Seen> = files(root, memos)
+        .filter(|one| !one.id.as_ref().starts_with("subagent:"))
         .collect();
     let mut ids: HashSet<SessionId> = seen.iter().map(|one| one.id.clone()).collect();
     seen.extend(
@@ -84,6 +78,68 @@ pub(crate) fn sessions(root: &Path, memos: &Memos) -> Vec<Seen> {
             .filter(|one| ids.insert(one.id.clone())),
     );
     seen
+}
+
+/// The name of the file flsh saves the session `key` in.
+pub(crate) fn file_name(key: &str) -> String {
+    format!("{}.jsonl", hex::encode(Sha256::digest(key.as_bytes())))
+}
+
+/// The folder holding the file of the session `key`.
+fn folder(root: &Path, memos: &Memos, key: &str) -> Option<PathBuf> {
+    let name = file_name(key);
+    let file = memos.parent_file(&key.into(), || {
+        fs::read_dir(root)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path().join(&name))
+            .find(|file| file.is_file())
+    })?;
+    file.parent().map(Path::to_owned)
+}
+
+/// The file of a subagent's conversation (`subagent:flsh:<parent>:<agent>`):
+/// flsh saves it beside its parent's, and its header names the parent.
+fn child_file(root: &Path, memos: &Memos, id: &str) -> Option<PathBuf> {
+    let Conversation::Flsh { parent, agent } = Conversation::try_from(id).ok()? else {
+        return None;
+    };
+    let file = folder(root, memos, parent)?.join(file_name(agent));
+    file.is_file().then_some(file)
+}
+
+/// Whether flsh saved the subagent conversation `id`.
+pub(crate) fn saved(root: &Path, memos: &Memos, id: &str) -> bool {
+    child_file(root, memos, id).is_some()
+}
+
+/// A subagent's conversation by its id.
+pub(crate) fn native(root: &Path, memos: &Memos, id: &SessionId) -> Option<Seen> {
+    let path = child_file(root, memos, id.as_ref())?;
+    let read = || Ok::<_, std::convert::Infallible>(head(&path));
+    let Ok(found) = memos.heads.read(&path, read);
+    let mut seen = found.filter(|seen| seen.id == *id)?;
+    seen.last_activity = seen.last_activity.max(
+        fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .map_or(0, super::common::unix_secs),
+    );
+    seen.file = Some(path);
+    Some(seen)
+}
+
+/// Every session file under `root`, flsh's subagents' too.
+fn files<'a>(root: &Path, memos: &'a Memos) -> impl Iterator<Item = Seen> + 'a {
+    newest_files(root, 1, &is_jsonl)
+        .into_iter()
+        .filter_map(move |(path, at)| {
+            let read = || Ok::<_, std::convert::Infallible>(head(&path));
+            let Ok(found) = memos.heads.read(&path, read);
+            let mut seen = found?;
+            seen.last_activity = seen.last_activity.max(at);
+            seen.file = Some(path);
+            Some(seen)
+        })
 }
 
 /// A session file's header and first prompt; `None` for one with no
@@ -98,6 +154,10 @@ fn head(path: &Path) -> Option<Seen> {
 
     let id = header["sessionId"].as_str().filter(|id| !id.is_empty())?;
     let metadata = &header["metadata"];
+    let id = match metadata["parent"].as_str() {
+        Some(parent) => Conversation::Flsh { parent, agent: id }.to_string(),
+        None => id.to_owned(),
+    };
     let cwd = metadata["working_dir"]
         .as_str()
         .filter(|cwd| !cwd.is_empty())?;

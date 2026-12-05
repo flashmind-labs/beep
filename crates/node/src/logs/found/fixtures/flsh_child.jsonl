@@ -1,0 +1,3 @@
+{"type":"system","subtype":"session_metadata","version":2,"sessionId":"agent_5f1c8a2e7b3d4e6f9a0b1c2d3e4f5a6b","metadata":{"title":"List the files","model":"example:model","working_dir":"/srv/laptop/app","parent":"session_0b1c2d3e00004000800001234567890a"}}
+{"type":"user","uuid":"00000000-0000-4000-8000-000000000000","parentUuid":null,"sessionId":"agent_5f1c8a2e7b3d4e6f9a0b1c2d3e4f5a6b","timestamp":"2026-11-04T09:30:15Z","message":{"role":"user","content":"List the files"}}
+{"type":"assistant","uuid":"00000000-0000-4000-8000-000000000000","parentUuid":null,"sessionId":"agent_5f1c8a2e7b3d4e6f9a0b1c2d3e4f5a6b","timestamp":"2026-11-04T09:30:30Z","message":{"role":"assistant","content":"Three files."}}

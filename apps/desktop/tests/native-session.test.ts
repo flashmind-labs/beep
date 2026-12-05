@@ -25,6 +25,18 @@ test("native child rows use their own state and keep their parent's ancestry", (
   assert.equal(nativeSession(parent, "subagent:claude:parent:child", "Wrong harness", "completed"), null);
 });
 
+test("pi and flsh subagent conversations open from their cards", () => {
+  const pi = { ...parent, agent: "pi" };
+  const flsh = { ...parent, agent: "flsh" };
+  const piId = "subagent:pi:01a04575-2085-7b50-ace5-79c3f3ba9ff3:01a04575-aaaa-7b50-ace5-79c3f3ba9ff3";
+  const flshId = "subagent:flsh:session_0b1c2d3e00004000800001234567890a:agent_5f1c8a2e7b3d4e6f9a0b1c2d3e4f5a6b";
+  assert.equal(subagent(`[steps] 0\n[session] ${piId}`)?.session, piId);
+  assert.equal(nativeSession(pi, piId, "Scout", "completed")?.id, piId);
+  assert.equal(nativeSession(flsh, flshId, "Worker", "completed")?.id, flshId);
+  assert.equal(nativeSession(flsh, piId, "Wrong harness", "completed"), null);
+  for (const id of ["subagent:pi:parent", "subagent:flsh:a:b:c", "subagent:flsh:../a:b"]) assert.equal(isNativeSession(id), false);
+});
+
 test("native sessions cannot be resumed or stopped as independent processes", () => {
   for (const status of ["working", "idle", "ended"]) {
     assert.deepEqual(sessionOffers({ id: "subagent:codex:thread-1", status, external: true, agent: "codex" }), { stop: false, close: false, resume: false, delete: false });

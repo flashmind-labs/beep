@@ -26,6 +26,8 @@ pub(crate) fn window(first: u64, len: usize, last: usize, before: Option<u64>) -
 
 /// How much of a session file is read for its first prompt or its name.
 pub(crate) const MAX_HEAD: u64 = 1024 * 1024;
+/// The most of a session file read from its end.
+pub(crate) const MAX_READ: u64 = 32 * 1024 * 1024;
 
 /// Bounds a caller's listing `limit` to `1..=max`, using `default` for `0`.
 pub(crate) fn clamp_limit(limit: u32, default: usize, max: usize) -> usize {

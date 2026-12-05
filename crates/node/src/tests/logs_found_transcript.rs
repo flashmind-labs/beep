@@ -292,3 +292,205 @@ fn a_flsh_rewind_counts_saved_lines_and_shows_what_is_left() {
         ["fresh"]
     );
 }
+
+const FLSH_PARENT: &str = "session_0b1c2d3e00004000800001234567890a";
+
+/// A flsh session file with these delegations, each named by its call, the
+/// short id its result gave and the notice that it finished (its whole id).
+fn flsh_delegations(delegations: &[(&str, &str, &str)]) -> Vec<String> {
+    let line = |kind: &str, message: Value| {
+        json!({"type": kind, "sessionId": FLSH_PARENT, "message": message}).to_string()
+    };
+    let mut lines = vec![
+        json!({"type": "system", "subtype": "session_metadata", "sessionId": FLSH_PARENT,
+            "metadata": {"working_dir": "/srv/laptop/app"}})
+        .to_string(),
+    ];
+
+    for (call, name, uuid) in delegations {
+        lines.push(line(
+            "assistant",
+            json!({"role": "assistant", "content": "", "toolCalls": [{
+                "id": call, "name": "delegate", "arguments": {"task": "Task", "name": name}}]}),
+        ));
+        lines.push(line(
+            "tool",
+            json!({"role": "tool", "toolCallId": call,
+                "content": format!("Agent spawned: {name} ({})", &uuid.replace('-', "")[..8])}),
+        ));
+    }
+
+    for (_, name, uuid) in delegations.iter().rev() {
+        lines.push(line(
+            "developer",
+            json!({"role": "developer", "content": format!("Subagent {name} ({uuid}) completed:\nDone.")}),
+        ));
+    }
+
+    lines
+}
+
+const WORKER_A: &str = "5f1c8a2e-7b3d-4e6f-9a0b-1c2d3e4f5a6b";
+const WORKER_B: &str = "9e8d7c6b-5a49-4382-8170-6f5e4d3c2b1a";
+
+#[test]
+fn flsh_delegations_show_the_conversations_flsh_saved_even_when_they_share_a_name() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let path = dir.path().join("session.jsonl");
+    let lines = flsh_delegations(&[
+        ("call-a", "worker", WORKER_A),
+        ("call-b", "worker", WORKER_B),
+    ]);
+    fs::write(&path, lines.join("\n") + "\n").expect("a session file");
+
+    let shown = |entries: &[Entry]| -> Vec<Option<String>> {
+        entries
+            .iter()
+            .map(|entry| {
+                entry
+                    .text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("[session] "))
+                    .map(str::to_owned)
+            })
+            .collect()
+    };
+    // Released flsh saves no file for its agents: no link to open.
+    assert_eq!(shown(&flsh(&path).expect("reads")), [None, None]);
+
+    // Only the second one's file exists, and the notices come in reverse.
+    let key = |uuid: &str| crate::logs::subagent::flsh_agent_key(uuid).expect("a key");
+    fs::write(
+        dir.path()
+            .join(crate::logs::found::flsh::file_name(&key(WORKER_B))),
+        "{}\n",
+    )
+    .expect("a child");
+    let linked = shown(&flsh(&path).expect("reads"));
+    assert_eq!(linked[0], None);
+    assert_eq!(
+        linked[1].as_deref(),
+        Some(format!("subagent:flsh:{FLSH_PARENT}:{}", key(WORKER_B)).as_str())
+    );
+
+    fs::write(
+        dir.path()
+            .join(crate::logs::found::flsh::file_name(&key(WORKER_A))),
+        "{}\n",
+    )
+    .expect("a child");
+    let linked = shown(&flsh(&path).expect("reads"));
+    assert!(
+        linked[0]
+            .as_deref()
+            .is_some_and(|id| id.ends_with(&key(WORKER_A)))
+    );
+}
+
+#[test]
+fn a_finished_notice_gives_the_id_of_its_subagent() {
+    assert_eq!(
+        flsh_finished("Subagent unnamed (a-b) failed:\nboom"),
+        Some("a-b")
+    );
+    assert_eq!(
+        flsh_finished("Subagent code (review) (a-b) was cancelled."),
+        Some("a-b")
+    );
+    assert_eq!(
+        flsh_finished("Subagent worker (a-b) is still running."),
+        None
+    );
+    assert_eq!(flsh_short_id("worker (5f1c8a2e)"), Some("5f1c8a2e"));
+    assert_eq!(flsh_short_id("5f1c8a2e"), Some("5f1c8a2e"));
+    assert_eq!(flsh_short_id("worker (5f1c)"), None);
+}
+
+/// A pi session file at `path` that forks `parent` and starts with a line
+/// copied from it.
+fn pi_fork(path: &Path, parent: &Path) -> Vec<String> {
+    let user = |at: &str, text: &str| {
+        json!({"type": "message", "timestamp": at,
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+        .to_string()
+    };
+    let lines = [
+        json!({"type": "session", "id": "child-1", "timestamp": "2026-08-27T23:05:00.000Z",
+            "cwd": "/home/user/proj", "parentSession": parent})
+        .to_string(),
+        user("2026-08-27T23:01:00.000Z", "copied from the parent"),
+        user("2026-08-27T23:05:01.000Z", "the new task"),
+    ];
+    fs::create_dir_all(path.parent().expect("a folder")).expect("folders");
+    fs::write(path, lines.join("\n") + "\n").expect("a fork");
+    pi(path)
+        .expect("the fork reads")
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect()
+}
+
+#[test]
+fn a_pi_subagent_shows_only_what_came_after_it_was_forked() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let parent = dir.path().join("2026-08-27T23-01-39-077Z_parent-1.jsonl");
+    let child = parent
+        .with_extension("")
+        .join("forks/2026-08-27T23-05-00-000Z_child-1.jsonl");
+    assert_eq!(pi_fork(&child, &parent), ["the new task"]);
+}
+
+#[test]
+fn a_pi_session_the_user_forked_keeps_the_history_it_copied() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let parent = dir.path().join("2026-08-27T23-01-39-077Z_parent-1.jsonl");
+    let fork = dir.path().join("2026-08-27T23-05-00-000Z_child-1.jsonl");
+    assert_eq!(
+        pi_fork(&fork, &parent),
+        ["copied from the parent", "the new task"]
+    );
+}
+
+#[test]
+fn a_saved_pi_subagent_card_shows_its_conversation() {
+    let root = tempfile::tempdir().expect("a temp folder");
+    let parent = root.path().join("2026-08-27T23-01-39-077Z_parent-1.jsonl");
+    let child = parent.with_extension("").join("run-a/run-0/session.jsonl");
+    fs::create_dir_all(child.parent().expect("a folder")).expect("folders");
+    fs::write(
+        &child,
+        json!({"type": "session", "id": "child-1", "timestamp": "2026-08-27T23:05:00.000Z",
+            "cwd": "/home/user/proj"})
+        .to_string()
+            + "\n",
+    )
+    .expect("the child");
+    let lines = [
+        json!({"type": "session", "id": "parent-1", "timestamp": "2026-08-27T23:01:39.077Z",
+            "cwd": "/home/user/proj"}),
+        json!({"type": "message", "message": {"role": "assistant", "content": [
+            {"type": "toolCall", "id": "call-1", "name": "subagent",
+             "arguments": {"agent": "scout", "task": "Find the config"}},
+            {"type": "toolCall", "id": "call-2", "name": "subagent",
+             "arguments": {"agent": "scout", "task": "Never started"}}]}}),
+        json!({"type": "message", "message": {"role": "toolResult", "toolCallId": "call-1",
+            "toolName": "subagent", "content": [],
+            "details": {"mode": "single", "runId": "run-a", "results": []}}}),
+    ];
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    fs::write(&parent, text.join("\n") + "\n").expect("the parent");
+
+    let entries = pi(&parent).expect("the session reads");
+    assert!(
+        entries[0]
+            .text
+            .contains("[session] subagent:pi:parent-1:child-1"),
+        "{}",
+        entries[0].text
+    );
+    assert!(
+        !entries[1].text.contains("[session]"),
+        "{}",
+        entries[1].text
+    );
+}

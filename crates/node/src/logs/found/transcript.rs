@@ -1,13 +1,15 @@
 //! A transcript read from the files Codex, pi, flsh and Antigravity keep (`Stores::transcript`):
 //! the last entries as the node answers a transcript request with them.
 
-use super::common::Agent;
+use super::common::{Agent, Launches, unix_millis};
 use super::{Stores, agy, codex_run};
 use crate::calls::Tool as BeepTool;
 use crate::logs::subagent::Subagent;
-use crate::logs::subagent::{Conversation, Run as SubagentRun};
+use crate::logs::subagent::{Conversation, Run as SubagentRun, flsh_agent_key, flsh_conversation};
 use crate::logs::window::Excerpt;
-use crate::logs::window::{content_text, finish_tool_call, tail_lines, titled_call, window};
+use crate::logs::window::{
+    MAX_READ, content_text, finish_tool_call, tail_lines, titled_call, window,
+};
 use crate::tags;
 use crate::text::cut;
 use anyhow::{Result, bail};
@@ -25,8 +27,6 @@ use std::{
 /// Reads a transcript file into entries.
 type Parse = fn(&Path) -> io::Result<Vec<Entry>>;
 
-/// The most of a session file read, from its end.
-const MAX_READ: u64 = 32 * 1024 * 1024;
 /// The longest entry kept.
 const MAX_ENTRY: usize = 4 * 1024;
 
@@ -304,40 +304,91 @@ fn codex(path: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-/// A tool call entry for `pi` or `flsh`: a subagent card when the call
-/// starts one, else its Beep or tool title.
-fn tool_call_entry(call: &Value) -> (bool, Option<Entry>) {
+/// A tool call entry for `pi` or `flsh`: a subagent card (and what it shows
+/// of the subagent) when the call starts one, else its Beep or tool title.
+fn tool_call_entry(call: &Value) -> (Option<SubagentRun>, Option<Entry>) {
     let name = call["name"].as_str().unwrap_or("tool");
-    if let Some(sub) = Subagent::of_call(Some(name), name, Some(&call["arguments"])) {
-        return (
-            true,
-            Some(
-                SubagentRun {
-                    task: sub.title,
-                    name: sub.name,
-                    model: sub.model,
-                    ..Default::default()
-                }
-                .entry(),
-            ),
-        );
+    if let Some(sub) = Subagent::of_call(Some(name), name, Some(&call["arguments"]), None) {
+        let run = SubagentRun {
+            task: sub.title,
+            name: sub.name,
+            model: sub.model,
+            ..Default::default()
+        };
+        let card = run.entry();
+        return (Some(run), Some(card));
     }
 
     let title = match BeepTool::of_name(name) {
         Some(beep) => beep.title(Some(&call["arguments"])),
         None => titled_call(name, codex_run::detail(&call["arguments"]).as_deref()),
     };
-    (false, entry(EntryKind::Tool, &title))
+    (None, entry(EntryKind::Tool, &title))
+}
+
+/// A subagent card among a parsed transcript's entries, shown again once
+/// its conversation is known.
+struct Card {
+    at: usize,
+    run: SubagentRun,
+}
+
+impl Card {
+    /// The card at the next entry for `run`.
+    fn new(entries: &[Entry], run: SubagentRun) -> Self {
+        Self {
+            at: entries.len(),
+            run,
+        }
+    }
+
+    /// Shows its card with the conversation `link`.
+    fn link(&mut self, entries: &mut [Entry], link: String) {
+        self.run.session = Some(link.into());
+        if let Some(entry) = entries.get_mut(self.at) {
+            entry.text = self.run.entry().text;
+        }
+    }
 }
 
 /// A pi session: `message` lines, each a user prompt, an assistant message
 /// of text, thinking and tool calls, or a tool result that marks its call.
+///
+/// A subagent forked from its parent (`parentSession` in its header) starts
+/// with a copy of its parent's branch, stamped as the parent had it: only what
+/// came after the fork is its own. The conversation of each subagent card is named once its file is found
+/// (`pi::children`).
 fn pi(path: &Path) -> io::Result<Vec<Entry>> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut calls: HashMap<String, usize> = HashMap::new();
+    let mut cards: HashMap<String, Card> = HashMap::new();
+    let mut launches = Launches::default();
+    let mut id = None;
+    let mut forked = None;
 
     for value in lines(path)? {
+        launches.note(&value);
+
+        if value["type"] == "session" {
+            id = value["id"].as_str().map(str::to_owned);
+            // Only a subagent's file (under its parent's folder) starts with
+            // the parent's branch; a fork the user made keeps it as history.
+            forked = value["parentSession"]
+                .as_str()
+                .filter(|parent| path.starts_with(Path::new(parent).with_extension("")))
+                .and_then(|_| value["timestamp"].as_str().and_then(unix_millis));
+        }
+
         if value["type"] != "message" {
+            continue;
+        }
+
+        let copied = value["timestamp"]
+            .as_str()
+            .and_then(unix_millis)
+            .zip(forked)
+            .is_some_and(|(at, fork)| at < fork);
+        if copied {
             continue;
         }
 
@@ -358,8 +409,15 @@ fn pi(path: &Path) -> io::Result<Vec<Entry>> {
                             ),
                             Some("toolCall") => {
                                 let (subagent, made) = tool_call_entry(part);
-                                if !subagent && let Some(id) = part["id"].as_str() {
-                                    calls.insert(id.to_owned(), entries.len());
+                                if let Some(call) = part["id"].as_str() {
+                                    match subagent {
+                                        Some(run) => {
+                                            cards.insert(call.to_owned(), Card::new(&entries, run));
+                                        }
+                                        None => {
+                                            calls.insert(call.to_owned(), entries.len());
+                                        }
+                                    }
                                 }
                                 made
                             }
@@ -386,16 +444,37 @@ fn pi(path: &Path) -> io::Result<Vec<Entry>> {
         }
     }
 
+    if let Some(parent) = id.filter(|_| !cards.is_empty()) {
+        for (call, child) in launches.children(path) {
+            if let Some(card) = cards.get_mut(&call) {
+                let link = Conversation::Pi {
+                    parent: &parent,
+                    child: child.as_ref(),
+                };
+                card.link(&mut entries, link.to_string());
+            }
+        }
+    }
+
     Ok(entries)
 }
 
 /// A flsh session file: one line per message, `user`, `assistant` (its
 /// text, `metadata.reasoning` and `toolCalls`) or `tool`. A `rewind` line
-/// undoes the saved lines before it, which are left out.
+/// undoes the saved lines before it, which are left out. A `delegate` card
+/// shows its subagent's conversation when flsh saved it: the call's result
+/// gives the agent's short id (`Agent spawned: <name> (<short id>)`), and the
+/// notice that it finished gives its whole id (`flsh_finished`).
 fn flsh(path: &Path) -> io::Result<Vec<Entry>> {
     let values: Vec<Value> = lines(path)?.collect();
     let undone = flsh_undone(&values);
+    let session = values
+        .iter()
+        .find(|value| value["subtype"] == "session_metadata")
+        .and_then(|header| header["sessionId"].as_str())
+        .unwrap_or_default();
     let mut entries = Vec::new();
+    let mut delegations: Vec<Delegation> = Vec::new();
 
     for (number, value) in values.iter().enumerate() {
         if undone.contains(&number) {
@@ -413,7 +492,52 @@ fn flsh(path: &Path) -> io::Result<Vec<Entry>> {
                 entries.extend(entry(EntryKind::Agent, content));
 
                 for call in message["toolCalls"].as_array().into_iter().flatten() {
-                    entries.extend(tool_call_entry(call).1);
+                    let (run, made) = tool_call_entry(call);
+                    delegations.extend(run.zip(call["id"].as_str()).map(|(run, call)| {
+                        Delegation {
+                            card: Card::new(&entries, run),
+                            call: call.to_owned(),
+                            short: None,
+                            linked: false,
+                        }
+                    }));
+                    entries.extend(made);
+                }
+            }
+            Some("tool") => {
+                let spawned = message["toolCallId"]
+                    .as_str()
+                    .zip(content.strip_prefix("Agent spawned: "));
+                if let Some((call, label)) = spawned
+                    && let Some(one) = delegations.iter_mut().find(|one| one.call == call)
+                {
+                    one.short = flsh_short_id(label).map(str::to_owned);
+                }
+            }
+            Some("developer") => {
+                let Some(uuid) = flsh_finished(content) else {
+                    continue;
+                };
+                let simple = uuid.replace('-', "");
+                let Some(key) = flsh_agent_key(uuid) else {
+                    continue;
+                };
+                let saved = path
+                    .parent()
+                    .is_some_and(|dir| dir.join(super::flsh::file_name(&key)).is_file());
+                let link = flsh_conversation((session, uuid));
+
+                if let Some(link) = link.filter(|_| saved)
+                    && let Some(one) = delegations.iter_mut().find(|one| {
+                        !one.linked
+                            && one
+                                .short
+                                .as_deref()
+                                .is_some_and(|short| simple.to_ascii_lowercase().starts_with(short))
+                    })
+                {
+                    one.linked = true;
+                    one.card.link(&mut entries, link);
                 }
             }
             _ => {}
@@ -421,6 +545,36 @@ fn flsh(path: &Path) -> io::Result<Vec<Entry>> {
     }
 
     Ok(entries)
+}
+
+/// A `delegate` call and what flsh said of the agent it started.
+struct Delegation {
+    card: Card,
+    call: String,
+    /// The first 8 characters of the agent's id.
+    short: Option<String>,
+    linked: bool,
+}
+
+/// The short id in a spawn's label: `<name> (<short id>)`, or the id alone.
+fn flsh_short_id(label: &str) -> Option<&str> {
+    let label = label.lines().next()?.trim();
+    let short = match label.strip_suffix(')') {
+        Some(rest) => rest.rsplit_once(" (")?.1,
+        None => label,
+    };
+    (short.len() == 8 && short.bytes().all(|b| b.is_ascii_hexdigit())).then_some(short)
+}
+
+/// The id of the subagent a finished-notice to its parent names:
+/// `Subagent <name> (<id>) completed:` (or `failed:`, or `was cancelled.`),
+/// then its result.
+fn flsh_finished(content: &str) -> Option<&str> {
+    let line = content.lines().next()?.strip_prefix("Subagent ")?;
+    let line = ["completed:", "failed:", "was cancelled."]
+        .iter()
+        .find_map(|outcome| line.strip_suffix(outcome))?;
+    Some(line.trim_end().strip_suffix(')')?.rsplit_once(" (")?.1)
 }
 
 /// The lines of a flsh session a rewind undid, by their place in the file.

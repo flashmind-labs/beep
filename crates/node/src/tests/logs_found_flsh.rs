@@ -116,3 +116,42 @@ fn a_generated_title_in_the_header_names_the_session() {
     let found = sessions(root.path(), &Memos::default());
     assert_eq!(found[0].title.as_deref(), Some("Run the app's tests"));
 }
+
+const PARENT: &str = include_str!("../logs/found/fixtures/flsh_parent.jsonl");
+const CHILD: &str = include_str!("../logs/found/fixtures/flsh_child.jsonl");
+const CHILD_KEY: &str = "agent_5f1c8a2e7b3d4e6f9a0b1c2d3e4f5a6b";
+const CHILD_ID: &str =
+    "subagent:flsh:session_0b1c2d3e00004000800001234567890a:agent_5f1c8a2e7b3d4e6f9a0b1c2d3e4f5a6b";
+
+#[test]
+fn a_subagent_file_is_no_session_of_its_own_but_is_found_by_its_id() {
+    let root = tempfile::tempdir().expect("a temp folder");
+    let dir = root.path().join("0123456789abcdef");
+    fs::create_dir_all(&dir).expect("folders");
+    fs::write(dir.join(file_name(JSONL_ID)), PARENT).expect("the parent");
+    fs::write(dir.join(file_name(CHILD_KEY)), CHILD).expect("the child");
+
+    let listed = sessions(root.path(), &Memos::default());
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].id, JSONL_ID);
+
+    let stores = crate::logs::found::Stores::at(None, None, Some(root.path()));
+    let id: SessionId = CHILD_ID.into();
+    let seen = stores.seen(None, &id).expect("the child is found");
+    assert_eq!(seen.id, id);
+    assert_eq!(seen.agent, Agent::Flsh);
+    assert_eq!(seen.cwd, Path::new("/srv/laptop/app"));
+    assert_eq!(seen.title.as_deref(), Some("List the files"));
+    assert!(
+        seen.file
+            .is_some_and(|file| file.ends_with(file_name(CHILD_KEY)))
+    );
+    assert!(stores.flsh_saved(CHILD_ID));
+    assert!(!stores.flsh_saved(&CHILD_ID.replace("agent_5f", "agent_6f")));
+    assert_eq!(stores.find(Agent::Flsh, &id).map(|one| one.id), Some(id));
+    assert!(
+        stores
+            .seen(None, &CHILD_ID.replace("agent_5f", "agent_6f").into())
+            .is_none()
+    );
+}
