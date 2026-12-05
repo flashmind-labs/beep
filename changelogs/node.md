@@ -2,6 +2,20 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.1] - 2026-12-05
+
+### Added
+
+- Routines can run once: give a time with `at`, or add `once` to an interval or cron, and the routine is removed after it runs.
+
+### Fixed
+
+- A subagent card for an agent running on another machine now updates as that agent works, instead of staying as it was when the parent last changed.
+
+### Performance
+
+- Agent Rust builds use kache, which reuses compiled crates across worktrees, instead of sccache. The node sets it as Cargo's wrapper in your Cargo config unless you already chose one, and uses a kache you installed yourself.
+
 ## [0.9.0] - 2026-12-04
 
 ### Added

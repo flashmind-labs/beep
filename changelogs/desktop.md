@@ -7,6 +7,22 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.1] - 2026-12-05
+
+### Changed
+
+- Desktop: double-clicking text in the right-panel file viewer now selects words instead of entering edit mode; triple-click or press Edit to edit.
+
+### Fixed
+
+- Desktop: opening a large diff no longer leaves a blank gap above the first open file in macOS WebKit until you scroll.
+- Desktop: a session closed on its machine no longer stays under Running in a project's session list after Beep relaunches.
+- Desktop: attached images and files in the project and new session composers now appear at the top-left corner above the text field, matching agent conversations.
+
+### Performance
+
+- Agent Rust builds on this computer use kache, which reuses compiled crates across worktrees, instead of sccache. Beep sets it as Cargo's wrapper in your Cargo config unless you already chose one, and uses a kache you installed yourself.
+
 ## [0.11.0] - 2026-12-04
 
 ### Added
