@@ -67,6 +67,102 @@ fn replay_text_blocks_match_native_spacing_and_size_limits() {
     assert_eq!(prefix_len(&native, &[agent(&long)]), Some(1));
 }
 
+fn thought(text: &str) -> Entry {
+    Entry::new(EntryKind::Thought, text.to_owned())
+}
+
+#[test]
+fn replies_joined_live_match_the_calls_the_log_keeps_apart() {
+    // Two model calls while subagents run: the log keeps two replies, a live
+    // session that saw nothing between them shows one.
+    let step = Entry::new(EntryKind::Tool, "update_steps".into());
+    let native = vec![
+        user("Audit the app"),
+        thought("Planning the audit"),
+        agent("I have launched 6 audit subagents."),
+        agent("Baseline checks pass."),
+        thought("The first audit is back"),
+        step.clone(),
+        agent("Finished the first audit."),
+    ];
+    let replay = vec![
+        thought("Planning the audit"),
+        agent("I have launched 6 audit subagents.\n\nBaseline checks pass."),
+        thought("The first audit is back"),
+        step,
+        agent("\n\nFinished the first audit."),
+    ];
+    assert_eq!(prefix_len(&native, &replay), Some(1));
+}
+
+#[test]
+fn a_long_reply_joined_live_still_lines_up_past_its_cut() {
+    let long = "a ".repeat(MAX_ENTRY);
+    let native = vec![
+        user("Audit the app"),
+        agent(&cut(long.trim(), MAX_ENTRY)),
+        agent("Baseline checks pass."),
+        user("next"),
+        agent("ok"),
+    ];
+    let replay = vec![
+        agent(&format!("{long}\n\nBaseline checks pass.")),
+        user("next"),
+        agent("ok"),
+    ];
+    assert_eq!(prefix_len(&native, &replay), Some(1));
+}
+
+#[test]
+fn a_picture_alone_at_the_start_of_the_tail_stays_in_the_tail() {
+    let picture = "[image: image-k]";
+    let native = vec![
+        user("Look at this"),
+        agent("Send it"),
+        user(picture),
+        agent("Here"),
+        user("thanks"),
+        agent("ok"),
+    ];
+    assert_eq!(prefix_len(&native, &native[2..]), Some(2));
+}
+
+#[test]
+fn a_tail_that_starts_inside_a_run_of_replies_still_matches() {
+    let native = vec![
+        user("Audit the app"),
+        agent("I have launched 6 audit subagents."),
+        agent("Baseline checks pass."),
+        thought("The first audit is back"),
+        agent("Finished the first audit."),
+    ];
+    assert_eq!(prefix_len(&native, &native[2..]), Some(2));
+}
+
+#[test]
+fn a_tail_that_does_not_line_up_starts_at_the_end_of_the_log() {
+    let native = vec![
+        user("Audit the app"),
+        agent("Started"),
+        user("Fix them"),
+        agent("Fixing"),
+        agent("Done"),
+    ];
+    let replay = vec![
+        Entry::new(EntryKind::Other, "Resumed after beep-node restarted".into()),
+        agent("Worded another way"),
+        agent("Not in the log at all"),
+    ];
+    assert_eq!(prefix_len(&native, &replay), None);
+    assert_eq!(
+        replay_start(&native, &replay),
+        ReplayStart {
+            at: 3,
+            guessed: true
+        }
+    );
+}
+
 #[test]
 fn an_empty_replay_keeps_available_native_history() {
     let native = vec![user("Original request"), agent("Original reply")];

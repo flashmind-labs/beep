@@ -281,20 +281,19 @@ impl Store {
         Ok(Some(self.page(path, last, before).await?))
     }
 
-    /// Number of native entries before the first retained replay entry.
-    pub(crate) async fn prefix_len(
+    /// Where the first retained replay entry is among the native entries.
+    pub(crate) async fn replay_start(
         &self,
         path: PathBuf,
         replay: Vec<beep_proto::node::agent::Entry>,
-    ) -> Result<u64> {
+    ) -> Result<transcript::ReplayStart> {
         let kept = self.transcripts.clone();
-        spawn_blocking(move || {
+        Ok(spawn_blocking(move || {
             kept.with(&path, |digest| {
-                transcript::prefix_len(&digest.entries, &replay).map(|len| len as u64)
+                transcript::replay_start(&digest.entries, &replay)
             })
         })
-        .await??
-        .context("the replay is not in the native transcript")
+        .await??)
     }
 
     pub(crate) async fn page(

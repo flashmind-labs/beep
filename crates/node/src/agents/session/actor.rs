@@ -582,7 +582,8 @@ impl Actor {
                 let agent = watched::read_sent(&self.live, |live| live.agent_session.clone());
                 matches!(
                     history.lock().await.as_ref(),
-                    Some(super::Lined::Found(found)) if Some(&found.session) == agent.as_ref()
+                    Some(super::Lined::Found(found))
+                        if !found.guessed && Some(&found.session) == agent.as_ref()
                 )
             }
             _ => false,

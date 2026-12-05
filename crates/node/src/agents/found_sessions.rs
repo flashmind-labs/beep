@@ -698,38 +698,42 @@ impl Listings {
             let (replay, dropped) = watched::read(&session.live, |live| {
                 live.transcript_before(usize::MAX, None)
             });
-            let (source, native) = if session.agent == "claude" {
+            let (source, start) = if session.agent == "claude" {
                 let path = self
                     .external()
                     .file(&id)
                     .await?
                     .context("native transcript not found")?;
-                let native = self.external().prefix_len(path.clone(), replay).await?;
-                (Source::Claude(path), native)
+                let start = self.external().replay_start(path.clone(), replay).await?;
+                (Source::Claude(path), start)
             } else {
                 let (stores, found) = (self.stores().clone(), id.clone());
-                let native = spawn_blocking(move || {
+                let start = spawn_blocking(move || {
                     let all = stores
                         .transcript(&found, usize::MAX, None)?
                         .context("native transcript not found")?;
-                    let len = crate::logs::claude::transcript::prefix_len(&all.entries, &replay)
-                        .context("the replay is not in the native transcript")?;
-                    Ok::<_, anyhow::Error>(len as u64)
+                    Ok::<_, anyhow::Error>(crate::logs::claude::transcript::replay_start(
+                        &all.entries,
+                        &replay,
+                    ))
                 })
                 .await??;
-                (Source::Stores(id.clone()), native)
+                (Source::Stores(id.clone()), start)
             };
+            let native = start.at as u64;
             let lined = History {
                 session: id.clone(),
                 source,
                 native,
                 dropped,
                 shift: 0,
+                guessed: start.guessed,
             };
 
             Ok(match before_lined {
                 Some(old) => History {
                     source: lined.source,
+                    guessed: lined.guessed,
                     ..old.realigned(dropped, native)
                 },
                 None => lined,
@@ -739,6 +743,13 @@ impl Listings {
         match result {
             Ok(history) => {
                 *cached = Some(Lined::Found(history.clone()));
+                drop(cached);
+
+                // A guess may miss entries the file lacks: the tail keeps them.
+                if history.guessed && dropped > 0 {
+                    session.tell(Command::KeepLonger);
+                }
+
                 Some(history)
             }
             Err(error) => {

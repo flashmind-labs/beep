@@ -807,6 +807,36 @@ pub(crate) fn head(path: &Path) -> io::Result<Digest> {
     Ok(Digest::for_file(path, &head.text, true))
 }
 
+/// Where a replay begins among a file's entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReplayStart {
+    pub(crate) at: usize,
+    /// Not lined up: placed at the file's end. The file may lack the replay,
+    /// so the replay is not dropped for it.
+    pub(crate) guessed: bool,
+}
+
+/// Where the replay begins among `entries`: where `prefix_len` lines it up,
+/// else at the end, as the replay is the newest of the conversation. A guess
+/// can show an entry twice or skip one where the two meet, which beats
+/// losing every older entry.
+pub(crate) fn replay_start(entries: &[Entry], replay: &[Entry]) -> ReplayStart {
+    if let Some(at) = prefix_len(entries, replay) {
+        return ReplayStart { at, guessed: false };
+    }
+
+    // Notes are the live session's own; the file has the rest.
+    let kept = replay
+        .iter()
+        .filter(|entry| entry.kind != EntryKind::Other)
+        .count();
+    log::debug!("the replay is not in the native transcript; it begins at its end");
+    ReplayStart {
+        at: entries.len().saturating_sub(kept),
+        guessed: true,
+    }
+}
+
 /// The most anchors of the replay that must match for a position to count.
 const MATCH_AT_LEAST: usize = 3;
 
@@ -855,16 +885,110 @@ pub(crate) fn prefix_len(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
         .iter()
         .enumerate()
         .filter_map(|(at, (index, _))| {
-            let matched = native[at..]
-                .iter()
-                .map(|(_, anchor)| anchor)
-                .zip(&anchors)
-                .take_while(|(native, replay)| native.matches(replay))
-                .count();
+            let matched = lined_up(&native[at..], &anchors);
             (matched >= needed.max(1)).then_some((matched, *index))
         })
         .max_by_key(|(matched, _)| *matched)
         .map(|(_, at)| at.saturating_sub(leading))
+}
+
+/// How many of `native`'s anchors line up with `replay`'s from the start.
+/// Texts of one kind in a row are compared as one run: a live session can
+/// join two replies the agent's log keeps apart (calls with nothing shown
+/// between them), or split one it keeps whole.
+fn lined_up(native: &[(usize, Anchor)], replay: &[Anchor]) -> usize {
+    let (mut left_at, mut right_at) = (0, 0);
+
+    while let (Some((_, left)), Some(right)) = (native.get(left_at), replay.get(right_at)) {
+        let run_start = left_at;
+        left_at += 1;
+        right_at += 1;
+
+        let (Some((kind, text, truncated)), Some((other_kind, other, other_truncated))) =
+            (left.text(), right.text())
+        else {
+            if left.matches(right) {
+                continue;
+            }
+            return run_start;
+        };
+        if kind != other_kind {
+            return run_start;
+        }
+
+        let mut left = Run::new(text, truncated);
+        let mut right = Run::new(other, other_truncated);
+        while !left.lines_up(&right) {
+            // The shorter side, when the longer goes on from it, takes its
+            // next text of the same kind.
+            let left_shorter = left.text.len() < right.text.len();
+            let grown = if left_shorter {
+                right.text.starts_with(&left.text)
+                    && left.grow(native.get(left_at).map(|(_, next)| next), kind)
+            } else {
+                left.text.starts_with(&right.text) && right.grow(replay.get(right_at), kind)
+            };
+            if !grown {
+                return run_start;
+            }
+            if left_shorter {
+                left_at += 1;
+            } else {
+                right_at += 1;
+            }
+        }
+
+        // A cut hides how the run goes on: both sides drop the rest of it.
+        if left.truncated || right.truncated {
+            let rest = |anchor: Option<&Anchor>| {
+                anchor
+                    .and_then(Anchor::text)
+                    .is_some_and(|(next, ..)| next == kind)
+            };
+            while rest(native.get(left_at).map(|(_, next)| next)) {
+                left_at += 1;
+            }
+            while rest(replay.get(right_at)) {
+                right_at += 1;
+            }
+        }
+    }
+
+    left_at
+}
+
+/// Texts of one kind in a row, joined, and whether the last was cut.
+struct Run {
+    text: String,
+    truncated: bool,
+}
+
+impl Run {
+    fn new(text: &str, truncated: bool) -> Self {
+        Self {
+            text: text.to_owned(),
+            truncated,
+        }
+    }
+
+    /// The same text, or a cut one that is the start of the other.
+    fn lines_up(&self, other: &Self) -> bool {
+        self.text == other.text
+            || (self.truncated && other.text.starts_with(&self.text))
+            || (other.truncated && self.text.starts_with(&other.text))
+    }
+
+    /// Adds `next` when it is a text of `kind` and this one was not cut.
+    fn grow(&mut self, next: Option<&Anchor>, kind: EntryKind) -> bool {
+        match next.and_then(Anchor::text) {
+            Some((next_kind, text, truncated)) if next_kind == kind && !self.truncated => {
+                self.text.push_str(text);
+                self.truncated = truncated;
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -879,20 +1003,22 @@ enum Anchor {
 }
 
 impl Anchor {
+    /// A text anchor's kind, text and whether it was cut.
+    fn text(&self) -> Option<(EntryKind, &str, bool)> {
+        match self {
+            Self::Text {
+                kind,
+                text,
+                truncated,
+            } => Some((*kind, text, *truncated)),
+            _ => None,
+        }
+    }
+
+    /// Whether a tool or compaction anchor is the replay's; texts line up
+    /// a run at a time in `lined_up`.
     fn matches(&self, replay: &Self) -> bool {
         match (self, replay) {
-            (
-                Self::Text {
-                    kind,
-                    text,
-                    truncated,
-                },
-                Self::Text {
-                    kind: other_kind,
-                    text: other,
-                    ..
-                },
-            ) => kind == other_kind && (text == other || (*truncated && other.starts_with(text))),
             (Self::Compacted(left), Self::Compacted(right)) => {
                 left.is_empty()
                     || right.is_empty()
@@ -916,9 +1042,18 @@ fn anchor(entry: &Entry) -> Option<Anchor> {
         }
         EntryKind::User | EntryKind::Agent | EntryKind::Thought => {
             // ACP streams blocks together; the native reader separates them.
-            let text = cut(entry.text.trim(), MAX_ENTRY)
-                .split_whitespace()
+            // Picture lines inside a text are shown only live; a picture
+            // alone is an entry in both.
+            let shown = cut(entry.text.trim(), MAX_ENTRY);
+            let words = || shown.split_whitespace();
+            let text: String = words()
+                .filter(|word| !word.starts_with("image-") && *word != "[image:")
                 .collect();
+            let text = if text.is_empty() {
+                words().collect()
+            } else {
+                text
+            };
             Some(Anchor::Text {
                 kind: entry.kind,
                 text,

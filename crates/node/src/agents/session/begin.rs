@@ -31,6 +31,8 @@ pub(in crate::agents) struct History {
     /// the file by: zero when first lined up, else what the first numbering
     /// drifted by (live entries the file lacks).
     pub(in crate::agents) shift: i64,
+    /// Placed at the file's end, not lined up: the file may lack the tail.
+    pub(in crate::agents) guessed: bool,
 }
 
 impl History {
@@ -48,6 +50,7 @@ impl History {
             native,
             dropped,
             shift,
+            guessed: self.guessed,
         }
     }
 }

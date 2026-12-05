@@ -7,6 +7,7 @@ fn lined(native: u64, dropped: u64) -> History {
         native,
         dropped,
         shift: 0,
+        guessed: false,
     }
 }
 
