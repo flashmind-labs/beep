@@ -148,3 +148,41 @@ test("x folds and opens the file last clicked, not the one at the top", async ({
   await page.keyboard.press("x");
   await expect(target).not.toHaveClass(/closed/);
 });
+
+test("a large diff loaded while hidden renders top files on show without scrolling", async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => Reflect.get(window, "openHiddenLargeDiff")());
+  await page.waitForFunction(() => !!document.querySelector(".dv-win"));
+  await frames(page);
+  await page.evaluate(() => Reflect.get(window, "showHiddenLargeDiff")());
+  await frames(page);
+
+  const state = await page.evaluate(() => {
+    const files = document.querySelector<HTMLElement>(".dv-files");
+    const sections = [...document.querySelectorAll<HTMLElement>(".dv-file")];
+    const first = sections[0];
+    const open = sections.find(s => !s.classList.contains("closed"));
+    const folded = sections.find(s => s.classList.contains("closed"));
+    const openHead = open?.querySelector(".dv-fh") ?? null;
+    const foldedHead = folded?.querySelector(".dv-fh") ?? null;
+    return {
+      scrollTop: files?.scrollTop ?? -1,
+      count: sections.length,
+      firstIndex: first?.dataset.index ?? null,
+      firstTop: first ? Number.parseFloat(first.style.top) : -1,
+      firstHeight: first ? Math.round(first.getBoundingClientRect().height) : 0,
+      openHeaderDirect: open ? open.firstElementChild?.classList.contains("dv-fh") ?? false : false,
+      openHeaderPosition: openHead ? getComputedStyle(openHead).position : null,
+      foldedHeaderPosition: foldedHead ? getComputedStyle(foldedHead).position : null,
+    };
+  });
+
+  expect(state.scrollTop).toBe(0);
+  expect(state.count).toBeGreaterThan(0);
+  expect(state.firstIndex).toBe("0");
+  expect(state.firstTop).toBe(10);
+  expect(state.firstHeight).toBeGreaterThan(30);
+  expect(state.openHeaderDirect).toBe(true);
+  expect(state.openHeaderPosition).toBe("sticky");
+  if (state.foldedHeaderPosition !== null) expect(state.foldedHeaderPosition).toBe("static");
+});

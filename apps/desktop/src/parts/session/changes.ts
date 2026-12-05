@@ -85,16 +85,33 @@ export function writingComment() {
 
 /// The view shown left the pane, or moved to the other dock: what it scrolled to is kept.
 export function leftChanges(entry: Kept) {
-  if (entry.view.el.isConnected) entry.scroll = entry.view.files()?.scrollTop ?? 0;
+  if (entry.view.el.isConnected && entry.view.el.offsetParent) entry.scroll = entry.view.files()?.scrollTop ?? 0;
   entry.view.el.remove();
+}
+
+/// Restores a scroll saved by [`leftChanges`] once the view has layout, and syncs the virtualizer.
+function syncChanges(entry: Kept) {
+  const files = entry.view.files();
+  if (shown !== entry || !files || !files.clientHeight || entry.view.el.closest("[hidden]")) return;
+
+  if (entry.scroll) {
+    const scroll = entry.scroll;
+    entry.scroll = 0;
+    if (files.scrollTop !== scroll) files.scrollTop = scroll;
+  }
+
+  entry.view.sync();
 }
 
 /// The view came into the pane, laid out in the next frame: it scrolls back to where it was.
 export function placedChanges(entry: Kept) {
-  requestAnimationFrame(() => {
-    const files = entry.view.files();
-    if (shown === entry && files && entry.scroll) files.scrollTop = entry.scroll;
-  });
+  syncChanges(entry);
+  requestAnimationFrame(() => syncChanges(entry));
+}
+
+/// The Changes tab became visible after being hidden: sync viewport and scroll before paint.
+export function shownChanges(entry: Kept) {
+  syncChanges(entry);
 }
 
 function make(key: string) {

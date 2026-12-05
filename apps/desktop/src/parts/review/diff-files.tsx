@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { flushSync } from "react-dom";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, observeElementRect, useVirtualizer, type Range, type Rect, type Virtualizer } from "@tanstack/react-virtual";
 import { writeClipboard } from "../../ui/clipboard.ts";
 import { plural } from "../../ui/format.ts";
 import { DiffFileHeader } from "./diff-file-header.tsx";
@@ -62,12 +62,41 @@ export const DiffFiles = memo(function DiffFiles({ v }: { v: Viewer }) {
   // Stable while the list and its folds stay, so the laid out sizes are not worked out again on every frame.
   const estimateSize = useCallback((index: number) => sizeOf(list[index], filter, folded), [list, filter, folded]);
   const getItemKey = useCallback((index: number) => list[index]?.path ?? index, [list]);
+  // Keep the last shown size while hidden or detached: in WebKit, ResizeObserver
+  // can skip delivery after content-visibility: hidden or a detached mount.
+  const observeSize = useCallback((instance: Virtualizer<HTMLDivElement, HTMLElement>, report: (rect: Rect) => void) => {
+    const push = (rect: Rect) => {
+      if (!rect.height) return;
+      shownRect = rect;
+      report(rect);
+    };
+    v.syncViewport = () => {
+      const el = instance.scrollElement;
+      if (!el || !el.clientHeight) return;
+      push({ width: Math.round(el.clientWidth), height: Math.round(el.clientHeight) });
+    };
+    const stop = observeElementRect(instance, push);
+    return () => {
+      v.syncViewport = null;
+      stop?.();
+    };
+  }, [v]);
   const virtual = useVirtualizer<HTMLDivElement, HTMLElement>({
     count: list.length,
     getScrollElement: () => files,
     estimateSize,
     getItemKey,
-    measureElement: (node, entry) => node.hidden ? 0 : Math.round(entry?.borderBoxSize?.[0]?.blockSize ?? node.offsetHeight) + GAP,
+    initialRect: shownRect,
+    observeElementRect: observeSize,
+    measureElement: (node, entry, instance) => {
+      if (node.hidden) return 0;
+      const height = Math.round(entry?.borderBoxSize?.[0]?.blockSize ?? node.offsetHeight);
+      if (!height) {
+        const index = instance.indexFromElement(node);
+        return instance.measurementsCache[index]?.size ?? sizeOf(list[index], filter, folded);
+      }
+      return height + GAP;
+    },
     rangeExtractor: keepHeld,
     overscan: 2,
     paddingStart: GAP,
@@ -106,6 +135,7 @@ export const DiffFiles = memo(function DiffFiles({ v }: { v: Viewer }) {
       const old = before.get(file.path);
       if (old && old !== file && !v.sections.has(file.path)) virtual.resizeItem(index, sizeOf(file, filter, folded));
     });
+    v.syncViewport?.();
     markCurrent(v, false);
   }, [list]);
 
@@ -221,7 +251,7 @@ function useFilesEvents(v: Viewer, files: HTMLDivElement | null) {
 /// moves the scroll by what it grew, so what shows stays put.
 function onChunks(v: Viewer, entries: IntersectionObserverEntry[]) {
   const files = v.files;
-  if (!files) return;
+  if (!files || !files.clientHeight) return;
   const top = files.getBoundingClientRect().top;
   const changes = entries.flatMap(entry => {
     const chunk = v.chunks.get(entry.target), box = entry.target;
@@ -238,7 +268,7 @@ function onChunks(v: Viewer, entries: IntersectionObserverEntry[]) {
   flushSync(() => {
     for (const { chunk, want, rect } of changes) {
       chunk.live = want;
-      chunk.set({ live: want, height: rect.height });
+      chunk.set(prev => ({ live: want, height: rect.height || prev.height }));
     }
   });
   let shift = 0;
@@ -282,17 +312,15 @@ const FileSection = memo(function FileSection({ v, file, index, top, folded, cur
 
   return <section ref={ref} className={`dv-file${folded ? " closed" : ""}${cur ? " cur" : ""}`} data-path={path} data-index={index}
     style={{ top: `${top}px` }} hidden={hidden} onPointerDown={() => { if (v.state.cur !== path) v.store.setState({ cur: path }); }}>
-    <div style={{ display: "contents" }}>
-      <DiffFileHeader file={file} count={count ? plural(count, "comment", "comments") : ""} readOnly={!!v.src.readOnly}
-        openLabel={v.src.open?.label ?? null} folded={folded}
-        onToggle={() => {
-          v.store.setState({ cur: path });
-          toggle(v, path);
-        }}
-        onMenu={event => fileMenu(v, event.nativeEvent, file)}
-        onComment={() => openEditor(v, { path, side: "new", line: null, text: "" }, true)}
-        onCopy={() => void copy(v, path)} onOpen={() => v.src.open?.run(path)} />
-    </div>
+    <DiffFileHeader file={file} count={count ? plural(count, "comment", "comments") : ""} readOnly={!!v.src.readOnly}
+      openLabel={v.src.open?.label ?? null} folded={folded}
+      onToggle={() => {
+        v.store.setState({ cur: path });
+        toggle(v, path);
+      }}
+      onMenu={event => fileMenu(v, event.nativeEvent, file)}
+      onComment={() => openEditor(v, { path, side: "new", line: null, text: "" }, true)}
+      onCopy={() => void copy(v, path)} onOpen={() => v.src.open?.run(path)} />
     {/* Comments on the file itself sit outside the fold, so a folded, deleted or binary file shows them. */}
     <div className="dv-fcs">
       {placed && [...placed.file, ...placed.top].map(comment => <CommentSlot key={commentKey(comment)} v={v} comment={comment} label={lineLabel(comment)} />)}
@@ -304,6 +332,7 @@ const FileSection = memo(function FileSection({ v, file, index, top, folded, cur
 });
 
 const NO_COMMENTS: ReadonlyMap<string, readonly ReviewComment[]> = new Map();
+let shownRect: Rect = { width: 0, height: 600 };
 
 interface BodyProps { v: Viewer; file: DiffFile; split: boolean; busy: boolean; comments: ReadonlyMap<string, readonly ReviewComment[]> }
 

@@ -241,25 +241,24 @@ body.cbody
                               div style(display)
                               div.dv-win style(height)
                                 section.cur.dv-file [data-index="0" data-path="sample.ts"] style(top)
-                                  div style(display)
-                                    div.dv-fh [aria-expanded="true" role="button" tabindex="0" title="Click or press x to fold"]
-                                      span.dv-chev
+                                  div.dv-fh [aria-expanded="true" role="button" tabindex="0" title="Click or press x to fold"]
+                                    span.dv-chev
+                                      span style(display)
+                                        svg [fill="none" height="12" stroke-linecap="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="12"]
+                                    span.dv-path
+                                      span [title="sample.ts"] "sample.ts"
+                                    span.dv-chip.modified "modified"
+                                    span.dv-fct
+                                      i.dv-plus "+ 1"
+                                    span.dv-fcm
+                                    span.dv-facts
+                                      button.dv-btn [title="Comment on this file" type="button"] "Comment"
+                                      button.dv-btn.icon [title="Copy path" type="button"]
                                         span style(display)
-                                          svg [fill="none" height="12" stroke-linecap="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="12"]
-                                      span.dv-path
-                                        span [title="sample.ts"] "sample.ts"
-                                      span.dv-chip.modified "modified"
-                                      span.dv-fct
-                                        i.dv-plus "+ 1"
-                                      span.dv-fcm
-                                      span.dv-facts
-                                        button.dv-btn [title="Comment on this file" type="button"] "Comment"
-                                        button.dv-btn.icon [title="Copy path" type="button"]
-                                          span style(display)
-                                            svg [fill="none" height="13" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                                        button.dv-btn.icon [title="Open in a tab" type="button"]
-                                          span style(display)
-                                            svg [fill="none" height="13" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                                          svg [fill="none" height="13" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                                      button.dv-btn.icon [title="Open in a tab" type="button"]
+                                        span style(display)
+                                          svg [fill="none" height="13" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
                                   div.dv-fcs
                                   div.dv-fold
                                     div

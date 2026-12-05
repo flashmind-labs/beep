@@ -24,7 +24,7 @@ import { RunningPane } from "./running-view.tsx";
 import { DevicePane } from "./device-view.tsx";
 import { SubagentsView } from "./subagents-view.tsx";
 import { ChatAgentsPane } from "./chat-agents.tsx";
-import { changesModel, leftChanges, placedChanges } from "./changes.ts";
+import { changesModel, leftChanges, placedChanges, shownChanges } from "./changes.ts";
 import { TextView } from "./text-view.tsx";
 import { ImageView } from "./image-view.tsx";
 import { ModelView, PdfView, PendingView, PlayerView } from "./media-view.tsx";
@@ -205,6 +205,10 @@ const ChangesView = memo(function ChangesView({ hidden }: { hidden: boolean }) {
     placedChanges(entry);
     return () => leftChanges(entry);
   }, [entry]);
+
+  useLayoutEffect(() => {
+    if (!hidden && entry) shownChanges(entry);
+  }, [entry, hidden]);
 
   return <div className="agpview changes" hidden={hidden} ref={host}>{entry && <div className="dv-note" hidden={!note}>{note}</div>}</div>;
 });

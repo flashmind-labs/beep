@@ -63,7 +63,7 @@
 .dv-win { flex: none; position: relative }
 .dv-win > .dv-file { position: absolute; left: 0; right: 0; margin: 0 }
 .dv-fh { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 6px 4px 8px; border-radius: 9px 9px 0 0; background: var(--dv-head-bg); border-bottom: 1px solid var(--border); cursor: default; user-select: none }
-.dv-file.closed .dv-fh { border-radius: var(--radius-sm); border-bottom-color: transparent }
+.dv-file.closed .dv-fh { position: static; border-radius: var(--radius-sm); border-bottom-color: transparent }
 .dv-file.cur .dv-fh { box-shadow: inset 2px 0 0 var(--accent) }
 .dv-chev { flex: none; display: grid; color: var(--muted); transition: transform .18s var(--ease-out) }
 .dv-path { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font: 12px var(--mono); white-space: nowrap; overflow: hidden }

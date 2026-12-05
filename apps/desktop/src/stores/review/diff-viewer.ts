@@ -78,7 +78,8 @@ interface ShownLayout {
 }
 
 /// A drawn chunk of rows: whether its rows show, and how to change that.
-interface ChunkEntry { live: boolean; set: (state: { live: boolean; height: number }) => void }
+interface ChunkState { live: boolean; height: number }
+interface ChunkEntry { live: boolean; set: (next: ChunkState | ((prev: ChunkState) => ChunkState)) => void }
 
 export class Viewer {
   readonly src: DiffSource;
@@ -108,6 +109,9 @@ export class Viewer {
   readonly chunks = new Map<Element, ChunkEntry>();
   chunkObserver: IntersectionObserver | null = null;
   virtual: Virtualizer<HTMLDivElement, HTMLElement> | null = null;
+  /// Re-reads the scrolling list's height into the virtualizer when WebKit
+  /// skips a ResizeObserver delivery (after detached mount or hidden tab).
+  syncViewport: (() => void) | null = null;
   layout: ShownLayout | null = null;
   /// Paths held for a selection, released as it goes.
   readonly selectionHeld = new Set<string>();

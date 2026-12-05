@@ -47,6 +47,8 @@ export interface DiffViewHandle {
   files: () => HTMLElement | null;
   /// A comment being written has text.
   writing: () => boolean;
+  /// Re-syncs the virtualizer viewport and scroll after attaching or unhiding.
+  sync: () => void;
   reload: () => void;
   focus: () => void;
   dispose: () => void;
@@ -78,6 +80,21 @@ export function diffView(src: DiffSource): DiffViewHandle {
     el: v.root,
     files: () => v.files,
     writing: () => !!v.root.querySelector<HTMLTextAreaElement>(".dv-cmt.open textarea")?.value.trim(),
+    sync: () => {
+      v.syncViewport?.();
+      const el = v.files;
+      if (!el || !el.clientHeight) return;
+
+      if (v.restoredScroll) {
+        const keep = v.restoredScroll;
+        v.restoredScroll = 0;
+        if (el.scrollTop !== keep) el.scrollTop = keep;
+      }
+
+      if (v.virtual && v.virtual.scrollOffset !== null && Math.abs(v.virtual.scrollOffset - el.scrollTop) >= 1) {
+        el.dispatchEvent(new Event("scroll"));
+      }
+    },
     reload: () => void reload(),
     focus: () => v.root.focus({ preventScroll: true }),
     dispose: () => {

@@ -73,6 +73,25 @@ Reflect.set(window, "openLargeDiff", (readOnly = false) => {
   document.querySelector("#host")?.replaceChildren(v.el);
   current = v;
 });
+Reflect.set(window, "openHiddenLargeDiff", () => {
+  current?.dispose();
+  const agp = document.createElement("div");
+  agp.className = "agpview changes";
+  agp.hidden = true;
+  const v = diffView({
+    owner: windowDiffOwner(),
+    load: async () => read(),
+    review: { key: "large-diff-hidden", heading: () => "Review", send: async () => "" },
+  });
+  agp.append(v.el);
+  document.querySelector("#host")?.replaceChildren(agp);
+  current = v;
+});
+Reflect.set(window, "showHiddenLargeDiff", () => {
+  const agp = document.querySelector<HTMLElement>("#host > .agpview.changes");
+  if (agp) agp.hidden = false;
+  current?.sync();
+});
 Reflect.set(window, "prepareLargeDiff", (variant: number) => { view = largeDiff(variant); ready = structuredClone(view); });
 Reflect.set(window, "updateLargeDiff", () => current?.reload());
 Reflect.set(window, "largeDiffStats", () => {

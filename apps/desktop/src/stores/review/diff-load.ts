@@ -41,7 +41,13 @@ export async function load(v: Viewer) {
   v.restoredScroll = 0;
   v.set({ view, error, loading: false });
   reconcile(v);
-  if (v.files && v.files.scrollTop !== keep) v.files.scrollTop = keep;
+
+  if (v.files && v.files.clientHeight) {
+    if (v.files.scrollTop !== keep) v.files.scrollTop = keep;
+  } else if (keep) {
+    v.restoredScroll = keep;
+  }
+
   v.feedback?.redraw();
 }
 
