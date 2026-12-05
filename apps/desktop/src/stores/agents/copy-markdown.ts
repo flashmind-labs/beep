@@ -13,22 +13,59 @@ export function quotedMarkdown(quote: Element): string {
   return markdown.turndown(container);
 }
 
+function elementOf(node: Node | null): Element | null {
+  return node instanceof Element ? node : node?.parentElement ?? null;
+}
+
 function output(node: Node | null): Element | null {
-  const el = node instanceof Element ? node : node?.parentElement;
-  return el?.closest(".dcoderen.agent.md") ?? null;
+  return elementOf(node)?.closest(".dcoderen.agent.md") ?? null;
+}
+
+/// The sole `<pre>` or `<code>` carrying non-empty text in `parent`, unwrapping
+/// plain `<div>` wrappers (such as `.reply-body`). Dragging past the end of a
+/// code block often lands at offset 0 of the next sibling, leaving an empty
+/// element beside `<pre>`.
+function soleCode(parent: ParentNode): Element | null {
+  let sole: Element | null = null;
+
+  for (const node of parent.childNodes) {
+    if (!(node.textContent ?? "").trim()) continue;
+    if (sole || !(node instanceof Element)) return null;
+    sole = node;
+  }
+
+  if (!sole) return null;
+  if (sole.tagName === "PRE" || sole.tagName === "CODE") return sole;
+  return sole.tagName === "DIV" ? soleCode(sole) : null;
+}
+
+function copiedText(range: Range, fragment: DocumentFragment): string {
+  if (elementOf(range.commonAncestorContainer)?.closest("pre, code")) return fragment.textContent ?? "";
+
+  const code = soleCode(fragment);
+  if (code) return code.textContent ?? "";
+
+  if (!fragment.firstElementChild) return fragment.textContent ?? "";
+
+  const container = document.createElement("div");
+  container.append(fragment);
+  return markdown.turndown(container);
 }
 
 document.addEventListener("copy", event => {
   const selection = window.getSelection();
-  if (!selection || selection.isCollapsed || !event.clipboardData) return;
+  if (!selection || selection.isCollapsed || !selection.rangeCount || !event.clipboardData) return;
+
   const start = output(selection.anchorNode), end = output(selection.focusNode);
   if (!start || start !== end) return;
-  const fragment = selection.getRangeAt(0).cloneContents();
+
+  const range = selection.getRangeAt(0);
+  const fragment = range.cloneContents();
   fragment.querySelectorAll("button").forEach(button => button.remove());
-  const container = document.createElement("div");
-  container.append(fragment);
-  const text = markdown.turndown(container);
+
+  const text = copiedText(range, fragment);
   if (!text) return;
+
   event.clipboardData.setData("text/plain", text);
   event.preventDefault();
 });
