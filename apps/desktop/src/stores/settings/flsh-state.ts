@@ -79,6 +79,11 @@ function parseTokens(text: string): number | null {
 
 const tokensOk = (n: number | null) => n === null || (Number.isInteger(n) && n >= MIN_TOKENS && n <= MAX_TOKENS);
 
+/// Whether `model` is an OpenRouter vendor wildcard (`openrouter:<vendor>/*`).
+export function isOpenRouterVendorWildcard(model: string): boolean {
+  return /^openrouter:([^/*\s]+)\/\*$/i.test(model.trim());
+}
+
 /// Why the draft cannot be saved; "" when it can.
 export function flshProblem(d: FlshDraft): string {
   const seconds = d.idle_seconds.trim();
@@ -91,6 +96,9 @@ export function flshProblem(d: FlshDraft): string {
     if (!/^[^:\s,]+:\S/.test(name)) return `Name each model provider:model, such as openrouter:vendor/model.`;
     if (seen.has(name.toLowerCase())) return `${name} is listed twice.`;
     seen.add(name.toLowerCase());
+    const wildcard = isOpenRouterVendorWildcard(name);
+    if (name.includes("*") && !wildcard) return `${name} is not a valid vendor wildcard; use openrouter:vendor/* to match all models from a vendor.`;
+    if (wildcard && m.compact !== "all") return `${name} matches a whole vendor, so it can only set quantizations, not auto-compact.`;
     if (m.compact !== "all" && !tokensOk(parseTokens(m.tokens))) return `The threshold for ${name} is a token count from ${MIN_TOKENS.toLocaleString("en")} to ${MAX_TOKENS.toLocaleString("en")}.`;
     if (m.quantizations !== null && !/^openrouter:/i.test(name)) return `${name} is not an OpenRouter model, so it has no quantizations to allow.`;
   }
@@ -109,13 +117,17 @@ export function flshInput(d: FlshDraft): FlshSettings {
     stream_idle_timeout_secs: d.idle_seconds.trim() ? Number(d.idle_seconds) : null,
     allow_fallbacks: d.allow_fallbacks,
     autocompact: d.compact_on && tokens === null ? null : { enabled: d.compact_on, tokens },
-    models: d.models.map(m => ({
-      model: m.model.trim(),
-      inherits_compaction: m.compact === "all",
-      enabled: m.compact !== "off",
-      tokens: m.compact === "all" ? null : parseTokens(m.tokens),
-      quantizations: m.quantizations && ordered(m.quantizations),
-    })),
+    models: d.models.map(m => {
+      const wildcard = isOpenRouterVendorWildcard(m.model);
+      const compact = wildcard ? "all" : m.compact;
+      return {
+        model: m.model.trim(),
+        inherits_compaction: compact === "all",
+        enabled: compact !== "off",
+        tokens: compact === "all" ? null : parseTokens(m.tokens),
+        quantizations: m.quantizations && ordered(m.quantizations),
+      };
+    }),
   };
 }
 

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useStore } from "zustand";
-import { NEW_MODEL, QUANTIZATIONS, SORTS, flshChanged, flshDraft, flshProblem, toggleQuantization, type FlshDraft, type ModelCompact, type ModelDraft, type RoutingAgent, type Sort } from "../../stores/settings/flsh-state.ts";
+import { NEW_MODEL, QUANTIZATIONS, SORTS, flshChanged, flshDraft, flshProblem, isOpenRouterVendorWildcard, toggleQuantization, type FlshDraft, type ModelCompact, type ModelDraft, type RoutingAgent, type Sort } from "../../stores/settings/flsh-state.ts";
 import type { FlshPanel } from "../../stores/settings/flsh.ts";
 import { cap } from "../../ui/format.ts";
 import { Button, NO_AUTO, SettingField, Switch } from "../../ui/kit.tsx";
@@ -27,7 +27,7 @@ export function FlshView({ panel, agent }: { panel: FlshPanel; agent: RoutingAge
     <SettingField label="Allow fallbacks" help="Try other providers when the first ones fail."><Chips label="Allow fallbacks" values={[["On (OpenRouter default)", null], ["Off", false]]} selected={v => (draft.allow_fallbacks === true ? null : draft.allow_fallbacks) === v} onPick={v => set({ allow_fallbacks: v })} /></SettingField>
     {flsh && <SettingField label="Stream idle timeout (seconds)" help="How long flsh waits between OpenRouter updates. Leave blank to use the host setting, or 300 seconds on a new host."><Input numeric label="Stream idle timeout (seconds)" placeholder="300" value={draft.idle_seconds} change={v => set({ idle_seconds: v })} /></SettingField>}
     {flsh && <><h4>Auto-compact</h4><SettingField label="All models" help="Compact once the prompt passes this many tokens. flsh only."><span className="fl-row"><Switch on={draft.compact_on} label="Auto-compact for all models" flip={() => set({ compact_on: !draft.compact_on })} /><Input value={draft.compact_tokens} placeholder={draft.compact_on ? DEFAULT_TRIGGER : "Off: waits for the window to overflow"} label="Auto-compact threshold" change={v => set({ compact_tokens: v })} /></span></SettingField></>}
-    <h4>Per model</h4><div className="hv-note">Settings that replace the ones above for one model.</div>
+    <h4>Per model</h4><div className="hv-note">Settings that replace the ones above for one model, or all models from an OpenRouter vendor (openrouter:vendor/*).</div>
     <table className="fl-tbl"><tbody><tr><th>Model</th>{flsh && <><th className="fl-c">Auto-compact</th><th className="fl-t">Threshold (tokens)</th></>}<th className="fl-x" /></tr>{draft.models.map((m, i) => <ModelRow key={i} m={m} n={i + 1} flsh={flsh} change={value => models(draft.models.map((model, index) => index === i ? { ...model, ...value } : model))} remove={() => models(draft.models.filter((_, index) => index !== i))} />)}
       <tr><td><span className="hv-note">{draft.models.length ? "" : "No model has its own settings."}</span></td>{flsh && <><td /><td /></>}<td><Button small onClick={() => models([...draft.models, NEW_MODEL])}>Add model</Button></td></tr></tbody></table>
     <div className="hv-acts"><Button look="primary" disabled={state.saving || !changed || !!problem} onClick={() => void panel.save()}>{state.saving ? "Saving…" : "Save"}</Button><Button look="quiet" hidden={!changed} onClick={panel.discard}>Discard</Button><span className="derr">{problem || state.error}</span></div>
@@ -38,10 +38,13 @@ export function FlshView({ panel, agent }: { panel: FlshPanel; agent: RoutingAge
 /// quantizations under them.
 function ModelRow({ m, n, flsh, change, remove }: { m: ModelDraft; n: number; flsh: boolean; change: (value: Partial<ModelDraft>) => void; remove: () => void }) {
   const own: [string, string[] | null][] = [["All models", null], ["Any", []]];
+  const wildcard = isOpenRouterVendorWildcard(m.model);
   return <>
-    <tr className="fl-head"><td><Input value={m.model} placeholder="openrouter:vendor/model" label={`Model ${n}`} change={v => change({ model: v })} /></td>
-      {flsh && <><td><Chips label={`Auto-compact for model ${n}`} values={MODEL_COMPACT} selected={v => m.compact === v} onPick={v => change({ compact: v })} /></td>
-        <td>{m.compact !== "all" && <Input value={m.tokens} placeholder={m.compact === "on" ? DEFAULT_TRIGGER : "Off"} label={`Threshold for model ${n}`} change={v => change({ tokens: v })} />}</td></>}
+    <tr className="fl-head"><td><Input value={m.model} placeholder="openrouter:vendor/model or openrouter:vendor/*" label={`Model ${n}`} change={v => change(isOpenRouterVendorWildcard(v) ? { model: v, compact: "all", tokens: "" } : { model: v })} /></td>
+      {flsh && (wildcard
+        ? <td colSpan={2}><span className="hv-note">Quantizations only</span></td>
+        : <><td><Chips label={`Auto-compact for model ${n}`} values={MODEL_COMPACT} selected={v => m.compact === v} onPick={v => change({ compact: v })} /></td>
+          <td>{m.compact !== "all" && <Input value={m.tokens} placeholder={m.compact === "on" ? DEFAULT_TRIGGER : "Off"} label={`Threshold for model ${n}`} change={v => change({ tokens: v })} />}</td></>)}
       <td><Button look="quiet" small aria-label={`Remove ${m.model || `model ${n}`}`} onClick={remove}>×</Button></td></tr>
     <tr><td colSpan={flsh ? 4 : 2}><span className="fl-row"><small>Quantizations</small>
       <Chips label={`Quantizations for model ${n}`} values={own} selected={v => v === null ? m.quantizations === null : m.quantizations?.length === 0} onPick={v => change({ quantizations: v })} />

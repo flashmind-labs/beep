@@ -159,7 +159,7 @@ fn edit(doc: &mut DocumentMut, settings: &FlshSettings, before: &Owned) -> Resul
     for rule in settings
         .models
         .iter()
-        .filter(|rule| !rule.inherits_compaction)
+        .filter(|rule| !rule.inherits_compaction && rule.openrouter_vendor_wildcard().is_none())
     {
         let key = rule.model.to_string();
         let models = table(root, "auto_compact_models")?;

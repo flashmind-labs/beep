@@ -155,6 +155,35 @@ pub enum FlshSettingsError {
     BadModel,
     #[error("{0} is not an OpenRouter model, so it has no quantizations to allow.")]
     NotOpenRouter(String),
+    #[error(
+        "{0} is not a valid vendor wildcard; use openrouter:vendor/* to match all models from a vendor."
+    )]
+    BadWildcard(String),
+    #[error("{0} matches a whole vendor, so it can only set quantizations, not auto-compact.")]
+    WildcardCompaction(String),
+}
+
+impl FlshModelRule {
+    /// The OpenRouter vendor prefix when this rule is a vendor wildcard
+    /// (`openrouter:<vendor>/*`).
+    pub fn openrouter_vendor_wildcard(&self) -> Option<&str> {
+        openrouter_vendor_wildcard(&self.model)
+    }
+}
+
+/// The OpenRouter vendor prefix when `model` is a vendor wildcard
+/// (`openrouter:<vendor>/*`).
+pub fn openrouter_vendor_wildcard(model: &FlshModel) -> Option<&str> {
+    if model.provider != FlshProvider::OpenRouter {
+        return None;
+    }
+
+    let vendor = model.capability_name().strip_suffix("/*")?;
+    if vendor.is_empty() || vendor.contains('/') || vendor.contains('*') {
+        return None;
+    }
+
+    Some(vendor)
 }
 
 impl FlshAutoCompact {
@@ -192,8 +221,18 @@ impl FlshSettings {
                 return Err(FlshSettingsError::BadModel);
             }
 
-            if !models.insert(name.clone()) {
+            if !models.insert(name.to_ascii_lowercase()) {
                 return Err(FlshSettingsError::DuplicateModel(name));
+            }
+
+            let has_star = rule.model.name().contains('*');
+            let is_wildcard = rule.openrouter_vendor_wildcard().is_some();
+            if has_star && !is_wildcard {
+                return Err(FlshSettingsError::BadWildcard(name));
+            }
+
+            if is_wildcard && !rule.inherits_compaction {
+                return Err(FlshSettingsError::WildcardCompaction(name));
             }
 
             rule.autocompact.check()?;

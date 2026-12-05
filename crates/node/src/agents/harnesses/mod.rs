@@ -117,7 +117,14 @@ impl Settings {
             && let Some(settings) = settings
         {
             let dir = config_dir(pi_dir_of(kind))?;
-            tokio::task::spawn_blocking(move || flsh_config::pi::apply(&dir, &settings))
+            let openrouter_models = if flsh_config::pi::has_vendor_wildcards(&settings) {
+                flsh_config::pi::list_openrouter_models(kind).await
+            } else {
+                Some(Vec::new())
+            };
+            tokio::task::spawn_blocking(move || {
+                flsh_config::pi::apply(&dir, &settings, openrouter_models.as_deref())
+            })
         } else {
             return Ok(());
         };

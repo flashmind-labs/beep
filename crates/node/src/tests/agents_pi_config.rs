@@ -37,7 +37,7 @@ fn full() -> FlshSettings {
 #[test]
 fn pi_reads_the_routing_where_it_looks() {
     let dir = tempfile::tempdir().unwrap();
-    apply(dir.path(), &full()).unwrap();
+    apply(dir.path(), &full(), Some(&[])).unwrap();
     let all: Vec<&str> = FlshQuantization::VARIANTS
         .iter()
         .map(|q| q.into())
@@ -70,7 +70,7 @@ fn the_users_own_keys_stay_and_cleared_ones_go() {
         "example": {"baseUrl": "https://provider.example/v1"},
     }});
     fs::write(dir.path().join(MODELS), mine.to_string()).unwrap();
-    apply(dir.path(), &full()).unwrap();
+    apply(dir.path(), &full(), Some(&[])).unwrap();
     let written = read(dir.path());
     assert_eq!(
         written["providers"]["example"],
@@ -81,7 +81,7 @@ fn the_users_own_keys_stay_and_cleared_ones_go() {
         json!({"name": "Mine"})
     );
 
-    apply(dir.path(), &FlshSettings::default()).unwrap();
+    apply(dir.path(), &FlshSettings::default(), Some(&[])).unwrap();
     // The user's sort was replaced by Beep's, so clearing Beep's drops it.
     assert_eq!(
         read(dir.path()),
@@ -98,22 +98,22 @@ fn the_users_own_keys_stay_and_cleared_ones_go() {
 #[test]
 fn clearing_everything_leaves_no_empty_provider() {
     let dir = tempfile::tempdir().unwrap();
-    apply(dir.path(), &full()).unwrap();
-    apply(dir.path(), &FlshSettings::default()).unwrap();
+    apply(dir.path(), &full(), Some(&[])).unwrap();
+    apply(dir.path(), &FlshSettings::default(), Some(&[])).unwrap();
     assert_eq!(read(dir.path()), json!({}));
 }
 
 #[test]
 fn no_routing_makes_no_file_and_the_same_routing_no_write() {
     let dir = tempfile::tempdir().unwrap();
-    apply(dir.path(), &FlshSettings::default()).unwrap();
+    apply(dir.path(), &FlshSettings::default(), Some(&[])).unwrap();
     assert!(!dir.path().join(MODELS).exists());
 
-    apply(dir.path(), &full()).unwrap();
+    apply(dir.path(), &full(), Some(&[])).unwrap();
     let path = dir.path().join(MODELS);
     let first = fs::metadata(&path).unwrap().modified().unwrap();
     let text = fs::read_to_string(&path).unwrap();
-    apply(dir.path(), &full()).unwrap();
+    apply(dir.path(), &full(), Some(&[])).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), first);
 }
@@ -124,8 +124,74 @@ fn a_file_with_comments_is_left_alone() {
     let path = dir.path().join(MODELS);
     let text = "{\n  // mine\n  \"providers\": {}\n}\n";
     fs::write(&path, text).unwrap();
-    let error = apply(dir.path(), &full()).unwrap_err();
+    let error = apply(dir.path(), &full(), Some(&[])).unwrap_err();
     assert!(format!("{error:#}").contains("not plain JSON"), "{error:#}");
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
     assert!(!dir.path().join(OWNED).exists());
+}
+
+#[test]
+fn vendor_wildcards_expand_with_exact_precedence_and_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = vec![
+        "~openai/gpt-latest".to_owned(),
+        "openai/gpt-5".to_owned(),
+        "openai/gpt-specific".to_owned(),
+        "deepseek/deepseek-v4".to_owned(),
+    ];
+    let mut settings = FlshSettings {
+        quantizations: vec![FlshQuantization::Fp8],
+        models: vec![
+            rule("openrouter:openai/*", Some(vec![FlshQuantization::Unknown])),
+            rule(
+                "openrouter:openai/gpt-specific",
+                Some(vec![FlshQuantization::Bf16]),
+            ),
+        ],
+        ..FlshSettings::default()
+    };
+
+    apply(dir.path(), &settings, Some(&catalog)).unwrap();
+    assert_eq!(
+        read(dir.path())["providers"]["openrouter"]["modelOverrides"],
+        json!({
+            "~openai/gpt-latest": {"compat": {"openRouterRouting": {"quantizations": ["unknown"]}}},
+            "openai/gpt-5": {"compat": {"openRouterRouting": {"quantizations": ["unknown"]}}},
+            "openai/gpt-specific": {"compat": {"openRouterRouting": {"quantizations": ["bf16"]}}},
+        })
+    );
+
+    // If listing pi's models fails transiently, existing wildcard entries stay.
+    apply(dir.path(), &settings, None).unwrap();
+    assert_eq!(
+        read(dir.path())["providers"]["openrouter"]["modelOverrides"]["openai/gpt-5"],
+        json!({"compat": {"openRouterRouting": {"quantizations": ["unknown"]}}})
+    );
+
+    // Removing the wildcard cleans up all expanded entries.
+    settings
+        .models
+        .retain(|m| m.openrouter_vendor_wildcard().is_none());
+    apply(dir.path(), &settings, Some(&catalog)).unwrap();
+    assert_eq!(
+        read(dir.path())["providers"]["openrouter"]["modelOverrides"],
+        json!({
+            "openai/gpt-specific": {"compat": {"openRouterRouting": {"quantizations": ["bf16"]}}},
+        })
+    );
+}
+
+#[test]
+fn parse_openrouter_models_reads_pi_table() {
+    let sample = "\
+provider    model                       context  max-out  thinking  images
+openrouter  ~openai/gpt-latest          1M       128K     yes       yes
+openrouter  openai/gpt-5                1M       128K     yes       yes
+openrouter  openai/gpt-5                1M       128K     yes       yes
+anthropic   claude-opus                 1M       128K     yes       yes
+";
+    assert_eq!(
+        parse_openrouter_models(sample),
+        vec!["~openai/gpt-latest", "openai/gpt-5"]
+    );
 }

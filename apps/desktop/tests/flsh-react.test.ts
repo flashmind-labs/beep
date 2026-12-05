@@ -52,6 +52,19 @@ test("flsh routing preserves edits and focus during save and reuses the panel on
     fireEvent.click(pi.getByRole("button", { name: "Save" }));
     assert.deepEqual(submitted, { ...saved, models: [{ model: "openrouter:vendor/fp4-only", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["fp4"] }] });
     await act(async () => { finish(); await Promise.resolve(); });
+    pi.unmount();
+
+    // Vendor wildcards hide per-model compaction controls in flsh settings.
+    saved = { ...EMPTY };
+    const wildcardView = render(createElement(FlshView, { panel, agent: "flsh" }));
+    fireEvent.click(wildcardView.getByRole("button", { name: "Add model" }));
+    assert.ok(wildcardView.getByRole("group", { name: "Auto-compact for model 1" }));
+    fireEvent.change(wildcardView.getByLabelText("Model 1"), { target: { value: "openrouter:openai/*" } });
+    assert.equal(wildcardView.queryByRole("group", { name: "Auto-compact for model 1" }), null);
+    fireEvent.click(within(wildcardView.getByRole("group", { name: "Allowed quantizations for model 1" })).getByRole("button", { name: "unknown" }));
+    fireEvent.click(wildcardView.getByRole("button", { name: "Save" }));
+    assert.deepEqual(submitted, { ...EMPTY, models: [{ model: "openrouter:openai/*", inherits_compaction: true, enabled: true, tokens: null, quantizations: ["unknown"] }] });
+    await act(async () => { finish(); await Promise.resolve(); });
   } finally {
     cleanup();
     close();

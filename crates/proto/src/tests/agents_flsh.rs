@@ -88,6 +88,56 @@ fn bad_values_are_refused() {
         twice_per_model.check(),
         Err(FlshSettingsError::DuplicateQuantization("fp4"))
     );
+
+    for bad in [
+        "openrouter:*",
+        "openrouter:*/model",
+        "openrouter:*/*",
+        "openrouter:vendor/foo*",
+        "openrouter:vendor/sub/*",
+        "anthropic:claude-*",
+    ] {
+        let wildcard = FlshSettings {
+            models: vec![FlshModelRule {
+                inherits_compaction: true,
+                quantizations: Some(vec![FlshQuantization::Unknown]),
+                ..rule(bad, None)
+            }],
+            ..FlshSettings::default()
+        };
+        assert!(
+            matches!(wildcard.check(), Err(FlshSettingsError::BadWildcard(_))),
+            "{bad} should be rejected: {:?}",
+            wildcard.check()
+        );
+    }
+
+    let wildcard_compaction = FlshSettings {
+        models: vec![FlshModelRule {
+            inherits_compaction: false,
+            quantizations: Some(vec![FlshQuantization::Unknown]),
+            ..rule("openrouter:openai/*", None)
+        }],
+        ..FlshSettings::default()
+    };
+    assert!(matches!(
+        wildcard_compaction.check(),
+        Err(FlshSettingsError::WildcardCompaction(_))
+    ));
+
+    let valid_wildcard = FlshSettings {
+        models: vec![FlshModelRule {
+            inherits_compaction: true,
+            quantizations: Some(vec![FlshQuantization::Unknown]),
+            ..rule("openrouter:openai/*", None)
+        }],
+        ..FlshSettings::default()
+    };
+    assert_eq!(valid_wildcard.check(), Ok(()));
+    assert_eq!(
+        valid_wildcard.models[0].openrouter_vendor_wildcard(),
+        Some("openai")
+    );
 }
 
 /// A rule a released desktop wrote, with only a model and its compaction,

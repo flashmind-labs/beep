@@ -317,3 +317,33 @@ fn a_local_timeout_stays_until_the_user_selects_one_in_beep() {
     apply(path, Some(&FlshSettings::default())).unwrap();
     assert_eq!(as_flsh(path).openrouter.stream_idle_timeout_secs.get(), 300);
 }
+
+#[test]
+fn vendor_wildcard_quantizations_are_written_and_cleared_without_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = FlshSettings {
+        quantizations: vec![FlshQuantization::Fp8, FlshQuantization::Bf16],
+        models: vec![FlshModelRule {
+            inherits_compaction: true,
+            quantizations: Some(vec![FlshQuantization::Unknown]),
+            ..rule("openrouter:openai/*", true, Some(50_000))
+        }],
+        ..FlshSettings::default()
+    };
+    apply(dir.path(), Some(&settings)).unwrap();
+    let config = as_flsh(dir.path());
+    assert_eq!(
+        config.openrouter.model_quantizations,
+        BTreeMap::from([("openai/*".to_owned(), vec![Quantization::Unknown])])
+    );
+    assert!(config.auto_compact_models.is_empty());
+
+    settings.models.clear();
+    apply(dir.path(), Some(&settings)).unwrap();
+    assert!(
+        as_flsh(dir.path())
+            .openrouter
+            .model_quantizations
+            .is_empty()
+    );
+}

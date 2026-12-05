@@ -46,6 +46,11 @@ test("bad values are named before saving", () => {
   // A threshold left from an own rule does not count once it inherits.
   assert.equal(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:x", tokens: "abc" }] }), "");
   assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "anthropic:x", quantizations: [] }] }), /not an OpenRouter model/);
+  for (const bad of ["openrouter:*", "openrouter:*/m", "openrouter:*/*", "openrouter:vendor/foo*", "openrouter:vendor/sub/*", "anthropic:claude-*"]) {
+    assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: bad, quantizations: ["unknown"] }] }), /valid vendor wildcard/);
+  }
+  assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:openai/*", compact: "on", quantizations: ["unknown"] }] }), /only set quantizations/);
+  assert.equal(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:openai/*", quantizations: ["unknown"] }] }), "");
 });
 
 test("a model's own settings save as it set them", () => {

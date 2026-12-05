@@ -5,14 +5,21 @@
 //! lays over the first key by key. Compaction stays flsh's: pi sizes its own
 //! by the tokens it keeps free, not by a threshold.
 
-use super::{RoutingKey, WRITING, read_capped, read_owned, write_atomic};
-use crate::lock;
+use super::{AgentKind, RoutingKey, WRITING, read_capped, read_owned, write_atomic};
+use crate::{
+    lock,
+    process::{
+        command,
+        spawn_env::{self, Scope},
+    },
+};
 use anyhow::{Context, Result, bail};
 use beep_proto::{FlshQuantization, FlshSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, ffi::OsString, fs, path::Path, process::Stdio, time::Duration};
 use strum::VariantArray;
+use tokio::io::AsyncReadExt;
 
 /// pi's models file in its agent folder.
 const MODELS: &str = "models.json";
@@ -22,6 +29,12 @@ const OWNED: &str = "beep-owned.json";
 const OPENROUTER: [&str; 2] = ["providers", "openrouter"];
 /// Where pi reads routing in a provider or a model override.
 const ROUTING: [&str; 2] = ["compat", "openRouterRouting"];
+/// Environment variable that overrides the standalone `pi` executable.
+const PI_COMMAND: &str = "PI_ACP_PI_COMMAND";
+/// How long `pi --list-models openrouter` has to answer when expanding wildcards.
+const LIST_TIMEOUT: Duration = Duration::from_secs(15);
+/// Maximum output read from `pi --list-models openrouter`.
+const MAX_LIST_OUTPUT: u64 = 1024 * 1024;
 
 /// What Beep set in pi's models file, as `beep-owned.json` keeps it.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -32,13 +45,110 @@ struct Owned {
     quantizations: BTreeSet<String>,
 }
 
+/// Whether `settings` has any OpenRouter vendor wildcard (`openrouter:vendor/*`)
+/// that must be expanded into concrete `modelOverrides` keys for pi.
+pub(in crate::agents) fn has_vendor_wildcards(settings: &FlshSettings) -> bool {
+    settings
+        .models
+        .iter()
+        .any(|rule| rule.quantizations.is_some() && rule.openrouter_vendor_wildcard().is_some())
+}
+
+/// Lists pi's OpenRouter model ids via `pi --list-models openrouter`.
+/// Returns `None` if listing fails or times out so callers can keep prior
+/// wildcard overrides intact instead of dropping them.
+pub(in crate::agents) async fn list_openrouter_models(kind: &AgentKind) -> Option<Vec<String>> {
+    match tokio::time::timeout(LIST_TIMEOUT, run_list_models(kind)).await {
+        Ok(Ok(models)) => Some(models),
+        Ok(Err(error)) => {
+            log::warn!("pi did not list OpenRouter models for wildcard routing: {error:#}");
+            None
+        }
+        Err(_) => {
+            log::warn!("pi did not list OpenRouter models in time for wildcard routing");
+            None
+        }
+    }
+}
+
+async fn run_list_models(kind: &AgentKind) -> Result<Vec<String>> {
+    let launcher = if cfg!(windows) { "pi.cmd" } else { "pi" };
+    let program = kind
+        .env
+        .get(PI_COMMAND)
+        .filter(|value| !value.is_empty())
+        .map(OsString::from)
+        .or_else(|| std::env::var_os(PI_COMMAND).filter(|value| !value.is_empty()))
+        .or_else(|| {
+            crate::machine::env::locate::find(launcher, dirs::home_dir().as_deref())
+                .map(OsString::from)
+        })
+        .unwrap_or_else(|| OsString::from(launcher));
+
+    let mut process = command(&program);
+    spawn_env::apply(&mut process, Scope::for_agent("pi", None));
+    process
+        .args(["--list-models", "openrouter"])
+        .envs(&kind.env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+
+    let mut child = process.spawn().with_context(|| {
+        format!(
+            "starting {} --list-models openrouter",
+            program.to_string_lossy()
+        )
+    })?;
+    let stdout = child.stdout.take().context("pi has no stdout")?;
+    let mut output = Vec::new();
+    stdout
+        .take(MAX_LIST_OUTPUT)
+        .read_to_end(&mut output)
+        .await
+        .context("reading pi's OpenRouter models")?;
+    let status = child.wait().await.context("waiting for pi")?;
+    anyhow::ensure!(
+        status.success(),
+        "pi --list-models openrouter exited with {status}"
+    );
+
+    Ok(parse_openrouter_models(&String::from_utf8_lossy(&output)))
+}
+
+/// Parses OpenRouter model ids from `pi --list-models openrouter` output.
+fn parse_openrouter_models(output: &str) -> Vec<String> {
+    let mut models = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(provider) = parts.next() else {
+            continue;
+        };
+        let Some(model) = parts.next() else {
+            continue;
+        };
+        if provider == "openrouter" && !model.is_empty() && seen.insert(model.to_owned()) {
+            models.push(model.to_owned());
+        }
+    }
+
+    models
+}
+
 /// Writes the routing in `settings` into the `models.json` in pi's agent
 /// folder `dir`, making it when there is none. Blocking. A file with
 /// comments, which pi allows, is not plain JSON and is left alone with an
 /// error.
-pub(in crate::agents) fn apply(dir: &Path, settings: &FlshSettings) -> Result<()> {
+pub(in crate::agents) fn apply(
+    dir: &Path,
+    settings: &FlshSettings,
+    openrouter_models: Option<&[String]>,
+) -> Result<()> {
     let _writing = lock(&WRITING);
-    let path = dir.join(MODELS);
+    let path = dir.join(CONFIG_MODELS);
     let text = read_capped(&path)?;
     let mut doc: Value = match text.trim() {
         "" => Value::Object(Map::new()),
@@ -52,7 +162,7 @@ pub(in crate::agents) fn apply(dir: &Path, settings: &FlshSettings) -> Result<()
     let read = doc.clone();
     let owned_path = dir.join(OWNED);
     let before = read_owned(&owned_path);
-    let owned = edit(&mut doc, settings, &before)?;
+    let owned = edit(&mut doc, settings, &before, openrouter_models)?;
 
     if doc != read {
         let mut edited = serde_json::to_string_pretty(&doc)?;
@@ -69,9 +179,16 @@ pub(in crate::agents) fn apply(dir: &Path, settings: &FlshSettings) -> Result<()
     Ok(())
 }
 
+const CONFIG_MODELS: &str = MODELS;
+
 /// `doc` with the routing in `settings` set, and Beep's keys from `before`
 /// that `settings` no longer sets removed. Gives the keys Beep owns now.
-fn edit(doc: &mut Value, settings: &FlshSettings, before: &Owned) -> Result<Owned> {
+fn edit(
+    doc: &mut Value,
+    settings: &FlshSettings,
+    before: &Owned,
+    openrouter_models: Option<&[String]>,
+) -> Result<Owned> {
     let mut owned = Owned::default();
     let provider = [OPENROUTER.as_slice(), &ROUTING].concat();
 
@@ -101,19 +218,59 @@ fn edit(doc: &mut Value, settings: &FlshSettings, before: &Owned) -> Result<Owne
         }
     }
 
+    let wildcards: Vec<(&str, &[FlshQuantization])> = settings
+        .models
+        .iter()
+        .filter_map(|rule| {
+            let vendor = rule.openrouter_vendor_wildcard()?;
+            let quantizations = rule.quantizations.as_deref()?;
+            Some((vendor, quantizations))
+        })
+        .collect();
+
+    if !wildcards.is_empty() {
+        match openrouter_models {
+            Some(models) => {
+                for model in models {
+                    let Some(vendor) = openrouter_vendor(model) else {
+                        continue;
+                    };
+                    let Some((_, quantizations)) = wildcards
+                        .iter()
+                        .find(|(rule_vendor, _)| rule_vendor.eq_ignore_ascii_case(vendor))
+                    else {
+                        continue;
+                    };
+                    write_model_quantizations(doc, &mut owned, model, quantizations)?;
+                }
+            }
+            None => {
+                // Keep previously expanded wildcard overrides when listing pi's
+                // models fails transiently.
+                for model in &before.quantizations {
+                    let Some(vendor) = openrouter_vendor(model) else {
+                        continue;
+                    };
+                    if wildcards
+                        .iter()
+                        .any(|(rule_vendor, _)| rule_vendor.eq_ignore_ascii_case(vendor))
+                    {
+                        owned.quantizations.insert(model.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    // Exact model rules run after wildcards so they always take precedence.
     for rule in &settings.models {
+        if rule.openrouter_vendor_wildcard().is_some() {
+            continue;
+        }
         let Some(quantizations) = &rule.quantizations else {
             continue;
         };
-        // pi passes the list to OpenRouter as it is, so any precision is
-        // every one OpenRouter names.
-        let allowed = match quantizations.as_slice() {
-            [] => FlshQuantization::VARIANTS,
-            some => some,
-        };
-        let model = rule.model.capability_name();
-        object(doc, &overridden(model))?.insert("quantizations".to_owned(), names(allowed));
-        owned.quantizations.insert(model.to_owned());
+        write_model_quantizations(doc, &mut owned, rule.model.capability_name(), quantizations)?;
     }
 
     for model in before.quantizations.difference(&owned.quantizations) {
@@ -121,6 +278,30 @@ fn edit(doc: &mut Value, settings: &FlshSettings, before: &Owned) -> Result<Owne
     }
 
     Ok(owned)
+}
+
+fn write_model_quantizations(
+    doc: &mut Value,
+    owned: &mut Owned,
+    model: &str,
+    quantizations: &[FlshQuantization],
+) -> Result<()> {
+    // pi passes the list to OpenRouter as it is, so any precision is
+    // every one OpenRouter names.
+    let allowed = match quantizations {
+        [] => FlshQuantization::VARIANTS,
+        some => some,
+    };
+    object(doc, &overridden(model))?.insert("quantizations".to_owned(), names(allowed));
+    owned.quantizations.insert(model.to_owned());
+    Ok(())
+}
+
+/// The vendor prefix of an OpenRouter model id, ignoring a leading `~` alias
+/// prefix (such as `~openai/gpt-astra-latest`).
+fn openrouter_vendor(model: &str) -> Option<&str> {
+    let (vendor, _) = model.trim_start_matches('~').split_once('/')?;
+    (!vendor.is_empty()).then_some(vendor)
 }
 
 /// The path of `model`'s own routing.
