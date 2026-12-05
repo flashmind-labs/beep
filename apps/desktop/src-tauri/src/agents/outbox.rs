@@ -14,7 +14,6 @@ use crate::{
     agents::{
         kept_folder::{KeptFolder, KeptImage, PastedImage, Write, forget_images, image_writes},
         kept_transcripts::SessionKey,
-        sessions::resume_session,
         steering::{Steer, SteerError, dispatch, sent},
         uploads::{MAX_FILE_BYTES, Target, Uploads},
     },
@@ -214,6 +213,14 @@ pub(crate) struct Message {
     /// The token its window completes it with while its files are read.
     #[serde(default)]
     pub(crate) reading: Option<String>,
+    /// Copies of this message already present in the session (from `start` on) or queued
+    /// ahead of it when it was finalized, so it still settles if entry indices shift downward.
+    #[serde(skip)]
+    pub(crate) prior_copies: Option<(u64, usize)>,
+    /// A push of the session already listed this message while its send RPC was in flight,
+    /// so `hand_over` leaves no `sent` row behind.
+    #[serde(skip)]
+    pub(crate) settled: bool,
 }
 
 impl Message {
@@ -303,8 +310,80 @@ pub(crate) struct Row {
 /// The most sessions whose last push is kept.
 const MAX_HEARD: usize = 64;
 
+/// How many newest entries `Heard` retains per session, matching the node's follow window.
+const MAX_HEARD_WINDOW: u64 = 1000;
+
 /// The most `sent` rows kept for sessions no window follows.
 const MAX_DELIVERED: usize = 64;
+
+/// What the last push of a followed session showed: its entry count, queued steers,
+/// and the user/question entries seen from `start` on.
+#[derive(Clone, Debug, Default)]
+struct Heard {
+    seen: Seen,
+    initialized: bool,
+    start: u64,
+    entries: Vec<(u64, AgentEntry)>,
+}
+
+impl Heard {
+    fn update(&mut self, retained_start: u64, log: &Log, shrank: bool) {
+        let log_end = log
+            .earlier
+            .saturating_add(u64::try_from(log.entries.len()).unwrap_or(u64::MAX));
+
+        if shrank || !self.initialized {
+            self.initialized = true;
+            self.start = retained_start.min(log.earlier);
+            self.entries.clear();
+        } else {
+            self.start = self.start.min(retained_start).min(log.earlier);
+            self.entries.retain(|(pos, _)| *pos < log.earlier);
+        }
+
+        for (offset, entry) in log.entries.iter().enumerate() {
+            if matches!(
+                entry.kind,
+                AgentEntryKind::User {} | AgentEntryKind::Question {}
+            ) && let Some(pos) = u64::try_from(offset)
+                .ok()
+                .and_then(|o| log.earlier.checked_add(o))
+            {
+                self.entries.push((
+                    pos,
+                    AgentEntry {
+                        kind: entry.kind,
+                        text: entry.text.clone(),
+                        tool: None,
+                        sent_at: None,
+                    },
+                ));
+            }
+        }
+
+        let floor = log_end.saturating_sub(MAX_HEARD_WINDOW);
+        if self.start < floor {
+            self.start = floor;
+            self.entries.retain(|(pos, _)| *pos >= floor);
+        }
+
+        self.seen = Seen {
+            entries: log_end,
+            queued: log.queued.to_vec(),
+        };
+    }
+
+    fn matches(&self, message: &Message) -> usize {
+        let form = queued_form(message);
+        let in_queued = self.seen.queued.iter().filter(|m| **m == form).count();
+        let in_entries = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| lists(entry, message))
+            .count();
+        in_queued + in_entries
+    }
+}
 
 /// What a session's outbox holds now, and the kept messages that went to
 /// the machine since it last changed.
@@ -444,8 +523,8 @@ pub(crate) struct Held {
     /// lists them. Kept in memory only: a restart has nothing left to show.
     delivered: Vec<Message>,
     /// What the last push of each followed session showed: the `seen` of a message whose
-    /// window passed none.
-    heard: HashMap<SessionKey, Seen>,
+    /// window passed none, and the user/question entries already present before a push.
+    heard: HashMap<SessionKey, Heard>,
 }
 
 impl Held {
@@ -541,7 +620,9 @@ impl Held {
             .resume
             .filter(|_| resolved == *key && !self.resuming(key));
         let key = &resolved;
-        let seen = draft.seen.or_else(|| self.heard.get(key).cloned());
+        let seen = draft
+            .seen
+            .or_else(|| self.heard.get(key).map(|heard| heard.seen.clone()));
         let id = self.next;
         self.next += 1;
         let images: Vec<KeptImage> = draft.images.into_iter().map(Into::into).collect();
@@ -550,7 +631,7 @@ impl Held {
         let files = draft.files;
         self.writes.extend(image_writes(files_id(id), &files));
 
-        self.messages.push(Message {
+        let mut message = Message {
             id,
             machine_id: key.machine_id.clone(),
             agent: key.agent.clone(),
@@ -571,10 +652,54 @@ impl Held {
             unsure: false,
             seen,
             reading: draft.reading,
-        });
+            prior_copies: None,
+            settled: false,
+        };
+        if message.state == Stage::Waiting && message.files.is_empty() {
+            message.prior_copies = self.prior_copies_for(key, &message);
+        }
+        self.messages.push(message);
         self.dirty = true;
 
         (id, self.flushing.insert(key.clone()))
+    }
+
+    /// How many copies of `message` already exist in the session's heard window or
+    /// are waiting/delivered ahead of it.
+    fn prior_copies_for(&self, key: &SessionKey, message: &Message) -> Option<(u64, usize)> {
+        let heard = self.heard.get(key)?;
+        if !heard.initialized {
+            return None;
+        }
+        let in_log = heard.matches(message);
+        let in_flight = self
+            .messages
+            .iter()
+            .chain(&self.delivered)
+            .filter(|m| {
+                m.key() == *key
+                    && m.id < message.id
+                    && !matches!(m.state, Stage::Failed { .. })
+                    && same_message_text(m, message)
+            })
+            .count();
+        Some((heard.start, in_log + in_flight))
+    }
+
+    /// Adjusts `prior_copies` on later messages of `key` when an unsent message leaves
+    /// or fails so it is no longer counted as ahead of them.
+    fn uncount_prior(&mut self, key: &SessionKey, removed_id: u64, text: &str) {
+        let trimmed = text.trim();
+        for message in self
+            .messages
+            .iter_mut()
+            .chain(&mut self.delivered)
+            .filter(|m| m.key() == *key && m.id > removed_id && m.text.trim() == trimmed)
+        {
+            if let Some((_, count)) = &mut message.prior_copies {
+                *count = count.saturating_sub(1);
+            }
+        }
     }
 
     /// The session `key` went on in, if it was resumed.
@@ -626,10 +751,20 @@ impl Held {
             .collect();
 
         for id in ids {
-            if let Some(message) = self.messages.iter_mut().find(|m| m.id == id) {
-                message.state = Stage::Failed {
-                    reason: reason.clone(),
-                };
+            let uncount = self
+                .messages
+                .iter_mut()
+                .find(|m| m.id == id)
+                .and_then(|message| {
+                    let was_active = !matches!(message.state, Stage::Failed { .. });
+                    message.state = Stage::Failed {
+                        reason: reason.clone(),
+                    };
+                    message.settled = false;
+                    was_active.then(|| message.text.clone())
+                });
+            if let Some(text) = uncount {
+                self.uncount_prior(&key, id, &text);
             }
         }
 
@@ -956,7 +1091,11 @@ impl Held {
             .collect();
 
         for id in &ids {
-            self.remove(*id);
+            if let Some(removed) = self.remove(*id)
+                && !matches!(removed.state, Stage::Failed { .. })
+            {
+                self.uncount_prior(key, removed.id, &removed.text);
+            }
         }
 
         !ids.is_empty()
@@ -1050,8 +1189,9 @@ impl Held {
             keys,
             ..message.row()
         };
-        // A resume with no words has nothing for the session to list.
-        if keep && !message.bare() {
+        // A resume with no words, or one a session push already listed while the send RPC
+        // was in flight, needs no `sent` row behind it.
+        if keep && !message.bare() && !message.settled {
             self.delivered.push(message);
         }
 
@@ -1088,6 +1228,14 @@ impl Held {
         message.state = Stage::Waiting;
         message.reading = None;
         let key = message.key();
+        let snapshot = message.files.is_empty().then(|| message.clone());
+
+        if let Some(snapshot) = snapshot {
+            let prior = self.prior_copies_for(&key, &snapshot);
+            if let Some(message) = self.messages.iter_mut().find(|m| m.id == id) {
+                message.prior_copies = prior;
+            }
+        }
 
         self.writes.extend(image_writes(id, &images));
         self.writes.extend(image_writes(files_id(id), &files));
@@ -1105,33 +1253,92 @@ impl Held {
             .find(|m| m.state == Stage::Reading && m.reading.as_deref() == Some(token))?
             .id;
         let message = self.remove(id)?;
+        let key = message.key();
+        self.uncount_prior(&key, message.id, &message.text);
 
-        Some(self.changed(&message.key()))
+        Some(self.changed(&key))
     }
 
     /// A push of `key`'s session holds `log`: the sent messages it lists leave their rows, the
     /// session's own queue and log show them from here.
+    #[cfg(test)]
     pub(crate) fn settled(&mut self, key: &SessionKey, log: &Log) -> Option<Changed> {
+        self.settled_with(key, log.earlier, log, false)
+    }
+
+    /// As [`Self::settled`], with the follow reader's retained window start and whether
+    /// this reader observed the node's entry numbering shrink.
+    pub(crate) fn settled_with(
+        &mut self,
+        key: &SessionKey,
+        retained_start: u64,
+        log: &Log,
+        shrank: bool,
+    ) -> Option<Changed> {
+        let log_end = log
+            .earlier
+            .saturating_add(u64::try_from(log.entries.len()).unwrap_or(u64::MAX));
+
         if self.heard.len() >= MAX_HEARD && !self.heard.contains_key(key) {
             self.heard.clear();
         }
 
-        self.heard.insert(
-            key.clone(),
-            Seen {
-                entries: log
-                    .earlier
-                    .saturating_add(u64::try_from(log.entries.len()).unwrap_or(u64::MAX)),
-                queued: log.queued.to_vec(),
-            },
-        );
-        let before = self.delivered.len();
+        let heard = self.heard.entry(key.clone()).or_default();
+        let lagging = !shrank && heard.initialized && log_end < heard.seen.entries;
+        if !lagging {
+            heard.update(retained_start, log, shrank);
+        }
+
+        // If the session's entry numbering shrank (compaction, history realignment, or
+        // truncation), any higher `seen.entries` threshold can never be reached again.
+        if shrank {
+            for message in self
+                .messages
+                .iter_mut()
+                .chain(&mut self.delivered)
+                .filter(|m| m.key() == *key)
+            {
+                if message
+                    .seen
+                    .as_ref()
+                    .is_some_and(|seen| seen.entries > log_end)
+                {
+                    message.seen = None;
+                }
+            }
+        } else if !lagging {
+            for message in self.delivered.iter_mut().filter(|m| m.key() == *key) {
+                if message
+                    .seen
+                    .as_ref()
+                    .is_some_and(|seen| seen.entries > log_end)
+                {
+                    message.seen = None;
+                }
+            }
+        }
+
         let unseen = self
             .delivered
             .iter()
-            .filter(|message| message.key() == *key && message.seen.is_none())
+            .chain(self.messages.iter().filter(|m| m.state == Stage::Sending))
+            .filter(|message| message.key() == *key)
             .count()
             .max(1);
+
+        // If a push already lists a message whose send RPC is still returning, mark it
+        // settled so `hand_over` does not leave a stale `sent` row behind.
+        for message in self
+            .messages
+            .iter_mut()
+            .filter(|m| m.key() == *key && m.state == Stage::Sending && !m.settled)
+        {
+            if holds_among(log, message, unseen) {
+                message.settled = true;
+            }
+        }
+
+        let before = self.delivered.len();
         self.delivered
             .retain(|message| message.key() != *key || !holds_among(log, message, unseen));
 
@@ -1176,7 +1383,12 @@ impl Held {
             .collect();
         mentions.extend(paths);
         message.text = with_mentions(&message.text, &mentions, images, only_pictures);
-        let (message, key) = (message.clone(), message.key());
+        let (mut message, key) = (message.clone(), message.key());
+        let prior = self.prior_copies_for(&key, &message);
+        if let Some(stored) = self.messages.iter_mut().find(|m| m.id == id) {
+            stored.prior_copies = prior;
+        }
+        message.prior_copies = prior;
 
         self.writes.extend(forget_images(files_id(id), files.len()));
         self.dirty = true;
@@ -1207,6 +1419,8 @@ impl Held {
 
         for message in self.messages.iter_mut().filter(|m| m.key() == from) {
             message.seen = None;
+            message.prior_copies = None;
+            message.settled = false;
             if from != to {
                 message.resumed_from = Some(from.session.clone());
                 message.session = to.session.clone();
@@ -1256,6 +1470,7 @@ impl Held {
         let message = self.messages.iter_mut().find(|m| m.id == id)?;
         message.state = Stage::Waiting;
         message.unsure = unsure;
+        message.settled = false;
         self.dirty = true;
         let key = message.key();
         Some(self.changed(&key))
@@ -1264,9 +1479,14 @@ impl Held {
     /// The machine refused message `id`: it stays with the reason.
     pub(crate) fn refused(&mut self, id: u64, reason: String) -> Option<Changed> {
         let message = self.messages.iter_mut().find(|m| m.id == id)?;
+        let was_active = !matches!(message.state, Stage::Failed { .. });
         message.state = Stage::Failed { reason };
+        message.settled = false;
         self.dirty = true;
-        let (key, resume) = (message.key(), message.resume.clone());
+        let (key, resume, text) = (message.key(), message.resume.clone(), message.text.clone());
+        if was_active {
+            self.uncount_prior(&key, id, &text);
+        }
         self.hand_on_resume(&key, resume);
         Some(self.changed(&key))
     }
@@ -1287,8 +1507,12 @@ impl Held {
         let message = self
             .remove(id)
             .ok_or_else(|| DesktopError::BadRequest("That message is no longer waiting.".into()))?;
-        self.hand_on_resume(&message.key(), message.resume.clone());
-        let changed = self.changed(&message.key());
+        let key = message.key();
+        if !matches!(message.state, Stage::Failed { .. }) {
+            self.uncount_prior(&key, message.id, &message.text);
+        }
+        self.hand_on_resume(&key, message.resume.clone());
+        let changed = self.changed(&key);
         Ok((message, changed))
     }
 
@@ -1811,10 +2035,19 @@ impl Link for MeshLink {
                 prompt: None,
                 model: message.resume.as_ref().and_then(|r| r.model.clone()),
             };
-            let started = resume_session(&fleet, self.machine, request).await?;
+            let started = fleet
+                .asked(
+                    self.machine,
+                    &message.session,
+                    "resuming the session",
+                    ORDER_LIMIT,
+                    direct::resume(&fleet, self.machine, request),
+                )
+                .await?;
+            let row: SessionRow = started.session.into();
             Ok(Resumed {
-                session: started.session.id().clone(),
-                row: Some(started.session),
+                session: row.id().clone(),
+                row: Some(row),
             })
         };
 
@@ -2146,7 +2379,12 @@ fn queued_form(message: &Message) -> String {
 /// The longest user entry a node keeps; it cuts a longer one on a character boundary.
 const MAX_ENTRY: usize = 16 * 1024;
 
-/// Whether a user entry is `message`: the same words, whole, and a line per image.
+fn same_message_text(a: &Message, b: &Message) -> bool {
+    a.text.trim() == b.text.trim()
+}
+
+/// Whether a user entry is `message`: the same words, whole, and a line per image,
+/// or a merged steer entry containing `message`'s words as a paragraph block.
 /// An entry at the node's cut holds only the start of a longer message.
 fn is_message(entry: &str, message: &Message) -> bool {
     // A cut lands within a character of the limit, so an entry this long was cut.
@@ -2159,8 +2397,60 @@ fn is_message(entry: &str, message: &Message) -> bool {
             .to_ascii_lowercase()
             .starts_with("[image:")
     });
+    let body = words.join("\n");
+    let body = body.trim();
+    let wanted = message.text.trim();
+
     // The node drops the pictures for an agent that takes none: fewer lines still match.
-    words.join("\n").trim() == message.text.trim() && images.len() <= message.images.len()
+    if body == wanted && images.len() <= message.images.len() {
+        return true;
+    }
+
+    // Multiple steers queued on the node are merged with `\n\n` into one prompt.
+    message.how == Kind::Steer && !wanted.is_empty() && has_merged_block(body, wanted)
+}
+
+/// Whether `body` contains `wanted` as one or more whole `\n\n`-separated blocks.
+fn has_merged_block(body: &str, wanted: &str) -> bool {
+    if !body.contains("\n\n") {
+        return false;
+    }
+
+    let mut offset = 0;
+    while let Some(found) = body[offset..].find(wanted) {
+        let start = offset + found;
+        let end = start + wanted.len();
+        let before_ok = start == 0 || body[..start].ends_with("\n\n");
+        let after_ok = end == body.len() || body[end..].starts_with("\n\n");
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start + wanted.chars().next().map_or(1, char::len_utf8);
+    }
+
+    false
+}
+
+/// Copies of `message` in `log.queued` plus matching user/question entries at `pos >= from`.
+fn count_matches_from(log: &Log, from: u64, message: &Message) -> usize {
+    let form = queued_form(message);
+    let in_queued = log.queued.iter().filter(|m| **m == form).count();
+    let in_entries = log
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(offset, entry)| {
+            matches!(
+                entry.kind,
+                AgentEntryKind::User {} | AgentEntryKind::Question {}
+            ) && u64::try_from(*offset)
+                .ok()
+                .and_then(|o| log.earlier.checked_add(o))
+                .is_some_and(|pos| pos >= from)
+                && lists(entry, message)
+        })
+        .count();
+    in_queued + in_entries
 }
 
 /// Whether a session, read after a send that may have gone, shows the
@@ -2180,6 +2470,12 @@ fn holds_among(log: &Log, message: &Message, unseen: usize) -> bool {
     let before = message.seen.as_ref().map_or(0, |seen| copies(&seen.queued));
 
     if copies(log.queued) > before {
+        return true;
+    }
+
+    if let Some((prior_start, prior)) = message.prior_copies
+        && count_matches_from(log, prior_start, message) > prior
+    {
         return true;
     }
 
@@ -2223,10 +2519,15 @@ fn emit(app: &AppHandle, changed: Changed) {
     let _ = app.emit(CHANGED, changed);
 }
 
-/// Whether `key` has sent rows waiting for a session push to list them.
-pub(crate) fn has_delivered(app: &AppHandle, key: &SessionKey) -> bool {
-    app.state::<Arc<Outbox>>()
-        .read(|held| held.delivered.iter().any(|message| message.key() == *key))
+/// Whether `key` has sent rows or in-flight sends waiting for a session push to list them.
+pub(crate) fn has_pending_settle(app: &AppHandle, key: &SessionKey) -> bool {
+    app.state::<Arc<Outbox>>().read(|held| {
+        held.delivered.iter().any(|message| message.key() == *key)
+            || held
+                .messages
+                .iter()
+                .any(|message| message.key() == *key && message.state == Stage::Sending)
+    })
 }
 
 /// A push of `key`'s session lists these messages in its queue and its log: the sent rows it
@@ -2235,8 +2536,10 @@ pub(crate) fn settled(
     app: &AppHandle,
     key: &SessionKey,
     queued: &[String],
+    retained_start: u64,
     earlier: u64,
     entries: &[AgentEntry],
+    shrank: bool,
 ) {
     let log = Log {
         queued,
@@ -2246,7 +2549,7 @@ pub(crate) fn settled(
 
     if let Some(changed) = app
         .state::<Arc<Outbox>>()
-        .with(|held| held.settled(key, &log))
+        .with(|held| held.settled_with(key, retained_start, &log, shrank))
     {
         emit(app, changed);
     }

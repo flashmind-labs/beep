@@ -5,7 +5,7 @@
 use crate::{
     agents::{
         kept_folder::PastedImage,
-        kept_transcripts::AgentsShown,
+        kept_transcripts::{AgentsShown, SessionKey},
         overlay::{overlaid, overlaid_rows},
         starts::{Start, Started, Starts, start_request},
         steering::DevicePick,
@@ -685,6 +685,24 @@ pub async fn agent_view(
             read,
         )
         .await?;
+
+    if before.is_none() && !view.session.external {
+        let key = SessionKey {
+            machine_id: request.machine_id.clone(),
+            agent: request.agent.clone(),
+            session: request.session.clone(),
+        };
+        let earlier = u64::from(view.earlier);
+        super::outbox::settled(
+            &app,
+            &key,
+            &view.queued_messages,
+            earlier,
+            earlier,
+            &view.entries,
+            false,
+        );
+    }
 
     if let Some(mesh) = fleet.mesh() {
         beep_fleet::session_titles::apply(&mesh, &mut view.session);

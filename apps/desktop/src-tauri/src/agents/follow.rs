@@ -383,6 +383,7 @@ pub async fn agent_follow(
         let mut mirror_rows = app.state::<Arc<SessionMirror>>().watch();
         let mut mirror_open = true;
         let mut last_child_subagents: Option<u32> = None;
+        let mut last_end: Option<u64> = None;
         pace.window(hidden(&window_shown), Instant::now());
 
         let mut silence = Silence::new();
@@ -470,6 +471,7 @@ pub async fn agent_follow(
                                 .await?;
                             follow_state = FollowState::default();
                             last_child_subagents = None;
+                            last_end = None;
                             node_controls = false;
                             sent_shown = visible;
                             silence.heard();
@@ -632,9 +634,14 @@ pub async fn agent_follow(
 
             // What the outbox showed as sent goes once this push lists it. A patch's
             // `view.entries` holds only the changed tail, so check the full retained
-            // window when a sent row is waiting on an entry from an earlier frame.
+            // window when a sent row or in-flight send is waiting on an entry from an
+            // earlier frame.
             if from_node && !view.session.external {
-                if super::outbox::has_delivered(&app, &followed)
+                let next_end = snapshot.cursor.next;
+                let shrank = last_end.is_some_and(|prev| next_end < prev);
+                last_end = Some(next_end);
+
+                if super::outbox::has_pending_settle(&app, &followed)
                     && follow_state.earlier < snapshot.earlier
                 {
                     let retained = machine::entries_for(follow_state.entries.clone(), true);
@@ -643,15 +650,19 @@ pub async fn agent_follow(
                         &followed,
                         &view.queued_messages,
                         follow_state.earlier,
+                        follow_state.earlier,
                         &retained,
+                        shrank,
                     );
                 } else {
                     super::outbox::settled(
                         &app,
                         &followed,
                         &view.queued_messages,
+                        follow_state.earlier,
                         snapshot.earlier,
                         &view.entries,
+                        shrank,
                     );
                 }
             }

@@ -670,6 +670,8 @@ fn kept(text: &str, images: &[&str], seen: Option<Seen>) -> Message {
         unsure: true,
         seen,
         reading: None,
+        prior_copies: None,
+        settled: false,
     }
 }
 
@@ -1681,4 +1683,233 @@ async fn repeated_bare_resumes_replace_failed_rows_and_coalesce_while_in_flight(
     let mut link = Fake::default();
     flush(&outbox, &s1, &mut link).await;
     assert_eq!(link.events, ["resume", "msg:continue work"]);
+}
+
+#[tokio::test]
+async fn a_sent_steer_settles_even_when_transcript_indices_shift_downward() {
+    let (_dir, _, outbox) = outbox();
+    let s1 = key("s1");
+
+    // Prior follow pushes saw 32 entries (0..32) without the new message.
+    outbox.with(|held| {
+        held.settled_with(
+            &s1,
+            0,
+            &log(&[], 23, &[user("initial prompt"), agent("working")]),
+            false,
+        );
+        // Simulate a tail patch that only sends entry 31, keeping earlier user entries in `heard`.
+        held.settled_with(&s1, 23, &log(&[], 31, &[agent("still working")]), false);
+        held.push(
+            &s1,
+            Draft {
+                seen: Some(Seen {
+                    entries: 32,
+                    queued: Vec::new(),
+                }),
+                ..draft("focus only on alpha and beta")
+            },
+        );
+    });
+
+    let mut link = Fake::default();
+    flush(&outbox, &s1, &mut link).await;
+    assert_eq!(outbox.read(|held| held.rows(&s1))[0].state, "sent");
+
+    // The node's transcript numbering shifts downward (e.g. history alignment), so the new user
+    // message lands at index 30 (< seen.entries = 32) inside a coalesced frame whose end is 33.
+    let shifted = [
+        user("focus only on alpha and beta"),
+        agent("narrowed"),
+        agent("done"),
+    ];
+    let changed = outbox
+        .with(|held| held.settled_with(&s1, 23, &log(&[], 30, &shifted), false))
+        .expect("the sent row settles despite landing below seen.entries");
+    assert!(changed.rows.is_empty());
+    assert!(outbox.read(|held| held.rows(&s1)).is_empty());
+}
+
+#[tokio::test]
+async fn a_duplicate_steer_does_not_settle_from_a_lagging_reader_and_settles_on_the_new_copy() {
+    let (_dir, _, outbox) = outbox();
+    let s1 = key("s1");
+
+    outbox.with(|held| {
+        held.settled_with(&s1, 0, &log(&[], 0, &[user("same"), agent("ok")]), false);
+        held.push(
+            &s1,
+            Draft {
+                seen: Some(Seen {
+                    entries: 2,
+                    queued: Vec::new(),
+                }),
+                ..draft("same")
+            },
+        );
+    });
+
+    let mut link = Fake::default();
+    flush(&outbox, &s1, &mut link).await;
+
+    // A lagging second window's push only carries the old entry at index 0.
+    assert!(
+        outbox
+            .with(|held| held.settled_with(&s1, 0, &log(&[], 0, &[user("same")]), false))
+            .is_none()
+    );
+    assert_eq!(texts(&outbox, "s1"), ["same"]);
+
+    // Once the second copy arrives (even shifted down to index 1 < seen.entries = 2), it settles.
+    let changed = outbox
+        .with(|held| held.settled_with(&s1, 0, &log(&[], 0, &[user("same"), user("same")]), true))
+        .expect("the second copy settles");
+    assert!(changed.rows.is_empty());
+    assert!(texts(&outbox, "s1").is_empty());
+}
+
+#[test]
+fn a_push_that_beats_the_send_ack_leaves_no_stuck_sent_row() {
+    let (_dir, _, outbox) = outbox();
+    let s1 = key("s1");
+
+    let id = outbox.with(|held| {
+        held.settled_with(&s1, 0, &log(&[], 0, &[user("earlier")]), false);
+        let (id, _) = held.push(
+            &s1,
+            Draft {
+                seen: Some(Seen {
+                    entries: 1,
+                    queued: Vec::new(),
+                }),
+                ..draft("fast steer")
+            },
+        );
+        held.begin(&s1);
+        id
+    });
+
+    // Follow receives the pushed user entry while `link.send` is still awaiting its RPC reply.
+    outbox.with(|held| {
+        held.settled_with(
+            &s1,
+            0,
+            &log(&[], 0, &[user("earlier"), user("fast steer")]),
+            false,
+        );
+    });
+
+    // Now the RPC reply arrives and calls `held.sent`: no `sent` row is left behind.
+    let changed = outbox
+        .with(|held| held.sent(id, Vec::new()))
+        .expect("the sent change emits");
+    assert!(changed.rows.is_empty());
+    assert_eq!(changed.sent.len(), 1);
+    assert!(outbox.read(|held| held.rows(&s1)).is_empty());
+}
+
+#[tokio::test]
+async fn merged_steers_both_settle_when_the_node_combines_them_into_one_prompt() {
+    let (_dir, _, outbox) = outbox();
+    let s1 = key("s1");
+
+    outbox.with(|held| {
+        held.settled_with(&s1, 0, &log(&[], 0, &[user("start")]), false);
+        held.push(
+            &s1,
+            Draft {
+                seen: Some(Seen {
+                    entries: 1,
+                    queued: Vec::new(),
+                }),
+                ..draft("first steer")
+            },
+        );
+        held.push(
+            &s1,
+            Draft {
+                seen: Some(Seen {
+                    entries: 1,
+                    queued: Vec::new(),
+                }),
+                ..draft("second steer")
+            },
+        );
+    });
+
+    let mut link = Fake::default();
+    flush(&outbox, &s1, &mut link).await;
+    assert_eq!(texts(&outbox, "s1"), ["first steer", "second steer"]);
+
+    // The node's `take_steers` merges queued steers with `\n\n`.
+    let changed = outbox
+        .with(|held| {
+            held.settled_with(
+                &s1,
+                0,
+                &log(
+                    &[],
+                    0,
+                    &[user("start"), user("first steer\n\nsecond steer")],
+                ),
+                false,
+            )
+        })
+        .expect("both merged steers settle");
+    assert!(changed.rows.is_empty());
+    assert!(texts(&outbox, "s1").is_empty());
+
+    // Partial word matches inside merged text still do not match.
+    assert!(!holds(
+        &log(&[], 0, &[user("looks\n\nother")]),
+        &kept("look", &[], Some(Seen::default()))
+    ));
+}
+
+#[tokio::test]
+async fn taking_back_one_of_two_identical_steers_still_lets_the_other_settle() {
+    let (_dir, _, outbox) = outbox();
+    let s1 = key("s1");
+
+    let (first_id, _) = outbox.with(|held| {
+        held.settled_with(&s1, 0, &log(&[], 0, &[user("start")]), false);
+        let first = held.push(
+            &s1,
+            Draft {
+                seen: Some(Seen {
+                    entries: 5,
+                    queued: Vec::new(),
+                }),
+                ..draft("repeat")
+            },
+        );
+        held.push(
+            &s1,
+            Draft {
+                seen: Some(Seen {
+                    entries: 5,
+                    queued: Vec::new(),
+                }),
+                ..draft("repeat")
+            },
+        );
+        first
+    });
+
+    outbox.with(|held| held.take(first_id)).unwrap();
+    let mut link = Fake::default();
+    flush(&outbox, &s1, &mut link).await;
+
+    // Even at a shifted index (< 5), the remaining copy settles once it appears once.
+    let changed = outbox
+        .with(|held| {
+            held.settled_with(
+                &s1,
+                0,
+                &log(&[], 0, &[user("start"), user("repeat")]),
+                false,
+            )
+        })
+        .expect("the remaining steer settles");
+    assert!(changed.rows.is_empty());
 }
