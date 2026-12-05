@@ -2,6 +2,22 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.2] - 2026-12-05
+
+### Added
+
+- The node can list every routine on it at once, and a routine keeps the folder its chat worked in, so Beep shows all routines by project.
+- Subagents started by pi and flsh sessions can be opened as conversations of their own, both in sessions Beep runs and in sessions found on the machine. A running pi subagent can be opened once its session file exists. A pi call that starts several subagents (tasks, chain or workflow) opens only the first. flsh subagents open only with a flsh version that saves them.
+
+### Changed
+
+- Agents spawned with `start_agent` or `review` now default to the caller's harness and model when omitted, and sessions include their running harness in the Beep environment prompt.
+
+### Fixed
+
+- Older messages now load in Antigravity (agy) sessions instead of stopping with "The agent no longer keeps the entries before this one." This also covers other agents when they send several replies in a row.
+- Older entries in a session's log no longer disappear from Beep in flsh sessions after back-to-back model calls, or in Claude Code sessions that used the advisor or web search. Back-to-back flsh replies now show as separate entries.
+
 ## [0.9.1] - 2026-12-05
 
 ### Added
