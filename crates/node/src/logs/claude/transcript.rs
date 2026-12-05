@@ -371,7 +371,9 @@ impl Digest {
                 Some("thinking") if !self.gist_only => {
                     self.thinking(block["thinking"].as_str().unwrap_or(""))
                 }
-                Some("tool_use") if !self.gist_only => {
+                // Server tools (`advisor`, web search) run on the API side,
+                // and a live session shows them as calls too.
+                Some("tool_use" | "server_tool_use") if !self.gist_only => {
                     let id = block["id"].as_str();
                     // A subagent's call written again is the same call.
                     if id.is_some_and(|id| self.spawns.contains_key(id)) {
@@ -427,6 +429,9 @@ impl Digest {
                             },
                         );
                     }
+                }
+                Some(kind) if kind.ends_with("_tool_result") && self.native && !self.gist_only => {
+                    self.native_tool_result(block["tool_use_id"].as_str().unwrap_or(""), block);
                 }
                 _ => {}
             }
@@ -569,9 +574,11 @@ fn runs_tool(value: &Value) -> bool {
     value["message"]["content"]
         .as_array()
         .is_some_and(|blocks| {
-            blocks
-                .iter()
-                .any(|block| matches!(block["type"].as_str(), Some("tool_use" | "tool_result")))
+            blocks.iter().any(|block| {
+                block["type"]
+                    .as_str()
+                    .is_some_and(|kind| kind.ends_with("tool_use") || kind.ends_with("tool_result"))
+            })
         })
 }
 
@@ -1581,6 +1588,30 @@ pub(crate) mod tests {
             "{}",
             digest.entries[0].text
         );
+    }
+
+    #[test]
+    fn a_server_tool_call_is_a_finished_tool_entry_as_live_shows_it() {
+        let mut digest = Digest {
+            native: true,
+            ..Digest::default()
+        };
+        let call = serde_json::json!({"type": "assistant", "message": {"content": [
+            {"type": "server_tool_use", "id": "srv1", "name": "advisor", "input": {}}
+        ]}});
+        let result = serde_json::json!({"type": "assistant", "message": {"content": [
+            {"type": "advisor_tool_result", "tool_use_id": "srv1",
+                "content": {"type": "advisor_redacted_result", "encrypted_content": "x"}}
+        ]}});
+        digest.line(&call.to_string());
+        digest.line(&result.to_string());
+
+        assert_eq!(digest.entries.len(), 1, "{:?}", digest.entries);
+        let entry = &digest.entries[0];
+        assert_eq!(entry.kind, EntryKind::Tool);
+        assert!(entry.text.contains("[completed]"), "{}", entry.text);
+        let tool = entry.tool.as_ref().expect("the call keeps its details");
+        assert_eq!(tool.name.as_deref(), Some("advisor"));
     }
 
     #[test]

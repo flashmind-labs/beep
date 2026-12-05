@@ -140,6 +140,20 @@ impl Live {
                 }
             }
             SessionUpdate::UsageUpdate(usage) => {
+                // flsh reports usage after each model call, and its log keeps
+                // one line per call: the next text starts a new entry. Its
+                // subagents' calls report too, mid-reply, but only the
+                // session's own calls move its context.
+                if self.info.agent == "flsh"
+                    && usage
+                        .meta
+                        .as_ref()
+                        .is_some_and(|meta| meta.contains_key("flsh/sessionUsage"))
+                    && self.info.context.map(|context| context.used) != Some(usage.used)
+                {
+                    self.end_thought(now);
+                    self.in_message = false;
+                }
                 if usage.size > 0
                     && !usage.meta.as_ref().is_some_and(|meta| {
                         meta.get("flsh/contextUsageAvailable") == Some(&Value::Bool(false))

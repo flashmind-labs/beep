@@ -1884,6 +1884,48 @@ fn replayed_flsh_delegations_keep_the_agent_card() {
 }
 
 #[test]
+fn each_flsh_model_call_is_its_own_entry_as_in_its_log() {
+    let mut live = Live::new(
+        SessionInfo {
+            agent: "flsh".into(),
+            ..SessionInfo::default()
+        },
+        Arc::default(),
+        Arc::default(),
+    );
+    let usage = |used: u64| {
+        update(
+            json!({"sessionUpdate": "usage_update", "used": used, "size": 1000,
+            "_meta": {"flsh/sessionUsage": {}}}),
+        )
+    };
+    live.apply(&thought("Four done."));
+    live.apply(&usage(10));
+    live.apply(&thought("All done."));
+    live.apply(&said("Both agents are"));
+    // A subagent's call, mid-reply, leaves the session's context alone.
+    live.apply(&usage(10));
+    live.apply(&said(" running."));
+    live.apply(&usage(20));
+    live.apply(&said("Both agents finished."));
+
+    let (entries, _) = live.transcript(10);
+    let texts: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.kind, entry.text.as_str()))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            (EntryKind::Thought, "Four done."),
+            (EntryKind::Thought, "All done."),
+            (EntryKind::Agent, "Both agents are running."),
+            (EntryKind::Agent, "Both agents finished."),
+        ]
+    );
+}
+
+#[test]
 fn flsh_beep_mcp_calls_with_summarized_arguments_format_as_beep_calls() {
     let mut live = live();
     live.apply(&update(json!({
