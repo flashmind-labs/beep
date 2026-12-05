@@ -7,6 +7,16 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.3] - 2026-12-05
+
+### Added
+
+- OpenRouter routing settings on desktop and phone now let you list available upstream providers for a model and whitelist specific providers (`only`) per model or vendor.
+
+### Changed
+
+- Desktop: The Option+Tab conversation switcher sorts active conversations by most recent activity instead of visit order, keeps the current conversation in its slot, and freezes the list while open (#1387).
+
 ## [0.11.2] - 2026-12-05
 
 ### Added

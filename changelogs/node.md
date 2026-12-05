@@ -2,6 +2,16 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.4] - 2026-12-05
+
+### Added
+
+- Sync per-model and vendor OpenRouter provider whitelists (`only`) to `flsh` (`config.toml`) and `pi` (`models.json`) on Linux and macOS nodes.
+
+### Fixed
+
+- In flsh sessions on Linux and macOS nodes, stopping the main turn no longer marks running background subagents as failed or drops their running count.
+
 ## [0.9.3] - 2026-12-05
 
 ### Added
