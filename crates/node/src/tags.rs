@@ -1,6 +1,6 @@
 //! The tags Beep wraps its own words in when it writes into an agent's
 //! prompt, as Claude Code wraps its `<system-reminder>`s: what Beep tells the
-//! agent (its brief and the user's standing rules) in `<beep-context>`, and
+//! agent (its brief) in `<beep-context>`, and
 //! what another session sends in `<from-session id=".." name="..">`, and what
 //! a child said or asks in `<beep-child id=".." name=".." state="..">`. A log
 //! keeps them in a user entry's text and the apps draw each part apart from

@@ -299,9 +299,8 @@ pub(super) struct Actor {
     /// Beep's word to the agent from whoever started the session; once
     /// `initialize` is answered, what the first prompt still carries.
     pub(super) brief: Option<String>,
-    /// Saved instructions and Beep guidance for the whole session. Goes in
-    /// the system prompt when supported, or with the first prompt and again
-    /// after the agent compacts.
+    /// Saved instructions and Beep guidance for the whole session, for the
+    /// system prompt of an agent that takes one.
     pub(super) standing: Option<String>,
     /// Questions waiting, the first one shown.
     pub(super) asked: VecDeque<Asked>,
@@ -1215,11 +1214,10 @@ impl Actor {
         let system_format = initialized.system_prompt;
         let takes_system = system_format.is_some();
         let append = |text| system_format.map(|format| format.append(text));
-        let standing = if takes_system {
-            self.standing.take()
-        } else {
-            self.standing.clone()
-        };
+        // An agent without a system prompt gets none of it: in the first
+        // prompt it reads as the user's words, and the agent titles the
+        // conversation after it.
+        let standing = self.standing.take().filter(|_| takes_system);
         let method = initialized.resume;
         self.recovery = initialized.resumes.then(|| Recovery {
             cwd: opening.cwd.clone(),
@@ -1256,12 +1254,7 @@ impl Actor {
         // A resumed session keeps the caller's brief in its first prompt: it
         // says what changed at this point of the conversation, and Claude
         // Code takes a changed system prompt only at its next compaction.
-        let system = if takes_system {
-            standing
-        } else {
-            self.brief = joined(self.brief.take(), standing.as_deref());
-            None
-        };
+        let system = standing;
         if let Some(recovery) = &mut self.recovery {
             recovery.system = system_format.zip(system.clone());
         }

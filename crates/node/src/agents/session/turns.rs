@@ -674,9 +674,6 @@ impl Actor {
         let entry = match result {
             Ok(done) => {
                 let stop = stop_reason(&done);
-                if stop == StopReason::EndTurn {
-                    self.restate();
-                }
                 let note = if reply.trim().is_empty() {
                     COMPACTED_ENTRY.to_owned()
                 } else {
@@ -705,14 +702,6 @@ impl Actor {
             live.show_autonomous_turn();
         });
         self.next_prompt(cx);
-    }
-
-    /// Has the next prompt carry the standing rules again, for an agent with
-    /// no system prompt whose conversation was just compacted.
-    fn restate(&mut self) {
-        if self.brief.is_none() {
-            self.brief.clone_from(&self.standing);
-        }
     }
 
     /// Whether a waiting prompt can go out now: the session is ready and no
@@ -761,19 +750,6 @@ impl Actor {
         let Some(mut prompt) = self.backlog.next() else {
             return;
         };
-
-        if self.standing.is_some() {
-            // The agent compacted on its own since the last prompt.
-            let mut compacted = false;
-            self.live.send_if_modified(|live| {
-                compacted = live.take_compacted();
-                false
-            });
-
-            if compacted {
-                self.restate();
-            }
-        }
 
         if self.offers.takes_images == Some(false) {
             prompt.images.clear();

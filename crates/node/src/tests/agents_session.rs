@@ -294,7 +294,7 @@ async fn a_resumed_session_gets_the_tools_in_session_load_and_the_brief_in_its_p
 
 #[cfg(unix)]
 #[tokio::test]
-async fn an_agent_without_a_system_prompt_gets_the_whole_brief_in_its_first_prompt() {
+async fn an_agent_without_a_system_prompt_gets_only_the_callers_brief_in_its_first_prompt() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let log = dir.join("sent.jsonl");
@@ -304,6 +304,7 @@ async fn an_agent_without_a_system_prompt_gets_the_whole_brief_in_its_first_prom
             brief: Some("Worktree first.".into()),
             ..begun(None)
         },
+        instructions: Some("Use plain words.".into()),
         mcp: Some(beep_server()),
         ..start_on(&kind, dir, None)
     })
@@ -311,15 +312,8 @@ async fn an_agent_without_a_system_prompt_gets_the_whole_brief_in_its_first_prom
     settle(&session).await;
     let sent = sent(&log);
     assert!(sent[1]["params"].get("systemPrompt").is_none());
-    let brief = format!(
-        "Worktree first.\n\n{}\n\n{}",
-        crate::agents::brief::environment(&crate::agents::brief::Context::default()),
-        crate::agents::brief::chat(true)
-    );
-    assert_eq!(
-        prompt_texts(&sent[2]),
-        [crate::tags::context(&brief).as_str(), "go"]
-    );
+    let brief = crate::tags::context("Worktree first.");
+    assert_eq!(prompt_texts(&sent[2]), [brief.as_str(), "go"]);
 }
 
 /// An adapter that starts a session and ends its first turn at once.
@@ -1506,45 +1500,6 @@ reply '{"sessionId":"s","models":{"availableModels":[{"modelId":"model-small"}],
 
 #[cfg(unix)]
 #[tokio::test]
-async fn an_agent_without_a_system_prompt_hears_instructions_again_after_compacting() {
-    let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path();
-    let log = dir.join("sent.jsonl");
-    let kind = script("pi", COMPACTING_ADAPTER, &log);
-    let session = Session::start(Start {
-        instructions: Some("Use plain words.".into()),
-        rule: Some("Worktree first.".into()),
-        ..start_on(&kind, dir, None)
-    })
-    .unwrap();
-    settle(&session).await;
-    session
-        .order(Command::Prompt(Prompt::from("next".to_owned())))
-        .await
-        .unwrap();
-    until(&session, |live| {
-        live.info.turns >= 2 || live.status() == Status::Ended
-    })
-    .await;
-    let rule = crate::tags::context("Use plain words.\n\nWorktree first.");
-    let sent = sent(&log);
-    let prompts: Vec<Vec<&str>> = sent
-        .iter()
-        .filter(|line| line["method"] == "session/prompt")
-        .map(prompt_texts)
-        .collect();
-    assert_eq!(
-        prompts,
-        [
-            vec![rule.as_str(), "go"],
-            vec![COMPACT_PROMPT],
-            vec![rule.as_str(), "next"],
-        ]
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
 async fn a_resumed_session_keeps_the_rule_in_its_system_prompt() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -2721,7 +2676,7 @@ cat > /dev/null
 
 #[cfg(unix)]
 #[tokio::test]
-async fn an_adapter_without_system_prompts_gets_saved_instructions_on_start_and_resume() {
+async fn an_adapter_without_system_prompts_gets_no_saved_instructions_on_start_or_resume() {
     for (resume, method) in [(None, "session/new"), (Some("s".into()), "session/load")] {
         let temp = tempfile::tempdir().unwrap();
         let log = temp.path().join("sent.jsonl");
@@ -2750,8 +2705,7 @@ cat > /dev/null
         let requests = sent(&log);
         assert_eq!(requests[1]["method"], method);
         assert!(requests[1]["params"].get("systemPrompt").is_none());
-        let instructions = crate::tags::context("Use plain words.");
-        assert_eq!(prompt_texts(&requests[2]), [instructions.as_str(), "go"]);
+        assert_eq!(prompt_texts(&requests[2]), ["go"]);
     }
 }
 
