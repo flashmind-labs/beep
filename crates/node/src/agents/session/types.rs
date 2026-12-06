@@ -105,6 +105,9 @@ pub(in crate::agents) enum Command {
     Saw(Vec<(SessionId, Mark)>),
     /// Sets whether the user's message began the turn that runs or ran last.
     UserTurn(bool),
+    /// Forgets that the user stopped the idle session, for new input that
+    /// the stop must not hold back.
+    ClearStop,
     /// Gives that and clears it.
     TakeUserTurn(oneshot::Sender<bool>),
 }

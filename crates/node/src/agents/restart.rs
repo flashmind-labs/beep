@@ -567,16 +567,31 @@ impl Starter {
         let who = self.family.who_of(&parent);
         let text = routine_text(routine);
 
-        if let Some(id) = &routine.child {
-            // No prompt on resume: it would mark a user turn.
-            let child = self.open_for_message(&parent.agent, id).await?;
-            let linked = child
-                .info()
-                .parent
-                .is_some_and(|link| link.session == parent.link_name());
+        // New input to the chat: an earlier stop must not drop the report.
+        parent.clear_stop().await;
 
-            if linked {
-                return Family::tell_child(&child, text).await;
+        if let Some(id) = &routine.child {
+            // No prompt on resume: it would mark a user turn. A child that
+            // cannot come back is replaced.
+            match self.open_for_message(&parent.agent, id).await {
+                Ok(child) => {
+                    let linked = child
+                        .info()
+                        .parent
+                        .is_some_and(|link| link.session == parent.link_name());
+
+                    if linked {
+                        return Family::tell_child(&child, text).await;
+                    }
+
+                    // Resumed as a top-level chat: it goes again.
+                    log::info!(
+                        "routine {} child {id} is not linked, starting anew",
+                        routine.id
+                    );
+                    let _ = child.order(Command::Close { by_user: false }).await;
+                }
+                Err(e) => log::info!("routine {} child {id} did not reopen: {e}", routine.id),
             }
         }
 

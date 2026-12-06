@@ -561,6 +561,12 @@ impl Session {
         let _ = self.order(Command::UserTurn(user)).await;
     }
 
+    /// Forgets a stop by the user of an idle session, once its task has
+    /// taken it.
+    pub(super) async fn clear_stop(&self) {
+        let _ = self.order(Command::ClearStop).await;
+    }
+
     /// Whether the user's message began the turn that runs or ran last.
     pub(super) fn user_turn(&self) -> bool {
         watched::read(&self.live, |live| live.user_turn)

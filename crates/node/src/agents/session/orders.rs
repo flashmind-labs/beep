@@ -144,6 +144,22 @@ impl Actor {
                 });
                 Ok(Ok(()))
             }
+            Command::ClearStop => {
+                self.live.send_if_modified(|live| {
+                    let state = &mut live.info.state;
+
+                    if state.status != Status::Idle
+                        || state.last_stop != Some(StopReason::Cancelled)
+                    {
+                        return false;
+                    }
+                    state.last_stop = None;
+                    live.stopped_by_user = false;
+
+                    true
+                });
+                Ok(Ok(()))
+            }
             Command::TakeUserTurn(reply) => {
                 self.live.send_if_modified(|live| {
                     // The caller may have stopped waiting.
