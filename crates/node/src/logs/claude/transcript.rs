@@ -12,7 +12,9 @@ use crate::{
     logs::{
         found::unix_millis,
         picture::{block_picture, image_line},
-        window::{Excerpt, content_text, finish_tool_call, window},
+        window::{
+            Excerpt, STARTED_AGENT, append_started_child, content_text, finish_tool_call, window,
+        },
     },
     tags::{self, Part},
     text::cut,
@@ -253,6 +255,11 @@ impl Digest {
                             self.tool_failed(id);
                         } else if self.artifacts.remove(id) {
                             self.artifact_published(id, &block["content"]);
+                        } else if let Some(entry) = self.tool_entry(id)
+                            && entry.text.starts_with(STARTED_AGENT)
+                            && let Some(output) = content_text(&block["content"])
+                        {
+                            append_started_child(&mut entry.text, &output, MAX_ENTRY);
                         }
 
                         if let Some(spawn) = self.spawns.get_mut(id)

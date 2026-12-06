@@ -121,4 +121,16 @@ fn a_start_call_reads_back_as_a_subagent_card_with_a_link_to_the_child() {
         "iOS build [completed]\n[steps] 1\n[agent] codex on mac-box\n\
          [child] a3f9c1@mac-box idle k1\nBuilt and tested."
     );
+
+    // An on-disk entry has no `[completed]` suffix, yet still keeps its prompt.
+    let on_disk = format!(
+        "Beep: Start codex agent on mac-box: Build the iOS app\n{}",
+        serde_json::to_string(&done).unwrap()
+    );
+    assert_eq!(started_view(&on_disk), Some(done.clone()));
+    assert_eq!(
+        child_entry(&on_disk, &done),
+        "iOS build\nBuild the iOS app [completed]\n[steps] 1\n[agent] codex on mac-box\n\
+         [child] a3f9c1@mac-box idle k1\nBuilt and tested."
+    );
 }

@@ -124,6 +124,7 @@ impl Transcripts {
                                 live.overlay_flsh_cards(&mut page.entries);
                             });
                         }
+                        child_reach::show_children(&self.family, session, &mut page.entries);
                         page.entries.extend(entries);
                         let earlier = ending_at(before, page.earlier, page.entries.len());
                         return TranscriptPage {

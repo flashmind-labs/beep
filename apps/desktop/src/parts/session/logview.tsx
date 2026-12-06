@@ -34,8 +34,8 @@ import { continuedFrom, continuedIn, continuedLine } from "../../stores/agents/c
 import { logStale, stoppingNow } from "./open-state.ts";
 import { redrawAgentHints } from "./session-head.tsx";
 import { promptParts } from "../../stores/agents/promptparts-state.ts";
-import { childRow } from "../../stores/agents/nesting-state.ts";
-import { parentSession, sessions } from "../../stores/agents/sessions.ts";
+import { childRow, machineName, startedBy } from "../../stores/agents/nesting-state.ts";
+import { parentSession, sessions, sessionsRead } from "../../stores/agents/sessions.ts";
 import { fillAgentPics } from "./images.tsx";
 import { prepareInlineImages } from "./inline-images.ts";
 import { picTile } from "./pic-state.ts";
@@ -58,6 +58,7 @@ import { glide } from "../../ui/motion.ts";
 import { baseName } from "../../stores/agentpane/media-state.ts";
 
 logStale.follow(() => drawAgentBody());
+sessionsRead.add(() => { if (AG.page) drawPane(paneSubs(AG.page)); });
 
 /// Draws the log again. `keep` finds the row the reader just opened or
 /// folded, which stays where it is on screen. With `older` it is the row in
@@ -370,7 +371,9 @@ function subData(at: number, inPane: boolean): SubagentRow {
     const result = !expanded ? null
       : x.html ? { kind: "html" as const, html: prepareInlineImages(answerHtml(linkedReply(x.html))) }
       : { kind: "text" as const, text: x.sub.result || "The agent has not provided a readable conversation yet." };
+    const kidRow = kid ? childRow(sessions, kid.id, kid.key) : undefined;
     return { at, title: x.title, agent: x.agent, meta, mark: stepMark(x.working ? "in_progress" : x.status, x.working),
+      background: !!kidRow?.background,
       target: kid ? { kind: "child", id: kid.id, key: kid.key } : x.sub.session ? { kind: "native" } : { kind: "summary" },
       dismiss: inPane && st !== "working" && st !== "needs you", stoppable: !!kid && (st === "working" || st === "needs you"),
       result,
@@ -422,9 +425,55 @@ function planRows(p: AgentPage): PlanRow[] {
   });
 }
 
+/// Live `background=true` ACP child sessions of `p` whose `start_agent` call
+/// is outside the entries currently loaded in `p`.
+function unshownBackgroundChildren(p: AgentPage) {
+  const seen = new Set<string>();
+
+  for (const at of subagentsShown(p)) {
+    const kid = subOf(at).sub.child;
+    if (!kid) continue;
+    seen.add(kid.id);
+    if (kid.key) seen.add(kid.key);
+    const matched = childRow(sessions, kid.id, kid.key);
+    if (matched) seen.add(`${matched.machine_id}\0${matched.id}`);
+  }
+
+  return sessions
+    .filter(row => {
+      if (row.reviewer || !row.background || row.status === "ended") return false;
+      const parent = startedBy(sessions, row);
+      if (!parent || parent.machine_id !== p.session.machine_id || parent.id !== p.session.id) return false;
+      const full = row.machine_name ? `${row.id}@${machineName(row.machine_name)}` : row.id;
+      return !seen.has(row.id) && !seen.has(full) && !seen.has(`${row.machine_id}\0${row.id}`);
+    })
+    .sort((a, b) => a.started_at - b.started_at);
+}
+
+function backgroundChildRow(row: typeof sessions[number], index: number): SubagentRow {
+  const working = sessionRuns(row), asking = row.status === "asking";
+  const st = asking ? "needs you" : working ? "working" : "done";
+  const model = row.model ? modelLabel(knownModels(row.machine_id, row.agent), row.model) : null;
+  const meta = [model, st].filter(Boolean).join(" · ");
+  const id = row.machine_name ? `${row.id}@${machineName(row.machine_name)}` : row.id;
+  return {
+    at: -(index + 1),
+    title: row.title || agentKind(row.agent).name,
+    agent: row.machine_name ? `${row.agent} on ${row.machine_name}` : row.agent,
+    meta,
+    mark: asking ? "waiting" : working ? "running" : "done",
+    background: true,
+    target: { kind: "child", id, key: row.id },
+    dismiss: false,
+    stoppable: working || asking,
+    result: null,
+    prompt: null,
+  };
+}
+
 function paneSubs(p: AgentPage) {
   const open = subagentsShown(p).filter(at => !closedSubs.has(subKey(at)));
-  const rows = open.map(at => subData(at, true));
+  const rows = [...open.map(at => subData(at, true)), ...unshownBackgroundChildren(p).map(backgroundChildRow)];
   return { rows, count: rows.length };
 }
 
@@ -462,7 +511,8 @@ const countsAsSubagent = (p: AgentPage, x: ReturnType<typeof subOf>) =>
 
 /// How many subagents run for `p`, from its session state or its visible log.
 function liveSubagents(p: AgentPage) {
-  const shown = subagentsShown(p).filter(at => countsAsSubagent(p, subOf(at))).length;
+  const shown = subagentsShown(p).filter(at => countsAsSubagent(p, subOf(at))).length
+    + unshownBackgroundChildren(p).filter(row => sessionRuns(row) || row.status === "asking").length;
   return Math.max(p.session.subagents ?? 0, shown);
 }
 

@@ -10,7 +10,8 @@ use crate::logs::subagent::{
 };
 use crate::logs::window::Excerpt;
 use crate::logs::window::{
-    MAX_HEAD, MAX_READ, content_text, finish_tool_call, tail_lines, titled_call, window,
+    MAX_HEAD, MAX_READ, STARTED_AGENT, append_started_child, content_text, finish_tool_call,
+    tail_lines, titled_call, window,
 };
 use crate::tags;
 use crate::text::cut;
@@ -228,11 +229,14 @@ fn codex(path: &Path) -> io::Result<Vec<Entry>> {
                 &content_text(&payload["summary"]).unwrap_or_default(),
             ),
             (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
-                let title = if native {
-                    let name = payload["name"].as_str().unwrap_or("tool");
-                    let args = payload["arguments"]
-                        .as_str()
-                        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+                let name = payload["name"].as_str().unwrap_or("tool");
+                let args = payload["arguments"]
+                    .as_str()
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok());
+                let beep = BeepTool::of_name(name).map(|beep| beep.title(args.as_ref()));
+                let title = if let Some(beep) = beep {
+                    Some(beep)
+                } else if native {
                     let detail = args
                         .as_ref()
                         .and_then(|args| {
@@ -248,7 +252,12 @@ fn codex(path: &Path) -> io::Result<Vec<Entry>> {
                 } else {
                     codex_run::call_title(payload)
                 };
-                if native && let Some(id) = payload["call_id"].as_str() {
+                if (native
+                    || title
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with(STARTED_AGENT)))
+                    && let Some(id) = payload["call_id"].as_str()
+                {
                     calls.insert(id.to_owned(), entries.len());
                 }
                 title.and_then(|title| {
@@ -262,37 +271,37 @@ fn codex(path: &Path) -> io::Result<Vec<Entry>> {
                     )
                 })
             }
-            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output"))
-                if native =>
-            {
+            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
                 if let Some(call) = payload["call_id"]
                     .as_str()
                     .and_then(|id| calls.get(id))
                     .and_then(|&at| entries.get_mut(at))
                 {
-                    let output = payload["output"]
-                        .as_str()
-                        .map(str::to_owned)
+                    let output = content_text(&payload["output"])
                         .unwrap_or_else(|| payload["output"].to_string());
-                    let failed = payload["output"]["exit_code"]
-                        .as_i64()
-                        .is_some_and(|code| code != 0)
-                        || output.lines().any(|line| {
-                            ["Process exited with code", "Exit code:"]
-                                .iter()
-                                .any(|prefix| {
-                                    line.trim()
-                                        .strip_prefix(prefix)
-                                        .and_then(|code| {
-                                            code.trim_start_matches([' ', ':'])
-                                                .split_whitespace()
-                                                .next()
-                                        })
-                                        .and_then(|code| code.parse::<i32>().ok())
-                                        .is_some_and(|code| code != 0)
-                                })
-                        });
-                    finish_tool_call(&mut call.text, failed, &output, MAX_ENTRY);
+                    if native {
+                        let failed = payload["output"]["exit_code"]
+                            .as_i64()
+                            .is_some_and(|code| code != 0)
+                            || output.lines().any(|line| {
+                                ["Process exited with code", "Exit code:"]
+                                    .iter()
+                                    .any(|prefix| {
+                                        line.trim()
+                                            .strip_prefix(prefix)
+                                            .and_then(|code| {
+                                                code.trim_start_matches([' ', ':'])
+                                                    .split_whitespace()
+                                                    .next()
+                                            })
+                                            .and_then(|code| code.parse::<i32>().ok())
+                                            .is_some_and(|code| code != 0)
+                                    })
+                            });
+                        finish_tool_call(&mut call.text, failed, &output, MAX_ENTRY);
+                    } else {
+                        append_started_child(&mut call.text, &output, MAX_ENTRY);
+                    }
                 }
 
                 None
@@ -465,11 +474,17 @@ fn pi(path: &Path) -> io::Result<Vec<Entry>> {
                     entries.extend(entry(EntryKind::Other, err));
                 }
             }
-            Some("toolResult") if message["isError"] == true => {
+            Some("toolResult") => {
                 let id = message["toolCallId"].as_str().unwrap_or_default();
 
                 if let Some(call) = calls.get(id).and_then(|&at| entries.get_mut(at)) {
-                    call.text.push_str(" (failed)");
+                    if message["isError"] == true {
+                        call.text.push_str(" (failed)");
+                    } else if call.text.starts_with(STARTED_AGENT)
+                        && let Some(output) = content_text(&message["content"])
+                    {
+                        append_started_child(&mut call.text, &output, MAX_ENTRY);
+                    }
                 }
             }
             _ => {}
@@ -507,6 +522,7 @@ fn flsh(path: &Path) -> io::Result<Vec<Entry>> {
         .unwrap_or_default();
     let mut entries = Vec::new();
     let mut delegations: Vec<Delegation> = Vec::new();
+    let mut started: HashMap<String, usize> = HashMap::new();
 
     for (number, value) in values.iter().enumerate() {
         if undone.contains(&number) {
@@ -533,15 +549,27 @@ fn flsh(path: &Path) -> io::Result<Vec<Entry>> {
                             child: None,
                         }
                     }));
+                    if let Some(id) = call["id"].as_str()
+                        && made
+                            .as_ref()
+                            .is_some_and(|entry| entry.text.starts_with(STARTED_AGENT))
+                    {
+                        started.insert(id.to_owned(), entries.len());
+                    }
                     entries.extend(made);
                 }
             }
             Some("tool") => {
-                if let Some((call, (_, short, _))) =
-                    message["toolCallId"].as_str().zip(flsh_spawned(content))
-                    && let Some(one) = delegations.iter_mut().find(|one| one.call == call)
-                {
-                    one.short = Some(short.to_ascii_lowercase());
+                if let Some(id) = message["toolCallId"].as_str() {
+                    if let Some((_, short, _)) = flsh_spawned(content)
+                        && let Some(one) = delegations.iter_mut().find(|one| one.call == id)
+                    {
+                        one.short = Some(short.to_ascii_lowercase());
+                    } else if let Some(&at) = started.get(id)
+                        && let Some(entry) = entries.get_mut(at)
+                    {
+                        append_started_child(&mut entry.text, content, MAX_ENTRY);
+                    }
                 }
             }
             Some("developer") => {

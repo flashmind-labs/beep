@@ -40,6 +40,7 @@ function sameSubs(a: { rows: SubagentRow[]; count: number } | null, b: { rows: S
     const x = a.rows[i], y = b.rows[i];
     if (x === y) continue;
     if (x.at !== y.at || x.title !== y.title || x.agent !== y.agent || x.meta !== y.meta || x.mark !== y.mark
+      || !!x.background !== !!y.background
       || x.dismiss !== y.dismiss || x.stoppable !== y.stoppable || x.target.kind !== y.target.kind
       || x.result?.kind !== y.result?.kind || x.prompt?.open !== y.prompt?.open || x.prompt?.text !== y.prompt?.text) return false;
     if (x.target.kind === "child" && y.target.kind === "child" && (x.target.id !== y.target.id || x.target.key !== y.target.key)) return false;

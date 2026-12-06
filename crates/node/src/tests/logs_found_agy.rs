@@ -223,7 +223,12 @@ fn native_invocations_keep_their_card_state_and_open_the_child_transcript() {
         SUCCEEDED,
         ReplyStep {
             reply: Some(Reply {
-                calls: vec![spawn.clone(), cancelled.clone(), ordinary.clone(), beep],
+                calls: vec![
+                    spawn.clone(),
+                    cancelled.clone(),
+                    ordinary.clone(),
+                    beep.clone(),
+                ],
                 ..Reply::default()
             }),
         }
@@ -240,6 +245,7 @@ fn native_invocations_keep_their_card_state_and_open_the_child_transcript() {
         InvocationStep {
             output: Some(InvocationResult {
                 response: Some(InvocationResponse {
+                    text: String::new(),
                     result: Some(InvocationPayload {
                         invocation: Some(Invocation {
                             reference: Some(ConversationReference { id: "child".into() }),
@@ -250,8 +256,22 @@ fn native_invocations_keep_their_card_state_and_open_the_child_transcript() {
         }
         .encode_to_vec(),
     );
+    let mut started_beep = result(beep);
+    let child_json = r#"{"id":"kid-1@build-box","key":"kid-1","harness":"agy","machine":"build-box","state":"working","title":"Audit fixtures","last_message":"","files_changed":0,"question":null,"turns":0,"tokens":0,"cost_usd":null,"error":null}"#;
+    started_beep.extend(
+        InvocationStep {
+            output: Some(InvocationResult {
+                response: Some(InvocationResponse {
+                    text: child_json.into(),
+                    result: None,
+                }),
+            }),
+        }
+        .encode_to_vec(),
+    );
     record(&parent, 1, CALL, SUCCEEDED, launched);
     record(&parent, 2, CALL, CANCELLED, result(cancelled));
+    record(&parent, 3, CALL, SUCCEEDED, started_beep);
     record(
         &child,
         0,
@@ -296,7 +316,7 @@ fn native_invocations_keep_their_card_state_and_open_the_child_transcript() {
     assert_eq!(page.entries[2].text, "read_file: tests/fixtures.rs");
     assert_eq!(
         page.entries[3].text,
-        "Beep: Start agy agent on build-box: Audit fixtures"
+        format!("Beep: Start agy agent on build-box: Audit fixtures\n{child_json}")
     );
 
     let live = stores

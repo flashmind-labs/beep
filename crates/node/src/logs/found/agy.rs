@@ -12,7 +12,7 @@ use super::common::{
 };
 use crate::calls::Tool as BeepTool;
 use crate::logs::subagent::{Conversation, Run, RunStep};
-use crate::logs::window::{COMPACTED_ENTRY, titled_call};
+use crate::logs::window::{COMPACTED_ENTRY, STARTED_AGENT, append_started_child, titled_call};
 use crate::tags;
 use crate::text::{cut, valid_id};
 use beep_proto::SessionId;
@@ -315,6 +315,16 @@ fn read_transcript(database: &Path) -> rusqlite::Result<AgyTranscript> {
                     && let Some(entry) = calls.get(&call.id).and_then(|at| entries.get_mut(*at))
                 {
                     entry.text.push_str(" (failed)");
+                } else if status != FAILED
+                    && let Some(entry) = calls.get(&call.id).and_then(|at| entries.get_mut(*at))
+                    && entry.text.starts_with(STARTED_AGENT)
+                    && let Some(output) = InvocationStep::decode(data)
+                        .ok()
+                        .and_then(|step| step.output)
+                        .and_then(|output| output.response)
+                        .map(|response| response.text)
+                {
+                    append_started_child(&mut entry.text, &output, MAX_ENTRY);
                 }
             }
             ERROR => {
@@ -551,6 +561,8 @@ impl InvocationResult {
 
 #[derive(Clone, PartialEq, Message)]
 struct InvocationResponse {
+    #[prost(string, tag = "1")]
+    text: String,
     #[prost(message, optional, tag = "3")]
     result: Option<InvocationPayload>,
 }

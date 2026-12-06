@@ -594,6 +594,7 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .dsubrow .t b { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .dsubrow .t small { font-size: 11.5px; line-height: 16px; color: var(--muted) }
 .dsubrow .t b .kind { margin-left: 6px; padding: 0 5px; border: 1px solid var(--border); border-radius: var(--radius-sm); font: 500 11px/16px var(--mono, monospace); color: var(--muted) }
+.dsubrow .t b .kind.bg { display: inline-flex; align-items: center; gap: 4px; vertical-align: top; margin-top: 1px }
 .dsubprompt { display: grid; min-width: 0 }
 .dsubprompt .prompt-toggle { justify-self: start; display: flex; align-items: center; gap: 4px; margin: 0 0 4px 32px; padding: 0; background: none; border: 0; color: var(--muted); font: inherit; cursor: default }
 .dsubprompt pre { margin: 4px 8px 8px 32px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/20px var(--mono); color: var(--muted); -webkit-user-select: text; user-select: text }

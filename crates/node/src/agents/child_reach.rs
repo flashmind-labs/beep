@@ -9,15 +9,12 @@ use super::{
     machine_list::{Machine, find_named, machine_name},
 };
 use crate::calls::command_name;
+use crate::logs::window::STARTED_AGENT as STARTED;
 use beep_mesh::Mesh;
 use beep_proto::SessionId;
 use beep_proto::node::agent::{Entry, EntryKind};
 use beep_proto::watched;
 use std::sync::Arc;
-
-/// The call that started a child, as its parent's transcript shows it:
-/// `Beep: Start <harness> agent ...`, then the JSON `start_agent` returned.
-const STARTED: &str = "Beep: Start ";
 
 /// Shows each `start_agent` call among `entries` as the subagent card the
 /// apps draw: its title, harness and machine, how it stands now and what it
@@ -182,8 +179,9 @@ impl Reach<'_> {
 /// The child a `start_agent` entry's text names, from the JSON line it holds.
 fn started_view(text: &str) -> Option<ChildView> {
     text.lines()
-        .find(|line| line.starts_with('{'))
-        .and_then(|line| serde_json::from_str(line).ok())
+        .rev()
+        .filter(|line| line.starts_with('{'))
+        .find_map(|line| serde_json::from_str(line).ok())
 }
 
 /// A child as its parent's transcript entry writes it: the lines the apps
@@ -212,8 +210,8 @@ fn child_entry(call: &str, view: &ChildView) -> String {
     // line is its JSON result, so prompt lines may themselves contain JSON.
     let prompt = call
         .rsplit_once("\n{")
-        .and_then(|(head, _)| head.rsplit_once(" ["))
-        .and_then(|(title, _)| title.strip_prefix(STARTED))
+        .map(|(head, _)| head.rsplit_once(" [").map_or(head, |(title, _)| title))
+        .and_then(|title| title.strip_prefix(STARTED))
         .and_then(|start| start.split_once(": "))
         .map(|(_, prompt)| prompt);
     let title = title.lines().next().unwrap_or_default();

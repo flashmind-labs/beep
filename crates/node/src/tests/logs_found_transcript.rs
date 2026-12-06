@@ -565,3 +565,81 @@ fn a_saved_pi_subagent_card_shows_its_conversation() {
         entries[1].text
     );
 }
+
+#[test]
+fn saved_codex_pi_and_flsh_start_agent_calls_keep_their_child_json() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let child_json = r#"{"id":"kid-1@build-box","key":"kid-1","harness":"agy","machine":"build-box","state":"working","title":"Run audit","last_message":"","files_changed":0,"question":null,"turns":0,"tokens":0,"cost_usd":null,"error":null}"#;
+
+    let codex_path = dir.path().join("codex.jsonl");
+    let codex_lines = [
+        json!({"type": "response_item", "payload": {
+            "type": "function_call", "call_id": "c1", "name": "mcp__beep__start_agent",
+            "arguments": serde_json::to_string(&json!({"harness": "agy", "machine": "build-box", "prompt": "Run audit"})).unwrap()
+        }}),
+        json!({"type": "response_item", "payload": {
+            "type": "function_call_output", "call_id": "c1", "output": child_json
+        }}),
+    ];
+    fs::write(
+        &codex_path,
+        codex_lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .expect("codex");
+    assert_eq!(
+        codex(&codex_path).expect("codex reads")[0].text,
+        format!("Beep: Start agy agent on build-box: Run audit\n{child_json}")
+    );
+
+    let pi_path = dir.path().join("pi.jsonl");
+    let pi_lines = [
+        json!({"type": "message", "message": {"role": "assistant", "content": [{
+            "type": "toolCall", "id": "p1", "name": "mcp__beep__start_agent",
+            "arguments": {"harness": "agy", "machine": "build-box", "prompt": "Run audit"}
+        }]}}),
+        json!({"type": "message", "message": {"role": "toolResult", "toolCallId": "p1",
+            "content": [{"type": "text", "text": child_json}]}}),
+    ];
+    fs::write(
+        &pi_path,
+        pi_lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .expect("pi");
+    assert_eq!(
+        pi(&pi_path).expect("pi reads")[0].text,
+        format!("Beep: Start agy agent on build-box: Run audit\n{child_json}")
+    );
+
+    let flsh_path = dir.path().join("flsh.jsonl");
+    let flsh_lines = [
+        json!({"type": "assistant", "message": {"role": "assistant", "content": "", "toolCalls": [{
+            "id": "f1", "name": "mcp__beep__start_agent",
+            "arguments": {"harness": "agy", "machine": "build-box", "prompt": "Run audit"}
+        }]}}),
+        json!({"type": "tool", "message": {"role": "tool", "toolCallId": "f1", "content": child_json}}),
+    ];
+    fs::write(
+        &flsh_path,
+        flsh_lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .expect("flsh");
+    assert_eq!(
+        flsh(&flsh_path).expect("flsh reads")[0].text,
+        format!("Beep: Start agy agent on build-box: Run audit\n{child_json}")
+    );
+}

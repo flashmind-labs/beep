@@ -373,3 +373,30 @@ fn subsequence_alignment_prefers_newest_start_when_messages_repeat() {
         }
     );
 }
+
+#[test]
+fn saved_claude_start_agent_calls_keep_their_child_json() {
+    let child_json = r#"{"id":"kid-1@build-box","key":"kid-1","harness":"agy","machine":"build-box","state":"working","title":"Run audit","last_message":"","files_changed":0,"question":null,"turns":0,"tokens":0,"cost_usd":null,"error":null}"#;
+    let lines = [
+        serde_json::json!({"type": "assistant", "message": {"role": "assistant", "content": [{
+            "type": "tool_use", "id": "tu-1", "name": "mcp__beep__start_agent",
+            "input": {"harness": "agy", "machine": "build-box", "prompt": "Run audit"}
+        }]}}),
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": "tu-1",
+            "content": [{"type": "text", "text": child_json}]
+        }]}}),
+    ];
+    let text = lines
+        .iter()
+        .map(serde_json::Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let digest = Digest::read(&text);
+    assert_eq!(digest.entries.len(), 1);
+    assert_eq!(
+        digest.entries[0].text,
+        format!("Beep: Start agy agent on build-box: Run audit\n{child_json}")
+    );
+}

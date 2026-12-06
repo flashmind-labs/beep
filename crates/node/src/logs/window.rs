@@ -77,11 +77,37 @@ pub(crate) fn titled_call(name: &str, detail: Option<&str>) -> String {
     }
 }
 
+/// The prefix of a `start_agent` call's entry text.
+pub(crate) const STARTED_AGENT: &str = "Beep: Start ";
+
 /// Replaces an in-progress native tool call line with its completion status and output.
 pub(crate) fn finish_tool_call(text: &mut String, failed: bool, output: &str, max: usize) {
     let title = text.strip_suffix(" [in_progress]").unwrap_or(text);
     let status = if failed { "failed" } else { "completed" };
     *text = crate::text::cut(&format!("{title} [{status}]\n{output}"), max);
+}
+
+/// Appends the JSON line `start_agent` returned to a `Beep: Start ...` entry
+/// so `child_reach::show_children` can render its child card after the call
+/// leaves the live tail.
+pub(crate) fn append_started_child(text: &mut String, output: &str, max: usize) {
+    if !text.starts_with(STARTED_AGENT) {
+        return;
+    }
+    let Some(line) = output.lines().rev().map(str::trim).find(|line| {
+        line.starts_with('{')
+            && line.ends_with('}')
+            && line.contains("\"id\"")
+            && line.contains("\"harness\"")
+    }) else {
+        return;
+    };
+    if text.lines().last().is_some_and(|last| last.trim() == line) {
+        return;
+    }
+    let room = max.saturating_sub(line.len() + 1);
+    let head = crate::text::cut(text, room);
+    *text = format!("{head}\n{line}");
 }
 
 /// What the transcript shows for a compaction, as Claude Code's reader does.

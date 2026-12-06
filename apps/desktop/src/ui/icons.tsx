@@ -92,6 +92,7 @@ const ICONS = {
   timeline: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M3 6h7M14 6h7M3 12h11M6 18h14M16 3v18"/></svg>,
   expand: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>,
   collapse: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg>,
+  layers: <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3L2 8.5 12 14l10-5.5L12 3z"/><path d="M2 13l10 5.5L22 13"/><path d="M2 17.5L12 23l10-5.5"/></svg>,
 } satisfies Record<string, ReactElement>;
 
 export type IconName = keyof typeof ICONS;
