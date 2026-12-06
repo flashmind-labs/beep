@@ -40,7 +40,7 @@ impl Transcripts {
         last: usize,
         before: Option<u64>,
     ) -> TranscriptPage {
-        let history = self.listings.history(session, before).await;
+        let history = self.listings.history(session, last, before).await;
         let (native, dropped) = history.as_ref().map_or((0, 0), |h| (h.native, h.dropped));
         let live_before = before.map(|end| end.saturating_sub(native).saturating_add(dropped));
         let (mut entries, earlier, first) = self

@@ -198,5 +198,13 @@ pub(crate) struct TurnWorktrees {
 }
 
 #[cfg(test)]
+impl Live {
+    pub(in crate::agents) fn set_tail_for_test(&mut self, dropped: u64, entries: Vec<Entry>) {
+        self.dropped = dropped;
+        self.transcript = entries.into();
+    }
+}
+
+#[cfg(test)]
 #[path = "../../tests/agents_live.rs"]
 mod tests;

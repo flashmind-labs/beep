@@ -406,3 +406,98 @@ async fn a_shifted_history_page_marks_at_start_when_reaching_entry_zero() {
     assert_eq!(empty.earlier, 10);
     assert!(empty.at_start);
 }
+
+#[tokio::test]
+async fn newest_page_and_boundary_crossing_realign_drifted_history() {
+    use crate::agents::{
+        live::Live,
+        session::{History, Lined, Session, Source},
+    };
+    use beep_proto::node::agent::{Entry, Status};
+
+    let codex = tempfile::tempdir().expect("a temp folder");
+    let pi = tempfile::tempdir().expect("a temp folder");
+    let dir = codex.path().join("sessions/2026/11/02");
+    fs::create_dir_all(&dir).expect("folders");
+    fs::write(
+        dir.join(format!("rollout-2026-11-02T02-32-34-{CODEX_ID}.jsonl")),
+        codex_rollout(),
+    )
+    .expect("a rollout");
+    let agents = agents(codex.path(), pi.path());
+
+    // 6 entries on disk. History was lined up earlier at (native=2, dropped=2),
+    // then 10 more live entries dropped (more than disk wrote) leaving only the
+    // last 2 entries in the live tail. Without realigning, edge = 2 + 10 = 12
+    // is past the 6-entry file and would prepend the file's tail again.
+    let make_session = || {
+        let mut live = Live::default();
+        live.info.agent = "codex".into();
+        live.info.id = SessionId::from(CODEX_ID);
+        live.info.state.status = Status::Idle;
+        live.agent_session = Some(SessionId::from(CODEX_ID));
+        live.set_tail_for_test(
+            12,
+            vec![
+                Entry::new(EntryKind::User, "now the docs".into()),
+                Entry::new(EntryKind::Agent, "Docs updated.".into()),
+            ],
+        );
+        let stale = Lined::Found(History {
+            session: SessionId::from(CODEX_ID),
+            source: Source::Stores(SessionId::from(CODEX_ID)),
+            native: 2,
+            dropped: 2,
+            shift: 0,
+            guessed: false,
+        });
+        Session::for_transcript_test("codex", SessionId::from(CODEX_ID), live, Some(stale))
+    };
+
+    // Reading the newest page (before = None) with kept (2) < last (10) realigns
+    // and returns all 6 entries once, keeping client numbering at 12..14 for the tail.
+    let session = make_session();
+    let newest = agents.transcripts.live_transcript(&session, 10, None).await;
+    let shown: Vec<(EntryKind, &str)> = newest
+        .entries
+        .iter()
+        .map(|entry| (entry.kind, entry.text.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (EntryKind::User, "fix the retry flag"),
+            (EntryKind::Thought, "Looking at the flag"),
+            (EntryKind::Tool, "exec_command: cargo test"),
+            (EntryKind::Agent, "The flag is fixed."),
+            (EntryKind::User, "now the docs"),
+            (EntryKind::Agent, "Docs updated."),
+        ]
+    );
+    assert!(newest.at_start);
+    assert_eq!(newest.earlier, 8);
+
+    // Reading a page with before > edge (13 > 12) whose window crosses edge
+    // (13 - 4 = 9 < 12) also realigns instead of duplicating the tail.
+    let crossing_session = make_session();
+    let crossing = agents
+        .transcripts
+        .live_transcript(&crossing_session, 4, Some(13))
+        .await;
+    let shown: Vec<(EntryKind, &str)> = crossing
+        .entries
+        .iter()
+        .map(|entry| (entry.kind, entry.text.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (EntryKind::Thought, "Looking at the flag"),
+            (EntryKind::Tool, "exec_command: cargo test"),
+            (EntryKind::Agent, "The flag is fixed."),
+            (EntryKind::User, "now the docs"),
+        ]
+    );
+    assert_eq!(crossing.earlier, 9);
+    assert!(!crossing.at_start);
+}

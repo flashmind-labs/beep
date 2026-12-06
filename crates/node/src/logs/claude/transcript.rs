@@ -825,15 +825,19 @@ pub(crate) struct ReplayStart {
 
 /// Where the replay begins among `entries`: where `prefix_len` lines it up,
 /// else the earliest entry of the longest in-order subsequence of shared
-/// anchors, else at the end, as the replay is the newest of the conversation.
-/// A guess can show an entry twice or skip one where the two meet, which beats
-/// losing every older entry.
+/// anchors, else a short-tail match near the end of `entries`, else at the end,
+/// as the replay is the newest of the conversation. A guess can show an entry
+/// twice or skip one where the two meet, which beats losing every older entry.
 pub(crate) fn replay_start(entries: &[Entry], replay: &[Entry]) -> ReplayStart {
     if let Some(at) = prefix_len(entries, replay) {
         return ReplayStart { at, guessed: false };
     }
     if let Some(at) = subsequence_start(entries, replay) {
         log::debug!("the replay lined up only by shared entries at {at}");
+        return ReplayStart { at, guessed: true };
+    }
+    if let Some(at) = short_tail_start(entries, replay) {
+        log::debug!("the short replay lined up near the end at {at}");
         return ReplayStart { at, guessed: true };
     }
 
@@ -851,6 +855,19 @@ pub(crate) fn replay_start(entries: &[Entry], replay: &[Entry]) -> ReplayStart {
 
 /// The most matched native entries considered by subsequence alignment.
 const MAX_SUBSEQ_NATIVE: usize = 1024;
+/// The most native anchors that may trail a short-tail match: enough for a
+/// write the agent flushed ahead of ACP, not enough for an old match from
+/// earlier in the chat.
+const SHORT_TAIL_SLACK: usize = 2;
+
+/// Skipped tool entries at the front of `replay`, ahead of its first anchor.
+fn leading_skipped(replay: &[Entry], skipped: impl Fn(&Entry) -> bool) -> usize {
+    replay
+        .iter()
+        .take_while(|entry| skipped(entry) || anchor(entry).is_none())
+        .filter(|entry| skipped(entry))
+        .count()
+}
 
 /// When exact prefix alignment fails (for instance because extra live-only
 /// entries are interleaved in `replay`), find the earliest `entries` index
@@ -915,7 +932,52 @@ fn subsequence_start(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
     }
 
     let (matched, start) = dp[0];
-    (matched >= needed).then_some(start)
+    if matched < needed {
+        return None;
+    }
+    let leading = if dp[0] != dp[1] {
+        leading_skipped(replay, skipped)
+    } else {
+        0
+    };
+    Some(start.saturating_sub(leading))
+}
+
+/// When native history lacks tool details and a short trimmed tail keeps
+/// fewer than `MATCH_AT_LEAST` non-tool anchors, locate those anchors near
+/// the end of `entries` before falling back to entry-count subtraction.
+fn short_tail_start(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
+    let details = entries
+        .iter()
+        .any(|entry| entry.kind == EntryKind::Tool && entry.tool.is_some());
+    if details {
+        return None;
+    }
+    let skipped = |entry: &Entry| entry.kind == EntryKind::Tool;
+    let anchors: Vec<_> = replay
+        .iter()
+        .filter(|entry| !skipped(entry))
+        .filter_map(anchor)
+        .collect();
+    if anchors.is_empty() || anchors.len() >= MATCH_AT_LEAST || !replay.iter().any(skipped) {
+        return None;
+    }
+    let native: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(at, entry)| Some((at, anchor(entry)?)))
+        .collect();
+    let leading = leading_skipped(replay, skipped);
+
+    native
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(at, (index, _))| {
+            let (left, right) = lined_up_pair(&native[at..], &anchors);
+            (right == anchors.len() && at + left + SHORT_TAIL_SLACK >= native.len())
+                .then(|| index.saturating_sub(leading))
+        })
 }
 
 /// The most anchors of the replay that must match for a position to count.
@@ -949,11 +1011,7 @@ pub(crate) fn prefix_len(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
 
     // The file has the tools the replay begins with, ahead of the first entry
     // that matches: the replay begins that many entries before it.
-    let leading = replay
-        .iter()
-        .take_while(|entry| skipped(entry) || anchor(entry).is_none())
-        .filter(|entry| skipped(entry))
-        .count();
+    let leading = leading_skipped(replay, skipped);
 
     // Tools alone say nothing of where the replay is.
     if replay.iter().any(skipped) && anchors.len() < MATCH_AT_LEAST {
@@ -966,22 +1024,22 @@ pub(crate) fn prefix_len(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
         .iter()
         .enumerate()
         .filter_map(|(at, (index, _))| {
-            let matched = lined_up(&native[at..], &anchors);
+            let matched = lined_up_pair(&native[at..], &anchors).0;
             (matched >= needed.max(1)).then_some((matched, *index))
         })
         .max_by_key(|(matched, _)| *matched)
         .map(|(_, at)| at.saturating_sub(leading))
 }
 
-/// How many of `native`'s anchors line up with `replay`'s from the start.
+/// How many of `native`'s and `replay`'s anchors line up from the start.
 /// Texts of one kind in a row are compared as one run: a live session can
 /// join two replies the agent's log keeps apart (calls with nothing shown
 /// between them), or split one it keeps whole.
-fn lined_up(native: &[(usize, Anchor)], replay: &[Anchor]) -> usize {
+fn lined_up_pair(native: &[(usize, Anchor)], replay: &[Anchor]) -> (usize, usize) {
     let (mut left_at, mut right_at) = (0, 0);
 
     while let (Some((_, left)), Some(right)) = (native.get(left_at), replay.get(right_at)) {
-        let run_start = left_at;
+        let (run_left, run_right) = (left_at, right_at);
         left_at += 1;
         right_at += 1;
 
@@ -991,10 +1049,10 @@ fn lined_up(native: &[(usize, Anchor)], replay: &[Anchor]) -> usize {
             if left.matches(right) {
                 continue;
             }
-            return run_start;
+            return (run_left, run_right);
         };
         if kind != other_kind {
-            return run_start;
+            return (run_left, run_right);
         }
 
         let mut left = Run::new(text, truncated);
@@ -1010,7 +1068,7 @@ fn lined_up(native: &[(usize, Anchor)], replay: &[Anchor]) -> usize {
                 left.text.starts_with(&right.text) && right.grow(replay.get(right_at), kind)
             };
             if !grown {
-                return run_start;
+                return (run_left, run_right);
             }
             if left_shorter {
                 left_at += 1;
@@ -1035,7 +1093,7 @@ fn lined_up(native: &[(usize, Anchor)], replay: &[Anchor]) -> usize {
         }
     }
 
-    left_at
+    (left_at, right_at)
 }
 
 /// Texts of one kind in a row, joined, and whether the last was cut.

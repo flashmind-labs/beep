@@ -712,5 +712,34 @@ fn add_json_env(
 }
 
 #[cfg(test)]
+impl Session {
+    pub(in crate::agents) fn for_transcript_test(
+        agent: &str,
+        id: SessionId,
+        live: Live,
+        history: Option<Lined>,
+    ) -> Self {
+        let (orders, _) = crate::actor::channel("test-session", 1);
+        let (tx, rx) = watch::channel(live);
+        let task = tokio::spawn(std::future::pending());
+        Self {
+            id,
+            agent: agent.to_owned(),
+            orders,
+            live: rx,
+            history: Some(Arc::new(crate::AsyncMutex::new(history))),
+            kept: Arc::new(Mutex::new(Some(tx))),
+            reviewer: false,
+            assistant: false,
+            account: None,
+            processes: Processes::new(None, None),
+            _task: AbortOnDropHandle::new(task),
+            guards: Mutex::new(Vec::new()),
+            peer_messages: AtomicU32::new(0),
+        }
+    }
+}
+
+#[cfg(test)]
 #[path = "../../tests/agents_session.rs"]
 mod tests;

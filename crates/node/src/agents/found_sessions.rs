@@ -645,10 +645,15 @@ impl Listings {
     }
 
     /// How the live tail of `session` lines up with the history its agent
-    /// keeps on disk, lined up once and kept. It is lined up again only when
-    /// a page back (`before`) reaches the entries the tail dropped since, so
-    /// polling the newest page never moves it.
-    pub(super) async fn history(&self, session: &Session, before: Option<u64>) -> Option<History> {
+    /// keeps on disk, lined up once and kept. It is lined up again when entries
+    /// have dropped since and the requested page reaches into history, so
+    /// polling the live tail never moves it.
+    pub(super) async fn history(
+        &self,
+        session: &Session,
+        last: usize,
+        before: Option<u64>,
+    ) -> Option<History> {
         let mut cached = session.history.as_ref()?.lock().await;
         let (id, (dropped, kept)) = watched::read(&session.live, |live| {
             (
@@ -686,10 +691,14 @@ impl Listings {
             let gone = dropped.saturating_sub(history.dropped);
             // The edge: where the tail began when it was lined up, moved on by
             // the entries it has dropped since. Live entries the file lacks
-            // (a note, a picture line) make it drift, so a page that reaches
-            // it lines up again.
+            // (a note, a picture line) make it drift, so any read that reaches
+            // across it into history lines up again.
             let edge = history.native + gone;
-            let reaches = before.is_some_and(|at| at > history.native && at <= edge);
+            let reaches = gone > 0
+                && match before {
+                    None => kept < last,
+                    Some(at) => at > history.native && at.saturating_sub(last as u64) < edge,
+                };
             // A session that ended gave its tail up: the file is all there is.
             let emptied = kept == 0 && gone > 0;
 

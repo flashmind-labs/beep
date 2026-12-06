@@ -400,3 +400,114 @@ fn saved_claude_start_agent_calls_keep_their_child_json() {
         format!("Beep: Start agy agent on build-box: Run audit\n{child_json}")
     );
 }
+
+#[test]
+fn subsequence_alignment_subtracts_leading_skipped_tools() {
+    let tool = |title: &str| {
+        let mut entry = Entry::new(EntryKind::Tool, title.to_owned());
+        entry.tool = Some(beep_proto::AgentToolCall {
+            name: Some("Bash".into()),
+            input: Some(title.into()),
+            ..Default::default()
+        });
+        entry
+    };
+    let bare = |title: &str| Entry::new(EntryKind::Tool, title.to_owned());
+    let native = vec![
+        user("earlier"),
+        agent("ok"),
+        bare("rg a"),
+        bare("rg b"),
+        user("question"),
+        agent("answer one"),
+        agent("answer two"),
+    ];
+    let replay = vec![
+        tool("rg a"),
+        tool("rg b"),
+        user("question"),
+        agent("live-only note"),
+        agent("answer one"),
+        agent("answer two"),
+    ];
+    assert_eq!(prefix_len(&native, &replay), None);
+    assert_eq!(
+        replay_start(&native, &replay),
+        ReplayStart {
+            at: 2,
+            guessed: true,
+        }
+    );
+
+    // When the first anchor itself is live-only, do not back up across tools before it.
+    let unmatched_head = vec![
+        tool("rg a"),
+        agent("live-only head"),
+        user("question"),
+        agent("answer one"),
+        agent("answer two"),
+    ];
+    assert_eq!(
+        replay_start(&native, &unmatched_head),
+        ReplayStart {
+            at: 4,
+            guessed: true,
+        }
+    );
+}
+
+#[test]
+fn short_tool_heavy_tail_aligns_near_the_end_without_duplicating_prompt() {
+    let tool = |title: &str| {
+        let mut entry = Entry::new(EntryKind::Tool, title.to_owned());
+        entry.tool = Some(beep_proto::AgentToolCall {
+            name: Some("Bash".into()),
+            input: Some(title.into()),
+            ..Default::default()
+        });
+        entry
+    };
+    let bare = |title: &str| Entry::new(EntryKind::Tool, title.to_owned());
+    let native = vec![
+        user("yes"),
+        agent("first"),
+        user("middle one"),
+        agent("middle reply"),
+        user("middle two"),
+        agent("middle reply two"),
+        bare("rg a"),
+        bare("rg b"),
+        bare("read meta"),
+        user("what does rpc catch-up do?"),
+        bare("read input"),
+        bare("read wire"),
+    ];
+    // Fewer than MATCH_AT_LEAST non-tool anchors: prefix_len stays None, but
+    // replay_start locates the short tail near the end instead of miscounting.
+    let replay = vec![
+        tool("rg a"),
+        tool("rg b"),
+        tool("read meta"),
+        user("what does rpc catch-up do?"),
+        tool("read input"),
+    ];
+    assert_eq!(prefix_len(&native, &replay), None);
+    assert_eq!(
+        replay_start(&native, &replay),
+        ReplayStart {
+            at: 6,
+            guessed: true,
+        }
+    );
+
+    // An old repeated short prompt from turn 1 must not match when the tail
+    // has not been flushed to the native log yet.
+    let unflushed = vec![tool("rg a"), user("yes"), tool("rg b")];
+    assert_eq!(
+        replay_start(&native, &unflushed),
+        ReplayStart {
+            at: native.len() - unflushed.len(),
+            guessed: true,
+        }
+    );
+}
