@@ -34,6 +34,8 @@ fn routine(session: &Session, schedule: Schedule, due_at: u64) -> Routine {
         due_at,
         created_at: 0,
         cwd: String::new(),
+        subagent: false,
+        child: None,
     }
 }
 
@@ -142,6 +144,8 @@ async fn routines_survive_a_restart_and_a_missed_run_fires_once() {
         due_at,
         created_at: 0,
         cwd: String::new(),
+        subagent: false,
+        child: None,
     };
 
     // Two hours missed, one hour ahead, and one cancelled.
@@ -227,6 +231,8 @@ fn a_once_routine_is_dropped_when_it_runs() {
             due_at: at - 5,
             created_at: 0,
             cwd: String::new(),
+            subagent: false,
+            child: None,
         })
         .unwrap();
     drop(routines);
@@ -302,6 +308,8 @@ fn every_routine_is_listed_soonest_first_and_keeps_its_folder() {
         due_at,
         created_at: 0,
         cwd: "/srv/project".to_owned(),
+        subagent: false,
+        child: None,
     };
     routines.create(new("late", "one", 300)).unwrap();
     routines.create(new("soon", "two", 100)).unwrap();
@@ -314,4 +322,26 @@ fn every_routine_is_listed_soonest_first_and_keeps_its_folder() {
 
     assert_eq!(ids, ["soon", "mid", "late"]);
     assert!(all.iter().all(|routine| routine.cwd == "/srv/project"));
+}
+
+#[test]
+fn old_routines_load_in_chat_and_a_child_is_kept() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    std::fs::write(
+        dir.path().join("routines.json"),
+        r#"[{"id":"old","session":"held-1","agent":"fake","prompt":"again","schedule":3600,"due_at":10,"created_at":0}]"#,
+    )
+    .expect("the old file");
+    let routines = Routines::open(Some(dir.path()), crate::events::Hub::default());
+    let old = routines.all().remove(0);
+
+    assert!(!old.subagent);
+    assert_eq!(old.child, None);
+
+    routines.set_child(&old.id, SessionId::new("child-1"));
+    drop(routines);
+
+    let routines = Routines::open(Some(dir.path()), crate::events::Hub::default());
+
+    assert_eq!(routines.all()[0].child, Some(SessionId::new("child-1")));
 }

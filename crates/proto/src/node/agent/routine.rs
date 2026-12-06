@@ -21,4 +21,7 @@ pub struct RoutineView {
     /// The folder the session worked in when it made the routine.
     #[serde(default)]
     pub cwd: String,
+    /// Whether it runs in a subagent of the session.
+    #[serde(default)]
+    pub subagent: bool,
 }

@@ -4,17 +4,19 @@
 use super::{
     AgentKind, Begin,
     acp::Prompt,
-    checkout, moving,
+    checkout,
+    family::{ChildStart, Family},
+    moving,
     reopen::{OpenSession, Reopen, SavedSession},
     routines::{Routine, Schedule},
-    running::Starter,
+    running::{Starter, child_folder},
     session::{CONTINUE, Command, NODE_STOPPED, Session},
     sessions::find_session,
 };
 use crate::{logs::found::Agent, tags};
 use anyhow::{Context, Result};
 use beep_proto::SessionId;
-use beep_proto::node::agent::{SessionInfo, Status};
+use beep_proto::node::agent::{ParentLink, SessionInfo, Status};
 use beep_proto::watched;
 use chrono::{DateTime, Local};
 use std::{
@@ -429,6 +431,19 @@ fn kept_with<T: Clone>(
 /// clock does not advance, so it looks at the wall clock again this often.
 const MAX_WAIT: Duration = Duration::from_secs(15 * 60);
 
+/// What a routine tells the session that runs it. The tag is in the text: a
+/// prompt with only user parts would answer an open question of the session.
+fn routine_text(routine: &Routine) -> String {
+    format!(
+        "{}\n{}",
+        tags::context(&format!(
+            "Routine {} ({}) runs now. It is already scheduled: do not create it again.",
+            routine.id, routine.schedule
+        )),
+        routine.prompt
+    )
+}
+
 impl Starter {
     /// Sends each routine its prompt when it is due, until aborted.
     pub(crate) async fn run_routines(&self, leaving: impl Fn(&SessionId) -> bool) {
@@ -477,10 +492,19 @@ impl Starter {
 
         // A chat moving to another machine must not run here too; one in a turn
         // or on a question hears it when it is free, in its own slot.
-        if leaving(&routine.session)
-            || live
+        // A subagent routine does not wait for its chat, but for its own child.
+        let busy = |session: &SessionId| {
+            self.sessions
+                .get(session)
                 .is_some_and(|session| watched::read(&session.live, |live| live.info.state.runs()))
-        {
+        };
+        let waits = if routine.subagent {
+            routine.child.as_ref().is_some_and(busy)
+        } else {
+            live.is_some_and(|session| watched::read(&session.live, |live| live.info.state.runs()))
+        };
+
+        if leaving(&routine.session) || waits {
             self.routines.postpone(&routine.id, now);
 
             return;
@@ -499,11 +523,22 @@ impl Starter {
             return;
         }
 
-        match self.send_routine(&routine).await {
+        let sent = if routine.subagent {
+            self.send_routine_to_child(&routine).await
+        } else {
+            self.send_routine(&routine).await
+        };
+
+        match sent {
             Ok(()) if once => {
                 self.routines.fired(&routine.id, now);
             }
             Ok(()) => {}
+            // A subagent that could not start tries again soon, not next period.
+            Err(e) if routine.subagent => {
+                log::warn!("routine {} did not run: {e}", routine.id);
+                self.routines.postpone(&routine.id, now);
+            }
             Err(e) => log::warn!("routine {} did not run: {e}", routine.id),
         }
     }
@@ -512,19 +547,71 @@ impl Starter {
         let session = self
             .open_for_message(&routine.agent, &routine.session)
             .await?;
-        // The tag is in the text: a prompt with only user parts would answer
-        // an open question of the session.
-        let text = format!(
-            "{}\n{}",
-            tags::context(&format!(
-                "Routine {} ({}) runs now. It is already scheduled: do not create it again.",
-                routine.id, routine.schedule
-            )),
-            routine.prompt
-        );
         self.family
-            .order_by_user(&session, Command::Prompt(Prompt::from(text)))
+            .order_by_user(
+                &session,
+                Command::Prompt(Prompt::from(routine_text(routine))),
+            )
             .await?;
+
+        Ok(())
+    }
+
+    /// Runs `routine` in its child of the chat, which the child's end note
+    /// reports to. The chat opens first: a child under an ended parent
+    /// closes at once.
+    async fn send_routine_to_child(&self, routine: &Routine) -> Result<(), String> {
+        let parent = self
+            .open_for_message(&routine.agent, &routine.session)
+            .await?;
+        let who = self.family.who_of(&parent);
+        let text = routine_text(routine);
+
+        if let Some(id) = &routine.child {
+            // No prompt on resume: it would mark a user turn.
+            let child = self.open_for_message(&parent.agent, id).await?;
+            let linked = child
+                .info()
+                .parent
+                .is_some_and(|link| link.session == parent.link_name());
+
+            if linked {
+                return Family::tell_child(&child, text).await;
+            }
+        }
+
+        // Not a background child: those are deleted when closed.
+        let link = ParentLink {
+            background: false,
+            ..self.family.link_for(&parent, &who)?
+        };
+        let title = format!("Routine {}", routine.id);
+        let made = match child_folder(&parent, Some(&title)) {
+            Ok(made) => made,
+            Err(e) => return Err(format!("{e:#}")),
+        };
+        let cwd = made.as_ref().map_or_else(
+            || parent.info().cwd,
+            |made| made.to_string_lossy().into_owned(),
+        );
+        let start = ChildStart {
+            harness: parent.agent.clone(),
+            prompt: text,
+            cwd: Some(cwd),
+            model: parent.info().model,
+            review: None,
+            account: parent.account.clone(),
+            title: Some(title),
+            persona: None,
+        };
+        let child = self.start_child(link, start).await;
+
+        // A refused start keeps no folder: its empty folder goes.
+        if let (Err(_), Some(made)) = (&child, &made) {
+            let _ = std::fs::remove_dir(made);
+        }
+
+        self.routines.set_child(&routine.id, child?.link_name());
 
         Ok(())
     }

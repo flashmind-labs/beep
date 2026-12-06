@@ -5,12 +5,13 @@ import type { SessionRow } from "../project/projects-state.ts";
 
 /// A routine of a session, as its node pushes it. `next` is Unix seconds. A node from before
 /// the list leaves `agent` and `cwd` empty.
-export interface RoutineView { id: string; session: string; prompt: string; schedule: string; next: number; created_at: number; agent: string; cwd: string }
+export interface RoutineView { id: string; session: string; prompt: string; schedule: string; next: number; created_at: number; agent: string; cwd: string; subagent: boolean }
 
 function isRoutine(value: unknown): value is RoutineView {
   return isRecord(value) && typeof value.id === "string" && typeof value.session === "string" && typeof value.prompt === "string"
     && typeof value.schedule === "string" && typeof value.next === "number" && typeof value.created_at === "number"
-    && (value.agent === undefined || typeof value.agent === "string") && (value.cwd === undefined || typeof value.cwd === "string");
+    && (value.agent === undefined || typeof value.agent === "string") && (value.cwd === undefined || typeof value.cwd === "string")
+    && (value.subagent === undefined || typeof value.subagent === "boolean");
 }
 
 /// Reads a `routines.<session>` push: the unit `"Missing"` for no state, else
@@ -22,7 +23,7 @@ export function parseRoutines(data: unknown): RoutineView[] | null {
 
   if (!Array.isArray(listed) || !listed.every(isRoutine)) return null;
 
-  return listed.map(routine => ({ ...routine, agent: routine.agent ?? "", cwd: routine.cwd ?? "" }));
+  return listed.map(routine => ({ ...routine, agent: routine.agent ?? "", cwd: routine.cwd ?? "", subagent: routine.subagent ?? false }));
 }
 
 /// One routine of the all-routines list, with the chat it belongs to when it is known.

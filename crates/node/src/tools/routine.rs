@@ -11,7 +11,7 @@ use chrono::Local;
 use serde::Deserialize;
 use serde_json::json;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Action {
     Create,
@@ -29,6 +29,7 @@ struct RoutineArgs {
     at: Option<String>,
     #[serde(default)]
     once: bool,
+    subagent: Option<bool>,
     id: Option<String>,
 }
 
@@ -47,6 +48,9 @@ fn run(node: &Node, request: &Request) -> Result<Reply, String> {
 
     if caller.reviewer {
         return Err("A reviewer has no routines.".to_owned());
+    }
+    if args.action == Action::Create && caller.info().parent.is_some() {
+        return Err("A subagent has no routines of its own.".to_owned());
     }
     // Routines are kept by the agent's own id, which survives a restart.
     if watched::read(&caller.live, |live| live.agent_session.is_none()) {
@@ -75,6 +79,7 @@ fn run(node: &Node, request: &Request) -> Result<Reply, String> {
                 caller.info().cwd,
                 prompt.to_owned(),
                 schedule,
+                args.subagent.unwrap_or(true),
                 now,
             ))?;
         }
@@ -99,6 +104,7 @@ fn run(node: &Node, request: &Request) -> Result<Reply, String> {
                 "id": routine.id,
                 "schedule": routine.schedule.to_string(),
                 "prompt": routine.prompt,
+                "subagent": routine.subagent,
                 "next": routine.due_at,
                 "next_local": routine.next_local(),
             })

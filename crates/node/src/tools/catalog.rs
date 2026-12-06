@@ -374,6 +374,7 @@ fn beep() -> Vec<Value> {
             "cron": Desc("5-field cron in the machine's local time, such as 0 9 * * mon; create only"),
             "at": Desc("Local time such as 2026-12-05 14:30; runs once"),
             "once": Bool,
+            "subagent": Raw(json!({ "type": "boolean", "description": "Run in a subagent of this chat that reports back when done; default true. false runs it in this chat" })),
             "id": Desc("The routine to cancel"),
         }, "Schedule a prompt for this chat: create runs it every interval, at cron times or \
             once (at, or once with every or cron), on this machine while the chat lives here (it \

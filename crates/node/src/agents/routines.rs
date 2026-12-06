@@ -177,6 +177,12 @@ pub(crate) struct Routine {
     /// The folder the session worked in when it made the routine.
     #[serde(default)]
     pub cwd: String,
+    /// Whether a run happens in a child of the session instead of the session.
+    #[serde(default)]
+    pub subagent: bool,
+    /// The child a subagent routine reuses, by its link name.
+    #[serde(default)]
+    pub child: Option<SessionId>,
 }
 
 impl Routine {
@@ -187,6 +193,7 @@ impl Routine {
         cwd: String,
         prompt: String,
         schedule: Schedule,
+        subagent: bool,
         now: DateTime<Local>,
     ) -> Self {
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -200,6 +207,8 @@ impl Routine {
             due_at: schedule.next_after(now),
             schedule,
             created_at: u64::try_from(now.timestamp()).unwrap_or_default(),
+            subagent,
+            child: None,
         }
     }
 
@@ -223,6 +232,7 @@ impl From<Routine> for RoutineView {
             created_at: routine.created_at,
             agent: routine.agent,
             cwd: routine.cwd,
+            subagent: routine.subagent,
         }
     }
 }
@@ -322,6 +332,16 @@ impl Routines {
 
             Some(routine.session.clone())
         })
+    }
+
+    /// Keeps `child` as the session routine `id` runs in from now on.
+    pub(crate) fn set_child(&self, id: &RoutineId, child: SessionId) {
+        self.change(|kept| {
+            let routine = kept.iter_mut().find(|routine| routine.id == *id)?;
+            routine.child = Some(child);
+
+            Some(routine.session.clone())
+        });
     }
 
     pub(crate) fn of(&self, session: &SessionId) -> Vec<Routine> {
