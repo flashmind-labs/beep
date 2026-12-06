@@ -1,14 +1,19 @@
 //! The stream the caller follows one session on.
 
-use super::{AgentKind, Agents, Begin, acp::Prompt, live, session::Command};
+use super::{
+    AgentKind, Agents, Begin,
+    acp::Prompt,
+    live,
+    session::{Command, Session},
+};
 use anyhow::{Context, Result};
-use beep_proto::ModelId;
 use beep_proto::SessionId;
 use beep_proto::node::{
     LinkRx, LinkTx,
     agent::{self, Event, Request, SessionInfo, State, Status},
 };
 use beep_proto::watched;
+use beep_proto::{AccountName, ModelId};
 use std::sync::Arc;
 
 /// Why a request is not an order for a session.
@@ -127,71 +132,7 @@ pub async fn serve_session(
         _ => None,
     }
     .map(super::requests::warn_if_slow);
-    let session = match first {
-        first @ (Request::Attach { .. } | Request::Resume { .. }) if account.is_some() => {
-            Err(format!("StartAs holds a Start, not {first:?}"))
-        }
-        Request::Start {
-            model: Some(model), ..
-        } if !agent::valid_model(&model) => Err(format!("{model:?} is not a model name")),
-        Request::Start {
-            cwd,
-            prompt,
-            model,
-            effort,
-            fast,
-            checkout,
-            images,
-            assistant,
-            continues,
-        } => match Prompt::with_images(prompt, images) {
-            Ok(Prompt { text, images, .. }) => {
-                let earlier = continues.as_ref().and_then(|id| agents.sessions.get(id));
-                let begin = Begin {
-                    prompt: Some(text),
-                    images,
-                    model: model.map(ModelId::new),
-                    effort,
-                    fast,
-                    assistant,
-                    account,
-                    continues,
-                    ..Begin::default()
-                };
-                let started = agents
-                    .starter
-                    .start_in(&kind, cwd.as_deref(), checkout, begin)
-                    .await
-                    .map_err(|e| format!("{e:#}"));
-
-                // The chat goes on in the new session alone.
-                if let (Ok(_), Some(earlier)) = (&started, earlier) {
-                    earlier.close().await;
-                }
-
-                started
-            }
-            Err(e) => Err(e),
-        },
-        Request::Resume {
-            model: Some(model), ..
-        } if !agent::valid_model(model.as_ref()) => Err(format!("{model:?} is not a model name")),
-        Request::Resume {
-            session,
-            prompt,
-            model,
-        } => agents
-            .starter
-            .resume(&kind, &session, prompt, model)
-            .await
-            .map_err(|e| format!("{e:#}")),
-        Request::Attach { session } => match agents.sessions.get(&session) {
-            Some(found) if found.agent == kind.name => Ok(found),
-            Some(found) => Err(format!("session {session} runs {}", found.agent)),
-            None => Err(format!("there is no session {session}")),
-        },
-        other => Err(format!("expected Start, Attach or Resume, got {other:?}")),
-    };
+    let session = open_session(&agents, &kind, first, account, None).await;
     drop(slow);
     let session = match session {
         Ok(session) => session,
@@ -364,5 +305,85 @@ impl Seen {
         }
 
         events
+    }
+}
+
+/// Opens the session a stream's first request names: starts it (signed in
+/// as `account` when given, named `title` when given), takes over one
+/// started outside Beep, or attaches to a running one. Local orders
+/// (`control`) open sessions the same way.
+pub(crate) async fn open_session(
+    agents: &Agents,
+    kind: &AgentKind,
+    first: Request,
+    account: Option<AccountName>,
+    title: Option<String>,
+) -> Result<Arc<Session>, String> {
+    match first {
+        first @ (Request::Attach { .. } | Request::Resume { .. }) if account.is_some() => {
+            Err(format!("StartAs holds a Start, not {first:?}"))
+        }
+        Request::Start {
+            model: Some(model), ..
+        } if !agent::valid_model(&model) => Err(format!("{model:?} is not a model name")),
+        Request::Start {
+            cwd,
+            prompt,
+            model,
+            effort,
+            fast,
+            checkout,
+            images,
+            assistant,
+            continues,
+        } => match Prompt::with_images(prompt, images) {
+            Ok(Prompt { text, images, .. }) => {
+                let earlier = continues.as_ref().and_then(|id| agents.sessions.get(id));
+                let begin = Begin {
+                    prompt: Some(text),
+                    images,
+                    model: model.map(ModelId::new),
+                    effort,
+                    fast,
+                    assistant,
+                    account,
+                    continues,
+                    named: title.is_some(),
+                    title,
+                    ..Begin::default()
+                };
+                let started = agents
+                    .starter
+                    .start_in(kind, cwd.as_deref(), checkout, begin)
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+
+                // The chat goes on in the new session alone.
+                if let (Ok(_), Some(earlier)) = (&started, earlier) {
+                    earlier.close().await;
+                }
+
+                started
+            }
+            Err(e) => Err(e),
+        },
+        Request::Resume {
+            model: Some(model), ..
+        } if !agent::valid_model(model.as_ref()) => Err(format!("{model:?} is not a model name")),
+        Request::Resume {
+            session,
+            prompt,
+            model,
+        } => agents
+            .starter
+            .resume(kind, &session, prompt, model)
+            .await
+            .map_err(|e| format!("{e:#}")),
+        Request::Attach { session } => match agents.sessions.get(&session) {
+            Some(found) if found.agent == kind.name => Ok(found),
+            Some(found) => Err(format!("session {session} runs {}", found.agent)),
+            None => Err(format!("there is no session {session}")),
+        },
+        other => Err(format!("expected Start, Attach or Resume, got {other:?}")),
     }
 }

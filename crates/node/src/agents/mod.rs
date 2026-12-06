@@ -55,6 +55,8 @@ pub(crate) mod ci;
 #[cfg(feature = "host")]
 mod compaction;
 #[cfg(feature = "host")]
+pub(crate) mod control;
+#[cfg(feature = "host")]
 mod conversation;
 #[cfg(feature = "host")]
 mod delete;

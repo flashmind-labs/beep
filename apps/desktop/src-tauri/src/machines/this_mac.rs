@@ -133,6 +133,13 @@ impl Machine {
                         log::warn!("not taking session presence: {e:#}");
                     }
                 },
+                // `beep-node agents` drives this Mac's agents, as a local
+                // assistant does with a node's.
+                async {
+                    if let Err(e) = link::listen_agents(&dir, offers.agents.clone()).await {
+                        log::warn!("not taking agent orders: {e:#}");
+                    }
+                },
                 beep_node::track_phones(),
             );
             pending::<()>().await;
