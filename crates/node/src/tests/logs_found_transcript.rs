@@ -388,6 +388,71 @@ fn flsh_delegations_show_the_conversations_flsh_saved_even_when_they_share_a_nam
 }
 
 #[test]
+fn flsh_delegations_link_unfinished_children_and_read_child_steps() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let parent_path = dir.path().join("parent.jsonl");
+    let key = crate::logs::subagent::flsh_agent_key(WORKER_A).expect("a key");
+    let child_path = dir.path().join(crate::logs::found::flsh::file_name(&key));
+
+    // Parent spawned the subagent, with no completion notice yet.
+    let parent_lines = [
+        json!({"type": "system", "subtype": "session_metadata", "sessionId": FLSH_PARENT,
+            "metadata": {"working_dir": "/srv/laptop/app"}}),
+        json!({"type": "assistant", "sessionId": FLSH_PARENT, "message": {"role": "assistant", "content": "", "toolCalls": [{
+            "id": "call-a", "name": "delegate",
+            "arguments": {"task": "Audit parser", "name": "worker-a", "model": "provider:model"}
+        }]}}),
+        json!({"type": "tool", "sessionId": FLSH_PARENT, "message": {
+            "role": "tool", "toolCallId": "call-a",
+            "content": format!("Agent spawned: worker-a ({})", &WORKER_A.replace('-', "")[..8])
+        }}),
+    ];
+    fs::write(
+        &parent_path,
+        parent_lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .expect("parent");
+
+    let child_lines = [
+        json!({"type": "system", "subtype": "session_metadata", "sessionId": key,
+            "metadata": {"parent": FLSH_PARENT, "working_dir": "/srv/laptop/app"}}),
+        json!({"type": "user", "message": {"role": "user", "content": "Audit parser"}}),
+        json!({"type": "assistant", "message": {"role": "assistant", "content": "", "toolCalls": [{
+            "id": "c1", "name": "exec", "arguments": {"command": "cargo test"}
+        }]}}),
+        json!({"type": "tool", "message": {"role": "tool", "toolCallId": "c1", "content": "ok"}}),
+        json!({"type": "assistant", "message": {"role": "assistant", "content": "All green.", "toolCalls": []}}),
+    ];
+    fs::write(
+        &child_path,
+        child_lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .expect("child");
+
+    let entries = flsh(&parent_path).expect("reads");
+    assert_eq!(entries.len(), 1);
+    let card = &entries[0].text;
+    assert!(card.contains("[steps] 1"), "{card}");
+    assert!(card.contains("[step completed] exec: cargo test"), "{card}");
+    assert!(card.contains("[agent] worker-a"), "{card}");
+    assert!(
+        card.contains(&format!("[session] subagent:flsh:{FLSH_PARENT}:{key}")),
+        "{card}"
+    );
+    assert!(card.contains("All green."), "{card}");
+}
+
+#[test]
 fn a_finished_notice_gives_the_id_of_its_subagent() {
     assert_eq!(
         flsh_finished("Subagent unnamed (a-b) failed:\nboom"),

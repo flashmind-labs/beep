@@ -18,7 +18,7 @@ use agent_client_protocol::v1::schema::{
 };
 use beep_proto::{
     AgentToolCall,
-    node::agent::{EntryKind, Status},
+    node::agent::{Entry, EntryKind, Status},
 };
 use serde_json::{Map, Value};
 use std::{borrow::Cow, path::Path};
@@ -301,6 +301,13 @@ impl Live {
                 let Some(owner) = self.tools.get_mut(&parent) else {
                     return;
                 };
+                // A flsh subagent woken by `communicate` runs new steps under
+                // its existing card; reopen it even if the adapter did not.
+                if owner.subagent.as_ref().is_some_and(|sub| sub.flsh_agent)
+                    && owner.status != ToolCallStatus::InProgress
+                {
+                    owner.status = ToolCallStatus::InProgress;
+                }
                 tool.entry = owner.entry;
                 if !owner.steps.contains(&call.tool_call_id) {
                     owner.steps.push(call.tool_call_id.clone());
@@ -321,6 +328,17 @@ impl Live {
                     tool.entry = previous.entry;
                     tool.steps.clone_from(&previous.steps);
                     tool.steps_count = previous.steps_count;
+                    if let (Some(sub), Some(prev_sub)) = (&mut tool.subagent, &previous.subagent) {
+                        if sub.name.is_none() {
+                            sub.name.clone_from(&prev_sub.name);
+                        }
+                        if sub.model.is_none() {
+                            sub.model.clone_from(&prev_sub.model);
+                        }
+                        if sub.session.is_none() {
+                            sub.session.clone_from(&prev_sub.session);
+                        }
+                    }
                 } else if let Some(spawned) = self.take_flsh_delegate(&tool) {
                     tool.entry = spawned.entry;
                     if let (Some(sub), Some(from)) = (&mut tool.subagent, spawned.subagent) {
@@ -462,6 +480,66 @@ impl Live {
         true
     }
 
+    /// Overlays live running `flsh_agent` cards whose own entry left the tail
+    /// onto matching history-page entries read from disk.
+    pub(crate) fn overlay_flsh_cards(&self, entries: &mut [Entry]) {
+        for tool in self.tools.values() {
+            if tool.parent.is_some()
+                || tool.entry >= self.dropped
+                || !matches!(
+                    tool.shown_status(None),
+                    ToolCallStatus::Pending | ToolCallStatus::InProgress
+                )
+            {
+                continue;
+            }
+            let Some(sub) = tool.subagent.as_ref().filter(|sub| sub.flsh_agent) else {
+                continue;
+            };
+            let steps = self.steps_of(tool);
+            if let Some(session) = sub.session.as_deref()
+                && let Some(entry) = entries.iter_mut().find(|entry| {
+                    entry.kind == EntryKind::Tool
+                        && entry
+                            .text
+                            .lines()
+                            .any(|line| line.strip_prefix("[session] ") == Some(session))
+                })
+            {
+                let run = Run {
+                    session: Some(session.into()),
+                    ..Run::default()
+                };
+                entry.text = tool.entry_with(&steps, Some(&run));
+                continue;
+            }
+
+            let title = tool.own_title();
+            let first_line = title.lines().next().unwrap_or_default().trim();
+            if first_line.is_empty() {
+                continue;
+            }
+            if let Some(entry) = entries.iter_mut().find(|entry| {
+                entry.kind == EntryKind::Tool
+                    && entry.text.contains("\n[steps] ")
+                    && !entry.text.contains("\n[session] ")
+                    && entry
+                        .text
+                        .lines()
+                        .next()
+                        .is_some_and(|line| line.starts_with(first_line))
+                    && sub.name.as_deref().is_none_or(|name| {
+                        entry
+                            .text
+                            .lines()
+                            .any(|line| line.strip_prefix("[agent] ") == Some(name))
+                    })
+            }) {
+                entry.text = tool.entry_with(&steps, None);
+            }
+        }
+    }
+
     /// The calls the subagent `tool` started ran, as its entry names them.
     pub(super) fn steps_of<'a>(&'a self, tool: &'a ToolCall) -> Vec<Step<'a>> {
         tool.steps
@@ -581,6 +659,11 @@ impl Live {
         }
         if let Some(status) = fields.status {
             call.status = status;
+        } else if call.subagent.as_ref().is_some_and(|sub| sub.flsh_agent)
+            && fields.content.is_some()
+            && call.status != ToolCallStatus::InProgress
+        {
+            call.status = ToolCallStatus::InProgress;
         }
         self.mark_backgrounded(&mut call, &update.tool_call_id, update.meta.as_ref());
         self.note_folder(

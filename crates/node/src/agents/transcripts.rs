@@ -119,6 +119,11 @@ impl Transcripts {
                     .await
                 {
                     Ok(mut page) => {
+                        if session.agent == "flsh" {
+                            watched::read(&session.live, |live| {
+                                live.overlay_flsh_cards(&mut page.entries);
+                            });
+                        }
                         page.entries.extend(entries);
                         let earlier = ending_at(before, page.earlier, page.entries.len());
                         return TranscriptPage {

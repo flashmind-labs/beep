@@ -6,11 +6,11 @@ use super::{Stores, agy, codex_run};
 use crate::calls::Tool as BeepTool;
 use crate::logs::subagent::Subagent;
 use crate::logs::subagent::{
-    Conversation, Run as SubagentRun, flsh_agent_key, flsh_conversation, flsh_spawned,
+    Conversation, Run as SubagentRun, RunStep, flsh_agent_key, flsh_conversation, flsh_spawned,
 };
 use crate::logs::window::Excerpt;
 use crate::logs::window::{
-    MAX_READ, content_text, finish_tool_call, tail_lines, titled_call, window,
+    MAX_HEAD, MAX_READ, content_text, finish_tool_call, tail_lines, titled_call, window,
 };
 use crate::tags;
 use crate::text::cut;
@@ -306,6 +306,22 @@ fn codex(path: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// The most steps kept for a saved flsh subagent card; all are counted.
+const FLSH_CHILD_MAX_STEPS: usize = 60;
+/// The longest step title on a saved flsh subagent card.
+const FLSH_CHILD_MAX_STEP: usize = 120;
+/// The longest answer kept on a saved flsh subagent card.
+const FLSH_CHILD_MAX_RESULT: usize = 8 * 1024;
+
+/// A tool call's title as a saved `pi` or `flsh` transcript shows it.
+fn call_title(call: &Value) -> String {
+    let name = call["name"].as_str().unwrap_or("tool");
+    match BeepTool::of_name(name) {
+        Some(beep) => beep.title(Some(&call["arguments"])),
+        None => titled_call(name, codex_run::detail(&call["arguments"]).as_deref()),
+    }
+}
+
 /// A tool call entry for `pi` or `flsh`: a subagent card (and what it shows
 /// of the subagent) when the call starts one, else its Beep or tool title.
 fn tool_call_entry(call: &Value) -> (Option<SubagentRun>, Option<Entry>) {
@@ -321,11 +337,7 @@ fn tool_call_entry(call: &Value) -> (Option<SubagentRun>, Option<Entry>) {
         return (Some(run), Some(card));
     }
 
-    let title = match BeepTool::of_name(name) {
-        Some(beep) => beep.title(Some(&call["arguments"])),
-        None => titled_call(name, codex_run::detail(&call["arguments"]).as_deref()),
-    };
-    (None, entry(EntryKind::Tool, &title))
+    (None, entry(EntryKind::Tool, &call_title(call)))
 }
 
 /// A subagent card among a parsed transcript's entries, shown again once
@@ -347,6 +359,24 @@ impl Card {
     /// Shows its card with the conversation `link`.
     fn link(&mut self, entries: &mut [Entry], link: String) {
         self.run.session = Some(link.into());
+        if let Some(entry) = entries.get_mut(self.at) {
+            entry.text = self.run.entry().text;
+        }
+    }
+    /// Shows its card with the conversation `link` and any work read from the
+    /// child's file.
+    fn apply_flsh_child(
+        &mut self,
+        entries: &mut [Entry],
+        link: String,
+        child: Option<(usize, Vec<RunStep>, Option<String>)>,
+    ) {
+        self.run.session = Some(link.into());
+        if let Some((count, steps, result)) = child {
+            self.run.count = count;
+            self.run.steps = steps;
+            self.run.result = result;
+        }
         if let Some(entry) = entries.get_mut(self.at) {
             entry.text = self.run.entry().text;
         }
@@ -500,7 +530,7 @@ fn flsh(path: &Path) -> io::Result<Vec<Entry>> {
                             card: Card::new(&entries, run),
                             call: call.to_owned(),
                             short: None,
-                            linked: false,
+                            child: None,
                         }
                     }));
                     entries.extend(made);
@@ -522,29 +552,172 @@ fn flsh(path: &Path) -> io::Result<Vec<Entry>> {
                 let Some(key) = flsh_agent_key(uuid) else {
                     continue;
                 };
-                let saved = path
+                let child_path = path
                     .parent()
-                    .is_some_and(|dir| dir.join(super::flsh::file_name(&key)).is_file());
+                    .map(|dir| dir.join(super::flsh::file_name(&key)))
+                    .filter(|file| file.is_file());
                 let link = flsh_conversation((session, uuid));
 
-                if let Some(link) = link.filter(|_| saved)
+                if let Some((link, child_path)) = link.zip(child_path)
                     && let Some(one) = delegations.iter_mut().find(|one| {
-                        !one.linked
+                        one.child.is_none()
                             && one
                                 .short
                                 .as_deref()
                                 .is_some_and(|short| simple.to_ascii_lowercase().starts_with(short))
                     })
                 {
-                    one.linked = true;
-                    one.card.link(&mut entries, link);
+                    one.child = Some((link, child_path));
                 }
             }
             _ => {}
         }
     }
 
+    if !session.is_empty()
+        && delegations
+            .iter()
+            .any(|one| one.child.is_none() && one.short.is_some())
+        && let Some(dir) = path.parent()
+    {
+        let mut claimed: HashSet<PathBuf> = delegations
+            .iter()
+            .filter_map(|one| Some(one.child.as_ref()?.1.clone()))
+            .collect();
+        let siblings = flsh_children_in_dir(dir, session);
+
+        for one in &mut delegations {
+            if one.child.is_some() {
+                continue;
+            }
+            let Some(short) = one.short.as_deref() else {
+                continue;
+            };
+            let Some((agent, child_path)) = siblings.iter().find(|(agent, file)| {
+                !claimed.contains(file)
+                    && agent
+                        .strip_prefix("agent_")
+                        .is_some_and(|hex| hex.to_ascii_lowercase().starts_with(short))
+            }) else {
+                continue;
+            };
+            let link = Conversation::Flsh {
+                parent: session,
+                agent,
+            }
+            .to_string();
+            if Conversation::try_from(link.as_str()).is_ok() {
+                claimed.insert(child_path.clone());
+                one.child = Some((link, child_path.clone()));
+            }
+        }
+    }
+
+    for mut one in delegations {
+        if let Some((link, child_path)) = one.child {
+            let child = read_flsh_child(&child_path).ok();
+            one.card.apply_flsh_child(&mut entries, link, child);
+        }
+    }
+
     Ok(entries)
+}
+
+/// Child session files in `dir` whose header names `parent`, as `(sessionId, path)`.
+fn flsh_children_in_dir(dir: &Path, parent: &str) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") || !path.is_file() {
+            continue;
+        }
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        let mut first = String::new();
+        if BufReader::new(file.take(MAX_HEAD))
+            .read_line(&mut first)
+            .is_err()
+        {
+            continue;
+        }
+        let Ok(header) = serde_json::from_str::<Value>(&first) else {
+            continue;
+        };
+        if header["subtype"] != "session_metadata"
+            || header["metadata"]["parent"].as_str() != Some(parent)
+        {
+            continue;
+        }
+        if let Some(id) = header["sessionId"]
+            .as_str()
+            .filter(|id| id.starts_with("agent_"))
+        {
+            found.push((id.to_owned(), path));
+        }
+    }
+
+    found
+}
+
+/// The tool steps and last answer recorded in a flsh subagent's own JSONL file.
+fn read_flsh_child(path: &Path) -> io::Result<(usize, Vec<RunStep>, Option<String>)> {
+    let values: Vec<Value> = lines(path)?.collect();
+    let undone = flsh_undone(&values);
+    let mut count = 0usize;
+    let mut dropped = 0usize;
+    let mut steps: Vec<RunStep> = Vec::new();
+    let mut calls: HashMap<String, usize> = HashMap::new();
+    let mut result: Option<String> = None;
+
+    for (number, value) in values.iter().enumerate() {
+        if undone.contains(&number) {
+            continue;
+        }
+
+        let message = &value["message"];
+        match value["type"].as_str() {
+            Some("user") => result = None,
+            Some("assistant") => {
+                let content = message["content"].as_str().unwrap_or_default().trim();
+                if !content.is_empty() {
+                    result = Some(cut(content, FLSH_CHILD_MAX_RESULT));
+                }
+
+                for call in message["toolCalls"].as_array().into_iter().flatten() {
+                    let at = count;
+                    count += 1;
+                    if let Some(id) = call["id"].as_str() {
+                        calls.insert(id.to_owned(), at);
+                    }
+                    steps.push(RunStep {
+                        title: cut(&call_title(call), FLSH_CHILD_MAX_STEP),
+                        done: false,
+                    });
+                    if steps.len() > FLSH_CHILD_MAX_STEPS {
+                        steps.remove(0);
+                        dropped += 1;
+                    }
+                }
+            }
+            Some("tool") => {
+                if let Some(id) = message["toolCallId"].as_str()
+                    && let Some(&at) = calls.get(id)
+                    && let Some(index) = at.checked_sub(dropped)
+                    && let Some(step) = steps.get_mut(index)
+                {
+                    step.done = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok((count, steps, result))
 }
 
 /// A `delegate` call and what flsh said of the agent it started.
@@ -553,7 +726,8 @@ struct Delegation {
     call: String,
     /// The first 8 characters of the agent's id.
     short: Option<String>,
-    linked: bool,
+    /// Matched child conversation id and file path on disk, once found.
+    child: Option<(String, PathBuf)>,
 }
 
 /// The id of the subagent a finished-notice to its parent names:

@@ -2199,6 +2199,110 @@ fn an_orphan_subagent_call_never_leaks_into_the_parent_transcript() {
     );
 }
 
+#[test]
+fn a_completed_flsh_subagent_survives_pruning_reopens_on_followup_and_overlays_history() {
+    let uuid = "5f1c8a2e-7b3d-4e6f-9a0b-1c2d3e4f5a6b";
+    let parent = "session_0b1c2d3e00004000800001234567890a";
+    let session = format!("subagent:flsh:{parent}:agent_5f1c8a2e7b3d4e6f9a0b1c2d3e4f5a6b");
+    let mut live = Live::new(
+        SessionInfo {
+            agent: "flsh".into(),
+            ..SessionInfo::default()
+        },
+        Arc::default(),
+        Arc::default(),
+    );
+    live.agent_session = Some(parent.into());
+    live.prompted("Run worker");
+
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "delegate-1",
+        "title": "delegate: Delegating: Check parser\nName: parser-worker\nModel: provider:model",
+        "status": "in_progress"
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "delegate-1",
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "Agent spawned: parser-worker (5f1c8a2e)"}}]
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": format!("flsh-agent:{uuid}"),
+        "name": "flsh_agent", "title": "Check parser", "status": "in_progress",
+        "rawInput": {"flshAgent": true, "name": uuid, "model": "provider:model"}
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": format!("flsh-agent:{uuid}:step-1"),
+        "title": "exec: cargo check", "status": "completed",
+        "_meta": {"flsh": {"parentToolUseId": format!("flsh-agent:{uuid}")}}
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": format!("flsh-agent:{uuid}"),
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "First pass done."}}]
+    })));
+    assert_eq!(live.info.state.subagents, 0);
+
+    // Push the completed subagent past the 50-entry live tail so `prune_tools` runs.
+    for i in 0..60 {
+        live.prompted(&format!("turn {i}"));
+        live.apply(&said("ok"));
+    }
+    assert!(live.dropped > 1);
+    assert!(
+        live.tools
+            .contains_key(&ToolCallId::new(format!("flsh-agent:{uuid}")))
+    );
+
+    // A follow-up step from `communicate` (even without a reopened `flsh_agent`
+    // tool call) reopens the card, increments steps, and never leaks to the tail.
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": format!("flsh-agent:{uuid}:step-2"),
+        "title": "exec: cargo test", "status": "in_progress",
+        "_meta": {"flsh": {"parentToolUseId": format!("flsh-agent:{uuid}")}}
+    })));
+    assert_eq!(live.info.state.subagents, 1);
+
+    // Reopening via `flsh_agent` ToolCall preserves its name, steps, and entry slot.
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": format!("flsh-agent:{uuid}"),
+        "name": "flsh_agent", "title": "Check parser", "status": "in_progress",
+        "rawInput": {"flshAgent": true, "name": uuid, "model": "provider:model"}
+    })));
+    assert_eq!(live.info.state.subagents, 1);
+
+    // Overlaying onto a history page replaces the static on-disk card with live state.
+    let mut history = vec![beep_proto::node::agent::Entry::new(
+        EntryKind::Tool,
+        format!(
+            "Check parser [completed]\n[steps] 1\n[agent] parser-worker\n[session] {session}\n[model] provider:model"
+        ),
+    )];
+    live.overlay_flsh_cards(&mut history);
+    assert!(
+        history[0].text.starts_with("Check parser [in_progress]"),
+        "{}",
+        history[0].text
+    );
+    assert!(history[0].text.contains("[steps] 2"), "{}", history[0].text);
+    assert!(
+        history[0]
+            .text
+            .contains("[step in_progress] exec: cargo test"),
+        "{}",
+        history[0].text
+    );
+    assert!(
+        history[0].text.contains("[agent] parser-worker"),
+        "{}",
+        history[0].text
+    );
+    assert!(
+        history[0].text.contains(&format!("[session] {session}")),
+        "{}",
+        history[0].text
+    );
+}
+
 /// The next finished turn, taken as a stream does: read, then sent.
 async fn next_turn(
     turns: &crate::agents::alerts::Follow<'_, beep_proto::node::usage::TurnUsage>,

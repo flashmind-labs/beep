@@ -592,6 +592,10 @@ impl Live {
             tool.parent.is_some()
                 || tool.entry >= dropped
                 || turn.is_some_and(|start| tool.entry > start)
+                || tool
+                    .subagent
+                    .as_ref()
+                    .is_some_and(|sub| sub.flsh_agent || sub.flsh_delegate)
                 || matches!(
                     tool.shown_status(None),
                     ToolCallStatus::Pending | ToolCallStatus::InProgress
