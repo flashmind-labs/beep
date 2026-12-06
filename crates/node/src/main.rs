@@ -129,6 +129,15 @@ enum Command {
     #[cfg(unix)]
     #[command(hide = true)]
     PtyHost,
+    /// Lists, starts, messages and stops this machine's coding agents.
+    ///
+    /// For local programs such as a voice assistant: each command hands one
+    /// order to the node running from `--dir` over its control socket, which
+    /// only this user can open, and prints the node's JSON answer.
+    Agents {
+        #[command(subcommand)]
+        action: AgentsAction,
+    },
     /// Lists the Claude Code sessions started outside Beep.
     Sessions {
         #[arg(long, default_value_t = 20)]
@@ -185,6 +194,145 @@ enum Command {
     },
     /// Prints the version.
     Version,
+}
+
+#[derive(Subcommand)]
+enum AgentsAction {
+    /// This machine's sessions, with their state and last message.
+    List,
+    /// The coding agents this machine can start.
+    Harnesses,
+    /// The models a coding agent offers, with their thinking levels.
+    Models {
+        #[arg(default_value = "claude")]
+        harness: String,
+    },
+    /// The named accounts of each coding agent (Settings, Agent accounts).
+    Accounts,
+    /// How much of each agent account's plan limits is used.
+    Plans,
+    /// Sessions started outside Beep, newest first; `resume` takes one over.
+    External {
+        #[arg(long, default_value = "claude")]
+        harness: String,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// Starts a session on a prompt.
+    Start {
+        /// The prompt; `-` reads it from stdin.
+        prompt: String,
+        /// The coding agent, as `harnesses` names it.
+        #[arg(long, default_value = "claude")]
+        harness: String,
+        /// The folder it works in; home when not given.
+        #[arg(long)]
+        cwd: Option<String>,
+        /// A model id, as `models` lists it.
+        #[arg(long)]
+        model: Option<String>,
+        /// The thinking level, as `models` lists it (`low`, `high`...).
+        #[arg(long)]
+        effort: Option<String>,
+        /// A short name for it, which the user sees.
+        #[arg(long)]
+        title: Option<String>,
+        /// A named account from `accounts`; the default one when absent.
+        #[arg(long)]
+        account: Option<String>,
+        /// Starts on a new branch of the checkout, named from the prompt.
+        #[arg(long, conflicts_with = "worktree")]
+        branch: bool,
+        /// Starts in a new worktree of the checkout (`--worktree` alone
+        /// names its branch from the prompt).
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        worktree: Option<String>,
+        /// A session of this machine it carries on, such as one on another
+        /// coding agent: it reads that transcript first.
+        #[arg(long)]
+        continues: Option<String>,
+        /// Answers once the first turn ends or the agent asks, waiting at
+        /// most this many seconds.
+        #[arg(long)]
+        wait: Option<u64>,
+    },
+    /// Takes over a session started outside Beep (its id from `external`),
+    /// or goes on with one of this machine's that ended.
+    Resume {
+        session: String,
+        #[arg(long, default_value = "claude")]
+        harness: String,
+        /// A message to go on with; `-` reads it from stdin.
+        #[arg(long)]
+        prompt: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        wait: Option<u64>,
+    },
+    /// Sends a message to a session, reopening it when it ended.
+    Send {
+        session: String,
+        /// The message; `-` reads it from stdin.
+        text: String,
+        /// Reaches the running turn once its current tool call ends,
+        /// instead of waiting for the turn to finish.
+        #[arg(long)]
+        steer: bool,
+        /// Answers once the turn this message starts ends or the agent
+        /// asks, waiting at most this many seconds.
+        #[arg(long)]
+        wait: Option<u64>,
+    },
+    /// Answers a session's open question with one of its options (id,
+    /// number or name); other text declines it and goes as the next prompt.
+    Answer {
+        session: String,
+        /// The question's id, as `status` shows it.
+        question: u32,
+        reply: String,
+    },
+    /// Stops a session's running turn; the session stays open.
+    Cancel {
+        session: String,
+        /// Also stops its background commands, subagents and the agents it
+        /// started.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Switches a session's model or thinking level from its next turn.
+    Configure {
+        session: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+    },
+    /// Switches a session to one of the modes `status` lists.
+    Mode { session: String, mode: String },
+    /// One session's state and last message.
+    Status { session: String },
+    /// The last entries of a session's conversation, also of one started
+    /// outside Beep.
+    Messages {
+        session: String,
+        #[arg(long)]
+        last: Option<u32>,
+        /// Includes the agent's thoughts.
+        #[arg(long)]
+        thoughts: bool,
+    },
+    /// Waits until a session is not working: its turn ended, it asks
+    /// something or it ended.
+    Wait {
+        session: String,
+        /// Gives up after this many seconds, answering with
+        /// `"timed_out": true`.
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
+    /// Ends a session.
+    Stop { session: String },
 }
 
 #[derive(Subcommand)]
@@ -506,6 +654,15 @@ async fn run() -> Result<()> {
             hooks::forward(&dir).await;
             Ok(())
         }
+        Command::Agents { action } => {
+            let order = agents_order(action)?;
+            let answer = peers::agents(&dir, &order).await?;
+            println!("{answer}");
+            if answer.starts_with("{\"error\"") {
+                process::exit(1);
+            }
+            Ok(())
+        }
         Command::Sessions { limit } => {
             for session in Agents::new(Parts {
                 occupancy: beep_node::occupancy::Occupancy::new(),
@@ -584,4 +741,107 @@ async fn run() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// `text`, or stdin when it is `-`, which keeps long prompts out of process
+/// listings.
+fn text_or_stdin(text: String) -> Result<String> {
+    if text != "-" {
+        return Ok(text);
+    }
+    let mut read = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut read).context("reading stdin")?;
+
+    Ok(read)
+}
+
+/// The JSON order `action` stands for (`agents::control::Order`).
+fn agents_order(action: AgentsAction) -> Result<serde_json::Value> {
+    use serde_json::json;
+
+    Ok(match action {
+        AgentsAction::List => json!({ "op": "list" }),
+        AgentsAction::Harnesses => json!({ "op": "harnesses" }),
+        AgentsAction::Models { harness } => json!({ "op": "models", "harness": harness }),
+        AgentsAction::Accounts => json!({ "op": "accounts" }),
+        AgentsAction::Plans => json!({ "op": "plans" }),
+        AgentsAction::External { harness, limit } => {
+            json!({ "op": "external", "harness": harness, "limit": limit })
+        }
+        AgentsAction::Start {
+            prompt,
+            harness,
+            cwd,
+            model,
+            effort,
+            title,
+            account,
+            branch,
+            worktree,
+            continues,
+            wait,
+        } => {
+            let checkout = match (branch, worktree) {
+                (true, _) => Some(json!({ "new_branch": { "base": null } })),
+                (false, Some(name)) if name.is_empty() => {
+                    Some(json!({ "new_worktree": { "base": null } }))
+                }
+                (false, Some(name)) => {
+                    Some(json!({ "named_worktree": { "base": null, "branch": name } }))
+                }
+                (false, None) => None,
+            };
+            json!({
+                "op": "start", "harness": harness, "prompt": text_or_stdin(prompt)?,
+                "cwd": cwd, "model": model, "effort": effort, "title": title,
+                "account": account, "checkout": checkout, "continues": continues,
+                "wait": wait,
+            })
+        }
+        AgentsAction::Resume {
+            session,
+            harness,
+            prompt,
+            model,
+            wait,
+        } => json!({
+            "op": "resume", "harness": harness, "session": session,
+            "prompt": prompt.map(text_or_stdin).transpose()?, "model": model, "wait": wait,
+        }),
+        AgentsAction::Send {
+            session,
+            text,
+            steer,
+            wait,
+        } => json!({
+            "op": "send", "session": session, "text": text_or_stdin(text)?,
+            "steer": steer, "wait": wait,
+        }),
+        AgentsAction::Answer {
+            session,
+            question,
+            reply,
+        } => json!({ "op": "answer", "session": session, "question": question, "reply": reply }),
+        AgentsAction::Cancel { session, all } => {
+            json!({ "op": "cancel", "session": session, "all": all })
+        }
+        AgentsAction::Configure {
+            session,
+            model,
+            effort,
+        } => json!({ "op": "configure", "session": session, "model": model, "effort": effort }),
+        AgentsAction::Mode { session, mode } => {
+            json!({ "op": "mode", "session": session, "mode": mode })
+        }
+        AgentsAction::Status { session } => json!({ "op": "status", "session": session }),
+        AgentsAction::Messages {
+            session,
+            last,
+            thoughts,
+        } => json!({ "op": "messages", "session": session, "last": last, "thoughts": thoughts }),
+        AgentsAction::Wait { session, timeout } => {
+            json!({ "op": "wait", "session": session, "timeout": timeout })
+        }
+        AgentsAction::Stop { session } => json!({ "op": "stop", "session": session }),
+    })
 }
