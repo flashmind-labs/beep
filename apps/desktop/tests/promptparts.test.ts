@@ -18,6 +18,14 @@ test("a child's note is a part of its own", () => {
   ]);
 });
 
+test("Beep's context is read in its current and its old tag", () => {
+  assert.deepEqual(promptParts("<system-reminder>\nRules\n</system-reminder>\nhi\n<beep-context>Old</beep-context>"), [
+    { kind: "context", text: "Rules" },
+    { kind: "user", text: "hi" },
+    { kind: "context", text: "Old" },
+  ]);
+});
+
 test("untagged text is the user's", () => {
   assert.deepEqual(promptParts("a <b> c <beep-contextual>"), [{ kind: "user", text: "a <b> c <beep-contextual>" }]);
 });

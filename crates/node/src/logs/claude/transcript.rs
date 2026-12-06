@@ -1217,7 +1217,7 @@ impl Anchor {
 fn anchor(entry: &Entry) -> Option<Anchor> {
     match entry.kind {
         EntryKind::User
-            if entry.text.starts_with("<beep-context>")
+            if entry.text.starts_with('<')
                 && tags::parts(&entry.text)
                     .iter()
                     .all(|part| matches!(part, Part::Context(_))) =>

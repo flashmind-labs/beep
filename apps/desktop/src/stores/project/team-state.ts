@@ -147,7 +147,7 @@ export function askWorkPrompt(login: string, ask: { id: string; text: string }) 
 }
 
 /// The tags Beep writes into an agent's prompt (`agents/tags.rs`).
-const BEEP_TAG = /<(?=\s*\/?\s*(?:beep-context|from-session|beep-child|cross-session-message|agent-message))/gi;
+const BEEP_TAG = /<(?=\s*\/?\s*(?:system-reminder|beep-context|from-session|beep-child|cross-session-message|agent-message))/gi;
 
 /// `login`'s ask `text` as a teammate's message reaches an agent: in its
 /// own tag, which no tag in the text can close (`from_teammate`).

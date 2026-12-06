@@ -1,5 +1,5 @@
 // A prompt entry split as the node tags it (crates/node/src/agents/tags.rs):
-// what Beep told the agent in <beep-context>, what another session sent in
+// what Beep told the agent in <system-reminder> (<beep-context> before), what another session sent in
 // <from-session id=".." name="..">, what a child it started came to in
 // <beep-child id=".." name=".." state="finished|asking">, and the user's own
 // words around them. Claude Code's own messages from another session
@@ -12,7 +12,7 @@ export type PromptPart =
   | { kind: "session"; id: string; name: string; text: string }
   | { kind: "child"; id: string; name: string; state: string; text: string };
 
-const OPEN = /<(beep-context|from-session|beep-child|cross-session-message|agent-message)([ >])/g;
+const OPEN = /<(system-reminder|beep-context|from-session|beep-child|cross-session-message|agent-message)([ >])/g;
 
 const unescape = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
@@ -40,7 +40,7 @@ export function promptParts(text: string): PromptPart[] {
     const end = body.indexOf(close);
     const inner = (end < 0 ? body : body.slice(0, end)).trim();
     rest = end < 0 ? "" : body.slice(end + close.length);
-    parts.push(tag === "beep-context"
+    parts.push(tag === "system-reminder" || tag === "beep-context"
       ? { kind: "context", text: inner }
       : tag === "beep-child"
         ? { kind: "child", id: attribute(head, "id"), name: attribute(head, "name"), state: attribute(head, "state"), text: inner }
@@ -53,7 +53,7 @@ export function promptParts(text: string): PromptPart[] {
 // Some imported session titles were taken from the first tagged prompt.
 export function sessionMessageTitle(name: string): string {
   const title = name.trim();
-  if (!/^<(from-session|beep-child|beep-context)([ >]|$)/.test(title)) return title;
+  if (!/^<(from-session|beep-child|system-reminder|beep-context)([ >]|$)/.test(title)) return title;
 
   const part = promptParts(title)[0];
   if (part?.kind === "session" || part?.kind === "child") {

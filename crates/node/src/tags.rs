@@ -1,7 +1,8 @@
 //! The tags Beep wraps its own words in when it writes into an agent's
-//! prompt, as Claude Code wraps its `<system-reminder>`s: what Beep tells the
-//! agent (its brief) in `<beep-context>`, and
-//! what another session sends in `<from-session id=".." name="..">`, and what
+//! prompt: what Beep tells the agent (its brief and the user's standing
+//! rules) in `<system-reminder>`, as Claude Code wraps its own, so agents
+//! that title a chat after its first message skip it, and what another
+//! session sends in `<from-session id=".." name="..">`, and what
 //! a child said or asks in `<beep-child id=".." name=".." state="..">`. A log
 //! keeps them in a user entry's text and the apps draw each part apart from
 //! the user's own words.
@@ -28,7 +29,9 @@ pub(crate) fn after_interruption(text: &str) -> Option<&str> {
     .find_map(|notice| text.strip_prefix(notice))
 }
 
-const CONTEXT: &str = "beep-context";
+const CONTEXT: &str = "system-reminder";
+/// What Beep wrapped its context in before `CONTEXT`.
+const OLD_CONTEXT: &str = "beep-context";
 const FROM_SESSION: &str = "from-session";
 const CHILD: &str = "beep-child";
 /// What another Claude Code session sends with its own `SendMessage`, and
@@ -104,7 +107,15 @@ pub(crate) fn from_session(id: &str, name: &str, text: &str) -> String {
 #[cfg(feature = "host")]
 pub(crate) fn from_teammate(id: &str, name: &str, text: &str) -> String {
     static TAG: LazyLock<Regex> = LazyLock::new(|| {
-        let names = [CONTEXT, FROM_SESSION, CHILD, CLAUDE_SESSION, CLAUDE_AGENT].join("|");
+        let names = [
+            CONTEXT,
+            OLD_CONTEXT,
+            FROM_SESSION,
+            CHILD,
+            CLAUDE_SESSION,
+            CLAUDE_AGENT,
+        ]
+        .join("|");
         Regex::new(&format!(r"(?i)<(\s*/?\s*(?:{names}))")).expect("a valid pattern")
     });
 
@@ -128,10 +139,17 @@ pub fn parts(text: &str) -> Vec<Part<'_>> {
     let mut rest = text;
 
     loop {
-        let next = [CONTEXT, FROM_SESSION, CHILD, CLAUDE_SESSION, CLAUDE_AGENT]
-            .into_iter()
-            .filter_map(|tag| open_at(rest, tag).map(|at| (at, tag)))
-            .min_by_key(|(at, _)| *at);
+        let next = [
+            CONTEXT,
+            OLD_CONTEXT,
+            FROM_SESSION,
+            CHILD,
+            CLAUDE_SESSION,
+            CLAUDE_AGENT,
+        ]
+        .into_iter()
+        .filter_map(|tag| open_at(rest, tag).map(|at| (at, tag)))
+        .min_by_key(|(at, _)| *at);
         let Some((at, tag)) = next else {
             push_user(&mut parts, rest);
             return parts;
@@ -151,7 +169,7 @@ pub fn parts(text: &str) -> Vec<Part<'_>> {
         };
         let inner = inner.trim();
         parts.push(match tag {
-            CONTEXT => Part::Context(inner),
+            CONTEXT | OLD_CONTEXT => Part::Context(inner),
             CHILD => Part::Child {
                 id: attribute(head, "id"),
                 name: attribute(head, "name"),

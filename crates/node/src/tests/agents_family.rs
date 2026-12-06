@@ -1021,7 +1021,7 @@ async fn a_thread_started_as_a_persona_hears_its_instructions_and_keeps_its_name
         .find(|line| line.contains("session/prompt"))
         .expect("the child was prompted");
     assert!(prompt.contains("Cite every source you read."), "{prompt}");
-    assert!(prompt.contains("beep-context"), "{prompt}");
+    assert!(prompt.contains("<system-reminder>"), "{prompt}");
 
     // Kept over a restart.
     let noted = serde_json::to_string(&rig.agents.reopen.open_sessions()).expect("the note writes");

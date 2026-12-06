@@ -59,6 +59,20 @@ fn own_words_leave_out_the_context_and_other_sessions() {
 }
 
 #[test]
+fn context_is_written_as_a_system_reminder_and_read_in_either_tag() {
+    assert!(context("Rules").starts_with("<system-reminder>\n"));
+    let text = format!("{}\nhi\n<beep-context>Old</beep-context>", context("Rules"));
+    assert_eq!(
+        parts(&text),
+        [
+            Part::Context("Rules"),
+            Part::User("hi"),
+            Part::Context("Old")
+        ]
+    );
+}
+
+#[test]
 fn untagged_text_is_the_users() {
     assert_eq!(parts("a <b> c"), [Part::User("a <b> c")]);
     assert_eq!(said("<beep-contextual> hi"), "<beep-contextual> hi");
