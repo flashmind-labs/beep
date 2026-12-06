@@ -73,6 +73,13 @@ fn context_is_written_as_a_system_reminder_and_read_in_either_tag() {
 }
 
 #[test]
+fn an_unclosed_system_reminder_is_the_users() {
+    let text = "Hermes skips <system-reminder> tags, so it works";
+    assert_eq!(parts(text), [Part::User(text)]);
+    assert_eq!(said(text), text);
+}
+
+#[test]
 fn untagged_text_is_the_users() {
     assert_eq!(parts("a <b> c"), [Part::User("a <b> c")]);
     assert_eq!(said("<beep-contextual> hi"), "<beep-contextual> hi");

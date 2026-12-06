@@ -28,7 +28,9 @@ export function promptParts(text: string): PromptPart[] {
 
   for (;;) {
     OPEN.lastIndex = 0;
-    const m = OPEN.exec(rest);
+    let m = OPEN.exec(rest);
+    // Users write about <system-reminder> too: only a closed one is Beep's.
+    while (m?.[1] === "system-reminder" && !rest.includes("</system-reminder>", m.index)) m = OPEN.exec(rest);
     if (!m) { user(rest); return parts; }
     user(rest.slice(0, m.index));
     const tag = m[1];

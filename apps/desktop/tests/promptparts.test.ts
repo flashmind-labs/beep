@@ -26,6 +26,11 @@ test("Beep's context is read in its current and its old tag", () => {
   ]);
 });
 
+test("an unclosed system-reminder is the user's", () => {
+  const text = "Hermes skips <system-reminder> tags, so it works";
+  assert.deepEqual(promptParts(text), [{ kind: "user", text }]);
+});
+
 test("untagged text is the user's", () => {
   assert.deepEqual(promptParts("a <b> c <beep-contextual>"), [{ kind: "user", text: "a <b> c <beep-contextual>" }]);
 });

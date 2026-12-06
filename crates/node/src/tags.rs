@@ -30,6 +30,7 @@ pub(crate) fn after_interruption(text: &str) -> Option<&str> {
 }
 
 const CONTEXT: &str = "system-reminder";
+const CONTEXT_CLOSE: &str = "</system-reminder>";
 /// What Beep wrapped its context in before `CONTEXT`.
 const OLD_CONTEXT: &str = "beep-context";
 const FROM_SESSION: &str = "from-session";
@@ -149,6 +150,8 @@ pub fn parts(text: &str) -> Vec<Part<'_>> {
         ]
         .into_iter()
         .filter_map(|tag| open_at(rest, tag).map(|at| (at, tag)))
+        // Users write about `<system-reminder>` too: only a closed one is Beep's.
+        .filter(|&(at, tag)| tag != CONTEXT || rest[at..].contains(CONTEXT_CLOSE))
         .min_by_key(|(at, _)| *at);
         let Some((at, tag)) = next else {
             push_user(&mut parts, rest);
