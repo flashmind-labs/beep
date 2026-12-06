@@ -7,6 +7,12 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.6] - 2026-12-06
+
+### Changed
+
+- Per-model rules in `flsh` and `pi` settings on desktop and phone now use a searchable model dropdown populated from the harness catalog (plus OpenRouter vendor wildcards and custom entry).
+
 ## [0.11.5] - 2026-12-06
 
 ### Added
