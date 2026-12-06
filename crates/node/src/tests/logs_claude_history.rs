@@ -500,13 +500,44 @@ fn short_tool_heavy_tail_aligns_near_the_end_without_duplicating_prompt() {
         }
     );
 
-    // An old repeated short prompt from turn 1 must not match when the tail
-    // has not been flushed to the native log yet.
-    let unflushed = vec![tool("rg a"), user("yes"), tool("rg b")];
+    // An old repeated short prompt must not match when an agent reply or newer
+    // prompt follows it on disk, even only one turn earlier.
+    let recent_turn = vec![
+        user("earlier"),
+        agent("done"),
+        bare("rg a"),
+        user("yes"),
+        agent("ok"),
+        bare("read a"),
+        bare("read b"),
+    ];
+    let unflushed = vec![tool("read a"), tool("read b"), user("yes")];
     assert_eq!(
-        replay_start(&native, &unflushed),
+        replay_start(&recent_turn, &unflushed),
         ReplayStart {
-            at: native.len() - unflushed.len(),
+            at: recent_turn.len() - unflushed.len(),
+            guessed: true,
+        }
+    );
+
+    // An in-flight thought flushed ahead of ACP still allows the short-tail match.
+    let with_trailing_thought = vec![
+        user("earlier"),
+        agent("done"),
+        bare("rg a"),
+        user("what does rpc catch-up do?"),
+        thought("checking block fetch"),
+        bare("read input"),
+    ];
+    let replay_before_thought = vec![
+        tool("rg a"),
+        user("what does rpc catch-up do?"),
+        tool("read input"),
+    ];
+    assert_eq!(
+        replay_start(&with_trailing_thought, &replay_before_thought),
+        ReplayStart {
+            at: 2,
             guessed: true,
         }
     );

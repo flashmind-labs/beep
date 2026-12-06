@@ -855,9 +855,9 @@ pub(crate) fn replay_start(entries: &[Entry], replay: &[Entry]) -> ReplayStart {
 
 /// The most matched native entries considered by subsequence alignment.
 const MAX_SUBSEQ_NATIVE: usize = 1024;
-/// The most native anchors that may trail a short-tail match: enough for a
-/// write the agent flushed ahead of ACP, not enough for an old match from
-/// earlier in the chat.
+/// The most trailing `Thought` anchors allowed after a short-tail match:
+/// enough for thinking the agent flushed ahead of ACP, without matching an
+/// earlier turn that already has a `User` or `Agent` entry after it.
 const SHORT_TAIL_SLACK: usize = 2;
 
 /// Skipped tool entries at the front of `replay`, ahead of its first anchor.
@@ -975,8 +975,18 @@ fn short_tail_start(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
         .rev()
         .find_map(|(at, (index, _))| {
             let (left, right) = lined_up_pair(&native[at..], &anchors);
-            (right == anchors.len() && at + left + SHORT_TAIL_SLACK >= native.len())
-                .then(|| index.saturating_sub(leading))
+            let trailing = &native[at + left..];
+            let thought_only = trailing.len() <= SHORT_TAIL_SLACK
+                && trailing.iter().all(|(_, item)| {
+                    matches!(
+                        item,
+                        Anchor::Text {
+                            kind: EntryKind::Thought,
+                            ..
+                        }
+                    )
+                });
+            (right == anchors.len() && thought_only).then(|| index.saturating_sub(leading))
         })
 }
 
