@@ -66,7 +66,7 @@ body.cbody.pw
       div.cc-box
         div.cc-view.split [data-project="example/widget"]
           div.horizon-art.observatory [aria-hidden="true" data-density="light"]
-            canvas [height="180" width="320"]
+            canvas [height="360" width="640"]
           div.cc-mstrip.pj-strip
             button.m [type="button"]
               b "main"

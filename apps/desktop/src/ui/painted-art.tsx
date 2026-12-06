@@ -20,13 +20,10 @@
 // lists and stays still, and with Reduce motion on every scene is drawn finished and still.
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { onFocusChange, onShownChange, pageShown, windowFocused } from "./active.ts";
-import harbor from "./scenes/harbor.svg";
 import haystacks from "./scenes/haystacks.svg";
 import haze from "./scenes/haze.svg";
 import lilies from "./scenes/lilies.svg";
-import observatory from "./scenes/observatory.svg";
 import parliament from "./scenes/parliament.svg";
-import station from "./scenes/station.svg";
 import sunrise from "./scenes/sunrise.svg";
 import wanderer from "./scenes/wanderer.svg";
 
@@ -70,35 +67,44 @@ export function ProjectArt({ project }: { project: string }) {
 }
 
 /// A project board's pixel-art horizon floor, picked by its name so each project keeps its own scene.
-/// The first time it shows after the app opens it lands pixel by pixel, scattered or rising from the
-/// bottom, picked at random; then it lives while it is on screen.
+/// The first time it shows after the app opens it dissolves in pixel by pixel; then it lives on the
+/// GPU while it is on screen.
 export function HorizonArt({ project, density }: { project: string; density: HorizonDensity }) {
   const scene = HORIZON_SCENES[projectHash(project) % HORIZON_SCENES.length];
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
-    const target = canvas.current, context = target?.getContext("2d");
-    if (!target || !context) return;
+    const target = canvas.current;
+    if (!target) return;
 
-    // `art` is the scene's pixels, studied once; `life` is what moves in them on this canvas.
-    let art: HorizonPixels | null = null, life: HorizonLife | null = null, gone = false;
-    const still = reducedMotion(), landing = new ImageData(HORIZON_W, HORIZON_H);
-    const loop = sceneLoop(target, !still, now => {
+    let art: HorizonScene | null = null, uploaded = false, life: HorizonLife | null = null, gone = false;
+    const still = reducedMotion();
+    const glView = initHorizonGl(target);
+    const fallback = glView ? null : target.getContext("2d");
+    const loop = sceneLoop(target, !still && glView !== null, now => {
       if (!art) return "rest";
+      if (!glView) {
+        fallback?.putImageData(art.base, 0, 0);
+        return "rest";
+      }
+      if (!uploaded) {
+        uploadHorizon(glView, art);
+        uploaded = true;
+      }
       const begun = horizonBegan.get(scene) ?? beginHorizon(scene, now);
-      const done = still ? 1 : Math.min(1, (now - begun.at) / LAND_MS);
+      const done = still ? 1 : Math.min(1, (now - begun) / LAND_MS);
 
       if (done < 1) {
-        land(art, landing, begun.landing, done);
-        context.putImageData(landing, 0, 0);
+        const reach = done * done * (3 - 2 * done);
+        drawHorizonGl(glView, art, now, reach, null);
         return "paint";
       }
       if (still) {
-        context.putImageData(art.base, 0, 0);
+        drawHorizonGl(glView, art, now, 3, null);
         return "rest";
       }
-      life ??= liveHorizon(art, now);
+      life ??= liveHorizon(now);
 
-      return liveFrame(context, art, life, now);
+      return liveHorizonFrame(glView, art, life, now);
     });
     void loadHorizon(scene).then(loaded => {
       if (gone || !loaded) return;
@@ -109,6 +115,7 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
     return () => {
       gone = true;
       loop.dispose();
+      glView?.dispose();
     };
   }, [scene]);
 
@@ -602,8 +609,8 @@ void main() {
   gl_FragColor = vec4(clamp(colour, 0.0, 1.0), base.a);
 }`;
 
-/// GPU quad for living paintings; null when WebGL is unavailable (e.g. headless DOM tests).
-function initGl(canvas: HTMLCanvasElement): GlView | null {
+/// Compiles a full-screen quad program and prepares its vertex buffer.
+function createQuadProgram(canvas: HTMLCanvasElement, fragSrc: string): { gl: WebGLRenderingContext; program: WebGLProgram; buffer: WebGLBuffer } | null {
   let gl: WebGLRenderingContext | null = null;
   try {
     gl = canvas.getContext("webgl", { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: false });
@@ -621,7 +628,7 @@ function initGl(canvas: HTMLCanvasElement): GlView | null {
     gl.deleteShader(shader);
     return null;
   };
-  const vert = compile(gl.VERTEX_SHADER, VERT_SRC), frag = compile(gl.FRAGMENT_SHADER, FRAG_SRC);
+  const vert = compile(gl.VERTEX_SHADER, VERT_SRC), frag = compile(gl.FRAGMENT_SHADER, fragSrc);
   const program = vert && frag ? gl.createProgram() : null;
   if (!vert || !frag || !program) return null;
   gl.attachShader(program, vert);
@@ -634,12 +641,11 @@ function initGl(canvas: HTMLCanvasElement): GlView | null {
     return null;
   }
 
-  const buffer = gl.createBuffer(), texture = gl.createTexture();
-  if (!buffer || !texture) {
+  const buffer = gl.createBuffer();
+  if (!buffer) {
     gl.deleteProgram(program);
     return null;
   }
-
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
   gl.useProgram(program);
@@ -647,11 +653,31 @@ function initGl(canvas: HTMLCanvasElement): GlView | null {
   gl.enableVertexAttribArray(pos);
   gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
 
+  return { gl, program, buffer };
+}
+
+function makeNearestTexture(gl: WebGLRenderingContext): WebGLTexture | null {
+  const texture = gl.createTexture();
+  if (!texture) return null;
   gl.bindTexture(gl.TEXTURE_2D, texture);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  return texture;
+}
+
+/// GPU quad for living paintings; null when WebGL is unavailable (e.g. headless DOM tests).
+function initGl(canvas: HTMLCanvasElement): GlView | null {
+  const quad = createQuadProgram(canvas, FRAG_SRC);
+  if (!quad) return null;
+  const { gl, program, buffer } = quad;
+  const texture = makeNearestTexture(gl);
+  if (!texture) {
+    gl.deleteBuffer(buffer);
+    gl.deleteProgram(program);
+    return null;
+  }
 
   return {
     canvas, gl, program, texture, buffer,
@@ -730,41 +756,43 @@ function fly(life: GlLife, now: number) {
 }
 
 type Horizon = (typeof HORIZON_SCENES)[number];
-/// How a horizon lands: its pixels scattered, or row by row from the bottom.
-type Landing = "dissolve" | "rise";
 
-/// A horizon's size in pixels, and how long it takes to land.
-const HORIZON_W = 320, HORIZON_H = 180, LAND_MS = 2600;
-const HORIZON_FILES: Record<Horizon, string> = { harbor, observatory, station };
+/// A horizon's native pixel-art size, how long it takes to dissolve in, and shooting star parameters.
+const HORIZON_W = 640, HORIZON_H = 360, LAND_MS = 2600;
+const METEOR_SPEED = 52, METEOR_TAIL = 12, METEOR_MS = 1600;
 
-/// When each horizon began to land and how, so it lands once after the app opens.
-const horizonBegan = new Map<Horizon, { at: number; landing: Landing }>();
+/// Each horizon SVG loads in its own lazy bundle chunk on first use.
+const HORIZON_LOADERS: Record<Horizon, () => Promise<{ default: string }>> = {
+  harbor: () => import("./scenes/harbor.svg"),
+  observatory: () => import("./scenes/observatory.svg"),
+  station: () => import("./scenes/station.svg"),
+};
+
+/// When each horizon began to land, so it dissolves in once after the app opens.
+const horizonBegan = new Map<Horizon, number>();
 
 function beginHorizon(scene: Horizon, now: number) {
-  const begun = { at: now, landing: Math.random() < 0.5 ? "dissolve" : "rise" } as const;
-  horizonBegan.set(scene, begun);
-  return begun;
+  horizonBegan.set(scene, now);
+  return now;
 }
 
-/// A horizon's pixels and what moves in them, from its file's classes: the lamp each pixel belongs
-/// to (-1 for none) and how many there are, its stars, its signal lights, which pixels are mist,
-/// when each pixel lands, its rows of sky and the row its water begins at.
-interface HorizonPixels { base: ImageData; group: Int32Array; groups: number; stars: Star[]; signals: number[]; mist: Uint8Array; order: Float32Array; sky: number; water: number | null }
-interface Star { at: number; speed: number; phase: number }
+/// A studied horizon SVG: its RGBA base pixels, packed animation mask (R=lamp group, G=star seed,
+/// B=bit flags for water/mist/signal/open-sky), rows of sky, and shoreline row (9999 when none).
+interface HorizonScene { base: ImageData; mask: ImageData; sky: number; water: number }
 
-const horizons = new Map<Horizon, Promise<HorizonPixels | null>>();
+const horizons = new Map<Horizon, Promise<HorizonScene | null>>();
 
-/// A horizon's pixels, studied on first use. Null when the browser cannot draw its file.
-function loadHorizon(scene: Horizon): Promise<HorizonPixels | null> {
+/// Loads and studies a horizon SVG on first use. Null when the browser cannot draw its file.
+function loadHorizon(scene: Horizon): Promise<HorizonScene | null> {
   const known = horizons.get(scene);
   if (known) return known;
 
-  const pixels = studyHorizon(HORIZON_FILES[scene]).catch(() => null);
-  horizons.set(scene, pixels);
-  return pixels;
+  const studied = HORIZON_LOADERS[scene]().then(mod => studyHorizon(mod.default)).catch(() => null);
+  horizons.set(scene, studied);
+  return studied;
 }
 
-async function studyHorizon(svg: string): Promise<HorizonPixels | null> {
+async function studyHorizon(svg: string): Promise<HorizonScene | null> {
   const root = svgRoot(svg), canvas = document.createElement("canvas");
   canvas.width = HORIZON_W;
   canvas.height = HORIZON_H;
@@ -775,21 +803,27 @@ async function studyHorizon(svg: string): Promise<HorizonPixels | null> {
     if (image) context.drawImage(image, 0, 0, HORIZON_W, HORIZON_H);
     return context.getImageData(0, 0, HORIZON_W, HORIZON_H);
   };
-  const [whole, lamps, stars, signals, mists] = (await Promise.all([variant(root, ""), only(root, "lamp"), only(root, "star"), only(root, "signal"), only(root, "mist")])).map(pixelsOf);
+  const [whole, lamps, stars, signals, mists] = (await Promise.all([
+    variant(root, ""),
+    only(root, "lamp"),
+    only(root, "star"),
+    only(root, "signal"),
+    only(root, "mist"),
+  ])).map(pixelsOf);
 
-  const count = HORIZON_W * HORIZON_H, lamp = (p: number) => lamps.data[p * 4 + 3] > 0;
-  // Each patch of touching lamp pixels flickers as one.
+  const count = HORIZON_W * HORIZON_H, lampAt = (p: number) => lamps.data[p * 4 + 3] > 0;
+  // Connected lamp patches flicker together as one light source.
   const group = new Int32Array(count).fill(-1);
   let groups = 0;
   for (let p = 0; p < count; p++) {
-    if (group[p] !== -1 || !lamp(p)) continue;
+    if (group[p] !== -1 || !lampAt(p)) continue;
     group[p] = groups;
     const stack = [p];
     for (let q = stack.pop(); q !== undefined; q = stack.pop()) {
       const x = q % HORIZON_W, y = (q - x) / HORIZON_W;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const nx = x + dx, ny = y + dy, n = ny * HORIZON_W + nx;
-        if (nx < 0 || ny < 0 || nx >= HORIZON_W || ny >= HORIZON_H || group[n] !== -1 || !lamp(n)) continue;
+        if (nx < 0 || ny < 0 || nx >= HORIZON_W || ny >= HORIZON_H || group[n] !== -1 || !lampAt(n)) continue;
         group[n] = groups;
         stack.push(n);
       }
@@ -797,128 +831,262 @@ async function studyHorizon(svg: string): Promise<HorizonPixels | null> {
     groups++;
   }
 
-  const next = sequence(1332), twinkles: Star[] = [], blinks: number[] = [], mist = new Uint8Array(count), order = new Float32Array(count);
-  for (let p = 0; p < count; p++) {
-    if (stars.data[p * 4 + 3]) twinkles.push({ at: p, speed: 0.6 + next() * 1.8, phase: next() * 6.28 });
-    if (signals.data[p * 4 + 3]) blinks.push(p);
-    if (mists.data[p * 4 + 3]) mist[p] = 1;
-    // Scattered, a little bottom first so the ground lands before the sky.
-    order[p] = 0.72 * next() + 0.28 * (1 - Math.floor(p / HORIZON_W) / HORIZON_H);
+  const sky = numberOf(root, "data-sky", HORIZON_H / 2);
+  const waterAttr = numberOf(root, "data-water", -1);
+  const water = waterAttr < 0 ? 9999 : waterAttr;
+  const mask = new ImageData(HORIZON_W, HORIZON_H), md = mask.data, wd = whole.data;
+  let starCount = 0;
+  for (let y = 0, p = 0; y < HORIZON_H; y++) {
+    for (let x = 0; x < HORIZON_W; x++, p++) {
+      const i = p * 4;
+      md[i] = group[p] !== -1 ? ((group[p] * 37) % 253) + 1 : 0;
+      md[i + 1] = stars.data[i + 3] > 0 ? ((++starCount * 53) % 253) + 1 : 0;
+      let flags = 0;
+      if (y >= water) flags |= 128;
+      if (mists.data[i + 3] > 0) flags |= 64;
+      if (signals.data[i + 3] > 0) flags |= 32;
+      if (y < sky && wd[i + 3] === 0) flags |= 16;
+      md[i + 2] = flags;
+      md[i + 3] = 255;
+    }
   }
-  const water = numberOf(root, "data-water", -1);
 
-  return { base: whole, group, groups, stars: twinkles, signals: blinks, mist, order, sky: numberOf(root, "data-sky", HORIZON_H / 2), water: water < 0 ? null : water };
+  return { base: whole, mask, sky, water };
 }
 
-/// One frame of a horizon landing: each pixel lights up as it lands, then settles.
-function land({ base, order }: HorizonPixels, out: ImageData, landing: Landing, done: number) {
-  const d = base.data, o = out.data, reach = landing === "dissolve" ? done * done * (3 - 2 * done) : 1 - (1 - done) ** 2;
-  for (let p = 0, i = 0; p < order.length; p++, i += 4) {
-    const at = landing === "dissolve" ? order[p] : (1 - Math.floor(p / HORIZON_W) / HORIZON_H) * 0.85 + order[p] * 0.15;
-    if (at > reach) continue;
-    const fresh = reach - at < 0.035 ? 1.7 : 1;
-    o[i] = d[i] * fresh;
-    o[i + 1] = d[i + 1] * fresh;
-    o[i + 2] = d[i + 2] * fresh;
-    o[i + 3] = d[i + 3];
-  }
+interface HorizonGlView {
+  gl: WebGLRenderingContext;
+  program: WebGLProgram;
+  baseTex: WebGLTexture;
+  maskTex: WebGLTexture;
+  buffer: WebGLBuffer;
+  uTex: WebGLUniformLocation | null;
+  uMask: WebGLUniformLocation | null;
+  uSize: WebGLUniformLocation | null;
+  uWater: WebGLUniformLocation | null;
+  uTime: WebGLUniformLocation | null;
+  uLand: WebGLUniformLocation | null;
+  uMeteor: WebGLUniformLocation | null;
+  dispose(): void;
 }
 
-/// A living horizon: each light group's light and where it is heading, the glints on the water,
-/// the frame of the last beat, and a shooting star while one crosses.
-interface HorizonLife { lights: Float32Array; aims: Float32Array; glints: Float32Array; frame: ImageData; beaten: number; meteor: { x: number; y: number; since: number } | null; nextMeteor: number }
+const HORIZON_FRAG_SRC = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 v_uv;
+uniform sampler2D u_tex;
+uniform sampler2D u_mask;
+uniform vec2 u_size;
+uniform float u_water;
+uniform float u_time;
+uniform float u_land;
+uniform vec4 u_meteor;
 
-function liveHorizon(art: HorizonPixels, now: number): HorizonLife {
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+void main() {
+  vec2 px = floor(v_uv * u_size);
+  vec2 sampleUv = (px + 0.5) / u_size;
+
+  // Still / reduced motion: draw exact pixel art unchanged.
+  if (u_land > 2.5) {
+    gl_FragColor = texture2D(u_tex, sampleUv);
+    return;
+  }
+
+  // Landing animation: each pixel dissolves in (slightly bottom-first), flashing bright as it lands.
+  if (u_land < 1.5) {
+    float at = 0.72 * hash(px) + 0.28 * (1.0 - px.y / u_size.y);
+    if (at > u_land) {
+      gl_FragColor = vec4(0.0);
+      return;
+    }
+    vec4 base = texture2D(u_tex, sampleUv);
+    float fresh = (u_land - at) < 0.035 ? 1.7 : 1.0;
+    gl_FragColor = vec4(clamp(base.rgb * fresh, 0.0, 1.0), base.a);
+    return;
+  }
+
+  vec4 mask = texture2D(u_mask, sampleUv);
+  float b = floor(mask.b * 255.0 + 0.5);
+  bool isWater = b >= 128.0; if (isWater) b -= 128.0;
+  bool isMist  = b >= 64.0;  if (isMist)  b -= 64.0;
+  bool isSig   = b >= 32.0;  if (isSig)   b -= 32.0;
+  bool isSky   = b >= 16.0;
+
+  float light = 1.0;
+  if (isWater) {
+    float depth = clamp((px.y - u_water) / 60.0, 0.0, 1.0);
+    float shift = floor((1.0 + 2.6 * depth) * sin(px.y * 0.45 + u_time * 2.4) + 0.8 * sin(px.y * 0.15 - u_time * 1.1) + 0.5);
+    float sx = clamp(px.x + shift, 0.0, u_size.x - 1.0);
+    vec2 suv = vec2((sx + 0.5) / u_size.x, (px.y + 0.5) / u_size.y);
+    sampleUv = suv;
+    mask = texture2D(u_mask, suv);
+    float sb = floor(mask.b * 255.0 + 0.5);
+    if (sb >= 128.0) sb -= 128.0;
+    isMist = sb >= 64.0; if (isMist) sb -= 64.0;
+    isSig  = sb >= 32.0; if (isSig)  sb -= 32.0;
+    isSky  = sb >= 16.0;
+    vec2 gcell = vec2(floor(px.x / 5.0), px.y);
+    float gtick = floor(u_time + hash(gcell) * 16.0);
+    float gval = hash(gcell + gtick * 0.31);
+    if (gval > 0.965) light *= 1.24;
+    else if (gval < 0.04) light *= 0.86;
+  }
+
+  vec4 base = texture2D(u_tex, sampleUv);
+
+  // Connected lamp patches breathe gently and occasionally dip as one.
+  if (mask.r > 0.002) {
+    float groupId = floor(mask.r * 255.0 + 0.5);
+    float gseed = hash(vec2(groupId, 13.7));
+    float stepT = floor(u_time + gseed * 12.0);
+    float dip = hash(vec2(groupId, stepT)) < 0.03 ? 0.65 : 1.0;
+    float drift = 0.92 + 0.14 * sin(u_time * (0.9 + gseed * 1.1) + gseed * 6.28318);
+    light *= dip * drift;
+  }
+
+  // Valley mist drifts in soft stepped luminance waves.
+  if (isMist) {
+    float wave = sin(px.x * 0.022 - u_time * 0.35 + sin(px.y * 0.075 + u_time * 0.2) * 2.0)
+               * sin(px.x * 0.007 + px.y * 0.025 + u_time * 0.22);
+    light *= 1.0 + floor(wave * 4.0 + 0.5) * 0.035;
+  }
+
+  // Stars twinkle through crisp pixel-art steps.
+  if (mask.g > 0.002) {
+    float sseed = hash(vec2(floor(mask.g * 255.0 + 0.5), 7.3));
+    float speed = 0.6 + sseed * 1.8;
+    float phase = fract(sseed * 17.3) * 6.28318;
+    float slot = floor((sin(u_time * speed + phase) + 1.0) * 1.99);
+    light *= slot < 0.5 ? 0.35 : (slot < 1.5 ? 0.7 : 1.0);
+  }
+
+  // Warning and railway signal beacons blink cleanly.
+  if (isSig) {
+    light *= fract(u_time * 0.7) < 0.32 ? 1.12 : 0.22;
+  }
+
+  vec3 colour = clamp(base.rgb * light, 0.0, 1.0);
+  float alpha = base.a;
+
+  // Shooting star glides across open transparent sky behind silhouettes.
+  if (u_meteor.w > 0.5 && isSky) {
+    vec2 mp = px - u_meteor.xy;
+    vec2 dir = normalize(vec2(1.0, -0.4));
+    float along = dot(mp, dir);
+    float perp = abs(mp.x * dir.y - mp.y * dir.x);
+    if (along >= 0.0 && along < ${METEOR_TAIL.toFixed(1)} && perp < 0.75) {
+      float m = clamp((1.0 - along / ${METEOR_TAIL.toFixed(1)}) * u_meteor.z, 0.0, 1.0);
+      colour = mix(colour, vec3(0.86, 0.90, 0.96), m);
+      alpha = max(alpha, m);
+    }
+  }
+
+  gl_FragColor = vec4(colour, alpha);
+}`;
+
+function initHorizonGl(canvas: HTMLCanvasElement): HorizonGlView | null {
+  const quad = createQuadProgram(canvas, HORIZON_FRAG_SRC);
+  if (!quad) return null;
+  const { gl, program, buffer } = quad;
+  const baseTex = makeNearestTexture(gl), maskTex = makeNearestTexture(gl);
+  if (!baseTex || !maskTex) {
+    if (baseTex) gl.deleteTexture(baseTex);
+    if (maskTex) gl.deleteTexture(maskTex);
+    gl.deleteBuffer(buffer);
+    gl.deleteProgram(program);
+    return null;
+  }
+
   return {
-    lights: new Float32Array(art.groups).fill(1),
-    aims: new Float32Array(art.groups).fill(1),
-    glints: new Float32Array(HORIZON_W * HORIZON_H).fill(1),
-    frame: new ImageData(HORIZON_W, HORIZON_H),
-    beaten: -Infinity,
-    meteor: null,
-    nextMeteor: now + 5000 + Math.random() * 10_000,
+    gl, program, baseTex, maskTex, buffer,
+    uTex: gl.getUniformLocation(program, "u_tex"),
+    uMask: gl.getUniformLocation(program, "u_mask"),
+    uSize: gl.getUniformLocation(program, "u_size"),
+    uWater: gl.getUniformLocation(program, "u_water"),
+    uTime: gl.getUniformLocation(program, "u_time"),
+    uLand: gl.getUniformLocation(program, "u_land"),
+    uMeteor: gl.getUniformLocation(program, "u_meteor"),
+    dispose() {
+      gl.deleteTexture(baseTex);
+      gl.deleteTexture(maskTex);
+      gl.deleteBuffer(buffer);
+      gl.deleteProgram(program);
+    },
   };
 }
 
-/// How fast a shooting star crosses, in pixels a second, how long its tail is and how long it lasts.
-const METEOR_SPEED = 26, METEOR_TAIL = 6, METEOR_MS = 1600;
+function uploadHorizon(view: HorizonGlView, art: HorizonScene) {
+  const { gl, baseTex, maskTex } = view;
+  gl.viewport(0, 0, HORIZON_W, HORIZON_H);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, baseTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, art.base);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, maskTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, art.mask);
+}
 
-/// A living horizon's frame: a new beat when one is due, and a shooting star drawn over it on every
-/// display frame while one crosses. A star keeps crossing after the window loses focus or the board
-/// scrolls away, then the horizon rests.
-function liveFrame(context: CanvasRenderingContext2D, art: HorizonPixels, life: HorizonLife, now: number): Next {
-  // A beat's frame can start a little before its timer was due: some slack keeps it from skipping.
+interface MeteorState { x: number; y: number; since: number }
+interface HorizonLife { beatTime: number; beaten: number; meteor: MeteorState | null; nextMeteor: number }
+
+function liveHorizon(now: number): HorizonLife {
+  return { beatTime: now, beaten: -Infinity, meteor: null, nextMeteor: now + 5000 + Math.random() * 10_000 };
+}
+
+function drawHorizonGl(
+  view: HorizonGlView,
+  art: HorizonScene,
+  timeMs: number,
+  landReach: number,
+  meteor: { x: number; y: number; fade: number } | null,
+) {
+  const { gl, program, baseTex, maskTex, uTex, uMask, uSize, uWater, uTime, uLand, uMeteor } = view;
+  if (gl.isContextLost()) return;
+  gl.useProgram(program);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, baseTex);
+  gl.uniform1i(uTex, 0);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, maskTex);
+  gl.uniform1i(uMask, 1);
+  gl.uniform2f(uSize, HORIZON_W, HORIZON_H);
+  gl.uniform1f(uWater, art.water);
+  gl.uniform1f(uTime, timeMs / 1000 % 3600);
+  gl.uniform1f(uLand, landReach);
+  if (meteor) gl.uniform4f(uMeteor, meteor.x, meteor.y, meteor.fade, 1);
+  else gl.uniform4f(uMeteor, 0, 0, 0, 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+/// A living horizon's frame: advances beat time once per beat, and updates the shooting star at 10Hz while crossing.
+function liveHorizonFrame(view: HorizonGlView, art: HorizonScene, life: HorizonLife, now: number): Next {
   if (now - life.beaten >= BEAT_MS * 0.8) {
-    beatHorizon(art, life, now);
+    life.beatTime = now;
     life.beaten = now;
   }
-  if (!life.meteor && now >= life.nextMeteor) life.meteor = { x: 60 + Math.random() * 220, y: 4 + Math.random() * art.sky * 0.4, since: now };
+  if (!life.meteor && now >= life.nextMeteor) {
+    life.meteor = { x: 120 + Math.random() * 440, y: 8 + Math.random() * art.sky * 0.42, since: now };
+  }
   const meteor = life.meteor;
   if (!meteor) {
-    context.putImageData(life.frame, 0, 0);
+    drawHorizonGl(view, art, life.beatTime, 2, null);
     return "beat";
   }
 
-  const age = now - meteor.since, d = art.base.data;
-  context.putImageData(life.frame, 0, 0);
-  for (let k = 0; k < METEOR_TAIL; k++) {
-    const run = age / 1000 * METEOR_SPEED - k, x = Math.round(meteor.x - run), y = Math.round(meteor.y + run * 0.4);
-    if (run < 0 || x < 0 || x >= HORIZON_W || y < 0 || y >= art.sky || d[(y * HORIZON_W + x) * 4 + 3]) continue;
-    context.fillStyle = `rgba(220, 226, 240, ${(1 - k / METEOR_TAIL) * Math.max(0, Math.min(1, (METEOR_MS - age) / 400))})`;
-    context.fillRect(x, y, 1, 1);
-  }
+  const age = now - meteor.since;
+  const run = age / 1000 * METEOR_SPEED;
+  const fade = Math.max(0, Math.min(1, (METEOR_MS - age) / 400));
+  drawHorizonGl(view, art, life.beatTime, 2, { x: meteor.x - run, y: meteor.y + run * 0.4, fade });
   if (age < METEOR_MS) return "meteor";
 
   life.meteor = null;
   life.nextMeteor = now + 12_000 + Math.random() * 18_000;
   return "beat";
 }
-
-/// One beat: lights drift and now and then flicker, the water ripples and glints, mist drifts,
-/// stars twinkle and signal lights blink.
-function beatHorizon({ base, group, stars, signals, mist, water }: HorizonPixels, { lights, aims, glints, frame }: HorizonLife, now: number) {
-  const d = base.data, o = frame.data, t = now / 1000, count = HORIZON_W * HORIZON_H;
-  for (let g = 0; g < lights.length; g++) {
-    if (Math.random() < 0.024) { lights[g] = 0.45; aims[g] = 1; }
-    else if (Math.random() < 0.14) aims[g] = 0.8 + Math.random() * 0.3;
-    lights[g] += (aims[g] - lights[g]) * 0.5;
-  }
-  if (water !== null) {
-    for (let p = water * HORIZON_W; p < count; p++) glints[p] += (1 - glints[p]) * 0.5;
-    for (let runs = Math.round((count - water * HORIZON_W) * 0.012); runs > 0; runs--) {
-      const from = water * HORIZON_W + Math.floor(Math.random() * (count - water * HORIZON_W));
-      glints.fill(0.8 + Math.random() * 0.45, from, Math.min(count, from + 1 + Math.floor(Math.random() * 4)));
-    }
-  }
-
-  for (let y = 0, p = 0; y < HORIZON_H; y++) {
-    // Short waves, widest toward the viewer.
-    const shift = water !== null && y >= water ? Math.round((0.6 + 1.6 * Math.min(1, (y - water) / 30)) * Math.sin(y * 0.9 + t * 2.4) + 0.5 * Math.sin(y * 0.3 - t * 1.1)) : 0;
-    for (let x = 0; x < HORIZON_W; x++, p++) {
-      const from = y * HORIZON_W + Math.min(HORIZON_W - 1, Math.max(0, x + shift)), i = p * 4, s = from * 4;
-      let light = glints[p];
-      if (group[from] !== -1) light *= lights[group[from]];
-      if (mist[from]) light *= 1 + Math.round(4 * Math.sin(x * 0.045 - t * 0.35 + Math.sin(y * 0.15 + t * 0.2) * 2) * Math.sin(x * 0.013 + y * 0.05 + t * 0.22)) * 0.035;
-      o[i] = d[s] * light;
-      o[i + 1] = d[s + 1] * light;
-      o[i + 2] = d[s + 2] * light;
-      o[i + 3] = d[s + 3];
-    }
-  }
-
-  for (const star of stars) {
-    const level = STAR_LEVELS[Math.floor((Math.sin(t * star.speed + star.phase) + 1) * 1.99)], i = star.at * 4;
-    o[i] = d[i] * level;
-    o[i + 1] = d[i + 1] * level;
-    o[i + 2] = d[i + 2] * level;
-  }
-  for (const p of signals) {
-    const level = (t * 0.7 + p * 0.37) % 1 < 0.3 ? 1 : 0.2, i = p * 4;
-    o[i] = d[i] * level;
-    o[i + 1] = d[i + 1] * level;
-    o[i + 2] = d[i + 2] * level;
-  }
-}
-
-/// The few lights a star twinkles between, as pixel art does.
-const STAR_LEVELS = [0.3, 0.65, 1, 1];
