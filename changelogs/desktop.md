@@ -7,6 +7,16 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.5] - 2026-12-06
+
+### Added
+
+- Desktop: Detach the current coding agent conversation into its project's window with Cmd+Shift+N (Ctrl+Shift+N on Windows) or from a project session's right-click menu (#1392).
+
+### Fixed
+
+- Desktop: Sent steering messages no longer stay stuck in the queue as "after the current step" when transcript indices shift, the session push arrives before the send reply, or queued steers are merged.
+
 ## [0.11.4] - 2026-12-05
 
 ### Changed
