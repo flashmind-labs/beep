@@ -297,7 +297,7 @@ fn the_tail_stays_within_its_bytes_and_a_running_call_outlives_its_entry() {
         "status": "in_progress"
     })));
 
-    for _ in 0..20 {
+    for _ in 0..(TAIL_BYTES / MAX_ENTRY) + 4 {
         live.push(EntryKind::Other, &"x".repeat(MAX_ENTRY));
     }
 
@@ -2242,8 +2242,8 @@ fn a_completed_flsh_subagent_survives_pruning_reopens_on_followup_and_overlays_h
     })));
     assert_eq!(live.info.state.subagents, 0);
 
-    // Push the completed subagent past the 50-entry live tail so `prune_tools` runs.
-    for i in 0..60 {
+    // Push the completed subagent past the live tail so `prune_tools` runs.
+    for i in 0..TAIL_ENTRIES {
         live.prompted(&format!("turn {i}"));
         live.apply(&said("ok"));
     }

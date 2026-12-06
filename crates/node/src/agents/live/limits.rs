@@ -4,7 +4,7 @@ use agent_client_protocol::v1::schema::ToolKind;
 
 /// The tail of an agent that keeps no transcript file Beep reads: its live
 /// transcript is all there is, so it keeps more.
-pub(super) const KEPT_ENTRIES: usize = 500;
+pub(super) const KEPT_ENTRIES: usize = 1000;
 pub(super) const KEPT_BYTES: usize = 2 * 1024 * 1024;
 
 /// Whether the agent keeps a transcript file Beep reads, so a session's live
@@ -15,8 +15,8 @@ pub(in crate::agents) fn keeps_history(agent: &str) -> bool {
 
 /// The most transcript entries a live session keeps, and the most bytes of
 /// them: older ones are dropped, and read from the agent's own log.
-pub(in crate::agents) const TAIL_ENTRIES: usize = 50;
-pub(super) const TAIL_BYTES: usize = 64 * 1024;
+pub(in crate::agents) const TAIL_ENTRIES: usize = 500;
+pub(super) const TAIL_BYTES: usize = 1024 * 1024;
 /// The longest entry kept.
 pub(super) const MAX_ENTRY: usize = 16 * 1024;
 /// The longest last message sent to the caller.
