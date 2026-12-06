@@ -1,6 +1,6 @@
 use super::*;
 use crate::agents::Parts;
-use beep_proto::node::agent::EntryKind;
+use beep_proto::node::agent::{Entry, EntryKind};
 use serde_json::json;
 use std::{fs, path::Path};
 
@@ -413,7 +413,7 @@ async fn newest_page_and_boundary_crossing_realign_drifted_history() {
         live::Live,
         session::{History, Lined, Session, Source},
     };
-    use beep_proto::node::agent::{Entry, Status};
+    use beep_proto::node::agent::Status;
 
     let codex = tempfile::tempdir().expect("a temp folder");
     let pi = tempfile::tempdir().expect("a temp folder");
@@ -500,4 +500,322 @@ async fn newest_page_and_boundary_crossing_realign_drifted_history() {
     );
     assert_eq!(crossing.earlier, 9);
     assert!(!crossing.at_start);
+}
+
+const AGY_ID: &str = "7d2e9c40-5b1a-4f3e-9a6c-0d8e2f1b3c4a";
+
+/// A step of a fabricated Antigravity conversation.
+enum AgyStep {
+    User(&'static str),
+    /// The model's thinking, its reply and the commands it ran.
+    Reply(&'static str, &'static str, &'static [&'static str]),
+    Compacted,
+}
+
+/// A long tool-heavy Antigravity conversation: six prompts, two
+/// compactions, and a turn of many commands between the fourth prompt and
+/// its reply.
+const AGY_STEPS: &[AgyStep] = &[
+    AgyStep::User("set up the parity check"),
+    AgyStep::Reply("Reading the repo layout", "", &["ls -la /srv/project"]),
+    AgyStep::Reply("", "Two crates: node and wire.", &[]),
+    AgyStep::User("why is the build slow?"),
+    AgyStep::Reply(
+        "Checking the build graph",
+        "",
+        &["cargo build --timings", "cat target/timings.html"],
+    ),
+    AgyStep::Reply("", "The proc macro crate takes 40 s.", &[]),
+    AgyStep::Compacted,
+    AgyStep::User("where do i set the peer list? which file"),
+    AgyStep::Reply(
+        "The config lives next to the binary",
+        "",
+        &["cat /srv/project/deploy/node.toml"],
+    ),
+    AgyStep::Reply(
+        "",
+        "On the build box: deploy/node.toml, reloaded without a restart.",
+        &[],
+    ),
+    AgyStep::User("and will that remove the delay? did you check the binary?"),
+    AgyStep::Reply(
+        "Reading the config loader first",
+        "",
+        &[
+            "objdump -d --start-address=0x100 node",
+            "objdump -d --start-address=0x200 node",
+        ],
+    ),
+    AgyStep::Reply(
+        "The loader never reads a delay",
+        "",
+        &["python3 scan.py 0x300"],
+    ),
+    AgyStep::Compacted,
+    AgyStep::Reply(
+        "Scan again after compaction",
+        "",
+        &[
+            "objdump -R node",
+            "python3 scan.py 0x400",
+            "objdump -d --start-address=0x500 node",
+            "objdump -d --start-address=0x600 node",
+        ],
+    ),
+    AgyStep::Reply(
+        "The delay sits in the broadcast loop",
+        "",
+        &["objdump -d --start-address=0x700 node"],
+    ),
+    AgyStep::Reply(
+        "Confirmed by the timer table",
+        "No. The peer list only lifts the peer cap; the delay is a fixed 30 ms in the broadcast loop.",
+        &[],
+    ),
+    AgyStep::User("which addresses does it compare against?"),
+    AgyStep::Reply(
+        "Looking for the address table",
+        "",
+        &[
+            "objdump -d --start-address=0x800 node",
+            "python3 scan.py addresses",
+        ],
+    ),
+    AgyStep::Reply(
+        "",
+        "Four 20-byte addresses at 0x900; no IPs in the binary.",
+        &[],
+    ),
+    AgyStep::User("write that down in the docs"),
+    AgyStep::Reply("Drafting the note", "", &["tee docs/delay.md"]),
+    AgyStep::Reply("", "Done: documented in docs/delay.md.", &[]),
+];
+
+/// Writes `AGY_STEPS` as the conversation `AGY_ID` in `conversations`, and
+/// returns its entries as the node reads them from the database.
+fn agy_conversation(conversations: &Path) -> Vec<Entry> {
+    use crate::logs::found::agy::{
+        Call, Reply, ReplyStep, Trajectory, UserInput, UserStep, Workspace,
+    };
+    use crate::logs::window::COMPACTED_ENTRY;
+    use prost::Message;
+    use rusqlite::Connection;
+
+    let conn = Connection::open(conversations.join(format!("{AGY_ID}.db"))).expect("a database");
+    conn.execute_batch(
+        "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB);
+         CREATE TABLE trajectory_metadata_blob (id TEXT DEFAULT 'main' PRIMARY KEY, data BLOB);",
+    )
+    .expect("the schema");
+    let trajectory = Trajectory {
+        workspaces: vec![Workspace {
+            uri: "file:///srv/project".to_owned(),
+        }],
+        created: None,
+    };
+    conn.execute(
+        "INSERT INTO trajectory_metadata_blob (data) VALUES (?1)",
+        [trajectory.encode_to_vec()],
+    )
+    .expect("the trajectory");
+
+    let mut entries = Vec::new();
+    let mut calls = 0;
+    for (idx, step) in (0_i64..).zip(AGY_STEPS) {
+        let (kind, payload) = match step {
+            AgyStep::User(text) => {
+                entries.push(Entry::new(EntryKind::User, (*text).to_owned()));
+                let step = UserStep {
+                    user: Some(UserInput {
+                        text: (*text).to_owned(),
+                    }),
+                };
+                (14, step.encode_to_vec())
+            }
+            AgyStep::Reply(thinking, text, commands) => {
+                if !thinking.is_empty() {
+                    entries.push(Entry::new(EntryKind::Thought, (*thinking).to_owned()));
+                }
+                if !text.is_empty() {
+                    entries.push(Entry::new(EntryKind::Agent, (*text).to_owned()));
+                }
+                let made: Vec<Call> = commands
+                    .iter()
+                    .map(|command| {
+                        calls += 1;
+                        entries.push(Entry::new(
+                            EntryKind::Tool,
+                            format!("run_command: {command}"),
+                        ));
+                        Call {
+                            id: format!("c{calls}"),
+                            name: "run_command".into(),
+                            args: json!({ "CommandLine": command }).to_string(),
+                        }
+                    })
+                    .collect();
+                let step = ReplyStep {
+                    reply: Some(Reply {
+                        text: (*text).to_owned(),
+                        thinking: (*thinking).to_owned(),
+                        calls: made,
+                    }),
+                };
+                (15, step.encode_to_vec())
+            }
+            AgyStep::Compacted => {
+                entries.push(Entry::new(EntryKind::Compacted, COMPACTED_ENTRY.to_owned()));
+                (23, Vec::new())
+            }
+        };
+        conn.execute(
+            "INSERT INTO steps VALUES (?1, ?2, 3, ?3)",
+            rusqlite::params![idx, kind, payload],
+        )
+        .expect("a step");
+    }
+
+    entries
+}
+
+/// The live tail of an Antigravity session over the native entries
+/// `history`: tool entries carry their call and output as ACP gave them,
+/// where the database keeps only a title, and a note the database lacks ends
+/// it.
+fn agy_live_tail(history: &[Entry]) -> Vec<Entry> {
+    let mut tail: Vec<Entry> = history
+        .iter()
+        .map(|entry| match entry.kind {
+            EntryKind::Tool => {
+                let command = entry.text.strip_prefix("run_command: ").expect("a command");
+                let mut live = Entry::new(
+                    EntryKind::Tool,
+                    format!("{command} [completed]\nCommand exited with code 0."),
+                );
+                live.tool = Some(beep_proto::AgentToolCall {
+                    name: Some("run_command".into()),
+                    input: Some(json!({ "CommandLine": command }).to_string()),
+                    ..Default::default()
+                });
+                live
+            }
+            _ => entry.clone(),
+        })
+        .collect();
+    tail.push(Entry::new(EntryKind::Other, "(made docs/delay.md)".into()));
+    tail
+}
+
+fn shown(entries: &[Entry]) -> Vec<(EntryKind, String)> {
+    entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.kind,
+                entry.text.lines().next().unwrap_or("").to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Every page of `session`'s transcript, read as the desktop reads them:
+/// the newest `last`, then `last` before each page's `earlier` until the
+/// start, each page ending where it was asked to.
+async fn paged(agents: &Agents, session: &crate::agents::Session, last: usize) -> Vec<Entry> {
+    let mut seen = Vec::new();
+    let mut before = None;
+
+    loop {
+        let page = agents
+            .transcripts
+            .live_transcript(session, last, before)
+            .await;
+        if let Some(end) = before {
+            assert_eq!(
+                page.earlier + page.entries.len() as u64,
+                end,
+                "a page ends at before: {:?}",
+                shown(&page.entries)
+            );
+        }
+        assert!(!page.entries.is_empty(), "an empty page before {before:?}");
+
+        seen.splice(0..0, page.entries);
+        if page.at_start {
+            break;
+        }
+        before = Some(page.earlier);
+    }
+
+    seen
+}
+
+#[tokio::test]
+async fn paging_an_agy_session_keeps_pages_contiguous_after_realigning() {
+    use crate::agents::{
+        live::Live,
+        session::{History, Lined, Session, Source},
+    };
+    use beep_proto::node::agent::Status;
+
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let conversations = dir.path().join("conversations");
+    fs::create_dir_all(&conversations).expect("folders");
+    let native = agy_conversation(&conversations);
+    let agents = Agents::new(Parts {
+        occupancy: crate::occupancy::Occupancy::over(
+            crate::logs::claude::Store::at(dir.path()),
+            crate::logs::found::Stores::default().with_agy(&conversations),
+        ),
+        ..Parts::default()
+    });
+
+    // The live tail begins inside the tool-heavy turn, three commands before
+    // its next thought, after the ring buffer dropped 300 entries.
+    let first = native
+        .iter()
+        .position(|entry| entry.text == "run_command: python3 scan.py 0x400")
+        .expect("the tail's first entry");
+    let tail = agy_live_tail(&native[first..]);
+    let dropped = 300;
+    let mut expected = native[..first].to_vec();
+    expected.extend(tail.iter().cloned());
+    let session = |history: Option<Lined>| {
+        let mut live = Live::default();
+        live.info.agent = "agy".into();
+        live.info.id = SessionId::from(AGY_ID);
+        live.info.state.status = Status::Idle;
+        live.agent_session = Some(SessionId::from(AGY_ID));
+        live.set_tail_for_test(dropped, tail.clone());
+        Session::for_transcript_test("agy", SessionId::from(AGY_ID), live, history)
+    };
+
+    // Lined up fresh.
+    for last in [7, 40] {
+        let seen = paged(&agents, &session(None), last).await;
+        assert_eq!(shown(&seen), shown(&expected), "pages of {last}");
+    }
+
+    // Lined up earlier, when the tail began 20 entries before: the tail has
+    // dropped those since, and two native entries it never had, so the
+    // history's edge drifted two entries early. Lined up again, the clients'
+    // numbers keep matching the file, so the session's start stays reachable:
+    // the two file entries just before the tail have no number and stay out,
+    // and no page repeats or skips an entry.
+    let gone = 20;
+    let stale = Lined::Found(History {
+        session: SessionId::from(AGY_ID),
+        source: Source::Stores(SessionId::from(AGY_ID)),
+        native: first as u64 - gone - 2,
+        dropped: dropped - gone,
+        shift: 0,
+        guessed: false,
+    });
+    for last in [7, 40] {
+        let seen = paged(&agents, &session(Some(stale.clone())), last).await;
+        let mut kept = native[..first - 2].to_vec();
+        kept.extend(tail.iter().cloned());
+        assert_eq!(shown(&seen), shown(&kept), "stale pages of {last}");
+    }
 }

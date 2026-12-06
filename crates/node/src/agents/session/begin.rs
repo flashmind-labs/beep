@@ -29,7 +29,9 @@ pub(in crate::agents) struct History {
     pub(in crate::agents) dropped: u64,
     /// What a client's number of a history entry exceeds the entry's place in
     /// the file by: zero when first lined up, else what the first numbering
-    /// drifted by (live entries the file lacks).
+    /// drifted by (live entries the file lacks). Never below zero: file
+    /// entries the tail never had stay out where they drifted, so the
+    /// session's start keeps its numbers.
     pub(in crate::agents) shift: i64,
     /// Placed at the file's end, not lined up: the file may lack the tail.
     pub(in crate::agents) guessed: bool,
@@ -41,8 +43,9 @@ impl History {
     /// have, so the history's numbers move by `shift` to meet them.
     pub(in crate::agents) fn realigned(&self, dropped: u64, file: u64) -> Self {
         let native = self.native + dropped.saturating_sub(self.dropped);
-        let shift =
-            i64::try_from(native).unwrap_or(i64::MAX) - i64::try_from(file).unwrap_or(i64::MAX);
+        let shift = (i64::try_from(native).unwrap_or(i64::MAX)
+            - i64::try_from(file).unwrap_or(i64::MAX))
+        .max(0);
 
         Self {
             session: self.session.clone(),
