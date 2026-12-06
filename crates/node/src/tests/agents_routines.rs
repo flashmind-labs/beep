@@ -36,6 +36,7 @@ fn routine(session: &Session, schedule: Schedule, due_at: u64) -> Routine {
         cwd: String::new(),
         subagent: false,
         child: None,
+        retrying: false,
     }
 }
 
@@ -146,6 +147,7 @@ async fn routines_survive_a_restart_and_a_missed_run_fires_once() {
         cwd: String::new(),
         subagent: false,
         child: None,
+        retrying: false,
     };
 
     // Two hours missed, one hour ahead, and one cancelled.
@@ -233,6 +235,7 @@ fn a_once_routine_is_dropped_when_it_runs() {
             cwd: String::new(),
             subagent: false,
             child: None,
+            retrying: false,
         })
         .unwrap();
     drop(routines);
@@ -310,6 +313,7 @@ fn every_routine_is_listed_soonest_first_and_keeps_its_folder() {
         cwd: "/srv/project".to_owned(),
         subagent: false,
         child: None,
+        retrying: false,
     };
     routines.create(new("late", "one", 300)).unwrap();
     routines.create(new("soon", "two", 100)).unwrap();
@@ -344,4 +348,34 @@ fn old_routines_load_in_chat_and_a_child_is_kept() {
     let routines = Routines::open(Some(dir.path()), crate::events::Hub::default());
 
     assert_eq!(routines.all()[0].child, Some(SessionId::new("child-1")));
+}
+
+#[test]
+fn a_failed_subagent_run_retries_once_then_keeps_its_period() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    std::fs::write(
+        dir.path().join("routines.json"),
+        r#"[{"id":"old","session":"held-1","agent":"fake","prompt":"again","schedule":{"secs":3600,"nanos":0},"due_at":10,"created_at":0}]"#,
+    )
+    .expect("the old file");
+    let routines = Routines::open(Some(dir.path()), crate::events::Hub::default());
+    let id = routines.all()[0].id.clone();
+    let now = Local::now();
+    let at = u64::try_from(now.timestamp()).unwrap();
+
+    assert!(!routines.all()[0].retrying);
+
+    routines.fired(&id, now);
+    routines.retry(&id, now);
+    let first = routines.all().remove(0);
+
+    assert!(first.retrying);
+    assert_eq!(first.due_at, at + BUSY_WAIT);
+
+    // The retry fails too: `fired` runs again and nothing postpones it.
+    routines.fired(&id, now);
+    let second = routines.all().remove(0);
+
+    assert!(!second.retrying);
+    assert_eq!(second.due_at, at + 3600);
 }

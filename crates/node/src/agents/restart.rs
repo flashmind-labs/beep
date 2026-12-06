@@ -534,10 +534,16 @@ impl Starter {
                 self.routines.fired(&routine.id, now);
             }
             Ok(()) => {}
-            // A subagent that could not start tries again soon, not next period.
+            // A subagent that could not start tries again soon, once; a
+            // second failure waits for the next period `fired` set.
             Err(e) if routine.subagent => {
                 log::warn!("routine {} did not run: {e}", routine.id);
-                self.routines.postpone(&routine.id, now);
+
+                if once {
+                    self.routines.postpone(&routine.id, now);
+                } else if !routine.retrying {
+                    self.routines.retry(&routine.id, now);
+                }
             }
             Err(e) => log::warn!("routine {} did not run: {e}", routine.id),
         }

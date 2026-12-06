@@ -183,6 +183,9 @@ pub(crate) struct Routine {
     /// The child a subagent routine reuses, by its link name.
     #[serde(default)]
     pub child: Option<SessionId>,
+    /// Whether the last subagent run failed and one retry is scheduled.
+    #[serde(default)]
+    pub retrying: bool,
 }
 
 impl Routine {
@@ -209,6 +212,7 @@ impl Routine {
             created_at: u64::try_from(now.timestamp()).unwrap_or_default(),
             subagent,
             child: None,
+            retrying: false,
         }
     }
 
@@ -316,6 +320,7 @@ impl Routines {
             }
             let routine = &mut kept[at];
             routine.due_at = routine.schedule.next_after(now);
+            routine.retrying = false;
 
             Some(routine.session.clone())
         })
@@ -329,6 +334,20 @@ impl Routines {
         self.change(|kept| {
             let routine = kept.iter_mut().find(|routine| routine.id == *id)?;
             routine.due_at = later;
+
+            Some(routine.session.clone())
+        })
+    }
+
+    /// Schedules the one retry of routine `id` at `BUSY_WAIT` after `now`;
+    /// `fired` ends it. Whether it was still kept.
+    pub(crate) fn retry(&self, id: &RoutineId, now: DateTime<Local>) -> bool {
+        let later = u64::try_from(now.timestamp()).unwrap_or_default() + BUSY_WAIT;
+
+        self.change(|kept| {
+            let routine = kept.iter_mut().find(|routine| routine.id == *id)?;
+            routine.due_at = later;
+            routine.retrying = true;
 
             Some(routine.session.clone())
         })
