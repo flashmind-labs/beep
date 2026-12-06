@@ -1,6 +1,6 @@
 //! The command center windows: the main one, hidden instead of closed, and
 //! one per project or assistant chat, labelled by what it shows. Entry
-//! points: `open`, `center_open_window`, `hide_on_close`, `is_center`.
+//! points: `open`, `open_detached`, `hide_on_close`, `is_center`.
 
 use crate::store::window_label::{Alone, alone};
 use crate::{bar, beep::state::Prefs, error::Result};
@@ -322,24 +322,52 @@ fn pick<'a>(alone: &Alone, open: impl IntoIterator<Item = &'a str>) -> Pick {
     Pick::Open { label, cascade }
 }
 
+/// Whether opening a detached window focused one already open or built a new one.
+pub(super) enum DetachedOpen {
+    Focused(String),
+    Built,
+}
+
 /// Opens a project or a chat in a window of its own, or brings up the one
-/// it has. The window keeps its own history, and closing it leaves the rest.
-// WebView2 must build the new webview outside the calling window's IPC handler.
-#[cfg_attr(windows, tauri::command(async))]
-#[cfg_attr(not(windows), tauri::command)]
-pub fn center_open_window(app: AppHandle, alone: Alone) -> Result<()> {
-    bar::hide(&app);
+/// it has. Calls `prepare` with the window's label before building or focusing,
+/// and `cancel` if that fails.
+pub(super) fn open_detached<R: Runtime>(
+    app: &AppHandle<R>,
+    alone: &Alone,
+    prepare: impl FnOnce(&str),
+    cancel: impl FnOnce(&str),
+) -> Result<DetachedOpen> {
+    bar::hide(app);
     let labels: Vec<String> = app.webview_windows().into_keys().collect();
 
-    match pick(&alone, labels.iter().map(String::as_str)) {
+    match pick(alone, labels.iter().map(String::as_str)) {
         Pick::Focus(label) => match app.get_webview_window(&label) {
-            Some(window) => bring_up(&window),
-            None => build(&app, &label, alone.title(), CASCADE, true),
+            Some(window) => {
+                prepare(&label);
+                if let Err(err) = bring_up(&window) {
+                    cancel(&label);
+                    return Err(err);
+                }
+                Ok(DetachedOpen::Focused(label))
+            }
+            None => {
+                prepare(&label);
+                if let Err(err) = build(app, &label, alone.title(), CASCADE, true) {
+                    cancel(&label);
+                    return Err(err);
+                }
+                Ok(DetachedOpen::Built)
+            }
         },
         Pick::Open { label, cascade } => {
             // The first step is already one in, off the main window.
             let steps = f64::from(cascade % 8 + 1);
-            build(&app, &label, alone.title(), CASCADE * steps, true)
+            prepare(&label);
+            if let Err(err) = build(app, &label, alone.title(), CASCADE * steps, true) {
+                cancel(&label);
+                return Err(err);
+            }
+            Ok(DetachedOpen::Built)
         }
     }
 }

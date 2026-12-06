@@ -81,5 +81,5 @@ document.addEventListener("keydown", e => {
   if (cmd && e.key === ",") { e.preventDefault(); return void import("../../screens/settings/settings.tsx").then(m => m.renderSettings()); }
   if (cmd && key === "q") { e.preventDefault(); return invoke("quit"); }
   // The window picks the agent's start: the project's while one of its sessions shows.
-  if (cmd && key === "n") { e.preventDefault(); return newChat(); }
+  if (cmd && !e.shiftKey && key === "n") { e.preventDefault(); return newChat(); }
 });

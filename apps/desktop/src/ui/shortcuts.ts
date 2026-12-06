@@ -32,7 +32,7 @@ export const SHORTCUTS: readonly ShortcutSection[] = [
     { keys: "⌘,", does: "Settings" },
     { keys: "⌘/", does: "Keyboard shortcuts" },
     { keys: "⌘N", does: "New agent session; on the Assistant page, a new chat; beside a chat's threads, a new thread" },
-    { keys: "⇧⌘N", does: "Open the chat in a window" },
+    { keys: "⇧⌘N", does: "Open the conversation in a window" },
     { keys: "⌘L", does: "Assistant" },
     { keys: "⌘1 to ⌘5", does: "While Voice shows, talk to its chats" },
     { keys: "⌘[", does: "Back" },

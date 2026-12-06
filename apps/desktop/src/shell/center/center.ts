@@ -298,8 +298,7 @@ function start(opening: Opening) {
     markCenterReady();
     return;
   }
-  openDetachedWindow(opening.alone, opening.saved);
-  if (opening.pending) showPending(opening.pending, null);
+  openDetachedWindow(opening.alone, opening.saved, opening.pending, target => showPending(target, null));
   markCenterReady();
 }
 

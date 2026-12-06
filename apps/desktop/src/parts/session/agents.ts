@@ -1,5 +1,5 @@
 import { AG } from "../../stores/agents/agents-state.ts";
-import { openScreen } from "../center/nav.ts";
+import { openScreen, windowAlone } from "../center/nav.ts";
 import { onPhone, WINDOWS } from "../../ui/platform.ts";
 // agents/: coding agents in the bar: the start form, the picker, one
 // session's log and messages, and every session. Entry: this file.
@@ -23,7 +23,9 @@ import { pageDirection } from "./logkeys-state.ts";
 import { toggleModelPicker } from "./modelpill.tsx";
 import { interruptAgent, answerFirst } from "./messages.ts";
 import { cycleMode } from "./modepill.tsx";
-import { openChatWindow } from "../project/projectops.ts";
+import { openChatWindow, openProjectWindow } from "../project/projectops.ts";
+import { sessionProject } from "../project/sessionproject.ts";
+import { placeOf } from "../../stores/agents/place.ts";
 import { agentMessage, sessionBody, shownMessage } from "../../stores/agents/session-frame-state.ts";
 
 /// Keys of the agent views; true when one was taken.
@@ -43,7 +45,7 @@ export function agentKeys(e: KeyboardEvent, cmd: boolean) {
       if (k === "w" && e.shiftKey && !AG.draft && AG.open) { e.preventDefault(); if (!e.repeat) void closeOpenSession(); return true; }
       if (k === "t" && !e.shiftKey) { e.preventDefault(); newTerminal(undefined, !!AG.draft); return true; }
       if (k === "n" && !e.shiftKey && newTerminalLike()) { e.preventDefault(); return true; }
-      if (k === "n" && e.shiftKey && chatWindowHere()) { e.preventDefault(); return true; }
+      if (k === "n" && e.shiftKey && detachConversationHere(e.repeat)) { e.preventDefault(); return true; }
       if (k === "u" && !e.shiftKey) { e.preventDefault(); toggleThoughts(); return true; }
       if (k === "m" && e.shiftKey) { e.preventDefault(); toggleModelPicker(); return true; }
       if (k === "y") { e.preventDefault(); (e.shiftKey ? toggleLastCommand : toggleCommands)(); return true; }
@@ -108,12 +110,31 @@ export function agentKeys(e: KeyboardEvent, cmd: boolean) {
   return false;
 }
 
-/// ⇧⌘N on an assistant chat or one of its threads: the chat with its threads in a window of
-/// its own.
-function chatWindowHere() {
-  const s = AG.draft ? null : AG.page?.session, chat = s ? chatOf(sessions, s) : null;
-  if (!chat?.assistant || onPhone()) return false;
-  openChatWindow(chat);
+/// ⇧⌘N in a conversation (or project draft): detaches the current conversation
+/// into its chat or project window, or focuses that window if already open.
+function detachConversationHere(repeat: boolean) {
+  if (onPhone() || windowAlone) return false;
+  if (AG.draft) {
+    if (!repeat) openProjectWindow(AG.draft);
+    return true;
+  }
+
+  const s = AG.page?.session;
+  if (!s) return false;
+
+  const chat = chatOf(sessions, s);
+  if (chat?.assistant) {
+    if (!repeat) {
+      const thread = s.machine_id !== chat.machine_id || s.id !== chat.id ? s : undefined;
+      openChatWindow(chat, thread);
+    }
+    return true;
+  }
+
+  const place = s.place ?? placeOf(s);
+  const project = sessionProject({ ...s, main: place?.main })?.name ?? null;
+  if (!project) return false;
+  if (!repeat) openProjectWindow(project, place ? { ...s, place } : s);
   return true;
 }
 

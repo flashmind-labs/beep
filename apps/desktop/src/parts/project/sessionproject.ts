@@ -13,8 +13,10 @@ interface SessionProject {
   afterClose(s: { machine_id: string; id: string; started_at?: number }): void;
 }
 
-export function sessionProject(s: { machine_id: string; cwd: string }): SessionProject | null {
-  const projects = state.home?.projects ?? [], p = projectOf(s, projects);
+export function sessionProject(s: { machine_id: string; cwd: string; main?: string | null; place?: { main?: string | null } | null }): SessionProject | null {
+  const projects = state.home?.projects ?? [];
+  const main = s.main ?? s.place?.main;
+  const p = projectOf({ machine_id: s.machine_id, cwd: s.cwd, main }, projects);
   if (!p) return null;
   const open = () => void openProjects(p.name);
   // A closed session hands over to the project's next running one, else to the project.

@@ -364,7 +364,7 @@ pub fn run() {
             store::view_cache::center_cached,
             store::view_cache::center_keep_pages,
             center::window::center_close_window,
-            center::window::center_open_window,
+            center::targets::center_open_window,
             center::window::center_open_windows,
             center::window::center_window_alone,
             center::window::center_window_material,

@@ -9,7 +9,7 @@ import { shownChanged } from "../../ui/active.ts";
 import { recordTiming } from "../../ui/tauri.ts";
 import { perfOpened, perfView, perfViewOf } from "../../ui/perf.ts";
 import type { PaneTarget } from "../bar/pane.ts";
-import { keepWindowSession, mainTarget, route, type Alone, type WindowScope } from "../../stores/project/projectwindow.ts";
+import { keepWindowSession, mainTarget, route, type Alone, type CenterTarget, type WindowScope } from "../../stores/project/projectwindow.ts";
 import { ensureSessions, sessions, sessionsRead } from "../../stores/agents/sessions.ts";
 import { threadsByChat } from "../../stores/agents/threads-state.ts";
 import { shortName } from "../../stores/project/agent.ts";
@@ -107,15 +107,32 @@ function opensAgent(arg: PaneTarget): arg is Extract<PaneTarget, { agent: unknow
   return !!arg && typeof arg === "object" && ("agent" in arg || "agentnew" in arg);
 }
 
-export function openDetachedWindow(alone: Alone, saved: { machine_id: string; id: string } | null) {
+export function openDetachedWindow(
+  alone: Alone,
+  saved: { machine_id: string; id: string } | null,
+  pending: CenterTarget | null = null,
+  openPending?: (target: CenterTarget) => void,
+) {
   setWindowAlone(alone);
   document.body.classList.add("pw");
 
-  const savedThread = alone.kind === "chat" && saved !== null
-    && (saved.id !== alone.session || saved.machine_id !== alone.machine_id);
+  const pendingAgent = pending && typeof pending === "object" && "agent" in pending ? pending.agent : null;
+  if (pending && openPending) {
+    const listed = pendingAgent ? sessions.find(row => row.machine_id === pendingAgent.machine_id && row.id === pendingAgent.id) : null;
+    const place = listed?.place ?? pendingAgent?.place;
+    const check = pendingAgent ? { ...(listed ?? pendingAgent), ...(place ? { place } : {}) } : null;
+    if (!check || opensHere({ view: "pane", arg: { agent: check } })) {
+      openPending(pending);
+      if (currentLocation()) return;
+    }
+  }
+
+  const preferred = pendingAgent ? { machine_id: pendingAgent.machine_id, id: pendingAgent.id } : saved;
+  const savedThread = alone.kind === "chat" && preferred !== null
+    && (preferred.id !== alone.session || preferred.machine_id !== alone.machine_id);
 
   const open = (chatOnly: boolean) => {
-    const session = !chatOnly && saved && sessions.find(row => row.machine_id === saved.machine_id && row.id === saved.id);
+    const session = !chatOnly && preferred && sessions.find(row => row.machine_id === preferred.machine_id && row.id === preferred.id);
     if (session) {
       const page = { view: "pane" as const, arg: { agent: session } };
       if (opensHere(page)) return goTo(page);

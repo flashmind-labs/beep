@@ -7,7 +7,7 @@ import { flushSync } from "react-dom";
 import "../src/shell/bar/bar-app.tsx";
 import { openBarPage } from "../src/stores/bar/bar-page.ts";
 import { S, setView, type BackTo, type AgentReturn } from "../src/stores/bar/core.ts";
-import { nav, wanted } from "../src/parts/center/nav.ts";
+import { nav, setWindowAlone, wanted } from "../src/parts/center/nav.ts";
 import { state } from "../src/stores/center/state.ts";
 import type { HomeView } from "../src/stores/center/home-state.ts";
 import type { Location } from "../src/stores/center/state.ts";
@@ -682,4 +682,80 @@ test("session model choices survive a window reload", async t => {
   assert.deepEqual(new SessionPicks().get("saved-model-session"), { model: "model-sol", effort: "high", fast: null });
   choices.delete("saved-model-session");
   assert.equal(new SessionPicks().has("saved-model-session"), false);
+});
+
+test("Cmd+Shift+N detaches a project conversation, linked worktree, draft or assistant thread into its window", async t => {
+  const prevHome = state.home;
+  t.after(() => {
+    state.home = prevHome;
+    AG.draft = null;
+    setWindowAlone(null);
+  });
+
+  state.home = {
+    machines: [],
+    projects: [{ name: "acme/widget", display_name: null, url: "", machine_id: "m1", machine_name: "build-box", folder: "/srv/project", cloned: true }],
+    running: [],
+    needs_you: [],
+  } as HomeView;
+
+  const shiftN = (repeat = false) => {
+    let prevented = 0;
+    const event = { key: "N", shiftKey: true, altKey: false, ctrlKey: false, isComposing: false, repeat, preventDefault() { prevented++; } } as KeyboardEvent;
+    return { event, prevented: () => prevented };
+  };
+  type OpenWindowArgs = { alone?: unknown; target?: { agent?: { id?: string; cwd?: string; place?: { main?: string } } } };
+  const opened = () => calls.filter(c => c.cmd === "center_open_window").map(c => c.args as OpenWindowArgs);
+
+  // Regular project conversation opens its project window directly on that session.
+  const page = openSession("idle");
+  page.session.title = "Fix login";
+  show({});
+  calls.length = 0;
+  const regular = shiftN();
+  assert.equal(agentKeys(regular.event, true), true);
+  assert.equal(regular.prevented(), 1);
+  assert.equal(opened().length, 1);
+  assert.deepEqual(opened()[0]?.alone, { kind: "project", project: "acme/widget" });
+  assert.equal(opened()[0]?.target?.agent?.id, "s1");
+
+  // Holding the key repeats without opening again.
+  const held = shiftN(true);
+  assert.equal(agentKeys(held.event, true), true);
+  assert.equal(opened().length, 1);
+
+  // A linked worktree outside the checkout resolves its project via place.main and keeps place on the target.
+  calls.length = 0;
+  page.session.cwd = "/srv/worktrees/widget-fix";
+  page.session.place = { folder: "/srv/worktrees/widget-fix", main: "/srv/project", linked: true, branch: "fix", origin: "" };
+  const worktree = shiftN();
+  assert.equal(agentKeys(worktree.event, true), true);
+  assert.deepEqual(opened()[0]?.alone, { kind: "project", project: "acme/widget" });
+  assert.equal(opened()[0]?.target?.agent?.place?.main, "/srv/project");
+
+  // Already in a detached window, Cmd+Shift+N is a no-op.
+  calls.length = 0;
+  setWindowAlone({ kind: "project", project: "acme/widget" });
+  assert.equal(agentKeys(shiftN().event, true), false);
+  assert.equal(opened().length, 0);
+  setWindowAlone(null);
+
+  // A project draft opens the project window without a session target.
+  calls.length = 0;
+  AG.draft = "acme/widget";
+  assert.equal(agentKeys(shiftN().event, true), true);
+  assert.deepEqual(opened(), [{ alone: { kind: "project", project: "acme/widget" } }]);
+  AG.draft = null;
+
+  // An assistant thread opens the parent chat's window targeting that thread.
+  calls.length = 0;
+  const chat: AgentRow = { machine_id: "m1", machine_name: "build-box", id: "chat-1", agent: "claude", title: "Plan", cwd: "/srv/chats/plan", status: "idle", external: false, assistant: true, question: null };
+  const thread: AgentRow = { ...chat, id: "thread-1", title: "Pricing", cwd: "/srv/chats/plan/pricing", assistant: false, parent: { machine_id: "m1", id: "chat-1", key: "" } };
+  answers.agent_sessions = [chat, thread];
+  await loadSessions();
+  page.session = thread;
+  AG.open = { machine_id: thread.machine_id, agent: thread.agent, session: thread.id };
+  assert.equal(agentKeys(shiftN().event, true), true);
+  assert.deepEqual(opened()[0]?.alone, { kind: "chat", machine_id: "m1", session: "chat-1" });
+  assert.equal(opened()[0]?.target?.agent?.id, "thread-1");
 });

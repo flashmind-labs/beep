@@ -259,7 +259,7 @@ function installNativeBoundary(data: Fixture & { responses: Record<string, unkno
     sync: ["project_sync"], usage: ["usage_get"], accounts: ["agent_accounts"], forge: ["git_items"],
   };
   const handlers = new Map<string, Set<NativeHandler>>();
-  let pending: CenterTarget | ProjectTileTarget | null = null;
+  let pending: CenterTarget | ProjectTileTarget | null = (data.responses.center_pending as CenterTarget | ProjectTileTarget | undefined) ?? null;
   let pendingReads = 0;
   const answers: Record<string, unknown> = {
     build_capabilities: { local_host: true, metrics_recording: true, autostart: true, image_clipboard: true, desktop_control: true, option_taps: true },

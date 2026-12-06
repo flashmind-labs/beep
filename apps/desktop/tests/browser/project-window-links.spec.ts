@@ -248,3 +248,42 @@ test("items whose project already has a window open show an open-window icon and
   await expect(detached.locator("body")).toHaveClass(/\bpw\b/);
   await expect(detached.locator(".cc-win-ic")).toHaveCount(0);
 });
+
+test("Cmd+Shift+N detaches the current project conversation and opens it directly in the project window", { tag: "@windows" }, async ({ page, context }, info) => {
+  const session = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false };
+  const mod = info.project.name === "Windows" ? "Control" : "Meta";
+
+  await openDesktop(page);
+  await page.evaluate(agent => window.__navigation.open({ agent }), session);
+  await expect(page.locator("#agmsg")).toBeVisible();
+
+  await page.keyboard.press(`${mod}+Shift+n`);
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "center_open_window").at(-1)?.args)).toMatchObject({
+    alone: { kind: "project", project: projectName },
+    target: { agent: { machine_id: "build-box", id: "notice-one", cwd: "/srv/project" } },
+  });
+  // The main window keeps its current conversation open.
+  await expect(page.locator("#agmsg")).toBeVisible();
+
+  // Right-clicking the session in the project rail also offers Open in New Window.
+  const before = (await opened(page)).length;
+  await page.locator("#rail .pj-li").first().click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Open in New Window" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Open in New Window" }).click();
+  await expect.poll(() => opened(page)).toHaveLength(before + 1);
+
+  // Opening the detached project window with that pending agent opens directly on the conversation.
+  const detached = await context.newPage();
+  await openDesktop(detached, false, {
+    center_window_alone: { kind: "project", project: projectName },
+    center_pending: { agent: session },
+  }, "project-detached-session");
+  await expect(detached.locator("body")).toHaveClass(/\bpw\b/);
+  await expect(detached.locator("#agmsg")).toBeVisible();
+  await expect(detached.locator("#rail")).toBeVisible();
+
+  // Inside the detached window, Cmd+Shift+N neither opens another window nor opens a new chat draft.
+  await detached.keyboard.press(`${mod}+Shift+n`);
+  await expect(detached.locator("#agmsg")).toBeVisible();
+  expect(await detached.evaluate(() => window.__navigation.calls().filter(c => c.command === "center_open_window").length)).toBe(0);
+});

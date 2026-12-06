@@ -90,7 +90,7 @@ export function boxOf(name: ViewName): HTMLElement | null {
 export let windowAlone: Alone | null = null;
 
 
-export function setWindowAlone(alone: Alone) {
+export function setWindowAlone(alone: Alone | null) {
   windowAlone = alone;
   setCurrentWindowAlone(alone);
 }

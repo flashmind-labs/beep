@@ -30,7 +30,10 @@ import { continuePicks, forgetLog, resumeFollow, setNote, turnRuns } from "./ope
 import { conversationKey } from "../../stores/agents/conversation-state.ts";
 import { currentMentions, mentionsOf } from "../../stores/agents/mentions.ts";
 import { heldMessage } from "../../stores/agents/agentqueue.ts";
-import { openChatWindow } from "../project/projectops.ts";
+import { openChatWindow, openProjectWindow } from "../project/projectops.ts";
+import { aloneProject, windowAlone } from "../center/nav.ts";
+import { placeOf } from "../../stores/agents/place.ts";
+import { chatOf } from "../../stores/agents/threads-state.ts";
 import { redrawAgentHints } from "./session-head.tsx";
 
 /// Stops the turn of `s`, its subagents, background commands and the agents it started; asks
@@ -118,11 +121,20 @@ export async function sessionMenu(e: MouseEvent, s: AgentRow, open: (s: AgentRow
     }
     const parent = parentSession(s);
     if (parent) openGroup.push({ label: "Open parent", icon: "back", on: () => open(parent) });
+    const place = s.place ?? placeOf(s);
+    const project = sessionProject({ ...s, main: place?.main })?.name ?? null;
+    const chat = chatOf(sessions, s);
     if (!s.external && s.assistant && !s.reviewer) {
-      if (!onPhone()) openGroup.push({ label: NEW_WINDOW, icon: "openWindow", on: () => openChatWindow(s) });
+      const sameChat = windowAlone?.kind === "chat" && windowAlone.machine_id === s.machine_id && windowAlone.session === s.id;
+      if (!onPhone() && !sameChat) openGroup.push({ label: NEW_WINDOW, icon: "openWindow", on: () => openChatWindow(s) });
       openGroup.push({ label: "New thread", icon: "chat", on: () => { draftNewThread(s); open(s); } });
       const chatDir = chatFolder(s.cwd);
       if (chatDir) openGroup.push({ label: "Skills", icon: "skill", chevron: true, on: () => windowRequests.notify({ kind: "chat-skills", folder: chatDir, title: s.title || "this chat" }) });
+    } else if (!onPhone() && chat?.assistant) {
+      const sameChat = windowAlone?.kind === "chat" && windowAlone.machine_id === chat.machine_id && windowAlone.session === chat.id;
+      if (!sameChat) openGroup.push({ label: NEW_WINDOW, icon: "openWindow", on: () => openChatWindow(chat, s) });
+    } else if (!onPhone() && project && aloneProject() !== project) {
+      openGroup.push({ label: NEW_WINDOW, icon: "openWindow", on: () => openProjectWindow(project, place ? { ...s, place } : s) });
     }
 
     const runGroup: MenuLine[] = [];

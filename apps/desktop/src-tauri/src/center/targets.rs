@@ -2,7 +2,7 @@
 //! another window asks it to open. When the target belongs to a project whose
 //! own window is open, that window takes it; the rest goes to the main window.
 
-use super::window::{LABEL, focus_open, open};
+use super::window::{DetachedOpen, LABEL, focus_open, open, open_detached};
 use crate::{
     error::Result,
     fleet::{Fleet, session_mirror::SessionMirror},
@@ -253,6 +253,51 @@ pub fn center_open_other(
         project.as_deref(),
         &target,
     )
+}
+
+/// Opens a project or a chat in a window of its own, or brings up the one
+/// it has. With `target`, that window opens directly on `target`. The window
+/// keeps its own history, and closing it leaves the rest.
+// WebView2 must build the new webview outside the calling window's IPC handler.
+#[cfg_attr(windows, tauri::command(async))]
+#[cfg_attr(not(windows), tauri::command)]
+pub fn center_open_window(
+    app: AppHandle,
+    pending: State<'_, Pending>,
+    alone: Alone,
+    target: Option<CenterTarget>,
+) -> Result<()> {
+    let project = match &alone {
+        Alone::Project { project } => Some(project.as_str()),
+        Alone::Chat { .. } => None,
+    };
+    let target = target.map(|mut target| {
+        enrich_target(&app, &mut target, project);
+        target
+    });
+
+    let outcome = open_detached(
+        &app,
+        &alone,
+        |label| {
+            if let Some(target) = &target {
+                pending.put(label, target.clone());
+            }
+        },
+        |label| {
+            if target.is_some() {
+                pending.clear(label);
+            }
+        },
+    )?;
+
+    if let (DetachedOpen::Focused(label), Some(target)) = (outcome, target)
+        && let Err(e) = app.emit_to(&label, "center-open", &target)
+    {
+        log::warn!("telling {label} what to open: {e}");
+    }
+
+    Ok(())
 }
 
 /// The view the calling window was asked to show, once.

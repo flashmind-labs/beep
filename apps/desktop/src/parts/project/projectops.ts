@@ -7,13 +7,14 @@ import { confirmSheet, openMenu, type MenuItem } from "../../ui/menu.tsx";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { whereRows, openOnLabel, removeProjectSheet, REMOVE_PROJECT } from "../../stores/project/projects-state.ts";
 import { openInEditor } from "./editors.ts";
-import { NEW_WINDOW, opensNewWindow, type Alone, type ProjectWindowProps } from "../../stores/project/projectwindow.ts";
+import { mainTarget, NEW_WINDOW, opensNewWindow, type Alone, type ProjectWindowProps } from "../../stores/project/projectwindow.ts";
 import { openProjects, loadFound } from "./addflow.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { state, whereOf, homeDataChanged, listsChanged, projectLoaded } from "../../stores/center/state.ts";
 import { currentLocation } from "../center/nav.ts";
 import { forgetProject } from "../../stores/center/homeedit.ts";
 import type { AgentRow } from "../../stores/agents/agents-state.ts";
+import { placeOf } from "../../stores/agents/place.ts";
 
 /// Pins project `name` to the top of the sidebar, or unpins it. Not the
 /// file sync pin, which keeps a project on the machines it is on.
@@ -37,19 +38,27 @@ function redrawProjectPins() {
 }
 
 /// Opens project `name` in a window of its own, or brings up the one it
-/// already has.
-export function openProjectWindow(name: string) {
-  openWindow({ kind: "project", project: name });
+/// already has. With `session`, opens that conversation inside the window.
+export function openProjectWindow(name: string, session?: AgentRow) {
+  openWindow({ kind: "project", project: name }, session);
 }
 
 /// Opens assistant chat `chat` with its threads in a window of its own, or brings up the one it
-/// already has.
-export function openChatWindow(chat: Pick<AgentRow, "machine_id" | "id">) {
-  openWindow({ kind: "chat", machine_id: chat.machine_id, session: chat.id });
+/// already has. With `session`, opens that thread inside the window.
+export function openChatWindow(chat: Pick<AgentRow, "machine_id" | "id">, session?: AgentRow) {
+  openWindow({ kind: "chat", machine_id: chat.machine_id, session: chat.id }, session);
 }
 
-function openWindow(alone: Alone) {
-  invoke("center_open_window", { alone }).catch(e => console.warn("opening a window:", e));
+function openWindow(alone: Alone, session?: AgentRow) {
+  if (!session) {
+    invoke("center_open_window", { alone }).catch(e => console.warn("opening a window:", e));
+    return;
+  }
+
+  const place = session.place ?? placeOf(session);
+  const agent = place ? { ...session, place } : session;
+  const target = mainTarget({ view: "pane", arg: { agent } });
+  invoke("center_open_window", { alone, target }).catch(e => console.warn("opening a window:", e));
 }
 
 /// The project the pointer rests on, or null when it leaves; the project page reads it ahead.
