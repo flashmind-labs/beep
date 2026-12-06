@@ -253,6 +253,61 @@ export function toggleQuantization(list: string[], q: string): string[] {
 /// `list` in the page's order.
 function ordered(list: string[]) { return QUANTIZATIONS.filter(q => list.includes(q)); }
 
+export interface CatalogModelChoice {
+  id: string;
+  name: string;
+  provider: string | null;
+}
+
+/// Normalizes a harness model catalog (`flsh` or `pi`) into selectable `provider:model`
+/// options and derived OpenRouter vendor wildcards (`openrouter:<vendor>/*`).
+export function flshCatalogModels(
+  catalog: readonly { id: string; name: string; provider: string | null }[],
+  agent: RoutingAgent,
+): { models: CatalogModelChoice[]; vendors: CatalogModelChoice[] } {
+  const models: CatalogModelChoice[] = [];
+  const seenModels = new Set<string>();
+  const vendorSet = new Set<string>();
+
+  for (const item of catalog) {
+    const rawId = item.id.trim();
+    if (!rawId || rawId.toLowerCase() === "default") continue;
+    let id = rawId;
+    if (agent === "pi") {
+      if (rawId.toLowerCase().startsWith("openrouter/")) {
+        id = `openrouter:${rawId.slice("openrouter/".length)}`;
+      } else if (!/^openrouter:/i.test(rawId)) {
+        continue;
+      }
+    } else if (!/^[^:\s,]+:\S/.test(rawId)) {
+      continue;
+    }
+
+    const key = id.toLowerCase();
+    if (seenModels.has(key)) continue;
+    seenModels.add(key);
+    models.push({ id, name: item.name || id, provider: item.provider });
+
+    if (key.startsWith("openrouter:")) {
+      const slug = id.slice("openrouter:".length).replace(/^~+/, "");
+      const slash = slug.indexOf("/");
+      if (slash > 0) {
+        const vendor = slug.slice(0, slash).toLowerCase();
+        if (vendor && !vendor.includes("*")) vendorSet.add(vendor);
+      }
+    }
+  }
+
+  const vendorNames = vendorSet.size > 0 ? orderedVendors([...vendorSet]) : [...UNKNOWN_VENDORS];
+  const vendors: CatalogModelChoice[] = vendorNames.map(vendor => ({
+    id: `openrouter:${vendor}/*`,
+    name: `${vendor} (all models)`,
+    provider: "openrouter",
+  }));
+
+  return { models, vendors };
+}
+
 /// Known vendors in preset order, followed by custom vendors sorted alphabetically.
 function orderedVendors(list: string[]) {
   const unique = new Set(list.map(v => v.toLowerCase()));

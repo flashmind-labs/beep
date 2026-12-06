@@ -3,8 +3,9 @@ import { Button as AriaButton } from "react-aria-components/Button";
 import { Dialog, DialogTrigger } from "react-aria-components/Dialog";
 import { Popover } from "react-aria-components/Popover";
 import { useStore } from "zustand";
-import { NEW_MODEL, QUANTIZATIONS, SORTS, UNKNOWN_VENDORS, addProvider, addUnknownVendor, flshChanged, flshDraft, flshProblem, isOpenRouterSingleModel, isOpenRouterVendorWildcard, toggleProvider, toggleQuantization, toggleUnknownVendor, type FlshDraft, type ModelCompact, type ModelDraft, type OpenRouterEndpoint, type RoutingAgent, type Sort } from "../../stores/settings/flsh-state.ts";
+import { NEW_MODEL, QUANTIZATIONS, SORTS, UNKNOWN_VENDORS, addProvider, addUnknownVendor, flshCatalogModels, flshChanged, flshDraft, flshProblem, isOpenRouterSingleModel, isOpenRouterVendorWildcard, toggleProvider, toggleQuantization, toggleUnknownVendor, type CatalogModelChoice, type FlshDraft, type ModelCompact, type ModelDraft, type OpenRouterEndpoint, type RoutingAgent, type Sort } from "../../stores/settings/flsh-state.ts";
 import type { FlshPanel } from "../../stores/settings/flsh.ts";
+import type { ModelInfo } from "../../stores/agents/agentmodels.ts";
 import { cap, reason, spoken } from "../../ui/format.ts";
 import { Icon } from "../../ui/icons.tsx";
 import { Button, NO_AUTO, SettingField, Spinner, Switch } from "../../ui/kit.tsx";
@@ -15,7 +16,7 @@ const MODEL_COMPACT: [string, ModelCompact][] = [["All models", "all"], ["On", "
 type QuantMode = "default" | "any" | "custom";
 const QUANT_MODES: [string, QuantMode][] = [["All models", "default"], ["Any", "any"], ["Custom", "custom"]];
 
-export function FlshView({ panel, agent }: { panel: FlshPanel; agent: RoutingAgent }) {
+export function FlshView({ panel, agent, catalogModels = [] }: { panel: FlshPanel; agent: RoutingAgent; catalogModels?: readonly ModelInfo[] }) {
   const state = useStore(panel.state);
   useEffect(() => { void panel.load(); }, [panel]);
   if (state.saved === null) return <><h4>OpenRouter routing</h4><div className="hv-note">Loading flsh's settings…</div></>;
@@ -25,6 +26,7 @@ export function FlshView({ panel, agent }: { panel: FlshPanel; agent: RoutingAge
   const changed = flshChanged(state.saved, draft);
   const sorts: [string, Sort | null][] = [["Default", null], ...SORTS.map((s): [string, Sort | null] => [cap(s), s])];
   const flsh = agent === "flsh";
+  const catalog = flshCatalogModels(catalogModels, agent);
   const models = (models: ModelDraft[]) => set({ models });
   const globalAllowsUnknown = draft.quantizations.length === 0 || draft.quantizations.includes("unknown");
   const showUnknownVendors = !globalAllowsUnknown || draft.unknown_vendors.length > 0;
@@ -43,7 +45,7 @@ export function FlshView({ panel, agent }: { panel: FlshPanel; agent: RoutingAge
     {flsh && <SettingField label="Stream idle timeout (seconds)" help="How long flsh waits between OpenRouter updates. Leave blank to use the host setting, or 300 seconds on a new host."><Input numeric label="Stream idle timeout (seconds)" placeholder="300" value={draft.idle_seconds} change={v => set({ idle_seconds: v })} /></SettingField>}
     {flsh && <><h4>Auto-compact</h4><SettingField label="All models" help="Compact once the prompt passes this many tokens. flsh only."><span className="fl-row"><Switch on={draft.compact_on} label="Auto-compact for all models" flip={() => set({ compact_on: !draft.compact_on })} /><Input value={draft.compact_tokens} placeholder={draft.compact_on ? DEFAULT_TRIGGER : "Off: waits for the window to overflow"} label="Auto-compact threshold" change={v => set({ compact_tokens: v })} /></span></SettingField></>}
     <h4>Per model</h4><div className="hv-note">Overrides for one model, or an OpenRouter vendor (openrouter:vendor/*).</div>
-    {draft.models.length > 0 && <div className="fl-list">{draft.models.map((m, i) => <ModelCard key={i} m={m} n={i + 1} flsh={flsh} listProviders={panel.listProviders} change={value => models(draft.models.map((model, index) => index === i ? { ...model, ...value } : model))} remove={() => models(draft.models.filter((_, index) => index !== i))} />)}</div>}
+    {draft.models.length > 0 && <div className="fl-list">{draft.models.map((m, i) => <ModelCard key={i} m={m} n={i + 1} flsh={flsh} catalog={catalog} listProviders={panel.listProviders} change={value => models(draft.models.map((model, index) => index === i ? { ...model, ...value } : model))} remove={() => models(draft.models.filter((_, index) => index !== i))} />)}</div>}
     <div className="fl-foot"><span className="hv-note">{summaryParts.length ? summaryParts.join(" · ") : "No model has its own settings."}</span><Button small onClick={() => models([...draft.models, NEW_MODEL])}>Add model</Button></div>
     <div className="hv-acts"><Button look="primary" disabled={state.saving || !changed || !!problem} onClick={() => void panel.save()}>{state.saving ? "Saving…" : "Save"}</Button><Button look="quiet" hidden={!changed} onClick={panel.discard}>Discard</Button><span className="derr">{problem || state.error}</span></div>
   </>;
@@ -51,7 +53,7 @@ export function FlshView({ panel, agent }: { panel: FlshPanel; agent: RoutingAge
 
 /// One model's overrides as a stacked card: model id on top, compact and
 /// quantization rows underneath without squeezing controls onto wrapped lines.
-function ModelCard({ m, n, flsh, listProviders, change, remove }: { m: ModelDraft; n: number; flsh: boolean; listProviders: FlshPanel["listProviders"]; change: (value: Partial<ModelDraft>) => void; remove: () => void }) {
+function ModelCard({ m, n, flsh, catalog, listProviders, change, remove }: { m: ModelDraft; n: number; flsh: boolean; catalog: { models: CatalogModelChoice[]; vendors: CatalogModelChoice[] }; listProviders: FlshPanel["listProviders"]; change: (value: Partial<ModelDraft>) => void; remove: () => void }) {
   const [picking, setPicking] = useState(false);
   const trimmed = m.model.trim();
   const wildcard = isOpenRouterVendorWildcard(trimmed);
@@ -79,7 +81,7 @@ function ModelCard({ m, n, flsh, listProviders, change, remove }: { m: ModelDraf
   };
   return <div className="fl-card">
     <div className="fl-card-head">
-      <Input value={m.model} placeholder="openrouter:vendor/model or openrouter:vendor/*" label={`Model ${n}`} change={onModelChange} />
+      <ModelPicker value={m.model} label={`Model ${n}`} catalog={catalog} onChange={onModelChange} />
       <Button look="quiet" small aria-label={`Remove ${m.model || `model ${n}`}`} onClick={remove}>×</Button>
     </div>
     {flsh && !wildcard && <div className="fl-opt">
@@ -117,6 +119,118 @@ function ModelCard({ m, n, flsh, listProviders, change, remove }: { m: ModelDraf
       </span>
     </div>}
   </div>;
+}
+
+const MAX_VISIBLE_MODELS = 80;
+
+/// Searchable dropdown for picking a model or OpenRouter vendor wildcard from
+/// the harness catalog, with free-text fallback for unlisted model ids.
+function ModelPicker({
+  value,
+  label,
+  catalog,
+  onChange,
+}: {
+  value: string;
+  label: string;
+  catalog: { models: CatalogModelChoice[]; vendors: CatalogModelChoice[] };
+  onChange: (next: string) => void;
+}) {
+  const dialog = useDialogRef<HTMLDivElement>();
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  const trimmed = value.trim();
+  const currentLower = trimmed.toLowerCase();
+  const matched = catalog.models.find(item => item.id.toLowerCase() === currentLower)
+    ?? catalog.vendors.find(item => item.id.toLowerCase() === currentLower);
+
+  const query = filter.trim();
+  const qLower = query.toLowerCase();
+  const match = (item: CatalogModelChoice) => !qLower || item.id.toLowerCase().includes(qLower) || item.name.toLowerCase().includes(qLower);
+  const vendors = catalog.vendors.filter(match);
+  const matchedModels = catalog.models.filter(match);
+  const shownModels = matchedModels.slice(0, MAX_VISIBLE_MODELS);
+  const exactInList = Boolean(qLower) && (
+    catalog.models.some(item => item.id.toLowerCase() === qLower)
+    || catalog.vendors.some(item => item.id.toLowerCase() === qLower)
+  );
+  const canUseCustom = Boolean(query) && query.includes(":") && !exactInList;
+
+  const choose = (id: string) => {
+    onChange(id);
+    setOpen(false);
+    setFilter("");
+  };
+
+  return <DialogTrigger isOpen={open} onOpenChange={next => { setOpen(next); if (next) setFilter(""); }}>
+    <AriaButton className="fl-model-trigger" aria-label={spoken(label, trimmed || "Choose a model")}>
+      <span className="fl-model-val">
+        {trimmed ? (
+          <>
+            <span className="nm">{matched && matched.name !== trimmed ? matched.name : trimmed}</span>
+            {matched && matched.name !== trimmed && <span className="meta">{trimmed}</span>}
+          </>
+        ) : <span className="ph">Choose a model or openrouter:vendor/*</span>}
+      </span>
+      <Icon name="caretDown" size={12} />
+    </AriaButton>
+    <Popover ref={dialog} className="fl-prov-pop fl-model-pop" placement="bottom start" offset={6}>
+      <Dialog className="fl-prov-dlg" aria-label={label}>
+        <div className="fl-prov-top">
+          <input
+            className="fl-prov-search"
+            value={filter}
+            placeholder="Search models or type openrouter:vendor/*…"
+            aria-label={`Search ${label}`}
+            autoFocus
+            {...NO_AUTO}
+            onChange={e => setFilter(e.currentTarget.value)}
+            onKeyDown={e => {
+              if (e.key === "Enter" && query) {
+                e.preventDefault();
+                if (shownModels[0]) choose(shownModels[0].id);
+                else if (vendors[0]) choose(vendors[0].id);
+                else if (canUseCustom) choose(query);
+              }
+            }}
+          />
+        </div>
+        <div className="fl-prov-list" role="listbox" aria-label={label}>
+          {shownModels.length > 0 && <>
+            <div className="fl-sec-hd">Models{matchedModels.length > shownModels.length ? ` (first ${shownModels.length} of ${matchedModels.length})` : ""}</div>
+            {shownModels.map(item => {
+              const selected = item.id.toLowerCase() === currentLower;
+              return <button type="button" role="option" aria-selected={selected} key={item.id} className="fl-prov-opt" data-selected={selected || undefined} onClick={() => choose(item.id)}>
+                <span className="chk" aria-hidden="true"><Icon name="check" size={12} /></span>
+                <span className="main">
+                  <span className="nm">{item.name}</span>
+                  {item.name !== item.id && <span className="meta">{item.id}</span>}
+                </span>
+              </button>;
+            })}
+          </>}
+          {vendors.length > 0 && <>
+            <div className="fl-sec-hd">OpenRouter vendors</div>
+            {vendors.map(item => {
+              const selected = item.id.toLowerCase() === currentLower;
+              return <button type="button" role="option" aria-selected={selected} key={item.id} className="fl-prov-opt" data-selected={selected || undefined} onClick={() => choose(item.id)}>
+                <span className="chk" aria-hidden="true"><Icon name="check" size={12} /></span>
+                <span className="main">
+                  <span className="nm">{item.id}</span>
+                  <span className="meta">{item.name}</span>
+                </span>
+              </button>;
+            })}
+          </>}
+          {canUseCustom && <button type="button" role="option" aria-selected={false} className="fl-prov-opt fl-prov-add" onClick={() => choose(query)}>
+            <span className="chk" aria-hidden="true">+</span>
+            <span className="main"><span className="nm">Use "{query}"</span></span>
+          </button>}
+          {shownModels.length === 0 && vendors.length === 0 && !canUseCustom && <div className="fl-prov-empty">Type a model id such as openrouter:vendor/model.</div>}
+        </div>
+      </Dialog>
+    </Popover>
+  </DialogTrigger>;
 }
 
 /// Multi-select searchable checklist popover for OpenRouter `provider.only`.

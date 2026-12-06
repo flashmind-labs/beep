@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY, NEW_MODEL, addProvider, addUnknownVendor, flshChanged, flshDraft, flshInput, flshProblem, toggleProvider, toggleQuantization, toggleUnknownVendor, type FlshSettings } from "../src/stores/settings/flsh-state.ts";
+import { EMPTY, NEW_MODEL, addProvider, addUnknownVendor, flshCatalogModels, flshChanged, flshDraft, flshInput, flshProblem, toggleProvider, toggleQuantization, toggleUnknownVendor, type FlshSettings } from "../src/stores/settings/flsh-state.ts";
 
 const saved: FlshSettings = {
   zdr: true,
@@ -98,4 +98,29 @@ test("a model's own settings save as it set them", () => {
   const added = addProvider(null, "google-vertex/global");
   assert.deepEqual(added, ["google-vertex/global"]);
   assert.equal(toggleProvider(added, "google-vertex/global"), null);
+});
+
+test("flshCatalogModels normalizes flsh and pi catalogs and derives OpenRouter vendors", () => {
+  const flsh = flshCatalogModels([
+    { id: "default", name: "Default", provider: null },
+    { id: "openrouter:anthropic/claude-opus-5.5", name: "Claude Opus 5.5", provider: "openrouter" },
+    { id: "openrouter:~google/gemini-4-carbon", name: "Gemini 4 Carbon", provider: "openrouter" },
+    { id: "anthropic:claude-opus-5.5", name: "Claude Opus 5.5", provider: "anthropic" },
+  ], "flsh");
+  assert.deepEqual(flsh.models.map(m => m.id), [
+    "openrouter:anthropic/claude-opus-5.5",
+    "openrouter:~google/gemini-4-carbon",
+    "anthropic:claude-opus-5.5",
+  ]);
+  assert.deepEqual(flsh.vendors.map(v => v.id), [
+    "openrouter:anthropic/*",
+    "openrouter:google/*",
+  ]);
+
+  const pi = flshCatalogModels([
+    { id: "openrouter/anthropic/claude-opus-5.5", name: "Claude Opus 5.5", provider: "openrouter" },
+    { id: "anthropic/claude-opus-5.5", name: "Claude Opus 5.5", provider: "anthropic" },
+  ], "pi");
+  assert.deepEqual(pi.models.map(m => m.id), ["openrouter:anthropic/claude-opus-5.5"]);
+  assert.deepEqual(pi.vendors.map(v => v.id), ["openrouter:anthropic/*"]);
 });

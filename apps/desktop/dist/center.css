@@ -734,11 +734,18 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .fl-vadd:focus-visible { border-style: solid; border-color: var(--accent) }
 .fl-prov { flex-wrap: wrap; gap: 6px }
 .fl-prov-trigger { flex: none; height: var(--ctl-h); padding: 0 8px 0 9px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--ink); color: var(--fg); font: 500 12px/1 var(--body); white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; outline: 0; transition: scale var(--dur-press) var(--ease-out), border-color var(--dur-press) var(--ease-out), background-color var(--dur-press) var(--ease-out) }
-@media (prefers-reduced-motion: no-preference) { .fl-prov-trigger:not([data-disabled]):is(:active, [data-pressed]) { scale: .97 } }
-@media (hover: hover) and (pointer: fine) { .fl-prov-trigger:hover:not([data-disabled]) { border-color: var(--border-hi); background: var(--elev) } }
-.fl-prov-trigger:is([data-pressed], [aria-expanded="true"], [data-focus-visible]) { border-color: var(--accent) }
-.fl-prov-trigger > svg { flex: none; color: var(--muted) }
+.fl-model-trigger { width: 100%; min-width: 0; height: var(--ctl-h); padding: 0 8px 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--ink); color: var(--fg); font: 500 12px/1 var(--body); display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; outline: 0; transition: scale var(--dur-press) var(--ease-out), border-color var(--dur-press) var(--ease-out), background-color var(--dur-press) var(--ease-out) }
+.fl-model-val { min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden }
+.fl-model-val .nm { font: 500 12.5px var(--body); color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.fl-model-val .meta { font: 11px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.fl-model-val .ph { font: 12px var(--mono); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+@media (prefers-reduced-motion: no-preference) { .fl-prov-trigger:not([data-disabled]):is(:active, [data-pressed]), .fl-model-trigger:not([data-disabled]):is(:active, [data-pressed]) { scale: .97 } }
+@media (hover: hover) and (pointer: fine) { .fl-prov-trigger:hover:not([data-disabled]), .fl-model-trigger:hover:not([data-disabled]) { border-color: var(--border-hi); background: var(--elev) } }
+.fl-prov-trigger:is([data-pressed], [aria-expanded="true"], [data-focus-visible]), .fl-model-trigger:is([data-pressed], [aria-expanded="true"], [data-focus-visible]) { border-color: var(--accent) }
+.fl-prov-trigger > svg, .fl-model-trigger > svg { flex: none; color: var(--muted) }
 .fl-prov-pop { position: relative; z-index: 60; width: 340px; max-width: calc(100vw - 24px); padding: 6px; border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--fg) 14%, var(--border)); color: var(--fg); box-shadow: inset 0 1px 0 var(--lit-edge), 0 16px 40px color-mix(in srgb, var(--shade) 55%, transparent); font: 12.5px var(--body); overflow: hidden; outline: none; transform-origin: var(--trigger-anchor-point, top left) }
+.fl-model-pop { width: 420px }
+.fl-sec-hd { padding: 6px 8px 3px 28px; font: 500 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim) }
 .fl-prov-pop::before { content: ""; position: absolute; inset: 0; z-index: -1; background: color-mix(in srgb, var(--elev) max(84%, var(--glass-solid)), transparent); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass) }
 .fl-prov-dlg { display: grid; gap: 6px; outline: none }
 .fl-prov-top { display: flex }

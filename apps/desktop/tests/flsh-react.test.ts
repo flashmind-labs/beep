@@ -53,7 +53,9 @@ test("flsh routing preserves edits and focus during save and reuses the panel on
     assert.equal(pi.queryByLabelText("Stream idle timeout (seconds)"), null);
     fireEvent.click(pi.getByRole("button", { name: "Add model" }));
     assert.equal(pi.queryByLabelText("Auto-compact for model 1"), null);
-    fireEvent.change(pi.getByLabelText("Model 1"), { target: { value: "openrouter:vendor/fp4-only" } });
+    fireEvent.click(pi.getByRole("button", { name: /Model 1/ }));
+    fireEvent.change(pi.getByLabelText("Search Model 1"), { target: { value: "openrouter:vendor/fp4-only" } });
+    fireEvent.click(pi.getByRole("option", { name: /openrouter:vendor\/fp4-only/ }));
     fireEvent.click(within(pi.getByRole("group", { name: "Quantizations for model 1" })).getByRole("button", { name: "Custom" }));
     fireEvent.click(within(pi.getByRole("group", { name: "Allowed quantizations for model 1" })).getByRole("button", { name: "fp4" }));
     fireEvent.click(pi.getByRole("button", { name: /Allowed providers for model 1/ }));
@@ -71,7 +73,9 @@ test("flsh routing preserves edits and focus during save and reuses the panel on
     fireEvent.click(within(wildcardView.getByRole("group", { name: "Vendors allowed unknown quantization" })).getByRole("button", { name: "openai" }));
     fireEvent.click(wildcardView.getByRole("button", { name: "Add model" }));
     assert.ok(wildcardView.getByRole("group", { name: "Auto-compact for model 1" }));
-    fireEvent.change(wildcardView.getByLabelText("Model 1"), { target: { value: "openrouter:deepseek/*" } });
+    fireEvent.click(wildcardView.getByRole("button", { name: /Model 1/ }));
+    fireEvent.change(wildcardView.getByLabelText("Search Model 1"), { target: { value: "openrouter:deepseek/*" } });
+    fireEvent.click(wildcardView.getByRole("option", { name: /openrouter:deepseek\/\*/ }));
     assert.equal(wildcardView.queryByRole("group", { name: "Auto-compact for model 1" }), null);
     fireEvent.click(within(wildcardView.getByRole("group", { name: "Quantizations for model 1" })).getByRole("button", { name: "Custom" }));
     fireEvent.click(within(wildcardView.getByRole("group", { name: "Allowed quantizations for model 1" })).getByRole("button", { name: "bf16" }));
