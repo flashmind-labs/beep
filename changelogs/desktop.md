@@ -7,6 +7,16 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.7] - 2026-12-06
+
+### Changed
+
+- Desktop: Upgraded board horizon scenes (harbor, observatory, and station) to 640x360 pixel art SVGs with pixel dissolve landing and WebGL GPU animation.
+
+### Fixed
+
+- Show live `background=true` ACP child sessions in the parent's Subagents tab even when their `start_agent` call is outside the loaded transcript window, marked with a distinct layers badge icon.
+
 ## [0.11.6] - 2026-12-06
 
 ### Changed

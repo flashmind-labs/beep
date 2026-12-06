@@ -2,6 +2,18 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.5] - 2026-12-06
+
+### Changed
+
+- Increase live session transcript retention from 50 entries (64 KB) to 500 entries (1 MB), while still falling back to on-disk history when scrolling further back.
+
+### Fixed
+
+- Keep flsh subagents tracked across follow-up `communicate` turns past the live tail, link running flsh subagent conversations on disk before completion, and read their steps instead of showing `done · 0 steps`.
+- Keep `start_agent` child subagent cards visible across all harnesses (Antigravity, Claude Code, Codex, pi, and flsh) after their calls scroll past the live tail into disk history.
+- In flsh and Claude Code sessions on Linux and macOS nodes, subagent tool calls whose parent card is no longer kept no longer leak into the parent transcript, history alignment recovers older messages when extra live entries are interleaved, and shifted history pages report when they reach entry 0 (#1389).
+
 ## [0.9.4] - 2026-12-05
 
 ### Added
