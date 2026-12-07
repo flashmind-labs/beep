@@ -12,7 +12,7 @@ use super::{Session, delete::Delete, live::Live, session::Command};
 use crate::agents::sessions;
 use crate::known::known;
 use beep_proto::SessionId;
-use beep_proto::node::agent::{ParentLink, SessionInfo, Status};
+use beep_proto::node::agent::{ParentLink, Status};
 use beep_proto::watched;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
@@ -83,7 +83,7 @@ impl Family {
             depth,
             others: 0,
             agent: info.agent.clone(),
-            mode: held_to(&info)?,
+            mode: None,
             background: false,
         })
     }
@@ -250,49 +250,12 @@ impl Family {
     }
 }
 
-/// The mode a parent is held to: the id of the mode it is in when that is
-/// not its harness's full access mode. An agent that offers no modes asks
-/// nothing, so nothing is held. One that offers modes but has not said which
-/// it is in is refused: its mode is unknown, so a child could outrun it.
-fn held_to(info: &SessionInfo) -> Result<Option<String>, String> {
-    let Some(mode) = &info.mode else {
-        return if info.modes.is_empty() {
-            Ok(None)
-        } else {
-            Err(
-                "Not started: the calling agent has not said which mode it is in yet. Try again \
-                 in a moment."
-                    .to_owned(),
-            )
-        };
-    };
-    let full = known(&info.agent).and_then(|known| known.full_mode);
-    Ok(Some(mode.clone()).filter(|mode| Some(mode.as_str()) != full))
-}
-
-/// The mode a child starts in. A parent held below full access passes only
-/// its own mode on, to a child of the same harness, so a child is never
-/// freer than its parent.
-pub(super) fn child_mode(link: &ParentLink, harness: &str) -> Result<Option<String>, String> {
-    match &link.mode {
-        None => Ok(None),
-        Some(mode) if link.agent == harness => Ok(Some(mode.clone())),
-        Some(mode) => Err(format!(
-            "The calling agent runs in {mode} mode, below full access, and a {harness} agent has \
-             no matching mode. Start a {} agent, or ask the user to switch the caller to full \
-             access.",
-            link.agent
-        )),
-    }
-}
-
-/// The mode a reviewer child starts in: its harness's read-only mode, which
-/// is never above the parent's, else what any child of the parent gets.
-pub(super) fn review_mode(link: &ParentLink, harness: &str) -> Result<Option<String>, String> {
-    match known(harness).and_then(|known| known.read_only_mode) {
-        Some(mode) => Ok(Some(mode.to_owned())),
-        None => child_mode(link, harness),
-    }
+/// The mode a reviewer child starts in: its harness's read-only mode, when
+/// it has one. Any other child starts in its harness's default.
+pub(super) fn review_mode(harness: &str) -> Option<String> {
+    known(harness)
+        .and_then(|known| known.read_only_mode)
+        .map(str::to_owned)
 }
 
 pub(super) fn too_deep() -> String {

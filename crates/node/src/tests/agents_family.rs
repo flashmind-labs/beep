@@ -3,7 +3,7 @@ use crate::agents::family::Family;
 use crate::agents::{AgentKind, OpenSession, SavedSession, family::links::Waits};
 use crate::agents::{Agents, Begin, Parts, send_session};
 use crate::team::{asks::Delivery, link::TeamLink};
-use beep_proto::node::agent::{Persona, Request};
+use beep_proto::node::agent::{Persona, Request, SessionInfo};
 use beep_proto::watched;
 use iroh::EndpointId;
 use std::{collections::BTreeMap, path::Path};
@@ -1053,95 +1053,6 @@ fn a_note_from_before_the_link_reads_with_none() {
     assert!(open.kids.is_empty());
 }
 
-#[test]
-fn a_child_never_runs_above_its_parents_mode() {
-    let link = |agent: &str, mode: Option<&str>| ParentLink {
-        machine: None,
-        session: "p1".into(),
-        key: "p1".into(),
-        root_machine: None,
-        root: "p1".into(),
-        depth: 1,
-        others: 0,
-        agent: agent.into(),
-        mode: mode.map(str::to_owned),
-        background: false,
-    };
-    assert_eq!(child_mode(&link("claude", None), "codex"), Ok(None));
-    assert_eq!(
-        child_mode(&link("claude", Some("plan")), "claude"),
-        Ok(Some("plan".to_owned()))
-    );
-    let refused = child_mode(&link("claude", Some("plan")), "codex").unwrap_err();
-    assert!(refused.contains("below full access"), "{refused}");
-}
-
-fn info_in(agent: &str, mode: Option<&str>, offers: &[&str]) -> SessionInfo {
-    SessionInfo {
-        agent: agent.into(),
-        mode: mode.map(str::to_owned),
-        modes: offers
-            .iter()
-            .map(|id| beep_proto::node::agent::ModeOption {
-                id: (*id).into(),
-                name: (*id).into(),
-            })
-            .collect(),
-        ..SessionInfo::default()
-    }
-}
-
-#[test]
-fn every_harness_is_held_to_any_mode_but_its_own_full_access() {
-    // Each known harness with the id of its full access mode: free there,
-    // held in any other mode, which a child of that harness then keeps.
-    for (agent, full) in [
-        ("claude", "bypassPermissions"),
-        ("codex", "agent-full-access"),
-        ("agy", "default"),
-        ("hermes", "dont_ask"),
-    ] {
-        let offers = [full, "plan", "read-only"];
-        assert_eq!(
-            held_to(&info_in(agent, Some(full), &offers)),
-            Ok(None),
-            "{agent}"
-        );
-
-        for mode in ["plan", "read-only", "default", "accept-edits"]
-            .into_iter()
-            .filter(|mode| *mode != full)
-        {
-            assert_eq!(
-                held_to(&info_in(agent, Some(mode), &offers)),
-                Ok(Some(mode.to_owned())),
-                "{agent} in {mode}"
-            );
-        }
-        // Offering modes without saying which one it is in: unknown.
-        assert!(held_to(&info_in(agent, None, &offers)).is_err(), "{agent}");
-    }
-    // The full access mode of one harness frees none of the others.
-    assert_eq!(
-        held_to(&info_in(
-            "codex",
-            Some("bypassPermissions"),
-            &["bypassPermissions"]
-        )),
-        Ok(Some("bypassPermissions".to_owned()))
-    );
-    // A harness with no modes asks nothing: nothing to hold a child to. One
-    // the node does not know that offers modes is held to whichever it is in.
-    for agent in ["pi", "flsh", "opencode", "custom"] {
-        assert_eq!(held_to(&info_in(agent, None, &[])), Ok(None), "{agent}");
-    }
-
-    assert_eq!(
-        held_to(&info_in("custom", Some("safe"), &["safe", "free"])),
-        Ok(Some("safe".to_owned()))
-    );
-}
-
 #[tokio::test]
 async fn a_resumed_session_goes_on_under_its_parent_in_its_mode() {
     let rig = Rig::new();
@@ -1153,11 +1064,20 @@ async fn a_resumed_session_goes_on_under_its_parent_in_its_mode() {
         .link_for(&parent, &who)
         .expect("within limits");
     link.agent = "kid".into();
-    link.mode = Some("plan".into());
+    let cwd = rig.dir.path().to_string_lossy().into_owned();
     let child = rig
         .agents
         .starter
-        .start_child(link, start("kid", "work", rig.dir.path()))
+        .start(
+            &rig.kid,
+            Some(&cwd),
+            Begin {
+                prompt: Some("work".into()),
+                mode: Some("plan".into()),
+                parent: Some(link),
+                ..Begin::default()
+            },
+        )
         .await
         .expect("the child starts in plan mode");
     until(&child, |live| live.info.mode.as_deref() == Some("plan")).await;

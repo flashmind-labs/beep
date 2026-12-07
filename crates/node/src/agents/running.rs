@@ -452,10 +452,10 @@ impl Starter {
         }
 
         let kind = self.catalog.kind_or_refusal(&start.harness)?;
-        let mode = match &start.review {
-            Some(_) => family::review_mode(&link, &kind.name)?,
-            None => family::child_mode(&link, &kind.name)?,
-        };
+        let mode = start
+            .review
+            .as_ref()
+            .and_then(|_| family::review_mode(&kind.name));
         let follows = self.family.parent_live_of(&link);
         let parent = (link.machine == self.links.me())
             .then(|| self.sessions.get(&link.session))

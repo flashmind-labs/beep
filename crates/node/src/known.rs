@@ -49,8 +49,7 @@ pub(crate) struct Known {
     /// launch cannot set it, set once the session exists.
     pub(crate) bypass_mode: Option<&'static str>,
     /// The id of the session mode that asks no permission, however the
-    /// launch reaches it: shown first as Full access, and a child is never
-    /// started above its parent's.
+    /// launch reaches it: shown first as Full access.
     pub(crate) full_mode: Option<&'static str>,
     /// The id of the session mode that only reads, which a reviewer starts
     /// in; `None` when the agent offers none.

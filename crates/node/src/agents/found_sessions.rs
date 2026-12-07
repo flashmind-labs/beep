@@ -964,8 +964,8 @@ impl Starter {
         {
             anyhow::bail!("session {id} runs {}", session.agent);
         }
-        // It goes on as it was: under its parent, and in the mode it was held
-        // to, so a resume is no way round the limits or the mode. One that
+        // It goes on as it was: under its parent, and in the mode it was in,
+        // so a resume is no way round the limits. One that
         // ended before the node restarted goes on as saved.
         let before = self.reopen.saved(id);
         let (ended, held) = match &ours {

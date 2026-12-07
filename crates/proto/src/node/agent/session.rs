@@ -333,8 +333,8 @@ pub struct ParentLink {
     /// The parent's agent, such as `claude`.
     #[serde(default)]
     pub agent: String,
-    /// The mode the parent was held to when it started this one, when it
-    /// was not in full access: a child may not run above it.
+    /// Unused: a child no longer takes its parent's mode. Kept so the
+    /// fields after it keep their place.
     #[serde(default)]
     pub mode: Option<String>,
     /// Started in the background: shown only under its parent, and deleted

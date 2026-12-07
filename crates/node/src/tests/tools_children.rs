@@ -640,7 +640,7 @@ async fn an_agent_starts_follows_messages_and_stops_its_own_child() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn an_agent_in_a_restricted_mode_starts_no_child_of_another_harness() {
+async fn an_agent_in_a_restricted_mode_starts_a_child_of_another_harness() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut node = Node::test(dir.path()).await;
     // The harness named `claude` has a full access mode of its own.
@@ -679,10 +679,10 @@ async fn an_agent_in_a_restricted_mode_starts_no_child_of_another_harness() {
         &node,
         &id,
         Tool::StartAgent,
-        json!({ "harness": "kid", "prompt": "go" }),
+        json!({ "harness": "kid", "prompt": "go", "wait": true }),
     )
     .await;
-    assert!(failed && text.contains("below full access"), "{text}");
+    assert!(!failed, "{text}");
     let (failed, text) = tool(
         &node,
         &id,
