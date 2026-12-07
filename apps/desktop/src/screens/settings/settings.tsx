@@ -30,6 +30,7 @@ import { ensureMac, ensureMachines, MACHINES, takeMac } from "../../stores/machi
 import type { MacControl } from "../../parts/machines/machine-state.ts";
 import { harnessName } from "../../stores/settings/providers-state.ts";
 import { back, CODING_AGENTS, fitPath, isPage, openSub, pageLabel, recallPath, rememberPath, samePath, selectPage, type SettingsPage, type SettingsPath, type SettingsSub } from "../../stores/settings/settings-nav.ts";
+import { flshSettings } from "../../stores/settings/flsh.ts";
 import { invoke, useBuildCapabilities } from "../../ui/tauri.ts";
 import { toggleShortcuts } from "../../ui/shortcutsheet.tsx";
 import { SET, onSettingsChanged, setShown } from "../../stores/settings/settings-state.ts";
@@ -467,7 +468,7 @@ function localView(kind: LocalView): ReactNode {
     case "skills": return <SkillsView />;
     case "skills-bar": return <SkillsOverview open={() => PANE ? windowRequests.notify({ kind: "settings" }) : toWindow("settings")} />;
     case "agent-bar": return <AgentsOverview open={() => toWindow("providers")} />;
-    case "agent-overview": return <CodingAgentOverview open={(sub: SettingsSub) => { SET.agentsTab = "config"; goTo(openSub(sub)); }} />;
+    case "agent-overview": return <CodingAgentOverview panel={flshSettings} open={(sub: SettingsSub) => { SET.agentsTab = "config"; goTo(openSub(sub)); }} />;
   }
 }
 

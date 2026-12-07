@@ -1,10 +1,15 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { HarnessIcon, Icon } from "../../ui/icons.tsx";
 import { CODING_AGENTS, subKey, type SettingsSub } from "../../stores/settings/settings-nav.ts";
 import { onRowKey, SkeletonRows } from "../../ui/kit.tsx";
 import { harnessName } from "../../stores/settings/providers-state.ts";
+import { routingCatalog } from "../../stores/settings/flsh-state.ts";
+import type { FlshPanel } from "../../stores/settings/flsh.ts";
+import { ensureModels } from "../../stores/agents/model-store.ts";
+import { MACHINES, machinesChanged } from "../../stores/machines/machine-store.ts";
+import { RoutingView } from "./flsh-view.tsx";
 import type { Machine } from "../machines/machines.tsx";
 import { Button } from "../../ui/kit.tsx";
 
@@ -27,11 +32,40 @@ export function SettingRow({ title, note, id, extra = null, children }: { title:
   return <div ref={row} id={id} className={pointed ? "dtoggle pointed" : "dtoggle"}><span><b>{title}</b><small>{note}</small>{extra}</span>{children}</div>;
 }
 
-export function CodingAgentOverview({ open }: { open(sub: SettingsSub): void }) {
+/// The first online machine that can host agents, followed as the machines change.
+function useHostMachine(): string | null {
+  const pick = () => MACHINES.list?.find(m => m.online && m.can_host !== false)?.id ?? null;
+  const [machine, setMachine] = useState(pick);
+  useEffect(() => {
+    const changed = () => setMachine(pick());
+    machinesChanged.add(changed);
+    changed();
+    return () => { machinesChanged.delete(changed); };
+  }, []);
+  return machine;
+}
+
+/// The models flsh and pi offer on that machine, once each; empty while none is online.
+function useRoutingCatalog() {
+  const machine = useHostMachine();
+  const [catalog, setCatalog] = useState(() => routingCatalog([], []));
+  useEffect(() => {
+    if (!machine) { setCatalog(routingCatalog([], [])); return; }
+    let live = true;
+    void Promise.all([ensureModels(machine, "flsh"), ensureModels(machine, "pi")]).then(([flsh, pi]) => {
+      if (live) setCatalog(routingCatalog(flsh?.models ?? [], pi?.models ?? []));
+    });
+    return () => { live = false; };
+  }, [machine]);
+  return catalog;
+}
+
+export function CodingAgentOverview({ open, panel }: { open(sub: SettingsSub): void; panel: FlshPanel }) {
+  const catalog = useRoutingCatalog();
   return <><div className="dlead">Versions, binary paths, launch arguments and environment variables on each machine.</div><div className="dset-box">{CODING_AGENTS.map(agent => {
     const sub: SettingsSub = { kind: "agent", id: agent };
     return <div className="dset-row" key={agent} data-sub={subKey(sub)} role="button" tabIndex={0} onClick={() => open(sub)} onKeyDown={onRowKey(() => open(sub))}><HarnessIcon agent={agent} /><span className="tt"><b>{harnessName(agent)}</b><small>Version and updates, on or off, binary path, launch arguments and env vars</small></span><Icon name="chev" /></div>;
-  })}</div></>;
+  })}</div><RoutingView panel={panel} catalog={catalog} /></>;
 }
 function Placeholder() { return <SkeletonRows widths={[78]} />; }
 export function MachinesOverview({ machines, open }: { machines: Machine[] | null | undefined; open(): void }) {

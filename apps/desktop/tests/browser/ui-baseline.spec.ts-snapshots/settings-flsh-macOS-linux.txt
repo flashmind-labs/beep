@@ -225,46 +225,6 @@ body.cbody
                 section.hv-d.hv-scope
                   h3 "All machines"
                   div.hv-note "These settings apply on every machine."
-                  h4 "OpenRouter routing"
-                  div.hv-note "Applies to flsh and pi on every machine."
-                  div.hv-f
-                    span
-                      b "Zero data retention"
-                      small "Only endpoints that keep no prompts."
-                    span.fl-seg [aria-label="Zero data retention" role="group"]
-                      button.dbtn.dchip [aria-pressed="true" type="button"] "Account setting"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "Require"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "Off"
-                  div.hv-f
-                    span
-                      b "Allowed quantizations"
-                      small "None picked: any precision."
-                    span.fl-chips [aria-label="Allowed quantizations" role="group"]
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "int4"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "int8"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "fp4"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "fp6"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "fp8"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "fp16"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "bf16"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "fp32"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "unknown"
-                  div.hv-f
-                    span
-                      b "Sort providers by"
-                      small "Default: OpenRouter balances price and uptime."
-                    span.fl-seg [aria-label="Sort providers by" role="group"]
-                      button.dbtn.dchip [aria-pressed="true" type="button"] "Default"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "Price"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "Throughput"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "Latency"
-                  div.hv-f
-                    span
-                      b "Allow fallbacks"
-                      small "Try other providers when the first ones fail."
-                    span.fl-seg [aria-label="Allow fallbacks" role="group"]
-                      button.dbtn.dchip [aria-pressed="true" type="button"] "On (OpenRouter default)"
-                      button.dbtn.dchip [aria-pressed="false" type="button"] "Off"
                   div.hv-f
                     span
                       b "Stream idle timeout (seconds)"
@@ -274,14 +234,14 @@ body.cbody
                   div.hv-f
                     span
                       b "All models"
-                      small "Compact once the prompt passes this many tokens. flsh only."
+                      small "Compact once the prompt passes this many tokens."
                     span.fl-row
                       button.dswitch [aria-checked="true" aria-label="Auto-compact for all models" role="switch" type="button"]
                       input.hv-in [aria-label="Auto-compact threshold" autocapitalize="off" autocomplete="off" autocorrect="off" inputmode="text" placeholder="Model's default trigger" spellcheck="false" value] value=""
                   h4 "Per model"
-                  div.hv-note "Overrides for one model, or an OpenRouter vendor (openrouter:vendor/*)."
+                  div.hv-note "Auto-compact for one model instead of the setting above."
                   div.fl-foot
-                    span.hv-note "No model has its own settings."
+                    span.hv-note "No model has its own auto-compact."
                     button.dbtn.small [type="button"] "Add model"
                   div.hv-acts
                     button.dbtn.pri [disabled type="button"] "Save"

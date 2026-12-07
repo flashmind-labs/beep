@@ -751,6 +751,20 @@ test("settings claude code", async ({ page }) => {
   await baseline(page, "settings-claude-code");
 });
 
+test("settings agents configuration routing", async ({ page }) => {
+  await openDesktop(page, false, { ...settingsResponses, flsh_settings_get: EMPTY });
+  await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const nav = settings.getByRole("navigation", { name: "Settings pages" });
+  await nav.getByRole("button", { name: "Agents", exact: true }).click();
+  await settings.getByRole("tab", { name: "Configuration", exact: true }).click();
+  const routing = settings.locator("#set-agent-overview").getByRole("heading", { name: "OpenRouter routing" });
+  await expect(routing).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Sort providers by" }).or(settings.getByRole("group", { name: "Sort providers by" }))).toBeVisible();
+  await routing.scrollIntoViewIfNeeded();
+  await baseline(page, "settings-agents-configuration");
+});
+
 test("settings flsh stream idle timeout", async ({ page }) => {
   await openDesktop(page, false, { ...settingsResponses, flsh_settings_get: EMPTY });
   await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
@@ -761,6 +775,7 @@ test("settings flsh stream idle timeout", async ({ page }) => {
   await settings.locator('#set-agent-overview [data-sub="agent:flsh"]').click();
   const timeout = settings.getByRole("textbox", { name: "Stream idle timeout (seconds)" });
   await expect(timeout).toHaveAttribute("placeholder", "300");
+  await expect(settings.getByRole("heading", { name: "OpenRouter routing" })).toHaveCount(0);
   await timeout.scrollIntoViewIfNeeded();
   await expect(settings.locator(".hv-pick .dropdown-trigger")).toBeAttached();
   await baseline(page, "settings-flsh");

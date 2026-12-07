@@ -10,7 +10,7 @@ import type { AutoCompactDraft, Compact, HarnessDraft, HarnessesView, HarnessVie
 import type { CenterView } from "../../stores/center/state.ts";
 import { modelContextPanel } from "../../stores/settings/model-context.ts";
 import { ensureModels } from "../../stores/agents/model-store.ts";
-import { flshPanel } from "../../stores/settings/flsh.ts";
+import { flshSettings } from "../../stores/settings/flsh.ts";
 import { type AdapterInstall, adapterOf } from "../../stores/machines/adapters-state.ts";
 import { ensureMachines, MACHINES } from "../../stores/machines/machine-store.ts";
 import { reason } from "../../ui/format.ts";
@@ -69,7 +69,7 @@ export function providersPage(deps: ProvidersDeps): CenterView<"providers"> {
   /// page shows the one agent it was opened at, under a toolbar of its own.
   let inSettings = false;
   const contexts = modelContextPanel(invoke, ensureModels);
-  const flsh = flshPanel(invoke);
+  const flsh = flshSettings;
   /// A machine's agents stand until the push brings them again.
   deps.follow(data => {
     for (const { args, pushed } of pushedEach<HarnessesView>(data, "agent_harnesses")) {

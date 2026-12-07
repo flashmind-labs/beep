@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useStore } from "zustand";
 import { ModelContextView } from "./model-context-view.tsx";
 import { contextOf, type ModelContextPanel } from "../../stores/settings/model-context.ts";
-import { FlshView } from "./flsh-view.tsx";
+import { FlshCompactView } from "./flsh-view.tsx";
 import type { FlshPanel } from "../../stores/settings/flsh.ts";
 import { FailBanner } from "../../ui/failbanner-view.tsx";
 import { HarnessIcon } from "../../ui/icons.tsx";
@@ -67,7 +67,7 @@ function SharedSettings({ value, p }: { value: SharedProviderSettings; p: Provid
       {compactKind(value.agent) === "percent" && <input className="hv-in" value={compact.draft.compactPercent} placeholder="80% or 350000" aria-label="Auto-compact threshold" {...NO_AUTO} disabled={!compact.loaded || compact.busy} onChange={event => p.changeCompact(value.agent, { compactPercent: event.currentTarget.value })} />}
     </span></SettingField><div className="hv-acts"><Button look="primary" disabled={!compact.canSave} onClick={() => p.saveCompact(value.agent)}>{compact.busy ? "Saving…" : "Save auto-compact"}</Button><Button look="quiet" hidden={!compact.edited} disabled={compact.busy} onClick={() => p.discardCompact(value.agent)}>Discard</Button><span className="derr">{compact.error}</span></div></>}
     {directCli && <DriverField key={value.agent} agent={value.agent} cli={directCli} invoke={p.invoke} />}
-    {(value.agent === "flsh" || value.agent === "pi") && <FlshView panel={p.flsh} agent={value.agent} catalogModels={catalogModels} />}
+    {value.agent === "flsh" && <FlshCompactView panel={p.flsh} catalogModels={catalogModels} />}
     {value.machineName && <div className="hv-note">Model choices and reported limits come from {value.machineName}.</div>}
     {p.machine && <ModelContextView panel={p.contexts} machine={p.machine} agent={value.agent} />}
   </section>;

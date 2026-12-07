@@ -1,6 +1,8 @@
-// flsh's own settings on the Coding agents page: OpenRouter routing, which
-// pi takes too, and auto-compact, for all models and per model, the same on
-// every machine.
+// flsh's settings, the same on every machine. OpenRouter routing (which pi
+// takes too) is edited on the Agents page's Configuration tab; the stream idle
+// timeout and auto-compact, for all models and per model, on flsh's own page.
+// Each part keeps its own draft and saves alone. They share one stored list
+// of per-model rules, split into two lists here and merged by model name.
 
 export const QUANTIZATIONS = ["int4", "int8", "fp4", "fp6", "fp8", "fp16", "bf16", "fp32", "unknown"] as const;
 export const UNKNOWN_VENDORS = ["openai", "anthropic", "google", "x-ai"] as const;
@@ -12,9 +14,6 @@ const MIN_TOKENS = 1_000;
 const MAX_TOKENS = 10_000_000;
 const MAX_PROVIDERS_PER_RULE = 32;
 const MAX_PROVIDER_LEN = 100;
-
-/// The agents that take these settings: flsh all of them, pi the routing.
-export type RoutingAgent = "flsh" | "pi";
 
 export interface OpenRouterEndpoint {
   tag: string;
@@ -33,7 +32,8 @@ interface AutoCompact { enabled: boolean; tokens: number | null }
 interface ModelRule { model: string; inherits_compaction: boolean; enabled: boolean; tokens: number | null; quantizations: string[] | null; only?: string[] | null }
 /// How one model compacts: as all models do, or by its own rule.
 export type ModelCompact = "all" | "on" | "off";
-export interface ModelDraft { model: string; compact: ModelCompact; tokens: string; quantizations: string[] | null; only: string[] | null }
+export interface RoutingModelDraft { model: string; quantizations: string[] | null; only: string[] | null }
+export interface CompactModelDraft { model: string; compact: ModelCompact; tokens: string }
 
 /// What `flsh_settings_get` gives and `flsh_settings_save` takes. Null or
 /// empty is flsh's own default.
@@ -47,26 +47,36 @@ export interface FlshSettings {
   stream_idle_timeout_secs: number | null;
 }
 
-/// The page's edit: thresholds as typed, so a half-typed number stays.
-export interface FlshDraft {
+/// The routing part of the page's edit, shared with pi.
+export interface RoutingDraft {
   zdr: boolean | null;
   quantizations: string[];
   unknown_vendors: string[];
   sort: Sort | null;
   allow_fallbacks: boolean | null;
-  compact_on: boolean;
-  compact_tokens: string;
-  idle_seconds: string;
-  models: ModelDraft[];
+  models: RoutingModelDraft[];
 }
 
-export const NEW_MODEL: ModelDraft = { model: "", compact: "all", tokens: "", quantizations: null, only: null };
+/// The flsh part of the page's edit: thresholds as typed, so a half-typed number stays.
+export interface CompactDraft {
+  idle_seconds: string;
+  compact_on: boolean;
+  compact_tokens: string;
+  models: CompactModelDraft[];
+}
+
+export interface FlshDraft { routing: RoutingDraft; compact: CompactDraft }
+export type FlshPart = keyof FlshDraft;
+
+export const NEW_ROUTING_MODEL: RoutingModelDraft = { model: "", quantizations: null, only: null };
+export const NEW_COMPACT_MODEL: CompactModelDraft = { model: "", compact: "all", tokens: "" };
 
 export const EMPTY: FlshSettings = { zdr: null, quantizations: [], sort: null, allow_fallbacks: null, autocompact: null, models: [], stream_idle_timeout_secs: null };
 
 export function flshDraft(s: FlshSettings): FlshDraft {
   const unknown_vendors: string[] = [];
-  const models: ModelDraft[] = [];
+  const routing: RoutingModelDraft[] = [];
+  const compact: CompactModelDraft[] = [];
 
   for (const m of s.models) {
     const vendor = openRouterVendorWildcard(m.model);
@@ -81,25 +91,31 @@ export function flshDraft(s: FlshSettings): FlshDraft {
       unknown_vendors.push(vendor.toLowerCase());
       continue;
     }
-    models.push({
-      model: m.model,
-      compact: m.inherits_compaction ? "all" : m.enabled ? "on" : "off",
-      tokens: !m.inherits_compaction && m.tokens != null ? String(m.tokens) : "",
-      quantizations: m.quantizations && ordered(m.quantizations),
-      only,
-    });
+
+    const ownsCompaction = !m.inherits_compaction;
+    if (m.quantizations !== null || only !== null || !ownsCompaction) {
+      routing.push({ model: m.model, quantizations: m.quantizations && ordered(m.quantizations), only });
+    }
+    if (ownsCompaction) {
+      compact.push({ model: m.model, compact: m.enabled ? "on" : "off", tokens: m.tokens != null ? String(m.tokens) : "" });
+    }
   }
 
   return {
-    zdr: s.zdr,
-    quantizations: ordered(s.quantizations),
-    unknown_vendors: orderedVendors(unknown_vendors),
-    sort: s.sort,
-    idle_seconds: s.stream_idle_timeout_secs?.toString() ?? "",
-    allow_fallbacks: s.allow_fallbacks,
-    compact_on: s.autocompact?.enabled ?? true,
-    compact_tokens: s.autocompact?.tokens != null ? String(s.autocompact.tokens) : "",
-    models,
+    routing: {
+      zdr: s.zdr,
+      quantizations: ordered(s.quantizations),
+      unknown_vendors: orderedVendors(unknown_vendors),
+      sort: s.sort,
+      allow_fallbacks: s.allow_fallbacks,
+      models: routing,
+    },
+    compact: {
+      idle_seconds: s.stream_idle_timeout_secs?.toString() ?? "",
+      compact_on: s.autocompact?.enabled ?? true,
+      compact_tokens: s.autocompact?.tokens != null ? String(s.autocompact.tokens) : "",
+      models: compact,
+    },
   };
 }
 
@@ -172,24 +188,25 @@ export function addProvider(list: string[] | null, raw: string): string[] | null
   return [...current, tag];
 }
 
-/// Why the draft cannot be saved; "" when it can.
-export function flshProblem(d: FlshDraft): string {
-  const seconds = d.idle_seconds.trim();
-  if (seconds && (!/^\d+$/.test(seconds) || Number(seconds) < 1 || Number(seconds) > 0xffff_ffff)) return "Enter a positive whole number of seconds for the stream idle timeout (at most 4,294,967,295).";
-  if (!tokensOk(parseTokens(d.compact_tokens))) return `A threshold is a token count from ${MIN_TOKENS.toLocaleString("en")} to ${MAX_TOKENS.toLocaleString("en")}.`;
+/// Why a model name cannot be saved; "" when it can. `seen` holds the names before it.
+function nameProblem(name: string, seen: Set<string>): string {
+  if (!/^[^:\s,]+:\S/.test(name)) return `Name each model provider:model, such as openrouter:vendor/model.`;
+  if (seen.has(name.toLowerCase())) return `${name} is listed twice.`;
+  seen.add(name.toLowerCase());
+  if (name.includes("*") && !isOpenRouterVendorWildcard(name)) return `${name} is not a valid vendor wildcard; use openrouter:vendor/* to match all models from a vendor.`;
+  return "";
+}
+
+/// Why the routing draft cannot be saved; "" when it can.
+export function routingProblem(d: RoutingDraft): string {
   const seen = new Set<string>();
 
   for (const m of d.models) {
     const name = m.model.trim();
-    if (!/^[^:\s,]+:\S/.test(name)) return `Name each model provider:model, such as openrouter:vendor/model.`;
-    if (seen.has(name.toLowerCase())) return `${name} is listed twice.`;
-    seen.add(name.toLowerCase());
+    const problem = nameProblem(name, seen);
+    if (problem) return problem;
     const wildcardVendor = openRouterVendorWildcard(name);
-    const wildcard = wildcardVendor !== null;
-    if (name.includes("*") && !wildcard) return `${name} is not a valid vendor wildcard; use openrouter:vendor/* to match all models from a vendor.`;
-    if (wildcard && d.unknown_vendors.includes(wildcardVendor.toLowerCase())) return `${name} is already listed under Allow unknown for vendors.`;
-    if (wildcard && m.compact !== "all") return `${name} matches a whole vendor, so it can only set OpenRouter routing, not auto-compact.`;
-    if (m.compact !== "all" && !tokensOk(parseTokens(m.tokens))) return `The threshold for ${name} is a token count from ${MIN_TOKENS.toLocaleString("en")} to ${MAX_TOKENS.toLocaleString("en")}.`;
+    if (wildcardVendor !== null && d.unknown_vendors.includes(wildcardVendor.toLowerCase())) return `${name} is already listed under Allow unknown for vendors.`;
     if ((m.quantizations !== null || (m.only !== null && m.only.length > 0)) && !/^openrouter:/i.test(name)) return `${name} is not an OpenRouter model, so it has no OpenRouter routing options.`;
     if (m.only !== null) {
       if (m.only.length > MAX_PROVIDERS_PER_RULE) return `At most ${MAX_PROVIDERS_PER_RULE} providers can be whitelisted for ${name}.`;
@@ -206,31 +223,65 @@ export function flshProblem(d: FlshDraft): string {
   return "";
 }
 
+/// Why the flsh draft cannot be saved; "" when it can.
+export function compactProblem(d: CompactDraft): string {
+  const seconds = d.idle_seconds.trim();
+  if (seconds && (!/^\d+$/.test(seconds) || Number(seconds) < 1 || Number(seconds) > 0xffff_ffff)) return "Enter a positive whole number of seconds for the stream idle timeout (at most 4,294,967,295).";
+  if (!tokensOk(parseTokens(d.compact_tokens))) return `A threshold is a token count from ${MIN_TOKENS.toLocaleString("en")} to ${MAX_TOKENS.toLocaleString("en")}.`;
+  const seen = new Set<string>();
+
+  for (const m of d.models) {
+    const name = m.model.trim();
+    const problem = nameProblem(name, seen);
+    if (problem) return problem;
+    if (isOpenRouterVendorWildcard(name)) return `${name} matches a whole vendor, so it has no auto-compact setting.`;
+    if (m.compact !== "all" && !tokensOk(parseTokens(m.tokens))) return `The threshold for ${name} is a token count from ${MIN_TOKENS.toLocaleString("en")} to ${MAX_TOKENS.toLocaleString("en")}.`;
+  }
+
+  return "";
+}
+
 /// What the draft saves. The global rule is left to flsh while it is on
-/// with no threshold, which is flsh's default.
+/// with no threshold, which is flsh's default. The two model lists merge by
+/// lowercase model name into one rule each.
 export function flshInput(d: FlshDraft): FlshSettings {
-  const tokens = parseTokens(d.compact_tokens);
+  const tokens = parseTokens(d.compact.compact_tokens);
+  const rules = new Map<string, ModelRule>();
+
+  for (const m of d.routing.models) {
+    const model = m.model.trim();
+    rules.set(model.toLowerCase(), {
+      model,
+      inherits_compaction: true,
+      enabled: true,
+      tokens: null,
+      quantizations: m.quantizations && ordered(m.quantizations),
+      only: m.only && m.only.length > 0 ? m.only.map(p => p.trim()) : null,
+    });
+  }
+
+  for (const m of d.compact.models) {
+    const model = m.model.trim();
+    const rule = rules.get(model.toLowerCase()) ?? { model, inherits_compaction: true, enabled: true, tokens: null, quantizations: null, only: null };
+    const compact = isOpenRouterVendorWildcard(model) ? "all" : m.compact;
+    rules.set(model.toLowerCase(), {
+      ...rule,
+      inherits_compaction: compact === "all",
+      enabled: compact !== "off",
+      tokens: compact === "all" ? null : parseTokens(m.tokens),
+    });
+  }
+
   return {
-    zdr: d.zdr,
-    quantizations: ordered(d.quantizations),
-    sort: d.sort,
-    stream_idle_timeout_secs: d.idle_seconds.trim() ? Number(d.idle_seconds) : null,
-    allow_fallbacks: d.allow_fallbacks,
-    autocompact: d.compact_on && tokens === null ? null : { enabled: d.compact_on, tokens },
+    zdr: d.routing.zdr,
+    quantizations: ordered(d.routing.quantizations),
+    sort: d.routing.sort,
+    stream_idle_timeout_secs: d.compact.idle_seconds.trim() ? Number(d.compact.idle_seconds) : null,
+    allow_fallbacks: d.routing.allow_fallbacks,
+    autocompact: d.compact.compact_on && tokens === null ? null : { enabled: d.compact.compact_on, tokens },
     models: [
-      ...d.models.map(m => {
-        const wildcard = isOpenRouterVendorWildcard(m.model);
-        const compact = wildcard ? "all" : m.compact;
-        return {
-          model: m.model.trim(),
-          inherits_compaction: compact === "all",
-          enabled: compact !== "off",
-          tokens: compact === "all" ? null : parseTokens(m.tokens),
-          quantizations: m.quantizations && ordered(m.quantizations),
-          only: m.only && m.only.length > 0 ? m.only.map(p => p.trim()) : null,
-        };
-      }),
-      ...orderedVendors(d.unknown_vendors).map(vendor => ({
+      ...rules.values(),
+      ...orderedVendors(d.routing.unknown_vendors).map(vendor => ({
         model: `openrouter:${vendor}/*`,
         inherits_compaction: true,
         enabled: true,
@@ -242,8 +293,14 @@ export function flshInput(d: FlshDraft): FlshSettings {
   };
 }
 
-export function flshChanged(saved: FlshSettings, d: FlshDraft) {
-  return JSON.stringify(flshInput(flshDraft(saved))) !== JSON.stringify(flshInput(d));
+/// What saving `part` sends: `d`'s part over the saved settings, so the other part keeps its saved values.
+export function flshPartInput(saved: FlshSettings, part: FlshPart, d: FlshDraft[FlshPart]): FlshSettings {
+  return flshInput({ ...flshDraft(saved), [part]: d });
+}
+
+/// Whether `part` of the draft differs from what is saved.
+export function flshChanged(saved: FlshSettings, part: FlshPart, d: FlshDraft[FlshPart]) {
+  return JSON.stringify(flshPartInput(saved, part, d)) !== JSON.stringify(flshInput(flshDraft(saved)));
 }
 
 export function toggleQuantization(list: string[], q: string): string[] {
@@ -263,7 +320,7 @@ export interface CatalogModelChoice {
 /// options and derived OpenRouter vendor wildcards (`openrouter:<vendor>/*`).
 export function flshCatalogModels(
   catalog: readonly { id: string; name: string; provider: string | null }[],
-  agent: RoutingAgent,
+  agent: "flsh" | "pi",
 ): { models: CatalogModelChoice[]; vendors: CatalogModelChoice[] } {
   const models: CatalogModelChoice[] = [];
   const seenModels = new Set<string>();
@@ -306,6 +363,21 @@ export function flshCatalogModels(
   }));
 
   return { models, vendors };
+}
+
+/// The routing picker's catalog: flsh's and pi's models together, each id once.
+export function routingCatalog(
+  flsh: readonly { id: string; name: string; provider: string | null }[],
+  pi: readonly { id: string; name: string; provider: string | null }[],
+): { models: CatalogModelChoice[]; vendors: CatalogModelChoice[] } {
+  const a = flshCatalogModels(flsh, "flsh"), b = flshCatalogModels(pi, "pi");
+  const models = new Map<string, CatalogModelChoice>();
+  for (const item of [...a.models, ...b.models]) if (!models.has(item.id.toLowerCase())) models.set(item.id.toLowerCase(), item);
+  const vendors = new Map<string, CatalogModelChoice>();
+  for (const item of [...a.vendors, ...b.vendors]) vendors.set(item.id, item);
+  const names = orderedVendors([...vendors.keys()].map(id => id.slice("openrouter:".length, -2)));
+
+  return { models: [...models.values()], vendors: names.map(name => vendors.get(`openrouter:${name}/*`)).filter((v): v is CatalogModelChoice => v !== undefined) };
 }
 
 /// Known vendors in preset order, followed by custom vendors sorted alphabetically.

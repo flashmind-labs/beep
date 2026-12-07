@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY, NEW_MODEL, addProvider, addUnknownVendor, flshCatalogModels, flshChanged, flshDraft, flshInput, flshProblem, toggleProvider, toggleQuantization, toggleUnknownVendor, type FlshSettings } from "../src/stores/settings/flsh-state.ts";
+import { EMPTY, NEW_COMPACT_MODEL, NEW_ROUTING_MODEL, addProvider, addUnknownVendor, compactProblem, flshCatalogModels, flshChanged, flshDraft, flshInput, flshPartInput, routingCatalog, routingProblem, toggleProvider, toggleQuantization, toggleUnknownVendor, type FlshSettings } from "../src/stores/settings/flsh-state.ts";
 
 const saved: FlshSettings = {
   zdr: true,
@@ -15,46 +15,86 @@ const saved: FlshSettings = {
   ],
 };
 
+
 test("saved settings round trip through the draft", () => {
   const d = flshDraft(saved);
   // Shown and saved in the page's order.
-  assert.deepEqual(d.quantizations, ["fp8", "bf16"]);
+  assert.deepEqual(d.routing.quantizations, ["fp8", "bf16"]);
   assert.deepEqual(flshInput(d), { ...saved, quantizations: ["fp8", "bf16"] });
-  assert.equal(flshChanged(saved, d), false);
-  assert.equal(flshChanged(saved, { ...d, sort: null }), true);
+  assert.equal(flshChanged(saved, "routing", d.routing), false);
+  assert.equal(flshChanged(saved, "compact", d.compact), false);
+  assert.equal(flshChanged(saved, "routing", { ...d.routing, sort: null }), true);
+});
+
+test("a rule splits into routing and compaction halves, and merges back by name", () => {
+  const d = flshDraft(saved);
+  assert.deepEqual(d.routing.models, [
+    { model: "openrouter:vendor/model", quantizations: null, only: ["google-vertex/global"] },
+    { model: "openrouter:vendor/fp4-only", quantizations: ["fp4"], only: null },
+  ]);
+  assert.deepEqual(d.compact.models, [{ model: "openrouter:vendor/model", compact: "off", tokens: "" }]);
+  // The same model in both lists, in any case, is one rule.
+  const merged = flshInput({ ...d, compact: { ...d.compact, models: [{ model: "OpenRouter:vendor/FP4-only", compact: "on", tokens: "90k" }] } });
+  assert.deepEqual(merged.models.find(m => m.model === "openrouter:vendor/fp4-only"), { model: "openrouter:vendor/fp4-only", inherits_compaction: false, enabled: true, tokens: 90_000, quantizations: ["fp4"], only: null });
+  assert.equal(merged.models.length, 2);
+});
+
+test("saving one part keeps the other part's saved values", () => {
+  const d = flshDraft(saved);
+  const routing = { ...d.routing, sort: null, zdr: false };
+  const sent = flshPartInput(saved, "routing", routing);
+  assert.equal(sent.sort, null);
+  assert.equal(sent.zdr, false);
+  assert.equal(sent.stream_idle_timeout_secs, 120);
+  assert.deepEqual(sent.autocompact, saved.autocompact);
+  assert.equal(sent.models[0].enabled, false);
+
+  const compact = { ...d.compact, idle_seconds: "60", models: [] };
+  const other = flshPartInput(saved, "compact", compact);
+  assert.equal(other.stream_idle_timeout_secs, 60);
+  assert.equal(other.sort, "throughput");
+  assert.deepEqual(other.models.map(m => [m.model, m.inherits_compaction, m.only]), [["openrouter:vendor/model", true, ["google-vertex/global"]], ["openrouter:vendor/fp4-only", true, null]]);
 });
 
 test("nothing set stays nothing set", () => {
   const d = flshDraft(EMPTY);
-  assert.equal(d.compact_on, true);
-  assert.equal(d.compact_tokens, "");
+  assert.equal(d.compact.compact_on, true);
+  assert.equal(d.compact.compact_tokens, "");
   // On at the model's trigger is flsh's default: left unset.
   assert.deepEqual(flshInput(d), EMPTY);
-  assert.deepEqual(flshInput({ ...d, compact_on: false }).autocompact, { enabled: false, tokens: null });
+  assert.deepEqual(flshInput({ ...d, compact: { ...d.compact, compact_on: false } }).autocompact, { enabled: false, tokens: null });
 });
 
 test("bad values are named before saving", () => {
   const d = flshDraft(saved);
-  assert.equal(flshProblem(d), "");
+  assert.equal(routingProblem(d.routing), "");
+  assert.equal(compactProblem(d.compact), "");
   for (const idle_seconds of ["0", "-1", "2.5", "5m", "4294967296"]) {
-    assert.match(flshProblem({ ...d, idle_seconds }), /stream idle timeout/);
+    assert.match(compactProblem({ ...d.compact, idle_seconds }), /stream idle timeout/);
   }
-  assert.match(flshProblem({ ...d, compact_tokens: "10" }), /token count/);
-  assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "vendor/model" }] }), /provider:model/);
-  assert.match(flshProblem({ ...d, models: [...d.models, { ...NEW_MODEL, model: "openrouter:vendor/model" }] }), /twice/);
-  assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:x", compact: "on", tokens: "abc" }] }), /openrouter:x/);
+  assert.match(compactProblem({ ...d.compact, compact_tokens: "10" }), /token count/);
+  const compact = (...models: { model: string; compact?: "all" | "on" | "off"; tokens?: string }[]) => compactProblem({ ...d.compact, models: models.map(m => ({ ...NEW_COMPACT_MODEL, ...m })) });
+  const routing = (...models: { model: string; quantizations?: string[] | null; only?: string[] | null }[]) => routingProblem({ ...d.routing, models: models.map(m => ({ ...NEW_ROUTING_MODEL, ...m })) });
+  assert.match(routing({ model: "vendor/model" }), /provider:model/);
+  assert.match(compact({ model: "vendor/model" }), /provider:model/);
+  assert.match(routing(...d.routing.models, { model: "openrouter:vendor/model" }), /twice/);
+  assert.match(compact({ model: "openrouter:x", compact: "on", tokens: "abc" }), /openrouter:x/);
   // A threshold left from an own rule does not count once it inherits.
-  assert.equal(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:x", tokens: "abc" }] }), "");
-  assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "anthropic:x", quantizations: [] }] }), /not an OpenRouter model/);
+  assert.equal(compact({ model: "openrouter:x", tokens: "abc" }), "");
+  assert.match(routing({ model: "anthropic:x", quantizations: [] }), /not an OpenRouter model/);
   for (const bad of ["openrouter:*", "openrouter:*/m", "openrouter:*/*", "openrouter:vendor/foo*", "openrouter:vendor/sub/*", "anthropic:claude-*"]) {
-    assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: bad, quantizations: ["unknown"] }] }), /valid vendor wildcard/);
+    assert.match(routing({ model: bad, quantizations: ["unknown"] }), /valid vendor wildcard/);
   }
-  assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:openai/*", compact: "on", quantizations: ["unknown"] }] }), /only set OpenRouter routing/);
-  assert.equal(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:openai/*", quantizations: ["unknown"] }] }), "");
-  assert.match(flshProblem({ ...d, unknown_vendors: ["openai"], models: [{ ...NEW_MODEL, model: "openrouter:openai/*", quantizations: ["fp8"] }] }), /Allow unknown for vendors/);
-  assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "anthropic:x", only: ["google-vertex/global"] }] }), /not an OpenRouter model/);
-  assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:anthropic/x", only: ["google vertex"] }] }), /Invalid provider tag/);
-  assert.match(flshProblem({ ...d, models: [{ ...NEW_MODEL, model: "openrouter:anthropic/x", only: ["google-vertex/global", "Google-Vertex/Global"] }] }), /listed twice/);
+  // Compaction takes no vendor wildcard; routing does.
+  assert.match(compact({ model: "openrouter:openai/*" }), /whole vendor/);
+  assert.equal(routing({ model: "openrouter:openai/*", quantizations: ["unknown"] }), "");
+  assert.match(routingProblem({ ...d.routing, unknown_vendors: ["openai"], models: [{ ...NEW_ROUTING_MODEL, model: "openrouter:openai/*", quantizations: ["fp8"] }] }), /Allow unknown for vendors/);
+  assert.match(routing({ model: "anthropic:x", only: ["google-vertex/global"] }), /not an OpenRouter model/);
+  assert.match(routing({ model: "openrouter:anthropic/x", only: ["google vertex"] }), /Invalid provider tag/);
+  assert.match(routing({ model: "openrouter:anthropic/x", only: ["google-vertex/global", "Google-Vertex/Global"] }), /listed twice/);
+  // A problem in one part does not touch the other.
+  assert.equal(compactProblem({ ...d.compact, models: [] }), "");
+  assert.match(routing({ model: "vendor/model" }), /provider:model/);
 });
 
 test("unknown vendor shortcuts map to openrouter:vendor/* rules", () => {
@@ -68,13 +108,13 @@ test("unknown vendor shortcuts map to openrouter:vendor/* rules", () => {
     ],
   };
   const d = flshDraft(withVendors);
-  assert.deepEqual(d.unknown_vendors, ["openai", "google"]);
-  assert.deepEqual(d.models.map(m => m.model), ["openrouter:deepseek/*"]);
-  assert.equal(flshChanged(withVendors, d), false);
+  assert.deepEqual(d.routing.unknown_vendors, ["openai", "google"]);
+  assert.deepEqual(d.routing.models.map(m => m.model), ["openrouter:deepseek/*"]);
+  assert.equal(flshChanged(withVendors, "routing", d.routing), false);
 
-  const toggled = toggleUnknownVendor(addUnknownVendor(d.unknown_vendors, "openrouter:Anthropic/*"), "google");
+  const toggled = toggleUnknownVendor(addUnknownVendor(d.routing.unknown_vendors, "openrouter:Anthropic/*"), "google");
   assert.deepEqual(toggled, ["openai", "anthropic"]);
-  const next = flshInput({ ...d, unknown_vendors: addUnknownVendor(toggled, "cohere") });
+  const next = flshInput({ ...d, routing: { ...d.routing, unknown_vendors: addUnknownVendor(toggled, "cohere") } });
   assert.deepEqual(next.models.map(m => [m.model, m.quantizations]), [
     ["openrouter:deepseek/*", ["fp8"]],
     ["openrouter:openai/*", ["unknown"]],
@@ -85,11 +125,16 @@ test("unknown vendor shortcuts map to openrouter:vendor/* rules", () => {
 
 test("a model's own settings save as it set them", () => {
   const d = flshDraft(EMPTY);
-  const input = flshInput({ ...d, models: [
-    { ...NEW_MODEL, model: " openrouter:vendor/a ", tokens: "90k", quantizations: [] },
-    { ...NEW_MODEL, model: "openrouter:vendor/b", compact: "on", tokens: "90k", quantizations: toggleQuantization(["fp8"], "fp4") },
-    { ...NEW_MODEL, model: "openrouter:vendor/c", compact: "off" },
-  ] });
+  const input = flshInput({
+    routing: { ...d.routing, models: [
+      { ...NEW_ROUTING_MODEL, model: " openrouter:vendor/a ", quantizations: [] },
+      { ...NEW_ROUTING_MODEL, model: "openrouter:vendor/b", quantizations: toggleQuantization(["fp8"], "fp4") },
+    ] },
+    compact: { ...d.compact, models: [
+      { ...NEW_COMPACT_MODEL, model: "openrouter:vendor/b", compact: "on", tokens: "90k" },
+      { ...NEW_COMPACT_MODEL, model: "openrouter:vendor/c", compact: "off" },
+    ] },
+  });
   assert.deepEqual(input.models, [
     { model: "openrouter:vendor/a", inherits_compaction: true, enabled: true, tokens: null, quantizations: [], only: null },
     { model: "openrouter:vendor/b", inherits_compaction: false, enabled: true, tokens: 90_000, quantizations: ["fp4", "fp8"], only: null },
@@ -98,6 +143,16 @@ test("a model's own settings save as it set them", () => {
   const added = addProvider(null, "google-vertex/global");
   assert.deepEqual(added, ["google-vertex/global"]);
   assert.equal(toggleProvider(added, "google-vertex/global"), null);
+});
+
+test("routingCatalog joins flsh and pi models once each", () => {
+  const joined = routingCatalog(
+    [{ id: "openrouter:vendor/a", name: "A", provider: "openrouter" }, { id: "anthropic:claude", name: "Claude", provider: "anthropic" }],
+    [{ id: "openrouter/vendor/a", name: "A pi", provider: "openrouter" }, { id: "openrouter/other/b", name: "B", provider: "openrouter" }],
+  );
+  assert.deepEqual(joined.models.map(m => m.id), ["openrouter:vendor/a", "anthropic:claude", "openrouter:other/b"]);
+  assert.ok(joined.vendors.some(v => v.id === "openrouter:other/*"));
+  assert.ok(joined.vendors.some(v => v.id === "openrouter:vendor/*"));
 });
 
 test("flshCatalogModels normalizes flsh and pi catalogs and derives OpenRouter vendors", () => {

@@ -62,6 +62,7 @@ export const SETTING_ROWS: readonly (readonly [SettingsPage, string])[] = [
   ["appearance", "Prompt marks"],
   ["mac", "Let Beep use this computer"],
   ["assistant", "Harness"],
+  ["agents", "OpenRouter routing"],
 ];
 
 /// Rows a phone does not draw, so its search does not offer them.
