@@ -208,7 +208,7 @@ pub fn plain(text: &str) -> String {
                     let mut last = ' ';
 
                     for c in chars.by_ref() {
-                        if c.is_ascii_alphabetic() || c == '~' {
+                        if ('@'..='~').contains(&c) {
                             last = c;
                             break;
                         }

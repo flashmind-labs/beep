@@ -95,3 +95,10 @@ async fn a_sign_in_that_ends_before_its_code_says_why() {
 
     assert_eq!(prompt.unwrap_err(), "Codex could not sign in: network down");
 }
+
+#[test]
+fn every_csi_final_byte_ends_the_escape() {
+    for end in ['@', '`', '{', '|', '}'] {
+        assert_eq!(plain(&format!("\u{1b}[1{end}ABCD-12345")), "ABCD-12345");
+    }
+}
