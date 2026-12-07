@@ -170,7 +170,7 @@ fn device_page(word: &str) -> Option<String> {
 }
 
 /// A one-time code such as `ABCD-12345`: hyphen-joined capitals and digits.
-fn is_code(word: &str) -> bool {
+pub fn is_code(word: &str) -> bool {
     let groups: Vec<&str> = word.split('-').collect();
     (4..=20).contains(&word.len())
         && groups.len() >= 2
@@ -194,25 +194,51 @@ fn expires_in(line: &str) -> Option<u64> {
         .filter(|minutes| (1..=120).contains(minutes))
 }
 
-/// `line` without terminal colours and other escape sequences.
-fn plain(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars();
+/// `text` without terminal escapes: colours and moves (CSI), and
+/// hyperlinks and titles (OSC) with what they carry. A move forward in
+/// a line stands for a space, a move to another line for a newline.
+pub fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
 
     while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            if !c.is_control() || c == '\t' {
-                out.push(c);
-            }
-            continue;
-        }
-        // CSI: ESC [ parameters, then one final letter.
-        if chars.next() == Some('[') {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() || c == '~' {
-                    break;
+        match c {
+            '\u{1b}' => match chars.next() {
+                Some('[') => {
+                    let mut last = ' ';
+
+                    for c in chars.by_ref() {
+                        if c.is_ascii_alphabetic() || c == '~' {
+                            last = c;
+                            break;
+                        }
+                    }
+
+                    match last {
+                        'C' | 'G' => out.push(' '),
+                        'A' | 'B' | 'E' | 'F' | 'H' | 'f' => out.push('\n'),
+                        _ => {}
+                    }
                 }
-            }
+                // OSC, such as a hyperlink: up to BEL or ESC \.
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' {
+                            break;
+                        }
+
+                        if c == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\r' => {}
+            '\n' | '\t' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
         }
     }
 

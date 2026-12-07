@@ -1,3 +1,5 @@
+use beep_mesh::machine::codex_login::plain;
+
 /// What every Claude Code OAuth token starts with.
 const TOKEN_PREFIX: &str = "sk-ant-oat";
 
@@ -19,56 +21,6 @@ pub(super) fn ended_without_token(output: &str) -> String {
 
     let short: String = last.chars().take(REASON_CHARS).collect();
     format!("Claude Code ended without a token: {short}")
-}
-
-/// `text` without terminal escapes. A cursor move forward stands for
-/// the spaces it skips; other moves end the line.
-pub(super) fn plain(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => match chars.next() {
-                Some('[') => {
-                    let mut last = ' ';
-
-                    for c in chars.by_ref() {
-                        if c.is_ascii_alphabetic() || c == '~' {
-                            last = c;
-                            break;
-                        }
-                    }
-
-                    match last {
-                        'C' => out.push(' '),
-                        'A' | 'B' | 'E' | 'F' | 'H' | 'f' => out.push('\n'),
-                        _ => {}
-                    }
-                }
-                // OSC, such as a hyperlink: up to BEL or ESC \.
-                Some(']') => {
-                    while let Some(c) = chars.next() {
-                        if c == '\u{7}' {
-                            break;
-                        }
-
-                        if c == '\u{1b}' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            },
-            '\r' => {}
-            '\n' | '\t' => out.push(c),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-
-    out
 }
 
 fn token_char(c: char) -> bool {
