@@ -17,14 +17,29 @@ export interface BlockedRow { kind: "blocked"; id: string; message: string }
 export interface PromptRow { kind: "prompt"; row: string; html: string; files: string[]; pictures: string; sentAt?: number | null }
 export type ContextRow = { kind: "context"; id: string; type: "context"; text: string } | { kind: "context"; id: string; type: "session"; name: string; project: string | null; html: string } | { kind: "context"; id: string; type: "child"; part: Extract<PromptPart, { kind: "child" }>; body: string; agent: string | null; name: string; project: string | null };
 
+/// A triple-click selects the clicked paragraph of a reply, or the whole
+/// prompt: macOS WebKit's own paragraph selection runs on past it to the end
+/// of the log.
+function selectOnTripleClick(event: MouseEvent<HTMLElement>, whole: boolean) {
+  const box = event.currentTarget, target = event.target instanceof Element ? event.target : null;
+  if (event.detail < 3 || event.button !== 0 || target?.closest("summary, button, [role=button], input, textarea, select")) return;
+
+  event.preventDefault();
+  const block = whole ? null : target?.closest("p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, td, th");
+  getSelection()?.selectAllChildren(block && box.contains(block) ? block : box);
+}
+
+const selectReplyParagraph = (event: MouseEvent<HTMLElement>) => selectOnTripleClick(event, false);
+const selectPrompt = (event: MouseEvent<HTMLElement>) => selectOnTripleClick(event, true);
+
 function RichReplyBody({ html }: { html: string }) {
-  return <div className="reply-body">{useRichHtml(html)}</div>;
+  return <div className="reply-body" onMouseDown={selectReplyParagraph}>{useRichHtml(html)}</div>;
 }
 
 /// Plain replies render natively via innerHTML; replies with OpenUI or Mermaid
 /// reconcile through React so interactive blocks and diagrams stay mounted while streaming.
 export const AgentReply = memo(function AgentReply({ reply }: { reply: ReplyRow }) {
-  return <div className={`dcoderen agent${reply.markdown ? " md" : ""}`} data-row={reply.row}><EntryTime at={reply.sentAt ?? null} />{reply.copy && <CopyButton text={reply.text} look="quiet" small icon className="reply-copy" />}{needsRichHtml(reply.html) ? <RichReplyBody html={reply.html} /> : <div className="reply-body" dangerouslySetInnerHTML={{ __html: reply.html }} />}</div>;
+  return <div className={`dcoderen agent${reply.markdown ? " md" : ""}`} data-row={reply.row}><EntryTime at={reply.sentAt ?? null} />{reply.copy && <CopyButton text={reply.text} look="quiet" small icon className="reply-copy" />}{needsRichHtml(reply.html) ? <RichReplyBody html={reply.html} /> : <div className="reply-body" onMouseDown={selectReplyParagraph} dangerouslySetInnerHTML={{ __html: reply.html }} />}</div>;
 });
 
 /// `switchModel` offers to run the failed prompt again on a model the user picks.
@@ -32,16 +47,7 @@ export function AgentError({ message, switchModel = false }: { message: string; 
   return <div className="derrcard" role="alert"><b>{conversationBlocked(message) ? "Conversation blocked" : "The turn did not finish"}</b><span>{message}</span>{switchModel && <Button small data-agretrymodel="">Retry with another model</Button>}</div>;
 }
 
-/// A triple-click selects the whole prompt: macOS WebKit's own paragraph
-/// selection runs on past it to the end of the log.
 export const AgentPrompt = memo(function AgentPrompt({ prompt }: { prompt: PromptRow }) {
-  const selectPrompt = (event: MouseEvent) => {
-    if (event.detail < 3 || event.button !== 0 || (event.target instanceof Element && event.target.closest("summary, button, [role=button]"))) return;
-
-    event.preventDefault();
-    getSelection()?.selectAllChildren(event.currentTarget);
-  };
-
   return <div className="dcoderen user md" data-at={prompt.row}><b>You <EntryTime at={prompt.sentAt ?? null} /></b>{prompt.html && <div className="said" onMouseDown={selectPrompt} dangerouslySetInnerHTML={{ __html: prompt.html }} />}{prompt.files.length > 0 && <AttachedFiles paths={prompt.files} />}{prompt.pictures && <span className="pics" dangerouslySetInnerHTML={{ __html: prompt.pictures }} />}</div>;
 });
 
