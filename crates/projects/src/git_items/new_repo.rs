@@ -6,7 +6,7 @@ use super::{
 };
 use crate::model::RepoName;
 use futures::future::join_all;
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
@@ -132,7 +132,10 @@ pub async fn create(
         private: new.private,
         auto_init: true,
     };
-    let reply = caller.post(&url, &body).await.map_err(CreateError::Host)?;
+    let reply = caller
+        .send(Method::POST, &url, &body)
+        .await
+        .map_err(CreateError::Host)?;
     let host = caller.host.to_owned();
     let status = reply.status();
 

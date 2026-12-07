@@ -95,32 +95,17 @@ pub(super) fn comment_count(item: &Value) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-/// The label names of an issue or pull request: gh's jq gives names,
-/// Forgejo label objects.
-pub(super) fn label_names(item: &Value) -> Vec<String> {
-    match item.get("labels") {
-        Some(Value::Array(labels)) => labels
+/// The strings of an issue's or pull request's list: gh's jq gives strings, Forgejo and the
+/// GitHub API objects holding the string under `key`.
+fn names(item: &Value, list: &str, key: &str) -> Vec<String> {
+    match item.get(list) {
+        Some(Value::Array(entries)) => entries
             .iter()
-            .map(|label| match label {
+            .map(|entry| match entry {
                 Value::String(name) => name.clone(),
-                other => text(other, "name"),
+                other => text(other, key),
             })
             .filter(|name| !name.is_empty())
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// The assignee logins of an issue: gh's jq gives logins, Forgejo and the GitHub API user objects.
-pub(super) fn assignee_logins(item: &Value) -> Vec<String> {
-    match item.get("assignees") {
-        Some(Value::Array(assignees)) => assignees
-            .iter()
-            .map(|assignee| match assignee {
-                Value::String(login) => login.clone(),
-                other => text(other, "login"),
-            })
-            .filter(|login| !login.is_empty())
             .collect(),
         _ => Vec::new(),
     }
@@ -149,13 +134,13 @@ pub fn parse_open_issues(out: &str) -> Result<Vec<OpenIssue>> {
             Ok(OpenIssue {
                 number,
                 title: text(item, "title"),
-                labels: label_names(item),
+                labels: names(item, "labels", "name"),
                 author: login(item),
                 opened_at,
                 comments: comment_count(item),
                 url: web_url(item),
                 linked_pr: false,
-                assignees: assignee_logins(item),
+                assignees: names(item, "assignees", "login"),
             })
         })
         .collect()
@@ -227,7 +212,7 @@ pub fn parse_open_prs(out: &str) -> Result<Vec<OpenPr>> {
                 created_at,
                 updated_at,
                 head,
-                labels: label_names(item),
+                labels: names(item, "labels", "name"),
             })
         })
         .collect()

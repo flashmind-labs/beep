@@ -20,7 +20,7 @@ use anyhow::Result;
 use beep_proto::Service;
 use beep_proto::{GitHostKind, NewRepository, ProjectForge};
 use futures::future::join_all;
-use reqwest::Client;
+use reqwest::{Client, Method};
 use secrecy::ExposeSecret;
 use std::str::FromStr;
 
@@ -275,7 +275,8 @@ pub async fn rename_repository(
     let host = repo.host_name();
     let caller = hosts.caller(&client, &host, &opened.secret);
     let response = caller
-        .patch(
+        .send(
+            Method::PATCH,
             &format!("{base}/repos/{}", repo.project()),
             &serde_json::json!({"name": name.repo()}),
         )

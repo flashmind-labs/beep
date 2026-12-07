@@ -5,7 +5,7 @@ import type { RunningActions, RunningModel } from "./running-view.tsx";
 import { refreshTopicSubscriptions, topic } from "../../ui/mesh-events.ts";
 import { TopicValues } from "../../ui/topic-values-state.ts";
 import { parseProcesses, runningTrees, type ProcessesValue, type RunningContainer, type RunningProcess } from "../../stores/agentpane/running-state.ts";
-import { paneSession, redraw } from "../../stores/agentpane/pane-state.ts";
+import { paneSession, redraw, type PaneSession } from "../../stores/agentpane/pane-state.ts";
 import { shellSize, shownDocks } from "./media-layout.ts";
 import { viewKey } from "../../stores/agentpane/view-memory.ts";
 import { paneShown } from "../../ui/active.ts";
@@ -189,51 +189,58 @@ async function stopAll(pids: number[], ids: string[]) {
   redraw();
 }
 
-async function stop(pids: number[]) {
+async function stopEach<T>(
+  items: T[],
+  pending: Set<T>,
+  batch: number,
+  stop: (s: Readonly<PaneSession>, item: T) => Promise<unknown>,
+  drop: (s: Readonly<PaneSession>, item: T) => void,
+) {
   const s = paneSession(), asked = key;
   if (!s) return [];
-  for (const pid of pids) stopping.add(pid);
+  for (const item of items) pending.add(item);
   error = "";
   render();
   const failed: string[] = [];
 
-  // Keep a large list from opening an unbounded number of mesh streams.
-  for (let i = 0; i < pids.length; i += 4) {
+  for (let i = 0; i < items.length; i += batch) {
     if (key !== asked) return failed;
-    await Promise.all(pids.slice(i, i + 4).map(async pid => {
+    await Promise.all(items.slice(i, i + batch).map(async item => {
       try {
-        await invoke("agent_stop_process", { machineId: s.machine_id, session: s.id, pid });
-        if (key === asked) {
-          list = list.filter(p => p.pid !== pid);
-          lists.put(s.machine_id, topic("processes", s.id), { kind: "list", processes: list, containers });
-        }
+        await stop(s, item);
+        if (key === asked) drop(s, item);
       } catch (e) { failed.push(readError(e)); }
-      finally { if (key === asked) stopping.delete(pid); }
+      finally { if (key === asked) pending.delete(item); }
     }));
   }
 
   return failed;
 }
 
+// Keep a large list from opening an unbounded number of mesh streams.
+function stop(pids: number[]) {
+  return stopEach(
+    pids,
+    stopping,
+    4,
+    (s, pid) => invoke("agent_stop_process", { machineId: s.machine_id, session: s.id, pid }),
+    (s, pid) => {
+      list = list.filter(p => p.pid !== pid);
+      lists.put(s.machine_id, topic("processes", s.id), { kind: "list", processes: list, containers });
+    },
+  );
+}
+
 /// Docker gives each container ten seconds to end, so they stop together.
-async function stopContainers(ids: string[]) {
-  const s = paneSession(), asked = key;
-  if (!s) return [];
-  for (const id of ids) stoppingContainers.add(id);
-  error = "";
-  render();
-  const failed: string[] = [];
-
-  await Promise.all(ids.map(async id => {
-    try {
-      await invoke("agent_stop_container", { machineId: s.machine_id, session: s.id, id });
-      if (key === asked) {
-        containers = containers.filter(c => c.id !== id);
-        lists.put(s.machine_id, topic("processes", s.id), { kind: "list", processes: list, containers });
-      }
-    } catch (e) { failed.push(readError(e)); }
-    finally { if (key === asked) stoppingContainers.delete(id); }
-  }));
-
-  return failed;
+function stopContainers(ids: string[]) {
+  return stopEach(
+    ids,
+    stoppingContainers,
+    ids.length,
+    (s, id) => invoke("agent_stop_container", { machineId: s.machine_id, session: s.id, id }),
+    (s, id) => {
+      containers = containers.filter(c => c.id !== id);
+      lists.put(s.machine_id, topic("processes", s.id), { kind: "list", processes: list, containers });
+    },
+  );
 }

@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use beep_proto::{GitItem, GitItemKind, GitReview, ProjectIssue};
-use reqwest::{Client, Response, StatusCode, header, header::HeaderMap};
+use reqwest::{Client, Method, Response, StatusCode, header, header::HeaderMap};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{sync::Arc, time::SystemTime};
@@ -198,35 +198,20 @@ impl Caller<'_> {
         Ok(Page { items, next })
     }
 
-    /// `PATCH url` with a JSON body, preserving the host's status for the caller.
-    pub async fn patch<T: Serialize>(&self, url: &str, body: &T) -> Result<Response, HostError> {
+    /// `method url` with the token and a JSON body; the reply whatever its status.
+    pub async fn send<T: Serialize>(
+        &self,
+        method: Method,
+        url: &str,
+        body: &T,
+    ) -> Result<Response, HostError> {
         let _permit = self
             .calls
             .acquire()
             .await
             .map_err(|_| HostError::Internal(self.host.to_owned()))?;
         self.client
-            .patch(url)
-            .header(header::ACCEPT, "application/json")
-            .header(
-                header::AUTHORIZATION,
-                format!("token {}", self.token.expose_secret()),
-            )
-            .json(body)
-            .send()
-            .await
-            .map_err(|e| send_error(self.host, &e))
-    }
-
-    /// `POST url` with the token and a JSON body; the reply whatever its status.
-    pub async fn post<T: Serialize>(&self, url: &str, body: &T) -> Result<Response, HostError> {
-        let _permit = self
-            .calls
-            .acquire()
-            .await
-            .map_err(|_| HostError::Internal(self.host.to_owned()))?;
-        self.client
-            .post(url)
+            .request(method, url)
             .header(header::ACCEPT, "application/json")
             .header(
                 header::AUTHORIZATION,

@@ -142,18 +142,19 @@ function resolveTarget(x: number, y: number, id: string): DragTarget | null {
     const pr = (pane.firstElementChild ?? pane).getBoundingClientRect();
     const relY = (y - pr.top) / Math.max(1, pr.height);
     const rightSplit = places.right.shown && places.rightBottom.shown;
+    const splitBottom: DragTarget = {
+      key: "split:rightBottom",
+      to: "rightBottom",
+      zone: relBox(s, { left: pr.left, top: pr.top + pr.height / 2, width: pr.width, height: pr.height / 2 }),
+      icon: "split",
+      label: "Split at bottom right",
+    };
 
     if (overPane === "right" && sideBySide) {
       if (!rightSplit) {
         if (from === "right" && fromTabs.length >= 2) {
           if (relY >= 0.45) {
-            return {
-              key: "split:rightBottom",
-              to: "rightBottom",
-              zone: relBox(s, { left: pr.left, top: pr.top + pr.height / 2, width: pr.width, height: pr.height / 2 }),
-              icon: "split",
-              label: "Split at bottom right",
-            };
+            return splitBottom;
           }
           return {
             key: "split:keepTop",
@@ -176,13 +177,7 @@ function resolveTarget(x: number, y: number, id: string): DragTarget | null {
             };
           }
           if (relY > 0.72) {
-            return {
-              key: "split:rightBottom",
-              to: "rightBottom",
-              zone: relBox(s, { left: pr.left, top: pr.top + pr.height / 2, width: pr.width, height: pr.height / 2 }),
-              icon: "split",
-              label: "Split at bottom right",
-            };
+            return splitBottom;
           }
           return { key: "zone:right", to: "right", zone: relBox(s, pr), icon: "right", label: "Dock on the right" };
         }
