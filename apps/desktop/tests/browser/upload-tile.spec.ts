@@ -70,6 +70,9 @@ test("a small picture that goes inline still lands as a tile, then leaves its ch
   await expect(tile).toHaveCount(1);
   await expect(tile.locator("small")).toHaveText("attached");
   await expect(page.locator("#agfield .attachment-count")).toHaveText("1 file");
+  // The file count leads, with the landing picture on the row under it.
+  const [count, landing] = await Promise.all([page.locator("#agfield .attachment-count").boundingBox(), tile.boundingBox()]);
+  expect(count && landing && count.y + count.height <= landing.y && Math.abs(count.x - landing.x) <= 2).toBe(true);
   await expect(tile).toHaveCount(0);
   expect(await page.evaluate(() => window.__navigation.calls().some(call => call.command === "agent_upload_stage"))).toBe(false);
 });
