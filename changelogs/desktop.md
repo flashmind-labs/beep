@@ -7,6 +7,19 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.9] - 2026-12-07
+
+### Changed
+
+- Desktop: Replaced project sidebar rail paintings with five 240x426 portrait pixel-art SVGs matching the board horizon style, dissolving in pixel by pixel on launch via WebGL.
+
+### Fixed
+
+- On macOS, triple-clicking a paragraph in an agent reply now selects only that paragraph, not the messages after it or the message field placeholder.
+- Desktop: editing a queued steer no longer leaves a greyed "Queued" copy of the other steers until the agent takes them.
+- Desktop: a sign-in code shown while signing in to Codex, Claude or Antigravity no longer loses its first letter when the terminal output carries certain escape codes.
+- Desktop: In a session's message field, the file count sits above a picture landing in the field instead of beside it (#1405).
+
 ## [0.11.8] - 2026-12-07
 
 ### Added
