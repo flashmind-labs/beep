@@ -2,6 +2,14 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.7] - 2026-12-07
+
+### Fixed
+
+- Agents started by another agent no longer take on their parent's mode, so a pi session (or any session outside full access) can start agents of other harnesses. Review agents still start read-only.
+- beep-node: a sign-in code shown while signing in to Codex, Claude or Antigravity no longer loses its first letter when the terminal output carries certain escape codes.
+- The Changes pane shows the rest of the diff when a project has an untracked file the node cannot read, such as a root-owned core dump, instead of failing the whole diff.
+
 ## [0.9.6] - 2026-12-07
 
 ### Added
