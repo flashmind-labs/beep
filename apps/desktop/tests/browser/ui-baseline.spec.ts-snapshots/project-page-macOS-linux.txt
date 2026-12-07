@@ -112,7 +112,7 @@ body.cbody
           svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
       div.cc-box
         div.cc-view.split [data-project="example/widget"]
-          div.horizon-art.observatory [aria-hidden="true" data-density="light"]
+          div.horizon-art.bridge [aria-hidden="true" data-density="light"]
             canvas [height="360" width="640"]
           div.cc-mstrip.pj-strip
             button.m [type="button"]

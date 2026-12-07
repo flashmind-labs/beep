@@ -50,7 +50,7 @@ export function PaintedEmpty({ children }: { children: ReactNode }) {
 type Scene = "sunrise" | "haze" | "haystacks" | "lilies" | "parliament";
 const DAILY: readonly Scene[] = ["sunrise", "haystacks", "lilies", "parliament"];
 const RAIL_SCENES = ["sunrise", "haystacks", "lilies", "parliament", "wanderer"] as const;
-const HORIZON_SCENES = ["harbor", "observatory", "station"] as const;
+const HORIZON_SCENES = ["harbor", "observatory", "station", "hut", "cabin", "canal", "desert", "cliff", "windmill", "village", "rooftops", "campfire", "bridge"] as const;
 
 export type HorizonDensity = "sparse" | "light" | "busy";
 
@@ -803,6 +803,16 @@ const HORIZON_LOADERS: Record<Horizon, () => Promise<{ default: string }>> = {
   harbor: () => import("./scenes/harbor.svg"),
   observatory: () => import("./scenes/observatory.svg"),
   station: () => import("./scenes/station.svg"),
+  hut: () => import("./scenes/hut.svg"),
+  cabin: () => import("./scenes/cabin.svg"),
+  canal: () => import("./scenes/canal.svg"),
+  desert: () => import("./scenes/desert.svg"),
+  cliff: () => import("./scenes/cliff.svg"),
+  windmill: () => import("./scenes/windmill.svg"),
+  village: () => import("./scenes/village.svg"),
+  rooftops: () => import("./scenes/rooftops.svg"),
+  campfire: () => import("./scenes/campfire.svg"),
+  bridge: () => import("./scenes/bridge.svg"),
 };
 
 /// When each horizon began to land, so it dissolves in once after the app opens.
