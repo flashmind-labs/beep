@@ -1,8 +1,7 @@
 // Scenes painted in short brush strokes, after Monet: a sunrise over a
 // harbour ("Impression, Sunrise"), the dawn haze of its sky alone, haystacks at dusk, the lily
-// pond under its footbridge and Parliament in the evening fog, and after Friedrich a
-// wanderer on a rock above a sea of fog. Each is an SVG file in `scenes/`, drawn in any vector
-// editor; the strokes take their colours from it. In a scene's file:
+// pond under its footbridge and Parliament in the evening fog. Each is an SVG file in `scenes/`,
+// drawn in any vector editor; the strokes take their colours from it. In a scene's file:
 // - `class="glint"`: shown only in the strokes that catch the light.
 // - `class="ink"`, on a child of the root: drawn sharp over the strokes as the painting fills in.
 // - `class="rise"`, on a child of the root: climbs `data-rise` of the height into the place
@@ -25,7 +24,6 @@ import haze from "./scenes/haze.svg";
 import lilies from "./scenes/lilies.svg";
 import parliament from "./scenes/parliament.svg";
 import sunrise from "./scenes/sunrise.svg";
-import wanderer from "./scenes/wanderer.svg";
 
 /// The sunrise: it rises once after the app opens, wherever it shows first.
 export function SunriseArt() {
@@ -49,9 +47,9 @@ export function PaintedEmpty({ children }: { children: ReactNode }) {
   return <div className="painted-empty"><DailyArt /><div className="cc-panel cc-empty">{children}</div></div>;
 }
 
-type Scene = "sunrise" | "haze" | "wanderer" | "haystacks" | "lilies" | "parliament";
+type Scene = "sunrise" | "haze" | "haystacks" | "lilies" | "parliament";
 const DAILY: readonly Scene[] = ["sunrise", "haystacks", "lilies", "parliament"];
-const PROJECT_SCENES: readonly Scene[] = ["sunrise", "haystacks", "lilies", "parliament", "wanderer"];
+const RAIL_SCENES = ["sunrise", "haystacks", "lilies", "parliament", "wanderer"] as const;
 const HORIZON_SCENES = ["harbor", "observatory", "station"] as const;
 
 export type HorizonDensity = "sparse" | "light" | "busy";
@@ -60,10 +58,51 @@ function projectHash(project: string): number {
   return [...project].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 7);
 }
 
-/// A project's own painting, one of the scenes picked by its name, so projects differ and each
-/// keeps the same one. Painted once in the rail and kept still so session windows stay idle.
+/// A project's own portrait pixel art in the sidebar rail, picked by its name so projects differ
+/// and each keeps the same one. Dissolves in once per launch on the GPU and stays still so session
+/// windows remain idle.
 export function ProjectArt({ project }: { project: string }) {
-  return <PaintedArt key={project} scene={PROJECT_SCENES[projectHash(project) % PROJECT_SCENES.length]} staticAfterPaint />;
+  const scene = RAIL_SCENES[projectHash(project) % RAIL_SCENES.length];
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    const target = canvas.current;
+    if (!target) return;
+
+    let art: ImageData | null = null, uploaded = false, gone = false;
+    const still = reducedMotion();
+    const glView = initHorizonGl(target);
+    const fallback = glView ? null : target.getContext("2d");
+    const loop = sceneLoop(target, false, now => {
+      if (!art) return "rest";
+      if (!glView) {
+        fallback?.putImageData(art, 0, 0);
+        return "rest";
+      }
+      if (!uploaded) {
+        uploadHorizon(glView, art, null);
+        uploaded = true;
+      }
+      const begun = railBegan.get(scene) ?? beginRail(scene, now);
+      const done = still ? 1 : Math.min(1, (now - begun) / RAIL_LAND_MS);
+      const reach = done < 1 ? done * done * (3 - 2 * done) : 3;
+      drawHorizonGl(glView, art.width, art.height, 9999, now, reach, null);
+
+      return done < 1 ? "paint" : "rest";
+    });
+    void loadRail(scene).then(loaded => {
+      if (gone || !loaded) return;
+      art = loaded;
+      loop.wake();
+    });
+
+    return () => {
+      gone = true;
+      loop.dispose();
+      glView?.dispose();
+    };
+  }, [scene]);
+
+  return <canvas ref={canvas} className={`painted-art ${scene}`} width={RAIL_W} height={RAIL_H} aria-hidden="true" />;
 }
 
 /// A project board's pixel-art horizon floor, picked by its name so each project keeps its own scene.
@@ -87,7 +126,7 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
         return "rest";
       }
       if (!uploaded) {
-        uploadHorizon(glView, art);
+        uploadHorizon(glView, art.base, art.mask);
         uploaded = true;
       }
       const begun = horizonBegan.get(scene) ?? beginHorizon(scene, now);
@@ -95,11 +134,11 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
 
       if (done < 1) {
         const reach = done * done * (3 - 2 * done);
-        drawHorizonGl(glView, art, now, reach, null);
+        drawHorizonGl(glView, HORIZON_W, HORIZON_H, art.water, now, reach, null);
         return "paint";
       }
       if (still) {
-        drawHorizonGl(glView, art, now, 3, null);
+        drawHorizonGl(glView, HORIZON_W, HORIZON_H, art.water, now, 3, null);
         return "rest";
       }
       life ??= liveHorizon(now);
@@ -128,7 +167,7 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
 /// screen or after a resize, goes on from there instead of starting over.
 const began = new Map<Scene, number>();
 
-function PaintedArt({ scene, staticAfterPaint = false }: { scene: Scene; staticAfterPaint?: boolean }) {
+function PaintedArt({ scene }: { scene: Scene }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const target = canvas.current;
@@ -138,7 +177,7 @@ function PaintedArt({ scene, staticAfterPaint = false }: { scene: Scene; staticA
     // `picture` is the scene's SVG drawn at the canvas's size; nothing is painted before it.
     let strokes: Stroke[] = [], last = 0, life: Life | null = null, glLife: GlLife | null = null, picture: Picture | null = null, gone = false;
     const still = reducedMotion();
-    const alive = !still && scene !== "haze" && !staticAfterPaint;
+    const alive = !still && scene !== "haze";
     const glView = alive ? initGl(target) : null;
     const stage = glView ? document.createElement("canvas") : target;
     const loop = sceneLoop(target, alive, now => {
@@ -166,7 +205,7 @@ function PaintedArt({ scene, staticAfterPaint = false }: { scene: Scene; staticA
             presentGl(glView, stage);
           }
         } else if (done === 1 && alive) {
-          life = hold(target, scene, picture);
+          life = hold(target, picture);
         }
       }
 
@@ -274,7 +313,7 @@ function sceneLoop(target: HTMLCanvasElement, alive: boolean, step: (now: number
 }
 
 /// How long each scene takes to paint itself, and the time between two painted frames.
-const PLAY_MS: Record<Scene, number> = { sunrise: 9000, haze: 2600, wanderer: 4200, haystacks: 4200, lilies: 4200, parliament: 4200 }, FRAME_MS = 33;
+const PLAY_MS: Record<Scene, number> = { sunrise: 9000, haze: 2600, haystacks: 4200, lilies: 4200, parliament: 4200 }, FRAME_MS = 33;
 /// A living painting: the time between two beats, the share of its pixels that take a new light at
 /// each, the longest run that changes together and how far its light moves either way.
 const BEAT_MS = 1000, METEOR_FRAME_MS = 100, BEAT_SHARE = 0.03, RUN = 4, SWING = 0.13;
@@ -282,10 +321,10 @@ const BEAT_MS = 1000, METEOR_FRAME_MS = 100, BEAT_SHARE = 0.03, RUN = 4, SWING =
 /// and open ground, where the waves are widest.
 const SWAY = 1.1, SWAY_NEAR = 3;
 /// The brush of each scene. The haze is a narrow picture and the others have small shapes: they take a finer one.
-const BRUSH: Record<Scene, number> = { sunrise: 1, haze: 0.55, wanderer: 0.7, haystacks: 0.65, lilies: 0.7, parliament: 0.65 };
+const BRUSH: Record<Scene, number> = { sunrise: 1, haze: 0.55, haystacks: 0.65, lilies: 0.7, parliament: 0.65 };
 /// The side of one painted pixel in CSS pixels: the scenes are painted in blocks.
 const PIXEL = 4;
-const FILES: Record<Scene, string> = { sunrise, haze, wanderer, haystacks, lilies, parliament };
+const FILES: Record<Scene, string> = { sunrise, haze, haystacks, lilies, parliament };
 
 type Rgb = readonly [number, number, number];
 /// One brush stroke: its middle, size and tilt, and the chance values that
@@ -461,15 +500,14 @@ function draw(target: HTMLCanvasElement, strokes: Stroke[], done: number, pictur
 /// (128 is its own) and how far each row sways.
 interface Life { base: Uint8ClampedArray; live: ImageData; glow: Uint8Array; reach: Float32Array }
 
-function hold(target: HTMLCanvasElement, scene: Scene, picture: Picture): Life | null {
+function hold(target: HTMLCanvasElement, picture: Picture): Life | null {
   const context = target.getContext("2d"), width = target.width, height = target.height;
   if (!context || !width || !height) return null;
 
   const base = context.getImageData(0, 0, width, height).data;
-  // Waves widen toward the viewer from where the water or the ground begins. The wanderer stands
-  // in his fog, so it only sways as the rest does.
+  // Waves widen toward the viewer from where the water or the ground begins.
   let shore = height;
-  if (scene !== "wanderer") for (let y = height - 1; y >= 0 && y / height > picture.level; y--) shore = y;
+  for (let y = height - 1; y >= 0 && y / height > picture.level; y--) shore = y;
 
   return {
     base,
@@ -539,7 +577,6 @@ interface Motion { glitter: boolean; glow: boolean; fog: boolean; bloom: boolean
 const MOTION: Record<Scene, Motion> = {
   sunrise: { glitter: true, glow: true, fog: false, bloom: false, birds: true },
   haze: { glitter: false, glow: false, fog: false, bloom: false, birds: false },
-  wanderer: { glitter: false, glow: false, fog: true, bloom: false, birds: true },
   haystacks: { glitter: false, glow: true, fog: false, bloom: false, birds: true },
   lilies: { glitter: false, glow: false, fog: false, bloom: true, birds: false },
   parliament: { glitter: true, glow: true, fog: false, bloom: false, birds: true },
@@ -719,7 +756,7 @@ function holdGl(view: GlView, stage: HTMLCanvasElement, scene: Scene, picture: P
   if (!width || !height) return null;
   uploadStage(view, stage);
   let shore = height;
-  if (scene !== "wanderer") for (let y = height - 1; y >= 0 && y / height > picture.level; y--) shore = y;
+  for (let y = height - 1; y >= 0 && y / height > picture.level; y--) shore = y;
   return { view, width, height, shore, sky: Math.round(height * picture.level), motion: MOTION[scene], bird: null, nextBird: now + 6000 + Math.random() * 14_000 };
 }
 
@@ -1022,15 +1059,58 @@ function initHorizonGl(canvas: HTMLCanvasElement): HorizonGlView | null {
   };
 }
 
-function uploadHorizon(view: HorizonGlView, art: HorizonScene) {
+type RailScene = (typeof RAIL_SCENES)[number];
+const RAIL_W = 240, RAIL_H = 426, RAIL_LAND_MS = 2200;
+
+/// Each rail portrait pixel-art SVG loads in its own lazy bundle chunk on first use.
+const RAIL_LOADERS: Record<RailScene, () => Promise<{ default: string }>> = {
+  sunrise: () => import("./scenes/rail-sunrise.svg"),
+  haystacks: () => import("./scenes/rail-haystacks.svg"),
+  lilies: () => import("./scenes/rail-lilies.svg"),
+  parliament: () => import("./scenes/rail-parliament.svg"),
+  wanderer: () => import("./scenes/rail-wanderer.svg"),
+};
+
+const railBegan = new Map<RailScene, number>();
+function beginRail(scene: RailScene, now: number) {
+  railBegan.set(scene, now);
+  return now;
+}
+
+const railCache = new Map<RailScene, Promise<ImageData | null>>();
+
+function loadRail(scene: RailScene): Promise<ImageData | null> {
+  const known = railCache.get(scene);
+  if (known) return known;
+
+  const decoded = RAIL_LOADERS[scene]().then(async ({ default: svg }) => {
+    const image = new Image();
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = RAIL_W;
+    canvas.height = RAIL_H;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) return null;
+    context.drawImage(image, 0, 0, RAIL_W, RAIL_H);
+    return context.getImageData(0, 0, RAIL_W, RAIL_H);
+  }).catch(() => null);
+  railCache.set(scene, decoded);
+  return decoded;
+}
+
+const BLANK_PIXEL = new Uint8Array(4);
+
+function uploadHorizon(view: HorizonGlView, base: ImageData, mask: ImageData | null) {
   const { gl, baseTex, maskTex } = view;
-  gl.viewport(0, 0, HORIZON_W, HORIZON_H);
+  gl.viewport(0, 0, base.width, base.height);
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, baseTex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, art.base);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, base);
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_2D, maskTex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, art.mask);
+  if (mask) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mask);
+  else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, BLANK_PIXEL);
 }
 
 interface MeteorState { x: number; y: number; since: number }
@@ -1042,7 +1122,9 @@ function liveHorizon(now: number): HorizonLife {
 
 function drawHorizonGl(
   view: HorizonGlView,
-  art: HorizonScene,
+  width: number,
+  height: number,
+  water: number,
   timeMs: number,
   landReach: number,
   meteor: { x: number; y: number; fade: number } | null,
@@ -1056,8 +1138,8 @@ function drawHorizonGl(
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_2D, maskTex);
   gl.uniform1i(uMask, 1);
-  gl.uniform2f(uSize, HORIZON_W, HORIZON_H);
-  gl.uniform1f(uWater, art.water);
+  gl.uniform2f(uSize, width, height);
+  gl.uniform1f(uWater, water);
   gl.uniform1f(uTime, timeMs / 1000 % 3600);
   gl.uniform1f(uLand, landReach);
   if (meteor) gl.uniform4f(uMeteor, meteor.x, meteor.y, meteor.fade, 1);
@@ -1076,14 +1158,14 @@ function liveHorizonFrame(view: HorizonGlView, art: HorizonScene, life: HorizonL
   }
   const meteor = life.meteor;
   if (!meteor) {
-    drawHorizonGl(view, art, life.beatTime, 2, null);
+    drawHorizonGl(view, HORIZON_W, HORIZON_H, art.water, life.beatTime, 2, null);
     return "beat";
   }
 
   const age = now - meteor.since;
   const run = age / 1000 * METEOR_SPEED;
   const fade = Math.max(0, Math.min(1, (METEOR_MS - age) / 400));
-  drawHorizonGl(view, art, life.beatTime, 2, { x: meteor.x - run, y: meteor.y + run * 0.4, fade });
+  drawHorizonGl(view, HORIZON_W, HORIZON_H, art.water, life.beatTime, 2, { x: meteor.x - run, y: meteor.y + run * 0.4, fade });
   if (age < METEOR_MS) return "meteor";
 
   life.meteor = null;
