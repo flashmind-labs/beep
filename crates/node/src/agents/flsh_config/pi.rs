@@ -5,8 +5,9 @@
 //! lays over the first key by key. Compaction stays flsh's: pi sizes its own
 //! by the tokens it keeps free, not by a threshold.
 
-use super::{AgentKind, RoutingKey, WRITING, read_capped, read_owned, write_atomic};
+use super::{AgentKind, RoutingKey, WRITING, read_capped, read_owned};
 use crate::{
+    fs::note,
     lock,
     process::{
         command,
@@ -14,7 +15,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, bail};
-use beep_proto::{FlshQuantization, FlshSettings};
+use beep_proto::{FlshModelRule, FlshQuantization, FlshSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, ffi::OsString, fs, path::Path, process::Stdio, time::Duration};
@@ -170,12 +171,12 @@ pub(in crate::agents) fn apply(
         let mut edited = serde_json::to_string_pretty(&doc)?;
         edited.push('\n');
         fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
-        write_atomic(&path, edited.as_bytes())?;
+        note::replace(&path, edited.as_bytes(), note::private)?;
         log::info!("pi routing written; path={}", path.display());
     }
 
     if owned != before {
-        write_atomic(&owned_path, &serde_json::to_vec(&owned)?)?;
+        note::replace(&owned_path, &serde_json::to_vec(&owned)?, note::private)?;
     }
 
     Ok(())
@@ -220,13 +221,59 @@ fn edit(
         }
     }
 
-    let wildcards: Vec<(&str, &[FlshQuantization])> = settings
+    owned.quantizations = write_overrides(
+        doc,
+        "quantizations",
+        settings,
+        openrouter_models,
+        &before.quantizations,
+        |rule| {
+            rule.quantizations.as_deref().map(|quantizations| {
+                // pi passes the list to OpenRouter as it is, so any precision
+                // is every one OpenRouter names.
+                names(match quantizations {
+                    [] => FlshQuantization::VARIANTS,
+                    some => some,
+                })
+            })
+        },
+    )?;
+    owned.only = write_overrides(
+        doc,
+        "only",
+        settings,
+        openrouter_models,
+        &before.only,
+        |rule| {
+            rule.only
+                .as_deref()
+                .filter(|only| !only.is_empty())
+                .map(|only| Value::Array(only.iter().cloned().map(Value::String).collect()))
+        },
+    )?;
+
+    Ok(owned)
+}
+
+/// Sets `key` in each model's override to what `pick` gives for the rule
+/// that covers it: an exact rule, else a vendor wildcard expanded over
+/// `openrouter_models`. Removes the key from models in `before` that nothing
+/// sets now. Gives the models it set.
+fn write_overrides(
+    doc: &mut Value,
+    key: &str,
+    settings: &FlshSettings,
+    openrouter_models: Option<&[String]>,
+    before: &BTreeSet<String>,
+    pick: impl Fn(&FlshModelRule) -> Option<Value>,
+) -> Result<BTreeSet<String>> {
+    let mut owned = BTreeSet::new();
+    let wildcards: Vec<(&str, Value)> = settings
         .models
         .iter()
         .filter_map(|rule| {
             let vendor = rule.openrouter_vendor_wildcard()?;
-            let quantizations = rule.quantizations.as_deref()?;
-            Some((vendor, quantizations))
+            Some((vendor, pick(rule)?))
         })
         .collect();
 
@@ -237,19 +284,20 @@ fn edit(
                     let Some(vendor) = openrouter_vendor(model) else {
                         continue;
                     };
-                    let Some((_, quantizations)) = wildcards
+                    let Some((_, value)) = wildcards
                         .iter()
                         .find(|(rule_vendor, _)| rule_vendor.eq_ignore_ascii_case(vendor))
                     else {
                         continue;
                     };
-                    write_model_quantizations(doc, &mut owned, model, quantizations)?;
+                    object(doc, &overridden(model))?.insert(key.to_owned(), value.clone());
+                    owned.insert(model.clone());
                 }
             }
             None => {
                 // Keep previously expanded wildcard overrides when listing pi's
                 // models fails transiently.
-                for model in &before.quantizations {
+                for model in before {
                     let Some(vendor) = openrouter_vendor(model) else {
                         continue;
                     };
@@ -257,7 +305,7 @@ fn edit(
                         .iter()
                         .any(|(rule_vendor, _)| rule_vendor.eq_ignore_ascii_case(vendor))
                     {
-                        owned.quantizations.insert(model.clone());
+                        owned.insert(model.clone());
                     }
                 }
             }
@@ -269,102 +317,19 @@ fn edit(
         if rule.openrouter_vendor_wildcard().is_some() {
             continue;
         }
-        let Some(quantizations) = &rule.quantizations else {
+        let Some(value) = pick(rule) else {
             continue;
         };
-        write_model_quantizations(doc, &mut owned, rule.model.capability_name(), quantizations)?;
+        let model = rule.model.capability_name();
+        object(doc, &overridden(model))?.insert(key.to_owned(), value);
+        owned.insert(model.to_owned());
     }
 
-    for model in before.quantizations.difference(&owned.quantizations) {
-        remove(doc, &overridden(model), "quantizations");
-    }
-
-    let only_wildcards: Vec<(&str, &[String])> = settings
-        .models
-        .iter()
-        .filter_map(|rule| {
-            let vendor = rule.openrouter_vendor_wildcard()?;
-            let only = rule.only.as_deref().filter(|only| !only.is_empty())?;
-            Some((vendor, only))
-        })
-        .collect();
-
-    if !only_wildcards.is_empty() {
-        match openrouter_models {
-            Some(models) => {
-                for model in models {
-                    let Some(vendor) = openrouter_vendor(model) else {
-                        continue;
-                    };
-                    let Some((_, only)) = only_wildcards
-                        .iter()
-                        .find(|(rule_vendor, _)| rule_vendor.eq_ignore_ascii_case(vendor))
-                    else {
-                        continue;
-                    };
-                    write_model_only(doc, &mut owned, model, only)?;
-                }
-            }
-            None => {
-                for model in &before.only {
-                    let Some(vendor) = openrouter_vendor(model) else {
-                        continue;
-                    };
-                    if only_wildcards
-                        .iter()
-                        .any(|(rule_vendor, _)| rule_vendor.eq_ignore_ascii_case(vendor))
-                    {
-                        owned.only.insert(model.clone());
-                    }
-                }
-            }
-        }
-    }
-
-    for rule in &settings.models {
-        if rule.openrouter_vendor_wildcard().is_some() {
-            continue;
-        }
-        let Some(only) = rule.only.as_deref().filter(|only| !only.is_empty()) else {
-            continue;
-        };
-        write_model_only(doc, &mut owned, rule.model.capability_name(), only)?;
-    }
-
-    for model in before.only.difference(&owned.only) {
-        remove(doc, &overridden(model), "only");
+    for model in before.difference(&owned) {
+        remove(doc, &overridden(model), key);
     }
 
     Ok(owned)
-}
-
-fn write_model_only(
-    doc: &mut Value,
-    owned: &mut Owned,
-    model: &str,
-    only: &[String],
-) -> Result<()> {
-    let list = Value::Array(only.iter().cloned().map(Value::String).collect());
-    object(doc, &overridden(model))?.insert("only".to_owned(), list);
-    owned.only.insert(model.to_owned());
-    Ok(())
-}
-
-fn write_model_quantizations(
-    doc: &mut Value,
-    owned: &mut Owned,
-    model: &str,
-    quantizations: &[FlshQuantization],
-) -> Result<()> {
-    // pi passes the list to OpenRouter as it is, so any precision is
-    // every one OpenRouter names.
-    let allowed = match quantizations {
-        [] => FlshQuantization::VARIANTS,
-        some => some,
-    };
-    object(doc, &overridden(model))?.insert("quantizations".to_owned(), names(allowed));
-    owned.quantizations.insert(model.to_owned());
-    Ok(())
 }
 
 /// The vendor prefix of an OpenRouter model id, ignoring a leading `~` alias

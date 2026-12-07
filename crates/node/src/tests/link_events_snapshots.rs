@@ -6,7 +6,7 @@ async fn stepped_snapshot(snapshots: &mut Snapshots) -> Option<Reply> {
 
     loop {
         if let std::task::Poll::Ready(result) = futures::poll!(&mut next) {
-            return result.unwrap();
+            return result.unwrap().map(|(_, reply)| reply);
         }
         // Keep paused time fixed while the blocking encoder completes.
         tokio::task::yield_now().await;
@@ -193,7 +193,7 @@ async fn recovery_after_a_read_error_resends_identical_state() {
         }
     });
     assert!(matches!(
-        snapshots.next().await.unwrap(),
+        snapshots.next().await.unwrap().map(|(_, reply)| reply),
         Some(Reply::SnapshotError { query: Some(7), .. })
     ));
     let entry = snapshots.entries.get(&key).unwrap();
@@ -208,7 +208,8 @@ async fn recovery_after_a_read_error_resends_identical_state() {
             result: Ok((restored, 1)),
         }
     });
-    let Some(Reply::Snapshot(snapshot)) = snapshots.next().await.unwrap() else {
+    let Some(Reply::Snapshot(snapshot)) = snapshots.next().await.unwrap().map(|(_, reply)| reply)
+    else {
         panic!("expected recovered state")
     };
     assert_eq!(snapshot.value, value);

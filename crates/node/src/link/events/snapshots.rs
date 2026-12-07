@@ -707,7 +707,7 @@ impl Snapshots {
             .min()
     }
 
-    pub(super) async fn next(&mut self) -> Result<Option<Reply>> {
+    pub(super) async fn next(&mut self) -> Result<Option<(Key, Reply)>> {
         let Some(result) = self.reads.join_next().await else {
             return std::future::pending().await;
         };
@@ -731,7 +731,7 @@ impl Snapshots {
         };
         entry.running = false;
         let touched = std::mem::take(&mut entry.reading);
-        Ok(Some(match result {
+        let reply = match result {
             Ok((value, bytes)) => {
                 if entry.previous.as_ref() == Some(&value) {
                     entry.idle = entry.idle.saturating_add(1);
@@ -752,11 +752,12 @@ impl Snapshots {
                     entry.previous = None;
                     entry.bytes = 0;
                     entry.sent = 0;
-                    return Ok(Some(Reply::SnapshotError {
+                    let reply = Reply::SnapshotError {
                         query: key.1,
                         topic: key.0.clone(),
                         reason: "snapshot cache budget exceeded; narrow the subscription".into(),
-                    }));
+                    };
+                    return Ok(Some((key, reply)));
                 }
 
                 let after = entry.sent;
@@ -811,7 +812,9 @@ impl Snapshots {
                     reason: format!("{error:#}"),
                 }
             }
-        }))
+        };
+
+        Ok(Some((key, reply)))
     }
 }
 

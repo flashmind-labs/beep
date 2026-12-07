@@ -6,7 +6,7 @@
 pub(super) mod pi;
 
 use super::AgentKind;
-use crate::lock;
+use crate::{fs::note, lock};
 use anyhow::{Context, Result, bail};
 use beep_proto::{FlshAutoCompact, FlshModel, FlshQuantization, FlshSettings};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -15,7 +15,7 @@ use std::{
     ffi::OsString,
     fmt::Display,
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -89,14 +89,14 @@ pub(super) fn apply(dir: &Path, settings: Option<&FlshSettings>) -> Result<()> {
 
     if edited != text {
         fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
-        write_atomic(&path, edited.as_bytes())?;
+        note::replace(&path, edited.as_bytes(), note::private)?;
         log::info!("flsh settings written; path={}", path.display());
     }
 
     if let Some(owned) = owned
         && owned != before
     {
-        write_atomic(&owned_path, &serde_json::to_vec(&owned)?)?;
+        note::replace(&owned_path, &serde_json::to_vec(&owned)?, note::private)?;
     }
 
     Ok(())
@@ -345,58 +345,6 @@ fn read_owned<T: Default + DeserializeOwned>(path: &Path) -> T {
         Err(e) => return ignored(&e),
     };
     serde_json::from_slice(&text).unwrap_or_else(|e| ignored(&e))
-}
-
-/// Replaces `path` with `bytes` in one rename, so flsh never reads half a
-/// file, keeping the permissions it had (flsh's config holds API keys).
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let dir = path.parent().context("a config file has a folder")?;
-    let name = path
-        .file_name()
-        .context("a config file has a name")?
-        .to_string_lossy();
-    let temp = dir.join(format!(".{name}.beep-{}.tmp", std::process::id()));
-    let written = (|| -> io::Result<()> {
-        let mut file = fs::File::create(&temp)?;
-
-        match fs::metadata(path) {
-            Ok(meta) => file.set_permissions(meta.permissions())?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => private(&file)?,
-            Err(e) => return Err(e),
-        }
-
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&temp, path)
-    })();
-
-    if let Err(e) = written {
-        // The temporary file is ours; a failed removal leaves only it.
-        if let Err(removed) = fs::remove_file(&temp)
-            && removed.kind() != io::ErrorKind::NotFound
-        {
-            log::debug!(
-                "temporary file kept; path={} error={removed}",
-                temp.display()
-            );
-        }
-
-        return Err(e).with_context(|| format!("writing {}", path.display()));
-    }
-
-    Ok(())
-}
-
-/// Only the owner may read a new file.
-#[cfg(unix)]
-fn private(file: &fs::File) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    file.set_permissions(fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-fn private(_: &fs::File) -> io::Result<()> {
-    Ok(())
 }
 
 /// Where `kind` keeps flsh's `config.toml`: flsh runs with the kind's

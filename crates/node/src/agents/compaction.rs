@@ -182,10 +182,9 @@ pub(super) struct Compactor {
     /// The context tokens when `/compact` was last sent, until usage drops
     /// back below the threshold.
     tried_at: Option<u64>,
-    /// The node's `/compact` is running.
-    running: bool,
-    /// What the agent said while it ran: its summary.
-    reply: String,
+    /// While the node's `/compact` runs: what the agent said so far, its
+    /// summary.
+    compacting: Option<String>,
     models: Vec<ModelCompact>,
     model: Option<ModelId>,
 }
@@ -204,8 +203,7 @@ impl Compactor {
             route,
             due: None,
             tried_at: None,
-            running: false,
-            reply: String::new(),
+            compacting: None,
             models: Vec::new(),
             model: None,
         }
@@ -262,7 +260,7 @@ impl Compactor {
     /// Whether to send `/compact` now, before any other prompt: never while
     /// a question waits or a compaction already runs. True marks it sent.
     pub(super) fn start(&mut self, question_open: bool) -> bool {
-        if self.running || question_open {
+        if self.compacting.is_some() || question_open {
             return false;
         }
 
@@ -271,32 +269,32 @@ impl Compactor {
         };
 
         self.tried_at = Some(used);
-        self.running = true;
+        self.compacting = Some(String::new());
         true
     }
 
     pub(super) fn running(&self) -> bool {
-        self.running
+        self.compacting.is_some()
     }
 
     /// Keeps agent text that answers the node's `/compact`, so it shows as
     /// the compaction and not as part of the last reply. False when none
     /// runs.
     pub(super) fn heard(&mut self, text: &str) -> bool {
-        if self.running {
-            crate::text::push_cut(&mut self.reply, text, MAX_SUMMARY);
+        if let Some(reply) = &mut self.compacting {
+            crate::text::push_cut(reply, text, MAX_SUMMARY);
         }
-        self.running
+        self.compacting.is_some()
     }
 
     /// The node's `/compact` finished, however it went. Returns what the
     /// agent said meanwhile.
     pub(super) fn finished(&mut self, usage: Option<AgentContext>) -> String {
-        self.running = false;
+        let reply = self.compacting.take().unwrap_or_default();
         if usage.is_some_and(|u| !self.active().0.due(Some(u))) {
             self.tried_at = None;
         }
-        std::mem::take(&mut self.reply)
+        reply
     }
 }
 

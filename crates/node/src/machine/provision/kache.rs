@@ -6,10 +6,7 @@
 
 use anyhow::{Context, Result};
 use std::{
-    env,
-    ffi::OsStr,
-    fs,
-    io::{self, Write},
+    env, fs, io,
     path::{Path, PathBuf},
 };
 use toml_edit::{DocumentMut, Item, Table, value};
@@ -92,7 +89,7 @@ pub(super) fn configure(kache: &Path, parent: &Path) -> Result<()> {
         Some(edited) => {
             let dir = path.parent().context("a config file has a folder")?;
             fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
-            write_atomic(&path, edited.as_bytes())?;
+            crate::fs::note::replace(&path, edited.as_bytes(), |_| Ok(()))?;
             log::info!("kache set as Cargo's wrapper; path={}", path.display());
             fs::create_dir_all(parent)?;
             fs::write(&marker, kache.to_string_lossy().as_bytes())
@@ -212,44 +209,6 @@ impl Owned<'_> {
     fn owns(&self, path: &str) -> bool {
         Path::new(path).starts_with(self.parent) || self.written == Some(path)
     }
-}
-
-/// Replaces `path` with `bytes` in one rename, keeping its permissions.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let dir = path.parent().context("a config file has a folder")?;
-    let name = path.file_name().unwrap_or(OsStr::new("config"));
-    let temp = dir.join(format!(
-        ".{}.beep-{}.tmp",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
-    let written = (|| -> io::Result<()> {
-        let mut file = fs::File::create(&temp)?;
-
-        if let Ok(meta) = fs::metadata(path) {
-            file.set_permissions(meta.permissions())?;
-        }
-
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&temp, path)
-    })();
-
-    if let Err(e) = written {
-        // The temporary file is ours; a failed removal leaves only it.
-        if let Err(removed) = fs::remove_file(&temp)
-            && removed.kind() != io::ErrorKind::NotFound
-        {
-            log::debug!(
-                "temporary file kept; path={} error={removed}",
-                temp.display()
-            );
-        }
-
-        return Err(e).with_context(|| format!("writing {}", path.display()));
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]

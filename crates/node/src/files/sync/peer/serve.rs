@@ -5,7 +5,7 @@ use super::{
     wire::{MAX_LFS_OIDS, ObjectScope, ObjectWant, Reply, Request},
 };
 use crate::files::sync::{
-    Syncs,
+    Shared, Syncs,
     gitdir::{self, LfsOid, Repo},
 };
 use anyhow::{Context, Result, bail};
@@ -14,9 +14,9 @@ use iroh::{
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler},
 };
-use std::{fmt, process::Stdio};
+use std::{fmt, process::Stdio, sync::Arc};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     task::{JoinSet, spawn_blocking},
 };
 use tracing::Instrument;
@@ -298,15 +298,8 @@ async fn serve_objects(
     tx: &mut LinkTx,
     want: ObjectWant,
 ) -> Result<()> {
-    let Some(shared) = syncs
-        .project(project)
-        .filter(|shared| shared.has_peer(&peer) && syncs.allows(&peer))
-    else {
-        return tx
-            .send(&Reply::Refused {
-                message: "This project is not shared with this peer.".into(),
-            })
-            .await;
+    let Some(shared) = shared_with(syncs, peer, project, tx).await? else {
+        return Ok(());
     };
     let ObjectWant {
         commit,
@@ -361,24 +354,7 @@ async fn serve_objects(
     stdin.write_all(input.as_bytes()).await?;
     drop(stdin);
     let mut stdout = child.stdout.take().context("pack output missing")?;
-    let mut buffer = vec![0; 64 * 1024];
-
-    loop {
-        let n = stdout.read(&mut buffer).await?;
-
-        if n == 0 {
-            break;
-        }
-
-        if !syncs.allows(&peer) || !shared.has_peer(&peer) || shared.is_stopped() {
-            bail!("Project sharing stopped");
-        }
-
-        tx.send(&Reply::GitChunk {
-            bytes: buffer[..n].to_vec(),
-        })
-        .await?;
-    }
+    send_chunks(&mut stdout, syncs, peer, &shared, tx).await?;
 
     if !child.wait().await?.success() {
         bail!("Git could not create the object pack");
@@ -395,15 +371,8 @@ async fn serve_lfs(
     tx: &mut LinkTx,
     oids: Vec<LfsOid>,
 ) -> Result<()> {
-    let Some(shared) = syncs
-        .project(project)
-        .filter(|shared| shared.has_peer(&peer) && syncs.allows(&peer))
-    else {
-        return tx
-            .send(&Reply::Refused {
-                message: "This project is not shared with this peer.".into(),
-            })
-            .await;
+    let Some(shared) = shared_with(syncs, peer, project, tx).await? else {
+        return Ok(());
     };
     let root = shared.root().to_owned();
     let paths = spawn_blocking(move || -> Result<Vec<_>> {
@@ -415,31 +384,63 @@ async fn serve_lfs(
             .collect())
     })
     .await??;
-    let mut buffer = vec![0; 64 * 1024];
-
     for (oid, path) in paths {
         let Ok(mut file) = tokio::fs::File::open(&path).await else {
             continue;
         };
         tx.send(&Reply::LfsObject { oid }).await?;
-
-        loop {
-            let n = file.read(&mut buffer).await?;
-
-            if n == 0 {
-                break;
-            }
-
-            if !syncs.allows(&peer) || !shared.has_peer(&peer) || shared.is_stopped() {
-                bail!("Project sharing stopped");
-            }
-
-            tx.send(&Reply::GitChunk {
-                bytes: buffer[..n].to_vec(),
-            })
-            .await?;
-        }
+        send_chunks(&mut file, syncs, peer, &shared, tx).await?;
     }
 
     tx.send(&Reply::GitDone).await
+}
+
+/// The project `project` when this peer may pull it; else sends the refusal
+/// and gives `None`.
+async fn shared_with(
+    syncs: &Syncs,
+    peer: iroh::EndpointId,
+    project: &str,
+    tx: &mut LinkTx,
+) -> Result<Option<Arc<Shared>>> {
+    let shared = syncs
+        .project(project)
+        .filter(|shared| shared.has_peer(&peer) && syncs.allows(&peer));
+
+    if shared.is_none() {
+        tx.send(&Reply::Refused {
+            message: "This project is not shared with this peer.".into(),
+        })
+        .await?;
+    }
+
+    Ok(shared)
+}
+
+/// Sends what `reader` gives as `GitChunk`s, stopping when sharing does.
+async fn send_chunks(
+    reader: &mut (impl AsyncRead + Unpin),
+    syncs: &Syncs,
+    peer: iroh::EndpointId,
+    shared: &Shared,
+    tx: &mut LinkTx,
+) -> Result<()> {
+    let mut buffer = vec![0; 64 * 1024];
+
+    loop {
+        let n = reader.read(&mut buffer).await?;
+
+        if n == 0 {
+            return Ok(());
+        }
+
+        if !syncs.allows(&peer) || !shared.has_peer(&peer) || shared.is_stopped() {
+            bail!("Project sharing stopped");
+        }
+
+        tx.send(&Reply::GitChunk {
+            bytes: buffer[..n].to_vec(),
+        })
+        .await?;
+    }
 }

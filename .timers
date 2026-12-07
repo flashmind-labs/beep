@@ -188,8 +188,7 @@ crates/node/src/files/sync/project/task.rs | run | sleep_until#3 | outside | res
 crates/node/src/files/sync/project/task.rs | run | sleep_until#4 | retry | scans again after a failed scan with doubling wait
 crates/node/src/files/sync/project/task.rs | run | sleep_until#5 | pace | saves changing state at most every 2 s
 crates/node/src/files/syncthing/mod.rs | changed | sleep#1 | retry | waits 60 s after Syncthing events could not be read
-crates/node/src/files/transfer/mod.rs | keep_partial | sleep_until#1 | deadline | drops a failed upload's partial data after RESUME_FOR unless the device asks again
-crates/node/src/files/transfer/mod.rs | share | sleep_until#1 | deadline | ends a file share lease when it expires
+crates/node/src/files/transfer/mod.rs | forget_at | sleep_until#1 | deadline | drops a shared file's lease or a failed upload's partial data once it expires unless renewed
 crates/node/src/link/commands.rs | serve | interval_at#1 | pace | heartbeat to keep the stream alive
 crates/node/src/link/diagnostics.rs | start | interval#1 | outside | writes a transport metrics snapshot every minute
 crates/node/src/link/events.rs | run | interval_at#1 | pace | heartbeat to keep the stream alive

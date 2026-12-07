@@ -114,10 +114,10 @@ struct Inner {
     running: Arc<Semaphore>,
     /// The files devices asked to have shared, by device and blob, each
     /// held in the store and granted until its lease ends.
-    shares: Mutex<HashMap<(EndpointId, Hash), Lease>>,
+    shares: Entries<Lease>,
     /// The data of the uploads that failed, by device and blob, held in the
     /// store until `RESUME_FOR` passes or the device asks again.
-    partials: Mutex<HashMap<(EndpointId, Hash), Resumable>>,
+    partials: Entries<Resumable>,
     syncs: Syncs,
     // Dropping the router stops serving blobs; the handle ends the task
     // that answers its events. `None` when the caller serves `Served`.
@@ -140,16 +140,26 @@ impl Offer {
     }
 }
 
-/// One shared file, fetchable by one device until `until`.
-struct Lease {
+/// A device and a blob.
+type Key = (EndpointId, Hash);
+
+/// What a device holds by blob.
+type Entries<T> = Mutex<HashMap<Key, Timed<T>>>;
+
+/// `held`, kept until `until` unless renewed first.
+struct Timed<T> {
     until: Instant,
+    held: T,
+}
+
+/// One shared file, fetchable by one device.
+struct Lease {
     _offered: offer::Offered,
     _grant: grants::GrantGuard,
 }
 
-/// The data of a failed upload, kept in the store until `until`.
+/// The data of a failed upload, kept in the store.
 struct Resumable {
-    until: Instant,
     _tag: TempTag,
 }
 
@@ -500,34 +510,17 @@ impl Transfers {
         let hash = offered.content.hash;
         let grant = inner.grants.grant(peer, offered.content);
         let until = Instant::now() + SHARE_FOR;
-        let lease = Lease {
+        let lease = Timed {
             until,
-            _offered: offered,
-            _grant: grant,
+            held: Lease {
+                _offered: offered,
+                _grant: grant,
+            },
         };
         // The lease it replaces drops outside the lock.
         let replaced = lock(&inner.shares).insert((peer, hash), lease);
         drop(replaced);
-
-        let held = Arc::downgrade(&self.inner);
-        tokio::spawn(async move {
-            tokio::time::sleep_until(until).await;
-            let Some(inner) = held.upgrade() else {
-                return;
-            };
-            let ended = {
-                let mut shares = lock(&inner.shares);
-                let over = shares
-                    .get(&(peer, hash))
-                    .is_some_and(|lease| lease.until <= Instant::now());
-                over.then(|| shares.remove(&(peer, hash)))
-            };
-
-            if ended.is_some() {
-                drop(ended);
-                inner.collect.notify_one();
-            }
-        });
+        forget_at(inner, |inner| &inner.shares, (peer, hash), until);
 
         Ok(Shared {
             hash: content.hash,
@@ -560,7 +553,7 @@ impl Transfers {
         let _permit = inner.permit()?;
         let held = lock(&inner.partials).remove(&(caller, hash));
         let tag = match held {
-            Some(partial) => partial._tag,
+            Some(partial) => partial.held._tag,
             None => {
                 inner
                     .parts
@@ -590,29 +583,13 @@ impl Transfers {
     /// collector drop it unless the device asked again.
     fn keep_partial(&self, caller: EndpointId, hash: Hash, tag: TempTag) {
         let until = Instant::now() + RESUME_FOR;
-        let replaced =
-            lock(&self.inner.partials).insert((caller, hash), Resumable { until, _tag: tag });
+        let partial = Timed {
+            until,
+            held: Resumable { _tag: tag },
+        };
+        let replaced = lock(&self.inner.partials).insert((caller, hash), partial);
         drop(replaced);
-
-        let held = Arc::downgrade(&self.inner);
-        tokio::spawn(async move {
-            tokio::time::sleep_until(until).await;
-            let Some(inner) = held.upgrade() else {
-                return;
-            };
-            let ended = {
-                let mut partials = lock(&inner.partials);
-                let over = partials
-                    .get(&(caller, hash))
-                    .is_some_and(|partial| partial.until <= Instant::now());
-                over.then(|| partials.remove(&(caller, hash)))
-            };
-
-            if ended.is_some() {
-                drop(ended);
-                inner.collect.notify_one();
-            }
-        });
+        forget_at(&self.inner, |inner| &inner.partials, (caller, hash), until);
     }
 
     /// Fetches what a source offered with `offer_to` into `dest`, made if
@@ -663,6 +640,35 @@ impl Transfers {
 
         Ok(())
     }
+}
+
+/// Drops `key` from the map `held` picks once `until` passes, unless a newer
+/// entry replaced it, and wakes the collector.
+fn forget_at<T: Send + 'static>(
+    inner: &Arc<Inner>,
+    held: fn(&Inner) -> &Entries<T>,
+    key: Key,
+    until: Instant,
+) {
+    let weak = Arc::downgrade(inner);
+    tokio::spawn(async move {
+        tokio::time::sleep_until(until).await;
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        let ended = {
+            let mut entries = lock(held(&inner));
+            let over = entries
+                .get(&key)
+                .is_some_and(|entry| entry.until <= Instant::now());
+            over.then(|| entries.remove(&key))
+        };
+
+        if ended.is_some() {
+            drop(ended);
+            inner.collect.notify_one();
+        }
+    });
 }
 
 /// Stops `router` and the `transfers` it serves for a process about to

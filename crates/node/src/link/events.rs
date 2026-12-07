@@ -336,13 +336,10 @@ async fn run(
                 (id, Ok(reply)) => write(&mut tx, &events::Reply::Result { id, reply: Box::new(reply) }).await?,
                 (id, Err(reason)) => send(&mut tx, wire, Reply::Error { id, reason }).await?,
             },
-            snapshot = snapshots.next() => if let Some(snapshot) = snapshot? {
+            snapshot = snapshots.next() => if let Some((key, snapshot)) = snapshot? {
                 let started = Instant::now();
-                let (topic, query, success) = match &snapshot {
-                    Reply::Snapshot(value) => (value.topic.name().to_owned(), value.query, true),
-                    Reply::SnapshotError { topic, query, .. } => (topic.name().to_owned(), *query, false),
-                    _ => unreachable!("snapshot queue only returns snapshots"),
-                };
+                let (topic, query) = (key.0.name().to_owned(), key.1);
+                let success = matches!(snapshot, Reply::Snapshot(_));
                 tracing::debug!(%stream, %topic, query, success, "subscription snapshot sending");
                 send(&mut tx, wire, snapshot).await?;
                 tracing::debug!(%stream, %topic, query, success, elapsed_ms = started.elapsed().as_millis() as u64, "subscription snapshot sent");

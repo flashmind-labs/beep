@@ -6,7 +6,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::{
     ffi::OsString,
     fs,
-    io::{ErrorKind, Write as _},
+    io::{self, ErrorKind, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -58,4 +58,61 @@ pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     out.write_all(bytes)?;
     out.sync_data()?;
     fs::rename(&temp, path).with_context(|| format!("writing {}", path.display()))
+}
+
+/// Replaces `path` with `bytes` in one rename, so a reader never sees half a
+/// file. The new file keeps the permissions `path` had; when there is none,
+/// `new` sets them.
+pub(crate) fn replace(
+    path: &Path,
+    bytes: &[u8],
+    new: fn(&fs::File) -> io::Result<()>,
+) -> Result<()> {
+    let dir = path.parent().context("a config file has a folder")?;
+    let name = path
+        .file_name()
+        .context("a config file has a name")?
+        .to_string_lossy();
+    let temp = dir.join(format!(".{name}.beep-{}.tmp", std::process::id()));
+    let written = (|| -> io::Result<()> {
+        let mut file = fs::File::create(&temp)?;
+
+        match fs::metadata(path) {
+            Ok(meta) => file.set_permissions(meta.permissions())?,
+            Err(e) if e.kind() == ErrorKind::NotFound => new(&file)?,
+            Err(e) => return Err(e),
+        }
+
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })();
+
+    if let Err(e) = written {
+        // The temporary file is ours; a failed removal leaves only it.
+        if let Err(removed) = fs::remove_file(&temp)
+            && removed.kind() != ErrorKind::NotFound
+        {
+            log::debug!(
+                "temporary file kept; path={} error={removed}",
+                temp.display()
+            );
+        }
+
+        return Err(e).with_context(|| format!("writing {}", path.display()));
+    }
+
+    Ok(())
+}
+
+/// Only the owner may read a new file.
+#[cfg(unix)]
+pub(crate) fn private(file: &fs::File) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn private(_: &fs::File) -> io::Result<()> {
+    Ok(())
 }
