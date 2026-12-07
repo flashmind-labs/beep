@@ -73,6 +73,9 @@ pub async fn run_source(
         .ok_or_else(|| anyhow!("this host cannot answer {command:?}"))?;
 
     match machines.gates() {
+        Some(gates) if matches!(command, HostCommand::WhoAmI) => {
+            gates.run_account(source, &rendered).await
+        }
         Some(gates) => gates.run(source, &rendered, command.only_reads()).await,
         None => run_rendered(source.shell.as_ref(), &rendered).await,
     }

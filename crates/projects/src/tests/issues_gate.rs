@@ -257,7 +257,7 @@ impl Fleet {
 async fn a_machine_that_reaches_the_host_answers_for_one_that_does_not() {
     let (fleet, project) = split_network();
 
-    let read = list_open(&project, &fleet)
+    let read = list_open(&project, &fleet, true)
         .await
         .expect("one machine answers");
     assert!(read.is_empty());
@@ -265,7 +265,7 @@ async fn a_machine_that_reaches_the_host_answers_for_one_that_does_not() {
 
     // The machine that answered is asked first from now on, even once the pause is over.
     for _ in 0..3 {
-        list_open(&project, &fleet).await.expect("it answers");
+        list_open(&project, &fleet, true).await.expect("it answers");
         advance(FIRST_PAUSE).await;
     }
 
@@ -278,13 +278,13 @@ async fn a_host_no_machine_reaches_is_tried_again_from_each_after_the_pause() {
     fleet.shells[1].1.answers(1, NO_HOST);
 
     for _ in 0..10 {
-        let read = list_open(&project, &fleet).await;
+        let read = list_open(&project, &fleet, true).await;
         assert!(matches!(read, Err(SourceError::Refused(_))));
     }
 
     assert_eq!(fleet.reads(), [1, 1]);
     advance(FIRST_PAUSE).await;
-    list_open(&project, &fleet).await.unwrap_err();
+    list_open(&project, &fleet, true).await.unwrap_err();
     assert_eq!(fleet.reads(), [2, 2]);
 }
 
@@ -302,4 +302,38 @@ fn connection_failures_are_told_from_answers() {
     for printed in ["not found", "401 Unauthorized", "no rule"] {
         assert!(!no_connection(printed), "{printed}");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_account_is_asked_once_an_hour_until_forgotten() {
+    let (machines, source) = gated(0, "sam");
+    let repo = RepoName::from_str("acme/widget").expect("a repo");
+    let whoami = || run_source(&machines, &source, &repo, HostCommand::WhoAmI);
+
+    for _ in 0..3 {
+        assert_eq!(whoami().await.expect("it answers"), "sam");
+    }
+    assert_eq!(machines.shell_of().whoamis.load(Ordering::SeqCst), 1);
+
+    machines.gates.forget_accounts();
+    whoami().await.expect("it answers");
+    assert_eq!(machines.shell_of().whoamis.load(Ordering::SeqCst), 2);
+
+    advance(KEEP_ACCOUNT + Duration::from_secs(1)).await;
+    whoami().await.expect("it answers");
+    assert_eq!(machines.shell_of().whoamis.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_account_check_is_not_kept() {
+    let (machines, source) = gated(4, "401 Unauthorized: token is invalid");
+    let repo = RepoName::from_str("acme/widget").expect("a repo");
+
+    for _ in 0..2 {
+        run_source(&machines, &source, &repo, HostCommand::WhoAmI)
+            .await
+            .unwrap_err();
+    }
+
+    assert_eq!(machines.shell_of().whoamis.load(Ordering::SeqCst), 2);
 }

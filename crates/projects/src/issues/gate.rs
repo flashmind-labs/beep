@@ -23,6 +23,10 @@ pub const FIRST_PAUSE: Duration = Duration::from_secs(60);
 /// The longest a host is left alone; each failure in a row doubles the pause up to it.
 pub const LONGEST_PAUSE: Duration = Duration::from_secs(15 * 60);
 
+/// How long an account's name is kept: who a CLI is signed in as changes with a credential, which
+/// clears it, not with time.
+const KEEP_ACCOUNT: Duration = Duration::from_secs(3600);
+
 /// What a host CLI prints when it got no connection to the host: Go's resolver and dialer, as
 /// teacli and gh print them, and gh's own summary.
 const NO_CONNECTION: &[&str] = &[
@@ -67,6 +71,8 @@ struct Known {
     answered: HashMap<IssueHost, EndpointId>,
     /// The reads under way, by machine and command line.
     reads: HashMap<(EndpointId, String), WeakShared<SharedRead>>,
+    /// What each machine's CLI said it is signed in as, by command line, and when.
+    accounts: HashMap<(EndpointId, String), (Instant, String)>,
 }
 
 /// One read that every identical read at the same time waits on.
@@ -107,6 +113,31 @@ impl HostGates {
         }
 
         result
+    }
+
+    /// As [`run`](Self::run) for a command that names the signed-in account: an answer is kept for
+    /// [`KEEP_ACCOUNT`] and given again without running the CLI. A failure is not kept.
+    pub async fn run_account(&self, source: &IssueSource, rendered: &str) -> Result<String> {
+        let id = (source.machine, rendered.to_owned());
+        let kept = self.lock().accounts.get(&id).cloned();
+
+        if let Some((at, out)) = kept
+            && at.elapsed() < KEEP_ACCOUNT
+        {
+            return Ok(out);
+        }
+
+        let out = self.run(source, rendered, true).await?;
+        self.lock()
+            .accounts
+            .insert(id, (Instant::now(), out.clone()));
+
+        Ok(out)
+    }
+
+    /// Drops the accounts kept, for a credential that changed.
+    pub fn forget_accounts(&self) {
+        self.lock().accounts.clear();
     }
 
     /// The machine that last answered for `host`.

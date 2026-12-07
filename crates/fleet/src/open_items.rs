@@ -93,7 +93,7 @@ impl Desk {
     /// The open lists of `name`, with a time limit, so a slow or offline machine does not hold
     /// Home.
     pub(crate) async fn read_project(&self, name: String) -> ProjectRead {
-        let result = match timeout(PER_PROJECT, self.lists(&name)).await {
+        let result = match timeout(PER_PROJECT, self.board_lists(&name)).await {
             Ok(Ok(lists)) => unreadable(&lists).map_or(Ok(lists), Err),
             Ok(Err(e)) => Err(e.to_string()),
             Err(_) => Err("no answer in time".to_owned()),

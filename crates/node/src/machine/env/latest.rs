@@ -157,6 +157,10 @@ impl Probes {
                 Ok(()) = changes.changed() => {}
             }
 
+            // The probe reads the machine as it is now, so a change heard until it ends,
+            // such as an install it reports on, does not start another one.
+            changes.mark_unchanged();
+
             // A started probe finishes even when its followers leave, so the
             // next one gets its report: a peer waits only a few seconds for
             // it, less than a probe can take.

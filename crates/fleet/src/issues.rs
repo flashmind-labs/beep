@@ -137,56 +137,30 @@ impl Desk {
     /// The project's open pull requests, with their labels, and its issues no task tracks. A list
     /// that cannot be read says why beside the other.
     pub async fn lists(&self, project: &str) -> Result<LabeledProjectLists> {
-        let (local, alone) = self.lists_on(project, true).await?;
+        self.lists_with(project, Linked::Read).await
+    }
+
+    /// As `lists`, without which issues a pull request closes, which Home never shows and which
+    /// costs a host call per project.
+    pub(crate) async fn board_lists(&self, project: &str) -> Result<LabeledProjectLists> {
+        self.lists_with(project, Linked::Skip).await
+    }
+
+    async fn lists_with(&self, project: &str, linked: Linked) -> Result<LabeledProjectLists> {
+        let (store, machines, alone) = self.host_reads(project, true).await?;
+        let local = read_lists(&store, &machines, linked).await;
         let failed = local.lists.prs_error.is_some() || local.lists.issues_error.is_some();
 
         if failed && alone {
             // This Mac could not read it; the others may.
-            return Ok(self.lists_on(project, false).await?.0);
+            let (store, all, _) = self.host_reads(project, false).await?;
+
+            if let Some(others) = without(all, &machines) {
+                return Ok(read_lists(&store, &others, linked).await);
+            }
         }
 
         Ok(local)
-    }
-
-    /// The lists read through the machines `host_reads` gives, and whether only this Mac was
-    /// asked.
-    async fn lists_on(
-        &self,
-        project: &str,
-        local_only: bool,
-    ) -> Result<(LabeledProjectLists, bool)> {
-        let (store, machines, alone) = self.host_reads(project, local_only).await?;
-        let (prs, issues) = tokio::join!(
-            list_open_prs(&store, &machines),
-            list_open(&store, &machines),
-        );
-        let (mut pull_requests, mut pr_labels) = (Vec::new(), Vec::new());
-        let prs_error = match prs {
-            Ok(listed) => {
-                for one in listed {
-                    pr_labels.push(one.pr.labels.clone());
-                    pull_requests.push(pull_request_view(one));
-                }
-
-                None
-            }
-            Err(e) => Some(e.to_string()),
-        };
-        let (issues, issues_error) = match issues {
-            Ok(open) => (open.into_iter().map(issue_view).collect(), None),
-            Err(e) => (Vec::new(), Some(e.to_string())),
-        };
-        let lists = LabeledProjectLists {
-            lists: ProjectLists {
-                pull_requests,
-                prs_error,
-                issues,
-                issues_error,
-                synced_at: Some(time(now_ms())),
-            },
-            pr_labels,
-        };
-        Ok((lists, alone))
     }
 
     /// What the machine that holds `project` says about its account and the repository, asking
@@ -196,12 +170,67 @@ impl Desk {
 
         match machine_view(&store, &machines).await {
             None if alone => {
-                let (store, machines, _) = self.host_reads(project, false).await.ok()?;
-                machine_view(&store, &machines).await
+                let (store, all, _) = self.host_reads(project, false).await.ok()?;
+                machine_view(&store, &without(all, &machines)?).await
             }
             view => view,
         }
     }
+}
+
+/// Whether a list of issues also says which of them a pull request closes.
+#[derive(Clone, Copy)]
+enum Linked {
+    Read,
+    Skip,
+}
+
+/// The lists read through `machines`.
+async fn read_lists(
+    store: &DeskProject,
+    machines: &DeskMachines,
+    linked: Linked,
+) -> LabeledProjectLists {
+    let (prs, issues) = tokio::join!(
+        list_open_prs(store, machines),
+        list_open(store, machines, matches!(linked, Linked::Read)),
+    );
+    let (mut pull_requests, mut pr_labels) = (Vec::new(), Vec::new());
+    let prs_error = match prs {
+        Ok(listed) => {
+            for one in listed {
+                pr_labels.push(one.pr.labels.clone());
+                pull_requests.push(pull_request_view(one));
+            }
+
+            None
+        }
+        Err(e) => Some(e.to_string()),
+    };
+    let (issues, issues_error) = match issues {
+        Ok(open) => (open.into_iter().map(issue_view).collect(), None),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    };
+
+    LabeledProjectLists {
+        lists: ProjectLists {
+            pull_requests,
+            prs_error,
+            issues,
+            issues_error,
+            synced_at: Some(time(now_ms())),
+        },
+        pr_labels,
+    }
+}
+
+/// `machines` less those already in `tried`; `None` when none is left to ask.
+fn without(machines: DeskMachines, tried: &DeskMachines) -> Option<DeskMachines> {
+    let (mut shells, mut names, gates) = machines;
+    shells.retain(|id, _| !tried.0.contains_key(id));
+    names.retain(|name| !tried.0.contains_key(&name.id));
+
+    (!shells.is_empty()).then_some((shells, names, gates))
 }
 
 /// The names of the projects the mesh records.

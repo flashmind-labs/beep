@@ -173,3 +173,42 @@ fn a_host_no_machine_reaches_says_so() {
     let error = kept.items().items.found.hosts[0].error.clone();
     assert_eq!(error.as_deref(), Some("Could not reach forge.example."));
 }
+
+#[test]
+fn only_a_failed_search_shortens_how_long_the_list_is_kept() {
+    let mut kept = one_host_kept("a");
+    let failed_project = ProjectRead {
+        name: "acme/widget".into(),
+        result: Err("no answer in time".into()),
+    };
+    kept.take_project(failed_project, Some("github.com"));
+    assert!(
+        !kept.search_failed(),
+        "a failed project read keeps the full time"
+    );
+    assert!(
+        kept.items()
+            .items
+            .found
+            .hosts
+            .iter()
+            .any(|host| host.error.is_some()),
+        "the page still shows the failed project"
+    );
+
+    let failed = Answer {
+        host: host(),
+        result: Err(HostError::Timeout("github.com".into())),
+    };
+    kept.take_host(0, Some(failed));
+    assert!(kept.search_failed());
+
+    let mut unreached = unreached_forge();
+    assert!(unreached.search_failed());
+    let read = ProjectRead {
+        name: "acme/widget".into(),
+        result: Ok(empty_lists()),
+    };
+    unreached.take_project(read, Some("forge.example"));
+    assert!(!unreached.search_failed(), "a machine reached it");
+}

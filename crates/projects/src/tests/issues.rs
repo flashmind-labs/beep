@@ -217,7 +217,7 @@ async fn a_missing_repository_is_an_error_for_issues_but_no_pull_requests() {
     let store = forgejo_store();
     let prs = list_open_prs(&store, &fleet).await.expect("none open");
     assert!(prs.is_empty());
-    let issues = list_open(&store, &fleet).await;
+    let issues = list_open(&store, &fleet, true).await;
     assert!(matches!(issues, Err(SourceError::Refused(_))));
 }
 
@@ -451,7 +451,7 @@ async fn issues_a_pull_request_is_linked_to_are_marked() {
             ("linked:pr", linked),
             ("issue list", ShellOutput::exited(0, issues)),
         ]);
-        let open = list_open(&github_home(), &fleet)
+        let open = list_open(&github_home(), &fleet, true)
             .await
             .expect("the issues list");
         open.iter()
@@ -468,4 +468,18 @@ async fn issues_a_pull_request_is_linked_to_are_marked() {
         read(ShellOutput::exited(1, "rate limited")).await,
         [(12, false), (13, false)]
     );
+}
+
+#[tokio::test]
+async fn the_linked_search_is_skipped_when_not_asked_for() {
+    let issues = r#"[{"number": 12, "title": "Crash", "createdAt": "2026-10-30T09:00:00Z"}]"#;
+    let fleet = Fleet::one(vec![
+        ("linked:pr", ShellOutput::exited(0, "[12]")),
+        ("issue list", ShellOutput::exited(0, issues)),
+    ]);
+    let open = list_open(&github_home(), &fleet, false)
+        .await
+        .expect("the issues list");
+
+    assert!(!open[0].linked_pr, "the search that tags it did not run");
 }

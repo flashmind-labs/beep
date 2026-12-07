@@ -900,6 +900,7 @@ impl Session {
         self.lists.clear();
         self.runs.clear();
         self.run_details.clear();
+        self.hosts.gates.forget_accounts();
     }
 
     /// Waits for the background reads that are running.

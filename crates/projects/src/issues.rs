@@ -152,10 +152,12 @@ pub async fn issue_sources(
     Ok(Some(sources))
 }
 
-/// Open issues on the project's host, newest first; empty without a host.
+/// Open issues on the project's host, newest first; empty without a host. With `linked`, GitHub
+/// issues a pull request closes are tagged, which takes one more call.
 pub async fn list_open(
     store: &dyn ProjectStore,
     machines: &dyn Machines,
+    linked: bool,
 ) -> Result<Vec<OpenIssue>, SourceError> {
     let Some(sources) = issue_sources(store, machines).await? else {
         return Ok(Vec::new());
@@ -169,7 +171,7 @@ pub async fn list_open(
     )
     .await?;
 
-    if matches!(source.host, IssueHost::Github) {
+    if linked && matches!(source.host, IssueHost::Github) {
         // Asked on the machine that listed them. Without it the issues still list, untagged.
         let linked = run_source(
             machines,

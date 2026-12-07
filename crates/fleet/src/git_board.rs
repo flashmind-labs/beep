@@ -31,7 +31,9 @@ use tokio::sync::{Semaphore, mpsc::Sender};
 
 /// How long the list is kept when every host answered.
 const FRESH: Duration = Duration::from_secs(180);
-/// How long it is kept when a host failed, to try that one again sooner.
+/// How long it is kept when a token's search failed, to try that one again sooner. A project that
+/// could not be read does not shorten it: its machine is likely offline, and asking again every
+/// minute only spends battery.
 const FRESH_AFTER_ERROR: Duration = Duration::from_secs(60);
 
 /// What one token's search found.
@@ -172,6 +174,13 @@ impl GitKept {
         }
     }
 
+    /// A token's search failed and no machine made up for it. A failed project read is not one.
+    fn search_failed(&self) -> bool {
+        self.hosts.iter().flatten().any(|read| {
+            read.host.error.is_some() && !(read.unreached && self.reached.contains(&read.host.host))
+        })
+    }
+
     /// The part to keep: what was read, not what failed.
     fn saved(&self) -> Self {
         let mut saved = self.clone();
@@ -196,6 +205,8 @@ pub struct GitUpdate {
 struct Last {
     key: Vec<String>,
     at: Instant,
+    /// A token's search failed in this run.
+    search_failed: bool,
     update: GitUpdate,
 }
 
@@ -206,15 +217,11 @@ static BOARD: Mutex<Option<Last>> = Mutex::new(None);
 fn fresh(key: &[String]) -> Option<GitUpdate> {
     let last = BOARD.lock().unwrap_or_else(PoisonError::into_inner);
     let last = last.as_ref()?;
-    let failed = last
-        .update
-        .items
-        .items
-        .found
-        .hosts
-        .iter()
-        .any(|host| host.error.is_some());
-    let ttl = if failed { FRESH_AFTER_ERROR } else { FRESH };
+    let ttl = if last.search_failed {
+        FRESH_AFTER_ERROR
+    } else {
+        FRESH
+    };
     (last.key == key && last.at.elapsed() < ttl).then(|| last.update.clone())
 }
 
@@ -357,6 +364,7 @@ impl Desk {
             show(progress, &mut shown, sources.items()).await;
         }
 
+        let search_failed = sources.search_failed();
         let update = GitUpdate {
             items: sources.items(),
             kept: sources.saved(),
@@ -364,6 +372,7 @@ impl Desk {
         *BOARD.lock().unwrap_or_else(PoisonError::into_inner) = Some(Last {
             key,
             at: Instant::now(),
+            search_failed,
             update: update.clone(),
         });
         Ok(update)
