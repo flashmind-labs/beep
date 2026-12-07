@@ -355,12 +355,17 @@ export async function editQueued(i: number, edit: boolean) {
   }
 
   let lost = false;
+  // What the node holds once it dropped the steers, as each one goes again: the outbox
+  // settles a sent row when the node lists more copies of it than this.
+  const nodeHolds = [...batch.nonSteers];
 
   try {
     for (const kept of again) {
       const words = kept.images.length || kept.lost ? heldMessage(kept.form).words : kept.form;
       lost ||= kept.lost;
-      if (words || kept.images.length) await sendSteer({ typed: words, text: words, paths: [], images: kept.images }, false, o);
+      if (!words && !kept.images.length) continue;
+      const seen = sameOpen(AG.open, o) && AG.page ? { entries: AG.page.earlier + AG.page.entries.length, queued: [...nodeHolds] } : null;
+      if (await sendSteer({ typed: words, text: words, paths: [], images: kept.images }, false, o, seen)) nodeHolds.push(kept.lost ? words : kept.form);
     }
   } finally {
     currentPending.resending = false;
@@ -497,11 +502,11 @@ async function joinRead(draft: Waiting, reads: ReturnType<typeof attachReads>, s
 
 /// Sends `q` as a steer of the open session: from here the outbox keeps it, and a message
 /// the machine refused goes back in the field when `back`.
-async function sendSteer(q: Waiting, back = true, o = AG.open) {
+async function sendSteer(q: Waiting, back = true, o = AG.open, seen = sameOpen(AG.open, o) ? seenNow() : null) {
   if (!o) return false;
   if (q.images.length) keepAgentPics(o, q.images);
   const pics = rememberPics(o, q);
-  const sent = await sendText({ steer: outgoing(q.text, q.images) }, sameOpen(AG.open, o) ? seenNow() : null, extrasOf(o, q, false), o);
+  const sent = await sendText({ steer: outgoing(q.text, q.images) }, seen, extrasOf(o, q, false), o);
   if (sent === "failed") forgetPics(pics);
 
   if (sent === "failed" && back && isOpen(o)) backInField(q);
