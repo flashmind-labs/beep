@@ -19,13 +19,13 @@ export type ContextRow = { kind: "context"; id: string; type: "context"; text: s
 
 /// A triple-click selects the clicked paragraph of a reply, or the whole
 /// prompt: macOS WebKit's own paragraph selection runs on past it to the end
-/// of the log.
+/// of the log. Code blocks keep WebKit's line selection, which stops in them.
 function selectOnTripleClick(event: MouseEvent<HTMLElement>, whole: boolean) {
   const box = event.currentTarget, target = event.target instanceof Element ? event.target : null;
-  if (event.detail < 3 || event.button !== 0 || target?.closest("summary, button, [role=button], input, textarea, select")) return;
+  if (event.detail < 3 || event.button !== 0 || target?.closest("summary, button, [role=button], input, textarea, select") || (!whole && target?.closest("pre"))) return;
 
   event.preventDefault();
-  const block = whole ? null : target?.closest("p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, td, th");
+  const block = whole ? null : target?.closest("p, li, blockquote, h1, h2, h3, h4, h5, h6, td, th");
   getSelection()?.selectAllChildren(block && box.contains(block) ? block : box);
 }
 
