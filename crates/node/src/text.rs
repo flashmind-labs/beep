@@ -1,5 +1,7 @@
 //! Text helpers shared by the agents modules.
 
+use regex::{Regex, RegexBuilder};
+
 /// `text` cut to at most `max` bytes, on a character boundary.
 pub(crate) fn cut(text: &str, max: usize) -> String {
     let mut out = String::new();
@@ -27,4 +29,23 @@ pub(crate) fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The regex a log query searches with: `search` as given when `regex`,
+/// else matched literally.
+pub(crate) fn search_pattern(search: Option<&str>, regex: bool) -> anyhow::Result<Option<Regex>> {
+    search
+        .map(|search| {
+            anyhow::ensure!(search.len() <= 4096, "search must be at most 4096 bytes");
+            let pattern = if regex {
+                search.to_owned()
+            } else {
+                regex::escape(search)
+            };
+
+            Ok(RegexBuilder::new(&pattern)
+                .size_limit(1024 * 1024)
+                .build()?)
+        })
+        .transpose()
 }

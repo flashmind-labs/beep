@@ -1,12 +1,13 @@
 //! Bounded summaries across complete snapshots, including daily rotations.
 
+use crate::text::search_pattern;
 use anyhow::{Context, Result, bail};
 use beep_proto::node::{
     LinkRx, LinkTx,
     metrics::{MAX_PERIOD, Query, Reply, Request},
 };
 use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, NaiveDate, SecondsFormat, Utc};
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
@@ -102,23 +103,7 @@ impl TryFrom<&Query> for Selection {
             !query.regex || query.search.is_some(),
             "regex requires search"
         );
-        let pattern = query
-            .search
-            .as_ref()
-            .map(|search| {
-                anyhow::ensure!(search.len() <= 4096, "search must be at most 4096 bytes");
-                let pattern = if query.regex {
-                    search.clone()
-                } else {
-                    regex::escape(search)
-                };
-                Ok::<_, anyhow::Error>(
-                    RegexBuilder::new(&pattern)
-                        .size_limit(1024 * 1024)
-                        .build()?,
-                )
-            })
-            .transpose()?;
+        let pattern = search_pattern(query.search.as_deref(), query.regex)?;
 
         Ok(Self {
             start,

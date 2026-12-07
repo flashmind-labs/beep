@@ -3,10 +3,11 @@
 //! Windows), without the
 //! networking crates' chatter unless asked.
 
+use crate::text::search_pattern;
 use anyhow::{Context, Result};
 use beep_proto::node::logs::{MAX_BYTES, MAX_LINES, Query};
 use chrono::{DateTime, Duration as ChronoDuration, FixedOffset};
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, ErrorKind, Write},
@@ -108,23 +109,7 @@ fn query(files: &[PathBuf], query: &Query) -> Result<String> {
         start < end && end.signed_duration_since(start) <= ChronoDuration::days(7),
         "start must precede end by at most 7 days"
     );
-    let pattern: Option<Regex> = query
-        .search
-        .as_ref()
-        .map(|search| {
-            anyhow::ensure!(search.len() <= 4096, "search must be at most 4096 bytes");
-            let pattern = if query.regex {
-                search.clone()
-            } else {
-                regex::escape(search)
-            };
-            Ok::<_, anyhow::Error>(
-                RegexBuilder::new(&pattern)
-                    .size_limit(1024 * 1024)
-                    .build()?,
-            )
-        })
-        .transpose()?;
+    let pattern = search_pattern(query.search.as_deref(), query.regex)?;
     let mut sink = QueryWriter {
         start,
         end,

@@ -1,3 +1,4 @@
+use beep_mesh::machine::codex_login::{is_code, plain};
 use beep_proto::node::sign_in::{State, Tool};
 
 /// The longest line of the agent's passed on as the reason it failed.
@@ -55,19 +56,6 @@ pub(super) fn link(word: &str, hosts: &[&str]) -> Option<String> {
     (theirs && clean).then(|| word.to_owned())
 }
 
-/// A one-time code such as `ABCD-12345`: hyphen-joined capitals and digits.
-pub(super) fn is_code(word: &str) -> bool {
-    let groups: Vec<&str> = word.split('-').collect();
-    (4..=20).contains(&word.len())
-        && groups.len() >= 2
-        && groups.iter().all(|group| {
-            !group.is_empty()
-                && group
-                    .chars()
-                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-        })
-}
-
 /// What Claude Code asks with, on the line its answer then goes on.
 const CLAUDE_ASKS: &str = "Paste code here if prompted >";
 
@@ -89,50 +77,6 @@ pub(super) fn failure(name: &str, output: &str) -> String {
 
     let short: String = last.chars().take(REASON_CHARS).collect();
     format!("{name} could not sign in: {short}")
-}
-
-/// `text` without terminal escapes: colours and moves (CSI), and
-/// hyperlinks and titles (OSC) with what they carry.
-pub(super) fn plain(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => match chars.next() {
-                Some('[') => {
-                    for c in chars.by_ref() {
-                        if c.is_ascii_alphabetic() || c == '~' {
-                            // A move to a column stands for a space.
-                            if matches!(c, 'C' | 'G') {
-                                out.push(' ');
-                            }
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    while let Some(c) = chars.next() {
-                        if c == '\u{7}' {
-                            break;
-                        }
-
-                        if c == '\u{1b}' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            },
-            '\r' => {}
-            '\n' | '\t' => out.push(c),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-
-    out
 }
 
 #[cfg(test)]
