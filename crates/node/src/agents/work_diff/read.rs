@@ -192,9 +192,10 @@ struct UntrackedIndex {
 fn untracked_index(dir: &Path) -> Option<UntrackedIndex> {
     let list = git(dir, &["ls-files", "--others", "--exclude-standard", "-z"]).ok()?;
     // A folder here is a repository of its own, which `git add` would embed.
+    // git diff hashes each one, and fails on a file it cannot read.
     let files: Vec<&str> = list
         .split('\0')
-        .filter(|rel| !rel.is_empty() && !rel.ends_with('/'))
+        .filter(|rel| !rel.is_empty() && !rel.ends_with('/') && readable(&dir.join(rel)))
         .take(MAX_DIFF_FILES + 1)
         .collect();
     if files.is_empty() {
@@ -226,6 +227,13 @@ fn untracked_index(dir: &Path) -> Option<UntrackedIndex> {
     }
 
     Some(UntrackedIndex { _dir: temp, path })
+}
+
+/// Whether git can read `path`: a symlink by its target name, anything
+/// else by opening it.
+fn readable(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+        || fs::File::open(path).is_ok()
 }
 
 /// Adds the files git does not track and does not ignore, as added files.
@@ -295,7 +303,10 @@ fn untracked_text(dir: &Path, rel: &str, cap: usize) -> Result<Option<Untracked>
         return Ok(None);
     }
 
-    let file = fs::File::open(&path).with_context(|| format!("could not open {rel}"))?;
+    // Left out when unreadable, like a core dump another user wrote.
+    let Ok(file) = fs::File::open(&path) else {
+        return Ok(None);
+    };
     let mut data = Vec::new();
     file.take(u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1))
         .read_to_end(&mut data)

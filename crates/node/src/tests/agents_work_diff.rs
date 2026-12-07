@@ -80,6 +80,30 @@ fn reads_commits_uncommitted_and_untracked_changes() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unreadable_untracked_file_is_left_out() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !has_git() {
+        return;
+    }
+
+    let (_dir, root) = checkout();
+    fs::write(root.join("fresh.txt"), "hello\n").unwrap();
+    let locked = root.join("core.123");
+    fs::write(&locked, "dump").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it anyway.
+    if fs::File::open(&locked).is_ok() {
+        return;
+    }
+
+    let diff = read(&root, &ask("main", "")).expect("the diff reads");
+    assert_eq!(file(&diff, "fresh.txt").status, DiffStatus::Added {});
+    assert!(diff.files.iter().all(|f| f.path != "core.123"));
+}
+
 #[test]
 fn a_file_moved_without_git_add_shows_as_renamed() {
     if !has_git() {
