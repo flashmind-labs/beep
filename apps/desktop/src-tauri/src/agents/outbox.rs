@@ -2250,41 +2250,39 @@ async fn stage(uploads: &Uploads, id: Uuid, file: &KeptImage) -> Result<()> {
 async fn send_node_order(app: &AppHandle, machine: EndpointId, order: &Order) -> Result<()> {
     let fleet = app.state::<Arc<Fleet>>();
 
-    if let OrderKind::Answer { question, reply } = &order.kind {
-        let operation = Operation::Agent {
-            agent: order.key.agent.clone(),
-            session: order.key.session.clone(),
-            request: AgentRequest::Answer {
-                question: *question,
-                reply: reply.clone(),
-            },
-        };
-
-        if let Some(ack) = app
-            .state::<Events>()
-            .call_machine(machine, operation, ORDER_LIMIT)
-            .await?
-        {
-            let CallReply::Agent { .. } = ack else {
-                return Err(DesktopError::BadRequest(
-                    "unexpected session acknowledgement".into(),
-                ));
-            };
-            return Ok(());
-        }
-
-        let notice = AgentNoticeKey {
-            machine_id: order.key.machine_id.clone(),
-            agent: order.key.agent.clone(),
-            session: order.key.session.clone(),
-            question: Some(*question),
-            machine_name: String::new(),
-        };
-        return alerts::answer(&fleet, &notice, reply).await;
-    }
-
-    let version = fleet.status().version(machine);
     let steer = match &order.kind {
+        OrderKind::Answer { question, reply } => {
+            let operation = Operation::Agent {
+                agent: order.key.agent.clone(),
+                session: order.key.session.clone(),
+                request: AgentRequest::Answer {
+                    question: *question,
+                    reply: reply.clone(),
+                },
+            };
+
+            if let Some(ack) = app
+                .state::<Events>()
+                .call_machine(machine, operation, ORDER_LIMIT)
+                .await?
+            {
+                let CallReply::Agent { .. } = ack else {
+                    return Err(DesktopError::BadRequest(
+                        "unexpected session acknowledgement".into(),
+                    ));
+                };
+                return Ok(());
+            }
+
+            let notice = AgentNoticeKey {
+                machine_id: order.key.machine_id.clone(),
+                agent: order.key.agent.clone(),
+                session: order.key.session.clone(),
+                question: Some(*question),
+                machine_name: String::new(),
+            };
+            return alerts::answer(&fleet, &notice, reply).await;
+        }
         OrderKind::Configure {
             model,
             effort,
@@ -2307,13 +2305,15 @@ async fn send_node_order(app: &AppHandle, machine: EndpointId, order: &Order) ->
             device: device.clone(),
         },
         OrderKind::Cancel => AgentSteer::Cancel {},
-        OrderKind::StopAll if newer_than(version.as_deref(), &BEFORE_STOP_ALL) => {
-            AgentSteer::StopAll {}
+        OrderKind::StopAll => {
+            if newer_than(fleet.status().version(machine).as_deref(), &BEFORE_STOP_ALL) {
+                AgentSteer::StopAll {}
+            } else {
+                AgentSteer::Cancel {}
+            }
         }
-        OrderKind::StopAll => AgentSteer::Cancel {},
         OrderKind::Close => AgentSteer::Close {},
         OrderKind::StopTask { task } => AgentSteer::StopTask { task: task.clone() },
-        OrderKind::Answer { .. } => unreachable!(),
     };
     let close = matches!(steer, AgentSteer::Close {});
     if let Some(opened) = dispatch(

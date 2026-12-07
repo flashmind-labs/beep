@@ -127,12 +127,12 @@ enum Phase {
         waiters: Vec<Waiter>,
     },
     ReadyToExit,
+    Finished,
 }
 
 #[derive(Default)]
 pub(crate) struct Quitting {
     phase: Mutex<Phase>,
-    finished: AtomicBool,
 }
 
 impl Quitting {
@@ -151,7 +151,7 @@ impl Quitting {
             let mut phase = lock(&self.phase);
 
             match &mut *phase {
-                Phase::ReadyToExit => return false,
+                Phase::ReadyToExit | Phase::Finished => return false,
                 Phase::Stopping { waiters, .. } => {
                     waiters.push(Box::new(on_ready));
                     return true;
@@ -195,10 +195,6 @@ impl Quitting {
     /// Runs `start` if nothing started it yet, waits up to `limit` on an OS
     /// condvar, and returns `true` once so final synchronous flushes run once.
     pub(crate) fn finish(&self, limit: Duration, start: impl FnOnce(Arc<Stopped>)) -> bool {
-        if self.finished.swap(true, Ordering::AcqRel) {
-            return false;
-        }
-
         enum Pending {
             Start,
             #[cfg(desktop)]
@@ -208,9 +204,10 @@ impl Quitting {
 
         let pending = {
             let mut phase = lock(&self.phase);
-            let prev = std::mem::replace(&mut *phase, Phase::ReadyToExit);
+            let prev = std::mem::replace(&mut *phase, Phase::Finished);
 
             match prev {
+                Phase::Finished => return false,
                 Phase::Running => Pending::Start,
                 #[cfg(desktop)]
                 Phase::Stopping {
