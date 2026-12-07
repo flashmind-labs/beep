@@ -249,7 +249,7 @@ pub fn plain(text: &str) -> String {
 fn failure(lines: &[String]) -> String {
     let last = lines
         .iter()
-        .map(|line| plain(line))
+        .flat_map(|line| plain(line).lines().map(str::to_owned).collect::<Vec<_>>())
         .rfind(|line| {
             let line = line.trim();
             !line.is_empty() && !line.starts_with("WARNING")
