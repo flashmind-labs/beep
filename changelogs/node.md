@@ -2,6 +2,18 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.6] - 2026-12-07
+
+### Added
+
+- Routines run in a subagent of their chat by default and the chat hears when it is done (#1399). Ask for `subagent: false` to run one in the chat itself.
+
+### Fixed
+
+- In long-running coding agent sessions on Linux and macOS nodes, prompts and recent transcript entries are no longer shown twice when the live tail shrinks below the requested window or realigns on tool-heavy history (#1398).
+- Linux and macOS nodes: in long Antigravity sessions, scrolling back through the chat no longer shows entries twice or replaces earlier prompts after the transcript is lined up again with the agent's log (#1400).
+- On all nodes, chats on agents that cannot take a system prompt, such as Hermes, are named after your first message instead of your saved instructions. Beep now sends its notes to the agent in `<system-reminder>` tags, which such agents skip when naming a chat (#1401).
+
 ## [0.9.5] - 2026-12-06
 
 ### Changed

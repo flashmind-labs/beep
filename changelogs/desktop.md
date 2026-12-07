@@ -7,6 +7,18 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.8] - 2026-12-07
+
+### Added
+
+- Routine lists mark routines that run in a subagent of their chat (#1399).
+
+### Fixed
+
+- Desktop: In long-running local coding agent sessions, prompts and recent transcript entries are no longer shown twice when the live tail shrinks below the requested window or realigns on tool-heavy history (#1398).
+- On macOS, Windows and Linux, Beep's notes to an agent show as context instead of as part of your message, with nodes that send them in `<system-reminder>` tags (#1401).
+- Desktop: wide code blocks and tables in chat messages no longer show a horizontal scrollbar that overlaps text below them.
+
 ## [0.11.7] - 2026-12-06
 
 ### Changed
