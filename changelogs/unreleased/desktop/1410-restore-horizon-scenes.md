@@ -1,2 +1,2 @@
 ### Changed
-- Desktop: The project board horizons are back to their earlier hand-drawn pixel art, without the dotted holes in the moon, fog and lights. The harbor gains a low moon on the water, a lighthouse on its rock, a sailboat with its sails up and lit houses on the headland.
+- Desktop: The project board horizons are back to their earlier hand-drawn pixel art, without the dotted holes in the moon, fog and lights. The harbor gains a low moon on the water, a lighthouse on its rock, a sailboat moored in front of the pier and lit houses on the headland. The station gains a lit station house, a platform lamp, a stone embankment, hills with village lights and a thin moon.
