@@ -179,3 +179,12 @@ test("flshCatalogModels normalizes flsh and pi catalogs and derives OpenRouter v
   assert.deepEqual(pi.models.map(m => m.id), ["openrouter:anthropic/claude-opus-5.5"]);
   assert.deepEqual(pi.vendors.map(v => v.id), ["openrouter:anthropic/*"]);
 });
+
+test("a compact card left at All models with no routing rule saves no rule", () => {
+  const d = flshDraft(EMPTY);
+  const lone = flshInput({ ...d, compact: { ...d.compact, models: [{ ...NEW_COMPACT_MODEL, model: "openrouter:vendor/a" }] } });
+  assert.deepEqual(lone.models, []);
+  // With a routing rule of that name the entry still merges into it.
+  const both = flshInput({ routing: { ...d.routing, models: [{ ...NEW_ROUTING_MODEL, model: "openrouter:vendor/a", quantizations: ["fp8"] }] }, compact: { ...d.compact, models: [{ ...NEW_COMPACT_MODEL, model: "OpenRouter:vendor/A" }] } });
+  assert.deepEqual(both.models.map(m => [m.model, m.inherits_compaction, m.quantizations]), [["openrouter:vendor/a", true, ["fp8"]]]);
+});

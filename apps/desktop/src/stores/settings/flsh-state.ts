@@ -264,6 +264,8 @@ export function flshInput(d: FlshDraft): FlshSettings {
     const model = m.model.trim();
     const rule = rules.get(model.toLowerCase()) ?? { model, inherits_compaction: true, enabled: true, tokens: null, quantizations: null, only: null };
     const compact = isOpenRouterVendorWildcard(model) ? "all" : m.compact;
+    // "All models" with no routing rule is no rule: it inherits.
+    if (compact === "all" && !rules.has(model.toLowerCase())) continue;
     rules.set(model.toLowerCase(), {
       ...rule,
       inherits_compaction: compact === "all",

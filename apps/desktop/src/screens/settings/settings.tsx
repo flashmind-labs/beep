@@ -26,11 +26,14 @@ import { bar, embedInWindow, PANE, toWindow, windowRequests, setView } from "../
 import { type BarPageSlot, openBarPage } from "../../stores/bar/bar-page.ts";
 import { hintModel } from "../../stores/bar/hints.ts";
 import { machinesIn, machinesOut, renderMachines } from "../machines/machines.tsx";
-import { ensureMac, ensureMachines, MACHINES, takeMac } from "../../stores/machines/machine-store.ts";
+import { ensureMac, ensureMachines, MACHINES, machinesChanged, takeMac } from "../../stores/machines/machine-store.ts";
 import type { MacControl } from "../../parts/machines/machine-state.ts";
 import { harnessName } from "../../stores/settings/providers-state.ts";
 import { back, CODING_AGENTS, fitPath, isPage, openSub, pageLabel, recallPath, rememberPath, samePath, selectPage, type SettingsPage, type SettingsPath, type SettingsSub } from "../../stores/settings/settings-nav.ts";
 import { flshSettings } from "../../stores/settings/flsh.ts";
+import { routingCatalog } from "../../stores/settings/flsh-state.ts";
+import { ensureModels } from "../../stores/agents/model-store.ts";
+import { RoutingView } from "./flsh-view.tsx";
 import { invoke, useBuildCapabilities } from "../../ui/tauri.ts";
 import { toggleShortcuts } from "../../ui/shortcutsheet.tsx";
 import { SET, onSettingsChanged, setShown } from "../../stores/settings/settings-state.ts";
@@ -468,9 +471,40 @@ function localView(kind: LocalView): ReactNode {
     case "skills": return <SkillsView />;
     case "skills-bar": return <SkillsOverview open={() => PANE ? windowRequests.notify({ kind: "settings" }) : toWindow("settings")} />;
     case "agent-bar": return <AgentsOverview open={() => toWindow("providers")} />;
-    case "agent-overview": return <CodingAgentOverview panel={flshSettings} open={(sub: SettingsSub) => { SET.agentsTab = "config"; goTo(openSub(sub)); }} />;
+    case "agent-overview": return <CodingAgentOverview open={(sub: SettingsSub) => { SET.agentsTab = "config"; goTo(openSub(sub)); }}><OpenRouterRouting /></CodingAgentOverview>;
   }
 }
+
+/// The first online machine that can host agents, followed as the machines change.
+function useHostMachine(): string | null {
+  const pick = () => MACHINES.list?.find(m => m.online && m.can_host !== false)?.id ?? null;
+  const [machine, setMachine] = useState(pick);
+  useEffect(() => {
+    const changed = () => setMachine(pick());
+    machinesChanged.add(changed);
+    changed();
+    return () => { machinesChanged.delete(changed); };
+  }, []);
+  return machine;
+}
+
+/// The models flsh and pi offer on that machine, once each; empty while none is online.
+function useRoutingCatalog() {
+  const machine = useHostMachine();
+  const [catalog, setCatalog] = useState(() => routingCatalog([], []));
+  useEffect(() => {
+    if (!machine) { setCatalog(routingCatalog([], [])); return; }
+    let live = true;
+    void Promise.all([ensureModels(machine, "flsh"), ensureModels(machine, "pi")]).then(([flsh, pi]) => {
+      if (live) setCatalog(routingCatalog(flsh?.models ?? [], pi?.models ?? []));
+    });
+    return () => { live = false; };
+  }, [machine]);
+  return catalog;
+}
+
+/// OpenRouter routing under the coding agents, with the models flsh and pi offer.
+function OpenRouterRouting() { return <RoutingView panel={flshSettings} catalog={useRoutingCatalog()} />; }
 
 /// Runs a settings command unless one of the same group is running.
 async function change(pending: Set<string>, key: string, command: string, args: Record<string, unknown>) {
