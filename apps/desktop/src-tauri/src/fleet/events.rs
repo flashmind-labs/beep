@@ -484,6 +484,7 @@ async fn run(
                                     ring(&app, Change::Topic(Topic::new("forge")));
                                 }
                             }
+                            Key::Credential(_) => app.state::<Arc<beep_fleet::Session>>().forget_accounts(),
                             Key::Sync(name) => fleet.projections().forget_syncthing(name),
                             Key::ProjectSync => fleet.projections().forget_all_syncthing(),
                             _ => {}
@@ -508,6 +509,7 @@ async fn run(
                 let current = watched::read_and_update(&mut status, |status| *status);
 
                 if current.machines != revision.machines {
+                    app.state::<Arc<beep_fleet::Session>>().forget_accounts();
                     fleet.projections().forget_all_syncthing();
                     beep_node::events::system().changed(Topic::new("machines"));
                     beep_node::events::system().changed(Topic::new("accounts"));

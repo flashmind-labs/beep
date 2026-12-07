@@ -148,19 +148,20 @@ impl Desk {
 
     async fn lists_with(&self, project: &str, linked: Linked) -> Result<LabeledProjectLists> {
         let (store, machines, alone) = self.host_reads(project, true).await?;
-        let local = read_lists(&store, &machines, linked).await;
-        let failed = local.lists.prs_error.is_some() || local.lists.issues_error.is_some();
+        let mut lists = read_lists(&store, &machines, linked).await;
+        let failed = lists.lists.prs_error.is_some() || lists.lists.issues_error.is_some();
 
         if failed && alone {
-            // This Mac could not read it; the others may.
+            // This Mac could not read it all; the others may read what it could not.
             let (store, all, _) = self.host_reads(project, false).await?;
 
             if let Some(others) = without(all, &machines) {
-                return Ok(read_lists(&store, &others, linked).await);
+                let rest = read_lists(&store, &others, linked).await;
+                fill_failed(&mut lists, rest);
             }
         }
 
-        Ok(local)
+        Ok(lists)
     }
 
     /// What the machine that holds `project` says about its account and the repository, asking
@@ -221,6 +222,26 @@ async fn read_lists(
             synced_at: Some(time(now_ms())),
         },
         pr_labels,
+    }
+}
+
+/// Takes from `rest` each list `lists` could not read and `rest` could. A list neither could read
+/// keeps `lists`' own error.
+fn fill_failed(lists: &mut LabeledProjectLists, rest: LabeledProjectLists) {
+    let LabeledProjectLists {
+        lists: rest,
+        pr_labels,
+    } = rest;
+
+    if lists.lists.prs_error.is_some() && rest.prs_error.is_none() {
+        lists.lists.pull_requests = rest.pull_requests;
+        lists.lists.prs_error = None;
+        lists.pr_labels = pr_labels;
+    }
+
+    if lists.lists.issues_error.is_some() && rest.issues_error.is_none() {
+        lists.lists.issues = rest.issues;
+        lists.lists.issues_error = None;
     }
 }
 
@@ -315,3 +336,7 @@ fn desk_machines(machines: &[Machine], gates: &Arc<HostGates>) -> DeskMachines {
     }
     (shells, names, gates.clone())
 }
+
+#[cfg(test)]
+#[path = "tests/issues.rs"]
+mod tests;

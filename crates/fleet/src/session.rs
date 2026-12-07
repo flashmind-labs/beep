@@ -900,6 +900,12 @@ impl Session {
         self.lists.clear();
         self.runs.clear();
         self.run_details.clear();
+        self.forget_accounts();
+    }
+
+    /// Drops the accounts machines' CLIs said they are signed in as, for a credential or a
+    /// sign-in that changed.
+    pub fn forget_accounts(&self) {
         self.hosts.gates.forget_accounts();
     }
 
