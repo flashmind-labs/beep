@@ -217,13 +217,19 @@ impl Catalog {
     }
 
     /// Updates `agent` with the installer it came from, then detects it
-    /// again and installs the adapters it lacks.
-    pub(crate) async fn update_harness(&self, agent: &str) -> Result<()> {
-        harnesses::update(&self.kinds(), &self.latest, agent).await?;
+    /// again and installs the adapters it lacks. With `pin`, only that
+    /// release of its npm package is installed, and nothing else.
+    pub(crate) async fn update_harness(&self, agent: &str, pin: Option<&str>) -> Result<()> {
+        harnesses::update(&self.kinds(), &self.latest, agent, pin).await?;
         self.redetect().await;
         self.install_adapters_now();
         crate::machine::env::changed();
         Ok(())
+    }
+
+    /// The installed npm agents with their versions and the newest found.
+    pub(crate) async fn agent_versions(&self) -> Vec<harnesses::AgentVersion> {
+        harnesses::agent_versions(&self.kinds(), &self.latest).await
     }
 
     /// Changes each time the newest agent versions were looked up.
@@ -291,7 +297,7 @@ impl Catalog {
 
     /// Waits for the user's agent settings for `SETTINGS_WAIT` at most;
     /// whether they came.
-    pub(super) async fn settings_came(&self) -> bool {
+    pub(crate) async fn settings_came(&self) -> bool {
         let mut settled = self.settled.subscribe();
 
         timeout(

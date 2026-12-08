@@ -552,7 +552,7 @@ pub async fn serve_sessions(
             report: agents.catalog.harnesses(refresh).await,
         },
         SessionsRequest::UpdateHarness { agent } => {
-            match agents.catalog.update_harness(&agent).await {
+            match agents.catalog.update_harness(&agent, None).await {
                 Ok(()) => SessionsReply::Harnesses {
                     report: agents.catalog.harnesses(false).await,
                 },

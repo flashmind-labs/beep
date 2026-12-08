@@ -117,6 +117,7 @@ impl Machine {
                 .catalog
                 .install_adapters(dir.clone(), Vec::new());
             let _upkeep = offers.agents.start_upkeep();
+            let _patches = beep_node::upkeep::tool_patches::start(provision.clone(), &offers);
             let _events = offers.agents.events.forward_system();
             let _mcp = mcp.map(|socket| tools::serve(socket, Node::of(&offers)));
             // Terminal Claude Code sessions report their state here; the

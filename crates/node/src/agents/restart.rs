@@ -71,6 +71,14 @@ impl Reopen {
         }
     }
 
+    /// Whether a session of `agent` has not ended.
+    pub(crate) fn has_live(&self, agent: &str) -> bool {
+        self.sessions.read().values().any(|session| {
+            session.agent == agent
+                && watched::read(&session.live, |live| live.status() != Status::Ended)
+        })
+    }
+
     /// Waits up to `limit` for sessions to become idle, then restarts.
     #[cfg(feature = "cli")]
     pub(crate) async fn restart_when_idle<T>(

@@ -111,12 +111,7 @@ pub async fn serve(
     };
     let mut offers = Offers::local(parts, provision).bound(&endpoint, &state.dir, &state.name);
     let _upkeep = offers.agents.start_upkeep();
-    let _patches = AbortOnDropHandle::new(tokio::spawn(crate::upkeep::tool_patches::follow(
-        patch_provision,
-        offers.agents.catalog.clone(),
-        offers.agents.reopen.clone(),
-        offers.mesh.clone(),
-    )));
+    let _patches = crate::upkeep::tool_patches::start(patch_provision, &offers);
     let _events = offers.agents.events.forward_system();
     let _uploads = crate::agents::uploads::maintain(offers.agents.sessions.subscribe());
     // The ACP adapters an agent found here lacks, installed in the node's

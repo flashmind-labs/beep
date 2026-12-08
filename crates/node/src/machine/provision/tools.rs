@@ -215,6 +215,11 @@ pub(super) async fn install_release(tool: Tool, version: &str, bin: &Path) -> Re
         .await
 }
 
+/// Whether `tool` has a release for this machine.
+pub(super) fn has_release(tool: Tool) -> bool {
+    release(tool, "0", env::consts::OS, env::consts::ARCH).is_ok()
+}
+
 /// Where release `version` of `tool` for `os` and `arch` is.
 fn release(tool: Tool, version: &str, os: &str, arch: &str) -> Result<Download> {
     let base = match tool.releases() {

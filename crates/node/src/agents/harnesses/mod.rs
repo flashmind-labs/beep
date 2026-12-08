@@ -380,8 +380,6 @@ impl Latest {
         found.checked_at = unix_now();
         let result = (found.versions.clone(), found.checked_at);
         drop(found);
-        // A cached report holds the older newest versions.
-        self.invalidate_report();
         self.checked.send_modify(|count| *count += 1);
         result
     }
@@ -494,6 +492,51 @@ fn npm_packages(found: &[Found]) -> Vec<&'static str> {
         .filter(|found| found.cli.is_some())
         .filter_map(|found| harness(&found.agent)?.npm)
         .collect()
+}
+
+/// An npm agent's installed version beside the newest one found, for the
+/// node's own patch updates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentVersion {
+    pub agent: String,
+    pub version: String,
+    pub latest: String,
+    /// npm installed it, so npm may update it.
+    pub npm: bool,
+}
+
+/// The installed agents that have an npm package, with their `--version`
+/// and the newest version already found. No sign-in is read and nothing is
+/// looked up.
+pub(super) async fn agent_versions(kinds: &[AgentKind], latest: &Latest) -> Vec<AgentVersion> {
+    let found = found(kinds);
+    let npm = latest.npm().await;
+    let newest = lock(&latest.found).versions.clone();
+    let rows = found.iter().filter_map(|item| {
+        let cli = item.cli.as_deref()?;
+        let latest = newest.get(harness(&item.agent)?.npm?)?.clone();
+
+        Some((item, cli, latest))
+    });
+    let npm = &npm;
+
+    futures::future::join_all(rows.map(|(item, cli, latest)| async move {
+        let text = timeout(STATUS_TIMEOUT, output(cli, &["--version"]))
+            .await
+            .ok()
+            .flatten()?;
+
+        Some(AgentVersion {
+            agent: item.agent.clone(),
+            version: parse_version(&text)?,
+            latest,
+            npm: install::method(&item.agent, cli, npm) == Some(install::Method::Npm),
+        })
+    }))
+    .await
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// What the node finds of every harness, with the newest versions and
@@ -688,8 +731,38 @@ fn read_sign_in(agent: &str, ok: bool, text: &str) -> SignIn {
 
 /// Installs or updates `agent` with the installer it came from, and with
 /// its own updater when that fails.
-pub(super) async fn update(kinds: &[AgentKind], latest: &Latest, agent: &str) -> Result<()> {
+///
+/// With `pin`, only that release of its npm package is installed, and only
+/// when npm installed the agent: the node's own patch updates.
+pub(super) async fn update(
+    kinds: &[AgentKind],
+    latest: &Latest,
+    agent: &str,
+    pin: Option<&str>,
+) -> Result<()> {
     let _one = latest.updating.lock().await;
+    if let Some(version) = pin {
+        let package = harness(agent)
+            .and_then(|known| known.npm)
+            .with_context(|| format!("{agent} is not an npm package"))?;
+        let found = found(kinds)
+            .into_iter()
+            .find(|found| found.agent == agent)
+            .with_context(|| format!("this node knows no agent {agent}"))?;
+        let npm = latest.npm().await;
+        let cli = found
+            .cli
+            .as_deref()
+            .with_context(|| format!("{agent} is not installed"))?;
+        ensure!(
+            npm.found && install::method(agent, cli, &npm) == Some(install::Method::Npm),
+            "{agent} was not installed with npm"
+        );
+        let step = install::pinned(package, version)?;
+        let result = install::run(&install::Processes, agent, &[step], UPDATE_TIMEOUT).await;
+        latest.invalidate_report();
+        return result;
+    }
     if AgentSlug::FLSH == agent {
         let result = crate::machine::provision::install_flsh().await.map(|_| ());
         latest.invalidate_report();

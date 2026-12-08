@@ -1,93 +1,141 @@
 use super::*;
-use beep_proto::node::harness::HarnessInfo;
 
-fn available(tool: Tool, version: &str, latest: &str) -> Available {
-    Available {
-        tool,
-        version: version.into(),
-        latest: latest.into(),
+fn release(tool: Tool, version: &str, latest: &str, own: bool) -> ToolRelease {
+    ToolRelease {
+        available: Available {
+            tool,
+            version: version.into(),
+            latest: latest.into(),
+        },
+        own,
     }
 }
 
-fn info(agent: &str, version: &str, latest: &str) -> HarnessInfo {
-    HarnessInfo {
-        agent: agent.into(),
-        installed: true,
-        version: Some(version.into()),
-        latest: Some(latest.into()),
-        ..HarnessInfo::default()
+fn agent(name: &str, version: &str, latest: &str, npm: bool) -> AgentVersion {
+    AgentVersion {
+        agent: name.into(),
+        version: version.into(),
+        latest: latest.into(),
+        npm,
     }
+}
+
+fn next(tools: &[ToolRelease], agents: &[AgentVersion], remembered: &Remembered) -> Option<Due> {
+    plan(
+        &Stock {
+            enabled: true,
+            tools,
+            agents,
+            held: &HashSet::new(),
+        },
+        remembered,
+    )
 }
 
 #[test]
 fn only_patch_releases_are_planned() {
     let tools = [
-        available(Tool::Gh, "2.60.0", "2.60.3"),
-        available(Tool::Teacli, "0.4.0", "0.5.0"),
-        available(Tool::Flsh, "1.2.3", "1.2.4"),
+        release(Tool::Teacli, "0.4.0", "0.5.0", true),
+        release(Tool::Gh, "2.60.0", "2.60.3", true),
     ];
-    let harnesses = [
-        info("claude", "2.1.312", "2.1.320"),
-        info("codex", "0.166.0", "0.167.0"),
-    ];
-    let due = plan(true, &tools, &harnesses, &HashSet::new());
+    let agents = [agent("codex", "0.166.0", "0.167.0", true)];
 
     assert_eq!(
-        due,
-        [
-            Due::Tool {
-                tool: Tool::Gh,
-                latest: "2.60.3".into()
-            },
-            Due::Tool {
-                tool: Tool::Flsh,
-                latest: "1.2.4".into()
-            },
-            Due::Agent {
-                agent: "claude".into(),
-                latest: "2.1.320".into()
-            },
-        ]
+        next(&tools, &agents, &Remembered::default()),
+        Some(Due::Tool {
+            tool: Tool::Gh,
+            latest: "2.60.3".into()
+        })
     );
+    assert_eq!(next(&tools[..1], &agents, &Remembered::default()), None);
+}
+
+#[test]
+fn a_tool_is_planned_only_from_the_nodes_own_copy() {
+    let tools = [release(Tool::Gh, "2.60.0", "2.60.3", false)];
+
+    assert_eq!(next(&tools, &[], &Remembered::default()), None);
+}
+
+#[test]
+fn an_agent_is_planned_only_when_npm_installed_it() {
+    let agents = [agent("claude", "2.1.1", "2.1.2", false)];
+
+    assert_eq!(next(&[], &agents, &Remembered::default()), None);
+
+    let agents = [agent("claude", "2.1.1", "2.1.2", true)];
+
+    assert_eq!(
+        next(&[], &agents, &Remembered::default()),
+        Some(Due::Agent {
+            agent: "claude".into(),
+            latest: "2.1.2".into()
+        })
+    );
+}
+
+#[test]
+fn one_install_is_planned_per_pass() {
+    let tools = [
+        release(Tool::Gh, "2.60.0", "2.60.3", true),
+        release(Tool::Flsh, "1.2.3", "1.2.4", true),
+    ];
+    let agents = [agent("claude", "2.1.1", "2.1.2", true)];
+    let mut remembered = Remembered::default();
+    let mut order = Vec::new();
+
+    while let Some(due) = next(&tools, &agents, &remembered) {
+        remembered.done.insert(due.key());
+        order.push(due.key().0);
+    }
+
+    assert_eq!(order, ["gh", "flsh", "claude"]);
 }
 
 #[test]
 fn nothing_is_planned_when_off() {
-    let tools = [available(Tool::Gh, "2.60.0", "2.60.3")];
+    let tools = [release(Tool::Gh, "2.60.0", "2.60.3", true)];
+    let stock = Stock {
+        enabled: false,
+        tools: &tools,
+        agents: &[],
+        held: &HashSet::new(),
+    };
 
-    assert!(
-        plan(
-            false,
-            &tools,
-            &[info("claude", "2.1.1", "2.1.2")],
-            &HashSet::new()
-        )
-        .is_empty()
-    );
+    assert_eq!(plan(&stock, &Remembered::default()), None);
 }
 
 #[test]
-fn a_failed_or_done_release_is_skipped_until_a_newer_one() {
-    let tools = [available(Tool::Gh, "2.60.0", "2.60.3")];
-    let tried = HashSet::from([("gh".to_owned(), "2.60.3".to_owned())]);
+fn a_held_agent_waits() {
+    let agents = [agent("claude", "2.1.1", "2.1.2", true)];
+    let held = HashSet::from(["claude".to_owned()]);
+    let stock = Stock {
+        enabled: true,
+        tools: &[],
+        agents: &agents,
+        held: &held,
+    };
 
-    assert!(plan(true, &tools, &[], &tried).is_empty());
-
-    let newer = [available(Tool::Gh, "2.60.0", "2.60.4")];
-
-    assert_eq!(plan(true, &newer, &[], &tried).len(), 1);
+    assert_eq!(plan(&stock, &Remembered::default()), None);
 }
 
 #[test]
-fn agents_need_npm_an_install_and_both_versions() {
-    let mut missing = info("claude", "2.1.1", "2.1.2");
-    missing.installed = false;
-    let mut no_latest = info("codex", "0.1.1", "0.1.2");
-    no_latest.latest = None;
-    // flsh's harness entry has no npm package: it updates as a tool.
-    let flsh = info("flsh", "1.0.0", "1.0.1");
+fn a_done_release_stays_and_a_failed_one_returns_after_a_check() {
+    let tools = [release(Tool::Gh, "2.60.0", "2.60.3", true)];
+    let key = ("gh".to_owned(), "2.60.3".to_owned());
+    let mut remembered = Remembered::default();
+    remembered.done.insert(key.clone());
 
-    assert!(plan(true, &[], &[missing, no_latest, flsh], &HashSet::new()).is_empty());
+    assert_eq!(next(&tools, &[], &remembered), None);
+
+    let mut remembered = Remembered::default();
+    remembered.failed.insert(key);
+
+    assert_eq!(next(&tools, &[], &remembered), None);
+
+    remembered.failed.clear();
+
+    assert!(next(&tools, &[], &remembered).is_some());
 }
 
 #[test]

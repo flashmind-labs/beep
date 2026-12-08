@@ -429,3 +429,12 @@ fn trust_recovery_ignores_unrelated_formulae_and_other_programs() {
         .is_none()
     );
 }
+
+#[test]
+fn a_pinned_install_names_exactly_one_release() {
+    let step = pinned("@openai/codex", "0.166.3").unwrap();
+
+    assert_eq!(step.args, ["install", "-g", "@openai/codex@0.166.3"]);
+    assert!(pinned("codex", "1.0.0 && rm x").is_err());
+    assert!(pinned("codex", "").is_err());
+}

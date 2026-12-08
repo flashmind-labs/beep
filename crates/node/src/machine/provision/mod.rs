@@ -214,6 +214,26 @@ impl Provision {
         watched::read_sent(&self.updates, Clone::clone)
     }
 
+    /// Whether the node may update `tool` on its own: this machine has a
+    /// release of it, and the one the processes find is the node's own copy
+    /// in `bin_of(tool)`, not one a package manager put there.
+    pub(crate) fn owns(&self, tool: Tool) -> bool {
+        let name: &str = tool.into();
+        let found = which::which_in(name, spawn_env::search_path().as_ref(), "/")
+            .ok()
+            .or_else(|| locate::fallback(name, &dirs::home_dir()?));
+
+        tools::has_release(tool)
+            && found
+                .and_then(|path| {
+                    Some((
+                        path.parent()?.canonicalize().ok()?,
+                        self.bin_of(tool).canonicalize().ok()?,
+                    ))
+                })
+                .is_some_and(|(found, own)| found == own)
+    }
+
     /// Changes when the check finds a different set of newer releases.
     pub(crate) fn updates(&self) -> watch::Receiver<Option<Vec<Available>>> {
         self.updates.subscribe()

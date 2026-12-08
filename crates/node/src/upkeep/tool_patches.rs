@@ -3,19 +3,21 @@
 //! user. The shared `settings/tool-updates` switch turns it off.
 
 use crate::{
-    agents::{Reopen, catalog::Catalog},
+    agents::{AgentVersion, Reopen, catalog::Catalog},
+    link::Offers,
     machine::provision::Provision,
     membership::Membership,
 };
 use beep_mesh::{Key, Mesh};
 use beep_proto::node::{
-    harness::{HarnessInfo, harness, is_patch},
+    harness::is_patch,
     mesh_state::{StateValue, ToolUpdateSettings},
     tool_update::{Available, Tool},
 };
 use beep_proto::watched;
 use std::{collections::HashSet, sync::Arc};
 use tokio::sync::{broadcast, broadcast::error::RecvError, watch};
+use tokio_util::task::AbortOnDropHandle;
 
 /// One install the node owes, at the release it was planned for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +27,7 @@ pub(crate) enum Due {
 }
 
 impl Due {
-    /// What the install is told by, with its release: how a failure is kept.
+    /// What the install is told by, with its release: how it is remembered.
     fn key(&self) -> (String, String) {
         match self {
             Due::Tool { tool, latest } => (tool.to_string(), latest.clone()),
@@ -34,42 +36,65 @@ impl Due {
     }
 }
 
-/// The patch installs to make now. flsh comes from `tools` only, the agents
-/// from `harnesses` when npm publishes them and both versions are known. A
-/// release that tried before is not tried again.
-pub(crate) fn plan(
-    enabled: bool,
-    tools: &[Available],
-    harnesses: &[HarnessInfo],
-    tried: &HashSet<(String, String)>,
-) -> Vec<Due> {
-    if !enabled {
-        return Vec::new();
+/// A tool with a newer release, and whether the node may update it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToolRelease {
+    pub available: Available,
+    /// It has a release for this machine and the copy in use is the node's own.
+    pub own: bool,
+}
+
+/// Releases already installed or failed, by name and release.
+#[derive(Default)]
+struct Remembered {
+    /// Never installed again.
+    done: HashSet<(String, String)>,
+    /// Installed again after the next check.
+    failed: HashSet<(String, String)>,
+}
+
+/// What the plan reads.
+pub(crate) struct Stock<'a> {
+    pub enabled: bool,
+    pub tools: &'a [ToolRelease],
+    pub agents: &'a [AgentVersion],
+    /// The agents with a live session, whose program a patch must not replace.
+    pub held: &'a HashSet<String>,
+}
+
+/// The next patch install, one at a time, as the stock stands. flsh comes
+/// from `tools` only. An agent needs npm to have installed it, and on
+/// Windows no live session. A release already installed or failed is left.
+fn plan(stock: &Stock<'_>, remembered: &Remembered) -> Option<Due> {
+    if !stock.enabled {
+        return None;
     }
 
-    let tools = tools
+    let tools = stock
+        .tools
         .iter()
+        .filter(|found| found.own)
+        .map(|found| &found.available)
         .filter(|found| is_patch(&found.latest, &found.version))
         .map(|found| Due::Tool {
             tool: found.tool,
             latest: found.latest.clone(),
         });
-    let agents = harnesses.iter().filter_map(|info| {
-        let (version, latest) = (info.version.as_ref()?, info.latest.as_ref()?);
+    let agents = stock
+        .agents
+        .iter()
+        .filter(|found| found.npm && is_patch(&found.latest, &found.version))
+        .filter(|found| !stock.held.contains(&found.agent))
+        .map(|found| Due::Agent {
+            agent: found.agent.clone(),
+            latest: found.latest.clone(),
+        });
 
-        (info.installed
-            && harness(&info.agent).is_some_and(|known| known.npm.is_some())
-            && is_patch(latest, version))
-        .then(|| Due::Agent {
-            agent: info.agent.clone(),
-            latest: latest.clone(),
-        })
-    });
+    tools.chain(agents).find(|due| {
+        let key = due.key();
 
-    tools
-        .chain(agents)
-        .filter(|due| !tried.contains(&due.key()))
-        .collect()
+        !remembered.done.contains(&key) && !remembered.failed.contains(&key)
+    })
 }
 
 /// Whether the shared switch allows it: on until turned off, and on without
@@ -79,6 +104,14 @@ fn enabled(mesh: Option<&Mesh>) -> bool {
         .and_then(|bytes| ToolUpdateSettings::from_bytes(&bytes).ok())
         .and_then(|settings| settings.patches)
         .unwrap_or(true)
+}
+
+/// What woke the follower.
+enum Wake {
+    /// A new look at the releases: failures may be tried again.
+    Check,
+    /// The switch may have changed.
+    Setting,
 }
 
 /// What can change the plan.
@@ -91,25 +124,23 @@ struct Wakes {
 }
 
 impl Wakes {
-    /// Finishes at the next change that can matter. `false` when a source
+    /// Finishes at the next change that can matter. `None` when a source
     /// ended and the node is stopping.
-    async fn next(&mut self) -> bool {
+    async fn next(&mut self) -> Option<Wake> {
         loop {
             tokio::select! {
-                changed = self.tools.changed() => return changed.is_ok(),
-                changed = self.releases.changed() => return changed.is_ok(),
+                changed = self.tools.changed() => return changed.ok().map(|()| Wake::Check),
+                changed = self.releases.changed() => return changed.ok().map(|()| Wake::Check),
                 changed = self.membership.changed() => {
-                    if changed.is_err() {
-                        return false;
-                    }
-
+                    changed.ok()?;
                     self.keys = watched::read_and_update(&mut self.membership, |mesh| {
                         mesh.as_ref().map(Mesh::changes)
                     });
-                    return true;
+
+                    return Some(Wake::Setting);
                 }
                 key = recv(&mut self.keys) => match key {
-                    Ok(Key::ToolUpdates) | Err(RecvError::Lagged(_)) => return true,
+                    Ok(Key::ToolUpdates) | Err(RecvError::Lagged(_)) => return Some(Wake::Setting),
                     Ok(_) => {}
                     Err(RecvError::Closed) => self.keys = None,
                 },
@@ -125,10 +156,21 @@ async fn recv(keys: &mut Option<broadcast::Receiver<Key>>) -> Result<Key, RecvEr
     }
 }
 
-/// Installs the patches that come, until the node stops. Every install waits
-/// for the agents to be idle, then plans again, as versions and the switch
-/// may have moved meanwhile.
-pub(crate) async fn follow(
+/// Starts the follower for a node's `offers`. Dropping the handle stops it.
+pub fn start(provision: Arc<Provision>, offers: &Offers) -> AbortOnDropHandle<()> {
+    AbortOnDropHandle::new(tokio::spawn(follow(
+        provision,
+        offers.agents.catalog.clone(),
+        offers.agents.reopen.clone(),
+        offers.mesh.clone(),
+    )))
+}
+
+/// Installs the patches that come, one per pass, until the node stops. The
+/// first waits for the sessions open before a restart to run again and for
+/// the shared settings. Each waits for the agents to be idle, then plans
+/// again, as versions and the switch may have moved meanwhile.
+async fn follow(
     provision: Arc<Provision>,
     catalog: Arc<Catalog>,
     reopen: Arc<Reopen>,
@@ -143,60 +185,108 @@ pub(crate) async fn follow(
     wakes.keys = watched::read_and_update(&mut wakes.membership, |mesh| {
         mesh.as_ref().map(Mesh::changes)
     });
-    let mut tried = HashSet::new();
-    let planned = || async {
-        let mesh = membership.get();
-        let tools = provision.updatable().unwrap_or_default();
-        let on = enabled(mesh.as_ref());
-        let harnesses = if on {
-            catalog.harnesses(false).await.harnesses
-        } else {
-            Vec::new()
-        };
-
-        (on, tools, harnesses)
-    };
+    let mut remembered = Remembered::default();
+    let mut ready = false;
 
     loop {
-        let (on, tools, harnesses) = planned().await;
-
-        if plan(on, &tools, &harnesses, &tried).is_empty() {
-            if !wakes.next().await {
-                return;
+        if next_due(&provision, &catalog, &reopen, &membership, &remembered)
+            .await
+            .is_none()
+        {
+            match wakes.next().await {
+                Some(Wake::Check) => remembered.failed.clear(),
+                Some(Wake::Setting) => {}
+                None => return,
             }
 
             continue;
+        };
+
+        if !ready {
+            reopen.until_reopened().await;
+            catalog.settings_came().await;
+            ready = true;
         }
 
         tokio::select! {
             () = reopen.until_idle() => {}
-            more = wakes.next() => {
-                if !more {
-                    return;
+            wake = wakes.next() => {
+                match wake {
+                    Some(Wake::Check) => remembered.failed.clear(),
+                    Some(Wake::Setting) => {}
+                    None => return,
                 }
 
                 continue;
             }
         }
 
-        let (on, tools, harnesses) = planned().await;
+        // Planned again: what was due may have changed while it waited.
+        let Some(due) = next_due(&provision, &catalog, &reopen, &membership, &remembered).await
+        else {
+            continue;
+        };
 
-        for due in plan(on, &tools, &harnesses, &tried) {
-            if let Err(e) = install(&due, &provision, &catalog).await {
+        match install(&due, &provision, &catalog).await {
+            Ok(()) => remembered.done.insert(due.key()),
+            Err(e) => {
                 log::warn!("{} not updated: {e:#}", due.key().0);
+                remembered.failed.insert(due.key())
             }
-
-            // Also after a success: the tool check may still list the old
-            // version until it runs again.
-            tried.insert(due.key());
-        }
+        };
     }
+}
+
+/// The plan, from the stock as it is now.
+async fn next_due(
+    provision: &Provision,
+    catalog: &Catalog,
+    reopen: &Reopen,
+    membership: &Membership,
+    remembered: &Remembered,
+) -> Option<Due> {
+    let enabled = enabled(membership.get().as_ref());
+
+    if !enabled {
+        return None;
+    }
+
+    let tools: Vec<ToolRelease> = provision
+        .updatable()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|available| ToolRelease {
+            own: provision.owns(available.tool),
+            available,
+        })
+        .collect();
+    let agents = catalog.agent_versions().await;
+    // A program in use cannot be replaced on Windows, idle sessions too.
+    let held = if cfg!(windows) {
+        agents
+            .iter()
+            .filter(|found| reopen.has_live(&found.agent))
+            .map(|found| found.agent.clone())
+            .collect()
+    } else {
+        HashSet::new()
+    };
+
+    plan(
+        &Stock {
+            enabled,
+            tools: &tools,
+            agents: &agents,
+            held: &held,
+        },
+        remembered,
+    )
 }
 
 async fn install(due: &Due, provision: &Provision, catalog: &Catalog) -> anyhow::Result<()> {
     match due {
         Due::Tool { tool, latest } => provision.update(*tool, latest).await,
-        Due::Agent { agent, .. } => catalog.update_harness(agent).await,
+        Due::Agent { agent, latest } => catalog.update_harness(agent, Some(latest)).await,
     }
 }
 

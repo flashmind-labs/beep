@@ -275,6 +275,22 @@ fn own_installer(agent: &str) -> Option<Step> {
     })
 }
 
+/// `npm install -g` of exactly `version` of `package`.
+pub(super) fn pinned(package: &str, version: &str) -> Result<Step> {
+    if version.is_empty()
+        || !version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    {
+        bail!("{version} is not a version");
+    }
+
+    Ok(Step::new(
+        "npm",
+        &["install", "-g", &format!("{package}@{version}")],
+    ))
+}
+
 fn npm_install(packages: &[&str]) -> Step {
     let mut step = Step::new("npm", &["install", "-g"]);
     step.args
