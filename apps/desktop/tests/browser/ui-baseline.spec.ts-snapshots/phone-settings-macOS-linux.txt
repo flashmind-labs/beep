@@ -251,6 +251,12 @@ body.cbody.mb-home.mobile
                   b "Docker containers in Running"
                   small "Sessions list the containers their agent starts, with their ports. Applies to new sessions."
                 button.dswitch [aria-checked="true" aria-label="Docker containers in Running" role="switch" type="button"]
+              div.dset-h "Updates"
+              div#toolUpdatesSetting.dtoggle
+                span
+                  b "Update tools automatically"
+                  small "Each machine installs patch releases of gh, teacli, flsh and its coding agents once its agents are idle. Minor and major releases wait for you on Machines."
+                button.dswitch [aria-checked="true" aria-label="Update tools automatically" role="switch" type="button"]
               div.dset-h "Help"
               div.dtoggle
                 span

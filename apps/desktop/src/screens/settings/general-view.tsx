@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useStore } from "zustand";
-import { skillSync, projectSync, dockerContainers, type SyncSettingKind } from "../../stores/settings/skill-sync.ts";
+import { skillSync, projectSync, dockerContainers, toolUpdates, type SyncSettingKind } from "../../stores/settings/skill-sync.ts";
 import type { MacSettings } from "./settings.tsx";
 import { Button, Group, Switch } from "../../ui/kit.tsx";
 import { SettingRow } from "./overview-view.tsx";
@@ -14,6 +14,7 @@ const PREFERENCES: Record<SyncSettingKind, { store: typeof skillSync; id: string
   skills: { store: skillSync, id: "skillSyncSetting", title: "Sync coding agent skills", loading: "Loading skill sync setting...", on: "Keep your coding agent skills in sync across your machines.", off: "Skill syncing is paused on all your machines. Existing files stay in place." },
   projects: { store: projectSync, id: "projectSyncSetting", title: "Project sync", loading: "Loading project sync setting...", on: "Sync projects across all your machines, in place of Syncthing. Turning off keeps existing files in place.", off: "Paused for every project on all machines. Turn on to reconcile your projects." },
   docker: { store: dockerContainers, id: "dockerContainersSetting", title: "Docker containers in Running", loading: "Loading Docker setting...", on: "Sessions list the containers their agent starts, with their ports. Applies to new sessions.", off: "Sessions list only their own processes. Applies to new sessions." },
+  tools: { store: toolUpdates, id: "toolUpdatesSetting", title: "Update tools automatically", loading: "Loading tool update setting...", on: "Each machine installs patch releases of gh, teacli, flsh and its coding agents once its agents are idle. Minor and major releases wait for you on Machines.", off: "Every tool update waits for you on Machines." },
 };
 
 function SyncPreference({ kind }: { kind: SyncSettingKind }) {
@@ -61,6 +62,7 @@ export function GeneralView(p: Props) {
       </SettingRow>}
     </Group>
     <Group title="Updates">
+      <SyncPreference kind="tools" />
       {desktop && <SettingRow title="Update machines automatically" note={s.node_auto_update ? "Each machine updates beep-node when it is seen online, after its agents finish their turns" : "A notification says when a machine is behind"}>
         <Switch id="nodeAutoUpdate" label="Update machines automatically" on={s.node_auto_update} disabled={!idle} flip={() => p.nodeUpdates(!s.node_auto_update)} />
       </SettingRow>}

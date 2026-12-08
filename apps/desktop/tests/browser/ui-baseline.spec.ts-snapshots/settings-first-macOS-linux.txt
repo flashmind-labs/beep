@@ -264,6 +264,11 @@ body.cbody
                 span
                   button#chooseSaves.dbtn [type="button"] "Choose…"
               div.dset-h "Updates"
+              div#toolUpdatesSetting.dtoggle
+                span
+                  b "Update tools automatically"
+                  small "Each machine installs patch releases of gh, teacli, flsh and its coding agents once its agents are idle. Minor and major releases wait for you on Machines."
+                button.dswitch [aria-checked="true" aria-label="Update tools automatically" role="switch" type="button"]
               div.dtoggle
                 span
                   b "Update machines automatically"

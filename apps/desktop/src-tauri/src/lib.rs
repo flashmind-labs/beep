@@ -602,6 +602,8 @@ pub fn run() {
             settings::skill_sync::project_sync_set,
             settings::skill_sync::docker_containers_get,
             settings::skill_sync::docker_containers_set,
+            settings::skill_sync::tool_updates_get,
+            settings::skill_sync::tool_updates_set,
         ]))
         .build(context)
         .expect("the app failed to start")
