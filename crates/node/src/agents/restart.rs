@@ -444,6 +444,27 @@ fn routine_text(routine: &Routine) -> String {
     )
 }
 
+/// Closes `child`, a routine's child, once a turn past its first `turns`
+/// ended and it is at rest; one asking its user stays open until answered,
+/// and one that took more work first stays open. Its end note still reaches
+/// the parent (`family::notes`), and the next run opens it again.
+fn close_after_run(child: &Arc<Session>, turns: u32) {
+    let mut live = child.live.clone();
+    let session = Arc::downgrade(child);
+
+    child.keep(tokio::spawn(async move {
+        let ran = watched::wait_for(&mut live, |live| {
+            live.status() == Status::Ended || (live.info.turns > turns && live.at_rest())
+        })
+        .await
+        .is_ok_and(|()| watched::read(&live, |live| live.status() != Status::Ended));
+
+        if let (true, Some(session)) = (ran, session.upgrade()) {
+            let _ = session.order(Command::CloseAtRest).await;
+        }
+    }));
+}
+
 impl Starter {
     /// Sends each routine its prompt when it is due, until aborted.
     pub(crate) async fn run_routines(&self, leaving: impl Fn(&SessionId) -> bool) {
@@ -587,6 +608,7 @@ impl Starter {
                         .is_some_and(|link| link.session == parent.link_name());
 
                     if linked {
+                        close_after_run(&child, child.info().turns);
                         return Family::tell_child(&child, text).await;
                     }
 
@@ -632,7 +654,10 @@ impl Starter {
             let _ = std::fs::remove_dir(made);
         }
 
-        self.routines.set_child(&routine.id, child?.link_name());
+        let child = child?;
+        // Its first turn may be over by now.
+        close_after_run(&child, 0);
+        self.routines.set_child(&routine.id, child.link_name());
 
         Ok(())
     }

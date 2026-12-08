@@ -752,6 +752,15 @@ impl Actor {
                             continue;
                         }
                         Command::ParentGone => Command::Close { by_user: false },
+                        Command::CloseAtRest
+                            if !self.moving && watched::read_sent(&self.live, Live::at_rest) =>
+                        {
+                            Command::Close { by_user: false }
+                        }
+                        Command::CloseAtRest => {
+                            let _ = done.send(Err("it is at work".to_owned()));
+                            continue;
+                        }
                         other => other,
                     };
 

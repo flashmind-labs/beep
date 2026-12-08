@@ -61,7 +61,7 @@ impl Actor {
                 self.stop_tasks(cx);
                 Ok(Ok(()))
             }
-            Command::Close { .. } | Command::ParentGone => Ok(Ok(())),
+            Command::Close { .. } | Command::ParentGone | Command::CloseAtRest => Ok(Ok(())),
             Command::Moving { stop } => {
                 self.moving = true;
 

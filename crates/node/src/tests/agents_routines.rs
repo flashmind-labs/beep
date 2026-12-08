@@ -1,5 +1,8 @@
 use super::*;
-use crate::agents::{Agents, Begin, Parts, session::Session};
+use crate::agents::{
+    Agents, Begin, Parts,
+    session::{Command, Session},
+};
 use beep_proto::node::agent::Status;
 use beep_proto::watched;
 use chrono::Local;
@@ -8,14 +11,14 @@ use std::{path::Path, time::Duration};
 use tokio::time::timeout;
 
 /// An ACP adapter in shell that logs each line it reads to `$1`, names
-/// its session, can load it and ends every prompt at once.
+/// its session after its process, can load it and ends every prompt at once.
 const ADAPTER: &str = r#"
 read -r line; log "$1"
 reply '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}'
 while read -r line; do
   log "$1"
   case "$line" in
-    *'"session/new"'*) reply '{"sessionId":"held-1"}' ;;
+    *'"session/new"'*) reply '{"sessionId":"s-'$$'"}' ;;
     *'"session/load"'*) reply '{}' ;;
     *'"text":"hold'*) ;;
     *'"session/prompt"'*) reply '{"stopReason":"end_turn"}' ;;
@@ -124,6 +127,91 @@ async fn a_due_routine_prompts_its_session_and_reopens_an_ended_one() {
     let read = std::fs::read_to_string(&log).expect("the adapter's log");
     assert!(read.contains(r#""method":"session/load""#), "{read}");
     assert_eq!(prompts(&log), 3);
+    agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_subagent_run_closes_its_child_once_the_chat_heard_it() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let log = dir.path().join("log");
+    let kind = crate::agents::tests::script("fake", ADAPTER, &log);
+    let agents = Agents::new(Parts {
+        kinds: vec![kind.clone()],
+        node_dir: Some(dir.path().to_path_buf()),
+        ..Parts::default()
+    });
+    let session = agents
+        .starter
+        .start(
+            &kind,
+            Some(&dir.path().to_string_lossy()),
+            Begin {
+                prompt: Some("hello".into()),
+                ..Begin::default()
+            },
+        )
+        .await
+        .expect("the session starts");
+    until(&session, |live| live.info.turns == 1).await;
+
+    let now = Local::now();
+    let past = u64::try_from(now.timestamp()).unwrap() - 10;
+    let due = Routine {
+        subagent: true,
+        ..routine(&session, Schedule::Every(Duration::from_secs(3600)), past)
+    };
+    agents.routines.create(due.clone()).expect("it is kept");
+
+    // Each run's child closes once its turn ended and the chat heard of it.
+    for (run, turns) in [(1, 2), (2, 3)] {
+        let due = agents.routines.all().remove(0);
+        agents.starter.fire(due, now, &|_| false).await;
+        let id = agents.routines.all()[0]
+            .child
+            .clone()
+            .expect("the child is kept");
+        let child = agents.sessions.get(&id).expect("the child runs here");
+        until(&child, |live| live.status() == Status::Ended).await;
+        until(&session, |live| live.info.turns == turns).await;
+
+        let read = std::fs::read_to_string(&log).expect("the adapter's log");
+        assert_eq!(
+            read.matches(&format!("[child {id} finished]")).count(),
+            run,
+            "{read}"
+        );
+    }
+    let read = std::fs::read_to_string(&log).expect("the adapter's log");
+    assert!(read.contains(r#""method":"session/load""#), "{read}");
+    agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_child_that_took_more_work_is_not_closed() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let log = dir.path().join("log");
+    let kind = crate::agents::tests::script("fake", ADAPTER, &log);
+    let agents = Agents::new(Parts {
+        kinds: vec![kind.clone()],
+        ..Parts::default()
+    });
+    let session = agents
+        .starter
+        .start(
+            &kind,
+            Some(&dir.path().to_string_lossy()),
+            Begin {
+                prompt: Some("hold on".into()),
+                ..Begin::default()
+            },
+        )
+        .await
+        .expect("the session starts");
+    until(&session, |live| live.status() == Status::Working).await;
+
+    let refused = session.order(Command::CloseAtRest).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(session.info().state.status, Status::Working);
     agents.shutdown().await;
 }
 

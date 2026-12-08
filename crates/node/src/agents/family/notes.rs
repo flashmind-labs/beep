@@ -200,6 +200,17 @@ async fn follow(child: Child, to: To, membership: Membership) {
         let mut take = false;
         let told = watched::read_and_update(&mut live, |now| {
             let note = match now.status() {
+                // A turn that ended just before a close this did not see
+                // finish is told as finished.
+                Status::Ended
+                    if now.info.turns > turns
+                        && !now.stopped_by_user
+                        && now.info.state.last_stop != Some(StopReason::Cancelled) =>
+                {
+                    ended = true;
+                    take = true;
+                    Some(note_of(now, NoteState::Finished))
+                }
                 Status::Ended => {
                     ended = true;
                     quiet = true;

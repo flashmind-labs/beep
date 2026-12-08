@@ -101,6 +101,9 @@ pub(in crate::agents) enum Command {
     /// Its parent ended for good, so it closes: unless it is moving, when
     /// its parent may have left first for the machine it goes to.
     ParentGone,
+    /// Closes it when it is at rest (`Live::at_rest`) and not moving; one
+    /// that took more work first is refused and stays open.
+    CloseAtRest,
     /// Notes what it now saw of relatives, by each one's `id` here.
     Saw(Vec<(SessionId, Mark)>),
     /// Sets whether the user's message began the turn that runs or ran last.

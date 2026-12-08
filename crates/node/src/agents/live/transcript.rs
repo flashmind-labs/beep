@@ -272,6 +272,14 @@ impl Live {
         self.info.state.status
     }
 
+    /// Whether it is idle with nothing queued and no subagent at work.
+    pub(crate) fn at_rest(&self) -> bool {
+        self.status() == Status::Idle
+            && self.info.state.queued == 0
+            && self.info.state.subagents == 0
+            && !self.orphaned_subagents
+    }
+
     /// The Codex subagents shown at entry `from` or later.
     pub(crate) fn codex_children(&self, from: u64) -> Vec<CodexChild> {
         self.tools
