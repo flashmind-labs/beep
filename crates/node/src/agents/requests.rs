@@ -1,7 +1,7 @@
 //! The `agents/1` requests: one answer each, or a stream the caller follows.
 
 use super::{
-    Agents, AlertHub, harnesses,
+    Agents, AlertHub,
     limits::{MAX_IMAGE, PLAN_EVERY, PLAN_REFRESH_GAP},
     media_file, reach,
     spend::Reports,
@@ -552,15 +552,10 @@ pub async fn serve_sessions(
             report: agents.catalog.harnesses(refresh).await,
         },
         SessionsRequest::UpdateHarness { agent } => {
-            match harnesses::update(&agents.catalog.kinds(), &agents.catalog.latest, &agent).await {
-                Ok(()) => {
-                    agents.catalog.redetect().await;
-                    agents.catalog.install_adapters_now();
-                    crate::machine::env::changed();
-                    SessionsReply::Harnesses {
-                        report: agents.catalog.harnesses(false).await,
-                    }
-                }
+            match agents.catalog.update_harness(&agent).await {
+                Ok(()) => SessionsReply::Harnesses {
+                    report: agents.catalog.harnesses(false).await,
+                },
                 Err(e) => failed(e),
             }
         }

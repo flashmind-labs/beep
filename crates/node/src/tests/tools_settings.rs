@@ -81,6 +81,7 @@ async fn get_lists_values_and_what_each_key_takes() {
     assert!(!failed, "{all}");
     let all: Value = serde_json::from_str(&all).unwrap();
     assert_eq!(all["settings"]["docker.containers"], json!(true));
+    assert_eq!(all["settings"]["tools.patch_updates"], json!(true));
     assert!(all["keys"]["flsh.zdr"].is_string());
 
     let (some, failed) =

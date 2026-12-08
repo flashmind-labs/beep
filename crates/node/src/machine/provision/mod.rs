@@ -214,6 +214,11 @@ impl Provision {
         watched::read_sent(&self.updates, Clone::clone)
     }
 
+    /// Changes when the check finds a different set of newer releases.
+    pub(crate) fn updates(&self) -> watch::Receiver<Option<Vec<Available>>> {
+        self.updates.subscribe()
+    }
+
     pub(crate) async fn serve_tool_checks(&self, mut tx: LinkTx, mut rx: LinkRx) -> Result<()> {
         if rx.recv::<Check>().await?.is_some() {
             let mut updates = self.updates.subscribe();
@@ -363,7 +368,7 @@ impl Provision {
         Ok(reply)
     }
 
-    async fn update(&self, tool: Tool, version: &str) -> Result<()> {
+    pub(crate) async fn update(&self, tool: Tool, version: &str) -> Result<()> {
         {
             let _one = self.installing(tool).await;
             log::info!("installing {tool} {version}");

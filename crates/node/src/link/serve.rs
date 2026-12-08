@@ -88,6 +88,7 @@ pub async fn serve(
     // stops with the node.
     let provision = Provision::new(&state.dir);
     let _provision = provision.start();
+    let patch_provision = provision.clone();
     let _kache = provision.start_kache();
     // Files only when the owner shared folders in node.toml or a workspace.
     let shared: Vec<_> = workspace
@@ -110,6 +111,12 @@ pub async fn serve(
     };
     let mut offers = Offers::local(parts, provision).bound(&endpoint, &state.dir, &state.name);
     let _upkeep = offers.agents.start_upkeep();
+    let _patches = AbortOnDropHandle::new(tokio::spawn(crate::upkeep::tool_patches::follow(
+        patch_provision,
+        offers.agents.catalog.clone(),
+        offers.agents.reopen.clone(),
+        offers.mesh.clone(),
+    )));
     let _events = offers.agents.events.forward_system();
     let _uploads = crate::agents::uploads::maintain(offers.agents.sessions.subscribe());
     // The ACP adapters an agent found here lacks, installed in the node's

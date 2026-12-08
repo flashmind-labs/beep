@@ -1,12 +1,14 @@
 //! Keeping the node itself going: updating it (`update`), watching the CI
 //! runs of pinned projects (`ci`), what carries over a restart and the wait
-//! for idle (`restart`), and asking a running node how it stands
+//! for idle (`restart`), installing patch releases of tools
+//! (`tool_patches`), and asking a running node how it stands
 //! (`local_status`).
 
 pub(crate) mod ci;
 #[cfg(feature = "cli")]
 mod local_status;
 pub(crate) mod restart;
+pub(crate) mod tool_patches;
 #[cfg(feature = "cli")]
 pub mod update;
 

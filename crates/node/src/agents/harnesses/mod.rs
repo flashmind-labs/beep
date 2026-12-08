@@ -32,7 +32,10 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use tokio::{sync::OnceCell, time::timeout};
+use tokio::{
+    sync::{OnceCell, watch},
+    time::timeout,
+};
 
 /// How long the newest versions found are kept before being looked up
 /// again.
@@ -244,6 +247,8 @@ pub(super) struct Latest {
     updating: AsyncMutex<()>,
     /// npm's global folders, looked up once.
     npm_global: OnceCell<Option<install::NpmGlobal>>,
+    /// Counts the lookups of newest versions, so a follower wakes on each.
+    checked: watch::Sender<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -373,7 +378,17 @@ impl Latest {
 
         found.at = Some(Instant::now());
         found.checked_at = unix_now();
-        (found.versions.clone(), found.checked_at)
+        let result = (found.versions.clone(), found.checked_at);
+        drop(found);
+        // A cached report holds the older newest versions.
+        self.invalidate_report();
+        self.checked.send_modify(|count| *count += 1);
+        result
+    }
+
+    /// Changes each time the newest versions were looked up.
+    pub(super) fn checked(&self) -> watch::Receiver<u64> {
+        self.checked.subscribe()
     }
 }
 

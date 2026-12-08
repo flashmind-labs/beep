@@ -212,8 +212,23 @@ impl Catalog {
     }
 
     /// What this node finds of each agent harness it knows.
-    pub(super) async fn harnesses(&self, refresh: bool) -> HarnessReport {
+    pub(crate) async fn harnesses(&self, refresh: bool) -> HarnessReport {
         self.harnesses_with(refresh, harnesses::find).await
+    }
+
+    /// Updates `agent` with the installer it came from, then detects it
+    /// again and installs the adapters it lacks.
+    pub(crate) async fn update_harness(&self, agent: &str) -> Result<()> {
+        harnesses::update(&self.kinds(), &self.latest, agent).await?;
+        self.redetect().await;
+        self.install_adapters_now();
+        crate::machine::env::changed();
+        Ok(())
+    }
+
+    /// Changes each time the newest agent versions were looked up.
+    pub(crate) fn releases_checked(&self) -> watch::Receiver<u64> {
+        self.latest.checked()
     }
 
     pub(super) async fn harnesses_with(
