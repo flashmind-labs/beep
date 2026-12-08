@@ -272,9 +272,22 @@ export function followSkin() {
       .catch(() => {});
   }
 
+  // An agent set a theme or layout with beep_settings: the desktop already checked the value.
+  void listen<unknown>("settings-set", ({ payload }) => takeSetting(payload)).catch(() => {});
+
   // The payload is the list, or null while the desktop has not started its plugins.
   void listen<unknown>("plugins-status", ({ payload }) => { if (payload !== null) takePluginSkins(payload, ++skinReads); }).catch(() => {});
   void readPluginSkins();
+}
+
+/// Applies a setting the desktop took from an agent: `{ key, value }` for `theme`, `theme.system`
+/// or `layout.project`. A value this build does not know changes nothing.
+function takeSetting(payload: unknown) {
+  if (typeof payload !== "object" || payload === null || !("key" in payload) || !("value" in payload)) return;
+  const { key, value } = payload;
+  if (key === "theme" && typeof value === "string" && SKINS.some(s => s.id === value)) setSkin(value);
+  else if (key === "theme.system" && typeof value === "boolean") setSystemSkin(value);
+  else if (key === "layout.project" && (value === "board" || value === "list")) setFrontLayout("project", value);
 }
 
 let skinReads = 0;

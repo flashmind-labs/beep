@@ -11,7 +11,7 @@ use beep_fleet::{Desk, ImportJob, Session};
 use beep_node::tools::{ProjectTools, command_name};
 use beep_proto::{
     CreateProject, FoundPlace, FoundProject, ImportedProject, NewRepository, ProjectFolder,
-    node::tools::Reply,
+    node::tools::Reply, settings::Settings,
 };
 use futures::{
     StreamExt,
@@ -22,7 +22,7 @@ use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, future::Future, sync::Arc};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Projects imported at once, as the Add a project sheet does
 /// (`IMPORTS_AT_ONCE` in `addproject-state.ts`).
@@ -127,6 +127,52 @@ impl ProjectTools for Tools {
     fn call(&self, args: String) -> BoxFuture<'_, Reply> {
         Box::pin(async move { answer(&self.0, &args).await })
     }
+
+    fn settings(&self, args: String) -> BoxFuture<'_, Reply> {
+        Box::pin(async move {
+            match set_setting(&self.0, &args).await {
+                Ok(text) => Reply::Done {
+                    text,
+                    failed: false,
+                },
+                Err(text) => Reply::Done { text, failed: true },
+            }
+        })
+    }
+}
+
+/// What `beep_settings` sets: a setting's dotted key and its new value, `null` for Beep's
+/// default. The user approved it on the node that asked.
+#[derive(Deserialize)]
+struct SettingArgs {
+    key: String,
+    value: Value,
+}
+
+/// Sets one setting. A key in the mesh is written by the desk; one this desktop keeps for itself
+/// (theme, layout) is checked by the desk and drawn by every window, which hears it as
+/// `settings-set`.
+async fn set_setting(app: &AppHandle, args: &str) -> Result<String, String> {
+    let SettingArgs { key, value } =
+        serde_json::from_str(args).map_err(|e| format!("The arguments do not fit: {e}"))?;
+    let Some(session) = app.try_state::<Arc<Session>>() else {
+        return Err("The desktop's mesh did not start.".to_owned());
+    };
+    let desk = desk(&session).await.map_err(|e| e.to_string())?;
+    desk.set_setting(&key, value.clone())
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if Settings::is_local(&key) {
+        app.emit("settings-set", json!({ "key": key, "value": value }))
+            .map_err(|e| format!("Could not tell the windows: {e}"))?;
+
+        return Ok(format!("Set {key} on this desktop."));
+    }
+
+    Ok(format!(
+        "Set {key}. It applies from the next session start."
+    ))
 }
 
 /// The answer to one call, as JSON text of what happened.

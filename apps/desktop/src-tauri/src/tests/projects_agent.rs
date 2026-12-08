@@ -136,3 +136,11 @@ async fn import_takes_a_project_named_by_name_and_remote_once() {
 
     assert_eq!(calls.into_inner(), 1);
 }
+
+#[test]
+fn a_setting_to_null_is_a_value_and_a_missing_one_is_refused() {
+    let args: SettingArgs = serde_json::from_str(r#"{"key": "flsh.zdr", "value": null}"#).unwrap();
+    assert_eq!((args.key.as_str(), args.value), ("flsh.zdr", Value::Null));
+
+    assert!(serde_json::from_str::<SettingArgs>(r#"{"key": "flsh.zdr"}"#).is_err());
+}
