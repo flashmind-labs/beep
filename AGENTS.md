@@ -63,6 +63,8 @@ reference in the issue. Use `just reports`, `just report <reference>` and
 - Desktops, phones and nodes communicate over a signed iroh mesh. Desktops
   mint one-use tickets. A phone ticket expires after five minutes. Once
   paired, a phone can reach nodes while the desktop is offline.
+- A paired node is the user's machine: desktops answer its `tools/1` writes
+  on its word, and "Let Beep use this computer" withholds only compute.
 - The phone builds from `apps/desktop` as an observer (`cfg(mobile)`). It has
   controller permissions for shared projects, groups, pins, credentials and
   settings. It hosts no node, agents or terminals. Agent and forge

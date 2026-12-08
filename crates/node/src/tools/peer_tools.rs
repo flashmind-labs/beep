@@ -2,6 +2,10 @@
 //! tools that act on this machine. The server runs the same calls for a node
 //! that has one; between nodes there is no server to ask, and no rules to
 //! check, since the mesh's members are the user's own machines.
+//!
+//! `approved` and `args` are the calling node's word. `Tool::Projects` and `Tool::BeepSettings`
+//! write controller state for a paired node on that word, and `commands_off` withholds only
+//! this machine's compute.
 
 use super::{
     caller::Caller, desktop::answer as answer_projects, settings::answer as answer_settings,

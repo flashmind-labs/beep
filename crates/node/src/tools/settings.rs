@@ -104,6 +104,19 @@ fn get(settings: &Settings, key: Option<&str>) -> Result<Reply, String> {
     })))
 }
 
+/// What a desktop is sent. `before` is the value the user was shown, `null` included: the desktop
+/// refuses the change if the setting differs by then. A key with no value to show (a desktop's
+/// own, an environment variable) has none.
+fn args_for(settings: &Settings, key: &str, value: Value) -> Value {
+    let mut args = json!({ "key": key, "value": value });
+
+    if let Some(before) = settings.get().get(key) {
+        args["before"] = before.clone();
+    }
+
+    args
+}
+
 /// `prefix` with the agent of a `harness.<agent>.` prefix written as `keys` writes it.
 fn general(prefix: &str) -> String {
     let Some(rest) = prefix.strip_prefix("harness.") else {
@@ -136,8 +149,6 @@ async fn set(
     }
 
     let local = Settings::is_local(&key);
-    // What the user is shown: the desktop refuses the change if the setting differs by then.
-    let before = settings.get().get(&key).cloned();
     let question = Asking {
         text: format!(
             "Change a Beep setting?\n{}",
@@ -157,12 +168,7 @@ async fn set(
             return Ok(ok(format!("Not applied. The user answered: {text}")));
         }
     };
-    let mut args = json!({ "key": key, "value": value });
-
-    if let Some(before) = before {
-        args["before"] = before;
-    }
-
+    let args = args_for(settings, &key, value);
     let sent = Request {
         session: session.clone(),
         tool: Tool::BeepSettings,
@@ -288,8 +294,9 @@ async fn deliver(node: &Node, mesh: &Mesh, order: &[&Desktop], request: &Request
     ))
 }
 
-/// This machine's own answer to a node's request, which only a desktop has. The user approved it
-/// on the node that asked.
+/// This machine's own answer to a node's request, which only a desktop has. It refuses a node
+/// that skipped the ask. A paired node is trusted as the user's machine, as `Tool::Projects` is:
+/// the desktop takes its word that the user approved.
 pub(crate) async fn answer(projects: Option<&Arc<dyn ProjectTools>>, request: &Request) -> Reply {
     if request.approved == Approved::No {
         return fail("A setting changes only after the user approves it.");

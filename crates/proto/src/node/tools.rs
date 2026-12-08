@@ -129,7 +129,8 @@ pub enum Tool {
     Unknown,
 }
 
-/// What the user said to a call that asked first.
+/// What the user said to a call that asked first, as the sending node reports it. A peer of the
+/// mesh takes its word.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Approved {

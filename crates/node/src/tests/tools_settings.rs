@@ -293,3 +293,23 @@ fn get_matches_a_harness_prefix_to_the_agent_placeholder_and_describes_desktop_k
 
     assert!(get(&settings, Some("nothing")).is_err());
 }
+
+#[test]
+fn the_desktop_is_told_what_the_user_was_shown() {
+    let settings = Settings::default();
+
+    // A mesh key sends its value, `null` included.
+    let sent = args_for(&settings, "flsh.zdr", json!(true));
+    assert_eq!(sent["before"], Value::Null);
+    assert!(sent.as_object().unwrap().contains_key("before"));
+    assert_eq!(
+        args_for(&settings, "docker.containers", json!(false))["before"],
+        json!(true)
+    );
+
+    // A desktop's own key and an environment variable have none.
+    for key in ["theme", "layout.project", "harness.claude.env.API_TOKEN"] {
+        let sent = args_for(&settings, key, json!("x"));
+        assert!(!sent.as_object().unwrap().contains_key("before"), "{key}");
+    }
+}
