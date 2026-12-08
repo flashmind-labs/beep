@@ -7,6 +7,18 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.11] - 2026-12-08
+
+### Added
+
+- Desktop: a coding agent can change your settings through the new `beep_settings` tool after you approve the change. For a theme or layout you pick which desktop it applies to, and every window of that desktop switches at once. With no desktop online the agent is told so and nothing is asked.
+- Desktop and phone: "Update tools automatically" in Settings > General, on by default and shared by every machine. When on, machines install patch releases of their tools and coding agents on their own. An agent can also read and set it as `tools.patch_updates` in `beep_settings`.
+
+### Changed
+
+- Desktop: OpenRouter routing now lives on the Agents page's Configuration tab, one panel for flsh and pi, with its own Save. flsh's page keeps the stream idle timeout and auto-compact, saved separately.
+- Beep desktop: the OpenRouter routing settings say they apply to OpenCode too.
+
 ## [0.11.10] - 2026-12-07
 
 ### Added

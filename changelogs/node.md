@@ -2,6 +2,23 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.8] - 2026-12-08
+
+### Added
+
+- Coding agents on a node get a `beep_settings` tool and a `beep_settings` skill. An agent can read your Beep settings, such as OpenRouter routing (zero data retention, quantizations, provider sort), agent options, instructions and theme. It can change one only after you approve it on your desktop or phone, and the change applies from the next session start.
+- Beep node: OpenCode now follows your OpenRouter routing settings (zero data retention, sort, quantizations and fallbacks), like flsh and pi.
+- beep-node installs patch releases of gh, teacli, flsh and npm coding agents by itself once no agent is running a turn. Minor and major releases stay on Machines for you to install. Turn it off with "Update tools automatically" in Settings.
+
+### Changed
+
+- A routine that runs in its own thread now closes that thread once the run finishes and its chat has the result, so finished routines no longer stay under Running. The next run opens the same thread again.
+
+### Fixed
+
+- Beep node: a flsh subagent's card in the chat shows as running again as soon as the parent wakes it, instead of staying marked as stopped.
+- Beep node: `list_agents` now says it lists only agents started with `start_agent`, so an agent no longer reads an empty list as proof that a flsh subagent is running elsewhere.
+
 ## [0.9.7] - 2026-12-07
 
 ### Fixed
