@@ -1079,13 +1079,13 @@ async fn settings_are_set_by_key_with_the_checks_of_their_saves() {
     let studio = desk(&f.studio, &[]).await;
 
     studio
-        .set_setting("flsh.zdr", serde_json::json!(true))
+        .set_setting("flsh.zdr", serde_json::json!(true), None)
         .await
         .expect("a flsh key is set");
     assert_eq!(studio.flsh().zdr, Some(true));
     assert!(
         studio
-            .set_setting("flsh.sort", serde_json::json!("cheapest"))
+            .set_setting("flsh.sort", serde_json::json!("cheapest"), None)
             .await
             .is_err()
     );
@@ -1094,11 +1094,12 @@ async fn settings_are_set_by_key_with_the_checks_of_their_saves() {
         .set_setting(
             "harness.codex.env.HTTPS_PROXY",
             serde_json::json!("proxy-secret-2"),
+            None,
         )
         .await
         .expect("an env value is set");
     studio
-        .set_setting("harness.codex.enabled", serde_json::json!(false))
+        .set_setting("harness.codex.enabled", serde_json::json!(false), None)
         .await
         .expect("a harness key is set");
     let shown = studio.harness_settings("codex").expect("settings read");
@@ -1107,14 +1108,14 @@ async fn settings_are_set_by_key_with_the_checks_of_their_saves() {
     assert_eq!(shown[0].settings.env[0].value, None);
     assert!(
         studio
-            .set_setting("harness.pi.driver", serde_json::json!("direct"))
+            .set_setting("harness.pi.driver", serde_json::json!("direct"), None)
             .await
             .is_err(),
         "only Claude Code and Codex run directly"
     );
 
     studio
-        .set_setting("instructions", serde_json::json!("- Be brief."))
+        .set_setting("instructions", serde_json::json!("- Be brief."), None)
         .await
         .expect("instructions are saved");
     assert_eq!(
@@ -1122,13 +1123,43 @@ async fn settings_are_set_by_key_with_the_checks_of_their_saves() {
         Some("beep_settings")
     );
 
+    // A value that changed while the user decided is not overwritten.
     studio
-        .set_setting("theme", serde_json::json!("linear"))
+        .set_setting(
+            "instructions",
+            serde_json::json!("- Other."),
+            Some(serde_json::json!("- Be brief.")),
+        )
+        .await
+        .expect("the shown text is still the saved one");
+    let stale = studio
+        .set_setting(
+            "instructions",
+            serde_json::json!("- Late."),
+            Some(serde_json::json!("- Be brief.")),
+        )
+        .await;
+    assert!(stale.is_err(), "the text changed since it was shown");
+    assert_eq!(
+        studio.instructions().map(|v| v.text).as_deref(),
+        Some("- Other.")
+    );
+    studio
+        .set_setting(
+            "flsh.zdr",
+            serde_json::json!(false),
+            Some(serde_json::json!(null)),
+        )
+        .await
+        .expect_err("zdr was true, not null");
+
+    studio
+        .set_setting("theme", serde_json::json!("linear"), None)
         .await
         .expect("a desktop key is only checked");
     assert!(
         studio
-            .set_setting("theme", serde_json::json!("neon"))
+            .set_setting("theme", serde_json::json!("neon"), None)
             .await
             .is_err()
     );

@@ -172,6 +172,19 @@ async fn peer_requests_keep_accepting_extra_fields() {
     assert!(parse::<SyncArgs>(r#"{"project":"example", "future_field":true}"#).is_ok());
 }
 
+/// What a desktop from before a tool answers it with is what `too_old` looks for.
+#[tokio::test]
+async fn a_desktop_that_does_not_know_a_tool_is_seen_as_too_old() {
+    let table = Table::Peer(iroh::SecretKey::generate().public());
+    let request = Request {
+        tool: Tool::Unknown,
+        ..run_on()
+    };
+    let reply = answer(request, caller(table)).await;
+
+    assert!(crate::peer_stream::too_old(&reply), "{reply:?}");
+}
+
 #[tokio::test]
 async fn a_node_gets_a_projects_answer_from_a_desktop_and_a_refusal_otherwise() {
     struct Projects;

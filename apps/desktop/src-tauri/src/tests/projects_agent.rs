@@ -142,5 +142,10 @@ fn a_setting_to_null_is_a_value_and_a_missing_one_is_refused() {
     let args: SettingArgs = serde_json::from_str(r#"{"key": "flsh.zdr", "value": null}"#).unwrap();
     assert_eq!((args.key.as_str(), args.value), ("flsh.zdr", Value::Null));
 
+    assert_eq!(args.before, None);
     assert!(serde_json::from_str::<SettingArgs>(r#"{"key": "flsh.zdr"}"#).is_err());
+
+    let shown: SettingArgs =
+        serde_json::from_str(r#"{"key": "flsh.zdr", "value": true, "before": null}"#).unwrap();
+    assert_eq!(shown.before, Some(Value::Null));
 }

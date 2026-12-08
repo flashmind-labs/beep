@@ -10,7 +10,7 @@ use crate::{
         Answered, Asking,
         reply::{fail, json_of, ok, parse},
     },
-    peer_stream::{CallFailed, Desktop, from_desktop, online_desktops, over_the_mesh},
+    peer_stream::{CallFailed, Desktop, from_desktop, online_desktops, over_the_mesh, too_old},
 };
 use beep_mesh::Mesh;
 use beep_proto::{
@@ -81,17 +81,20 @@ fn get(settings: &Settings, key: Option<&str>) -> Result<Reply, String> {
 
     if let Some(map) = shown.as_object_mut() {
         map.retain(|name, _| name.starts_with(prefix));
-
-        if map.is_empty() && !Settings::is_local(prefix) {
-            return Err(format!("No setting starts with {prefix:?}."));
-        }
     }
 
+    // `keys` names an agent `<agent>`, and `harness.claude.` means that.
+    let general = general(prefix);
     let keys: serde_json::Map<String, Value> = Settings::keys()
         .into_iter()
-        .filter(|(name, _)| name.starts_with(prefix) || prefix.is_empty())
+        .filter(|(name, _)| name.starts_with(prefix) || name.starts_with(&general))
         .map(|(name, values)| (name, Value::from(values)))
         .collect();
+
+    // The desktop's own keys have a description and no value.
+    if keys.is_empty() && shown.as_object().is_some_and(|map| map.is_empty()) {
+        return Err(format!("No setting starts with {prefix:?}."));
+    }
 
     Ok(json_of(&json!({
         "settings": shown,
@@ -99,6 +102,19 @@ fn get(settings: &Settings, key: Option<&str>) -> Result<Reply, String> {
         "note": "theme, theme.system and layout.project belong to each desktop: set them, not read. \
                  Environment values are write-only.",
     })))
+}
+
+/// `prefix` with the agent of a `harness.<agent>.` prefix written as `keys` writes it.
+fn general(prefix: &str) -> String {
+    let Some(rest) = prefix.strip_prefix("harness.") else {
+        return prefix.to_owned();
+    };
+
+    match rest.split_once('.') {
+        Some((_, field)) => format!("harness.<agent>.{field}"),
+        // A part of an agent's name: every harness key could follow.
+        None => "harness.".to_owned(),
+    }
 }
 
 async fn set(
@@ -120,6 +136,8 @@ async fn set(
     }
 
     let local = Settings::is_local(&key);
+    // What the user is shown: the desktop refuses the change if the setting differs by then.
+    let before = settings.get().get(&key).cloned();
     let question = Asking {
         text: format!(
             "Change a Beep setting?\n{}",
@@ -139,20 +157,33 @@ async fn set(
             return Ok(ok(format!("Not applied. The user answered: {text}")));
         }
     };
+    let mut args = json!({ "key": key, "value": value });
+
+    if let Some(before) = before {
+        args["before"] = before;
+    }
+
     let sent = Request {
         session: session.clone(),
         tool: Tool::BeepSettings,
-        args: json!({ "key": key, "value": value }).to_string(),
+        args: args.to_string(),
         approved: Approved::Once,
     };
-    // The desktop the user picked, or any desktop for a key of the mesh, this one first.
-    let order: Vec<&Desktop> = match desktops
-        .iter()
-        .find(|desktop| desktop.id.to_string() == picked)
-    {
-        Some(chosen) if local => vec![chosen],
-        _ => desktops.iter().collect(),
+    // The user may have taken a while: ask who is online now.
+    let desktops = self::desktops(node, mesh);
+    let order: Vec<&Desktop> = if local {
+        let chosen = desktops
+            .iter()
+            .find(|desktop| desktop.id.to_string() == picked);
+
+        vec![chosen.ok_or("The desktop you picked went offline. Nothing changed.")?]
+    } else {
+        desktops.iter().collect()
     };
+
+    if order.is_empty() {
+        return Err(NO_DESKTOP.to_owned());
+    }
 
     Ok(deliver(node, mesh, &order, &sent).await)
 }
@@ -227,7 +258,7 @@ fn shown(value: &Value) -> String {
 }
 
 /// Sends `request` to the first desktop in `order` that is reached. A desktop that cannot be
-/// reached has run nothing, so the next one is tried.
+/// reached, or is too old to know the tool, has run nothing, so the next one is tried.
 async fn deliver(node: &Node, mesh: &Mesh, order: &[&Desktop], request: &Request) -> Reply {
     let mut unreached = Vec::new();
 
@@ -239,6 +270,14 @@ async fn deliver(node: &Node, mesh: &Mesh, order: &[&Desktop], request: &Request
 
         match replied {
             Err(CallFailed::Unsent(e)) => unreached.push(format!("{}: {e:#}", desktop.name)),
+            // It ran nothing, so another desktop may take it.
+            Ok(reply) if too_old(&reply) => {
+                let said = from_desktop(&desktop.name, Ok(reply));
+                unreached.push(match said {
+                    Reply::Done { text, .. } => text,
+                    other => format!("{}: {other:?}", desktop.name),
+                });
+            }
             other => return from_desktop(&desktop.name, other),
         }
     }

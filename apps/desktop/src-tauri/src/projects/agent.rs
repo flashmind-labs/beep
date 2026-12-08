@@ -147,19 +147,27 @@ impl ProjectTools for Tools {
 struct SettingArgs {
     key: String,
     value: Value,
+    /// The value the user was shown, `null` included; absent when there was none to show.
+    #[serde(default, deserialize_with = "shown")]
+    before: Option<Value>,
+}
+
+/// A present `before`, which is `Some` even when it is `null`.
+fn shown<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 /// Sets one setting. A key in the mesh is written by the desk; one this desktop keeps for itself
 /// (theme, layout) is checked by the desk and drawn by every window, which hears it as
 /// `settings-set`.
 async fn set_setting(app: &AppHandle, args: &str) -> Result<String, String> {
-    let SettingArgs { key, value } =
+    let SettingArgs { key, value, before } =
         serde_json::from_str(args).map_err(|e| format!("The arguments do not fit: {e}"))?;
     let Some(session) = app.try_state::<Arc<Session>>() else {
         return Err("The desktop's mesh did not start.".to_owned());
     };
     let desk = desk(&session).await.map_err(|e| e.to_string())?;
-    desk.set_setting(&key, value.clone())
+    desk.set_setting(&key, value.clone(), before)
         .await
         .map_err(|e| e.to_string())?;
 

@@ -19,7 +19,7 @@ use beep_proto::{
         AssistantSettings, DictationSettings, DockerSettings, EditorSettings, SkillSync,
         VoiceSettings,
     },
-    settings::{Changed, harness_key, set_harness},
+    settings::Changed,
 };
 use iroh::EndpointId;
 use serde_json::Value;
@@ -256,58 +256,59 @@ impl Desk {
         agent: &str,
         change: impl FnOnce(&mut HarnessConfig),
     ) -> Result<()> {
-        self.edit_harness(agent, |config| {
-            change(config);
-            Ok(())
-        })
-        .await
-    }
-
-    /// `update_harness` for a change that can be refused, which then writes nothing.
-    async fn edit_harness(
-        &self,
-        agent: &str,
-        change: impl FnOnce(&mut HarnessConfig) -> Result<()>,
-    ) -> Result<()> {
         let _write = WRITES.lock().await;
         let key = Self::harness_key(agent);
         let mut config =
             read::<HarnessConfig>(&self.mesh, &key).unwrap_or_else(|| HarnessConfig::new(agent));
-        change(&mut config)?;
+        change(&mut config);
         write(&self.mesh, key, Some(&config)).await
     }
 
     /// Sets one setting by its dotted key (`beep_proto::settings::Settings::keys`) to a JSON
     /// value, as an agent asked and the user approved. It keeps the checks of the `save_*` calls.
-    /// The keys a desktop keeps for itself are only checked; the app applies them.
-    pub async fn set_setting(&self, key: &str, value: Value) -> Result<()> {
-        if let Some((agent, field)) = harness_key(key) {
-            check_agent(agent)?;
-
-            return self
-                .edit_harness(agent, |config| {
-                    set_harness(config, field, value).map_err(FleetError::refused)
-                })
-                .await;
-        }
-
+    /// `before` is the value the user was shown: when the setting differs now, something else
+    /// changed it while the user decided, and nothing is written. The keys a desktop keeps for
+    /// itself are only checked; the app applies them.
+    pub async fn set_setting(&self, key: &str, value: Value, before: Option<Value>) -> Result<()> {
+        // Read and write under one lock, so nothing is lost between them.
+        let _write = WRITES.lock().await;
         let mut settings = settings(&self.mesh);
 
+        if let Some(before) = before
+            && settings.get().get(key) != Some(&before)
+        {
+            return Err(ApiError::Conflict {
+                message: format!("{key} changed since the user was asked. Read it again."),
+            }
+            .into());
+        }
+
+        let mesh = &self.mesh;
+
         match settings.set(key, value).map_err(FleetError::refused)? {
-            Changed::Flsh => self.save_flsh(&settings.flsh).await,
-            Changed::SkillSync => self.set_skill_sync_enabled(settings.skill_sync).await,
-            Changed::Docker => write(&self.mesh, Key::Docker, Some(&settings.docker)).await,
-            Changed::Editor => self.save_editor(&settings.editor).await,
-            Changed::Assistant => self.save_assistant(&settings.assistant).await,
-            Changed::Dictation => self.save_dictation(&settings.dictation).await,
-            Changed::Voice => self.save_voice(&settings.voice).await,
+            Changed::Flsh => write(mesh, Key::Flsh, Some(&settings.flsh)).await,
+            Changed::Harness(agent) => {
+                let config = settings.harnesses.get(&agent);
+                write(mesh, Self::harness_key(&agent), config).await
+            }
+            Changed::SkillSync => {
+                let sync = SkillSync {
+                    enabled: settings.skill_sync,
+                };
+                write(mesh, Key::SkillSync, Some(&sync)).await
+            }
+            Changed::Docker => write(mesh, Key::Docker, Some(&settings.docker)).await,
+            Changed::Editor => write(mesh, Key::Editor, Some(&settings.editor)).await,
+            Changed::Assistant => write(mesh, Key::Assistant, Some(&settings.assistant)).await,
+            Changed::Dictation => write(mesh, Key::Dictation, Some(&settings.dictation)).await,
+            Changed::Voice => write(mesh, Key::Voice, Some(&settings.voice)).await,
             Changed::Instructions => {
-                let base = self.instructions().map(|saved| saved.version);
-                self.save_instructions(&settings.instructions, base, "beep_settings")
+                let held = u32::try_from(self.saved_versions().len()).unwrap_or(u32::MAX);
+                self.append_version(&settings.instructions, Some(held), "beep_settings")
                     .await
                     .map(drop)
             }
-            Changed::Harness(_) | Changed::Local => Ok(()),
+            Changed::Local => Ok(()),
         }
     }
 
@@ -478,6 +479,16 @@ impl Desk {
         }
 
         let _write = WRITES.lock().await;
+        self.append_version(text, base, note).await
+    }
+
+    /// `save_instructions` once its text and note are checked and the write lock is held.
+    async fn append_version(
+        &self,
+        text: &str,
+        base: Option<u32>,
+        note: &str,
+    ) -> Result<InstructionsVersion> {
         let held = self.saved_versions().len();
         let newest = u32::try_from(held).unwrap_or(u32::MAX);
 

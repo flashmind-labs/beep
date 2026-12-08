@@ -279,17 +279,20 @@ pub(crate) async fn forward(mesh: &Mesh, request: &tools::Request) -> tools::Rep
     from_desktop(&desktop.name, replied)
 }
 
+/// Whether a desktop from before a tool answered it: it reads the tool as `Unknown` and says it
+/// serves no such tool (`peer_tools::answer`, with the tool's snake_case name).
+pub(crate) fn too_old(reply: &tools::Reply) -> bool {
+    let unknown = format!("does not serve {}", tools::Tool::Unknown);
+
+    matches!(reply, tools::Reply::Done { text, failed: true } if text.contains(&unknown))
+}
+
 /// The reply of the desktop `name`.
 pub(crate) fn from_desktop(name: &str, replied: Result<tools::Reply, CallFailed>) -> tools::Reply {
     match replied {
-        // A desktop from before the tool reads it as `Unknown` and answers that it serves no such tool.
-        Ok(tools::Reply::Done { text, failed: true })
-            if text.contains("does not serve Unknown") =>
-        {
-            failed(format!(
-                "{name}: That desktop's Beep is too old for this tool. Update it."
-            ))
-        }
+        Ok(reply) if too_old(&reply) => failed(format!(
+            "{name}: That desktop's Beep is too old for this tool. Update it."
+        )),
         Ok(reply) => reply,
         Err(e) => failed(format!("Could not reach the desktop {name}: {e:#}")),
     }

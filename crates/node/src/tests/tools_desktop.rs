@@ -107,7 +107,7 @@ async fn forward_skips_observers() {
 #[test]
 fn old_desktop_reply_maps_to_update_message() {
     let old = Reply::Done {
-        text: "This node does not serve Unknown.".to_owned(),
+        text: "A node does not serve unknown for another node.".to_owned(),
         failed: true,
     };
 

@@ -16,6 +16,24 @@ impl ProjectTools for Echo {
     }
 }
 
+/// A desktop from before the tool: it reads `BeepSettings` as `Unknown`.
+struct Old;
+
+impl ProjectTools for Old {
+    fn call(&self, _args: String) -> BoxFuture<'_, Reply> {
+        Box::pin(async { fail("not used") })
+    }
+
+    fn settings(&self, _args: String) -> BoxFuture<'_, Reply> {
+        Box::pin(async {
+            fail(format!(
+                "A node does not serve {} for another node.",
+                Tool::Unknown
+            ))
+        })
+    }
+}
+
 fn request(args: Value) -> Request {
     Request {
         session: SessionId::from("a3f9c1"),
@@ -230,4 +248,48 @@ fn the_question_hides_environment_values_and_picks_a_desktop_for_local_keys() {
 
     assert_eq!(names(false), ["Apply", "Don't"]);
     assert_eq!(names(true), ["Apply on laptop", "Apply on studio", "Don't"]);
+}
+
+#[tokio::test]
+async fn a_desktop_too_old_for_the_tool_counts_as_not_reached() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = Node::test(dir.path()).await;
+    let mesh = mesh(dir.path()).await;
+    node.project_tools = Some(Arc::new(Old));
+    let sent = Request {
+        approved: Approved::Once,
+        ..request(json!({}))
+    };
+    let desktops = desktops(&node, &mesh);
+    let order: Vec<&Desktop> = desktops.iter().collect();
+
+    let (said, failed) = text(deliver(&node, &mesh, &order, &sent).await);
+    assert!(failed, "{said}");
+    assert!(said.starts_with("Could not reach a desktop"), "{said}");
+    assert!(said.contains("too old for this tool"), "{said}");
+}
+
+#[test]
+fn get_matches_a_harness_prefix_to_the_agent_placeholder_and_describes_desktop_keys() {
+    let settings = Settings::default();
+    let reply = |prefix| text(get(&settings, Some(prefix)).unwrap());
+    let parsed = |prefix| -> Value { serde_json::from_str(&reply(prefix).0).unwrap() };
+
+    let claude = parsed("harness.claude.");
+    assert!(claude["settings"]["harness.claude.enabled"].is_boolean());
+    assert!(claude["keys"]["harness.<agent>.enabled"].is_string());
+    assert!(claude["keys"]["harness.<agent>.env.<NAME>"].is_string());
+
+    for prefix in ["theme", "layout"] {
+        let desktop = parsed(prefix);
+        assert!(
+            desktop["keys"]
+                .as_object()
+                .is_some_and(|keys| !keys.is_empty()),
+            "{prefix}"
+        );
+        assert!(desktop["settings"].as_object().unwrap().is_empty());
+    }
+
+    assert!(get(&settings, Some("nothing")).is_err());
 }

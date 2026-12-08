@@ -19,7 +19,7 @@ Call `beep_settings` with `action: "get"`. It returns every key with its value, 
 
 ## Change one
 
-Call it with `action: "set"`, a `key` and a `value`. The value is JSON: `true`, `"throughput"`, `["fp8", "bf16"]`. `null` puts a key back to Beep's default.
+Call it with `action: "set"`, a `key` and a `value`. The value is JSON: `true`, `"throughput"`, `["fp8", "bf16"]`. `null` puts a key back to Beep's default, but only where `get` lists "null" among the values the key takes. Other keys refuse it: use `[]` to empty a list and `false` to turn a switch off.
 
 The user is asked every time, on their desktop or phone. For a theme or layout they also pick the desktop it applies to. If they decline, nothing changes. Do not retry a declined change.
 
@@ -38,5 +38,7 @@ Set one key per call. List-like values (`flsh.models`, `harness.<agent>.args`) a
 
 - **"No Beep desktop is online"**: only a desktop writes settings. Ask the user to open Beep on a desktop, then ask again.
 - **"does not take that value"** or a message about the value: read the allowed values from `get` and fix it. Nothing was asked or changed.
-- **"too old for this tool"**: the desktop's Beep needs an update.
+- **"Could not reach a desktop... too old for this tool"**: every desktop online is on a Beep from before this tool, or could not be reached. Ask the user to update Beep on one desktop.
+- **"changed since the user was asked"**: someone changed that setting while the question was open. Run `get` and ask again if it is still needed.
+- **"went offline"**: the desktop the user picked for a theme or layout went offline. Nothing changed. Ask again.
 - **Per-machine paths** (an agent's program and home folder) are not settings here. The user sets them in Beep's settings for that machine.

@@ -371,7 +371,7 @@ fn beep() -> Vec<Value> {
         spec! { "beep_settings", Act("Beep settings"), ["action"], {
             "action": Enum(&["get", "set"]),
             "key": Desc("Dotted key such as flsh.zdr; get filters by prefix"),
-            "value": Raw(json!({ "description": "set: the new value as JSON, null for the default" })),
+            "value": Raw(json!({ "description": "set: the new value as JSON; null only where get's keys list it" })),
         }, "Read or change the user's Beep settings (flsh and OpenRouter routing, agents, theme). \
             get lists keys, values and what each takes. set asks the user first and applies from \
             the next session. Never hand-edit flsh or pi config for these; see the beep_settings \
