@@ -565,16 +565,25 @@ const pendingAbortIds = [];
 const suppressedAbortIds = new Set();
 const pendingSteers = [];
 
-function flushPendingSteersAsPromptRequired() {
-    if (pendingSteers.length === 0) return;
-    const hadQueued = pendingSteers.some((s) => s.sent);
-    while (pendingSteers.length > 0) {
-        const entry = pendingSteers.shift();
+// Hands steers back to Beep, which sends them as the next prompt, and
+// clears them from Pi's queue. A steer Pi has not acknowledged yet stays
+// until its response, as Pi may still queue it after the clear. `keep`
+// leaves the first steers Pi already popped for their `message_start`.
+function flushPendingSteersAsPromptRequired({ all = false, keep = 0 } = {}) {
+    const kept = [];
+    let cleared = false;
+    pendingSteers.forEach((entry, i) => {
+        if (i < keep || (!all && !entry.acked)) {
+            kept.push(entry);
+            return;
+        }
+        cleared ||= entry.acked;
         sendIpc({ type: "steerResult", reqId: entry.reqId, outcome: "promptRequired" });
-    }
+    });
+    pendingSteers.splice(0, pendingSteers.length, ...kept);
     prevSteeringLen = 0;
-    steersPopped = 0;
-    if (hadQueued) {
+    if (keep === 0) steersPopped = 0;
+    if (cleared) {
         writePi({ id: `__beep_clear_${++seq}`, type: "clear_queue" });
     }
 }
@@ -611,7 +620,7 @@ function handleSteer(reqId, message, images) {
         return;
     }
     const rpcId = `__beep_steer_${++seq}`;
-    pendingSteers.push({ reqId, rpcId, sent: true });
+    pendingSteers.push({ reqId, rpcId, acked: false });
     writePi({ id: rpcId, type: "steer", message, images });
 }
 
@@ -640,8 +649,11 @@ piOut.on("line", (line) => {
                 } else if (msg.data?.disposition === "handled") {
                     pendingSteers.splice(idx, 1);
                     emitSteerFence(entry.reqId);
-                } else if (!inAgentRun || agentEnded || abortRequested) {
-                    flushPendingSteersAsPromptRequired();
+                } else {
+                    entry.acked = true;
+                    if (!inAgentRun || agentEnded || abortRequested) {
+                        flushPendingSteersAsPromptRequired();
+                    }
                 }
             }
             return;
@@ -754,7 +766,7 @@ acpIn.on("line", (line) => {
     } else if (msg?.type === "abort") {
         // Pi writes queued steers into the run it aborts, where nothing
         // answers them. Clear them first so Beep sends them as the next prompt.
-        flushPendingSteersAsPromptRequired();
+        flushPendingSteersAsPromptRequired({ keep: steersPopped });
         abortRequested = true;
         if (msg.id !== undefined) pendingAbortIds.push(msg.id);
         child.stdin.write(`${line}\n`);
@@ -765,11 +777,11 @@ acpIn.on("line", (line) => {
 });
 
 child.on("exit", (code) => {
-    flushPendingSteersAsPromptRequired();
+    flushPendingSteersAsPromptRequired({ all: true });
     process.exit(typeof code === "number" ? code : 0);
 });
 child.on("error", () => {
-    flushPendingSteersAsPromptRequired();
+    flushPendingSteersAsPromptRequired({ all: true });
     process.exit(1);
 });
 process.stdin.on("end", () => { try { child.stdin.end(); } catch {} });
@@ -928,6 +940,6 @@ fn write_launcher(path: &Path) -> std::io::Result<()> {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../../tests/agents_session_pi.rs"]
 mod tests;
