@@ -752,6 +752,9 @@ acpIn.on("line", (line) => {
         agentEnded = false;
         abortRequested = false;
     } else if (msg?.type === "abort") {
+        // Pi writes queued steers into the run it aborts, where nothing
+        // answers them. Clear them first so Beep sends them as the next prompt.
+        flushPendingSteersAsPromptRequired();
         abortRequested = true;
         if (msg.id !== undefined) pendingAbortIds.push(msg.id);
         child.stdin.write(`${line}\n`);
@@ -924,3 +927,7 @@ fn write_launcher(path: &Path) -> std::io::Result<()> {
         "@echo off\r\nsetlocal DisableDelayedExpansion\r\nif defined BEEP_NODE (\r\n  \"%BEEP_NODE%\" \"%~dp0pi-acp\\rpc-bridge.mjs\" %*\r\n) else (\r\n  node \"%~dp0pi-acp\\rpc-bridge.mjs\" %*\r\n)\r\n",
     )
 }
+
+#[cfg(test)]
+#[path = "../../tests/agents_session_pi.rs"]
+mod tests;
