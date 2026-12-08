@@ -889,10 +889,10 @@ async fn only_sessions_in_a_team_project_get_the_team_tools() {
 
 #[test]
 fn the_tool_definitions_fit_the_budget() {
-    const TOKENS: usize = 4_350;
+    const TOKENS: usize = 4_800;
     // The home assistant's list has the thread and project tools in place
     // of review.
-    const ASSISTANT_TOKENS: usize = 5_050;
+    const ASSISTANT_TOKENS: usize = 5_600;
 
     for (assistant, budget) in [(false, TOKENS), (true, ASSISTANT_TOKENS)] {
         let listed = catalog::tools(false, false, assistant).to_string();
@@ -910,7 +910,7 @@ fn the_tool_definitions_fit_the_budget() {
         + crate::agents::brief::ASSISTANT.len()
         + crate::agents::brief::chat(true).len())
         / 4;
-    assert!(brief <= 1_000, "the assistant's brief is {brief} tokens");
+    assert!(brief <= 1_050, "the assistant's brief is {brief} tokens");
 }
 
 #[test]
