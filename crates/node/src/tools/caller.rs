@@ -19,6 +19,10 @@ pub trait ProjectTools: Send + Sync {
     /// The reply to one call, from its arguments as JSON text with the
     /// action under `action`.
     fn call(&self, args: String) -> BoxFuture<'_, Reply>;
+    /// Sets one setting, from `{"key": .., "value": ..}` as JSON text, which
+    /// the user approved. Writes it to the mesh, or applies it in the app for
+    /// a key this desktop keeps for itself.
+    fn settings(&self, args: String) -> BoxFuture<'_, Reply>;
 }
 
 /// What the tools read of this node, which `link` builds from what it

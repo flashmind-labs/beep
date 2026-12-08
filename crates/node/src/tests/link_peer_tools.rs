@@ -185,6 +185,15 @@ async fn a_node_gets_a_projects_answer_from_a_desktop_and_a_refusal_otherwise() 
                 }
             })
         }
+
+        fn settings(&self, _args: String) -> futures::future::BoxFuture<'_, Reply> {
+            Box::pin(async {
+                Reply::Done {
+                    text: "set".to_owned(),
+                    failed: false,
+                }
+            })
+        }
     }
 
     let table = Table::Peer(iroh::SecretKey::generate().public());

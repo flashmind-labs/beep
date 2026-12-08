@@ -368,6 +368,14 @@ fn beep() -> Vec<Value> {
         }, "Send a problem report about Beep with its logs and status, after asking the user. \
             period is hour, today or day. Returns its reference and, when the user picks it, the \
             GitHub issue opened with their gh." },
+        spec! { "beep_settings", Act("Beep settings"), ["action"], {
+            "action": Enum(&["get", "set"]),
+            "key": Desc("Dotted key such as flsh.zdr; get filters by prefix"),
+            "value": Raw(json!({ "description": "set: the new value as JSON, null for the default" })),
+        }, "Read or change the user's Beep settings (flsh and OpenRouter routing, agents, theme). \
+            get lists keys, values and what each takes. set asks the user first and applies from \
+            the next session. Never hand-edit flsh or pi config for these; see the beep_settings \
+            skill." },
         spec! { "routine", Act("Schedule a routine"), ["action"], {
             "action": Enum(&["create", "list", "cancel"]),
             "prompt": Desc("What this chat is told when the routine runs; create only"),

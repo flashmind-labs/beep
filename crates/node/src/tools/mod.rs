@@ -44,6 +44,7 @@ pub(crate) mod peer_tools;
 pub(crate) mod review;
 mod routine;
 mod server;
+mod settings;
 pub(crate) mod team;
 pub(crate) mod team_link;
 mod transcripts;
@@ -149,6 +150,7 @@ impl Backend for Served {
             | Tool::StopAgent
             | Tool::ListAgents => return Ok(children::call(&self.node, request).await),
             Tool::Routine => return Ok(routine::call(&self.node, request).await),
+            Tool::BeepSettings => return Ok(settings::call(&self.node, request).await),
             Tool::Team | Tool::TeamAsk => return Ok(team::call(&self.node, request).await),
             Tool::TeamJoin => return Ok(team::join_call(&self.node, request).await),
             Tool::BeepStatus | Tool::BeepLogs | Tool::BeepMetrics | Tool::FileReport => {

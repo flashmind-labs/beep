@@ -231,46 +231,63 @@ pub(crate) fn elsewhere(machine: &str) -> String {
     format!("The project tools run in the Beep desktop; this session runs on {machine}.")
 }
 
-/// Sends the call to the first online desktop of the mesh. A phone is a
-/// desktop that only observes, so it is skipped.
-pub(crate) async fn forward(mesh: &Mesh, request: &tools::Request) -> tools::Reply {
-    let me = mesh.me();
-    let devices = mesh.devices();
-    let here = devices
-        .iter()
-        .find(|status| status.device.id == me)
-        .map_or("a node", |status| status.device.name.as_str());
-    let mut desktops: Vec<_> = devices
-        .iter()
+/// A desktop of the mesh that is online.
+pub(crate) struct Desktop {
+    pub(crate) id: EndpointId,
+    pub(crate) name: String,
+}
+
+/// The desktops of the mesh that are online, by name. A phone is a desktop that only observes,
+/// so it is left out.
+pub(crate) fn online_desktops(mesh: &Mesh) -> Vec<Desktop> {
+    let mut desktops: Vec<Desktop> = mesh
+        .devices()
+        .into_iter()
         .filter(|status| {
             status.device.kind == DeviceKind::Desktop
                 && status.online
                 && !mesh.is_observer(status.device.id)
         })
+        .map(|status| Desktop {
+            id: status.device.id,
+            name: status.device.name,
+        })
         .collect();
-    desktops.sort_by(|a, b| a.device.name.cmp(&b.device.name));
+    desktops.sort_by(|a, b| a.name.cmp(&b.name));
+
+    desktops
+}
+
+/// Sends the call to the first online desktop of the mesh.
+pub(crate) async fn forward(mesh: &Mesh, request: &tools::Request) -> tools::Reply {
+    let me = mesh.me();
+    let here = mesh
+        .devices()
+        .into_iter()
+        .find(|status| status.device.id == me)
+        .map_or_else(|| "a node".to_owned(), |status| status.device.name);
+    let desktops = online_desktops(mesh);
 
     let Some(desktop) = desktops.first() else {
         return failed(format!(
             "{} No desktop of the mesh is online.",
-            elsewhere(here)
+            elsewhere(&here)
         ));
     };
-    let name = &desktop.device.name;
-    let replied = over_the_mesh(mesh, desktop.device.id, request).await;
+    let replied = over_the_mesh(mesh, desktop.id, request).await;
 
-    from_desktop(name, replied)
+    from_desktop(&desktop.name, replied)
 }
 
 /// The reply of the desktop `name`.
 pub(crate) fn from_desktop(name: &str, replied: Result<tools::Reply, CallFailed>) -> tools::Reply {
     match replied {
-        // A desktop from before the tool answers that it serves no such tool.
+        // A desktop from before the tool reads it as `Unknown` and answers that it serves no such tool.
         Ok(tools::Reply::Done { text, failed: true })
             if text.contains("does not serve Unknown") =>
         {
             failed(format!(
-                "{name}: That desktop's Beep is too old for the project tools. Update it."
+                "{name}: That desktop's Beep is too old for this tool. Update it."
             ))
         }
         Ok(reply) => reply,

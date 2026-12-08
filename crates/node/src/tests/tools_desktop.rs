@@ -20,6 +20,15 @@ impl ProjectTools for Echo {
             }
         })
     }
+
+    fn settings(&self, args: String) -> BoxFuture<'_, Reply> {
+        Box::pin(async move {
+            Reply::Done {
+                text: format!("set {args}"),
+                failed: false,
+            }
+        })
+    }
 }
 
 fn request() -> Request {
@@ -108,6 +117,6 @@ fn old_desktop_reply_maps_to_update_message() {
     assert!(failed, "{text}");
     assert_eq!(
         text,
-        "mac-box: That desktop's Beep is too old for the project tools. Update it."
+        "mac-box: That desktop's Beep is too old for this tool. Update it."
     );
 }

@@ -44,6 +44,10 @@ pub(super) const SKILLS: &[Skill] = &[
         text: include_str!("../../../skills/beep_join_team/SKILL.md"),
     },
     Skill {
+        name: "beep_settings",
+        text: include_str!("../../../skills/beep_settings/SKILL.md"),
+    },
+    Skill {
         name: "openui",
         text: include_str!("../../../skills/openui/SKILL.md"),
     },

@@ -3,7 +3,10 @@
 //! that has one; between nodes there is no server to ask, and no rules to
 //! check, since the mesh's members are the user's own machines.
 
-use super::{caller::Caller, desktop::answer as answer_projects, team::answer as answer_team};
+use super::{
+    caller::Caller, desktop::answer as answer_projects, settings::answer as answer_settings,
+    team::answer as answer_team,
+};
 use crate::{
     agents::reply::{done, fail, parse},
     files::transfer::Incoming,
@@ -49,6 +52,10 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
             Some(agents) => super::harness::answer(agents, &request).await,
             None => fail("This machine has no coding harnesses available."),
         };
+    }
+
+    if request.tool == Tool::BeepSettings {
+        return answer_settings(caller.project_tools.as_ref(), &request).await;
     }
 
     if request.tool == Tool::Projects {

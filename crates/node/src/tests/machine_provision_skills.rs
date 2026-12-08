@@ -83,6 +83,7 @@ fn the_shipped_skills_have_front_matter() {
         assert!(!parsed.description.is_empty(), "{}", skill.name);
     }
     assert!(SKILLS.iter().any(|skill| skill.name == "beep_join_team"));
+    assert!(SKILLS.iter().any(|skill| skill.name == "beep_settings"));
     assert!(SKILLS.iter().any(|skill| skill.name == "openui"));
 }
 
