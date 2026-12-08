@@ -354,10 +354,17 @@ pub(in crate::agents) const OPENCODE_CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
 /// The OpenRouter routing in `settings` as OpenCode takes it in
 /// `OPENCODE_CONFIG`: a body every request to its OpenRouter provider
 /// carries. A model's own `provider` options in OpenCode's config replace
-/// it. `None` when `settings` sets no routing.
+/// it. The body is the same for every model, so it leaves quantizations out
+/// when a model or vendor rule sets its own: the shared list would refuse
+/// a model that rule lets through. `None` when `settings` sets no routing.
 pub(in crate::agents) fn opencode_config(settings: &FlshSettings) -> Option<String> {
+    let own_quantizations = settings
+        .models
+        .iter()
+        .any(|rule| rule.quantizations.is_some());
     let routing: serde_json::Map<String, serde_json::Value> = routing(settings)
         .into_iter()
+        .filter(|(key, _)| !(own_quantizations && *key == RoutingKey::Quantizations))
         .filter_map(|(key, item)| Some((key.as_ref().to_owned(), item?)))
         .collect();
 

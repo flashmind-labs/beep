@@ -1,7 +1,7 @@
 use super::*;
 use crate::agents::{Bridge, compaction::Policy};
 use beep_proto::{
-    SecretText,
+    FlshAutoCompact, FlshModelRule, FlshQuantization, SecretText,
     node::{EnvSecret, harness::AutoCompact},
 };
 use std::collections::BTreeMap;
@@ -81,6 +81,31 @@ fn opencode_starts_with_the_openrouter_routing() {
     assert_eq!(
         config,
         serde_json::json!({"provider": {"openrouter": {"options": {"extraBody": {"provider": {"zdr": true}}}}}})
+    );
+    // A vendor rule with its own quantizations keeps the shared list out.
+    settings.set(AgentSettings {
+        harnesses: Vec::new(),
+        flsh: Some(FlshSettings {
+            zdr: Some(true),
+            quantizations: vec![FlshQuantization::Fp8],
+            models: vec![FlshModelRule {
+                model: "openrouter:anthropic/*".parse().unwrap(),
+                autocompact: FlshAutoCompact {
+                    enabled: true,
+                    tokens: None,
+                },
+                inherits_compaction: true,
+                quantizations: Some(vec![FlshQuantization::Unknown]),
+                only: None,
+            }],
+            ..FlshSettings::default()
+        }),
+    });
+    let opencode = settings.configured(&kind("opencode")).unwrap();
+    let config: serde_json::Value = serde_json::from_str(&opencode.env[OPENCODE_CONFIG]).unwrap();
+    assert_eq!(
+        config["provider"]["openrouter"]["options"]["extraBody"]["provider"],
+        serde_json::json!({"zdr": true})
     );
     assert!(
         !settings
