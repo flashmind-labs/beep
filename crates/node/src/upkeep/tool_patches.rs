@@ -3,8 +3,7 @@
 //! user. The shared `settings/tool-updates` switch turns it off.
 
 use crate::{
-    agents::{AgentVersion, Reopen, catalog::Catalog},
-    link::Offers,
+    agents::{AgentVersion, Agents, Reopen, catalog::Catalog},
     machine::provision::Provision,
     membership::Membership,
 };
@@ -156,13 +155,18 @@ async fn recv(keys: &mut Option<broadcast::Receiver<Key>>) -> Result<Key, RecvEr
     }
 }
 
-/// Starts the follower for a node's `offers`. Dropping the handle stops it.
-pub fn start(provision: Arc<Provision>, offers: &Offers) -> AbortOnDropHandle<()> {
+/// Starts the follower for a node's `agents` and `mesh`. Dropping the handle
+/// stops it.
+pub(crate) fn start(
+    provision: Arc<Provision>,
+    agents: &Agents,
+    mesh: &Membership,
+) -> AbortOnDropHandle<()> {
     AbortOnDropHandle::new(tokio::spawn(follow(
         provision,
-        offers.agents.catalog.clone(),
-        offers.agents.reopen.clone(),
-        offers.mesh.clone(),
+        agents.catalog.clone(),
+        agents.reopen.clone(),
+        mesh.clone(),
     )))
 }
 

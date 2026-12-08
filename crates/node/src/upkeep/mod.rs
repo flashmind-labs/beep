@@ -8,7 +8,7 @@ pub(crate) mod ci;
 #[cfg(feature = "cli")]
 mod local_status;
 pub(crate) mod restart;
-pub mod tool_patches;
+pub(crate) mod tool_patches;
 #[cfg(feature = "cli")]
 pub mod update;
 

@@ -145,6 +145,19 @@ impl Default for Offers {
 }
 
 impl Offers {
+    /// Installs patch releases of the node's tools and npm agents once its
+    /// agents are idle, until the handle is dropped. `None` without
+    /// provisioning.
+    pub fn start_tool_patches(&self) -> Option<tokio_util::task::AbortOnDropHandle<()>> {
+        let provision = self.provision.clone()?;
+
+        Some(crate::upkeep::tool_patches::start(
+            provision,
+            &self.agents,
+            &self.mesh,
+        ))
+    }
+
     /// Whether other devices of the mesh may use this machine's shell,
     /// tasks and screen. On unless the host turned it off; what runs here for
     /// the person at this machine is not affected.
