@@ -2,7 +2,11 @@
 
 use crate::{
     ApiError, SecretText,
-    node::{EnvSecret, harness::harness},
+    node::{
+        EnvSecret,
+        agent::valid_model,
+        harness::{AutoCompact, HarnessDriver, ModelCompact, harness},
+    },
 };
 use std::{collections::HashSet, str::FromStr, time::SystemTime};
 
@@ -549,6 +553,68 @@ pub fn check_settings(settings: HarnessSettings) -> Result<HarnessSettings, ApiE
         args,
         env,
     })
+}
+
+/// Whether the nodes may drive `agent` as `driver`: only Claude Code and Codex run directly.
+pub fn check_driver(agent: &str, driver: HarnessDriver) -> Result<(), ApiError> {
+    match driver {
+        HarnessDriver::Acp => Ok(()),
+        HarnessDriver::Direct if matches!(agent, "claude" | "codex") => Ok(()),
+        HarnessDriver::Direct | HarnessDriver::Other => Err(ApiError::bad_request(
+            "Only Claude Code and Codex run directly.",
+        )),
+    }
+}
+
+/// Whether `compact` is a rule the nodes accept.
+pub fn check_compact(compact: Option<AutoCompact>) -> Result<(), ApiError> {
+    if let Some(percent) = compact.and_then(|compact| compact.percent)
+        && !AutoCompact::valid_percent(percent)
+    {
+        return Err(ApiError::bad_request("The percent is 1 to 100."));
+    }
+
+    if compact.is_some_and(|compact| compact.tokens == Some(0)) {
+        return Err(ApiError::bad_request("The token count is above 0."));
+    }
+
+    Ok(())
+}
+
+/// Whether `rules` are exact model overrides `agent` takes.
+pub fn check_model_compacts(agent: &str, rules: &[ModelCompact]) -> Result<(), ApiError> {
+    if !matches!(agent, "codex" | "claude" | "pi") {
+        return Err(ApiError::bad_request(
+            "This harness manages its own model rules.",
+        ));
+    }
+
+    if rules.len() > 64 {
+        return Err(ApiError::bad_request("At most 64 model overrides."));
+    }
+
+    let mut seen = HashSet::new();
+
+    for rule in rules {
+        if !valid_model(rule.model.as_ref()) || !seen.insert(&rule.model) {
+            return Err(ApiError::bad_request(
+                "Give each override a unique model id.",
+            ));
+        }
+
+        if rule.compact.tokens == Some(0)
+            || rule
+                .compact
+                .percent
+                .is_some_and(|p| !AutoCompact::valid_percent(p))
+        {
+            return Err(ApiError::bad_request(
+                "Use 1 to 100%, or a positive token count.",
+            ));
+        }
+    }
+
+    Ok(())
 }
 
 /// Each of `wanted` with its new value, or `kept`'s for that name; one with neither is dropped.

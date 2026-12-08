@@ -7,24 +7,26 @@ use crate::{
     error::{FleetError, Result},
     records::{SavedVersion, WRITES, now_ms, read, scan, time, write},
 };
-use beep_mesh::Key;
+use beep_mesh::{Key, values::settings};
 use beep_proto::ModelId;
 use beep_proto::{
     ApiError, FlshSettings, HarnessEnv, HarnessSettings, InstructionsVersion,
-    MachineHarnessSettings, check_agent, check_settings, merged_env,
+    MachineHarnessSettings, check_agent, check_compact, check_driver, check_model_compacts,
+    check_settings, merged_env,
     node::agent::valid_model,
     node::harness::{AutoCompact, HarnessConfig, HarnessDriver, ModelCompact},
     node::mesh_state::{
         AssistantSettings, DictationSettings, DockerSettings, EditorSettings, SkillSync,
         VoiceSettings,
     },
+    settings::{Changed, harness_key, set_harness},
 };
 use iroh::EndpointId;
-use std::collections::HashSet;
+use serde_json::Value;
 use uuid::Uuid;
 
 /// The longest instructions, in bytes.
-const MAX_TEXT: usize = 16 * 1024;
+const MAX_TEXT: usize = beep_proto::settings::MAX_INSTRUCTIONS;
 const MAX_NOTE: usize = 200;
 /// The most versions listed.
 const LISTED_VERSIONS: usize = 50;
@@ -171,16 +173,7 @@ impl Desk {
     /// directly.
     pub async fn save_harness_driver(&self, agent: &str, driver: HarnessDriver) -> Result<()> {
         check_agent(agent)?;
-
-        match driver {
-            HarnessDriver::Acp => {}
-            HarnessDriver::Direct if matches!(agent, "claude" | "codex") => {}
-            HarnessDriver::Direct | HarnessDriver::Other => {
-                return Err(FleetError::refused(
-                    "Only Claude Code and Codex run directly.",
-                ));
-            }
-        }
+        check_driver(agent, driver)?;
 
         self.update_harness(agent, |config| config.driver = driver)
             .await
@@ -200,15 +193,7 @@ impl Desk {
     ) -> Result<()> {
         check_agent(agent)?;
 
-        if let Some(percent) = compact.and_then(|compact| compact.percent)
-            && !AutoCompact::valid_percent(percent)
-        {
-            return Err(FleetError::refused("The percent is 1 to 100."));
-        }
-
-        if compact.is_some_and(|compact| compact.tokens == Some(0)) {
-            return Err(FleetError::refused("The token count is above 0."));
-        }
+        check_compact(compact)?;
 
         self.update_harness(agent, |config| config.compact = compact)
             .await
@@ -230,34 +215,7 @@ impl Desk {
     ) -> Result<()> {
         check_agent(agent)?;
 
-        if !matches!(agent, "codex" | "claude" | "pi") {
-            return Err(FleetError::refused(
-                "This harness manages its own model rules.",
-            ));
-        }
-
-        if rules.len() > 64 {
-            return Err(FleetError::refused("At most 64 model overrides."));
-        }
-
-        let mut seen = HashSet::new();
-
-        for rule in &rules {
-            if !valid_model(rule.model.as_ref()) || !seen.insert(&rule.model) {
-                return Err(FleetError::refused("Give each override a unique model id."));
-            }
-
-            if rule.compact.tokens == Some(0)
-                || rule
-                    .compact
-                    .percent
-                    .is_some_and(|p| !AutoCompact::valid_percent(p))
-            {
-                return Err(FleetError::refused(
-                    "Use 1 to 100%, or a positive token count.",
-                ));
-            }
-        }
+        check_model_compacts(agent, &rules)?;
 
         self.update_harness(agent, |config| config.compact_models = rules)
             .await
@@ -298,12 +256,59 @@ impl Desk {
         agent: &str,
         change: impl FnOnce(&mut HarnessConfig),
     ) -> Result<()> {
+        self.edit_harness(agent, |config| {
+            change(config);
+            Ok(())
+        })
+        .await
+    }
+
+    /// `update_harness` for a change that can be refused, which then writes nothing.
+    async fn edit_harness(
+        &self,
+        agent: &str,
+        change: impl FnOnce(&mut HarnessConfig) -> Result<()>,
+    ) -> Result<()> {
         let _write = WRITES.lock().await;
         let key = Self::harness_key(agent);
         let mut config =
             read::<HarnessConfig>(&self.mesh, &key).unwrap_or_else(|| HarnessConfig::new(agent));
-        change(&mut config);
+        change(&mut config)?;
         write(&self.mesh, key, Some(&config)).await
+    }
+
+    /// Sets one setting by its dotted key (`beep_proto::settings::Settings::keys`) to a JSON
+    /// value, as an agent asked and the user approved. It keeps the checks of the `save_*` calls.
+    /// The keys a desktop keeps for itself are only checked; the app applies them.
+    pub async fn set_setting(&self, key: &str, value: Value) -> Result<()> {
+        if let Some((agent, field)) = harness_key(key) {
+            check_agent(agent)?;
+
+            return self
+                .edit_harness(agent, |config| {
+                    set_harness(config, field, value).map_err(FleetError::refused)
+                })
+                .await;
+        }
+
+        let mut settings = settings(&self.mesh);
+
+        match settings.set(key, value).map_err(FleetError::refused)? {
+            Changed::Flsh => self.save_flsh(&settings.flsh).await,
+            Changed::SkillSync => self.set_skill_sync_enabled(settings.skill_sync).await,
+            Changed::Docker => write(&self.mesh, Key::Docker, Some(&settings.docker)).await,
+            Changed::Editor => self.save_editor(&settings.editor).await,
+            Changed::Assistant => self.save_assistant(&settings.assistant).await,
+            Changed::Dictation => self.save_dictation(&settings.dictation).await,
+            Changed::Voice => self.save_voice(&settings.voice).await,
+            Changed::Instructions => {
+                let base = self.instructions().map(|saved| saved.version);
+                self.save_instructions(&settings.instructions, base, "beep_settings")
+                    .await
+                    .map(drop)
+            }
+            Changed::Harness(_) | Changed::Local => Ok(()),
+        }
     }
 
     fn known_machine(&self, machine: &str) -> Result<(EndpointId, u32)> {
@@ -412,14 +417,7 @@ impl Desk {
     }
 
     pub async fn save_dictation(&self, settings: &DictationSettings) -> Result<()> {
-        if settings
-            .model
-            .as_deref()
-            .is_some_and(|model| !valid_model(model))
-        {
-            return Err(FleetError::refused("Enter a valid model id."));
-        }
-
+        settings.check()?;
         write(&self.mesh, Key::Dictation, Some(settings)).await
     }
 
@@ -429,17 +427,7 @@ impl Desk {
     }
 
     pub async fn save_voice(&self, settings: &VoiceSettings) -> Result<()> {
-        let names = [
-            &settings.openai_voice,
-            &settings.gemini_model,
-            &settings.gemini_voice,
-            &settings.elevenlabs_agent,
-            &settings.elevenlabs_voice,
-        ];
-        if names.into_iter().flatten().any(|name| !valid_model(name)) {
-            return Err(FleetError::refused("Enter a valid voice setting."));
-        }
-
+        settings.check()?;
         write(&self.mesh, Key::Voice, Some(settings)).await
     }
 

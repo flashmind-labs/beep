@@ -89,6 +89,41 @@ wire_structs! {
     }
 }
 
+impl DictationSettings {
+    /// Whether these settings can be saved.
+    pub fn check(&self) -> Result<(), crate::ApiError> {
+        match self.model.as_deref() {
+            Some(model) if !super::agent::valid_model(model) => {
+                Err(crate::ApiError::bad_request("Enter a valid model id."))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl VoiceSettings {
+    /// Whether these settings can be saved.
+    pub fn check(&self) -> Result<(), crate::ApiError> {
+        let names = [
+            &self.openai_voice,
+            &self.gemini_model,
+            &self.gemini_voice,
+            &self.elevenlabs_agent,
+            &self.elevenlabs_voice,
+        ];
+
+        if names
+            .into_iter()
+            .flatten()
+            .any(|name| !super::agent::valid_model(name))
+        {
+            return Err(crate::ApiError::bad_request("Enter a valid voice setting."));
+        }
+
+        Ok(())
+    }
+}
+
 /// Reads a provider name, treating one this build does not know as unset so a newer
 /// desktop's choice does not reset the other voice settings.
 fn lenient_provider<'de, D: serde::Deserializer<'de>>(

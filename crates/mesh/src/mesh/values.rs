@@ -3,7 +3,14 @@
 
 use super::Mesh;
 use crate::{Key, MeshError};
-use beep_proto::node::mesh_state::StateValue;
+use beep_proto::node::{
+    harness::HarnessConfig,
+    mesh_state::{
+        AssistantSettings, DictationSettings, DockerSettings, EditorSettings, SavedVersion,
+        SkillSync, StateValue, VoiceSettings,
+    },
+};
+use beep_proto::{FlshSettings, settings::Settings};
 use tokio::sync::{broadcast, watch};
 
 impl Mesh {
@@ -79,6 +86,37 @@ pub fn scan<T: StateValue>(mesh: &Mesh, prefix: &str) -> Vec<(Key, T)> {
             Some((key, value))
         })
         .collect()
+}
+
+/// The settings every machine shares, as `mesh` holds them. What does not read, or is not there,
+/// is left at its default.
+pub fn settings(mesh: &Mesh) -> Settings {
+    let mut versions: Vec<(Key, SavedVersion)> = scan(mesh, "instructions/");
+    versions.sort_by(|a, b| (a.1.saved_ms, &a.0).cmp(&(b.1.saved_ms, &b.0)));
+
+    Settings {
+        flsh: read::<FlshSettings>(mesh, &Key::Flsh).unwrap_or_default(),
+        // `harness/<agent>/<machine>` holds paths of one machine, which are not shared settings.
+        harnesses: scan::<HarnessConfig>(mesh, "harness/")
+            .into_iter()
+            .filter_map(|(key, config)| match key {
+                Key::Harness(name) if !name.contains('/') => Some((name, config)),
+                _ => None,
+            })
+            .collect(),
+        skill_sync: read::<SkillSync>(mesh, &Key::SkillSync)
+            .unwrap_or_default()
+            .enabled,
+        docker: read::<DockerSettings>(mesh, &Key::Docker).unwrap_or_default(),
+        editor: read::<EditorSettings>(mesh, &Key::Editor).unwrap_or_default(),
+        assistant: read::<AssistantSettings>(mesh, &Key::Assistant).unwrap_or_default(),
+        dictation: read::<DictationSettings>(mesh, &Key::Dictation).unwrap_or_default(),
+        voice: read::<VoiceSettings>(mesh, &Key::Voice).unwrap_or_default(),
+        instructions: versions
+            .pop()
+            .map(|(_, saved)| saved.text)
+            .unwrap_or_default(),
+    }
 }
 
 /// `bytes`, the value at `key`, as a `T`; `None`, logged, when it does not read.

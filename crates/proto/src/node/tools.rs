@@ -120,6 +120,10 @@ pub enum Tool {
     TeamApp,
     /// Schedules prompts the calling session sends itself, on its own node.
     Routine,
+    /// Reads or sets the user's settings: `args` hold the `beep_settings`
+    /// tool's arguments. A set asks the user first, then a desktop of the mesh
+    /// writes it: nodes cannot write the mesh's state.
+    BeepSettings,
     /// A tool a newer node calls that this one does not know.
     #[serde(other)]
     Unknown,

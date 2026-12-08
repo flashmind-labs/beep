@@ -1074,6 +1074,67 @@ async fn usage_sums_every_machine() {
 }
 
 #[tokio::test]
+async fn settings_are_set_by_key_with_the_checks_of_their_saves() {
+    let f = fleet().await;
+    let studio = desk(&f.studio, &[]).await;
+
+    studio
+        .set_setting("flsh.zdr", serde_json::json!(true))
+        .await
+        .expect("a flsh key is set");
+    assert_eq!(studio.flsh().zdr, Some(true));
+    assert!(
+        studio
+            .set_setting("flsh.sort", serde_json::json!("cheapest"))
+            .await
+            .is_err()
+    );
+
+    studio
+        .set_setting(
+            "harness.codex.env.HTTPS_PROXY",
+            serde_json::json!("proxy-secret-2"),
+        )
+        .await
+        .expect("an env value is set");
+    studio
+        .set_setting("harness.codex.enabled", serde_json::json!(false))
+        .await
+        .expect("a harness key is set");
+    let shown = studio.harness_settings("codex").expect("settings read");
+    assert!(!shown[0].settings.enabled);
+    assert_eq!(shown[0].settings.env[0].name, "HTTPS_PROXY");
+    assert_eq!(shown[0].settings.env[0].value, None);
+    assert!(
+        studio
+            .set_setting("harness.pi.driver", serde_json::json!("direct"))
+            .await
+            .is_err(),
+        "only Claude Code and Codex run directly"
+    );
+
+    studio
+        .set_setting("instructions", serde_json::json!("- Be brief."))
+        .await
+        .expect("instructions are saved");
+    assert_eq!(
+        studio.instructions().map(|v| v.note).as_deref(),
+        Some("beep_settings")
+    );
+
+    studio
+        .set_setting("theme", serde_json::json!("linear"))
+        .await
+        .expect("a desktop key is only checked");
+    assert!(
+        studio
+            .set_setting("theme", serde_json::json!("neon"))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn groups_pins_and_settings_replicate_to_every_desktop() {
     let f = fleet().await;
     let studio = desk(&f.studio, &[]).await;
