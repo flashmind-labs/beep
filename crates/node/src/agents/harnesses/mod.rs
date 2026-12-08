@@ -6,7 +6,7 @@ mod install;
 
 use super::{
     AgentKind,
-    flsh_config::{self, flsh_dir_of, pi_dir_of},
+    flsh_config::{self, OPENCODE_CONFIG, flsh_dir_of, opencode_config, pi_dir_of},
     kinds::{direct, in_wsl},
 };
 use crate::logs::unix_now;
@@ -136,19 +136,31 @@ impl Settings {
     }
 
     /// How `kind` starts with the user's settings; an error when they
-    /// turned it off.
+    /// turned it off. OpenCode gets the OpenRouter routing in its config
+    /// variable, unless the user set that variable themselves.
     pub(super) fn configured(&self, kind: &AgentKind) -> Result<AgentKind> {
-        match lock(&self.0).harnesses.get(&kind.name) {
+        let saved = lock(&self.0);
+        let mut kind = match saved.harnesses.get(&kind.name) {
             Some(config) => {
                 ensure!(
                     config.enabled,
                     "{} is turned off on this machine",
                     kind.name
                 );
-                Ok(configure(kind, config))
+                configure(kind, config)
             }
-            None => Ok(kind.clone()),
+            None => kind.clone(),
+        };
+
+        if AgentSlug::OPENCODE == kind.name.as_str()
+            && !kind.env.contains_key(OPENCODE_CONFIG)
+            && std::env::var_os(OPENCODE_CONFIG).is_none()
+            && let Some(config) = saved.flsh.as_ref().and_then(opencode_config)
+        {
+            kind.env.insert(OPENCODE_CONFIG.to_owned(), config);
         }
+
+        Ok(kind)
     }
 
     fn get(&self, agent: &str) -> Option<HarnessConfig> {

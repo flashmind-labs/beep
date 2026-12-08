@@ -1,7 +1,8 @@
 //! The user's flsh settings, written into flsh's own `config.toml` before
 //! flsh starts (`apply`). flsh reads routing and compaction from that file
 //! only: it has no flag, variable or second config file for them. `pi`
-//! writes the routing into pi's config.
+//! writes the routing into pi's config, and `opencode_config` gives it to
+//! OpenCode in a variable.
 
 pub(super) mod pi;
 
@@ -345,6 +346,53 @@ fn read_owned<T: Default + DeserializeOwned>(path: &Path) -> T {
         Err(e) => return ignored(&e),
     };
     serde_json::from_slice(&text).unwrap_or_else(|e| ignored(&e))
+}
+
+/// The variable OpenCode reads a config from, laid over its own files.
+pub(in crate::agents) const OPENCODE_CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
+
+/// The OpenRouter routing in `settings` as OpenCode takes it in
+/// `OPENCODE_CONFIG`: a body every request to its OpenRouter provider
+/// carries. A model's own `provider` options in OpenCode's config replace
+/// it. `None` when `settings` sets no routing.
+pub(in crate::agents) fn opencode_config(settings: &FlshSettings) -> Option<String> {
+    let routing: serde_json::Map<String, serde_json::Value> = routing(settings)
+        .into_iter()
+        .filter_map(|(key, item)| Some((key.as_ref().to_owned(), item?)))
+        .collect();
+
+    (!routing.is_empty()).then(|| {
+        serde_json::json!({
+            "provider": {"openrouter": {"options": {"extraBody": {"provider": routing}}}}
+        })
+        .to_string()
+    })
+}
+
+/// The routing in `settings` as OpenRouter's `provider` object spells it,
+/// by the key Beep sets. `None` leaves a key to OpenRouter.
+fn routing(settings: &FlshSettings) -> [(RoutingKey, Option<serde_json::Value>); 4] {
+    use serde_json::Value;
+    let quantizations = (!settings.quantizations.is_empty()).then(|| {
+        settings
+            .quantizations
+            .iter()
+            .map(|q| Value::from(<&str>::from(*q)))
+            .collect()
+    });
+
+    [
+        (RoutingKey::Zdr, settings.zdr.map(Value::Bool)),
+        (RoutingKey::Quantizations, quantizations),
+        (
+            RoutingKey::Sort,
+            settings.sort.map(|sort| Value::from(<&str>::from(sort))),
+        ),
+        (
+            RoutingKey::AllowFallbacks,
+            settings.allow_fallbacks.map(Value::Bool),
+        ),
+    ]
 }
 
 /// Where `kind` keeps flsh's `config.toml`: flsh runs with the kind's

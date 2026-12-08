@@ -5,7 +5,7 @@
 //! lays over the first key by key. Compaction stays flsh's: pi sizes its own
 //! by the tokens it keeps free, not by a threshold.
 
-use super::{AgentKind, RoutingKey, WRITING, read_capped, read_owned};
+use super::{AgentKind, RoutingKey, WRITING, read_capped, read_owned, routing};
 use crate::{
     fs::note,
     lock,
@@ -195,22 +195,7 @@ fn edit(
     let mut owned = Owned::default();
     let provider = [OPENROUTER.as_slice(), &ROUTING].concat();
 
-    let quantizations =
-        (!settings.quantizations.is_empty()).then(|| names(&settings.quantizations));
-    let routing = [
-        (RoutingKey::Zdr, settings.zdr.map(Value::Bool)),
-        (RoutingKey::Quantizations, quantizations),
-        (
-            RoutingKey::Sort,
-            settings.sort.map(|sort| Value::from(<&str>::from(sort))),
-        ),
-        (
-            RoutingKey::AllowFallbacks,
-            settings.allow_fallbacks.map(Value::Bool),
-        ),
-    ];
-
-    for (key, item) in routing {
+    for (key, item) in routing(settings) {
         match item {
             Some(item) => {
                 object(doc, &provider)?.insert(key.as_ref().to_owned(), item);
@@ -332,6 +317,14 @@ fn write_overrides(
     Ok(owned)
 }
 
+/// Quantizations as OpenRouter spells them.
+fn names(quantizations: &[FlshQuantization]) -> Value {
+    quantizations
+        .iter()
+        .map(|q| Value::from(<&str>::from(*q)))
+        .collect()
+}
+
 /// The vendor prefix of an OpenRouter model id, ignoring a leading `~` alias
 /// prefix (such as `~openai/gpt-astra-latest`).
 fn openrouter_vendor(model: &str) -> Option<&str> {
@@ -342,14 +335,6 @@ fn openrouter_vendor(model: &str) -> Option<&str> {
 /// The path of `model`'s own routing.
 fn overridden(model: &str) -> Vec<&str> {
     [OPENROUTER.as_slice(), &["modelOverrides", model], &ROUTING].concat()
-}
-
-/// Quantizations as OpenRouter spells them.
-fn names(quantizations: &[FlshQuantization]) -> Value {
-    quantizations
-        .iter()
-        .map(|q| Value::from(<&str>::from(*q)))
-        .collect()
 }
 
 /// The object at `path` in `doc`, made when missing.

@@ -267,7 +267,7 @@ body.cbody
                   svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="12"]
               section.hv-d.hv-scope
                 h4 "OpenRouter routing"
-                div.hv-note "Applies to flsh and pi on every machine."
+                div.hv-note "Applies to flsh, pi and OpenCode on every machine."
                 div.hv-f
                   span
                     b "Zero data retention"

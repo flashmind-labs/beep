@@ -18,7 +18,7 @@ const QUANT_MODES: [string, QuantMode][] = [["All models", "default"], ["Any", "
 
 type Catalog = { models: CatalogModelChoice[]; vendors: CatalogModelChoice[] };
 
-/// OpenRouter routing, shared by flsh and pi on every machine.
+/// OpenRouter routing, shared by flsh, pi and OpenCode on every machine.
 export function RoutingView({ panel, catalog }: { panel: FlshPanel; catalog: Catalog }) {
   const state = useStore(panel.state);
   useEffect(() => { void panel.load(); }, [panel]);
@@ -38,7 +38,7 @@ export function RoutingView({ panel, catalog }: { panel: FlshPanel; catalog: Cat
     draft.unknown_vendors.length ? `${draft.unknown_vendors.length} vendor ${draft.unknown_vendors.length === 1 ? "rule" : "rules"} above` : "",
   ].filter(Boolean);
   return <section className="hv-scope hv-d">
-    {title}<div className="hv-note">Applies to flsh and pi on every machine.</div>
+    {title}<div className="hv-note">Applies to flsh, pi and OpenCode on every machine.</div>
     <SettingField label="Zero data retention" help="Only endpoints that keep no prompts."><Chips label="Zero data retention" values={[["Account setting", null], ["Require", true], ["Off", false]]} selected={v => draft.zdr === v} onPick={v => set({ zdr: v })} /></SettingField>
     <SettingField label="Allowed quantizations" help={draft.quantizations.length ? "Weight precisions providers may serve." : "None picked: any precision."}><Chips label="Allowed quantizations" className="fl-chips" values={QUANTIZATIONS.map(q => [q, q])} selected={v => draft.quantizations.includes(v)} onPick={v => set({ quantizations: toggleQuantization(draft.quantizations, v) })} /></SettingField>
     {showUnknownVendors && <SettingField label="Allow unknown for vendors" help={globalAllowsUnknown ? "Already allowed for all models above." : "Closed-weight OpenRouter vendors that do not report quantization."}><span className="fl-vendors"><Chips label="Vendors allowed unknown quantization" className="fl-chips" values={vendorChips.map(v => [v, v])} selected={v => draft.unknown_vendors.includes(v)} onPick={v => set({ unknown_vendors: toggleUnknownVendor(draft.unknown_vendors, v) })} /><VendorAdd onAdd={v => set({ unknown_vendors: addUnknownVendor(draft.unknown_vendors, v) })} /></span></SettingField>}

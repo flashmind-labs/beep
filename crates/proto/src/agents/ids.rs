@@ -120,6 +120,7 @@ impl AgentSlug {
     pub const CLAUDE: AgentSlug = AgentSlug(Cow::Borrowed("claude"));
     pub const CODEX: AgentSlug = AgentSlug(Cow::Borrowed("codex"));
     pub const FLSH: AgentSlug = AgentSlug(Cow::Borrowed("flsh"));
+    pub const OPENCODE: AgentSlug = AgentSlug(Cow::Borrowed("opencode"));
     pub const PI: AgentSlug = AgentSlug(Cow::Borrowed("pi"));
 }
 

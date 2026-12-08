@@ -67,6 +67,31 @@ async fn flsh_settings_go_to_the_config_its_home_names() {
 }
 
 #[test]
+fn opencode_starts_with_the_openrouter_routing() {
+    let settings = Settings::default();
+    settings.set(AgentSettings {
+        harnesses: Vec::new(),
+        flsh: Some(FlshSettings {
+            zdr: Some(true),
+            ..FlshSettings::default()
+        }),
+    });
+    let opencode = settings.configured(&kind("opencode")).unwrap();
+    let config: serde_json::Value = serde_json::from_str(&opencode.env[OPENCODE_CONFIG]).unwrap();
+    assert_eq!(
+        config,
+        serde_json::json!({"provider": {"openrouter": {"options": {"extraBody": {"provider": {"zdr": true}}}}}})
+    );
+    assert!(
+        !settings
+            .configured(&kind("codex"))
+            .unwrap()
+            .env
+            .contains_key(OPENCODE_CONFIG)
+    );
+}
+
+#[test]
 fn settings_change_the_launch_command() {
     let config = HarnessConfig {
         program: Some(" /opt/codex/bin/codex-acp ".into()),
