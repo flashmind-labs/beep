@@ -598,6 +598,7 @@ impl Live {
             return;
         };
         let fields = &update.fields;
+        let was_completed = call.status == ToolCallStatus::Completed;
 
         if let Some(name) = tool_name(fields.name.as_deref(), update.meta.as_ref()) {
             call.details.name = Some(name);
@@ -713,8 +714,10 @@ impl Live {
             call.shrink();
         }
         // A live `communicate` that woke a finished subagent reopens its card
-        // now: flsh only does when the subagent sends its first event.
+        // once, as it completes: flsh only does when the subagent sends its
+        // first event.
         let woken = (call.parent.is_none()
+            && !was_completed
             && call.status == ToolCallStatus::Completed
             && self.info.state.status != Status::Starting)
             .then(|| flsh_resumed(&call.output).map(str::to_owned))

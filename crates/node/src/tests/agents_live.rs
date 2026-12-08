@@ -2268,6 +2268,16 @@ fn communicate_that_resumes_a_stopped_flsh_subagent_reopens_its_card() {
             .any(|entry| entry.text.starts_with("Shrink the driver [in_progress]")),
         "{entries:?}"
     );
+
+    // Once the woken subagent ends, another update to the same call
+    // does not reopen it.
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": card, "status": "completed"
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "communicate-2", "status": "completed"
+    })));
+    assert_eq!(live.info.state.subagents, 0);
 }
 
 #[test]
