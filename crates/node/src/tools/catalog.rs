@@ -133,7 +133,8 @@ pub(super) fn tools(reviewer: bool, alone: bool, assistant: bool) -> Value {
         spec! { "stop_agent", Act("Stop an agent"), ["id"], { "id": Desc(AGENT_ID) },
         "Stop one of your agents and its agents." },
         spec! { "list_agents", Read("List agents"), [], { "project": Str, "all": Bool },
-        "Your agents; with project or all, every running agent, in that project." },
+        "Your start_agent agents, not your own subagents; with project or all, every running \
+            agent, in that project." },
         spec! { READ_TRANSCRIPT, Read("Read a transcript"), ["session"], {
             "session": Raw(json!({ "type": "string", "minLength": 1 })),
             "machine": Machine, "last": Int(1, 50),

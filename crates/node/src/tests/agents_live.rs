@@ -5,7 +5,7 @@ use crate::agents::{compaction::COMPACTED_ENTRY, image_files};
 use crate::logs::picture::Picture;
 use crate::logs::subagent::{Run, RunStep};
 use crate::text::cut;
-use agent_client_protocol::v1::schema::SessionUpdate;
+use agent_client_protocol::v1::schema::{SessionUpdate, ToolCallStatus};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use beep_proto::node::agent::{EntryKind, Status};
 use beep_proto::watched;
@@ -2197,6 +2197,132 @@ fn an_orphan_subagent_call_never_leaks_into_the_parent_transcript() {
             .tools
             .contains_key(&ToolCallId::new("flsh-agent:missing:exec-1"))
     );
+}
+
+#[test]
+fn communicate_that_resumes_a_stopped_flsh_subagent_reopens_its_card() {
+    let uuid = "1859ccf4-ca02-4cee-8f8b-9e8e12caaa89";
+    let card = format!("flsh-agent:{uuid}");
+    let mut live = Live::new(
+        SessionInfo {
+            agent: "flsh".into(),
+            ..SessionInfo::default()
+        },
+        Arc::default(),
+        Arc::default(),
+    );
+    live.agent_session = Some("session_0b1c2d3e00004000800001234567890a".into());
+    live.prompted("Shrink it");
+
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "delegate-1",
+        "title": "delegate: Delegating: Shrink the driver\nName: carbon\nModel: provider:model",
+        "status": "in_progress"
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "delegate-1",
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "Agent spawned: carbon (1859ccf4)"}}]
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": card,
+        "name": "flsh_agent", "title": "Shrink the driver", "status": "in_progress",
+        "rawInput": {"flshAgent": true, "name": uuid, "model": "provider:model"}
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": card, "status": "failed"
+    })));
+    assert_eq!(live.info.state.subagents, 0);
+
+    // A message queued for a running agent wakes nothing.
+    for (id, text) in [
+        (
+            "communicate-1",
+            format!(
+                "Message queued for agent {uuid}. It answers once its current response is done."
+            ),
+        ),
+        (
+            "communicate-2",
+            format!("Agent {uuid} resumed with your message."),
+        ),
+    ] {
+        live.apply(&update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": id,
+            "title": format!("communicate: Messaging agent {uuid}"), "status": "in_progress"
+        })));
+        live.apply(&update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": text}}]
+        })));
+        if id == "communicate-1" {
+            assert_eq!(live.info.state.subagents, 0);
+        }
+    }
+
+    assert_eq!(live.info.state.subagents, 1);
+    let (entries, _) = live.transcript(10);
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text.starts_with("Shrink the driver [in_progress]")),
+        "{entries:?}"
+    );
+}
+
+#[test]
+fn communicate_by_name_reopens_the_named_flsh_subagent_not_a_persona_twin() {
+    let mut live = Live::new(
+        SessionInfo {
+            agent: "flsh".into(),
+            ..SessionInfo::default()
+        },
+        Arc::default(),
+        Arc::default(),
+    );
+    live.prompted("Review it");
+
+    // `reviewer` is the name of the first and only the persona of the second.
+    for (n, task, spawned) in [
+        (
+            1,
+            "Check parser\nName: reviewer",
+            "Agent spawned: reviewer (aaaaaaaa)",
+        ),
+        (
+            2,
+            "Check lexer\nPersona: reviewer",
+            "Agent spawned: bbbbbbbb",
+        ),
+    ] {
+        let id = format!("delegate-{n}");
+        live.apply(&update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": id,
+            "title": format!("delegate: Delegating: {task}"), "status": "in_progress"
+        })));
+        live.apply(&update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": spawned}}]
+        })));
+        live.apply(&update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "failed"
+        })));
+    }
+    assert_eq!(live.info.state.subagents, 0);
+
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "communicate-1",
+        "title": "communicate: Messaging agent reviewer", "status": "in_progress"
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "communicate-1", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "Agent reviewer resumed with your message."}}]
+    })));
+
+    assert_eq!(live.info.state.subagents, 1);
+    let delegate = |id: &str| live.tools[&ToolCallId::new(id)].status;
+    assert_eq!(delegate("delegate-1"), ToolCallStatus::InProgress);
+    assert_eq!(delegate("delegate-2"), ToolCallStatus::Failed);
 }
 
 #[test]

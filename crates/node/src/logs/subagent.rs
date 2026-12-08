@@ -122,6 +122,16 @@ pub(crate) fn flsh_spawned(output: &str) -> Option<(Option<&str>, &str, &str)> {
         .then_some((name, short, tail))
 }
 
+/// The agent, by the name or id it was given, that flsh's `communicate`
+/// result (`Agent <agent> resumed with your message.`) says it woke from
+/// finished. A message queued for a running agent wakes nothing.
+pub(crate) fn flsh_resumed(output: &str) -> Option<&str> {
+    output
+        .trim()
+        .strip_prefix("Agent ")?
+        .strip_suffix(" resumed with your message.")
+}
+
 /// The title codex-acp gives the call that starts subagents.
 const CODEX_SPAWN: &str = "spawnAgent";
 /// The tool pi's subagent packages add, which also manages their runs.
@@ -153,6 +163,9 @@ pub(crate) struct Subagent {
     /// The 8-hex-digit short id `delegate` reported, or the full hex id
     /// `flsh_agent` carries without dashes.
     pub(crate) flsh_id: Option<String>,
+    /// The name `delegate` reported, which `communicate` takes; a persona
+    /// shown as `name` is not one.
+    pub(crate) flsh_name: Option<String>,
     /// The conversation a flsh agent saves, `subagent:flsh:<parent>:<agent>`.
     /// flsh 0.4.6 and older save none: it is shown once its file exists.
     pub(crate) session: Option<String>,
@@ -259,6 +272,23 @@ impl Subagent {
                 self.threads.push(thread);
             }
         }
+    }
+
+    /// Whether this flsh subagent is the one `agent` names: the name or
+    /// short id `delegate` reported, or its UUID.
+    pub(crate) fn flsh_named(&self, agent: &str) -> bool {
+        if !self.flsh_agent && !self.flsh_delegate {
+            return false;
+        }
+
+        let hex = agent.replace('-', "").to_ascii_lowercase();
+        let is_id = hex.len() >= 8 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+        let id_matches = self
+            .flsh_id
+            .as_deref()
+            .is_some_and(|id| is_id && (id.starts_with(&hex) || hex.starts_with(id)));
+
+        id_matches || self.flsh_name.as_deref() == Some(agent)
     }
 }
 

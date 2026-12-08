@@ -10,7 +10,7 @@ use crate::agents::{acp::wire_name, tool_diff::diff_text};
 use crate::calls::Tool as BeepTool;
 use crate::logs::found::{agy::SPAWN_TOOL, folder_place::call_folder};
 use crate::logs::picture::{Picture, image_line, picture_of};
-use crate::logs::subagent::{Activity, Conversation, Run, Subagent, flsh_spawned};
+use crate::logs::subagent::{Activity, Conversation, Run, Subagent, flsh_resumed, flsh_spawned};
 use crate::logs::tool_details;
 use agent_client_protocol::v1::schema::{
     ContentBlock, EmbeddedResourceResource, ToolCall as AcpToolCall, ToolCallContent, ToolCallId,
@@ -338,6 +338,9 @@ impl Live {
                         if sub.session.is_none() {
                             sub.session.clone_from(&prev_sub.session);
                         }
+                        if sub.flsh_name.is_none() {
+                            sub.flsh_name.clone_from(&prev_sub.flsh_name);
+                        }
                     }
                 } else if let Some(spawned) = self.take_flsh_delegate(&tool) {
                     tool.entry = spawned.entry;
@@ -348,6 +351,7 @@ impl Live {
                         if sub.model.is_none() {
                             sub.model = from.model;
                         }
+                        sub.flsh_name = from.flsh_name;
                     }
                 } else if tool.subagent.as_ref().is_some_and(|sub| sub.flsh_agent) {
                     tool.entry =
@@ -690,6 +694,7 @@ impl Live {
             let name = name.map(|name| cut(name, MAX_LINE));
             let rest = rest.to_owned();
             subagent.flsh_id = Some(short);
+            subagent.flsh_name.clone_from(&name);
             if subagent.name.is_none() {
                 subagent.name = name;
             }
@@ -707,6 +712,13 @@ impl Live {
         if call.parent.is_some() {
             call.shrink();
         }
+        // A live `communicate` that woke a finished subagent reopens its card
+        // now: flsh only does when the subagent sends its first event.
+        let woken = (call.parent.is_none()
+            && call.status == ToolCallStatus::Completed
+            && self.info.state.status != Status::Starting)
+            .then(|| flsh_resumed(&call.output).map(str::to_owned))
+            .flatten();
 
         let shown = call
             .parent
@@ -715,6 +727,34 @@ impl Live {
         self.tools.insert(update.tool_call_id.clone(), call);
         self.write_tool(&shown);
         self.tool_images(&pictures);
+
+        if let Some(agent) = woken {
+            self.reopen_flsh_agent(&agent);
+        }
+    }
+
+    /// Marks the card of the flsh subagent `agent` running again.
+    fn reopen_flsh_agent(&mut self, agent: &str) {
+        let Some(id) = self
+            .tools
+            .iter()
+            .filter(|(_, tool)| {
+                tool.parent.is_none()
+                    && tool
+                        .subagent
+                        .as_ref()
+                        .is_some_and(|sub| sub.flsh_named(agent))
+            })
+            .max_by_key(|(_, tool)| tool.entry)
+            .map(|(id, _)| id.clone())
+        else {
+            return;
+        };
+
+        if let Some(tool) = self.tools.get_mut(&id) {
+            tool.status = ToolCallStatus::InProgress;
+        }
+        self.write_tool(&id);
     }
 
     /// Sets what `tool` showed: its text, and a line for each picture,
