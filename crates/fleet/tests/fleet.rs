@@ -1090,6 +1090,13 @@ async fn settings_are_set_by_key_with_the_checks_of_their_saves() {
             .is_err()
     );
 
+    assert!(studio.tool_patch_updates());
+    studio
+        .set_setting("tools.patch_updates", serde_json::json!(false), None)
+        .await
+        .expect("the patch update switch is set");
+    assert!(!studio.tool_patch_updates());
+
     studio
         .set_setting(
             "harness.codex.env.HTTPS_PROXY",

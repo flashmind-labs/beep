@@ -24,6 +24,8 @@ pub enum Key {
     Editor,
     /// Whether sessions list the Docker containers they start: `settings/docker`.
     Docker,
+    /// Whether nodes install patch releases of their tools on their own: `settings/tool-updates`.
+    ToolUpdates,
     /// Voice dictation preferences shared across desktops and phones: `settings/dictation`.
     Dictation,
     /// Live voice mode provider and voices: `settings/voice`.
@@ -81,6 +83,7 @@ impl fmt::Display for Key {
             Key::Assistant => f.write_str("settings/assistant"),
             Key::Editor => f.write_str("settings/editor"),
             Key::Docker => f.write_str("settings/docker"),
+            Key::ToolUpdates => f.write_str("settings/tool-updates"),
             Key::Dictation => f.write_str("settings/dictation"),
             Key::Voice => f.write_str("settings/voice"),
             Key::InstructionVersion(n) => write!(f, "instructions/{n}"),
@@ -130,6 +133,10 @@ impl FromStr for Key {
 
         if s == "settings/docker" {
             return Ok(Key::Docker);
+        }
+
+        if s == "settings/tool-updates" {
+            return Ok(Key::ToolUpdates);
         }
 
         if s == "settings/dictation" {

@@ -128,6 +128,10 @@ fn other_sections_take_their_keys() {
         Ok(Changed::Docker)
     );
     assert_eq!(
+        set(&mut settings, "tools.patch_updates", json!(false)),
+        Ok(Changed::ToolUpdates)
+    );
+    assert_eq!(
         set(&mut settings, "editor.vim", json!(true)),
         Ok(Changed::Editor)
     );
@@ -160,6 +164,11 @@ fn other_sections_take_their_keys() {
 
     let got = settings.get();
     assert_eq!(got["docker.containers"], json!(false));
+    assert_eq!(got["tools.patch_updates"], json!(false));
+    assert_eq!(
+        Settings::default().get()["tools.patch_updates"],
+        json!(true)
+    );
     assert_eq!(got["voice.provider"], json!("gemini"));
     assert_eq!(got["instructions"], json!("Be brief."));
 }

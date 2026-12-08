@@ -65,6 +65,14 @@ wire_structs! {
         pub containers: Option<bool>,
     }
 
+    /// `settings/tool-updates`: whether each node installs patch releases of its tools and coding
+    /// agents on its own once its agents are idle. `None` is on.
+    #[derive(Default)]
+    #[serde(default)]
+    pub struct ToolUpdateSettings {
+        pub patches: Option<bool>,
+    }
+
     /// `settings/dictation`: voice dictation preferences shared across desktops and phones.
     /// `model` is `None` until picked, which uses the first configured speech-to-text model.
     #[derive(Default)]
@@ -401,6 +409,7 @@ impl StateValue for SkillSync {}
 impl StateValue for AssistantSettings {}
 impl StateValue for EditorSettings {}
 impl StateValue for DockerSettings {}
+impl StateValue for ToolUpdateSettings {}
 impl StateValue for DictationSettings {}
 impl StateValue for VoiceSettings {}
 impl StateValue for SkillLibrary {}

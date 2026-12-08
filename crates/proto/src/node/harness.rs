@@ -284,6 +284,28 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     false
 }
 
+/// Whether `latest` is a patch release over `current`: both are exactly
+/// three all-digit parts, with the same major and minor and a higher patch.
+/// Pre-releases, build metadata, a `v` prefix and other shapes are not.
+pub fn is_patch(latest: &str, current: &str) -> bool {
+    fn parts(version: &str) -> Option<[u64; 3]> {
+        let mut parts = version.split('.');
+        let mut next = || {
+            let part = parts.next()?;
+            let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            digits.then(|| part.parse().ok()).flatten()
+        };
+        let found = [next()?, next()?, next()?];
+
+        parts.next().is_none().then_some(found)
+    }
+
+    match (parts(latest), parts(current)) {
+        (Some([lm, ln, lp]), Some([cm, cn, cp])) => lm == cm && ln == cn && lp > cp,
+        _ => false,
+    }
+}
+
 mod output {
     //! Turning what an install or update command printed into text a person
     //! can read: terminal escapes, progress bars and spinners taken out, and

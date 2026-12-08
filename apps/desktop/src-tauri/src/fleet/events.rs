@@ -281,6 +281,7 @@ fn mesh_key_topics(key: &Key) -> &'static [&'static str] {
         | Key::Assistant
         | Key::Editor
         | Key::Docker
+        | Key::ToolUpdates
         | Key::Dictation
         | Key::Voice
         | Key::InstructionVersion(_)

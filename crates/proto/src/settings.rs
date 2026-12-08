@@ -12,8 +12,8 @@ use crate::{
         agent::{Effort, valid_model},
         harness::{AutoCompact, HARNESSES, HarnessConfig, HarnessDriver, ModelCompact},
         mesh_state::{
-            AssistantSettings, DictationSettings, DockerSettings, EditorSettings, VoiceProvider,
-            VoiceSettings,
+            AssistantSettings, DictationSettings, DockerSettings, EditorSettings,
+            ToolUpdateSettings, VoiceProvider, VoiceSettings,
         },
     },
 };
@@ -60,6 +60,7 @@ pub struct Settings {
     pub harnesses: BTreeMap<String, HarnessConfig>,
     pub skill_sync: bool,
     pub docker: DockerSettings,
+    pub tool_updates: ToolUpdateSettings,
     pub editor: EditorSettings,
     pub assistant: AssistantSettings,
     pub dictation: DictationSettings,
@@ -76,6 +77,7 @@ pub enum Changed {
     Harness(String),
     SkillSync,
     Docker,
+    ToolUpdates,
     Editor,
     Assistant,
     Dictation,
@@ -145,6 +147,7 @@ impl Settings {
             ),
             ("skills.sync", "true or false".to_owned()),
             ("docker.containers", on_off.to_owned()),
+            ("tools.patch_updates", on_off.to_owned()),
             ("editor.vim", on_off.to_owned()),
             ("assistant.agent", "an agent name, or null".to_owned()),
             ("assistant.model", "a model id, or null".to_owned()),
@@ -238,6 +241,10 @@ impl Settings {
             "docker.containers",
             json!(self.docker.containers.unwrap_or(true)),
         );
+        put(
+            "tools.patch_updates",
+            json!(self.tool_updates.patches.unwrap_or(true)),
+        );
         put("editor.vim", json!(self.editor.vim));
         put("assistant.agent", json!(self.assistant.agent));
         put("assistant.model", json!(self.assistant.model));
@@ -299,6 +306,10 @@ impl Settings {
             "docker.containers" => {
                 self.docker.containers = take(key, value)?;
                 Ok(Changed::Docker)
+            }
+            "tools.patch_updates" => {
+                self.tool_updates.patches = take(key, value)?;
+                Ok(Changed::ToolUpdates)
             }
             "editor.vim" => {
                 self.editor.vim = take(key, value)?;

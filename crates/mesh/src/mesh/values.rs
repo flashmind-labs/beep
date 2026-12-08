@@ -7,7 +7,7 @@ use beep_proto::node::{
     harness::HarnessConfig,
     mesh_state::{
         AssistantSettings, DictationSettings, DockerSettings, EditorSettings, SavedVersion,
-        SkillSync, StateValue, VoiceSettings,
+        SkillSync, StateValue, ToolUpdateSettings, VoiceSettings,
     },
 };
 use beep_proto::{FlshSettings, settings::Settings};
@@ -108,6 +108,7 @@ pub fn settings(mesh: &Mesh) -> Settings {
             .unwrap_or_default()
             .enabled,
         docker: read::<DockerSettings>(mesh, &Key::Docker).unwrap_or_default(),
+        tool_updates: read::<ToolUpdateSettings>(mesh, &Key::ToolUpdates).unwrap_or_default(),
         editor: read::<EditorSettings>(mesh, &Key::Editor).unwrap_or_default(),
         assistant: read::<AssistantSettings>(mesh, &Key::Assistant).unwrap_or_default(),
         dictation: read::<DictationSettings>(mesh, &Key::Dictation).unwrap_or_default(),

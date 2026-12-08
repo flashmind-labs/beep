@@ -93,6 +93,7 @@ fn keys_keep_their_released_wire_names() {
         ("settings/assistant", Key::Assistant),
         ("settings/editor", Key::Editor),
         ("settings/docker", Key::Docker),
+        ("settings/tool-updates", Key::ToolUpdates),
         ("settings/dictation", Key::Dictation),
         ("settings/voice", Key::Voice),
         (

@@ -17,7 +17,7 @@ use beep_proto::{
     node::harness::{AutoCompact, HarnessConfig, HarnessDriver, ModelCompact},
     node::mesh_state::{
         AssistantSettings, DictationSettings, DockerSettings, EditorSettings, SkillSync,
-        VoiceSettings,
+        ToolUpdateSettings, VoiceSettings,
     },
     settings::Changed,
 };
@@ -298,6 +298,9 @@ impl Desk {
                 write(mesh, Key::SkillSync, Some(&sync)).await
             }
             Changed::Docker => write(mesh, Key::Docker, Some(&settings.docker)).await,
+            Changed::ToolUpdates => {
+                write(mesh, Key::ToolUpdates, Some(&settings.tool_updates)).await
+            }
             Changed::Editor => write(mesh, Key::Editor, Some(&settings.editor)).await,
             Changed::Assistant => write(mesh, Key::Assistant, Some(&settings.assistant)).await,
             Changed::Dictation => write(mesh, Key::Dictation, Some(&settings.dictation)).await,
@@ -410,6 +413,20 @@ impl Desk {
             containers: Some(enabled),
         };
         write(&self.mesh, Key::Docker, Some(&settings)).await
+    }
+
+    /// Whether nodes install patch releases of their tools on their own, on until turned off.
+    pub fn tool_patch_updates(&self) -> bool {
+        read::<ToolUpdateSettings>(&self.mesh, &Key::ToolUpdates)
+            .and_then(|settings| settings.patches)
+            .unwrap_or(true)
+    }
+
+    pub async fn set_tool_patch_updates(&self, enabled: bool) -> Result<()> {
+        let settings = ToolUpdateSettings {
+            patches: Some(enabled),
+        };
+        write(&self.mesh, Key::ToolUpdates, Some(&settings)).await
     }
 
     /// Voice dictation preferences shared across desktops and phones.

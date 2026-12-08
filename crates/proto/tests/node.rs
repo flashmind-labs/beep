@@ -201,6 +201,22 @@ mod harness {
         assert!(!is_newer("1.2.0-beta", "1.2.0"));
     }
 
+    #[test]
+    fn patch_is_the_same_major_and_minor_with_a_higher_patch() {
+        assert!(is_patch("1.4.5", "1.4.2"));
+        assert!(!is_patch("1.5.0", "1.4.5"));
+        assert!(!is_patch("2.0.0", "1.9.9"));
+        assert!(!is_patch("1.9.9", "2.0.0"));
+        assert!(!is_patch("1.4.2", "1.4.2"));
+        assert!(!is_patch("1.4.1", "1.4.2"));
+        assert!(!is_patch("1.4.3-beta.1", "1.4.2"));
+        assert!(!is_patch("1.4.3+build", "1.4.2"));
+        assert!(!is_patch("v1.4.3", "1.4.2"));
+        assert!(!is_patch("1.4", "1.3"));
+        assert!(!is_patch("1.4.3.1", "1.4.2"));
+        assert!(!is_patch("2026.12.08.1", "2026.12.08"));
+    }
+
     mod output {
         use beep_proto::node::harness::*;
 
