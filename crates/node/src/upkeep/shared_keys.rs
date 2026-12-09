@@ -10,7 +10,7 @@ use crate::{
         spend::billing::read,
     },
     membership::credentials,
-    peer_stream::forward,
+    peer_stream::{forward, online_desktops},
     tools::ProjectTools,
 };
 use beep_mesh::{Key, Mesh};
@@ -18,6 +18,7 @@ use beep_proto::{
     ApiKey, SecretText, SessionId,
     node::tools::{FoundKey, ImportKeysArgs, Reply, Request, Tool},
 };
+use iroh::EndpointId;
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -78,37 +79,73 @@ pub(crate) async fn follow(mesh: Mesh, project_tools: Option<Arc<dyn ProjectTool
     let mut updates = mesh.updates();
     // What was offered and kept, so a mesh change does not send it again.
     let mut offered: HashSet<String> = HashSet::new();
+    // How the mesh stood when an offer failed: it is tried again when that changes.
+    let mut failed: Option<Standing> = None;
 
     loop {
-        offer(&mesh, project_tools.as_ref(), &mut offered).await;
+        let standing = standing(&mesh);
+
+        if failed.as_ref() != Some(&standing) {
+            failed = match offer(&mesh, project_tools.as_ref(), &mut offered).await {
+                Offered::Failed => Some(standing),
+                Offered::Done => None,
+            };
+        }
 
         tokio::select! {
             changed = updates.changed() => if changed.is_err() {
                 return;
             },
-            () = changed.notified() => {}
+            () = changed.notified() => failed = None,
         }
     }
+}
+
+/// What an offer depends on in the mesh: the desktops online and the credential records.
+#[derive(PartialEq, Eq)]
+struct Standing {
+    desktops: Vec<EndpointId>,
+    records: Vec<Key>,
+}
+
+fn standing(mesh: &Mesh) -> Standing {
+    let records = mesh
+        .scan("credential/")
+        .into_iter()
+        .chain(mesh.scan("credential-skip/"))
+        .map(|(key, _)| key)
+        .collect();
+
+    Standing {
+        desktops: online_desktops(mesh).into_iter().map(|d| d.id).collect(),
+        records,
+    }
+}
+
+enum Offered {
+    Done,
+    /// No desktop took the keys.
+    Failed,
 }
 
 async fn offer(
     mesh: &Mesh,
     project_tools: Option<&Arc<dyn ProjectTools>>,
     offered: &mut HashSet<String>,
-) {
+) -> Offered {
     let Ok(found) = spawn_blocking(found).await else {
-        return;
+        return Offered::Done;
     };
     let keys = unsaved(mesh, found, offered);
 
     if keys.is_empty() {
-        return;
+        return Offered::Done;
     }
 
     let fingerprints: Vec<String> = keys.iter().map(|key| key.secret.fingerprint()).collect();
     let providers: Vec<String> = keys.iter().map(|key| key.provider.to_string()).collect();
     let Ok(args) = serde_json::to_string(&ImportKeysArgs { keys }) else {
-        return;
+        return Offered::Done;
     };
     let reply = match project_tools {
         Some(projects) => projects.import_keys(args).await,
@@ -130,14 +167,18 @@ async fn offer(
         } => {
             log::info!("offered the {} keys: {text}", providers.join(", "));
             offered.extend(fingerprints);
+
+            Offered::Done
         }
         Reply::Done { text, .. } => {
             log::info!(
                 "the {} keys wait for a desktop: {text}",
                 providers.join(", ")
             );
+
+            Offered::Failed
         }
-        _ => {}
+        _ => Offered::Failed,
     }
 }
 
@@ -198,11 +239,10 @@ fn keys_in(path: &Path, agent: &str) -> Vec<FoundKey> {
         .collect()
 }
 
-/// Whether `key` is the key itself: pi also takes `!command` and `${NAME}` templates.
+/// Whether `key` is the key itself and one the desktop takes: pi also reads `!command`,
+/// `${NAME}` and `$NAME` as references.
 fn literal(key: &str) -> bool {
-    let key = key.trim();
-
-    !key.is_empty() && !key.starts_with('!') && !key.contains("${")
+    !key.trim().starts_with('!') && !key.contains('$') && SecretText::new(key).token().is_some()
 }
 
 #[cfg(test)]
