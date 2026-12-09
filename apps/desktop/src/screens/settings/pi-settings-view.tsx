@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useStore } from "zustand";
 import type { PiPanel } from "../../stores/settings/pi-settings.ts";
-import { THEMES, THINKING_LEVELS, isPlain, modelsOf, piChanged, piDraft, piProblem, providersOf, type PiDraft } from "../../stores/settings/pi-settings-state.ts";
+import { THEMES, THINKING_LEVELS, isPlain, modelsOf, piChanges, piDraft, piProblem, providersOf, type PiDraft } from "../../stores/settings/pi-settings-state.ts";
 import type { ModelInfo } from "../../stores/agents/agentmodels.ts";
 import { subscribeEach, topic } from "../../ui/mesh-events.ts";
 import { Button, Chip, NO_AUTO, Picker, SettingField, Switch } from "../../ui/kit.tsx";
@@ -17,10 +17,10 @@ export function PiSettingsView({ panel, catalogModels = [] }: { panel: PiPanel; 
     return subscribeEach([topic("accounts")], () => void panel.load());
   }, [panel]);
   if (state.saved === null) return <div className="hv-note">Loading pi's settings…</div>;
-  const draft = state.draft ?? piDraft(state.saved);
+  const draft = { ...piDraft(state.saved), ...state.edits };
   const set = (change: Partial<PiDraft>) => panel.change(change);
   const problem = piProblem(draft);
-  const changed = state.draft !== null && piChanged(state.saved, draft);
+  const changed = state.edits !== null && piChanges(state.saved, state.edits).length > 0;
   const providers = providersOf(catalogModels);
   const named = [...new Set([draft.provider, ...providers].filter(Boolean))];
   return <>

@@ -790,8 +790,7 @@ test("settings pi", async ({ page }) => {
   const models = [{ id: "anthropic/sonnet", name: "sonnet", description: null, provider: "anthropic" }, { id: "openrouter/vendor/model", name: "vendor/model", description: null, provider: "openrouter" }];
   const record = {
     default_provider: "openrouter", default_model: "vendor/model", default_thinking_level: "high", default_tools: ["read", "+grep"], theme: "dark", hide_thinking_block: true,
-    packages: [{ source: "npm:pi-extra", autoload: null, extensions: [], skills: [], prompts: [], themes: [] }, { source: "git:github.com/example/pack", autoload: false, extensions: [], skills: ["-draft"], prompts: [], themes: [] }],
-    revision: 1_790_000_000_000,
+    packages: [{ source: "npm:pi-extra", autoload: null, extensions: null, skills: null, prompts: null, themes: null }, { source: "git:github.com/example/pack", autoload: false, extensions: null, skills: ["-draft"], prompts: null, themes: null }],
   };
   await openDesktop(page, false, {
     ...settingsResponses,
