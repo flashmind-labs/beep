@@ -63,6 +63,7 @@ export const SHORTCUTS: readonly ShortcutSection[] = [
     { keys: "⌘.", does: "Stop the turn" },
     { keys: "⇧⌘W", does: "Close session" },
     { keys: "⇧⌘M", does: "Pick the model, on the start form and in a conversation" },
+    { keys: "tab", does: "Switch Agent and Manager, in a project's task field" },
     { keys: "↑ ↓", does: "Move through models, in the model search" },
     { keys: "⌘U", does: "Open or fold thoughts" },
     { keys: "⌘Y", does: "Open or fold commands" },

@@ -70,7 +70,7 @@ let finishCopy: (() => void) | undefined;
 function makeProjectComp() {
   const composer = makeStartComposer({
     presentation: "compact", externalChoices: true, title: "Enter starts, Shift+Enter adds a line, Shift+Tab switches machines",
-    actions: { submit: () => void startFromBar(), harness: toggleBarPicker, keyDown: switchMachine, files: files => barAttachments().take(files), images: files => barAttachments().add(files), removeLast: () => barAttachments().removeLast() },
+    actions: { submit: () => void startFromBar(), harness: toggleBarPicker, keyDown: e => { switchMode(e); switchMachine(e); }, files: files => barAttachments().take(files), images: files => barAttachments().add(files), removeLast: () => barAttachments().removeLast() },
     place: barMenuPlace,
   });
   const { form, harness, pick } = composer;
@@ -118,6 +118,14 @@ export const projectComp = () => comp ??= makeProjectComp();
 function barMenuPlace() {
   const p = barProject(), place = p && !pc.adding && barPlace(p.places, AG.hosts ?? [], pc.machine);
   return place && pc.picked.agent ? menuPlaceFor(place.machine_id, pc.picked.agent, place.cwd) : null;
+}
+
+/// Tab in the task field switches Agent and Manager. A target in the bar keeps Agent; the phone has no switch.
+function switchMode(e: KeyboardEvent) {
+  if (e.key !== "Tab" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.isComposing || pc.target || isMobile()) return;
+  e.preventDefault();
+  pc.mode = pc.mode === "agent" ? "manager" : "agent";
+  projectChanged.notify();
 }
 
 /// Shift+Tab in the task field moves the bar to the project's next machine.

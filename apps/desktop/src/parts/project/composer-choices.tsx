@@ -37,7 +37,7 @@ interface Actions {
 /// project bar, and shared CSS hides this.
 export function ModeSwitch({ value, set }: { value: ComposerChoicesState; set: Actions["mode"] }) {
   return <span className="pm-mode" role="group" aria-label="Send to" hidden={value.modeLocked}>
-    {(["agent", "manager"] as const).map(mode => <Button key={mode} look="quiet" small aria-pressed={value.mode === mode} onClick={() => set(mode)}>{mode === "agent" ? "Agent" : "Manager"}</Button>)}
+    {(["agent", "manager"] as const).map(mode => <Button key={mode} look="quiet" small title="Tab in the field switches" aria-pressed={value.mode === mode} onClick={() => set(mode)}>{mode === "agent" ? "Agent" : "Manager"}</Button>)}
   </span>;
 }
 

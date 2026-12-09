@@ -53,8 +53,15 @@ test("a running manager shows its bar and agents, and the next message goes to i
   await expect(page.locator(".bd-card").filter({ hasText: "Splitting the goal" })).toHaveCount(0);
   await expect(page.locator(".bd-card .pm-tag")).toHaveCount(2);
 
-  await form.getByRole("button", { name: "Manager", exact: true }).click();
+  // Tab in the field switches to Manager, and back.
   const input = form.getByRole("textbox", { name: "Task for a coding agent" });
+  const managerMode = form.getByRole("button", { name: "Manager", exact: true });
+  await input.press("Tab");
+  await expect(managerMode).toHaveAttribute("aria-pressed", "true");
+  await expect(input).toBeFocused();
+  await input.press("Tab");
+  await expect(managerMode).toHaveAttribute("aria-pressed", "false");
+  await input.press("Tab");
   await input.fill("Also add a browser test");
   await input.press("Enter");
   await expect.poll(() => calls(page, "agent_steer")).toEqual([
