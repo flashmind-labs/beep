@@ -55,8 +55,8 @@ import type { BlockedRow, ContextRow, PromptRow, ReplyRow } from "./reply-view.t
 import { sessionBody } from "../../stores/agents/session-frame-state.ts";
 import { glide } from "../../ui/motion.ts";
 import { baseName } from "../../stores/agentpane/media-state.ts";
-import { activityLog, railsOf, turnStats, type ActivityLog, type Step } from "../../stores/agents/activity-log-state.ts";
-import { inPlaces, isAssistant } from "../../stores/agents/assistant-state.ts";
+import { crossing, gapsOf, sessionLog, turnStats, type ActivityLog, type Slot, type Step } from "../../stores/agents/activity-log-state.ts";
+import { isManagerChat } from "../../stores/agents/assistant-state.ts";
 import { argText, commandText, isCommandCall, runsInBackground } from "../../stores/agents/tool-details-state.ts";
 import { state } from "../../stores/center/state.ts";
 import { projectOf } from "../../stores/agents/running-state.ts";
@@ -782,70 +782,67 @@ function toolRead(en: AgentEntry) {
   return read;
 }
 /// A manager's session: an assistant chat in a project's own folder. The phone keeps tool rows.
-function managerSession(s: AgentPage["session"]) {
-  const folders = (state.home?.projects ?? []).map(project => ({ machine: project.machine_id, cwd: project.folder }));
-  return !onPhone() && isAssistant({ assistant: !!s.assistant, reviewer: !!s.reviewer }) && inPlaces(s, folders);
-}
+const managerSession = (s: AgentPage["session"]) => !onPhone() && isManagerChat(s, state.home?.projects ?? []);
 
 const BARE = { target: "", status: "", output: "", description: null, diffs: [], child: null, background: false, review: false } as const;
 const REVIEW_TOOL = /^(?:mcp__beep__)?review$/i;
 
-/// What a step was read from, to read it again only when the entry, its turn or what it names change.
-interface StepRead { text: string; turn: number; name: string; background: boolean; step: Step | null }
+/// What a step was read from: an entry is read again only when its text or turn change, or what
+/// it names (a child's title, a command now in the background) does. `kid` is the child a call
+/// started, found when it was read, so a read that holds needs no parse.
+interface StepRead { text: string; turn: number; name: string; background: boolean; kid: { id: string; key: string; first: string } | null; step: Step | null }
 const stepsRead = new WeakMap<AgentEntry, StepRead>();
 
-/// An entry as the activity log's step, read once per entry and text. Thoughts are no step.
+/// An entry as the activity log's step. Thoughts are no step.
 function managerStep(p: AgentPage, at: number, turn: number): Step | null {
-  const en = p.entries[at - p.earlier];
-  if (en.kind === "tool") return toolStep(en, at, turn);
-  const time = en.sent_at ?? null;
-  if (en.kind === "agent") return { ...BARE, at, turn, kind: "say", text: en.text, time };
-  if (en.kind === "other") return { ...BARE, at, turn, kind: "note", text: en.text, time };
-  return null;
+  const en = p.entries[at - p.earlier], time = en.sent_at ?? null;
+  const held = stepsRead.get(en);
+  const fresh = !!held && held.text === en.text && held.turn === turn;
+  if (en.kind === "tool") return toolStep(en, at, turn, fresh ? held : undefined);
+  if (fresh && held.step) return held.step;
+  const step: Step | null = en.kind === "agent" ? { ...BARE, at, turn, kind: "say", text: en.text, time }
+    : en.kind === "other" ? { ...BARE, at, turn, kind: "note", text: en.text, time } : null;
+  stepsRead.set(en, { text: en.text, turn, name: "", background: false, kid: null, step });
+  return step;
 }
 
-function toolStep(en: AgentEntry, at: number, turn: number): Step {
+function toolStep(en: AgentEntry, at: number, turn: number, held: StepRead | undefined): Step {
+  const name = held?.kid ? childRow(sessions, held.kid.id, held.kid.key)?.title || held.kid.first : "";
+  const background = backgroundedEntry(at);
+  if (held?.step && held.name === name && held.background === background) return held.step;
+
   const { title, status, output } = parseTool(imageLines(en.text).text), sub = subagent(output);
   const [first, ...prompt] = title.split("\n");
-  const name = sub?.child ? childRow(sessions, sub.child.id, sub.child.key)?.title || first : "";
-  const background = backgroundedEntry(at);
-  const held = stepsRead.get(en);
-  if (held && held.text === en.text && held.turn === turn && held.name === name && held.background === background && held.step) return held.step;
-
+  const kidName = sub?.child ? childRow(sessions, sub.child.id, sub.child.key)?.title || first : "";
   const kind = toolKind(en.text);
   const target = kind === "command" ? commandText(en.tool) ?? rowParts(en.text).target : rowParts(en.text).target;
-  const kid = sub?.child ? { id: sub.child.id, key: sub.child.key, name, state: sub.child.state, prompt: prompt.join("\n") } : null;
+  const kid = sub?.child ? { id: sub.child.id, key: sub.child.key, name: kidName, state: sub.child.state, prompt: prompt.join("\n") } : null;
   const step: Step = {
     at, turn, kind, text: stepLabel(en.text), target, status, output: sub ? "" : output, description: argText(en.tool, "description"),
     diffs: diffBlocks(output).map(d => ({ path: d.path, added: d.added, removed: d.removed })), child: kid,
     background: background || runsInBackground(en.tool), review: REVIEW_TOOL.test(en.tool?.name ?? "") || /^Beep: Review(?: |$)/.test(title), time: en.sent_at ?? null,
   };
-  stepsRead.set(en, { text: en.text, turn, name, background, step });
+  stepsRead.set(en, { text: en.text, turn, name: kidName, background, kid: sub?.child ? { id: sub.child.id, key: sub.child.key, first } : null, step });
   return step;
 }
 
-/// A child's report that opens a turn, as a step.
+/// A child's report that opens a turn, as a step, read again only when the message or a child's title changes.
+const reportsRead = new WeakMap<AgentEntry, { text: string; turn: number; names: string; step: Step | null }>();
+
 function reportStep(p: AgentPage, t: Turn): Step | null {
   const en = t.user == null ? null : p.entries[t.user - p.earlier];
-  if (!en || en.kind !== "user" || !en.text.includes("<beep-child")) return null;
+  if (!en || en.kind !== "user" || t.user == null || !en.text.includes("<beep-child")) return null;
   const kids = promptParts(en.text).flatMap(part => part.kind === "child" ? [part] : []);
-  if (!kids.length || t.user == null) return null;
-  const names = kids.map(kid => childRow(sessions, kid.id)?.title || kid.name);
-  return { ...BARE, at: t.user, turn: t.key, kind: "report", text: names.join(", "), target: kids.map(kid => kid.id).join(" "), child: { id: kids[0].id, key: "", name: names[0], state: kids[0].state, prompt: "" }, time: en.sent_at ?? null };
+  const names = kids.map(kid => childRow(sessions, kid.id)?.title || kid.name).join(", ");
+  const held = reportsRead.get(en);
+  if (held && held.text === en.text && held.turn === t.key && held.names === names) return held.step;
+  const step: Step | null = !kids.length ? null : { ...BARE, at: t.user, turn: t.key, kind: "report", text: names, target: kids.map(kid => kid.id).join(" "), child: { id: kids[0].id, key: "", name: names.split(", ")[0], state: kids[0].state, prompt: "" }, time: en.sent_at ?? null };
+  reportsRead.set(en, { text: en.text, turn: t.key, names, step });
+  return step;
 }
 
-/// The session's activity log, kept while the steps it is made of stay the same ones.
-const heldLogs = new Map<string, { steps: Step[]; log: ActivityLog }>();
-
-function sessionLog(p: AgentPage, turns: Turn[], session: string) {
-  const steps = turns.flatMap(t => [reportStep(p, t), ...t.steps.map(at => managerStep(p, at, t.key))].filter((step): step is Step => !!step));
-  const held = heldLogs.get(session);
-  if (held && held.steps.length === steps.length && held.steps.every((step, i) => step === steps[i])) return held.log;
-  const log = activityLog(steps);
-  heldLogs.delete(session);
-  heldLogs.set(session, { steps, log });
-  for (const old of heldLogs.keys()) { if (heldLogs.size <= KEPT_ROWS) break; heldLogs.delete(old); }
-  return log;
+function managerLog(p: AgentPage, turns: Turn[], session: string) {
+  return sessionLog(session, turns.flatMap(t => [reportStep(p, t), ...t.steps.map(at => managerStep(p, at, t.key))].filter((step): step is Step => !!step)));
 }
 
 /// The lines last drawn for a session, so a line is new only when a later draw adds it.
@@ -860,24 +857,43 @@ function newLines(log: ActivityLog, session: string) {
 
 interface ManagerView { log: ActivityLog; base: string | null; fresh: ReadonlySet<string>; runs: ReadonlySet<number> }
 
-/// A manager's turn as activity rows: its lines when open, or the lanes that run past it folded,
-/// then what it answered. Null for a turn with nothing for the log to show.
+/// A manager's turn as activity rows: its lines when open, then what it answered. Null for a turn
+/// with no calls and no report, which keeps its usual rows.
 function managerRows(p: AgentPage, t: Turn, open: boolean, view: ManagerView) {
   const mine = view.log.items.filter(item => item.turn === t.key);
   const worked = t.steps.some(at => p.entries[at - p.earlier].kind === "tool");
   if (!worked && !mine.some(item => item.kind === "line" && item.id.startsWith("report:"))) return null;
-  const shown = !worked || open;
-  const rails = railsOf(view.log, t.key);
-  const lines: TranscriptRow[] = shown ? mine.flatMap((item): TranscriptRow[] => {
-    if (item.kind === "phase") return [{ kind: "phase", id: `phase:${item.at}`, text: item.text, slots: item.slots, cols: view.log.cols }];
-    if (item.kind === "note") return rowsOf(p, [item.at]);
-    const on = view.runs.has(item.at), en = p.entries[item.at - p.earlier];
+  const cols = view.log.cols;
+  const lines: TranscriptRow[] = !worked || open ? mine.flatMap((item): TranscriptRow[] => {
+    if (item.kind === "phase") return [{ kind: "phase", id: `phase:${item.at}`, text: item.text, slots: item.slots, cols }];
+    if (item.kind === "note") return rowsOf(p, [item.at]).map(row => railed(row, item.slots, cols));
+    const on = item.ats.length > 0 && view.runs.has(item.at), en = p.entries[item.at - p.earlier];
     const html = item.say && en?.kind === "agent" ? answerHtml(linkedReply(en.html ?? `<p>${esc(en.text)}</p>`)) : null;
-    return [{ kind: "outcome", id: item.id, line: item, cols: view.log.cols, open: on, fresh: view.fresh.has(item.id), html: item.say ? html : null, commitBase: view.base, tools: on ? item.ats.flatMap(at => toolRows(p.entries[at - p.earlier], at)) : [] }];
-  }) : rails.length ? [{ kind: "phase", id: `rails:${t.key}`, text: "", slots: rails, cols: view.log.cols }] : [];
+    return [{ kind: "outcome", id: item.id, line: item, cols, open: on, fresh: view.fresh.has(item.id), html, commitBase: view.base, tools: on ? item.ats.flatMap(at => toolRows(p.entries[at - p.earlier], at)) : [] }];
+  }) : [];
   const stats = turnStats(view.log, t.key);
   const text = [plural(stats.steps, "step", "steps"), stats.agents ? plural(stats.agents, "agent", "agents") : "", stats.added || stats.removed ? `+${stats.added} -${stats.removed}` : ""].filter(Boolean).join(" · ");
   return { rows: [...lines, ...rowsOf(p, t.answer)], stats: text, foldable: worked };
+}
+
+/// A row with the lanes that run past it in its margin.
+function railed(row: TranscriptRow, slots: Slot[], cols: number): TranscriptRow {
+  const id = row.kind === "reply" || row.kind === "prompt" ? row.row : row.id;
+  return { kind: "railed", id: `${row.kind}:${id}`, slots, cols, row };
+}
+
+/// The rows of a manager's turn that no line draws (its message, heading, answer, live line) with
+/// the lanes that cross the turn beside them, so a lane runs unbroken through it.
+function withLanes(rows: TranscriptRow[], view: ManagerView, turn: number) {
+  const gaps = gapsOf(view.log, turn), before = crossing(view.log, gaps.before), after = crossing(view.log, gaps.after);
+  let past = false;
+  return rows.map(row => {
+    if (row.kind === "outcome" || row.kind === "phase" || row.kind === "railed") return row;
+    const slots = past ? after : before;
+    if (row.kind === "heading" || row.kind === "prompt" || row.kind === "context") return slots.length ? railed(row, slots, view.log.cols) : row;
+    past = true;
+    return after.length ? railed(row, after, view.log.cols) : row;
+  });
 }
 
 const toolParts = (en: AgentEntry) => toolRead(en)?.parts ?? null;
@@ -898,7 +914,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
   const turns = splitTurns(p.entries, p.earlier), lastTurn = turns.at(-1);
   const manager = managerSession(s);
   const base = manager ? forgeLinks(projectOf(s, state.home?.projects ?? [])?.url, null)[0]?.url ?? null : null;
-  const mlog = manager ? sessionLog(p, turns, sessionId) : null;
+  const mlog = manager ? managerLog(p, turns, sessionId) : null;
   const rows = (at: number) => entryRows(p.entries[at - p.earlier], at);
   const entry = (at: number) => p.entries[at - p.earlier];
   const prompt = (t: Turn) => { const said = t.user == null ? null : entry(t.user); return said?.kind === "user" && said.text.trim() ? said.text.trim() : null; };
@@ -950,7 +966,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
       const item = entry(t.user);
       return item.kind === "user" && !answeredQuestions(item.text) ? userRows(item, t.user) : rows(t.user);
     };
-    if (!running && !t.steps.length && !t.answer.length) return user;
+    if (!running && !t.steps.length && !t.answer.length) return view ? () => withLanes(user(), view, t.key) : user;
     const { start, end } = span({
       first: p.earlier === 0 && t.key === 0, last, running,
       seenStart: m.starts.get(t.key), seenEnd: m.ends.get(t.key),
@@ -1004,7 +1020,8 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
       // A compaction the node started after the reply says so instead.
       const wait = state === "working" && t.answer.length && status !== COMPACTING ? waitLine(backgroundWork(p)) : null;
       const live: ActivityRow | null = !running ? null : wait ? { kind: "waiting", id: String(t.key), line: wait } : { kind: "live", id: String(t.key), state, thinking, start: start ?? null, doing: liveDoing };
-      return [...user(), ...(head ? [head] : []), ...work, ...(live ? [live] : [])];
+      const all = [...user(), ...(head ? [head] : []), ...work, ...(live ? [live] : [])];
+      return view ? withLanes(all, view, t.key) : all;
     };
   }
 }

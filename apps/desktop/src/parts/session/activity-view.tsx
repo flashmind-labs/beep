@@ -81,7 +81,7 @@ export function ActivityView({ row }: { row: ActivityRow }) {
 
 /// The lanes in a line's margin: a rail for each agent running beside the manager. A curve joins
 /// the manager's rail to a lane where it forks or joins.
-function Rails({ slots, cols }: { slots: Slot[]; cols: number }) {
+export function Rails({ slots, cols }: { slots: Slot[]; cols: number }) {
   return <span className="mrails" style={{ width: `${cols * 12 + 2}px` }}>{slots.map(slot => <i key={slot.col} className={`rl c${slot.color}${slot.top ? " top" : ""}${slot.bot ? " bot" : ""}${slot.curve ? ` ${slot.curve}` : ""}`} style={{ left: `${slot.col * 12 + 5}px` }}>{slot.curve && <s style={{ left: `${-slot.col * 12}px`, width: `${slot.col * 12 + 1.5}px` }} />}{slot.dot && <b />}</i>)}</span>;
 }
 
@@ -91,8 +91,8 @@ function BitView({ bit, commitBase }: { bit: Bit; commitBase: string | null }) {
     case "child": return <button className="mchip" data-kid={bit.id} data-key={bit.key} title={`Open ${bit.name}`}><SubIcon />{bit.name}</button>;
     case "commit": return commitBase ? <a className="mchip" href={`${commitBase}/commit/${bit.hash}`} title="Open the commit"><Icon name="branch" size={12} />{bit.hash.slice(0, 9)}</a> : <span className="mchip"><Icon name="branch" size={12} />{bit.hash.slice(0, 9)}</span>;
     case "pr": case "issue": return <a className="mchip" href={bit.url} title={`Open ${bit.kind === "pr" ? "pull request" : "issue"} #${bit.number}`}>#{bit.number}</a>;
-    case "add": return <span className="pl">+{bit.n}</span>;
-    case "del": return <span className="mi">-{bit.n}</span>;
+    case "add": return <span className="madd">+{bit.n}</span>;
+    case "del": return <span className="mdel">-{bit.n}</span>;
     case "badge": return <span className={`mbadge ${bit.tone}`}>{bit.text}</span>;
   }
 }
@@ -101,8 +101,8 @@ function BitView({ bit, commitBase }: { bit: Bit; commitBase: string | null }) {
 function Outcome({ row }: { row: Extract<ActivityRow, { kind: "outcome" }> }) {
   const { line } = row, calls = line.ats.length;
   const cls = `mrow${row.open ? " open" : ""}${row.fresh ? " new" : ""}${line.failed ? " failed" : ""}${line.who ? ` lane c${line.color}` : ""}`;
-  if (row.html !== null) return <div className={`${cls} msay`} data-row={line.at}><Rails slots={line.slots} cols={row.cols} /><div className="tx md" dangerouslySetInnerHTML={{ __html: row.html }} /></div>;
-  return <div className={cls} data-row={line.at}>
+  if (row.html !== null) return <div className={`${cls} msay`} data-row={line.id}><Rails slots={line.slots} cols={row.cols} /><div className="tx md" dangerouslySetInnerHTML={{ __html: row.html }} /></div>;
+  return <div className={cls} data-row={calls ? line.at : line.id}>
     <Rails slots={line.slots} cols={row.cols} />
     <div className="ml">{line.who && <b className="mw">{line.who}</b>}<span className={line.who ? "mv" : "mm"}>{line.text}</span>{line.bits.map((bit, index) => <BitView key={index} bit={bit} commitBase={row.commitBase} />)}
       {calls > 0 && <button className="mn" data-run={line.at} aria-expanded={row.open}>{calls > 1 ? `${calls} steps` : "Step"}<Icon name="chev" /></button>}</div>

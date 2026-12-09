@@ -1,5 +1,7 @@
 // The open session's head and key hints: its title, folder, usage and the
 // editors that open its folder.
+import { isManagerChat } from "../../stores/agents/assistant-state.ts";
+import { state } from "../../stores/center/state.ts";
 import { agentMessage, setSessionEditors, updateSessionHints } from "../../stores/agents/session-frame-state.ts";
 import { updateSessionHead } from "./session-frame.tsx";
 import { PANE } from "../../stores/bar/core.ts";
@@ -45,7 +47,7 @@ export function agentHints() {
 export function redrawAgentHints() {
   const input = agentMessage.current, s = AG.page?.session;
   const next = s ? continuePicks.get(s.id) : undefined;
-  const name = s ? agentKind(next?.agent ?? s.agent).name : "";
+  const name = s ? (isManagerChat(s, state.home?.projects ?? []) ? "the manager" : agentKind(next?.agent ?? s.agent).name) : "";
   const placeholder = !s ? null : AG.att.length ? "Add a message (optional)" : next || s.status === "ended" ? `Message ${name} to continue` : `Message ${name}`;
   // Each delta redraws the hints; an unchanged write would still invalidate style.
   if (input && placeholder !== null && input.placeholder !== placeholder) input.placeholder = placeholder;

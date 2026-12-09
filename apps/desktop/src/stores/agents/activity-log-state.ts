@@ -84,6 +84,9 @@ export interface ActivityLog {
   spans: Span[];
   /// The columns the margin needs.
   cols: number;
+  /// Each turn's first and last item, and the turns that have items, in order.
+  turns: Map<number, { first: number; last: number }>;
+  order: number[];
 }
 
 /// A manager's words this short, between two calls, head the work after them.
@@ -230,17 +233,23 @@ function finish(
   mentions: Map<string, number[]>,
 ): ActivityLog {
   const last = items.length - 1;
+  const turns = new Map<number, { first: number; last: number }>(), order: number[] = [];
+  items.forEach((item, i) => {
+    const t = turns.get(item.turn);
+    if (t) t.last = i;
+    else { turns.set(item.turn, { first: i, last: i }); order.push(item.turn); }
+  });
   // Each lane joins on the line of the first later step that names its agent: its report, in a
   // later turn too. One whose agent is done and never named joins at the end of its own turn; one
   // still working stays open to the newest line.
   const spans: Span[] = lanes.map(([, info]) => {
-    const hits = info.session ? mentions.get(info.session)?.find(i => i > info.from) : undefined;
+    const hits = info.session ? mentions.get(info.session)?.find(i => i > info.from && reports(steps[i], info.session)) : undefined;
     const joined = hits == null ? undefined : itemAt.get(steps[hits].at);
     let to = joined != null && joined > info.fork ? joined : -1;
     let open = false;
 
     if (to < 0) {
-      if (info.ended) to = items.map(it => it.turn).lastIndexOf(info.turn);
+      if (info.ended) to = turns.get(info.turn)?.last ?? last;
       else { to = last; open = true; }
     }
 
@@ -268,22 +277,31 @@ function finish(
     item.slots = slots;
   });
 
-  return { items, spans, cols: Math.max(1, ...spans.map(s => s.col + 1)) };
+  return { items, spans, cols: Math.max(1, ...spans.map(s => s.col + 1)), turns, order };
 }
 
-/// The lanes that run through a folded turn, as the margin of a row under its heading: none when
-/// no agent is out while it passes.
-export function railsOf(log: ActivityLog, turn: number): Slot[] {
-  const from = log.items.findIndex(it => it.turn === turn), to = log.items.map(it => it.turn).lastIndexOf(turn);
-  if (from < 0) return [];
-  const through = log.spans.filter(s => s.from <= to && (s.open || s.to >= from) && !(s.from >= from && s.to <= to && !s.open));
+/// The gaps in the items a turn stands between: before its first item and after its last, or
+/// both where the next item would go when it has none.
+export function gapsOf(log: ActivityLog, turn: number) {
+  const own = log.turns.get(turn);
+  if (own) return { before: own.first, after: own.last + 1 };
+  const next = log.order.find(t => t > turn);
+  const at = next === undefined ? log.items.length : log.turns.get(next)!.first;
+  return { before: at, after: at };
+}
+
+/// The margin of a row that sits in the gap before item `gap`: the manager's rail and each lane
+/// that runs on both sides of the gap. Empty when no agent is out there.
+export function crossing(log: ActivityLog, gap: number): Slot[] {
+  const through = log.spans.filter(s => s.from < gap && (s.open || s.to >= gap));
   if (!through.length) return [];
-  return [{ col: 0, color: 0, top: true, bot: true, dot: false, curve: null }, ...through.map((s): Slot => ({ col: s.col, color: s.color, top: s.from < from, bot: s.open || s.to > to, dot: false, curve: null }))];
+  return [{ col: 0, color: 0, top: true, bot: true, dot: false, curve: null }, ...through.map((s): Slot => ({ col: s.col, color: s.color, top: true, bot: true, dot: false, curve: null }))];
 }
 
 /// What a turn did, for its fold line.
 export function turnStats(log: ActivityLog, turn: number) {
-  const lines = log.items.filter((it): it is Line => it.kind === "line" && it.turn === turn);
+  const own = log.turns.get(turn);
+  const lines = own ? log.items.slice(own.first, own.last + 1).filter((it): it is Line => it.kind === "line") : [];
   const bits = lines.flatMap(l => l.bits);
   const sum = (kind: "add" | "del") => bits.reduce((n, b) => n + (b.kind === kind ? b.n : 0), 0);
   return { steps: lines.reduce((n, l) => n + l.ats.length, 0), agents: lines.filter(l => l.agent).length, added: sum("add"), removed: sum("del") };
@@ -409,6 +427,14 @@ function isPhase(text: string) {
 }
 
 const sessionOf = (id: string) => { const session = id.split("@")[0]; return session.length >= 4 ? session : undefined; };
+/// Whether a step is where an agent's work comes back: its report, or a call on it whose result
+/// shows it done. A call that only names it (its status while it works, a message to it) is not.
+const FINISHED = /\b(?:idle|ended|finished)\b/i;
+function reports(step: Step, session: string | undefined) {
+  if (step.kind === "report") return true;
+  return !!session && step.status === "completed" && FINISHED.test(step.output) && !/\bworking\b/i.test(step.output);
+}
+
 const laneColor = (lane: number) => 1 + ((lane - 1) % LANE_COLORS);
 const firstLine = (text: string) => text.trim().split("\n")[0];
 const clip = (text: string, n: number) => text.length > n ? `${text.slice(0, n - 1)}...` : text;
@@ -422,4 +448,18 @@ function commonDir(paths: string[]) {
   let n = dirs[0].length;
   for (const d of dirs) { let i = 0; while (i < n && i < d.length && d[i] === dirs[0][i]) i++; n = i; }
   return dirs[0].slice(0, n).filter(Boolean).slice(-2).join("/");
+}
+
+const HELD = 12;
+const held = new Map<string, { steps: readonly Step[]; log: ActivityLog }>();
+
+/// A session's log, the same object again while the steps are the same ones.
+export function sessionLog(session: string, steps: readonly Step[]): ActivityLog {
+  const was = held.get(session);
+  if (was && was.steps.length === steps.length && was.steps.every((step, i) => step === steps[i])) return was.log;
+  const log = activityLog(steps);
+  held.delete(session);
+  held.set(session, { steps, log });
+  for (const old of held.keys()) { if (held.size <= HELD) break; held.delete(old); }
+  return log;
 }

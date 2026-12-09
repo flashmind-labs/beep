@@ -753,18 +753,18 @@ body:not(.mobile) .mphase { padding: 10px 0 2px; font: 11px var(--mono); font-va
 body:not(.mobile) .mphase:not(:has(.mt)) { padding: 0; min-height: 8px }
 @keyframes mrow-in { from { opacity: 0; transform: translateY(4px) } }
 body:not(.mobile) .mrails { position: relative; align-self: stretch; flex: none }
-body:not(.mobile) .mrails .rl { position: absolute; top: 0; bottom: 0; width: 1.5px; color: var(--lc, var(--accent)) }
+body:not(.mobile) .mrails .rl { position: absolute; top: 0; bottom: 0; width: 2px; color: var(--lc, var(--accent)) }
 body:not(.mobile) .c0 { --lc: var(--accent) } body:not(.mobile) .c1 { --lc: var(--warn) } body:not(.mobile) .c2 { --lc: var(--link) } body:not(.mobile) .c3 { --lc: var(--ok) } body:not(.mobile) .c4 { --lc: var(--hot, var(--warn)) } body:not(.mobile) .c5 { --lc: color-mix(in srgb, var(--accent) 50%, var(--fg)) }
-body:not(.mobile) .rl::before, body:not(.mobile) .rl::after { content: ""; position: absolute; left: 0; width: 100%; background: currentColor; opacity: .55 }
+body:not(.mobile) .rl::before, body:not(.mobile) .rl::after { content: ""; position: absolute; left: 0; width: 100%; background: currentColor }
 body:not(.mobile) .rl.top::before { top: 0; height: 13px }
 body:not(.mobile) .rl.bot::after { top: 13px; bottom: 0 }
-body:not(.mobile) .rl s { position: absolute; box-sizing: border-box; height: 10px; border: solid currentColor; opacity: .55 }
-body:not(.mobile) .rl.fork s { top: 13px; border-width: 1.5px 1.5px 0 0; border-top-right-radius: 8px }
+body:not(.mobile) .rl s { position: absolute; box-sizing: border-box; height: 10px; border: solid currentColor }
+body:not(.mobile) .rl.fork s { top: 13px; border-width: 2px 2px 0 0; border-top-right-radius: 8px }
 body:not(.mobile) .rl.fork::after { top: 23px }
-body:not(.mobile) .rl.join s { top: 3px; border-width: 0 1.5px 1.5px 0; border-bottom-right-radius: 8px }
+body:not(.mobile) .rl.join s { top: 3px; border-width: 0 2px 2px 0; border-bottom-right-radius: 8px }
 body:not(.mobile) .rl.join::before { height: 3px }
 body:not(.mobile) .rl.join::after { display: none }
-body:not(.mobile) .rl b { position: absolute; left: -2.25px; top: 10.5px; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
+body:not(.mobile) .rl b { position: absolute; left: -2.5px; top: 10px; width: 7px; height: 7px; border-radius: 50%; background: currentColor }
 body:not(.mobile) .mrow.failed .rl b { background: var(--err) }
 body:not(.mobile) .ml { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0 }
 body:not(.mobile) .msay .tx { grid-column: 2 / -1; min-width: 0; color: var(--fg) }
@@ -775,7 +775,8 @@ body:not(.mobile) .mchip { all: unset; cursor: default; box-sizing: border-box; 
 body:not(.mobile) .mchip:active { scale: .97 }
 body:not(.mobile) .mchip:focus-visible, body:not(.mobile) .mn:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px }
 body:not(.mobile) .mchip .ki { display: inline-flex; opacity: .8 }
-body:not(.mobile) .ml .pl { color: var(--ok); font: 11.5px var(--mono) } body:not(.mobile) .ml .mi { color: var(--err); font: 11.5px var(--mono) }
+body:not(.mobile) .madd { color: var(--ok); font: 11.5px/20px var(--mono) } body:not(.mobile) .mdel { color: var(--err); font: 11.5px/20px var(--mono) }
+body:not(.mobile) .mgut { display: flex; column-gap: 8px } body:not(.mobile) .mgut > .mbody { flex: 1; min-width: 0 }
 body:not(.mobile) .mbadge { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: var(--radius-sm); font: 11.5px var(--mono); color: var(--muted); background: var(--ctl-fill-hi) }
 body:not(.mobile) .mbadge.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent) }
 body:not(.mobile) .mbadge.err { color: var(--err); background: color-mix(in srgb, var(--err) 14%, transparent) }

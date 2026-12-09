@@ -35,6 +35,11 @@ export function inPlaces(row: Pick<AgentSession, "machine_id" | "cwd">, places: 
   return places.some(place => place.machine === row.machine_id && bare(place.cwd) === bare(row.cwd));
 }
 
+/// Whether a session is a project manager's chat: the assistant, working in exactly a project's folder.
+export function isManagerChat(session: { assistant?: boolean; reviewer?: boolean; machine_id: string; cwd: string }, projects: readonly { machine_id: string; folder: string }[]): boolean {
+  return isAssistant({ assistant: !!session.assistant, reviewer: !!session.reviewer }) && inPlaces(session, projects.map(project => ({ machine: project.machine_id, cwd: project.folder })));
+}
+
 /// A project's manager: its newest running assistant session working in one of its folders.
 /// A start its machine has not named is one only while it starts: a failed one lists as idle.
 export function projectManager(rows: readonly AgentSession[], places: readonly Place[]): AgentSession | null {

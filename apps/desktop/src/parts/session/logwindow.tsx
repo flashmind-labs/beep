@@ -14,8 +14,12 @@ import { frameResize } from "../../ui/dom.ts";
 import { endOf, guess, shiftAbove, spacer, windowOf, type Resized } from "../../stores/agents/logwindow-state.ts";
 import { keptScrollTop, markPlace, pinWait } from "../../stores/agents/logscroll.ts";
 import type { ChatBody } from "../../ui/turn.ts";
+import type { Slot } from "../../stores/agents/activity-log-state.ts";
 
-export type TranscriptRow = TurnHeading | BlockedRow | ReplyRow | PromptRow | ContextRow | ActivityRow;
+/// A row with the lanes of a project manager's agents that run past it in its margin.
+export interface RailedRow { kind: "railed"; id: string; slots: Slot[]; cols: number; row: TranscriptRow }
+
+export type TranscriptRow = TurnHeading | BlockedRow | ReplyRow | PromptRow | ContextRow | ActivityRow | RailedRow;
 
 /// One turn of the log: a key that stays while the turn does, and its
 /// rows, worked out only when it is drawn.

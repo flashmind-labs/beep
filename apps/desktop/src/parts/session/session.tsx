@@ -1,6 +1,8 @@
 // One coding agent session in the bar: opening it, drawing its frame and
 // reading it while it shows. Following it is in session-follow.ts, its head
 // in session-head.ts and what a click in it does in session-click.ts.
+import { isManagerChat } from "../../stores/agents/assistant-state.ts";
+import { state } from "../../stores/center/state.ts";
 import { clearTransientComposerUi, disposeQueue } from "./composer-ui.tsx";
 import { SessionField, SessionHead } from "./session-frame.tsx";
 import { agentMessage, sessionBody, showSessionFrame } from "../../stores/agents/session-frame-state.ts";
@@ -190,7 +192,7 @@ export function drawAgentFrame(inPlace = false, kept: ChatBody | null = null) {
     await retitleOpen({ ...openOf(s), title: title || null });
   };
   const head = <SessionHead agent={s.agent} {...headText(s)} openProject={project?.open ?? null} windowProps={project ? projectWindowProps(project.name) : null} cwd={s.cwd} machine={s.machine_name} machineId={s.machine_id} session={s.id} usage={page.usage ? sessionUsage(page.usage) : null} moveKey={agentKey(s)} saveTitle={starting ? null : saveTitle} />;
-  const field = <SessionField mode={mode} name={k.name} banner={banner} moveKey={agentKey(s)} machine={s.machine_id} session={s.id} continueHere={continueHere} attach={agentDrop} draft={conversationKey(s)} removeLast={removeLastAttachment} send={submitAgentMessage} stop={() => void interruptAgent()} openParent={openParent} retry={starting && s.status !== "starting" ? () => void retryStart() : null} cancel={() => void closeOpenSession()} />;
+  const field = <SessionField mode={mode} name={isManagerChat(s, state.home?.projects ?? []) ? "the manager" : k.name} banner={banner} moveKey={agentKey(s)} machine={s.machine_id} session={s.id} continueHere={continueHere} attach={agentDrop} draft={conversationKey(s)} removeLast={removeLastAttachment} send={submitAgentMessage} stop={() => void interruptAgent()} openParent={openParent} retry={starting && s.status !== "starting" ? () => void retryStart() : null} cancel={() => void closeOpenSession()} />;
   keepLog(sessionKey(s), b, page);
   showSessionFrame({ head, field, body: b, hints: agentHints() }, inPlace, disposeQueue);
   clearTransientComposerUi();

@@ -8,7 +8,7 @@ import { Icon } from "../../ui/icons.tsx";
 import type { DrawnTurn, KeyedRow, LogWindow, TranscriptRow } from "./logwindow.tsx";
 import { AgentTurnHeading } from "./turn-heading-view.tsx";
 import { AgentContext, AgentError, AgentPrompt, AgentReply } from "./reply-view.tsx";
-import { ActivityView } from "./activity-view.tsx";
+import { ActivityView, Rails } from "./activity-view.tsx";
 import { questionRef } from "./mode-view.tsx";
 
 export interface LogShell {
@@ -90,6 +90,7 @@ function TranscriptRowView({ row }: { row: TranscriptRow }) {
     case "reply": return <AgentReply reply={row} />;
     case "prompt": return <AgentPrompt prompt={row} />;
     case "context": return <AgentContext row={row} />;
+    case "railed": return <div className="mgut"><Rails slots={row.slots} cols={row.cols} /><div className="mbody"><TranscriptRowView row={row.row} /></div></div>;
     default: return <ActivityView row={row} />;
   }
 }

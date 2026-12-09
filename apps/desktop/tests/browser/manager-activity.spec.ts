@@ -45,7 +45,8 @@ test("a manager's turns fold to a summary line and open to an activity log with 
   await expect(head).toContainText("1 agent");
   await expect(head).toContainText("+4 -1");
   // The agent is still out, so its lane runs past the folded turn and joins at its report.
-  await expect(page.locator(".mphase:not(:has(.mt)) .rl")).toHaveCount(2);
+  await expect(page.locator(".mgut .rl").first()).toBeVisible();
+  await expect(page.locator("#agmsg")).toHaveAttribute("placeholder", "Message the manager");
 
   await head.click();
   await expect(page.locator(".mphase")).toHaveText("Investigate");
