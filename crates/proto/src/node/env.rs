@@ -290,4 +290,7 @@ pub struct Login {
     /// Who it is signed in as, when it says.
     #[serde(default)]
     pub account: Option<String>,
+    /// Signed in by an API key the user shared with every machine, not by the tool's own login.
+    #[serde(default)]
+    pub shared: bool,
 }

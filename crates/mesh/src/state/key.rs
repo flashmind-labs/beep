@@ -13,6 +13,8 @@ pub enum Key {
     Pin(String),
     Credential(String),
     Harness(String),
+    /// An API key the user removed, by the SHA-256 of its secret: `credential-skip/<hex>`.
+    CredentialSkip(String),
     Flsh,
     /// Whether coding agent skills sync across the mesh: `skills/sync`.
     SkillSync,
@@ -77,6 +79,7 @@ impl fmt::Display for Key {
             Key::Pin(n) => write!(f, "pin/{n}"),
             Key::Credential(n) => write!(f, "credential/{n}"),
             Key::Harness(n) => write!(f, "harness/{n}"),
+            Key::CredentialSkip(n) => write!(f, "credential-skip/{n}"),
             Key::Flsh => f.write_str("flsh"),
             Key::SkillSync => f.write_str("skills/sync"),
             Key::ProjectSync => f.write_str("settings/project-sync"),
@@ -162,6 +165,7 @@ impl FromStr for Key {
             "pin" => Ok(Key::Pin(name)),
             "credential" => Ok(Key::Credential(name)),
             "harness" => Ok(Key::Harness(name)),
+            "credential-skip" => Ok(Key::CredentialSkip(name)),
             "instructions" => Ok(Key::InstructionVersion(name)),
             "terminal" => Ok(Key::Terminal(name)),
             "session-move" => Ok(Key::SessionMove(Into::<SessionId>::into(name))),

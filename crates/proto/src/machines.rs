@@ -292,6 +292,9 @@ wire_structs! {
         pub tool: String,
         pub signed_in: bool,
         pub account: Option<String>,
+        /// Signed in by an API key shared with every machine.
+        #[serde(default)]
+        pub shared: bool,
     }
 }
 

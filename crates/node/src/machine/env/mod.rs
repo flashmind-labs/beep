@@ -106,16 +106,15 @@ async fn probe_machine() -> EnvReport {
         logins.push(login("codex", &program, &["login", "status"], |_| None, |_| None).await);
     }
     if let Some(program) = at("opencode") {
-        logins.push(
-            login(
-                "opencode",
-                &program,
-                &["auth", "list"],
-                opencode_logged_in,
-                |_| None,
-            )
-            .await,
-        );
+        let opencode = login(
+            "opencode",
+            &program,
+            &["auth", "list"],
+            opencode_logged_in,
+            |_| None,
+        )
+        .await;
+        logins.push(or_shared_key(opencode));
     }
     // It has no status command: listing its models fails when signed out.
     if let Some(program) = at("agy") {
@@ -124,7 +123,7 @@ async fn probe_machine() -> EnvReport {
     // Signed in when its sign-in file is there; never read.
     if at("pi").is_some() {
         let file = has_file(home.as_deref(), ".pi/agent/auth.json").await;
-        logins.push(stored("pi", file));
+        logins.push(or_shared_key(stored("pi", file)));
     }
     if let Some(program) = at("gh") {
         logins.push(login("gh", &program, &["auth", "status"], |_| None, gh_account).await);
@@ -236,6 +235,7 @@ async fn login(
         tool: tool.into(),
         signed_in,
         account: signed_in.then(|| account(&text)).flatten(),
+        shared: false,
     }
 }
 
@@ -245,7 +245,18 @@ fn stored(tool: &str, signed_in: bool) -> Login {
         tool: tool.into(),
         signed_in,
         account: None,
+        shared: false,
     }
+}
+
+/// `login` signed in by the API key the user shared, when it is not signed in itself.
+fn or_shared_key(mut login: Login) -> Login {
+    if !login.signed_in && spawn_env::has_api_key() {
+        login.signed_in = true;
+        login.shared = true;
+    }
+
+    login
 }
 
 /// Whether `path` under `home` is a file with more than an empty JSON

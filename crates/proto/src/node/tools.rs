@@ -3,7 +3,7 @@
 //! reaching the machine it names over the mesh, and answers with a `Reply`.
 
 use crate::{
-    SessionId,
+    ApiKey, SecretText, SessionId,
     team::{Card, ForgeLogin, TeamRecord, TeamRepo},
 };
 use iroh::{EndpointAddr, EndpointId};
@@ -127,6 +127,9 @@ pub enum Tool {
     /// `StartAgent` with a `worktree` in its order. A node from before
     /// reads it as `Unknown` and refuses it before it starts anything.
     StartAgentWorktree,
+    /// A node hands the API keys its coding agents signed in with to a desktop, which saves the
+    /// ones the mesh lacks: `ImportKeysArgs`. Between a node and a desktop only.
+    ImportKeys,
     /// A tool a newer node calls that this one does not know.
     #[serde(other)]
     Unknown,
@@ -241,6 +244,21 @@ pub struct TeamJoinArgs {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TeamRosterArgs {
     pub record: TeamRecord,
+}
+
+/// `Tool::ImportKeys`'s arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportKeysArgs {
+    pub keys: Vec<FoundKey>,
+}
+
+/// An API key a coding agent on a node is signed in with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundKey {
+    pub provider: ApiKey,
+    pub secret: SecretText,
+    /// The agent that holds it: `pi` or `opencode`.
+    pub agent: String,
 }
 
 /// `Tool::TeamInvite`'s arguments.

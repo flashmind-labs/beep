@@ -419,6 +419,8 @@ impl Provision {
         );
         spawn_env::set_accounts(agents);
         spawn_env::set_vars(env);
+        // A shared API key can change what the Sign-ins row says.
+        crate::machine::env::changed();
         *lock(&self.forgejo) = forgejo;
         self.configure_teacli().await;
     }

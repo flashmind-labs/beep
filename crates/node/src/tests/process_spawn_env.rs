@@ -104,3 +104,36 @@ async fn a_named_account_replaces_the_default_token() {
     assert!(held);
     assert!(!codex_held);
 }
+
+fn has(scope: &Scope, name: &str) -> bool {
+    vars(scope).iter().any(|(var, _)| var == name)
+}
+
+#[tokio::test]
+async fn pi_gets_provider_keys_and_claude_does_not() {
+    let _env = TEST_LOCK.lock().await;
+    set_vars(vec![
+        EnvSecret {
+            name: "OPENROUTER_API_KEY".into(),
+            value: SecretText::new("sk-or"),
+        },
+        EnvSecret {
+            name: "UNRELATED".into(),
+            value: SecretText::new("x"),
+        },
+    ]);
+    let keyed = Scope::for_agent("pi", None);
+    let claude = Scope::for_agent("claude", None);
+    let held = has_api_key();
+    let results = (
+        has(&keyed, "OPENROUTER_API_KEY"),
+        has(&keyed, "UNRELATED"),
+        has(&claude, "OPENROUTER_API_KEY"),
+        has(&Scope::Agent(None), "OPENROUTER_API_KEY"),
+        has(&Scope::Probe, "OPENROUTER_API_KEY"),
+    );
+    set_vars(Vec::new());
+    assert_eq!(keyed, Scope::Keyed);
+    assert!(held);
+    assert_eq!(results, (true, false, false, false, false));
+}

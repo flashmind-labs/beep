@@ -106,6 +106,7 @@ fn keys_keep_their_released_wire_names() {
         ("temporary/abc", Key::Temporary("abc".into())),
         ("observer/abc", Key::Observer("abc".into())),
         ("notice-read/abc", Key::NoticeRead("abc".into())),
+        ("credential-skip/ab12", Key::CredentialSkip("ab12".into())),
         (
             "skill-library/firecrawl",
             Key::SkillLibrary("firecrawl".into()),

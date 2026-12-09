@@ -4,7 +4,7 @@
 
 use crate::{read_lock, write_lock};
 use beep_proto::{
-    AccountName, AgentAccount, GITHUB_ENV_VAR, SecretText,
+    AccountName, AgentAccount, AgentSlug, ApiKey, GITHUB_ENV_VAR, SecretText,
     node::{AgentLogin, EnvSecret},
 };
 use std::{
@@ -14,6 +14,7 @@ use std::{
     str::FromStr,
     sync::{LazyLock, RwLock},
 };
+use strum::VariantArray;
 use tokio::{process::Command, sync::watch};
 
 /// Which credentials a process gets.
@@ -32,12 +33,22 @@ pub(crate) enum Scope {
     /// Every credential the user gave to their machines: exec, background
     /// tasks and terminals, where the user runs their own commands.
     Shell,
+    /// The GitHub token and the API keys of model providers, for agents that read their keys
+    /// from the environment and fall back to it when not signed in themselves.
+    Keyed,
 }
 
 impl Scope {
     /// What the agent called `name` gets, signed in as `account` when one
     /// is named and the agent keeps accounts.
     pub(crate) fn for_agent(name: &str, account: Option<&AccountName>) -> Self {
+        if [AgentSlug::PI, AgentSlug::OPENCODE, AgentSlug::FLSH]
+            .iter()
+            .any(|slug| slug.as_ref() == name)
+        {
+            return Self::Keyed;
+        }
+
         let agent = AgentAccount::from_str(name).ok();
 
         match (agent, account) {
@@ -54,6 +65,7 @@ impl Scope {
             }
             Self::Account(..) => var.name == GITHUB_ENV_VAR,
             Self::Shell => true,
+            Self::Keyed => var.name == GITHUB_ENV_VAR || is_api_key(&var.name),
         }
     }
 
@@ -170,6 +182,15 @@ pub(crate) fn vars(scope: &Scope) -> Vec<(OsString, OsString)> {
                 }),
         )
         .collect()
+}
+
+fn is_api_key(name: &str) -> bool {
+    ApiKey::VARIANTS.iter().any(|key| key.env_var() == name)
+}
+
+/// Whether the user gave this node an API key of a model provider.
+pub(crate) fn has_api_key() -> bool {
+    read_lock(&SPAWN_ENV).vars.iter().any(|var| is_api_key(&var.name))
 }
 
 /// The credential named `name` that processes get, if the user gave one.

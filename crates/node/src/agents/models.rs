@@ -235,7 +235,7 @@ async fn flsh(kind: &AgentKind) -> ModelList {
 /// What `flsh models` prints: one `provider:model` per line.
 async fn flsh_models(kind: &AgentKind) -> Result<Vec<ModelOption>> {
     let mut process = command(&kind.program);
-    spawn_env::apply(&mut process, Scope::Agent(None));
+    spawn_env::apply(&mut process, Scope::for_agent(&kind.name, None));
     process
         .arg("models")
         .envs(&kind.env)

@@ -393,6 +393,15 @@ pub struct MovedWorktree {
     pub from: String,
 }
 
+/// `credential-skip/<sha256 of the key>`: an API key the user removed, so a node's sign-in with
+/// it is not imported again. The key is named by its SHA-256, which sits in replicated state: it
+/// is not reversible and grants no access. A new key for the same provider imports as usual.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialSkip {
+    pub provider: crate::ApiKey,
+    pub removed_ms: u64,
+}
+
 /// A value that is stored in the mesh's state as bytes.
 pub trait StateValue: Serialize + DeserializeOwned {
     fn to_bytes(&self) -> Result<Vec<u8>, rmp_serde::encode::Error> {
@@ -418,6 +427,7 @@ impl StateValue for ProjectSyncSettings {}
 impl StateValue for Place {}
 impl StateValue for ProjectRecord {}
 impl StateValue for Credential {}
+impl StateValue for CredentialSkip {}
 impl StateValue for TerminalRecord {}
 impl StateValue for SessionMove {}
 impl StateValue for HarnessConfig {}

@@ -822,6 +822,7 @@ fn machine_env(env: EnvReport) -> MachineEnv {
                 tool: login.tool,
                 signed_in: login.signed_in,
                 account: login.account,
+                shared: login.shared,
             })
             .collect(),
         avds: env.avds,

@@ -286,6 +286,7 @@ fn mesh_key_topics(key: &Key) -> &'static [&'static str] {
         | Key::Voice
         | Key::InstructionVersion(_)
         | Key::NoticeRead(_)
+        | Key::CredentialSkip(_)
         | Key::SkillLibrary(_)
         | Key::SkillLibraryCheck(_)
         | Key::SkillLibraryChecker(_)
