@@ -14,6 +14,10 @@ impl ProjectTools for Echo {
     fn settings(&self, args: String) -> BoxFuture<'_, Reply> {
         Box::pin(async move { ok(format!("set {args}")) })
     }
+
+    fn import_keys(&self, args: String) -> BoxFuture<'_, Reply> {
+        Box::pin(async move { ok(format!("keys {args}")) })
+    }
 }
 
 /// A desktop from before the tool: it reads `BeepSettings` as `Unknown`.
@@ -31,6 +35,10 @@ impl ProjectTools for Old {
                 Tool::Unknown
             ))
         })
+    }
+
+    fn import_keys(&self, _args: String) -> BoxFuture<'_, Reply> {
+        Box::pin(async { fail("not used") })
     }
 }
 

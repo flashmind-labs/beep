@@ -190,7 +190,10 @@ fn is_api_key(name: &str) -> bool {
 
 /// Whether the user gave this node an API key of a model provider.
 pub(crate) fn has_api_key() -> bool {
-    read_lock(&SPAWN_ENV).vars.iter().any(|var| is_api_key(&var.name))
+    read_lock(&SPAWN_ENV)
+        .vars
+        .iter()
+        .any(|var| is_api_key(&var.name))
 }
 
 /// The credential named `name` that processes get, if the user gave one.

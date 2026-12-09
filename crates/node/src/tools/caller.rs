@@ -23,6 +23,9 @@ pub trait ProjectTools: Send + Sync {
     /// the user approved. Writes it to the mesh, or applies it in the app for
     /// a key this desktop keeps for itself.
     fn settings(&self, args: String) -> BoxFuture<'_, Reply>;
+    /// Saves the API keys a node's coding agents are signed in with, from
+    /// `ImportKeysArgs` as JSON text, the ones the mesh lacks.
+    fn import_keys(&self, args: String) -> BoxFuture<'_, Reply>;
 }
 
 /// What the tools read of this node, which `link` builds from what it

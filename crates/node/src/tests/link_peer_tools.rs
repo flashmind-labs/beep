@@ -207,6 +207,15 @@ async fn a_node_gets_a_projects_answer_from_a_desktop_and_a_refusal_otherwise() 
                 }
             })
         }
+
+        fn import_keys(&self, _args: String) -> futures::future::BoxFuture<'_, Reply> {
+            Box::pin(async {
+                Reply::Done {
+                    text: "saved".to_owned(),
+                    failed: false,
+                }
+            })
+        }
     }
 
     let table = Table::Peer(iroh::SecretKey::generate().public());
@@ -229,6 +238,74 @@ async fn a_node_gets_a_projects_answer_from_a_desktop_and_a_refusal_otherwise() 
         panic!("not done");
     };
     assert!(failed && text.contains("only the Beep desktop"), "{text}");
+}
+
+/// Only a desktop saves the keys a node offers, and only for a node, never for an agent.
+#[tokio::test]
+async fn imported_keys_are_saved_by_a_desktop_for_a_node_only() {
+    struct Saves;
+
+    impl ProjectTools for Saves {
+        fn call(&self, _args: String) -> futures::future::BoxFuture<'_, Reply> {
+            Box::pin(async {
+                Reply::Done {
+                    text: "not used".to_owned(),
+                    failed: true,
+                }
+            })
+        }
+
+        fn settings(&self, _args: String) -> futures::future::BoxFuture<'_, Reply> {
+            Box::pin(async {
+                Reply::Done {
+                    text: "not used".to_owned(),
+                    failed: true,
+                }
+            })
+        }
+
+        fn import_keys(&self, _args: String) -> futures::future::BoxFuture<'_, Reply> {
+            Box::pin(async {
+                Reply::Done {
+                    text: "saved".to_owned(),
+                    failed: false,
+                }
+            })
+        }
+    }
+
+    let request = Request {
+        tool: Tool::ImportKeys,
+        args: r#"{"keys":[]}"#.to_owned(),
+        ..run_on()
+    };
+    let peer = Table::Peer(iroh::SecretKey::generate().public());
+    let desktop = Caller {
+        from: Some(iroh::SecretKey::generate().public()),
+        project_tools: Some(Arc::new(Saves)),
+        ..caller(peer)
+    };
+    let own_agent = Caller {
+        project_tools: Some(Arc::new(Saves)),
+        ..caller(Table::Shared)
+    };
+
+    for (caller, saved) in [
+        (desktop, true),
+        (own_agent, false),
+        (
+            Caller {
+                from: Some(iroh::SecretKey::generate().public()),
+                ..self::caller(peer)
+            },
+            false,
+        ),
+    ] {
+        let Reply::Done { text, failed } = answer(request.clone(), caller).await else {
+            panic!("not done");
+        };
+        assert_eq!(!failed, saved, "{text}");
+    }
 }
 
 /// A team's gateway starts issue sessions on any machine of the mesh with

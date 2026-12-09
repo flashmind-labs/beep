@@ -47,6 +47,19 @@ pub(crate) async fn serve(mut tx: LinkTx, mut rx: LinkRx, caller: Caller) -> Res
     tx.finish().await
 }
 
+/// Saves the keys another node offers. Only the desktop writes the mesh, and a session of this
+/// node never calls this.
+async fn answer_import_keys(caller: &Caller, request: &Request) -> Reply {
+    if caller.from.is_none() {
+        return fail("Only another node offers keys, an agent cannot.");
+    }
+
+    match &caller.project_tools {
+        Some(projects) => projects.import_keys(request.args.clone()).await,
+        None => fail("Only the Beep desktop saves keys."),
+    }
+}
+
 /// A result for the agent, or why the call did not work.
 type Outcome = Result<String, String>;
 
@@ -60,6 +73,10 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
 
     if request.tool == Tool::BeepSettings {
         return answer_settings(caller.project_tools.as_ref(), &request).await;
+    }
+
+    if request.tool == Tool::ImportKeys {
+        return answer_import_keys(&caller, &request).await;
     }
 
     if request.tool == Tool::Projects {

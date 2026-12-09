@@ -29,6 +29,15 @@ impl ProjectTools for Echo {
             }
         })
     }
+
+    fn import_keys(&self, args: String) -> BoxFuture<'_, Reply> {
+        Box::pin(async move {
+            Reply::Done {
+                text: format!("keys {args}"),
+                failed: false,
+            }
+        })
+    }
 }
 
 fn request() -> Request {

@@ -7,11 +7,12 @@ use crate::{
     fleet::{Fleet, projects::desk},
     machines::list::MachineLists,
 };
-use beep_fleet::{Desk, ImportJob, Session};
+use beep_fleet::{Desk, ImportJob, Imported, Session};
 use beep_node::tools::{ProjectTools, command_name};
 use beep_proto::{
-    CreateProject, FoundPlace, FoundProject, ImportedProject, NewRepository, ProjectFolder,
-    node::tools::Reply, settings::Settings,
+    ApiKey, CreateProject, FoundPlace, FoundProject, ImportedProject, NewRepository, ProjectFolder,
+    node::tools::{ImportKeysArgs, Reply},
+    settings::Settings,
 };
 use futures::{
     StreamExt,
@@ -139,6 +140,49 @@ impl ProjectTools for Tools {
             }
         })
     }
+
+    fn import_keys(&self, args: String) -> BoxFuture<'_, Reply> {
+        Box::pin(async move {
+            match import_keys(&self.0, &args).await {
+                Ok(text) => Reply::Done {
+                    text,
+                    failed: false,
+                },
+                Err(text) => Reply::Done { text, failed: true },
+            }
+        })
+    }
+}
+
+/// Saves the keys a node's coding agents are signed in with, which the mesh lacks.
+async fn import_keys(app: &AppHandle, args: &str) -> Result<String, String> {
+    let ImportKeysArgs { keys } =
+        serde_json::from_str(args).map_err(|e| format!("The arguments do not fit: {e}"))?;
+    let Some(session) = app.try_state::<Arc<Session>>() else {
+        return Err("The desktop's mesh did not start.".to_owned());
+    };
+    let agents: Vec<(ApiKey, String)> = keys
+        .iter()
+        .map(|key| (key.provider, key.agent.clone()))
+        .collect();
+    let desk = desk(&session).await.map_err(|e| e.to_string())?;
+    let done = desk
+        .import_api_keys(keys)
+        .await
+        .map_err(|e| e.to_string())?;
+    // What was read with the old keys is not served to the new ones.
+    session.forget();
+
+    Ok(done
+        .iter()
+        .zip(&agents)
+        .map(|((provider, outcome), (_, agent))| match outcome {
+            Imported::Saved => format!("Saved the {provider} key from {agent}."),
+            Imported::Kept => format!("Kept the saved {provider} key."),
+            Imported::Removed => format!("Skipped the {provider} key you removed."),
+        })
+        .collect::<Vec<_>>()
+        .join(" "))
 }
 
 /// What `beep_settings` sets: a setting's dotted key and its new value, `null` for Beep's
