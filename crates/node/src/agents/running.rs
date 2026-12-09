@@ -30,7 +30,7 @@ use crate::occupancy::Occupancy;
 use crate::process::spawn_env;
 use anyhow::{Context, Result};
 use beep_proto::SessionId;
-use beep_proto::node::agent::{CheckoutPlan, ParentLink, Persona, Status};
+use beep_proto::node::agent::{CheckoutPlan, ParentLink, Persona, StartTree, Status};
 use beep_proto::watched;
 use beep_proto::{AccountName, AgentAccount};
 use std::{
@@ -80,6 +80,11 @@ impl Starter {
         begin.note = place.note;
         begin.brief = place.brief.map(Cow::Owned);
         begin.worktrees.extend(place.worktree.clone());
+        begin.start_tree = place
+            .worktree
+            .clone()
+            .zip(place.branch)
+            .map(|(folder, branch)| StartTree { folder, branch });
         let started = self.start(kind, place.folder.as_deref(), begin).await;
 
         // A start that failed leaves no worktree or branch behind.

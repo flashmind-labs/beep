@@ -1091,6 +1091,12 @@ async fn a_worktree_child_starts_its_own_children_from_its_branch() {
     let beside = node.agents.sessions.get(&view(&text).key).expect("runs");
     assert_eq!(beside.info().cwd, work.to_string_lossy());
 
+    // The recorded branch outlives the worktree.
+    let branch = || ChildView::of(&first.info(), &first.link_name()).branch;
+    assert_eq!(branch().as_deref(), Some("piece"));
+    run(&work, &["worktree", "remove", "--force", &tree]);
+    assert_eq!(branch().as_deref(), Some("piece"));
+
     node.agents.shutdown().await;
 }
 

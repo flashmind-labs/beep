@@ -219,6 +219,17 @@ pub struct SessionInfo {
     /// that issue's URL or as `issue #N`.
     #[serde(default)]
     pub issue: Option<u64>,
+    /// The worktree its start plan made, kept even after it is removed.
+    #[serde(default)]
+    pub start_tree: Option<StartTree>,
+}
+
+/// The worktree a start plan made for a session, and its branch as made
+/// (after any `-2`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartTree {
+    pub folder: String,
+    pub branch: String,
 }
 
 /// The longest reply a list row shows, in characters.

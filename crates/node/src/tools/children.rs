@@ -282,14 +282,15 @@ impl Calls<'_> {
         link: ParentLink,
         mut start: ChildStart,
     ) -> Result<ChildView, String> {
-        // A child of an agent in a worktree of its own starts from that
-        // worktree's branch, not the project folder's.
-        if start.cwd.is_none()
+        // A child that asks for a worktree, of an agent in the worktree its
+        // start plan made, branches from that worktree's branch.
+        if start.checkout.is_some()
+            && start.cwd.is_none()
             && let Some(tree) = parent
                 .info()
-                .worktrees
-                .into_iter()
-                .find(|tree| Path::new(tree).is_dir())
+                .start_tree
+                .map(|tree| tree.folder)
+                .filter(|folder| Path::new(folder).is_dir())
         {
             start.cwd = Some(tree);
         }

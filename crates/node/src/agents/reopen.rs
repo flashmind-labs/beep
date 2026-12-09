@@ -10,7 +10,7 @@ use super::{
 use beep_proto::{AccountName, SessionId};
 use beep_proto::{
     ModelId,
-    node::agent::{Effort, Entry, ParentLink, Persona, SessionDevice, SessionInfo},
+    node::agent::{Effort, Entry, ParentLink, Persona, SessionDevice, SessionInfo, StartTree},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -72,6 +72,7 @@ impl SavedSession {
             fast,
             parent: info.parent,
             worktrees: info.worktrees,
+            start_tree: info.start_tree,
             assistant: info.assistant && !info.reviewer,
             account,
             persona: info.persona,
@@ -120,6 +121,9 @@ pub(crate) struct OpenSession {
     /// The linked worktrees it created, kept as `SessionInfo::worktrees`.
     #[serde(default)]
     pub(super) worktrees: Vec<String>,
+    /// The worktree its start plan made, kept as `SessionInfo::start_tree`.
+    #[serde(default)]
+    pub(super) start_tree: Option<StartTree>,
     /// Whether it is the home assistant.
     #[serde(default)]
     pub(super) assistant: bool,

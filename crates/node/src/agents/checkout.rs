@@ -146,6 +146,8 @@ pub(super) struct Place {
     pub(super) worktree: Option<String>,
     /// The branch the plan made for that worktree, when it made one.
     pub(super) new_branch: Option<String>,
+    /// The branch the plan put the worktree on.
+    pub(super) branch: Option<String>,
 }
 
 /// Takes back what a plan made for a session that did not start: the
@@ -179,6 +181,7 @@ pub(super) async fn place(
             brief: None,
             worktree: None,
             new_branch: None,
+            branch: None,
         });
     };
     let made = make_checkout(cwd.as_deref(), plan, prompt).await?;
@@ -192,6 +195,7 @@ pub(super) async fn place(
         note: Some(made.note()),
         brief: Some(made.brief()),
         new_branch: (made.start == Start::NewWorktree).then(|| made.branch.clone()),
+        branch: made.added.is_some().then(|| made.branch.clone()),
         worktree: made
             .added
             .map(|tree| {
@@ -310,6 +314,11 @@ fn new_worktree(at: &Checkout, base: &str, first: &str) -> Result<Made> {
         match added {
             Ok(_) => break (branch, tree),
             Err(e) if tried < MAX_NAMES && format!("{e:#}").contains("already exists") => {
+                // Git makes the branch before it finds the folder taken; a
+                // branch that was taken is not ours to delete.
+                if !format!("{e:#}").contains("a branch named") {
+                    let _ = git(&at.top, &["branch", "-D", &branch]);
+                }
                 tried += 1;
             }
             Err(e) => return Err(e),
@@ -422,7 +431,9 @@ fn free_branch(top: &Path, root: Option<&Path>, first: &str, from: u32) -> Resul
         };
         let head = format!("refs/heads/{name}");
         let branch = git(top, &["show-ref", "--verify", "--quiet", &head]).is_ok();
-        let folder = root.is_some_and(|root| root.join(worktree_path(&name)).exists());
+        // A dangling link is a name git refuses too.
+        let folder =
+            root.is_some_and(|root| root.join(worktree_path(&name)).symlink_metadata().is_ok());
 
         if !branch && !folder {
             return Ok(name);
@@ -637,6 +648,7 @@ pub(crate) mod tests {
         let made = make(&work, &plan, "go").expect("the next name");
         assert_eq!(made.branch, "feature-2");
         assert_eq!(made.folder, work.join(".worktrees/feature-2"));
+        assert_eq!(run(&work, &["branch", "--list", "feature"]), "");
     }
 
     #[tokio::test]

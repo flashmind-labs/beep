@@ -97,6 +97,8 @@ pub(crate) struct Begin {
     pub(crate) brief: Option<Cow<'static, str>>,
     /// The linked worktrees it created, kept across restarts and moves.
     pub(crate) worktrees: Vec<String>,
+    /// The worktree its start plan made.
+    pub(crate) start_tree: Option<agent::StartTree>,
     /// The session that started this one with `start_agent`.
     pub(crate) parent: Option<ParentLink>,
     /// The parent's state when it runs here.
