@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use beep_proto::SessionId;
 use beep_proto::node::agent::{Entry, EntryKind};
 use serde_json::Value;
+use std::path::PathBuf;
 
 /// A native conversation, addressed separately from the process that owns it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,9 +173,35 @@ pub(crate) struct Subagent {
     /// The title its entry shows in place of the call's: a Codex
     /// subagent's task, else the first line of what it was asked.
     pub(crate) title: Option<String>,
+    /// The session file of a running pi subagent's child, from the
+    /// progress its `subagent` call reports (the call's result names it only
+    /// when the run ends).
+    pub(crate) pi_file: Option<PathBuf>,
 }
 
 impl Subagent {
+    /// Takes the child's session file from a pi call's output: the first
+    /// progress entry's, else the first result's. Returns how many tools
+    /// that child has run, as its progress counts them.
+    pub(crate) fn note_output(&mut self, output: &Value) -> Option<usize> {
+        let first = |list: &Value| {
+            list.as_array()
+                .into_iter()
+                .flatten()
+                .find_map(|entry| entry["sessionFile"].as_str())
+                .map(PathBuf::from)
+        };
+        let details = &output["details"];
+
+        if let Some(file) = first(&details["progress"]).or_else(|| first(&details["results"])) {
+            self.pi_file = Some(file);
+        }
+
+        details["progress"][0]["toolCount"]
+            .as_u64()
+            .and_then(|count| usize::try_from(count).ok())
+    }
+
     /// The subagent the call `title` of tool `tool` with `input` starts, if
     /// it starts one. `parent` is the flsh session that makes the call.
     pub(crate) fn of_call(

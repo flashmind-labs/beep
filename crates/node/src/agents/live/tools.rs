@@ -21,7 +21,10 @@ use beep_proto::{
     node::agent::{Entry, EntryKind, Status},
 };
 use serde_json::{Map, Value};
-use std::{borrow::Cow, path::Path};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 
 /// The name a call carries: its own, else the one in its metadata.
 fn tool_name(name: Option<&str>, meta: Option<&Map<String, Value>>) -> Option<String> {
@@ -37,6 +40,16 @@ pub(crate) struct CodexChild {
     /// The call that started it.
     pub(crate) call: ToolCallId,
     pub(crate) threads: Vec<String>,
+}
+
+/// A pi or flsh subagent call and what links it to its conversation.
+#[derive(Debug, Clone)]
+pub(crate) struct LinkableCall {
+    pub(crate) call: ToolCallId,
+    /// The conversation a flsh call would save.
+    pub(crate) saved: Option<String>,
+    /// The session file of a pi call's child, while it runs.
+    pub(crate) pi_file: Option<PathBuf>,
 }
 
 impl Live {
@@ -59,13 +72,17 @@ impl Live {
     /// The subagent calls of a pi or flsh session shown at entry `from` or
     /// later, with the conversation a flsh call would save (when it has
     /// one, it is shown once its file exists).
-    pub(crate) fn linkable_calls(&self, from: u64) -> Vec<(ToolCallId, Option<String>)> {
+    pub(crate) fn linkable_calls(&self, from: u64) -> Vec<LinkableCall> {
         self.tools
             .iter()
             .filter(|(_, call)| call.entry >= from && call.parent.is_none())
             .filter_map(|(id, call)| {
                 let sub = call.subagent.as_ref().filter(|sub| !sub.codex)?;
-                Some((id.clone(), sub.session.clone()))
+                Some(LinkableCall {
+                    call: id.clone(),
+                    saved: sub.session.clone(),
+                    pi_file: sub.pi_file.clone(),
+                })
             })
             .collect()
     }
@@ -652,10 +669,18 @@ impl Live {
             );
         }
 
-        if let Some(subagent) = call.subagent.as_mut()
-            && subagent.codex
-        {
-            subagent.update(fields.raw_input.as_ref());
+        if let Some(subagent) = call.subagent.as_mut() {
+            if subagent.codex {
+                subagent.update(fields.raw_input.as_ref());
+            }
+            // pi sends none of a subagent's own calls, only how many it ran.
+            if let Some(count) = fields
+                .raw_output
+                .as_ref()
+                .and_then(|output| subagent.note_output(output))
+            {
+                call.steps_count = call.steps_count.max(count);
+            }
         }
         self.register_codex_threads(&update.tool_call_id, call.subagent.as_ref());
 

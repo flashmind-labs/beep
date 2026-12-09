@@ -108,6 +108,33 @@ pub(crate) fn children(
         .collect()
 }
 
+/// Whether `file` lies in `folder` without a `..` in its path.
+fn inside(folder: &Path, file: &Path) -> bool {
+    file.starts_with(folder)
+        && !file
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+}
+
+/// The conversation of the child whose session file `file` a running
+/// `subagent` call of the session `parent` reports, when the file lies in
+/// the parent's folder.
+pub(crate) fn live_child(
+    root: &Path,
+    memos: &Memos,
+    parent: &SessionId,
+    file: &Path,
+) -> Option<SessionId> {
+    let parent_file = memos.parent_file(parent, || self::file(root, parent.as_ref()))?;
+    inside(&parent_file.with_extension(""), file).then_some(())?;
+    let child = header(&first_line(file).ok()??)?.id;
+    let link = Conversation::Pi {
+        parent: parent.as_ref(),
+        child: child.as_ref(),
+    };
+    Some(link.to_string().into())
+}
+
 impl Launches {
     /// What the session file `path` says of its subagent calls.
     pub(crate) fn read(path: &Path) -> Self {
@@ -163,12 +190,7 @@ impl Launches {
     /// started several is linked to its first child.
     pub(crate) fn children(&self, parent: &Path) -> HashMap<String, SessionId> {
         let folder = parent.with_extension("");
-        let inside = |file: &PathBuf| {
-            file.starts_with(&folder)
-                && !file
-                    .components()
-                    .any(|part| matches!(part, Component::ParentDir))
-        };
+        let inside = |file: &PathBuf| inside(&folder, file);
 
         self.calls
             .iter()

@@ -867,14 +867,18 @@ impl Listings {
                 .collect();
             // pi's subagents are found in its files, flsh's are named by the
             // call and saved only by newer flsh.
-            let pi = match parent.filter(|_| agent == "pi" && !calls.is_empty()) {
-                Some(parent) => stores.pi_children(&parent),
-                None => HashMap::new(),
+            let parent = parent.filter(|_| agent == "pi");
+            let pi = match &parent {
+                Some(parent) if !calls.is_empty() => stores.pi_children(parent),
+                _ => HashMap::new(),
             };
-            runs.extend(calls.into_iter().filter_map(|(call, saved)| {
-                let session = match saved {
+            runs.extend(calls.into_iter().filter_map(|linkable| {
+                let call = linkable.call;
+                let session = match linkable.saved {
                     Some(link) if stores.flsh_saved(&link) => link.into(),
-                    _ => pi.get(call.0.as_ref())?.clone(),
+                    _ => pi.get(call.0.as_ref()).cloned().or_else(|| {
+                        stores.pi_live_child(parent.as_ref()?, linkable.pi_file.as_deref()?)
+                    })?,
                 };
                 let run = SubagentRun {
                     session: Some(session),

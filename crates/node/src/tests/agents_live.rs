@@ -1881,7 +1881,7 @@ fn a_live_flsh_agent_call_names_the_conversation_flsh_would_save() {
     let calls = live.linkable_calls(0);
     assert_eq!(calls.len(), 1);
     assert_eq!(
-        calls[0].1.as_deref(),
+        calls[0].saved.as_deref(),
         Some("subagent:flsh:session_abc:agent_5f1c8a2e7b3d4e6f9a0b1c2d3e4f5a6b")
     );
 
@@ -1889,7 +1889,11 @@ fn a_live_flsh_agent_call_names_the_conversation_flsh_would_save() {
         "sessionUpdate": "tool_call_update", "toolCallId": format!("flsh-agent:{uuid}"),
         "status": "completed"
     })));
-    assert_eq!(live.linkable_calls(0)[0].1, calls[0].1, "kept when it ends");
+    assert_eq!(
+        live.linkable_calls(0)[0].saved,
+        calls[0].saved,
+        "kept when it ends"
+    );
 }
 
 #[test]
@@ -2029,7 +2033,7 @@ fn a_late_flsh_agent_card_reuses_its_delegate_entry_without_splitting_a_table() 
     assert_eq!(entries[2].text, whole);
     assert_eq!(live.info.last_message, whole);
     assert_eq!(
-        live.linkable_calls(0)[0].1.as_deref(),
+        live.linkable_calls(0)[0].saved.as_deref(),
         Some("subagent:flsh:session_abc:agent_5f1c8a2e7b3d4e6f9a0b1c2d3e4f5a6b")
     );
 
@@ -2446,4 +2450,36 @@ async fn next_turn(
     let turn = turns.next().await;
     turns.sent();
     turn
+}
+
+#[test]
+fn a_running_pi_subagent_records_its_child_file_from_progress() {
+    let mut live = live();
+    live.prompted("Scout");
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "pi-1",
+        "name": "subagent", "title": "subagent", "status": "in_progress",
+        "rawInput": {"agent": "worker", "task": "Look around"}
+    })));
+    assert_eq!(live.linkable_calls(0)[0].pi_file, None);
+
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "pi-1",
+        "rawOutput": {"content": [], "details": {"mode": "single",
+            "results": [{"sessionFile": "/s/p/run-9/session.jsonl"}],
+            "progress": [
+                {"agent": "worker", "sessionFile": "/s/p/run-0/session.jsonl", "status": "running", "toolCount": 3},
+                {"agent": "worker", "sessionFile": "/s/p/run-1/session.jsonl", "status": "running"}
+            ]}}
+    })));
+    assert_eq!(
+        live.linkable_calls(0)[0].pi_file.as_deref(),
+        Some(Path::new("/s/p/run-0/session.jsonl"))
+    );
+    // pi sends none of the child's calls, so the card counts what progress reports.
+    let (entries, _) = live.transcript(10);
+    assert!(
+        entries.iter().any(|entry| entry.text.contains("[steps] 3")),
+        "{entries:?}"
+    );
 }

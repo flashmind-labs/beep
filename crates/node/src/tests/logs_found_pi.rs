@@ -107,7 +107,7 @@ fn a_call_is_linked_by_its_result_its_notice_or_its_run_folder() {
         "content": format!("Background task completed: **scout {RUN}**\n\nSession file: {}", run_file.display())});
     let outside = root.path().join("elsewhere.jsonl");
     fs::write(&outside, child_header("outside", None) + "\n").expect("a file");
-    let escaping = parent.with_extension("").join("../elsewhere.jsonl");
+    let escaping = parent.with_extension("").join("../../elsewhere.jsonl");
     let lines = [
         HEADER.to_owned(),
         result(
@@ -175,4 +175,28 @@ fn a_running_child_is_linked_once_pi_writes_its_file() {
         found.get("call-1").map(AsRef::as_ref),
         Some(format!("subagent:pi:{ID}:{RUN_CHILD}").as_str())
     );
+}
+
+#[test]
+fn a_running_childs_file_links_only_inside_the_parent_folder() {
+    let root = tempfile::tempdir().expect("a temp folder");
+    let (parent, _) = tree(root.path());
+    let stores = crate::logs::found::Stores::at(None, Some(root.path()), None);
+    let parent_id: SessionId = ID.into();
+    let inside = parent
+        .with_extension("")
+        .join("run-folder/run-0/session.jsonl");
+    let outside = root.path().join("elsewhere.jsonl");
+    fs::write(&outside, child_header("outside", None) + "\n").expect("a file");
+    let escaping = parent.with_extension("").join("../../elsewhere.jsonl");
+
+    assert_eq!(
+        stores
+            .pi_live_child(&parent_id, &inside)
+            .as_ref()
+            .map(AsRef::as_ref),
+        Some(format!("subagent:pi:{ID}:{RUN_CHILD}").as_str())
+    );
+    assert_eq!(stores.pi_live_child(&parent_id, &outside), None);
+    assert_eq!(stores.pi_live_child(&parent_id, &escaping), None);
 }

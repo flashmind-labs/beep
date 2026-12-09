@@ -338,6 +338,12 @@ impl Stores {
             .unwrap_or_default()
     }
 
+    /// The conversation of the running child of the pi session `parent`
+    /// whose session file is `file`.
+    pub(crate) fn pi_live_child(&self, parent: &SessionId, file: &Path) -> Option<SessionId> {
+        pi::live_child(self.pi.as_deref()?, &self.memos, parent, file)
+    }
+
     /// Whether flsh saved the conversation `id` of an agent (`Conversation::Flsh`).
     pub(crate) fn flsh_saved(&self, id: &str) -> bool {
         let Some(root) = self.flsh.as_deref() else {
