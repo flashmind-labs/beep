@@ -746,25 +746,28 @@ body:not(.mobile) .pm-tag { display: inline-block; margin-left: 6px; padding: 0 
 @media (hover: hover) and (pointer: fine) { body:not(.mobile) .pm-kid:hover { background: var(--ctl-fill-hi); color: var(--fg) } }
 
 /* A manager's activity log: one line per outcome, a rail in the margin for each agent. */
-body:not(.mobile) .mrow, body:not(.mobile) .mphase { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 8px; font-size: 12.5px; line-height: 1.45; border-radius: var(--radius-sm); animation: mrow-in var(--dur-move) var(--ease-out) }
+body:not(.mobile) .mrow, body:not(.mobile) .mphase { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 8px; font-size: 12.5px; line-height: 1.45; border-radius: var(--radius-sm) }
+body:not(.mobile) .mrow.new { animation: mrow-in var(--dur-move) var(--ease-out) }
 body:not(.mobile) .mrow { padding: 4px 0 }
 body:not(.mobile) .mphase { padding: 10px 0 2px; font: 11px var(--mono); font-variant: small-caps; letter-spacing: .04em; color: var(--dim) }
+body:not(.mobile) .mphase:not(:has(.mt)) { padding: 0; min-height: 8px }
 @keyframes mrow-in { from { opacity: 0; transform: translateY(4px) } }
-body:not(.mobile) .mrails { position: relative; align-self: stretch; width: 14px }
-body:not(.mobile) .mrails.w2 { width: 26px } body:not(.mobile) .mrails.w3 { width: 38px } body:not(.mobile) .mrails.w4 { width: 50px } body:not(.mobile) .mrails.w5 { width: 62px } body:not(.mobile) .mrails.w6 { width: 74px }
-body:not(.mobile) .mrails .rl { position: absolute; top: 0; bottom: 0; left: calc(var(--k, 0) * 12px + 5px); width: 1.5px; color: var(--lc, var(--accent)) }
-body:not(.mobile) .rl.k1 { --k: 1 } body:not(.mobile) .rl.k2 { --k: 2 } body:not(.mobile) .rl.k3 { --k: 3 } body:not(.mobile) .rl.k4 { --k: 4 } body:not(.mobile) .rl.k5 { --k: 5 }
-body:not(.mobile) .c0 { --lc: var(--accent) } body:not(.mobile) .c1 { --lc: var(--warn) } body:not(.mobile) .c2 { --lc: var(--link) } body:not(.mobile) .c3 { --lc: var(--ok) } body:not(.mobile) .c4 { --lc: var(--hot, var(--warn)) } body:not(.mobile) .c5 { --lc: var(--err) }
+body:not(.mobile) .mrails { position: relative; align-self: stretch; flex: none }
+body:not(.mobile) .mrails .rl { position: absolute; top: 0; bottom: 0; width: 1.5px; color: var(--lc, var(--accent)) }
+body:not(.mobile) .c0 { --lc: var(--accent) } body:not(.mobile) .c1 { --lc: var(--warn) } body:not(.mobile) .c2 { --lc: var(--link) } body:not(.mobile) .c3 { --lc: var(--ok) } body:not(.mobile) .c4 { --lc: var(--hot, var(--warn)) } body:not(.mobile) .c5 { --lc: color-mix(in srgb, var(--accent) 50%, var(--fg)) }
 body:not(.mobile) .rl::before, body:not(.mobile) .rl::after { content: ""; position: absolute; left: 0; width: 100%; background: currentColor; opacity: .55 }
 body:not(.mobile) .rl.top::before { top: 0; height: 13px }
 body:not(.mobile) .rl.bot::after { top: 13px; bottom: 0 }
-body:not(.mobile) .rl.fork::before { top: 13px; left: calc(var(--k, 1) * -12px); width: calc(var(--k, 1) * 12px + 1.5px); height: 10px; background: none; border: solid currentColor; border-width: 1.5px 1.5px 0 0; border-top-right-radius: 8px }
+body:not(.mobile) .rl s { position: absolute; box-sizing: border-box; height: 10px; border: solid currentColor; opacity: .55 }
+body:not(.mobile) .rl.fork s { top: 13px; border-width: 1.5px 1.5px 0 0; border-top-right-radius: 8px }
 body:not(.mobile) .rl.fork::after { top: 23px }
+body:not(.mobile) .rl.join s { top: 3px; border-width: 0 1.5px 1.5px 0; border-bottom-right-radius: 8px }
 body:not(.mobile) .rl.join::before { height: 3px }
-body:not(.mobile) .rl.join::after { top: 3px; bottom: auto; left: calc(var(--k, 1) * -12px); width: calc(var(--k, 1) * 12px + 1.5px); height: 10px; background: none; border: solid currentColor; border-width: 0 1.5px 1.5px 0; border-bottom-right-radius: 8px }
+body:not(.mobile) .rl.join::after { display: none }
 body:not(.mobile) .rl b { position: absolute; left: -2.25px; top: 10.5px; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
 body:not(.mobile) .mrow.failed .rl b { background: var(--err) }
 body:not(.mobile) .ml { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0 }
+body:not(.mobile) .msay .tx { grid-column: 2 / -1; min-width: 0; color: var(--fg) }
 body:not(.mobile) .mw { color: var(--lc); font-weight: 550 }
 body:not(.mobile) .mv { color: var(--muted) }
 body:not(.mobile) .mm { color: var(--fg) }
@@ -785,4 +788,4 @@ body:not(.mobile) .msteps { grid-column: 2 / -1; margin: 4px 0 2px; padding-left
   body:not(.mobile) .mrow:hover { background: var(--ctl-fill) }
   body:not(.mobile) .mchip:hover { background: var(--ctl-fill); color: var(--fg) }
 }
-@media (prefers-reduced-motion: reduce) { body:not(.mobile) .mrow, body:not(.mobile) .mphase { animation: none } body:not(.mobile) .mn svg { transition: none } }
+@media (prefers-reduced-motion: reduce) { body:not(.mobile) .mrow.new { animation: none } body:not(.mobile) .mn svg { transition: none } }

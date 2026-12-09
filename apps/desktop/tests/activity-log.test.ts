@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activityLog, type Line, type Step } from "../src/stores/agents/activity-log-state.ts";
+import { activityLog, railsOf, turnStats, type Line, type Step } from "../src/stores/agents/activity-log-state.ts";
 
 let n = 0;
-const step = (o: Partial<Step>): Step => ({ at: n++, kind: "command", text: "", target: "", status: "completed", output: "", description: null, diffs: [], child: null, background: false, review: false, time: null, ...o });
+const step = (o: Partial<Step>): Step => ({ at: n++, turn: 0, kind: "command", text: "", target: "", status: "completed", output: "", description: null, diffs: [], child: null, background: false, review: false, time: null, ...o });
 const lines = (steps: Step[]) => activityLog(steps).items.filter((i): i is Line => i.kind === "line");
-const kid = (state = "working") => ({ id: "a1@box", key: "k", name: "Drafter", state, prompt: "Draft the issue\nmore" });
+const kid = (state = "working") => ({ id: "a1b2c3@box", key: "k", name: "Drafter", state, prompt: "Draft the issue\nmore" });
 
 test("reads and searches in a row are one line naming their folder", () => {
   const [l] = lines([step({ kind: "read", target: "/p/agents/live/a.rs" }), step({ kind: "read", target: "/p/agents/live/b.rs" }), step({ kind: "search", target: "x" })]);
@@ -16,8 +16,8 @@ test("reads and searches in a row are one line naming their folder", () => {
 test("edits show a file chip with the counts of its diffs", () => {
   const [l] = lines([step({ kind: "edit", diffs: [{ path: "src/a.rs", added: 4, removed: 1 }] }), step({ kind: "edit", diffs: [{ path: "src/a.rs", added: 2, removed: 0 }] })]);
   assert.deepEqual(l.bits, [{ kind: "file", path: "src/a.rs", name: "a.rs" }, { kind: "add", n: 6 }, { kind: "del", n: 1 }]);
-  const log = activityLog([step({ kind: "edit", diffs: [{ path: "a", added: 3, removed: 2 }] })]);
-  assert.deepEqual([log.added, log.removed], [3, 2]);
+  const stats = turnStats(activityLog([step({ kind: "edit", diffs: [{ path: "a", added: 3, removed: 2 }] })]), 0);
+  assert.deepEqual([stats.added, stats.removed], [3, 2]);
 });
 
 test("tests and clippy get a pass or fail badge from their output", () => {
@@ -55,14 +55,15 @@ test("a command's description is the line's text", () => {
 });
 
 test("a started agent forks a lane that joins where its session is named", () => {
-  const log = activityLog([step({ kind: "beep", child: kid() }), step({ kind: "read", target: "/a/b.rs" }), step({ kind: "mcp", text: "read a1 transcript" })]);
+  const log = activityLog([step({ kind: "beep", child: kid() }), step({ kind: "read", target: "/a/b.rs" }), step({ kind: "mcp", text: "read a1b2c3 transcript" })]);
   const [start, brief, , report] = log.items as Line[];
   assert.equal(start.text, "Started Drafter");
   assert.equal(brief.who, "Drafter");
   assert.equal(brief.text, "Draft the issue");
   assert.equal(start.slots.find(s => s.col === 1)?.curve, "fork");
   assert.equal(report.slots.find(s => s.col === 1)?.curve, "join");
-  assert.equal(log.agents, 1);
+  assert.equal(turnStats(log, 0).agents, 1);
+  assert.notEqual(brief.id, start.id);
   assert.equal(log.cols, 2);
 });
 
@@ -83,4 +84,65 @@ test("short messages between calls head the work; the rest stay as lines", () =>
   const log = activityLog([step({ kind: "say", text: "Investigate." }), step({ target: "ls" }), step({ kind: "say", text: "x ".repeat(60) }), step({ target: "pwd" })]);
   assert.deepEqual(log.items.map(i => i.kind), ["phase", "line", "line", "line"]);
   assert.equal(log.items[0].kind === "phase" && log.items[0].text, "Investigate");
+});
+
+test("a failed commit, pull request or push never reads as done", () => {
+  const [pr, commit, push] = lines([
+    step({ target: "gh pr create", status: "failed", output: "exit code: 1" }),
+    step({ target: "git commit -m x", status: "failed", output: "nothing to commit\nexit code: 1" }),
+    step({ target: "git push", status: "failed" }),
+  ]);
+  assert.equal(pr.text, "Ran gh pr create");
+  assert.deepEqual(commit.bits, [{ kind: "badge", tone: "err", text: "exit 1" }]);
+  assert.equal(push.text, "Ran git push");
+});
+
+test("commands match by each segment's first word, with flags before the subcommand", () => {
+  const [search, test, commit, npm, chain] = lines([
+    step({ target: "rg -n \"cargo test\" src" }),
+    step({ target: "cargo +nightly test -p x" }),
+    step({ target: "git -C /srv/project commit -m x", output: "[main abcdef1] x" }),
+    step({ target: "npm --prefix apps/desktop run check" }),
+    step({ target: "cd x && git push" }),
+  ]);
+  assert.equal(search.text, "Ran rg -n \"cargo test\" src");
+  assert.equal(test.text, "Ran tests");
+  assert.equal(commit.text, "Committed");
+  assert.equal(npm.text, "Ran checks");
+  assert.equal(chain.text, "Pushed");
+});
+
+test("fixed pairs a call with the same kind and target, and skips empty targets", () => {
+  const [a, b, c, d] = lines([step({ kind: "mcp", target: "" , status: "failed" }), step({ kind: "mcp", target: "", status: "completed" }), step({ kind: "web", target: "u", status: "failed" }), step({ kind: "mcp", target: "u" })]);
+  assert.equal(b.bits.length, 0);
+  assert.equal(d.bits.length, 0);
+  assert.ok(a.failed && c.failed);
+});
+
+test("a lane joins where the report lands, in a later turn, and runs through the turns between", () => {
+  const log = activityLog([
+    step({ kind: "beep", child: kid() }),
+    step({ turn: 5, target: "ls" }),
+    step({ turn: 9, kind: "report", text: "Drafter", target: "a1b2c3@box", child: kid("idle") }),
+  ]);
+  const report = log.items.at(-1)!;
+  assert.equal(report.slots.find(s => s.col === 1)?.curve, "join");
+  assert.equal(railsOf(log, 5).length, 2);
+  assert.equal(railsOf(log, 9)[1].bot, false);
+});
+
+test("an unfinished agent stays open to the newest line", () => {
+  const log = activityLog([step({ kind: "beep", child: kid() }), step({ turn: 4, target: "ls" })]);
+  assert.equal(log.items.at(-1)!.slots.find(s => s.col === 1)?.bot, true);
+});
+
+test("more than five lanes get their own columns and never the manager's color", () => {
+  const log = activityLog(Array.from({ length: 7 }, (_, i) => step({ kind: "beep", child: { ...kid(), id: `abcd${i}@box`, name: `K${i}` } })));
+  assert.equal(log.cols, 8);
+  assert.equal(new Set(log.spans.map(s => s.col)).size, 7);
+  assert.ok(log.spans.every(s => s.color >= 1 && s.color <= 5));
+});
+
+test("notes keep their place among the lines", () => {
+  assert.deepEqual(activityLog([step({ target: "ls" }), step({ kind: "note", text: "n" }), step({ target: "pwd" })]).items.map(i => i.kind), ["line", "note", "line"]);
 });

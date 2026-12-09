@@ -23,9 +23,10 @@ const entries = [
   bash("cargo test -p node", null, "failed", "exit code: 101\ntest result: FAILED. 3 passed; 2 failed"),
   bash("cargo test -p node", null, "completed", "test result: ok. 5 passed; 0 failed"),
   bash("git commit -am fix", "Commit the fix", "completed", "[main abc1234def] fix"),
-  { kind: "tool", text: "Drafter\nDraft the issue [completed]\n[steps] 1\n[agent] codex on build-box\n[child] a1@build-box idle k1\nDrafted." },
-  { kind: "tool", text: "Beep: Check job a1 [completed]" },
-  { kind: "agent", text: "Fixed and pushed." },
+  { kind: "tool", text: "Drafter\nDraft the issue [completed]\n[steps] 1\n[agent] codex on build-box\n[child] a1b2c3@build-box working k1\nDrafted." },
+  { kind: "agent", text: "Fixed and pushed. The drafter is still writing the issue, which I will merge once it reports back with the full text of the changelog entry." },
+  { kind: "user", text: '<beep-child id="a1b2c3@build-box" name="Drafter" state="finished">Issue drafted.</beep-child>' },
+  { kind: "agent", text: "Merged." },
 ];
 const view = (row: typeof manager) => ({ session: row, plan: [], entries, earlier: 0, error: null, queued: 0, queued_messages: [], turns: 0 });
 
@@ -38,11 +39,13 @@ test("a manager's turns fold to a summary line and open to an activity log with 
   await openSession(page, manager);
   const turns = page.locator(".agturn");
   // Both turns are finished, so both start folded.
-  await expect(page.locator(".mrow")).toHaveCount(0);
+  await expect(page.locator(".mrow")).toHaveCount(1);
   const head = page.locator(".dcoderturn .hd").last();
   await expect(head).toContainText("Worked");
   await expect(head).toContainText("1 agent");
   await expect(head).toContainText("+4 -1");
+  // The agent is still out, so its lane runs past the folded turn and joins at its report.
+  await expect(page.locator(".mphase:not(:has(.mt)) .rl")).toHaveCount(2);
 
   await head.click();
   await expect(page.locator(".mphase")).toHaveText("Investigate");
@@ -55,7 +58,7 @@ test("a manager's turns fold to a summary line and open to an activity log with 
   await expect(page.locator(".mrow.lane")).toContainText("Drafter");
   await expect(page.locator(".rl.fork")).toHaveCount(1);
   await expect(page.locator(".rl.join")).toHaveCount(1);
-  expect(await turns.last().ariaSnapshot()).toMatchSnapshot("manager-log-open.txt");
+  expect(await turns.nth(-2).ariaSnapshot()).toMatchSnapshot("manager-log-open.txt");
 
   // A line opens to the raw calls behind it.
   await page.locator(".mrow").filter({ hasText: "Read 2 files" }).locator("[data-run]").click();
@@ -66,14 +69,14 @@ test("a manager's turns fold to a summary line and open to an activity log with 
   await page.locator("button[data-kid]").first().click();
 
   await head.click();
-  await expect(page.locator(".mrow")).toHaveCount(0);
+  await expect(page.locator(".mrow")).toHaveCount(1);
   expect(await head.innerText()).toMatchSnapshot("manager-log-folded.txt");
 });
 
 test("a normal session keeps its tool rows", async ({ page }) => {
   await openSession(page, normal);
   await expect(page.locator(".mrow, .mphase")).toHaveCount(0);
-  const steps = page.locator(".hd[data-turn]").last();
+  const steps = page.locator(".hd[data-turn]").filter({ hasText: "Ran 4 commands" });
   await expect(steps).toContainText("Ran 4 commands (1 failed)");
   await steps.click();
   await expect(page.locator(".dcoderen.tool").filter({ hasText: "cargo test" }).first()).toBeVisible();

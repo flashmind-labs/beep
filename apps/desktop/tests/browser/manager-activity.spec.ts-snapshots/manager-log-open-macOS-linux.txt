@@ -1,7 +1,7 @@
 - text: You
 - paragraph: Fix it, test it and ship it
-- button "Worked · 8 steps · 1 agent · +4 -1" [expanded]:
-  - text: Worked · 8 steps · 1 agent · +4 -1
+- button "Worked · 7 steps · 1 agent · +4 -1" [expanded]:
+  - text: Worked · 7 steps · 1 agent · +4 -1
   - img
 - text: Investigate Read 2 files in agents/live
 - button "2 steps":
@@ -38,10 +38,7 @@
 - button "Step":
   - text: Step
   - img
-- text: Drafter Draft the issue Checked job a1
-- button "Step":
-  - text: Step
-  - img
+- text: Drafter Draft the issue
 - button "Copy":
   - img
-- text: Fixed and pushed.
+- text: Fixed and pushed. The drafter is still writing the issue, which I will merge once it reports back with the full text of the changelog entry.
