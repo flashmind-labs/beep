@@ -104,7 +104,7 @@ async fn set(own: Own, link: TeamLink, active: Mesh, offers: Offers) {
         offers.agents.sessions.clone(),
         offers.agents.events.clone(),
     );
-    let keys = crate::agents::shared_keys::follow(active.clone(), offers.project_tools.clone());
+    let keys = crate::upkeep::shared_keys::follow(active.clone(), offers.project_tools.clone());
     let team = crate::team::link::home_io::follow(active.clone(), link.clone());
     let gateway = crate::team::gateway::run(
         active.clone(),

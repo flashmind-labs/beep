@@ -206,5 +206,5 @@ fn literal(key: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../tests/agents_shared_keys.rs"]
+#[path = "../tests/upkeep_shared_keys.rs"]
 mod tests;
