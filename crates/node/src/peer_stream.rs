@@ -279,6 +279,31 @@ pub(crate) async fn forward(mesh: &Mesh, request: &tools::Request) -> tools::Rep
     from_desktop(&desktop.name, replied)
 }
 
+/// Sends the call to each online desktop of the mesh in turn until one does it. A desktop that is
+/// behind the mesh refuses an offer based on newer state; another may have caught up. Gives the
+/// last desktop's failure when none does.
+pub(crate) async fn forward_until_done(mesh: &Mesh, request: &tools::Request) -> tools::Reply {
+    let mut last = None;
+
+    for desktop in online_desktops(mesh) {
+        let reply = from_desktop(
+            &desktop.name,
+            over_the_mesh(mesh, desktop.id, request).await,
+        );
+
+        if matches!(reply, tools::Reply::Done { failed: false, .. }) {
+            return reply;
+        }
+
+        last = Some(reply);
+    }
+
+    match last {
+        Some(reply) => reply,
+        None => forward(mesh, request).await,
+    }
+}
+
 /// Whether a desktop from before a tool answered it: it reads the tool as `Unknown` and says it
 /// serves no such tool (`peer_tools::answer`, with the tool's snake_case name).
 pub(crate) fn too_old(reply: &tools::Reply) -> bool {

@@ -44,6 +44,28 @@ impl Mesh {
         Ok(wrote)
     }
 
+    /// Writes `value` only while the live write of `key` has the stamp `expected` (`Mesh::stamp`), or, for `None`, while this mesh never held it. Checked next to the write, so a
+    /// change that arrived since is not overwritten. Returns whether it wrote. Desktops only.
+    pub async fn set_if_stamp(
+        &self,
+        key: Key,
+        expected: Option<(u64, EndpointId)>,
+        value: Vec<u8>,
+    ) -> Result<bool, MeshError> {
+        let touched = key.clone();
+        let wrote = self
+            .inner
+            .store
+            .run(move |core| core.set_if_stamp(key, expected, value))
+            .await?;
+
+        if wrote {
+            self.inner.changes.send(touched).ok();
+        }
+
+        Ok(wrote)
+    }
+
     pub fn get(&self, key: &Key) -> Option<Vec<u8>> {
         self.inner.view().values.get(key).cloned()
     }
@@ -52,6 +74,25 @@ impl Mesh {
     /// writes by, so a different stamp is a different write and a greater one a later.
     pub fn stamp(&self, key: &Key) -> Option<(u64, EndpointId)> {
         self.inner.view().stamps.get(key).copied()
+    }
+
+    /// The value of `key` with its stamp, read from one snapshot.
+    pub fn get_stamped(&self, key: &Key) -> Option<(Vec<u8>, (u64, EndpointId))> {
+        let view = self.inner.view();
+
+        Some((view.values.get(key)?.clone(), *view.stamps.get(key)?))
+    }
+
+    /// Live keys whose text form starts with `prefix`, each with its value and stamp, read from
+    /// one snapshot so a value is never paired with another write's stamp.
+    pub fn scan_stamped(&self, prefix: &str) -> Vec<(Key, Vec<u8>, (u64, EndpointId))> {
+        let view = self.inner.view();
+
+        view.values
+            .iter()
+            .filter(|(key, _)| key.to_string().starts_with(prefix))
+            .filter_map(|(key, value)| Some((key.clone(), value.clone(), *view.stamps.get(key)?)))
+            .collect()
     }
 
     /// Live keys whose text form starts with `prefix`, such as `project/`.

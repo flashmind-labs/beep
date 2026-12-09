@@ -485,6 +485,10 @@ impl Desk {
         let mut refused = None;
 
         for field in fields {
+            if *field == PiField::Unknown {
+                continue;
+            }
+
             match settings.check_field(*field) {
                 Ok(()) => {
                     self.put_pi(settings, *field, None).await?;
@@ -543,21 +547,34 @@ impl Desk {
         base: Option<Option<PiStamp>>,
     ) -> Result<PiPut> {
         let key = Key::Pi(field);
-        let stamp = self.mesh.stamp(&key).map(PiStamp::from);
+        // The value and its stamp from one snapshot.
+        let held = self.mesh.get_stamped(&key);
+        let stamp = held.as_ref().map(|(_, stamp)| PiStamp::from(*stamp));
 
         if base.is_some_and(|base| base != stamp) {
             return Ok(PiPut::Behind);
         }
 
         let value = settings.get(field);
+        let held_value = held
+            .as_ref()
+            .and_then(|(bytes, _)| StateValue::from_bytes(bytes).ok())
+            .map(|entry: PiEntry| entry.value);
 
-        if read::<PiEntry>(&self.mesh, &key).is_some_and(|held| held.value == value) {
+        if held_value.as_ref() == Some(&value) {
             return Ok(PiPut::Same);
         }
 
         let bytes = StateValue::to_bytes(&PiEntry { value }).map_err(anyhow::Error::from)?;
 
-        if stamp.is_some() {
+        if let Some(base) = base {
+            // Checked next to the write: a change that arrived since is not overwritten.
+            let expected = base.map(|stamp| (stamp.at_ms, stamp.origin));
+
+            if !self.mesh.set_if_stamp(key, expected, bytes).await? {
+                return Ok(PiPut::Behind);
+            }
+        } else if stamp.is_some() {
             self.mesh.set(key, Some(bytes)).await?;
         } else if !self.mesh.set_if_new(key, bytes).await? {
             return Ok(PiPut::Behind);

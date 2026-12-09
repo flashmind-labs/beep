@@ -653,7 +653,11 @@ impl PiField {
 
 impl std::fmt::Display for PiField {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_ref())
+        // `Unknown` is disabled for strum, whose `as_ref` panics on it.
+        match self {
+            PiField::Unknown => f.write_str("unknown"),
+            known => f.write_str(known.as_ref()),
+        }
     }
 }
 
@@ -739,7 +743,8 @@ impl PiSettings {
             })
         };
         let ok = match (field, self.get(field)) {
-            (_, None) | (PiField::Unknown, _) => true,
+            (PiField::Unknown, _) => false,
+            (_, None) => true,
             (_, Some(PiValue::Text(text))) => token(&text),
             (_, Some(PiValue::List(tools))) => {
                 tools.len() <= PI_MAX_ITEMS && tools.iter().all(|tool| token(tool))

@@ -480,6 +480,28 @@ impl Core {
         Ok(true)
     }
 
+    /// Writes only while the live write of `key` has the stamp `expected`, or, for `None`, while
+    /// this side never held it, checked next to the write.
+    pub(crate) fn set_if_stamp(
+        &mut self,
+        key: Key,
+        expected: Option<(u64, EndpointId)>,
+        value: Vec<u8>,
+    ) -> Result<bool, MeshError> {
+        let current = match expected {
+            None if self.state.holds(&key) => return Ok(false),
+            None => None,
+            Some(_) => self.state.get(&key).and_then(|_| self.state.stamp(&key)),
+        };
+
+        if current != expected {
+            return Ok(false);
+        }
+
+        self.set(key, Some(value))?;
+        Ok(true)
+    }
+
     pub(crate) fn merge(&mut self, ops: &[DeviceOp]) -> Result<Merged, MeshError> {
         let before = self.devices.ops().len();
         let merged = self.devices.merge(ops);

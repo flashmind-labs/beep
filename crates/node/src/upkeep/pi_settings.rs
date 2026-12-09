@@ -6,7 +6,7 @@ use crate::{
     agents::pi_settings::{LOCK, entries, reconcile},
     events::paths::Paths,
     logs::found::pi,
-    peer_stream::{forward, online_desktops},
+    peer_stream::{forward_until_done, online_desktops},
     tools::ProjectTools,
 };
 use beep_mesh::{Key, Mesh};
@@ -129,7 +129,7 @@ async fn send(
                 args,
                 approved: Default::default(),
             };
-            forward(mesh, &request).await
+            forward_until_done(mesh, &request).await
         }
     };
 

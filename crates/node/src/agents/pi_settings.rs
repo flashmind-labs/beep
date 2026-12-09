@@ -7,7 +7,7 @@
 use super::flsh_config::{WRITING, read_capped, read_owned_option};
 use crate::{fs::note, lock};
 use anyhow::Result;
-use beep_mesh::{Mesh, values::scan};
+use beep_mesh::{Mesh, values::decode};
 use beep_proto::node::{
     mesh_state::{PiEntry, PiField, PiHeld, PiOffered, PiPackage, PiSettings, PiStamp, PiValue},
     tools::ImportPiSettingsArgs,
@@ -43,19 +43,20 @@ struct Plan {
     local: BTreeMap<PiField, Local>,
 }
 
-/// The shared pi settings the mesh holds, by field, each with the stamp of its write.
+/// The shared pi settings the mesh holds, by field, each with the stamp of its write, read from
+/// one snapshot of the mesh.
 pub(crate) fn entries(mesh: &Mesh) -> Entries {
-    scan::<PiEntry>(mesh, "settings/pi/")
+    mesh.scan_stamped("settings/pi/")
         .into_iter()
-        .filter_map(|(key, entry)| {
-            let stamp = PiStamp::from(mesh.stamp(&key)?);
+        .filter_map(|(key, bytes, stamp)| {
+            let entry = decode::<PiEntry>(&key, &bytes)?;
 
             match key {
                 beep_mesh::Key::Pi(field) => Some((
                     field,
                     PiHeld {
                         value: entry.value,
-                        stamp,
+                        stamp: stamp.into(),
                     },
                 )),
                 _ => None,
@@ -269,6 +270,8 @@ fn plan(file: &Fields, baseline: &Entries, mesh: &Entries) -> Plan {
             (Some(m), Some(b)) => match m.stamp.cmp(&b.stamp) {
                 std::cmp::Ordering::Greater => (m.value.as_ref(), Some(m)),
                 std::cmp::Ordering::Less => (f, base),
+                // The same write with another value cannot come from the mesh; take its value.
+                std::cmp::Ordering::Equal if m.value != b.value => (m.value.as_ref(), Some(m)),
                 std::cmp::Ordering::Equal => {
                     if f != b.value.as_ref() {
                         local.insert(

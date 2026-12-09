@@ -129,6 +129,9 @@ fn a_field_a_newer_beep_shares_reads_as_unknown_and_the_offer_survives() {
     let offered: PiOffered = crate::lenient::from_slice(&bytes).unwrap();
     assert_eq!(offered.field, PiField::Unknown);
     assert_eq!(offered.base, None);
+    // An unknown field is refused, and naming it does not panic.
+    assert!(PiSettings::default().check_field(PiField::Unknown).is_err());
+    assert_eq!(PiField::Unknown.to_string(), "unknown");
     assert!("unknown".parse::<PiField>().is_err());
     assert!("future_setting".parse::<PiField>().is_err());
 }

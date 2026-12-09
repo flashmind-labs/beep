@@ -3350,7 +3350,16 @@ async fn a_node_offer_writes_a_field_only_while_the_mesh_has_the_write_it_was_ba
     assert_eq!(a.pi().theme.as_deref(), Some("light"));
     assert_eq!(a.pi().default_model.as_deref(), Some("sonnet"));
 
-    // The user's save writes the good fields too when one is refused.
+    // A value and its stamp come from one snapshot.
+    let stamped = studio.mesh.scan_stamped("settings/pi/theme");
+    assert_eq!(stamped.len(), 1);
+    assert_eq!(
+        Some(stamped[0].2),
+        studio.mesh.stamp(&Key::Pi(PiField::Theme))
+    );
+
+    // The user's save skips a field this build does not know and writes the rest, even when
+    // another is refused.
     let save = PiSettings {
         theme: Some("two words".into()),
         default_provider: Some("anthropic".into()),

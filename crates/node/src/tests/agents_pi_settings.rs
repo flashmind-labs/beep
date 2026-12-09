@@ -138,6 +138,17 @@ fn a_field_that_fails_its_check_is_left_out_of_the_offer_and_the_rest_goes() {
 }
 
 #[test]
+fn the_same_stamp_with_another_value_takes_the_mesh_value() {
+    let base = entries([(THEME, text("dark"), 5)]);
+    let mesh = entries([(THEME, text("light"), 5)]);
+    let plan = plan(&fields([(THEME, dark())]), &base, &mesh);
+
+    assert_eq!(plan.desired, fields([(THEME, light())]));
+    assert!(plan.local.is_empty());
+    assert_eq!(plan.baseline, mesh);
+}
+
+#[test]
 fn an_edit_in_the_file_is_offered_and_kept() {
     let base = entries([(THEME, text("dark"), 5)]);
     let file = fields([(THEME, light())]);
