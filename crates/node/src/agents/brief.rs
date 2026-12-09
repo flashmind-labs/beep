@@ -110,7 +110,8 @@ pub(crate) fn chat(image_titling: bool) -> String {
          `.worktrees/fix/src/main.rs`). Use inline code or Markdown links, never `file://` URLs, \
          bare filenames or `..`; clicking opens the file pane at that line.\n\
          - **Session links**: link another Beep session as `[title](beep://session/<id>)`, \
-         optionally `<id>@<machine>`; clicking opens it in Beep.\n\
+         optionally `<id>@<machine>`; clicking opens it in Beep. When the user's message links a \
+         session, read it with `read_session_transcript`.\n\
          - **Media & artifacts**: save previews, reports and images as files inside the \
          session folder (not harness-private or temp folders) and link them by relative path. \
          HTML and Markdown open as rendered previews (HTML scripts are sandboxed; prefer a \

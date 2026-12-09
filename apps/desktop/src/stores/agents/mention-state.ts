@@ -1,8 +1,13 @@
 // The menus of a session's composer: `/` at the start of the message lists
-// the agent's commands and skills, `@` after whitespace lists files. What
+// the agent's commands and skills, `@` after whitespace lists files and `#`
+// after whitespace lists other chats to link. What
 // opens a menu, what it shows for the text typed, what its keys do and what
 // a pick writes. No DOM here, so the tests load it.
 import { joinPath, mentionText } from "../agentpane/files-state.ts";
+import { formatAgo } from "../../ui/format.ts";
+import type { AgentSession } from "./agents-state.ts";
+import { repoOf } from "./running-state.ts";
+import { sessionHref } from "./nesting-state.ts";
 
 /// A slash command or skill the agent offers (AgentCommand).
 export interface AgentCommand {
@@ -33,11 +38,12 @@ export function parseRemembered(text: string | null): Map<string, AgentCommand[]
 /// cut to its best matches.
 const MAX_COMMAND_ROWS = 40;
 const MAX_FILE_ROWS = 12;
+const MAX_CHAT_ROWS = 12;
 
 /// What the text before the caret asks a menu for.
 export interface Trigger {
-  kind: "command" | "file";
-  /// Where the `/` or `@` is.
+  kind: "command" | "file" | "chat";
+  /// Where the `/`, `@` or `#` is.
   start: number;
   /// What was typed after it.
   query: string;
@@ -48,11 +54,14 @@ export interface Trigger {
 /// `/` in a path or a sentence opens nothing. A file is an `@` at the start
 /// or after whitespace and the word after it, which is how a mention is
 /// written; an `@` in an address does not count, and a quoted one is typed
-/// by hand.
+/// by hand. A chat is a `#` at the start or after whitespace and the word
+/// after it, so `# heading` and `issue#12` open nothing.
 export function triggerAt(text: string, caret: number): Trigger | null {
   const before = text.slice(0, caret);
   const command = /^\/([^\s/]*)$/.exec(before);
   if (command) return { kind: "command", start: 0, query: command[1] };
+  const chat = /(?:^|\s)#(\S*)$/.exec(before);
+  if (chat) return { kind: "chat", start: before.length - chat[1].length - 1, query: chat[1] };
   const at = before.lastIndexOf("@");
   if (at < 0 || (at > 0 && !/\s/.test(before[at - 1]))) return null;
   const query = before.slice(at + 1);
@@ -135,6 +144,46 @@ export function filterFiles(index: FileIndex, query: string, shown: (path: strin
   return found.slice(0, cap).map(({ path }) => {
     const slash = path.lastIndexOf("/");
     return { insert: mentionText([shown(path)]), label: path.slice(slash + 1), detail: slash < 0 ? "" : path.slice(0, slash + 1), hint: "" };
+  });
+}
+
+/// A Markdown link to `session`, as a chat is referenced in a message.
+export function sessionLink(session: Pick<AgentSession, "id" | "machine_name" | "title">) {
+  const title = (session.title || "Untitled chat").replace(/[[\]]/g, "\\$&").replace(/\s+/g, " ");
+  return `[${title}](${sessionHref(session)})`;
+}
+
+const stripTags = (html: string) => html.replace(/<[^>]*>/g, "").replace(/&(amp|lt|gt|quot|#39);/g, (_, e: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[e] ?? "");
+
+/// The chats that answer `query`, at most `cap`: the session's own chats are
+/// left out, and so are assistant, reviewer and background ones. The query is matched against title, project and machine, and for a
+/// chat with no title against its last reply. Chats of the open session's
+/// project first, then the most recently active.
+export function filterChats(
+  chats: readonly AgentSession[],
+  current: Pick<AgentSession, "machine_id" | "id" | "cwd">,
+  projects: Parameters<typeof repoOf>[1],
+  query: string,
+  now = Date.now(),
+  cap = MAX_CHAT_ROWS,
+): Row[] {
+  const q = query.toLowerCase();
+  const here = repoOf(current, projects);
+  const found: { chat: AgentSession; project: string; same: boolean }[] = [];
+
+  for (const chat of chats) {
+    if (chat.assistant || chat.reviewer || chat.background) continue;
+    if (chat.machine_id === current.machine_id && chat.id === current.id) continue;
+    const project = repoOf(chat, projects);
+    const text = chat.title ?? stripTags(chat.reply_html ?? "");
+    if (q && ![text, project, chat.machine_name].some(part => part.toLowerCase().includes(q))) continue;
+    found.push({ chat, project, same: project === here });
+  }
+
+  found.sort((a, b) => Number(b.same) - Number(a.same) || b.chat.last_activity - a.chat.last_activity);
+  return found.slice(0, cap).map(({ chat, project }) => {
+    const detail = [project, chat.machine_name, formatAgo(chat.last_activity, "short", now)].filter(Boolean).join(" · ");
+    return { insert: sessionLink(chat), label: chat.title || "Untitled chat", detail, hint: "" };
   });
 }
 

@@ -1,6 +1,6 @@
-// The `/` and `@` menus of a session's composer and of the start fields: the
+// The `/`, `@` and `#` menus of a session's composer and of the start fields: the
 // agent's commands and skills while the message starts with `/`, the folder's
-// files after an `@`. The commands are asked of the machine when a menu
+// files after an `@`, other chats after a `#`. The commands are asked of the machine when a menu
 // opens, the files are read once and kept
 // until their folder says it changed. What opens a menu, what it lists
 // and what its keys do is in mention-state.ts.
@@ -14,9 +14,10 @@ import { pushedEach } from "../../ui/snapshot-state.ts";
 import { invoke } from "../../ui/tauri.ts";
 import { AG, type AgentSession } from "../../stores/agents/agents-state.ts";
 import { sessions } from "../../stores/agents/sessions.ts";
+import { state } from "../../stores/center/state.ts";
 import {
   type AgentCommand, type FileIndex, type Row, type Trigger,
-  filePaths, filterCommands, filterFiles, indexFiles, menuKey, parseRemembered, picked, triggerAt,
+  filePaths, filterChats, filterCommands, filterFiles, indexFiles, menuKey, parseRemembered, picked, triggerAt,
 } from "../../stores/agents/mention-state.ts";
 
 /// A list of commands this old is asked for again when a menu opens.
@@ -207,6 +208,12 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
       const read = session && commands?.key === key ? commands.value : [];
       const list = read.length ? read : rememberedOf(from.agent);
       const found = filterCommands(list, t.query);
+      return found.length ? draw(found, t) : close();
+    }
+
+    if (t.kind === "chat") {
+      const own = { machine_id: at.machine, id: at.commands?.session ?? "", cwd: at.cwd };
+      const found = filterChats(sessions, own, state.home?.projects ?? [], t.query);
       return found.length ? draw(found, t) : close();
     }
 

@@ -5,6 +5,7 @@ import { HintView, type HintViewModel } from "../bar/hints-view.tsx";
 import { newChat } from "../../stores/bar/core.ts";
 import { AGENT_ICON, agentsList, listedMenu, openListed, toggleEnded, type ListedSession } from "./agents-list.ts";
 import { HarnessIcon } from "../../ui/icons.tsx";
+import { sessionDrag } from "./drop-overlay.tsx";
 import { SessionRowSlot } from "../plugins/slot-view.tsx";
 import type { MachinesReach } from "../machines/machine-state.ts";
 import { RoutineMark } from "./routine-mark.tsx";
@@ -48,7 +49,7 @@ function SessionRow({ index, entry, gone, picked, pickedRef }: { index: number; 
   const { row, session } = entry;
   const cls = ["dchat", row.depth ? "kid" : "", gone ? "gone" : "", row.tail.kind === "connecting" ? "wait" : ""].filter(Boolean).join(" ");
   return <button ref={pickedRef} className={cls} style={row.depth ? { "--depth": row.depth } as React.CSSProperties : undefined} role="option" aria-selected={picked} data-agi={index}
-    onClick={() => openListed(session)} onContextMenu={e => listedMenu(e.nativeEvent, session)}>
+    {...sessionDrag(session)} onClick={() => openListed(session)} onContextMenu={e => listedMenu(e.nativeEvent, session)}>
     <HarnessIcon agent={row.agent} className="dapp dcoderav" />
     <span className="t"><span>{row.title}<RoutineMark machine={session.machine_id} session={session.id}/></span><small>{row.sub}</small></span>
     <SessionRowSlot machine={session.machine_id} session={session.id} title={row.title} />

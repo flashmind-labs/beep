@@ -118,7 +118,7 @@ function runningCards(home: HomeView, assistants: ReadonlySet<string>, grouped: 
     const status = runningStatus(row, home, !grouped), lane = laneOf(row.status), project = sessionProject(row, home);
     // A finished turn can be closed from its lane's card, so Ready to review empties.
     const close = () => { closeSession(row).catch(error => console.warn("close:", error)); };
-    return { key: runningKey(row), lane, project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, mark: <RoutineMark machine={row.machine_id} session={row.id}/>, lead: <HarnessIcon agent={row.agent} />,
+    return { key: runningKey(row), lane, project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, chat: row, mark: <RoutineMark machine={row.machine_id} session={row.id}/>, lead: <HarnessIcon agent={row.agent} />,
       title, sub, foot: status.foot, action: lane === "review" && !grouped ? { kind: "close", run: close } as const : null, dim: status.waiting, theirs: false, hint: status.why,
       open: () => openFromMain({ view: "pane", arg: { agent: row } }, null),
       menu: event => { void sessionMenu(event, row, s => go("pane", { agent: s })); } };
@@ -142,7 +142,7 @@ function boardCards(home: HomeView, needs: BoardCard[], running: BoardCard[], as
     if (shown.has(key)) continue;
     const { title, sub } = runningLine(session, projects);
     const project = sessionProject(session, home);
-    cards.push({ key, lane: "done", project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, mark: <RoutineMark machine={session.machine_id} session={session.id}/>, lead: <HarnessIcon agent={session.agent} />, title, sub, foot: formatAgo(session.last_activity, "since"),
+    cards.push({ key, lane: "done", project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, chat: session, mark: <RoutineMark machine={session.machine_id} session={session.id}/>, lead: <HarnessIcon agent={session.agent} />, title, sub, foot: formatAgo(session.last_activity, "since"),
       action: null, dim: false, theirs: false, hint: null, open: () => openFromMain({ view: "pane", arg: { agent: { kind: "agent", ...session } } }, null), menu: null });
   }
 

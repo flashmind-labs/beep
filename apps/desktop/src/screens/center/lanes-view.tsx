@@ -10,6 +10,8 @@ import { openMenu, type MenuAction } from "../../ui/menu.tsx";
 import { EASE_IN_OUT, heroCard, motionAllowed, movePlaying, setHeroCard, withMove } from "../../ui/motion.ts";
 import { isMobile, onPhone } from "../../ui/platform.ts";
 import { invoke } from "../../ui/tauri.ts";
+import type { AgentSession } from "../../stores/agents/agents-state.ts";
+import { sessionDrag } from "../../parts/session/drop-overlay.tsx";
 import type { AgentQuestion } from "../../stores/agents/running-state.ts";
 import { LANES, byLane, travelled, type Lane } from "../../stores/center/lanes-state.ts";
 
@@ -31,6 +33,8 @@ export interface BoardCard {
   action: CardAction | null;
   /// True for a session, whose card grows into the session's head.
   session: boolean;
+  /// The session a card drags onto a composer as a link, when it is one.
+  chat?: Pick<AgentSession, "id" | "machine_name" | "title">;
   /// True when opening the card hands it to an already-open project window.
   otherWindow?: boolean;
   dim: boolean;
@@ -142,7 +146,7 @@ export function Card({ card, open }: { card: BoardCard; open(): void }) {
   const style = { opacity: card.dim ? .55 : undefined, viewTransitionName: heroCard() === card.key ? "board-hero" : undefined };
   const action = card.action;
 
-  return <div {...card.windowProps?.clicks} {...card.windowProps?.menu} className={card.theirs ? "bd-card theirs" : "bd-card"} data-card={card.key} role="button" tabIndex={0} title={card.hint ?? undefined} style={style}
+  return <div {...card.windowProps?.clicks} {...card.windowProps?.menu} className={card.theirs ? "bd-card theirs" : "bd-card"} data-card={card.key} role="button" tabIndex={0} title={card.hint ?? undefined} style={style} {...(card.chat ? sessionDrag(card.chat) : null)}
     onClick={open} onKeyDown={onRowKey(open)} onContextMenu={card.menu ? event => card.menu?.(event.nativeEvent) : card.windowProps?.menu.onContextMenu}>
     {card.otherWindow ? <em className="cc-win-t"><b>{card.title}{card.mark}</b><WindowMark /></em> : <b>{card.title}{card.mark}</b>}
     <span className="sub">{card.lead}{dot(card)}<span>{card.sub}</span></span>

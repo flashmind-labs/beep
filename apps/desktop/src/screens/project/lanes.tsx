@@ -26,7 +26,7 @@ export function projectCards({ project, url, running, past, openTile }: {
 
   for (const row of byRecent(running)) {
     const lane = laneOf(row.status), open = () => go("pane", { agent: row }), line = runningLineAt(row, projects);
-    cards.push({ key: runningKey(row), lane, project, color: null, session: true, mark: <RoutineMark machine={row.machine_id} session={row.id}/>, lead: <HarnessIcon agent={row.agent}/>, title: line.title, sub: withoutProject(line.sub, project),
+    cards.push({ key: runningKey(row), lane, project, color: null, session: true, chat: row, mark: <RoutineMark machine={row.machine_id} session={row.id}/>, lead: <HarnessIcon agent={row.agent}/>, title: line.title, sub: withoutProject(line.sub, project),
       foot: <RunningStatus row={row} doing/>,
       action: lane === "needs" ? { kind: "run", label: "Answer", primary: true, run: open } : null, dim: false, theirs: false, hint: null, open,
       menu: event => { void sessionMenu(event, row, session => go("pane", { agent: session })); } });
@@ -40,7 +40,7 @@ export function projectCards({ project, url, running, past, openTile }: {
   }
 
   for (const session of endedToday(past, Date.now())) {
-    cards.push({ key: runningKey(session), lane: "done", project, color: null, session: true, mark: <RoutineMark machine={session.machine_id} session={session.id}/>, lead: <HarnessIcon agent={session.agent}/>, ...runningLine(session, projects),
+    cards.push({ key: runningKey(session), lane: "done", project, color: null, session: true, chat: session, mark: <RoutineMark machine={session.machine_id} session={session.id}/>, lead: <HarnessIcon agent={session.agent}/>, ...runningLine(session, projects),
       foot: formatAgo(session.last_activity, "since"), action: null, dim: false, theirs: false, hint: null, open: () => go("pane", { agent: { kind: "agent", ...session } }), menu: null });
   }
 

@@ -1,7 +1,8 @@
 // Run as `node --import ./tests/ts.mjs --test tests/*.test.ts`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { type AgentCommand, commandText, filePaths, filterCommands, filterFiles, indexFiles, menuKey, picked, triggerAt } from "../src/stores/agents/mention-state.ts";
+import type { AgentSession } from "../src/stores/agents/agents-state.ts";
+import { type AgentCommand, commandText, filePaths, filterChats, filterCommands, filterFiles, indexFiles, menuKey, picked, triggerAt } from "../src/stores/agents/mention-state.ts";
 
 const end = (text: string) => triggerAt(text, text.length);
 const keys = { shift: false, alt: false, ctrl: false, meta: false, composing: false };
@@ -118,4 +119,46 @@ test("a pick replaces what was typed after the trigger and leaves the rest", () 
   const text = "look at @sr please";
   assert.deepEqual(picked(text, 11, { kind: "file", start: 8, query: "sr" }, file), { text: "look at @src/a.ts please", caret: 18 }, "no second space");
   assert.deepEqual(picked("see @s", 6, { kind: "file", start: 4, query: "s" }, file), { text: "see @src/a.ts ", caret: 14 });
+});
+
+test("a hash opens the chats at the start or after whitespace", () => {
+  assert.deepEqual(end("#"), { kind: "chat", start: 0, query: "" });
+  assert.deepEqual(end("see #sync"), { kind: "chat", start: 4, query: "sync" });
+  assert.deepEqual(end("a\n#x"), { kind: "chat", start: 2, query: "x" });
+  assert.equal(end("# heading"), null, "a space ends it");
+  assert.equal(end("issue#12"), null, "not mid-word");
+});
+
+const chat = (over: Partial<AgentSession>): AgentSession => ({
+  machine_id: "m1", machine_name: "build-box", id: "s", agent: "claude", title: "Chat", cwd: "/srv/app", status: "idle", doing: null,
+  started_at: 0, last_activity: 0, external: false, question: null, assistant: false, persona: null, ...over,
+});
+
+test("chats are matched on title, project, machine and an untitled chat's reply", () => {
+  const now = 10 * 60_000;
+  const rows = [
+    chat({ id: "me", title: "Open one", cwd: "/srv/app" }),
+    chat({ id: "a", title: "Fix sync", cwd: "/srv/other", last_activity: now - 60_000 }),
+    chat({ id: "b", title: "Sync tests", cwd: "/srv/app", last_activity: now - 5 * 60_000 }),
+    chat({ id: "c", title: null, reply_html: "<b>Parser</b> &amp; lexer", cwd: "/srv/lib", machine_name: "gpu-box", last_activity: now - 120_000 }),
+    chat({ id: "d", title: "Sync assistant", assistant: true }),
+    chat({ id: "e", title: "Sync review", reviewer: true }),
+  ];
+  const current = { machine_id: "m1", id: "me", cwd: "/srv/app" };
+  const ask = (q: string) => filterChats(rows, current, [], q, now);
+
+  assert.deepEqual(ask("sync").map(r => r.label), ["Sync tests", "Fix sync"], "same project first, then newest; assistants and reviewers left out");
+  assert.equal(ask("").length, 3, "the open chat is never offered");
+  assert.deepEqual(ask("GPU").map(r => r.label), ["Untitled chat"], "machine, case-insensitive");
+  assert.equal(ask("lexer").length, 1, "an untitled chat matches its reply text");
+  assert.equal(ask("app")[0].label, "Sync tests", "project name");
+  assert.equal(ask("sync")[0].detail, "app · build-box · 5 min");
+  assert.equal(ask("sync")[0].insert, "[Sync tests](beep://session/b@build-box)");
+});
+
+test("a title is escaped in the link and the cap holds", () => {
+  const rows = Array.from({ length: 20 }, (_, i) => chat({ id: `s${i}`, title: i ? `n${i}` : "a [b] c" }));
+  const out = filterChats(rows, { machine_id: "m1", id: "x", cwd: "/srv/app" }, [], "", 0);
+  assert.equal(out.length, 12);
+  assert.ok(out.some(r => r.insert.startsWith("[a \\[b\\] c](")));
 });
