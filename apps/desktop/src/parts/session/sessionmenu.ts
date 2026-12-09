@@ -15,6 +15,7 @@ import { parentSession, sessions } from "../../stores/agents/sessions.ts";
 import { type SideWork, sessionOffers, stopAllAsks } from "../../stores/agents/sessionmenu-state.ts";
 import { AG, AGENT_ACTIVE, ensureAgentHosts, openOf, where } from "../../stores/agents/agents-state.ts";
 import { sameSession } from "../../stores/agents/running-state.ts";
+import { plural } from "../../ui/format.ts";
 import { canContinueElsewhere } from "../../stores/agents/continue-state.ts";
 import { canContinueWith, harnessesFor } from "./modelpill.tsx";
 import { agentKind } from "../../stores/agents/agent-kind.ts";
@@ -36,6 +37,22 @@ import { placeOf } from "../../stores/agents/place.ts";
 import { chatOf } from "../../stores/agents/threads-state.ts";
 import { redrawAgentHints } from "./session-head.tsx";
 
+/// Runs `close` for `s`, after asking when it is a manager with agents that still run: they stop
+/// with it.
+export function closeAsking(s: AgentRow, close: () => Promise<unknown>): Promise<unknown> | void {
+  const running = startedRunning(s);
+  if (!s.assistant || !running) return close();
+  confirmSheet({
+    title: `Stop ${plural(running, "running agent", "running agents")}?`,
+    text: "The agents it started stop when it closes. Their work stays in their folders.",
+    action: "Stop and close",
+    run: async () => close(),
+  });
+}
+
+/// The agents `s` started that still run.
+const startedRunning = (s: AgentRow) => sessions.filter(row => { const parent = parentSession(row); return AGENT_ACTIVE.has(row.status) && !!parent && parent.machine_id === s.machine_id && parent.id === s.id; }).length;
+
 /// Stops the turn of `s`, its subagents, background commands and the agents it started; asks
 /// first while any of those run.
 function stopAll(s: AgentRow) {
@@ -46,7 +63,7 @@ function stopAll(s: AgentRow) {
     // The node's count reaches sessions that are not open; the open log may show one sooner.
     subagents: Math.max((open ? AG.page : transcripts.peek(transcriptKey(o))?.page)?.session.subagents ?? s.subagents ?? 0, open ? workingSubagents() : 0),
     tasks: transcripts.tasks(transcriptKey(o)).filter(runs).length,
-    started: sessions.filter(row => { const parent = parentSession(row); return AGENT_ACTIVE.has(row.status) && !!parent && parent.machine_id === s.machine_id && parent.id === s.id; }).length,
+    started: startedRunning(s),
   };
   if (!stopAllAsks(work)) return void run().catch(err => console.warn("stop all:", err));
   confirmSheet({
@@ -176,7 +193,7 @@ export async function sessionMenu(e: MouseEvent, s: AgentRow, open: (s: AgentRow
 
     const dangerGroup: MenuLine[] = [];
     if (offers.close) {
-      dangerGroup.push({ label: "Close session", icon: "close", warn: true, on: () => void closeSession(s) });
+      dangerGroup.push({ label: "Close session", icon: "close", warn: true, on: () => void closeAsking(s, () => closeSession(s)) });
     }
     if (offers.delete) {
       dangerGroup.push({

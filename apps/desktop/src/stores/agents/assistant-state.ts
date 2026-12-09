@@ -26,6 +26,20 @@ export function assistantRows(sessions: readonly AgentSession[]): { running: Age
   return { running: listed.filter(s => s.status !== "ended"), ended: listed.filter(s => s.status === "ended") };
 }
 
+/// A project's manager: its newest running assistant session working in one of its folders
+/// (`places`, a machine and folder each).
+export function projectManager(rows: readonly AgentSession[], places: readonly { machine: string; cwd: string }[]): AgentSession | null {
+  const bare = (path: string) => path.replace(/(.)[\\/]+$/, "$1");
+  const held = (row: AgentSession) => places.some(place => place.machine === row.machine_id && bare(place.cwd) === bare(row.cwd));
+
+  return rows.filter(row => isAssistant(row) && row.status !== "ended" && held(row)).sort((a, b) => b.started_at - a.started_at)[0] ?? null;
+}
+
+/// The agents `manager` started, by their parent link.
+export function managerAgents(rows: readonly AgentSession[], manager: Pick<AgentSession, "machine_id" | "id">): AgentSession[] {
+  return rows.filter(row => row.machine_id === manager.machine_id && (row.parent?.id === manager.id || (!!row.parent?.key && row.parent.key === manager.id)));
+}
+
 /// The harnesses the machines whose node runs the assistant offer.
 export function assistantAgents(hosts: readonly Pick<AgentHost, "agents" | "assistant">[]): string[] {
   return [...new Set(hosts.filter(host => host.assistant).flatMap(host => host.agents))];

@@ -48,3 +48,19 @@ fn environment_names_the_running_harness_when_known() {
         "{without_harness}"
     );
 }
+
+#[test]
+fn assistant_in_a_project_folder_manages_the_project() {
+    let home = assistant(&Context::default());
+    assert!(home.contains("## Beep assistant"), "{home}");
+    assert!(!home.contains("## Project manager"), "{home}");
+
+    let managed = assistant(&Context {
+        project: Some("app".into()),
+        ..Context::default()
+    });
+    assert!(managed.starts_with(&home), "{managed}");
+    assert!(managed.contains("## Project manager"), "{managed}");
+    assert!(managed.contains("You manage project `app`"), "{managed}");
+    assert!(managed.contains("`start_agent`"), "{managed}");
+}

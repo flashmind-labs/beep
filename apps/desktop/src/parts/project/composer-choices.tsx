@@ -16,13 +16,29 @@ export interface ComposerChoicesState {
   /// The agent's named account a start runs as, when it has named accounts:
   /// null for its default one.
   account: { name: string | null } | null;
+  /// Whether a send starts one agent or goes to the project's manager.
+  mode: ComposerMode;
+  /// A target such as an issue fills the bar: it starts an agent.
+  modeLocked: boolean;
 }
+
+export type ComposerMode = "agent" | "manager";
+
 interface Actions {
   machine: (event: MouseEvent) => void;
   folder: (event: MouseEvent) => void;
   account: (event: MouseEvent) => void;
   branch: (value: string) => void;
   clear: () => void;
+  mode: (mode: ComposerMode) => void;
+}
+
+/// Agent starts one coding agent, Manager starts or tells the project's manager. A phone has no
+/// project bar, and shared CSS hides this.
+export function ModeSwitch({ value, set }: { value: ComposerChoicesState; set: Actions["mode"] }) {
+  return <span className="pm-mode" role="group" aria-label="Send to" hidden={value.modeLocked}>
+    {(["agent", "manager"] as const).map(mode => <Button key={mode} look="quiet" small aria-pressed={value.mode === mode} onClick={() => set(mode)}>{mode === "agent" ? "Agent" : "Manager"}</Button>)}
+  </span>;
 }
 
 export function ComposerMachine({ value, open }: { value: ComposerChoicesState; open: Actions["machine"] }) {

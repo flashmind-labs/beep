@@ -7,7 +7,7 @@ import { agentLabel } from "../../stores/project/projects-state.ts";
 import { syncRepairPrompt } from "../../stores/project/gitsync-state.ts";
 import type { Picked } from "../session/agentpicker.tsx";
 import { StashBar } from "../session/stash-hints.tsx";
-import { ComposerChoices, type ComposerChoicesState, ComposerMachine } from "./composer-choices.tsx";
+import { ComposerChoices, type ComposerChoicesState, type ComposerMode, ComposerMachine, ModeSwitch } from "./composer-choices.tsx";
 import { composeMessage } from "../session/compose.tsx";
 import { subscribeChanges, subscribeEach, topic } from "../../ui/mesh-events.ts";
 import { pushedView } from "../../ui/snapshot-state.ts";
@@ -18,15 +18,17 @@ import { makeStartComposer } from "../session/start-composer.tsx";
 import { menuPlaceFor } from "../session/mentionmenu.ts";
 import { base, reason } from "../../ui/format.ts";
 import { invoke, listen } from "../../ui/tauri.ts";
-import type { Started } from "../../stores/agents/agents-state.ts";
+import type { AgentSession, Started } from "../../stores/agents/agents-state.ts";
 import type { AgentStarted } from "../../stores/agents/starting-state.ts";
 import { commandKey, isMobile } from "../../ui/platform.ts";
 import { filterProjects } from "../../stores/project/projects-state.ts";
 import { openMenu } from "../../ui/menu.tsx";
 import { localProjectId } from "../../stores/project/localid.ts";
 import { addHosts, type BarPlace, type BarTarget, barCheckout, barPlace, barPrompt, barReadiness, blockedHosts, forgeOf, nextBarMachine, reviewPrompt, reviewTitled, type SessionTask, sessionIn, type TaskSession, taskSession, taskTitle, targetCheckout, targetFolders, targetPlan } from "../../stores/project/projectbar.ts";
-import { drawStartPicker, isMachineSwitchKey, keepMachine, lastMachine, loadProjectBranches, openAgents, openMachines, recordStartedSession } from "../session/agentnew.tsx";
-import { TASK_WORDS } from "../../stores/agents/assistant-state.ts";
+import { drawStartPicker, isMachineSwitchKey, keepMachine, lastMachine, loadProjectBranches, openAgents, openMachines, recordStartedSession, startAssistant } from "../session/agentnew.tsx";
+import { projectManager, TASK_WORDS } from "../../stores/agents/assistant-state.ts";
+import { loadAssistant } from "../../stores/settings/assistant.ts";
+import { sendOnce } from "../../stores/agents/agentsend.ts";
 import { AGENT_ORDER, allowedOf, baseFor, byPreference, type CheckoutPick, DEFAULT_CHECKOUT, harnessFor, keepEffort, knownWorktrees, machineRows, type MachineRow, startPlace } from "../../stores/agents/agentpick.ts";
 import { BlockedHelp, NoAgentHelp } from "../session/start-composer-view.tsx";
 import { closedPicker, focusSearch, pillContent } from "../session/agentpicker.tsx";
@@ -77,12 +79,13 @@ function makeProjectComp() {
     account: openAccountMenu,
     branch: (value: string) => { if (pc.target?.kind === "issue") pc.target.branch = value; },
     clear: () => { pc.target = null; composer.setText(""); projectChanged.notify(); },
+    mode: (mode: ComposerMode) => { pc.mode = mode; projectChanged.notify(); composer.input.focus(); },
   };
   const renderChoices = (value: ComposerChoicesState) => {
-    composer.setMachine(<ComposerMachine value={value} open={actions.machine} />);
+    composer.setMachine(<><ModeSwitch value={value} set={actions.mode} /><ComposerMachine value={value} open={actions.machine} /></>);
     composer.setChoices(<ComposerChoices value={value} actions={actions} />);
   };
-  renderChoices({ machine: "Machine", on: false, adding: false, machineDisabled: true, folder: "Current checkout", folderSub: "as it is", folderDisabled: true, branch: "", showBranch: false, showClear: false, account: null });
+  renderChoices({ machine: "Machine", on: false, adding: false, machineDisabled: true, folder: "Current checkout", folderSub: "as it is", folderDisabled: true, branch: "", showBranch: false, showClear: false, account: null, mode: "agent", modeLocked: false });
   // Esc or a click outside closes the picker.
   form.addEventListener("keydown", e => {
     // ⇧⌘M opens the model picker, as on the agent start page. ⌘M minimizes on macOS.
@@ -266,6 +269,9 @@ function fitField() {
   c.grow();
 }
 
+/// Whether a send goes to the project's manager: Manager is picked and no target fills the bar.
+const managing = () => pc.mode === "manager" && !pc.target;
+
 /// Points the bar at project `name`: its field, machine, folder and harness.
 export function drawProjectComp(name: string) {
   const c = projectComp(), inDraft = currentLocation()?.view === "pane" && S.view === "agent" && AG.draft === name;
@@ -286,6 +292,7 @@ export function drawProjectComp(name: string) {
     pc.adding = null;
     pc.checkout = DEFAULT_CHECKOUT;
     pc.target = null;
+    pc.mode = "agent";
     // Each project keeps its own unsent task.
     c.update({ error: "", draft: `project:${name}` });
     barAttachments().bindStash(() => name);
@@ -312,6 +319,7 @@ export function drawProjectComp(name: string) {
     branch: t?.kind === "issue" ? t.branch : "", showBranch: t?.kind === "issue",
     showClear: !!t,
     account: names.length ? { name: startAccount(names, name, agent) } : null,
+    mode: pc.mode, modeLocked: !!t,
   });
 
   if (agent && host) {
@@ -323,7 +331,8 @@ export function drawProjectComp(name: string) {
 
   if (!agent) pc.open = false;
   c.update({
-    placeholder: c.centered() && readiness.kind === "ready" ? TASK_WORDS.placeholder : barPrompt(name, pc.adding ? { kind: "no checkout" } : readiness),
+    placeholder: managing() && readiness.kind === "ready" ? `Describe a goal. The manager splits it into agents in ${name}`
+      : c.centered() && readiness.kind === "ready" ? TASK_WORDS.placeholder : barPrompt(name, pc.adding ? { kind: "no checkout" } : readiness),
     project: name,
     harnessDisabled: !agent || pc.starting, open: pc.open ? "pick" : null,
     sendDisabled: pc.starting || barAttachments().reading || !place || !!pc.adding, busy: pc.starting,
@@ -610,11 +619,13 @@ async function startFromBar() {
     const prompt = await barAttachments().files.prompt(text, place.machine_id, place.cwd);
     if (barAttachments().files.pending.length) c.update({ progress: "Starting the agent…" });
     const images = barAttachments().images.map(({ name, mime, data }) => ({ name, mime, data }));
-    const session = await startSession(p.name, place, { ...pc.picked, agent }, prompt, images, t, pc.checkout);
+    const running = managing() ? projectManager(sessions, p.places) : null;
+    if (running) await tellManager(running, prompt);
+    const session = running ?? (managing() ? await startManager(p.name, place, prompt, images) : await startSession(p.name, place, { ...pc.picked, agent }, prompt, images, t, pc.checkout));
     c.setText("");
     barAttachments().clear();
     pc.target = null;
-    go("pane", { agent: session, adopt: true });
+    go("pane", { agent: session, adopt: !running });
   } catch (e) {
     c.update({ error: reason(e) });
   } finally {
@@ -625,6 +636,21 @@ async function startFromBar() {
 }
 
 type Image = { name: string; mime: string; data: string };
+
+/// Starts the assistant as the project's manager in its folder on `place`'s machine.
+async function startManager(name: string, place: BarPlace, prompt: string, images: Image[]) {
+  const pick = await loadAssistant();
+  const started = await startAssistant(prompt, pick, AG.hosts ?? [], place.machine_id, images, place.cwd);
+  keepMachine(name, place.machine_id);
+
+  return started.session;
+}
+
+/// Sends `prompt` to the running manager: it takes it as a new turn, or steers the one under way.
+async function tellManager(manager: AgentSession, prompt: string) {
+  const error = await sendOnce({ machine_id: manager.machine_id, agent: manager.agent, session: manager.id }, { steer: { text: prompt } }, null);
+  if (error) throw new Error(error.message);
+}
 
 /// Starts a coding agent of project `name` on `place` with `prompt`: in
 /// the current checkout for reviews, a worktree for other targets, or

@@ -29,6 +29,7 @@ import { agentAttachError, drawAgentAttached, removeLastAttachment } from "./att
 import { sessions, sessionsRead } from "../../stores/agents/sessions.ts";
 import { closeSession, shownStatus } from "../../stores/agents/closing.ts";
 import { sessionOffers } from "../../stores/agents/sessionmenu-state.ts";
+import { closeAsking } from "./sessionmenu.ts";
 import { drawAgentBody, syncJump, scrolledLog } from "./logview.tsx";
 import { drawModelPill } from "./modelpill.tsx";
 
@@ -382,6 +383,10 @@ export async function closeAgentSession(s: AgentRow) {
   const status = shownStatus(s);
   if (status === "closing" || !sessionOffers({ ...s, status }).close) return;
 
+  await closeAsking(s, () => closeNow(s));
+}
+
+async function closeNow(s: AgentRow) {
   const open = S.view === "agent" && !AG.draft && sameSession(AG.open, s) ? AG.open : null;
   const closing = closeSession(s);
   // Leave before the machine acknowledges the close.

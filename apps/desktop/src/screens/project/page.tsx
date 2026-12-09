@@ -20,7 +20,8 @@ import { type CenterView, state, whereOf, projectLoaded, sessionsChanged } from 
 import { openUrl } from "../../ui/tauri.ts";
 import { boxOf, currentLocation, drawPage, drawTop, go, windowAlone } from "../../parts/center/nav.ts";
 import { setProjectOnTop, openProjectWindow, removeProject } from "../../parts/project/projectops.ts";
-import { projectRows } from "../../stores/project/projectrows.ts";
+import { projectPlaces, projectRows } from "../../stores/project/projectrows.ts";
+import { ManagerBar } from "./manager-bar.tsx";
 import { addProject } from "../../parts/project/addflow.ts";
 import { editGroup } from "./groups.tsx";
 import { disposeOverview, overviewSection, projectDetail } from "./projects.tsx";
@@ -93,6 +94,7 @@ function drawProjects() {
   // room for the page and starts them from the + in its top bar.
   if (one && !isMobile()) {
     drawProjectComp(one.name);
+    projectComp().update({ above: <ManagerBar places={projectPlaces(one)} /> });
     if (el.lastElementChild !== projectComp().form) el.append(projectComp().form);
     if (focusComposer && !el.hidden) {
       focusComposer = false;

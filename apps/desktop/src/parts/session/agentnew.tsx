@@ -763,9 +763,10 @@ export async function startAgent() {
   }
 }
 
-/// Starts the Home assistant (see `beginAssistant`) and records what it started on and with.
-export async function startAssistant(prompt: string, pick: AssistantPick, hosts: readonly AgentHost[], machine: string | null, images: readonly SentImage[] = []): Promise<Started> {
-  const started = await beginAssistant(prompt, pick, hosts, machine, images);
+/// Starts the assistant (see `beginAssistant`), in a project's folder `cwd` as its manager, and
+/// records what it started on and with.
+export async function startAssistant(prompt: string, pick: AssistantPick, hosts: readonly AgentHost[], machine: string | null, images: readonly SentImage[] = [], cwd: string | null = null): Promise<Started> {
+  const started = await beginAssistant(prompt, pick, hosts, machine, images, cwd);
   const resolved = resolveAssistant(pick, hosts);
   const model = resolved.model ?? knownModels(started.session.machine_id, resolved.agent)?.current ?? "";
   recordStartedSession(started.session, withMentions(prompt, [], images.length), images, { model, effort: resolved.effort, fast: resolved.fast ?? null }, true);

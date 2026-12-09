@@ -278,10 +278,12 @@ impl Session {
             .then(dirs::home_dir)
             .flatten()
             .and_then(|home| super::conversation::brief(&home, cwd));
+        let assistant_brief =
+            (assistant && mcp.is_some()).then(|| super::brief::assistant(&context));
         let mut standing = [
             environment.as_deref(),
             rule.as_deref(),
-            (assistant && mcp.is_some()).then_some(super::brief::ASSISTANT),
+            assistant_brief.as_deref(),
             own_folder,
             chat.as_deref(),
             skills.as_deref(),

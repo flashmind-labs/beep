@@ -8,10 +8,11 @@ import { AG, type AgentRow, type AgentSession } from "../../stores/agents/agents
 import { assistantRows } from "../../stores/agents/assistant-state.ts";
 import { chatActivity, chatOf, type chatRail, type Thread, type ThreadDetail, threadsByChat } from "../../stores/agents/threads-state.ts";
 import { sessionMenu } from "../../parts/session/sessionmenu.ts";
-import { agentName, runningKey } from "../../stores/agents/running-state.ts";
+import { agentName, projectOf, runningKey } from "../../stores/agents/running-state.ts";
 import { ensureSessions, sessions, sessionsRead } from "../../stores/agents/sessions.ts";
 import { sessionVisible } from "../../stores/agents/closing.ts";
 import { S } from "../../stores/bar/core.ts";
+import { state } from "../../stores/center/state.ts";
 import { ASSISTANT_CHATS } from "../../parts/session/leave.ts";
 import { shell } from "../../parts/center/window-shell.tsx";
 import { paneModel } from "../../parts/session/media-layout.ts";
@@ -66,7 +67,9 @@ export function syncAssistantPage() {
   const same = (row: AgentRow) => row.machine_id === id.machine_id && row.id === id.id;
   const rows = [...sessions, lastRow, AG.page?.session ?? null].filter((row): row is AgentRow => !!row && same(row));
   const chat = rows.map(row => chatOf(sessions, row)).find(found => !!found);
-  const on = rows.length ? !!chat : !!shell.getState().assistant;
+  // A project's manager is shown as the project's session, not as one of the Assistant's chats.
+  const managing = rows.some(row => !!projectOf(row, state.home?.projects ?? []));
+  const on = !managing && (rows.length ? !!chat : !!shell.getState().assistant);
   show(on, true, runningKey(id));
 }
 

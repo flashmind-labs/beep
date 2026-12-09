@@ -1,3 +1,4 @@
+import { projectPlaces } from "../../stores/project/projectrows.ts";
 import { moveStore } from "../../stores/agents/move-store.ts";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { Fragment, type ReactNode } from "react";
@@ -269,7 +270,7 @@ export function projectSplit(p: Project, rows: WhereRow[], known: boolean, runni
   const strip = <div className="cc-mstrip pj-strip"><ProjectStatus cells={cells} openTile={openTile} /><RoutinesFollow changed={() => projectChanged.notify()}/></div>;
   // A picked row a filter hides keeps the list on screen, so the filter can be cleared.
   if (board && (!pa.tile || pa.tile === "overview")) {
-    const cards = projectCards({ project: p.name, url: p.url, running, past, openTile });
+    const cards = projectCards({ project: p.name, url: p.url, places: projectPlaces(p), running, past, openTile });
     const view = teamOf(p.name);
     // A phone has no bar to give the page to; a filter that hides every card keeps its chips.
     pa.blank = !cards.length && !boardFiltered(p.name) && !isMobile();

@@ -34,6 +34,8 @@ export const pc = {
   /// What Work on it or Work on PR put in the bar, until it starts or is
   /// cleared.
   target: null as BarTarget | null,
+  /// Whether a send starts one agent, or goes to the project's manager.
+  mode: "agent" as "agent" | "manager",
 };
 
 

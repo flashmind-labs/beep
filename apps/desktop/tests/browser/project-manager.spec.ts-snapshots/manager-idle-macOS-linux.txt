@@ -1,0 +1,14 @@
+- textbox "Task for a coding agent":
+  - /placeholder: Describe a goal. The manager splits it into agents in example/widget
+- group "Send to":
+  - button "Agent"
+  - button "Manager" [pressed]
+- button "build-box"
+- button "Current checkout as it is"
+- button "Default":
+  - text: Default
+  - img
+- button "Attach files":
+  - img
+- text: ⇧⌘M model esc back
+- group: Show more

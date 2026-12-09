@@ -32,7 +32,7 @@ export interface StartComposerState {
   folderHidden: boolean; folderTitle: string | null;
   /// The machine pill a caller draws itself, with `externalChoices`.
   choiceView: ReactNode; machineView: ReactNode; choiceContents: ChoiceContents | null; attachmentView: ReactNode; uploadPicker: ReactNode;
-  notes: ReactNode; footer: ReactNode; under: ReactNode; extras: ReactNode; picker: ReactNode;
+  notes: ReactNode; footer: ReactNode; /** On top of the field's box. */ above: ReactNode; under: ReactNode; extras: ReactNode; picker: ReactNode;
 }
 
 export interface StartComposerActions {
@@ -114,6 +114,7 @@ export function StartComposerView({ nodes, choices, externalChoices, ids, title,
   // Centered, the machine sits under the heading with the project; compact, it leads the choices.
   const machine = externalChoices ? state.machineView : <button ref={refs.machine} id={id("aghostb")} className="pill" type="button" title="The machine it runs on (Shift+Tab in the field)" aria-expanded={expanded("host")} onClick={choice("host")}>{state.choiceContents?.machine}</button>;
   return <>{state.centered && <section className="agc-intro"><DailyArt /><IntroHeading text={heading} /><p className="agc-where">{state.project && <b>{state.project}</b>}{machine}</p></section>}
+    {state.above}
     <div className={`box${state.invalid ? " err" : ""}${state.dropping ? " dropping" : ""}`} id={id("agbox")} ref={refs.box}>
       <div className="ag-att" hidden={!state.attachmentView} ref={refs.att}>{state.attachmentView}</div>
       <ComposeField key={state.draft} ref={refs.input} draft={state.draft ?? undefined} images={actions.images} removeLast={actions.removeLast} id={id("agprompt")} rows={state.centered ? 3 : 1} aria-label={state.words.label} title={title} placeholder={state.placeholder}

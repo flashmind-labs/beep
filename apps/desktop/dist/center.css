@@ -97,6 +97,8 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 /* Home's first start: the assistant's composer on the empty card. */
 .cc-empty > .home-assistant { justify-self: stretch; text-align: left }
 .home-assistant > .cc-pjc { margin: 0 }
+/* The project manager: desktop only, see native.css. */
+.pm-mode, .pm-bar, .pm-tag { display: none }
 /* Home's input, docked under the view. */
 .cc-view > * { flex: none }
 .cc-row.bare { grid-template-columns: minmax(0, 1fr) auto }
