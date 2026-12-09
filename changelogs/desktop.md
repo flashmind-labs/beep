@@ -7,6 +7,12 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.12] - 2026-12-09
+
+### Added
+
+- Desktop: type `#` in the message field to link another chat, or drag a chat from the sidebar, a project or the board onto the field.
+
 ## [0.11.11] - 2026-12-08
 
 ### Added
