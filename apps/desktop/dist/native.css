@@ -139,9 +139,12 @@ body:not(.mobile) :is(.ag-head, .dchat) .dstate::before { content: ""; display: 
 body:not(.mobile) .dcoderturn { padding-bottom: 0; border-bottom: 0 }
 body:not(.mobile) .agphead, body:not(.mobile) .agfbar { border-bottom: 0 }
 body:not(.mobile) button.pv-row + button.pv-row, body:not(.mobile) .agpacts { border-top: 0 }
-body:not(.mobile) .dagmain { gap: 14px; padding-top: 10px }
-body:not(.mobile) .dagmain > :is(.dcoderlog, .dcoder, .dmuted, .derr) { max-width: none }
-body:not(.mobile) .dcoderen.agent.md table:not(.oui-table) { width: max-content }
+body:not(.mobile) .dagmain { container: aglog / inline-size; gap: 14px; padding-top: 10px }
+body:not(.mobile) .dagmain > :is(.dcoderlog, .dcoder, .dmuted, .derr) { max-width: clamp(720px, 60%, 960px) }
+/* The log is one centered column; a wide table may run on to the log's right edge. */
+body:not(.mobile) .dcoderen.agent.md :is(table:not(.oui-table), .oui-table-wrap) { width: max-content; max-width: calc(50% + 50cqw - 8px) }
+body:not(.mobile) .dcoderen.agent.md .oui-table-wrap { min-width: 100% }
+body:not(.mobile) .dcoderen.agent.md .oui-table { width: max-content; min-width: 100% }
 body:not(.mobile) .dcoderen.agent { font-size: 14px; line-height: 23px; color: var(--fg) }
 body:not(.mobile) .dcard.dcoder:has(> .q:last-child) { padding-bottom: 0 }
 

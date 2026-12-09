@@ -158,7 +158,6 @@ body.mobile .cc-set-scrim, body.mobile .cc-scrim { padding-left: env(safe-area-i
 /* Wide tables scroll sideways; keyboard hints have no keyboard to point at, on any phone. */
 body.mobile .mstats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px }
 body.mobile .cc-set .dset-kv, body.mobile .mgrid { grid-template-columns: minmax(0, 1fr) }
-body.mobile :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) :is(th, td) { min-width: 9em }
 :is(body.mobile, html[data-phone] body) .cc-set .dset-close { display: inline-flex; margin-left: auto; flex: none }
 /* Time filters keep each label on one line; the row scrolls when it runs out. */
 body.mobile .pj-ctl .seg { min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none }
