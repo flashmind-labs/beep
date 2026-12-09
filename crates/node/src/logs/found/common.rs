@@ -98,7 +98,7 @@ pub(crate) struct Memos {
     /// Each Codex or pi session file's name or first prompt.
     pub(super) titles: Memo<Option<String>>,
     /// Each Codex session file's latest working folder.
-    pub(super) folders: Memo<Option<PathBuf>>,
+    pub(super) folders: Memo<Option<super::codex::Latest>>,
     /// Codex's index of the names the user gave.
     pub(super) names: Memo<Arc<HashMap<SessionId, String>>>,
     /// Each flsh or OpenCode database's sessions.

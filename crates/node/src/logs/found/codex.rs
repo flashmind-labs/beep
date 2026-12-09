@@ -160,11 +160,21 @@ pub(crate) fn title(path: &Path) -> Option<String> {
         .find_map(|line| prompt(&line))
 }
 
+/// Where a rollout works now, as `latest_folder` reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Latest {
+    /// The `cwd` of its last `turn_context`: Codex's own folder, which a
+    /// resume elsewhere changes.
+    pub(crate) turn: Option<PathBuf>,
+    /// The folder it last worked in.
+    pub(crate) folder: PathBuf,
+}
+
 /// The folder the rollout at `path` last worked in: the `cwd` of its last
 /// `turn_context`, or the `workdir` a later tool call gave (relative to the
 /// turn folder). Repeated launch contexts preserve the detected folder. `None`
 /// when that stretch names none; the header's `cwd` then holds.
-pub(crate) fn latest_folder(path: &Path) -> Option<PathBuf> {
+pub(crate) fn latest_folder(path: &Path) -> Option<Latest> {
     let mut turn: Option<PathBuf> = None;
     let mut folder: Option<PathBuf> = None;
 
@@ -200,7 +210,7 @@ pub(crate) fn latest_folder(path: &Path) -> Option<PathBuf> {
         }
     }
 
-    folder
+    folder.map(|folder| Latest { turn, folder })
 }
 
 /// The first prompt: an `event_msg` of type `user_message`, or an

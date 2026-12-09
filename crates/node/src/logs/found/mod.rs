@@ -262,7 +262,8 @@ impl Stores {
             seen.title = title;
         }
 
-        let place = of_session(&native(seen.cwd.clone()), &self.working_folder(&seen));
+        let (cwd, folder) = self.working_folders(&seen);
+        let place = of_session(&cwd, &folder);
         let mut session = ExternalSession {
             place,
             ..describe(seen, now)
@@ -287,18 +288,24 @@ impl Stores {
         session
     }
 
-    /// The folder `seen` works in now: what its agent last recorded, else
-    /// the folder it started in. Codex's rollout says; the others keep only the folder a session started in.
-    fn working_folder(&self, seen: &Seen) -> PathBuf {
+    /// The folder `seen`'s agent runs in now and the one it last worked in:
+    /// what its agent last recorded, else the folder it started in. Codex's
+    /// rollout says; the others keep only the folder a session started in.
+    fn working_folders(&self, seen: &Seen) -> (PathBuf, PathBuf) {
         let recorded = match (seen.agent, seen.file.as_deref()) {
             (Agent::Codex, Some(file)) => {
                 let read = || Ok::<_, Infallible>(codex::latest_folder(file));
-                let Ok(folder) = self.memos.folders.read(file, read);
-                folder
+                let Ok(latest) = self.memos.folders.read(file, read);
+                latest
             }
             _ => None,
         };
-        native(recorded.unwrap_or_else(|| seen.cwd.clone()))
+        let Some(latest) = recorded else {
+            return (native(seen.cwd.clone()), native(seen.cwd.clone()));
+        };
+
+        let cwd = latest.turn.unwrap_or_else(|| seen.cwd.clone());
+        (native(cwd), native(latest.folder))
     }
 
     /// Direct Codex children, including task-path spawns not exposed over ACP.

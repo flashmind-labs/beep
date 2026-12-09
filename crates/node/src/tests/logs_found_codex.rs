@@ -66,7 +66,7 @@ fn the_latest_folder_is_a_calls_workdir_after_the_turns_cwd() {
         ],
     );
     assert_eq!(
-        latest_folder(&path),
+        latest_folder(&path).map(|latest| latest.folder),
         Some(PathBuf::from("/srv/project/.worktrees/fix"))
     );
     // A later turn's cwd wins over an earlier call's workdir.
@@ -80,7 +80,12 @@ fn the_latest_folder_is_a_calls_workdir_after_the_turns_cwd() {
         ],
     );
     assert_eq!(
-        latest_folder(&path),
+        latest_folder(&path).map(|latest| latest.folder),
+        Some(PathBuf::from("/srv/project/.worktrees/other"))
+    );
+    // A resume in another folder moves the session's own folder too.
+    assert_eq!(
+        latest_folder(&path).and_then(|latest| latest.turn),
         Some(PathBuf::from("/srv/project/.worktrees/other"))
     );
     let none = write(root.path(), "rollout-c.jsonl", &[meta(ID, r#""cli""#)]);
@@ -105,7 +110,7 @@ fn a_workdir_survives_a_new_turn_in_the_same_launch_folder() {
     }}).to_string();
     let path = write(root.path(), "wrapped.jsonl", &[turn.clone(), call, turn]);
     assert_eq!(
-        latest_folder(&path),
+        latest_folder(&path).map(|latest| latest.folder),
         Some(PathBuf::from("/srv/project/.worktrees/fix"))
     );
 }
