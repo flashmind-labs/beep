@@ -3,7 +3,7 @@
 //! every machine. Woken by the mesh and by the file, never by a timer.
 
 use crate::{
-    agents::pi_settings::reconcile,
+    agents::pi_settings::{LOCK, entries, reconcile},
     events::paths::Paths,
     logs::found::pi,
     peer_stream::{forward, online_desktops},
@@ -12,10 +12,7 @@ use crate::{
 use beep_mesh::{Key, Mesh};
 use beep_proto::{
     SessionId,
-    node::{
-        mesh_state::PiSettings,
-        tools::{ImportPiSettingsArgs, Reply, Request, Tool},
-    },
+    node::tools::{ImportPiSettingsArgs, Reply, Request, Tool},
 };
 use iroh::EndpointId;
 use std::sync::Arc;
@@ -33,7 +30,10 @@ pub(crate) async fn follow(mesh: Mesh, project_tools: Option<Arc<dyn ProjectTool
         let changed = changed.clone();
         move |_| changed.notify_one()
     }) {
-        Ok(watch) => match watch.replace(vec![dir.join("settings.json")]).await {
+        Ok(watch) => match watch
+            .replace(vec![dir.join("settings.json"), dir.join(LOCK)])
+            .await
+        {
             Ok(()) => Some(watch),
             Err(e) => {
                 log::debug!("pi's settings are not watched: {e:#}");
@@ -47,17 +47,15 @@ pub(crate) async fn follow(mesh: Mesh, project_tools: Option<Arc<dyn ProjectTool
     };
     let mut updates = mesh.updates();
     // The offer a desktop took, so a wake before the mesh shows it does not send it again.
-    let mut taken: Option<PiSettings> = None;
+    let mut taken: Option<ImportPiSettingsArgs> = None;
     // How the mesh stood when an offer failed: it is tried again when that changes.
     let mut failed: Option<Standing> = None;
 
     loop {
         let standing = standing(&mesh);
-        let record = mesh
-            .get(&Key::Pi)
-            .and_then(|bytes| beep_proto::lenient::from_slice::<PiSettings>(&bytes).ok());
+        let record = entries(&mesh);
         let folder = dir.clone();
-        let offer = match spawn_blocking(move || reconcile(&folder, record.as_ref())).await {
+        let offer = match spawn_blocking(move || reconcile(&folder, &record)).await {
             Ok(Ok(offer)) => offer,
             Ok(Err(e)) => {
                 log::warn!("pi's shared settings were not merged: {e:#}");
@@ -93,17 +91,17 @@ pub(crate) async fn follow(mesh: Mesh, project_tools: Option<Arc<dyn ProjectTool
     }
 }
 
-/// What an offer depends on in the mesh: the desktops online and the record it is based on.
+/// What an offer depends on in the mesh: the desktops online and the fields it is based on.
 #[derive(PartialEq, Eq)]
 struct Standing {
     desktops: Vec<EndpointId>,
-    record: Option<Vec<u8>>,
+    record: Vec<(Key, Vec<u8>)>,
 }
 
 fn standing(mesh: &Mesh) -> Standing {
     Standing {
         desktops: online_desktops(mesh).into_iter().map(|d| d.id).collect(),
-        record: mesh.get(&Key::Pi),
+        record: mesh.scan("settings/pi/"),
     }
 }
 
@@ -117,11 +115,9 @@ enum Sent {
 async fn send(
     mesh: &Mesh,
     project_tools: Option<&Arc<dyn ProjectTools>>,
-    offer: &PiSettings,
+    offer: &ImportPiSettingsArgs,
 ) -> Sent {
-    let Ok(args) = serde_json::to_string(&ImportPiSettingsArgs {
-        settings: offer.clone(),
-    }) else {
+    let Ok(args) = serde_json::to_string(offer) else {
         return Sent::Failed;
     };
     let reply = match project_tools {

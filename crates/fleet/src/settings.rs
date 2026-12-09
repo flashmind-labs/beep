@@ -16,8 +16,8 @@ use beep_proto::{
     node::agent::valid_model,
     node::harness::{AutoCompact, HarnessConfig, HarnessDriver, ModelCompact},
     node::mesh_state::{
-        AssistantSettings, DictationSettings, DockerSettings, EditorSettings, PiSettings,
-        SkillSync, StateValue, ToolUpdateSettings, VoiceSettings,
+        AssistantSettings, DictationSettings, DockerSettings, EditorSettings, PiEntry, PiField,
+        PiSettings, SkillSync, StateValue, ToolUpdateSettings, VoiceSettings,
     },
     settings::Changed,
 };
@@ -449,38 +449,50 @@ impl Desk {
         write(&self.mesh, Key::Voice, Some(settings)).await
     }
 
-    /// The fields of pi's `settings.json` every machine shares, or `None` until one is saved.
-    pub fn pi(&self) -> Option<PiSettings> {
-        read::<PiSettings>(&self.mesh, &Key::Pi)
+    /// The pi settings every machine shares: each field as the mesh holds it.
+    pub fn pi(&self) -> PiSettings {
+        let mut settings = PiSettings::default();
+
+        for (key, entry) in scan::<PiEntry>(&self.mesh, "settings/pi/") {
+            if let Key::Pi(field) = key {
+                settings.set(field, entry.value);
+            }
+        }
+
+        settings
     }
 
-    /// Saves pi's shared settings. `settings.revision` is the one the caller based them on: 0 when
-    /// it saw no record, which writes only if the mesh never held one. Anything else writes only
-    /// while the record still has that revision. Returns what was written.
-    pub async fn save_pi(&self, mut settings: PiSettings) -> Result<PiSettings> {
+    /// Writes the `fields` of `settings`, one key each, so another machine's change to a field
+    /// not named here stays. A field the mesh holds is set (the last writer wins); one it never
+    /// held is written only if still unheld, so two machines seeding at once keep the first.
+    /// A field left unset is written as "unset", not deleted, so it replicates.
+    pub async fn save_pi(&self, settings: &PiSettings, fields: &[PiField]) -> Result<PiSettings> {
         settings.check()?;
         let _write = WRITES.lock().await;
-        let current = self.pi().map_or(0, |current| current.revision);
-        let changed =
-            || FleetError::Conflict("Changed on another machine; your edit was not saved.".into());
-        let based_on = settings.revision;
 
-        if based_on != current {
-            return Err(changed());
-        }
+        for field in fields {
+            let key = Key::Pi(*field);
+            let value = settings.get(*field);
+            let held = read::<PiEntry>(&self.mesh, &key);
 
-        settings.revision = now_ms().max(current + 1);
-        let bytes = StateValue::to_bytes(&settings).map_err(anyhow::Error::from)?;
-
-        if based_on == 0 {
-            if !self.mesh.set_if_new(Key::Pi, bytes).await? {
-                return Err(changed());
+            if held.as_ref().is_some_and(|held| held.value == value) {
+                continue;
             }
-        } else {
-            self.mesh.set(Key::Pi, Some(bytes)).await?;
+
+            let entry = PiEntry {
+                value,
+                at: now_ms(),
+            };
+            let bytes = StateValue::to_bytes(&entry).map_err(anyhow::Error::from)?;
+
+            if held.is_some() {
+                self.mesh.set(key, Some(bytes)).await?;
+            } else {
+                self.mesh.set_if_new(key, bytes).await?;
+            }
         }
 
-        Ok(settings)
+        Ok(self.pi())
     }
 
     /// Every saved version with its key, oldest first.

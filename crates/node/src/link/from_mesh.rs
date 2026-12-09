@@ -22,7 +22,7 @@ use beep_proto::{
     node::{
         MachineCredentials,
         harness::{AgentSettings, HarnessConfig},
-        mesh_state::{PiSettings, ProjectRecord, SavedVersion, StateValue, SyncSpec},
+        mesh_state::{ProjectRecord, SavedVersion, StateValue, SyncSpec},
         sync::{Project, ignored_project},
     },
 };
@@ -410,9 +410,7 @@ fn settings(mesh: &Mesh) -> AgentSettings {
     AgentSettings {
         harnesses: harnesses_for(&mesh.me().to_string(), named),
         flsh,
-        pi: mesh
-            .get(&Key::Pi)
-            .and_then(|bytes| PiSettings::from_bytes(&bytes).ok()),
+        pi: crate::agents::pi_settings::entries(mesh),
     }
 }
 

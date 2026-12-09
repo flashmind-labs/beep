@@ -23,7 +23,7 @@ use beep_proto::node::harness::{
     AgentSettings, HARNESSES, HarnessConfig, HarnessDriver, HarnessInfo, HarnessReport, harness,
     parse_version,
 };
-use beep_proto::{AgentSlug, FlshSettings, node::mesh_state::PiSettings};
+use beep_proto::{AgentSlug, FlshSettings};
 use reqwest::Client;
 use std::{
     collections::HashMap,
@@ -62,7 +62,7 @@ struct Saved {
     /// flsh's own, written to its config before it starts.
     flsh: Option<FlshSettings>,
     /// The shared pi settings, merged into pi's `settings.json` before it starts.
-    pi: Option<PiSettings>,
+    pi: pi_settings::Entries,
     /// Bumped on every `set`, so cached harness reports re-probe after settings change.
     version: u64,
 }
@@ -140,7 +140,7 @@ impl Settings {
             };
             tokio::task::spawn_blocking(move || {
                 // The shared settings are not worth a pi that does not start.
-                if let Err(e) = pi_settings::reconcile(&dir, shared.as_ref()) {
+                if let Err(e) = pi_settings::reconcile(&dir, &shared) {
                     log::warn!("pi's shared settings were not written: {e:#}");
                 }
 

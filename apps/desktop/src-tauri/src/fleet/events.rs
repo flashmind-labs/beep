@@ -273,7 +273,7 @@ fn mesh_key_topics(key: &Key) -> &'static [&'static str] {
     match key {
         Key::Project(_) | Key::Group(_) | Key::Pin(_) | Key::ProjectSkills(_) => &["projects"],
         Key::Sync(_) | Key::ProjectSync => &["projects", "sync"],
-        Key::Credential(_) | Key::Harness(_) | Key::Flsh | Key::Pi | Key::Unmoved(_) => {
+        Key::Credential(_) | Key::Harness(_) | Key::Flsh | Key::Pi(_) | Key::Unmoved(_) => {
             &["accounts"]
         }
         Key::MachineName(_) | Key::Temporary(_) | Key::Observer(_) => &["machines"],

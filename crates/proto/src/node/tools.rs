@@ -130,7 +130,7 @@ pub enum Tool {
     /// A node hands the API keys its coding agents signed in with to a desktop, which saves the
     /// ones the mesh lacks: `ImportKeysArgs`. Between a node and a desktop only.
     ImportKeys,
-    /// A node hands a desktop the pi settings its file holds that the mesh lacks or differs on:
+    /// A node hands a desktop the shared pi fields its file changed:
     /// `ImportPiSettingsArgs`. Between a node and a desktop only.
     ImportPiSettings,
     /// A tool a newer node calls that this one does not know.
@@ -258,8 +258,9 @@ pub struct ImportKeysArgs {
 /// `Tool::ImportPiSettings`'s arguments.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImportPiSettingsArgs {
-    /// `revision` is the one the node based these on: 0 when it saw no record.
+    /// The values of the fields that changed in pi's file; the desktop writes only `fields`.
     pub settings: super::mesh_state::PiSettings,
+    pub fields: Vec<super::mesh_state::PiField>,
 }
 
 /// An API key a coding agent on a node is signed in with.

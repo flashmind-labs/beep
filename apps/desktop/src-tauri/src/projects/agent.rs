@@ -166,10 +166,9 @@ impl ProjectTools for Tools {
     }
 }
 
-/// Saves the pi settings a node's file holds that the mesh lacks. A record that changed since the
-/// node read it is refused, so the node offers again on the new one.
+/// Saves the pi fields a node's file changed, and only those.
 async fn import_pi_settings(app: &AppHandle, args: &str) -> Result<String, String> {
-    let ImportPiSettingsArgs { settings } =
+    let ImportPiSettingsArgs { settings, fields } =
         serde_json::from_str(args).map_err(|e| format!("The arguments do not fit: {e}"))?;
     let Some(session) = app.try_state::<Arc<Session>>() else {
         return Err("The desktop's mesh did not start.".to_owned());
@@ -177,7 +176,7 @@ async fn import_pi_settings(app: &AppHandle, args: &str) -> Result<String, Strin
     desk(&session)
         .await
         .map_err(|e| e.to_string())?
-        .save_pi(settings)
+        .save_pi(&settings, &fields)
         .await
         .map_err(|e| e.to_string())?;
 

@@ -1,21 +1,24 @@
-//! The pi settings every machine shares (`settings/pi`) on the Coding agents page. The page
-//! sends the protocol's record as JSON and names the revision it read; a save over a newer
-//! record is refused.
+//! The pi settings every machine shares (`settings/pi/<field>`) on the Coding agents page. The page
+//! sends the settings as JSON and names the fields the user changed; only those are written.
 
 use crate::{
     error::Result,
     fleet::projects::{FleetState, desk},
 };
-use beep_proto::node::mesh_state::PiSettings;
+use beep_proto::node::mesh_state::{PiField, PiSettings};
 
-/// The shared pi settings, `None` until one machine saves them.
+/// The shared pi settings, each field as the mesh holds it.
 #[tauri::command]
-pub async fn pi_settings_get(fleet: FleetState<'_>) -> Result<Option<PiSettings>> {
+pub async fn pi_settings_get(fleet: FleetState<'_>) -> Result<PiSettings> {
     Ok(desk(&fleet).await?.pi())
 }
 
-/// Saves them for every machine and gives what was written.
+/// Saves the `fields` for every machine and gives what the mesh holds now.
 #[tauri::command]
-pub async fn pi_settings_save(fleet: FleetState<'_>, settings: PiSettings) -> Result<PiSettings> {
-    Ok(desk(&fleet).await?.save_pi(settings).await?)
+pub async fn pi_settings_save(
+    fleet: FleetState<'_>,
+    settings: PiSettings,
+    fields: Vec<PiField>,
+) -> Result<PiSettings> {
+    Ok(desk(&fleet).await?.save_pi(&settings, &fields).await?)
 }

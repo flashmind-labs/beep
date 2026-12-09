@@ -3236,59 +3236,54 @@ async fn skill_sync_is_off_by_default_and_shared_between_desktops() {
 }
 
 #[tokio::test]
-async fn pi_settings_seed_once_and_save_only_from_the_current_record() {
-    use beep_proto::node::mesh_state::PiSettings;
+async fn pi_settings_save_per_field_and_never_overwrite_another_field() {
+    use beep_proto::node::mesh_state::{PiField, PiSettings};
 
     let studio = create("Studio").await;
     let laptop = join(&studio, DeviceKind::Desktop, "Laptop").await;
     let a = desk(&studio, &[]).await;
     let b = desk(&laptop, &[]).await;
-    assert_eq!(a.pi(), None);
+    assert_eq!(a.pi(), PiSettings::default());
 
-    let theme = |name: &str, revision: u64| PiSettings {
-        theme: Some(name.into()),
-        revision,
+    // Two desktops save different fields from the same empty view: both stay.
+    let theme = PiSettings {
+        theme: Some("dark".into()),
         ..PiSettings::default()
     };
-
-    // A seed writes with a revision.
-    let seeded = a.save_pi(theme("dark", 0)).await.expect("seeds");
-    assert!(seeded.revision > 0);
-    until(&laptop.mesh, |mesh| mesh.get(&Key::Pi).is_some()).await;
-
-    // A second seed from a desktop that saw no record loses.
-    assert!(matches!(
-        b.save_pi(theme("light", 0)).await,
-        Err(FleetError::Conflict(_))
-    ));
-    assert_eq!(b.pi().and_then(|pi| pi.theme).as_deref(), Some("dark"));
-
-    // A save on the current revision wins and bumps it.
-    let saved = b
-        .save_pi(theme("light", seeded.revision))
+    let model = PiSettings {
+        default_model: Some("sonnet".into()),
+        default_tools: Some(vec![]),
+        ..PiSettings::default()
+    };
+    a.save_pi(&theme, &[PiField::Theme]).await.expect("saves");
+    b.save_pi(&model, &[PiField::DefaultModel, PiField::DefaultTools])
         .await
         .expect("saves");
-    assert!(saved.revision > seeded.revision);
+    let both = |mesh: &Mesh| mesh.scan("settings/pi/").len() == 3;
+    until(&studio.mesh, both).await;
+    until(&laptop.mesh, both).await;
+    assert_eq!(a.pi().theme.as_deref(), Some("dark"));
+    assert_eq!(a.pi().default_model.as_deref(), Some("sonnet"));
+    assert_eq!(a.pi().default_tools, Some(vec![]));
+    assert_eq!(a.pi(), b.pi());
 
-    // A save on the old revision is refused once the new one has arrived.
-    until(&studio.mesh, |mesh| {
-        mesh.get(&Key::Pi)
-            .and_then(|bytes| PiSettings::from_bytes(&bytes).ok())
-            .is_some_and(|pi| pi.revision == saved.revision)
-    })
-    .await;
-    assert!(matches!(
-        a.save_pi(theme("dark", seeded.revision)).await,
-        Err(FleetError::Conflict(_))
-    ));
-    assert_eq!(b.pi(), Some(saved));
+    // A cleared field replicates as unset, and the others stay.
+    a.save_pi(&PiSettings::default(), &[PiField::Theme])
+        .await
+        .expect("clears");
+    until(&laptop.mesh, |_| b.pi().theme.is_none()).await;
+    assert_eq!(b.pi().default_model.as_deref(), Some("sonnet"));
 
-    // A half-set model is refused.
-    let half = PiSettings {
-        default_model: Some("m".into()),
+    // A model with no provider saves.
+    let alone = PiSettings {
+        default_provider: Some("two words".into()),
         ..PiSettings::default()
     };
-    assert!(b.save_pi(half).await.is_err());
+    assert!(
+        b.save_pi(&alone, &[PiField::DefaultProvider])
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

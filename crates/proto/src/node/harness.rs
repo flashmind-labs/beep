@@ -130,8 +130,8 @@ pub struct AgentSettings {
     /// user saves some: the node then
     /// leaves flsh's config alone.
     pub flsh: Option<crate::FlshSettings>,
-    /// The user's shared pi settings, which the node merges into pi's `settings.json`.
-    pub pi: Option<PiSettings>,
+    /// The user's shared pi settings by field, which the node merges into pi's `settings.json`.
+    pub pi: std::collections::BTreeMap<PiField, PiEntry>,
 }
 
 /// How the node starts one harness.
@@ -539,8 +539,9 @@ mod output {
 }
 
 wire_structs! {
-    /// `settings/pi`: the fields of pi's `settings.json` every machine shares. `None` leaves the
-    /// key to pi (the node removes it when Beep wrote it before).
+    /// The fields of pi's `settings.json` every machine shares, as the page reads and saves them.
+    /// `None` leaves the key to pi. On the mesh each field is its own key (`PiField`), so the last
+    /// writer of a field wins without touching the others.
     #[derive(Default)]
     #[serde(default)]
     pub struct PiSettings {
@@ -551,23 +552,72 @@ wire_structs! {
         pub theme: Option<String>,
         pub hide_thinking_block: Option<bool>,
         pub packages: Option<Vec<PiPackage>>,
-        /// Milliseconds of the last write; 0 is "no record". Every writer bumps it, and a save
-        /// names the one it was based on.
-        pub revision: u64,
     }
 
     /// One `packages` entry of pi's settings: its string form, or its object form with resource
-    /// filters. The string form is written back when every filter is default.
+    /// filters. A filter list that is `Some` even when empty is pi's "none of these", so the
+    /// string form is written only when every filter is `None`.
     #[derive(Default)]
     #[serde(default)]
     pub struct PiPackage {
         pub source: String,
         pub autoload: Option<bool>,
-        pub extensions: Vec<String>,
-        pub skills: Vec<String>,
-        pub prompts: Vec<String>,
-        pub themes: Vec<String>,
+        pub extensions: Option<Vec<String>>,
+        pub skills: Option<Vec<String>>,
+        pub prompts: Option<Vec<String>>,
+        pub themes: Option<Vec<String>>,
     }
+
+    /// `settings/pi/<field>`: one shared field as a machine last wrote it. `None` is "unset", which
+    /// is written rather than deleted so it replicates. `at` is the write time in milliseconds.
+    #[derive(Default)]
+    #[serde(default)]
+    pub struct PiEntry {
+        pub value: Option<PiValue>,
+        pub at: u64,
+    }
+}
+
+/// A shared pi setting, named as its mesh key and its `settings.json` key.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    strum::AsRefStr,
+    strum::EnumString,
+    strum::VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum PiField {
+    DefaultProvider,
+    DefaultModel,
+    DefaultThinkingLevel,
+    DefaultTools,
+    Theme,
+    HideThinkingBlock,
+    Packages,
+}
+
+impl std::fmt::Display for PiField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_ref())
+    }
+}
+
+/// The value of one `PiField`; the variant is the field's type.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PiValue {
+    Text(String),
+    List(Vec<String>),
+    Flag(bool),
+    Packages(Vec<PiPackage>),
 }
 
 const PI_MAX_ITEMS: usize = 100;
@@ -576,26 +626,56 @@ impl PiPackage {
     /// Whether this is a plain source with no filters, which pi writes as a string.
     pub fn is_plain(&self) -> bool {
         self.autoload.is_none()
-            && self.extensions.is_empty()
-            && self.skills.is_empty()
-            && self.prompts.is_empty()
-            && self.themes.is_empty()
+            && self.extensions.is_none()
+            && self.skills.is_none()
+            && self.prompts.is_none()
+            && self.themes.is_none()
     }
 }
 
 impl PiSettings {
+    /// The value of `field`, `None` when unset.
+    pub fn get(&self, field: PiField) -> Option<PiValue> {
+        match field {
+            PiField::DefaultProvider => self.default_provider.clone().map(PiValue::Text),
+            PiField::DefaultModel => self.default_model.clone().map(PiValue::Text),
+            PiField::DefaultThinkingLevel => self.default_thinking_level.clone().map(PiValue::Text),
+            PiField::DefaultTools => self.default_tools.clone().map(PiValue::List),
+            PiField::Theme => self.theme.clone().map(PiValue::Text),
+            PiField::HideThinkingBlock => self.hide_thinking_block.map(PiValue::Flag),
+            PiField::Packages => self.packages.clone().map(PiValue::Packages),
+        }
+    }
+
+    /// Sets `field`. A value of another type than the field's leaves it unset.
+    pub fn set(&mut self, field: PiField, value: Option<PiValue>) {
+        match (field, value) {
+            (PiField::DefaultProvider, Some(PiValue::Text(v))) => self.default_provider = Some(v),
+            (PiField::DefaultProvider, _) => self.default_provider = None,
+            (PiField::DefaultModel, Some(PiValue::Text(v))) => self.default_model = Some(v),
+            (PiField::DefaultModel, _) => self.default_model = None,
+            (PiField::DefaultThinkingLevel, Some(PiValue::Text(v))) => {
+                self.default_thinking_level = Some(v);
+            }
+            (PiField::DefaultThinkingLevel, _) => self.default_thinking_level = None,
+            (PiField::DefaultTools, Some(PiValue::List(v))) => self.default_tools = Some(v),
+            (PiField::DefaultTools, _) => self.default_tools = None,
+            (PiField::Theme, Some(PiValue::Text(v))) => self.theme = Some(v),
+            (PiField::Theme, _) => self.theme = None,
+            (PiField::HideThinkingBlock, Some(PiValue::Flag(v))) => {
+                self.hide_thinking_block = Some(v);
+            }
+            (PiField::HideThinkingBlock, _) => self.hide_thinking_block = None,
+            (PiField::Packages, Some(PiValue::Packages(v))) => self.packages = Some(v),
+            (PiField::Packages, _) => self.packages = None,
+        }
+    }
+
     /// Whether these settings can be saved or imported.
     pub fn check(&self) -> Result<(), crate::ApiError> {
         let bad = || crate::ApiError::bad_request("Enter valid pi settings.");
         let token =
             |value: &str| super::agent::valid_model(value) && !value.contains(char::is_whitespace);
-
-        if self.default_provider.is_some() != self.default_model.is_some() {
-            return Err(crate::ApiError::bad_request(
-                "Set the provider and the model together.",
-            ));
-        }
-
         let singles = [
             &self.default_provider,
             &self.default_model,
@@ -614,23 +694,21 @@ impl PiSettings {
         }
 
         if let Some(packages) = &self.packages {
-            let filters_ok = |filters: &[String]| {
-                filters.len() <= PI_MAX_ITEMS
-                    && filters.iter().all(|f| super::agent::valid_model(f))
+            let filters_ok = |filters: &Option<Vec<String>>| {
+                filters.as_ref().is_none_or(|filters| {
+                    filters.len() <= PI_MAX_ITEMS
+                        && filters.iter().all(|f| super::agent::valid_model(f))
+                })
             };
 
             if packages.len() > PI_MAX_ITEMS
                 || packages.iter().any(|package| {
                     !super::agent::valid_model(&package.source)
                         || package.source.trim() != package.source
-                        || ![
-                            &package.extensions,
-                            &package.skills,
-                            &package.prompts,
-                            &package.themes,
-                        ]
-                        .into_iter()
-                        .all(|filters| filters_ok(filters))
+                        || !filters_ok(&package.extensions)
+                        || !filters_ok(&package.skills)
+                        || !filters_ok(&package.prompts)
+                        || !filters_ok(&package.themes)
                 })
             {
                 return Err(bad());

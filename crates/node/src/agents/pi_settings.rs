@@ -1,58 +1,141 @@
-//! The pi settings every machine shares (`settings/pi`), merged into pi's own `settings.json`.
-//! Only the seven shared keys are touched; every other key passes through. `beep-owned-settings.json`
-//! beside it holds what Beep last wrote (the baseline), so a field the user changed in pi's file
-//! since is told apart from one the mesh changed, and offered to a desktop instead of overwritten.
+//! The pi settings every machine shares (`settings/pi/<field>`), merged into pi's own
+//! `settings.json`. Only the seven shared keys are touched; every other key passes through.
+//! `beep-owned-settings.json` beside it holds what Beep last wrote for each field (the baseline)
+//! and the mesh write it came from, so a field the user changed in pi's file since is told apart
+//! from one the mesh changed, and offered to a desktop instead of overwritten.
 
 use super::flsh_config::{WRITING, read_capped, read_owned_option};
 use crate::{fs::note, lock};
-use anyhow::{Context, Result};
-use beep_proto::node::mesh_state::{PiPackage, PiSettings};
+use anyhow::Result;
+use beep_mesh::{Mesh, values::scan};
+use beep_proto::node::{
+    mesh_state::{PiEntry, PiField, PiPackage, PiSettings, PiValue},
+    tools::ImportPiSettingsArgs,
+};
 use serde_json::{Map, Value};
-use std::{collections::BTreeMap, fs, path::Path, time::Duration};
+use std::{collections::BTreeMap, fs, io, path::Path, time::Duration};
+use strum::VariantArray;
 
 const SETTINGS: &str = "settings.json";
 const BASELINE: &str = "beep-owned-settings.json";
 /// The folder pi's file lock makes beside the file while it reads and writes.
-const LOCK: &str = "settings.json.lock";
+pub(crate) const LOCK: &str = "settings.json.lock";
 /// How long pi's lock may go untouched before it is taken for a crashed pi's.
 const LOCK_STALE: Duration = Duration::from_secs(10);
 
-const PROVIDER: &str = "defaultProvider";
-const MODEL: &str = "defaultModel";
-const THINKING: &str = "defaultThinkingLevel";
-const TOOLS: &str = "defaultTools";
-const THEME: &str = "theme";
-const HIDE_THINKING: &str = "hideThinkingBlock";
-const PACKAGES: &str = "packages";
-const KEYS: [&str; 7] = [
-    PROVIDER,
-    MODEL,
-    THINKING,
-    TOOLS,
-    THEME,
-    HIDE_THINKING,
-    PACKAGES,
-];
+/// The shared fields that are set (absent is unset).
+type Fields = BTreeMap<PiField, PiValue>;
+/// What the mesh holds, or what Beep last wrote, by field.
+pub(crate) type Entries = BTreeMap<PiField, PiEntry>;
 
-/// The shared fields that are set, by pi's key.
-type Fields = BTreeMap<&'static str, Value>;
-
-/// What the file should hold, the baseline to record, and the record to offer a desktop.
+/// What the file should hold, the baseline to record, and the fields changed in the file that the
+/// mesh does not have (`None` is a field cleared there).
 #[derive(Debug, PartialEq)]
 struct Plan {
     desired: Fields,
-    baseline: Option<PiSettings>,
-    offer: Option<PiSettings>,
+    baseline: Entries,
+    local: BTreeMap<PiField, Option<PiValue>>,
 }
 
-/// Merges the mesh's `settings` into the `settings.json` in pi's agent folder `dir`. Gives the
-/// record to offer a desktop when the file holds changes the mesh lacks. Blocking.
-pub(crate) fn reconcile(dir: &Path, mesh: Option<&PiSettings>) -> Result<Option<PiSettings>> {
+/// The shared pi settings the mesh holds, by field.
+pub(crate) fn entries(mesh: &Mesh) -> Entries {
+    scan::<PiEntry>(mesh, "settings/pi/")
+        .into_iter()
+        .filter_map(|(key, entry)| match key {
+            beep_mesh::Key::Pi(field) => Some((field, entry)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// pi's key for `field` in `settings.json`.
+fn json_key(field: PiField) -> &'static str {
+    match field {
+        PiField::DefaultProvider => "defaultProvider",
+        PiField::DefaultModel => "defaultModel",
+        PiField::DefaultThinkingLevel => "defaultThinkingLevel",
+        PiField::DefaultTools => "defaultTools",
+        PiField::Theme => "theme",
+        PiField::HideThinkingBlock => "hideThinkingBlock",
+        PiField::Packages => "packages",
+    }
+}
+
+/// The settings file as it stands.
+struct Seen {
+    root: Map<String, Value>,
+    file: Fields,
+    baseline: Entries,
+}
+
+/// Merges what the mesh holds into the `settings.json` in pi's agent folder `dir`. Gives the
+/// fields changed in the file that the mesh lacks, to offer a desktop. Blocking. Leaves a folder
+/// pi has not made, a file that does not read yet and a file pi holds its lock on for the next
+/// change.
+pub(crate) fn reconcile(dir: &Path, mesh: &Entries) -> Result<Option<ImportPiSettingsArgs>> {
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+
     let _writing = lock(&WRITING);
+    let Some(seen) = read(dir)? else {
+        return Ok(None);
+    };
+    let plan = plan(&seen.file, &seen.baseline, mesh);
+
+    if plan.desired == seen.file {
+        record(dir, &seen.baseline, &plan.baseline)?;
+
+        return Ok(offer(&plan));
+    }
+
+    // The file changes: hold pi's lock, so pi does not read or write between ours, and plan again
+    // on what is there under it.
+    let Some(_pi_lock) = PiLock::take(dir) else {
+        log::debug!("pi settings wait for pi's lock; path={}", dir.display());
+
+        return Ok(None);
+    };
+    let Some(mut seen) = read(dir)? else {
+        return Ok(None);
+    };
+    let plan = self::plan(&seen.file, &seen.baseline, mesh);
+
+    if plan.desired != seen.file {
+        for field in PiField::VARIANTS {
+            match plan.desired.get(field) {
+                Some(value) => seen
+                    .root
+                    .insert(json_key(*field).to_owned(), to_json(value)),
+                None => seen.root.remove(json_key(*field)),
+            };
+        }
+
+        let mut out = serde_json::to_vec_pretty(&seen.root)?;
+        out.push(b'\n');
+        let path = dir.join(SETTINGS);
+        note::replace(&path, &out, note::private)?;
+        log::info!("pi settings written; path={}", path.display());
+    }
+
+    record(dir, &seen.baseline, &plan.baseline)?;
+
+    Ok(offer(&plan))
+}
+
+/// Reads the file and the baseline; `None` when the file is not ready to be merged into.
+fn read(dir: &Path) -> Result<Option<Seen>> {
     let path = dir.join(SETTINGS);
     let text = read_capped(&path)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let root = if text.trim().is_empty() {
+        // Absent is empty; an empty file is pi between its truncate and its write.
+        if path.exists() {
+            log::debug!("pi settings are empty; path={}", path.display());
+
+            return Ok(None);
+        }
+
         Value::Object(Map::new())
     } else {
         match serde_json::from_str::<Value>(text) {
@@ -65,7 +148,7 @@ pub(crate) fn reconcile(dir: &Path, mesh: Option<&PiSettings>) -> Result<Option<
             }
         }
     };
-    let Value::Object(mut root) = root else {
+    let Value::Object(root) = root else {
         log::debug!(
             "pi settings left alone; path={} is not an object",
             path.display()
@@ -74,115 +157,121 @@ pub(crate) fn reconcile(dir: &Path, mesh: Option<&PiSettings>) -> Result<Option<
         return Ok(None);
     };
 
-    if locked(dir) {
-        log::debug!("pi settings wait for pi's lock; path={}", path.display());
-
-        return Ok(None);
-    }
-
-    let baseline_path = dir.join(BASELINE);
-    let baseline: Option<PiSettings> = read_owned_option(&baseline_path);
-    let file = from_root(&root);
-    let plan = plan(&file, baseline.as_ref(), mesh);
-
-    if plan.desired != to_fields(&file) {
-        for key in KEYS {
-            match plan.desired.get(key) {
-                Some(value) => root.insert(key.to_owned(), value.clone()),
-                None => root.remove(key),
-            };
-        }
-
-        let mut out = serde_json::to_vec_pretty(&root)?;
-        out.push(b'\n');
-        fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
-        note::replace(&path, &out, note::private)?;
-        log::info!("pi settings written; path={}", path.display());
-    }
-
-    if plan.baseline != baseline
-        && let Some(record) = &plan.baseline
-    {
-        note::replace(&baseline_path, &serde_json::to_vec(record)?, note::private)?;
-    }
-
-    Ok(plan.offer)
+    Ok(Some(Seen {
+        file: from_root(&root),
+        baseline: read_owned_option(&dir.join(BASELINE)).unwrap_or_default(),
+        root,
+    }))
 }
 
-/// Whether pi holds its lock on the file now.
-fn locked(dir: &Path) -> bool {
-    fs::metadata(dir.join(LOCK))
+fn record(dir: &Path, before: &Entries, after: &Entries) -> Result<()> {
+    if before != after {
+        note::replace(
+            &dir.join(BASELINE),
+            &serde_json::to_vec(after)?,
+            note::private,
+        )?;
+    }
+
+    Ok(())
+}
+
+fn offer(plan: &Plan) -> Option<ImportPiSettingsArgs> {
+    if plan.local.is_empty() {
+        return None;
+    }
+
+    let mut settings = PiSettings::default();
+
+    for (field, value) in &plan.local {
+        settings.set(*field, value.clone());
+    }
+
+    Some(ImportPiSettingsArgs {
+        settings,
+        fields: plan.local.keys().copied().collect(),
+    })
+}
+
+/// pi's own lock on its settings file, taken the way pi takes it (a folder made beside the file),
+/// and removed when dropped.
+struct PiLock<'a>(&'a Path);
+
+impl<'a> PiLock<'a> {
+    fn take(dir: &'a Path) -> Option<Self> {
+        let lock = dir.join(LOCK);
+
+        for _ in 0..2 {
+            match fs::create_dir(&lock) {
+                Ok(()) => return Some(Self(dir)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && stale(&lock) => {
+                    // Not touched for longer than pi's staleness: pi crashed holding it.
+                    fs::remove_dir(&lock).ok();
+                }
+                Err(_) => return None,
+            }
+        }
+
+        None
+    }
+}
+
+impl Drop for PiLock<'_> {
+    fn drop(&mut self) {
+        fs::remove_dir(self.0.join(LOCK)).ok();
+    }
+}
+
+fn stale(lock: &Path) -> bool {
+    fs::metadata(lock)
         .and_then(|meta| meta.modified())
-        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < LOCK_STALE))
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= LOCK_STALE))
 }
 
-/// What the file should hold, given what it holds, what Beep last wrote and what the mesh says.
-/// For each field: the mesh wins where it moved since the baseline; a field only the file moved
-/// stays and is offered; the rest is as it was. With no baseline the mesh wins everywhere.
-fn plan(file: &PiSettings, baseline: Option<&PiSettings>, mesh: Option<&PiSettings>) -> Plan {
-    let file_f = to_fields(file);
-
-    let Some(mesh) = mesh else {
-        // Nothing to follow: offer the file as the first record.
-        let offer = (!file_f.is_empty()).then(|| from_fields(&file_f, 0));
-
-        return Plan {
-            desired: file_f,
-            baseline: baseline.cloned(),
-            offer,
-        };
-    };
-    let mesh_f = to_fields(mesh);
-
-    let Some(baseline) = baseline else {
-        return Plan {
-            desired: mesh_f,
-            baseline: Some(mesh.clone()),
-            offer: None,
-        };
-    };
-    let base_f = to_fields(baseline);
+/// What the file should hold, given what it holds, what Beep last wrote and what the mesh holds,
+/// field by field. A field the mesh holds wins when Beep wrote none or the mesh moved since. A
+/// field only the file moved stays and is offered, and so is one the mesh does not hold yet. A
+/// mesh write older than what Beep last wrote for a field is a stale view, and is skipped.
+fn plan(file: &Fields, baseline: &Entries, mesh: &Entries) -> Plan {
     let mut desired = Fields::new();
-    let mut kept = Fields::new();
-    let mut offered = mesh_f.clone();
-    let mut local = false;
+    let mut kept = Entries::new();
+    let mut local = BTreeMap::new();
 
-    for key in KEYS {
-        let (f, b, m) = (file_f.get(key), base_f.get(key), mesh_f.get(key));
-        let (now, then) = if m != b {
-            (m, m)
-        } else if f != b {
-            local = true;
+    for field in PiField::VARIANTS {
+        let f = file.get(field);
+        let base = baseline.get(field);
+        let b = base.and_then(|entry| entry.value.as_ref());
+        let held = mesh.get(field);
+        let (value, entry) = match held {
+            Some(m) if base.is_some_and(|base| m.at < base.at) => (f, base),
+            Some(m) if base.is_none() || m.value.as_ref() != b => (m.value.as_ref(), Some(m)),
+            _ => {
+                if f != b {
+                    local.insert(*field, f.cloned());
+                }
 
-            match f {
-                Some(value) => offered.insert(key, value.clone()),
-                None => offered.remove(key),
-            };
-
-            (f, b)
-        } else {
-            (f, b)
+                (f, base)
+            }
         };
 
-        if let Some(value) = now {
-            desired.insert(key, value.clone());
+        if let Some(value) = value {
+            desired.insert(*field, value.clone());
         }
 
-        if let Some(value) = then {
-            kept.insert(key, value.clone());
+        if let Some(entry) = entry {
+            kept.insert(*field, entry.clone());
         }
     }
 
     Plan {
         desired,
-        baseline: Some(from_fields(&kept, mesh.revision)),
-        offer: local.then(|| from_fields(&offered, mesh.revision)),
+        baseline: kept,
+        local,
     }
 }
 
 /// The shared fields of a parsed `settings.json`; a key of the wrong type counts as unset.
-fn from_root(root: &Map<String, Value>) -> PiSettings {
-    let text = |key: &str| root.get(key).and_then(Value::as_str).map(str::to_owned);
+fn from_root(root: &Map<String, Value>) -> Fields {
     let strings = |value: &Value| -> Option<Vec<String>> {
         value
             .as_array()?
@@ -190,19 +279,38 @@ fn from_root(root: &Map<String, Value>) -> PiSettings {
             .map(|item| item.as_str().map(str::to_owned))
             .collect()
     };
+    let mut fields = Fields::new();
 
-    PiSettings {
-        default_provider: text(PROVIDER),
-        default_model: text(MODEL),
-        default_thinking_level: text(THINKING),
-        default_tools: root.get(TOOLS).and_then(strings),
-        theme: text(THEME),
-        hide_thinking_block: root.get(HIDE_THINKING).and_then(Value::as_bool),
-        packages: root
-            .get(PACKAGES)
-            .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(package_from).collect()),
-        revision: 0,
+    for field in PiField::VARIANTS {
+        let Some(value) = root.get(json_key(*field)) else {
+            continue;
+        };
+        let read = match field {
+            PiField::DefaultProvider
+            | PiField::DefaultModel
+            | PiField::DefaultThinkingLevel
+            | PiField::Theme => value.as_str().map(|text| PiValue::Text(text.to_owned())),
+            PiField::DefaultTools => strings(value).map(PiValue::List),
+            PiField::HideThinkingBlock => value.as_bool().map(PiValue::Flag),
+            PiField::Packages => value
+                .as_array()
+                .map(|items| PiValue::Packages(items.iter().filter_map(package_from).collect())),
+        };
+
+        if let Some(read) = read {
+            fields.insert(*field, read);
+        }
+    }
+
+    fields
+}
+
+fn to_json(value: &PiValue) -> Value {
+    match value {
+        PiValue::Text(text) => Value::String(text.clone()),
+        PiValue::List(items) => items.clone().into(),
+        PiValue::Flag(flag) => Value::Bool(*flag),
+        PiValue::Packages(packages) => Value::Array(packages.iter().map(package_to).collect()),
     }
 }
 
@@ -215,17 +323,15 @@ fn package_from(value: &Value) -> Option<PiPackage> {
     }
 
     let object = value.as_object()?;
-    let list = |key: &str| -> Vec<String> {
-        object
-            .get(key)
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| item.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
+    let list = |key: &str| -> Option<Vec<String>> {
+        Some(
+            object
+                .get(key)?
+                .as_array()?
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect(),
+        )
     };
 
     Some(PiPackage {
@@ -257,53 +363,12 @@ fn package_to(package: &PiPackage) -> Value {
         ("prompts", &package.prompts),
         ("themes", &package.themes),
     ] {
-        if !list.is_empty() {
+        if let Some(list) = list {
             object.insert(key.into(), list.clone().into());
         }
     }
 
     Value::Object(object)
-}
-
-fn to_fields(settings: &PiSettings) -> Fields {
-    let mut fields = Fields::new();
-    let mut put = |key, value: Option<Value>| {
-        if let Some(value) = value {
-            fields.insert(key, value);
-        }
-    };
-
-    put(PROVIDER, settings.default_provider.clone().map(Into::into));
-    put(MODEL, settings.default_model.clone().map(Into::into));
-    put(
-        THINKING,
-        settings.default_thinking_level.clone().map(Into::into),
-    );
-    put(TOOLS, settings.default_tools.clone().map(Into::into));
-    put(THEME, settings.theme.clone().map(Into::into));
-    put(HIDE_THINKING, settings.hide_thinking_block.map(Into::into));
-    put(
-        PACKAGES,
-        settings
-            .packages
-            .as_ref()
-            .map(|packages| Value::Array(packages.iter().map(package_to).collect())),
-    );
-
-    fields
-}
-
-fn from_fields(fields: &Fields, revision: u64) -> PiSettings {
-    let mut root = Map::new();
-
-    for (key, value) in fields {
-        root.insert((*key).to_owned(), value.clone());
-    }
-
-    PiSettings {
-        revision,
-        ..from_root(&root)
-    }
 }
 
 #[cfg(test)]

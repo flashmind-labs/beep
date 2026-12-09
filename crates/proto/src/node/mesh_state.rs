@@ -5,7 +5,7 @@
 //! compact msgpack, read by position, like the node link: a field is added
 //! at the end with `#[serde(default)]`.
 
-pub use super::harness::{PiPackage, PiSettings};
+pub use super::harness::{PiEntry, PiField, PiPackage, PiSettings, PiValue};
 use super::{AgentLogin, EnvSecret, ForgejoLogin, agent::Effort, harness::HarnessConfig};
 use crate::SessionId;
 use crate::{AgentSlug, ModelId};
@@ -422,7 +422,7 @@ impl StateValue for DockerSettings {}
 impl StateValue for ToolUpdateSettings {}
 impl StateValue for DictationSettings {}
 impl StateValue for VoiceSettings {}
-impl StateValue for PiSettings {}
+impl StateValue for PiEntry {}
 impl StateValue for SkillLibrary {}
 impl StateValue for ProjectSkills {}
 impl StateValue for ProjectSyncSettings {}

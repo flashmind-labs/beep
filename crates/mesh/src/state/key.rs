@@ -1,5 +1,6 @@
 use crate::MeshError;
 use beep_proto::SessionId;
+use beep_proto::node::mesh_state::PiField;
 use beep_proto::team::TeamRepo;
 use iroh::EndpointId;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -32,8 +33,8 @@ pub enum Key {
     Dictation,
     /// Live voice mode provider and voices: `settings/voice`.
     Voice,
-    /// The fields of pi's `settings.json` every machine shares: `settings/pi`.
-    Pi,
+    /// One field of pi's `settings.json` every machine shares: `settings/pi/<field>`.
+    Pi(PiField),
     /// One saved version of the user's instructions: `instructions/<ms>.<id>`.
     InstructionVersion(String),
     /// A terminal kept running on a machine: `terminal/<id>`.
@@ -91,7 +92,7 @@ impl fmt::Display for Key {
             Key::ToolUpdates => f.write_str("settings/tool-updates"),
             Key::Dictation => f.write_str("settings/dictation"),
             Key::Voice => f.write_str("settings/voice"),
-            Key::Pi => f.write_str("settings/pi"),
+            Key::Pi(field) => write!(f, "settings/pi/{field}"),
             Key::InstructionVersion(n) => write!(f, "instructions/{n}"),
             Key::Terminal(n) => write!(f, "terminal/{n}"),
             Key::SessionMove(n) => write!(f, "session-move/{n}"),
@@ -153,8 +154,11 @@ impl FromStr for Key {
             return Ok(Key::Voice);
         }
 
-        if s == "settings/pi" {
-            return Ok(Key::Pi);
+        if let Some(field) = s
+            .strip_prefix("settings/pi/")
+            .and_then(|name| name.parse().ok())
+        {
+            return Ok(Key::Pi(field));
         }
 
         let (kind, name) = s.split_once('/').ok_or_else(bad)?;

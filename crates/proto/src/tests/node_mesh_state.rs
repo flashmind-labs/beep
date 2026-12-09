@@ -63,48 +63,66 @@ fn dictation_settings_preserve_positional_compatibility() {
 }
 
 #[test]
-fn pi_settings_roundtrip_and_check() {
-    let saved = PiSettings {
-        default_provider: Some("anthropic".into()),
-        default_model: Some("sonnet".into()),
-        default_thinking_level: Some("high".into()),
-        default_tools: Some(vec!["read".into(), "+grep".into()]),
-        theme: Some("dark".into()),
-        hide_thinking_block: Some(true),
-        packages: Some(vec![
-            PiPackage {
-                source: "npm:pi-extra".into(),
-                ..Default::default()
-            },
-            PiPackage {
-                source: "git:github.com/a/b".into(),
-                extensions: vec!["-old.ts".into()],
-                ..Default::default()
-            },
-        ]),
-        revision: 1_793_000_000_000,
-    };
-    saved.check().unwrap();
+fn pi_entries_roundtrip_and_fields_name_their_keys() {
+    for value in [
+        Some(PiValue::Text("high".into())),
+        Some(PiValue::List(vec![])),
+        Some(PiValue::Flag(false)),
+        Some(PiValue::Packages(vec![PiPackage {
+            source: "git:github.com/a/b".into(),
+            extensions: Some(vec![]),
+            ..Default::default()
+        }])),
+        None,
+    ] {
+        let entry = PiEntry {
+            value,
+            at: 1_793_000_000_000,
+        };
+        assert_eq!(
+            PiEntry::from_bytes(&entry.to_bytes().unwrap()).unwrap(),
+            entry
+        );
+    }
+
     assert_eq!(
-        PiSettings::from_bytes(&saved.to_bytes().unwrap()).unwrap(),
-        saved
+        PiField::DefaultThinkingLevel.to_string(),
+        "default_thinking_level"
     );
     assert_eq!(
-        PiSettings::from_bytes(&rmp_serde::to_vec(&[(); 0]).unwrap()).unwrap(),
-        PiSettings::default(),
+        "hide_thinking_block".parse::<PiField>(),
+        Ok(PiField::HideThinkingBlock)
     );
-    assert!(saved.packages.as_ref().unwrap()[0].is_plain());
-    assert!(!saved.packages.as_ref().unwrap()[1].is_plain());
+}
 
-    let half = PiSettings {
-        default_model: Some("sonnet".into()),
+#[test]
+fn pi_settings_get_set_and_check() {
+    let mut settings = PiSettings::default();
+
+    for field in <PiField as strum::VariantArray>::VARIANTS {
+        assert_eq!(settings.get(*field), None);
+    }
+
+    settings.set(PiField::DefaultTools, Some(PiValue::List(vec![])));
+    settings.set(PiField::Theme, Some(PiValue::Flag(true)));
+    assert_eq!(settings.default_tools, Some(vec![]));
+    assert_eq!(settings.theme, None);
+    settings.check().unwrap();
+
+    // A model without a provider is allowed; whitespace in a name is not.
+    settings.set(PiField::DefaultModel, Some(PiValue::Text("sonnet".into())));
+    settings.check().unwrap();
+    settings.set(PiField::Theme, Some(PiValue::Text("two words".into())));
+    assert!(settings.check().is_err());
+}
+
+#[test]
+fn an_empty_filter_list_is_not_a_plain_package() {
+    let mut package = PiPackage {
+        source: "npm:x".into(),
         ..Default::default()
     };
-    assert!(half.check().is_err());
-
-    let spaced = PiSettings {
-        theme: Some("two words".into()),
-        ..Default::default()
-    };
-    assert!(spaced.check().is_err());
+    assert!(package.is_plain());
+    package.skills = Some(vec![]);
+    assert!(!package.is_plain());
 }

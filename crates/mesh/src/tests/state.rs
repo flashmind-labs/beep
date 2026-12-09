@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Device, DeviceKind};
+use beep_proto::node::mesh_state::PiField;
 use iroh::SecretKey;
 use tempfile::TempDir;
 
@@ -96,7 +97,8 @@ fn keys_keep_their_released_wire_names() {
         ("settings/tool-updates", Key::ToolUpdates),
         ("settings/dictation", Key::Dictation),
         ("settings/voice", Key::Voice),
-        ("settings/pi", Key::Pi),
+        ("settings/pi/default_model", Key::Pi(PiField::DefaultModel)),
+        ("settings/pi/packages", Key::Pi(PiField::Packages)),
         (
             "instructions/1793000000000.a",
             Key::InstructionVersion("1793000000000.a".into()),
