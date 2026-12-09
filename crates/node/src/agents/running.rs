@@ -79,8 +79,15 @@ impl Starter {
         let place = checkout::place(cwd.map(str::to_owned), checkout, prompt).await?;
         begin.note = place.note;
         begin.brief = place.brief.map(Cow::Owned);
-        begin.worktrees.extend(place.worktree);
-        self.start(kind, place.folder.as_deref(), begin).await
+        begin.worktrees.extend(place.worktree.clone());
+        let started = self.start(kind, place.folder.as_deref(), begin).await;
+
+        // A start that failed leaves no worktree or branch behind.
+        if let (Err(_), Some(tree)) = (&started, place.worktree) {
+            checkout::undo(tree, place.new_branch).await;
+        }
+
+        started
     }
 
     /// Refuses what `start` refuses of a session asked to run in `cwd`,

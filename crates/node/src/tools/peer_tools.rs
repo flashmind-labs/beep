@@ -107,6 +107,7 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
     if matches!(
         request.tool,
         Tool::StartAgent
+            | Tool::StartAgentWorktree
             | Tool::AgentStatus
             | Tool::SendToAgent
             | Tool::StopAgent
@@ -162,7 +163,7 @@ async fn agent_call(request: Request, caller: &Caller) -> Reply {
         return failed("Agents are started through the node's own Beep MCP server.");
     };
 
-    if request.tool == Tool::StartAgent
+    if matches!(request.tool, Tool::StartAgent | Tool::StartAgentWorktree)
         && let Some(reason) = &caller.commands_off
     {
         return failed(reason);

@@ -1014,3 +1014,126 @@ fn an_order_from_a_node_before_worktrees_has_none() {
 
     assert!(order.is_ok_and(|order| order.worktree.is_none()), "{old}");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worktree_child_starts_its_own_children_from_its_branch() {
+    use crate::agents::checkout::tests::{repo, run};
+
+    let (dir, work) = repo("grandchild");
+    let mut node = Node::test(dir.path()).await;
+    node.agents = Arc::new(Agents::new(Parts {
+        kinds: vec![kind("top")],
+        mesh: node.mesh.clone(),
+        ..Parts::default()
+    }));
+    let cwd = work.to_string_lossy().into_owned();
+    let parent = node
+        .agents
+        .starter
+        .start(
+            &node.agents.catalog.kinds()[0],
+            Some(&cwd),
+            Begin {
+                prompt: Some("hello".to_owned()),
+                ..Begin::default()
+            },
+        )
+        .await
+        .expect("parent starts");
+
+    let (failed, text) = tool(
+        &node,
+        &parent.link_name(),
+        Tool::StartAgent,
+        json!({ "prompt": "piece", "worktree": "piece" }),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    let child = view(&text);
+    assert_eq!(child.branch.as_deref(), Some("piece"));
+    let tree = child.worktree.expect("its worktree");
+    assert!(tree.ends_with(".worktrees/piece"), "{tree}");
+
+    // The same name again gets the next one, which the view reports.
+    let (_, text) = tool(
+        &node,
+        &parent.link_name(),
+        Tool::StartAgent,
+        json!({ "prompt": "again", "worktree": "piece" }),
+    )
+    .await;
+    assert_eq!(view(&text).branch.as_deref(), Some("piece-2"));
+
+    // Work in the child's worktree, then it starts a child of its own, with
+    // and without a worktree.
+    run(Path::new(&tree), &["commit", "--allow-empty", "-m", "work"]);
+    let tip = run(Path::new(&tree), &["rev-parse", "HEAD"]);
+    let first = node.agents.sessions.get(&child.key).expect("child runs");
+    let (failed, text) = tool(
+        &node,
+        &first.link_name(),
+        Tool::StartAgent,
+        json!({ "prompt": "deeper", "worktree": "deeper" }),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    assert_eq!(run(&work, &["rev-parse", "deeper"]), tip);
+
+    let (failed, text) = tool(
+        &node,
+        &first.link_name(),
+        Tool::StartAgent,
+        json!({ "prompt": "beside" }),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    let beside = node.agents.sessions.get(&view(&text).key).expect("runs");
+    assert_eq!(beside.info().cwd, work.to_string_lossy());
+
+    node.agents.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worktree_without_a_checkout_is_refused_before_a_folder_is_made() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut node = Node::test(dir.path()).await;
+    node.agents = Arc::new(Agents::new(Parts {
+        kinds: vec![kind("top")],
+        mesh: node.mesh.clone(),
+        ..Parts::default()
+    }));
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let parent = node
+        .agents
+        .starter
+        .start(
+            &node.agents.catalog.kinds()[0],
+            Some(&cwd),
+            Begin {
+                prompt: Some("hello".to_owned()),
+                ..Begin::default()
+            },
+        )
+        .await
+        .expect("parent starts");
+    let before = std::fs::read_dir(dir.path()).unwrap().count();
+
+    let (failed, text) = tool(
+        &node,
+        &parent.link_name(),
+        Tool::StartAgent,
+        json!({ "prompt": "piece", "worktree": "piece" }),
+    )
+    .await;
+
+    assert!(failed && text.contains("git checkout"), "{text}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
+    node.agents.shutdown().await;
+}
+
+#[test]
+fn the_refusal_of_a_node_from_before_the_tool_is_the_one_a_start_reads() {
+    assert_eq!(UNKNOWN_TOOL, format!("does not serve {}", Tool::Unknown));
+}

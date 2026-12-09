@@ -40,6 +40,9 @@ use crate::agents::family::peer::{
     parse_view, stop_remote,
 };
 
+/// What a node from before a tool refuses it with: it reads it as `Unknown`.
+const UNKNOWN_TOOL: &str = "does not serve unknown";
+
 /// What `start_agent` sends the machine that starts the child.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct PeerStart {
@@ -55,8 +58,8 @@ pub(crate) struct PeerStart {
     /// The name its parent gives it. A node from before threads ignores it.
     #[serde(default)]
     pub(crate) title: Option<String>,
-    /// The branch of a new worktree it starts in. A node from before it
-    /// ignores it, which the reply shows (`ChildView::worktree`).
+    /// The branch of a new worktree it starts in, sent as
+    /// `Tool::StartAgentWorktree`, which a node from before refuses.
     #[serde(default)]
     pub(crate) worktree: Option<String>,
 }
@@ -279,6 +282,25 @@ impl Calls<'_> {
         link: ParentLink,
         mut start: ChildStart,
     ) -> Result<ChildView, String> {
+        // A child of an agent in a worktree of its own starts from that
+        // worktree's branch, not the project folder's.
+        if start.cwd.is_none()
+            && let Some(tree) = parent
+                .info()
+                .worktrees
+                .into_iter()
+                .find(|tree| Path::new(tree).is_dir())
+        {
+            start.cwd = Some(tree);
+        }
+
+        if start.checkout.is_some()
+            && start.cwd.is_none()
+            && crate::fs::git_read::checkout(Path::new(&parent.info().cwd)).is_none()
+        {
+            return Err("`worktree` needs a project or a `cwd` in a git checkout.".to_owned());
+        }
+
         let made = match start.cwd {
             Some(_) => None,
             None => child_folder(parent, start.title.as_deref()).map_err(|e| format!("{e:#}"))?,
@@ -314,7 +336,10 @@ impl Calls<'_> {
         start: ChildStart,
     ) -> Result<ChildView, String> {
         let mesh = self.reach.mesh()?;
-        let wanted = start.checkout.is_some();
+        let tool = match start.checkout {
+            Some(_) => Tool::StartAgentWorktree,
+            None => Tool::StartAgent,
+        };
         let cwd = match start.cwd {
             Some(cwd) => cwd,
             None => project_folder(mesh, &parent.info().cwd, machine.id)?,
@@ -339,13 +364,26 @@ impl Calls<'_> {
             .adopt_remote(parent, RemoteKid::expected(me, machine.id, &machine.name));
 
         let text = match Call::to_machine(mesh, me, machine)
-            .ask(Tool::StartAgent, &order, REMOTE_LIMIT)
+            .ask(tool, &order, REMOTE_LIMIT)
             .await
         {
             Answer::Text(text) => text,
             Answer::Refused(why) => {
                 self.agents.links.forget_expected(me, machine.id);
-                return Err(why);
+
+                // A node from before worktrees reads the new tool as unknown
+                // and refuses it before it starts anything.
+                return Err(
+                    if tool == Tool::StartAgentWorktree && why.contains(UNKNOWN_TOOL) {
+                        format!(
+                            "{} runs a node too old to start in a worktree. Update it, or give a \
+                         `cwd` instead.",
+                            machine.name
+                        )
+                    } else {
+                        why
+                    },
+                );
             }
             Answer::Silent(why) => {
                 return Err(format!(
@@ -358,18 +396,6 @@ impl Calls<'_> {
         self.agents
             .links
             .settle_remote(me, machine.id, &ChildId::from(view.id.as_str()).session);
-
-        // A node from before worktrees starts the child in the shared folder
-        // and says nothing of one: stop it rather than leave it there.
-        if wanted && view.worktree.is_none() {
-            let _ = self.stop(&view.id).await;
-
-            return Err(format!(
-                "{} runs a node too old to start in a worktree, so the agent was stopped. \
-                 Update it, or give a `cwd` instead.",
-                machine.name
-            ));
-        }
 
         Ok(view)
     }
@@ -690,7 +716,7 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
     };
 
     match request.tool {
-        Tool::StartAgent => {
+        Tool::StartAgent | Tool::StartAgentWorktree => {
             let order: PeerStart = parse(&request.args)?;
 
             if order.parent.machine != Some(peer) {

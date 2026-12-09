@@ -124,6 +124,9 @@ pub enum Tool {
     /// tool's arguments. A set asks the user first, then a desktop of the mesh
     /// writes it: nodes cannot write the mesh's state.
     BeepSettings,
+    /// `StartAgent` with a `worktree` in its order. A node from before
+    /// reads it as `Unknown` and refuses it before it starts anything.
+    StartAgentWorktree,
     /// A tool a newer node calls that this one does not know.
     #[serde(other)]
     Unknown,

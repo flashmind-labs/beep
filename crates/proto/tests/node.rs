@@ -545,6 +545,7 @@ mod tools {
     fn the_agent_tools_go_by_their_names_and_an_older_server_reads_them_as_unknown() {
         for (tool, name) in [
             (Tool::StartAgent, "start_agent"),
+            (Tool::StartAgentWorktree, "start_agent_worktree"),
             (Tool::AgentStatus, "agent_status"),
             (Tool::SendToAgent, "send_to_agent"),
             (Tool::StopAgent, "stop_agent"),

@@ -2,7 +2,7 @@
 //! `agent::CheckoutPlan` asks: made in the session's folder's git checkout
 //! before the agent starts.
 
-use crate::fs::git_read::{checkout_of_gone, git, worktrees};
+use crate::fs::git_read::{checkout, checkout_of_gone, git, worktrees};
 use crate::logs::found;
 use crate::machine::env::locate::folder;
 use anyhow::{Context, Result, bail, ensure};
@@ -144,6 +144,24 @@ pub(super) struct Place {
     pub(super) brief: Option<String>,
     /// The worktree a plan added for the session, as git names it.
     pub(super) worktree: Option<String>,
+    /// The branch the plan made for that worktree, when it made one.
+    pub(super) new_branch: Option<String>,
+}
+
+/// Takes back what a plan made for a session that did not start: the
+/// worktree and the branch made with it.
+pub(super) async fn undo(tree: String, new_branch: Option<String>) {
+    let _ = spawn_blocking(move || {
+        let Some(root) = checkout(Path::new(&tree)).map(|made| made.root) else {
+            return;
+        };
+        let _ = git(&root, &["worktree", "remove", "--force", &tree]);
+
+        if let Some(branch) = new_branch {
+            let _ = git(&root, &["branch", "-D", &branch]);
+        }
+    })
+    .await;
 }
 
 /// Where a session asked to start in `cwd` runs: what `plan` makes, or,
@@ -160,6 +178,7 @@ pub(super) async fn place(
             note: None,
             brief: None,
             worktree: None,
+            new_branch: None,
         });
     };
     let made = make_checkout(cwd.as_deref(), plan, prompt).await?;
@@ -172,6 +191,7 @@ pub(super) async fn place(
         folder: Some(folder),
         note: Some(made.note()),
         brief: Some(made.brief()),
+        new_branch: (made.start == Start::NewWorktree).then(|| made.branch.clone()),
         worktree: made
             .added
             .map(|tree| {
@@ -252,7 +272,7 @@ pub(super) fn make(dir: &Path, plan: &CheckoutPlan, prompt: &str) -> Result<Made
                 "the checkout at {} has uncommitted changes; commit or stash them, or start in a new worktree",
                 at.top.display()
             );
-            let branch = free_branch(&at.top, None, &prompt_branch(prompt))?;
+            let branch = free_branch(&at.top, None, &prompt_branch(prompt), 1)?;
             git(&at.top, &["switch", "--quiet", "-c", &branch, &start])?;
             Ok(Made {
                 folder: dir.to_owned(),
@@ -273,15 +293,28 @@ pub(super) fn make(dir: &Path, plan: &CheckoutPlan, prompt: &str) -> Result<Made
 /// `base`, in a new worktree.
 fn new_worktree(at: &Checkout, base: &str, first: &str) -> Result<Made> {
     let start = start_point(&at.top, base)?;
-    let branch = free_branch(&at.top, Some(&at.root), first)?;
-    let tree = at.root.join(worktree_path(&branch));
-    let path = tree
-        .to_str()
-        .context("the checkout's folder is not UTF-8")?;
-    git(
-        &at.top,
-        &["worktree", "add", "--quiet", "-b", &branch, path, &start],
-    )?;
+    let mut tried = 1;
+    // A name taken between the check and the add (or one only git sees)
+    // moves on to the next.
+    let (branch, tree) = loop {
+        let branch = free_branch(&at.top, Some(&at.root), first, tried)?;
+        let tree = at.root.join(worktree_path(&branch));
+        let path = tree
+            .to_str()
+            .context("the checkout's folder is not UTF-8")?;
+        let added = git(
+            &at.top,
+            &["worktree", "add", "--quiet", "-b", &branch, path, &start],
+        );
+
+        match added {
+            Ok(_) => break (branch, tree),
+            Err(e) if tried < MAX_NAMES && format!("{e:#}").contains("already exists") => {
+                tried += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    };
     exclude_worktrees(&at.root)?;
     Ok(Made {
         folder: at.inside(tree.clone()),
@@ -380,8 +413,8 @@ fn start_point(top: &Path, base: &str) -> Result<String> {
 
 /// The first of `first`, `first-2` and on that is no branch in the
 /// checkout at `top` and, for a worktree, no folder in `root`.
-fn free_branch(top: &Path, root: Option<&Path>, first: &str) -> Result<String> {
-    for n in 1..=MAX_NAMES {
+fn free_branch(top: &Path, root: Option<&Path>, first: &str, from: u32) -> Result<String> {
+    for n in from..=MAX_NAMES {
         let name = if n == 1 {
             first.to_owned()
         } else {
@@ -589,6 +622,40 @@ pub(crate) mod tests {
             branch.branch, "beep/fix-it-2",
             "only a branch takes a branch name"
         );
+    }
+
+    #[test]
+    fn a_name_git_finds_taken_moves_on_to_the_next() {
+        let (_dir, work) = repo("race");
+        fs::create_dir_all(work.join(".worktrees")).expect("a folder");
+        // A dangling link is no folder to the check, but git sees the name.
+        std::os::unix::fs::symlink("nowhere", work.join(".worktrees/feature")).expect("a link");
+        let plan = CheckoutPlan::NamedWorktree {
+            base: None,
+            branch: "feature".into(),
+        };
+        let made = make(&work, &plan, "go").expect("the next name");
+        assert_eq!(made.branch, "feature-2");
+        assert_eq!(made.folder, work.join(".worktrees/feature-2"));
+    }
+
+    #[tokio::test]
+    async fn an_undone_start_removes_its_worktree_and_branch() {
+        let (_dir, work) = repo("undo");
+        let plan = CheckoutPlan::NamedWorktree {
+            base: None,
+            branch: "piece".into(),
+        };
+        let cwd = work.to_str().expect("a UTF-8 folder").to_owned();
+        let made = place(Some(cwd), Some(plan), "go").await.expect("the place");
+        let tree = made.worktree.expect("a worktree");
+        assert_eq!(made.new_branch.as_deref(), Some("piece"));
+        assert!(Path::new(&tree).is_dir());
+
+        undo(tree.clone(), made.new_branch).await;
+
+        assert!(!Path::new(&tree).exists());
+        assert_eq!(run(&work, &["branch", "--list", "piece"]), "");
     }
 
     #[test]

@@ -4,6 +4,7 @@ use crate::text::cut;
 use beep_proto::SessionId;
 use beep_proto::node::agent::{SessionInfo, Status};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 /// The longest title or message the agent reads back.
 const MAX_TEXT: usize = 2000;
@@ -48,8 +49,8 @@ pub(crate) struct ChildView {
     /// does not say it.
     #[serde(default)]
     pub(crate) issue: Option<u64>,
-    /// The worktree Beep made for it when it started. Appended: a node from
-    /// before worktree starts does not say it.
+    /// The first linked worktree the session made, which `branch` then
+    /// names the branch of. Appended: an older node does not say it.
     #[serde(default)]
     pub(crate) worktree: Option<String>,
 }
@@ -64,6 +65,8 @@ impl ChildView {
             Status::Idle if info.state.subagents == 0 => "idle",
             _ => "working",
         };
+
+        let worktree = info.worktrees.first();
 
         Self {
             id: id.to_string(),
@@ -81,10 +84,13 @@ impl ChildView {
             error: info.state.error.clone(),
             note: None,
             project: None,
-            branch: info.place.as_ref().and_then(|place| place.branch.clone()),
+            branch: worktree
+                .and_then(|tree| crate::fs::git_read::place(Path::new(tree)))
+                .or_else(|| info.place.clone())
+                .and_then(|place| place.branch),
             notes_settles: false,
             issue: info.issue,
-            worktree: info.worktrees.first().cloned(),
+            worktree: worktree.cloned(),
         }
     }
 
