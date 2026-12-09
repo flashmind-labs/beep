@@ -309,6 +309,7 @@ async fn a_session_may_not_have_more_than_eight_children() {
             id: SessionId::from(format!("k{at}")),
             ended: false,
             since: 0,
+            adopting: false,
         };
         crate::lock(&rig.agents.links.remote).push(kid);
     }
@@ -2296,6 +2297,7 @@ async fn a_session_is_given_only_within_the_start_limits() {
             id: SessionId::from(format!("k{at}")),
             ended: false,
             since: 0,
+            adopting: false,
         };
         crate::lock(&rig.agents.links.remote).push(kid);
     }
@@ -2606,4 +2608,74 @@ async fn a_manager_that_ended_takes_its_link_back_only_while_the_session_still_h
     // It can be given again.
     assert!(family.take_in(&other, link).await.expect("taken in again"));
     rig.agents.shutdown().await;
+}
+
+#[test]
+fn a_kept_child_reads_as_not_adopting_from_a_note_before_it_and_the_answer_clears_it() {
+    let text = r#"{"parent":"p1","machine":"0000000000000000000000000000000000000000000000000000000000000000","name":"box","id":"s1"}"#;
+    let links = crate::agents::family::links::Links::default();
+    let far = SecretKeyFor::id();
+    let kid = RemoteKid {
+        adopting: true,
+        id: "s1".into(),
+        ..RemoteKid::expected(&"p1".into(), far, "box")
+    };
+    crate::lock(&links.remote).push(kid);
+    assert!(serde_json::from_str::<RemoteKid>(text).is_ok_and(|kid| !kid.adopting));
+    // The answer names it as its machine knows it, or as the order did.
+    links.rename_remote(&"p1".into(), far, &"s1".into(), &"s1".into());
+    let kids = links.remote_kids(&"p1".into());
+    assert!(!kids[0].adopting);
+    assert_eq!(kids[0].id, SessionId::from("s1"));
+}
+
+#[test]
+fn a_pushed_list_settles_the_sessions_given_to_a_parent_that_were_not_confirmed() {
+    use crate::agents::family::views::settle_adopting;
+    let far = SecretKeyFor::id();
+    let kept = |id: &str, since: u64| RemoteKid {
+        adopting: true,
+        id: id.into(),
+        since,
+        ..RemoteKid::expected(&"p1".into(), far, "box")
+    };
+    let row = |id: &str, parent: Option<&str>| SessionInfo {
+        id: id.into(),
+        parent: parent.map(|session| ParentLink {
+            machine: None,
+            session: session.into(),
+            key: session.into(),
+            root_machine: None,
+            root: session.into(),
+            depth: 1,
+            others: 0,
+            agent: String::new(),
+            mode: None,
+            background: false,
+        }),
+        ..SessionInfo::default()
+    };
+    let now = crate::logs::unix_now();
+    let remote = std::sync::Mutex::new(vec![
+        kept("named", now),
+        kept("never", 0),
+        kept("fresh", now),
+        kept("unlisted", 0),
+    ]);
+    let sessions = [
+        row("named", Some("p1")),
+        row("never", None),
+        row("fresh", None),
+    ];
+    settle_adopting(&remote, far, &sessions);
+    let left = crate::lock(&remote).clone();
+    let state = |id: &str| left.iter().find(|kid| kid.id == id).map(|kid| kid.adopting);
+    // Taken in; never taken in and past its time; not yet its time; not listed.
+    assert_eq!(state("named"), Some(false));
+    assert_eq!(state("never"), None);
+    assert_eq!(state("fresh"), Some(true));
+    assert_eq!(state("unlisted"), Some(true));
+    // Another machine's list says nothing of these.
+    settle_adopting(&remote, SecretKeyFor::id(), &[row("fresh", None)]);
+    assert_eq!(crate::lock(&remote).len(), 3);
 }

@@ -165,6 +165,10 @@ pub(crate) struct RemoteKid {
     /// When the node noted it, in Unix seconds.
     #[serde(default)]
     pub(crate) since: u64,
+    /// The session was given to the parent and its machine has not said it took it in.
+    /// Kept in the reopen note as JSON, which reads a note without it as false.
+    #[serde(default)]
+    pub(crate) adopting: bool,
 }
 
 impl RemoteKid {
@@ -177,6 +181,7 @@ impl RemoteKid {
             id: SessionId::default(),
             ended: false,
             since: unix_now(),
+            adopting: false,
         }
     }
 

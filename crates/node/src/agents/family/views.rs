@@ -4,9 +4,10 @@
 //! parent's transcript moves with the child. A machine from before it served
 //! its list to a node is read when a transcript is, as `Views::of` does.
 
-use super::links::{Following, Links, RemoteKid, Views};
+use super::links::{Following, Links, PENDING_FOR, RemoteKid, Views};
 use super::peer::fetch_view;
 use crate::agents::{child_view::ChildView, session::NODE_STOPPED};
+use crate::logs::unix_now;
 use crate::machine::elect::online;
 use crate::membership::Membership;
 use crate::peer_stream::{PeerWatch, REDIAL, Refused};
@@ -209,6 +210,44 @@ pub(super) fn hear(sessions: &[SessionInfo], kids: &[RemoteKid], views: &Views) 
     heard
 }
 
+/// What a pushed list says of the sessions given to a parent that their machine
+/// has not said it took in: one whose row names the parent is a child like any
+/// other; one whose row names none, once the order has had its time, was never
+/// taken in and is no child.
+pub(super) fn settle_adopting(
+    remote: &Mutex<Vec<RemoteKid>>,
+    machine: EndpointId,
+    sessions: &[SessionInfo],
+) {
+    let mut changed = false;
+    crate::lock(remote).retain_mut(|kid| {
+        let row = sessions.iter().find(|row| row.id == kid.id);
+
+        let Some(row) = row.filter(|_| kid.adopting && kid.machine == machine) else {
+            return true;
+        };
+
+        if row
+            .parent
+            .as_ref()
+            .is_some_and(|link| link.session == kid.parent)
+        {
+            kid.adopting = false;
+            changed = true;
+        } else if unix_now().saturating_sub(kid.since) >= PENDING_FOR.as_secs() {
+            changed = true;
+
+            return false;
+        }
+
+        true
+    });
+
+    if changed {
+        crate::events::open_changed();
+    }
+}
+
 /// Reads `kid` from its machine once its turn is done or its session ended,
 /// for what a row leaves out. True when its session ended for good: an end
 /// with the node resumes with it, and one that cannot be read is not.
@@ -371,6 +410,7 @@ async fn follow(feed: &Feed, mesh: &Mesh, machine: EndpointId) -> Result<()> {
         let SessionsReply::Sessions { sessions } = *reply else {
             continue;
         };
+        settle_adopting(&feed.remote, machine, &sessions);
         let kids: Vec<RemoteKid> = crate::lock(&feed.remote)
             .iter()
             .filter(|kid| kid.machine == machine && kid.counts() && !kid.pending())

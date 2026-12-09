@@ -1078,6 +1078,12 @@ async fn a_session_that_already_asks_when_given_tells_its_manager_it_waits() {
     })
     .await
     .expect("the manager is told it waits on the user");
+    // The note says it waits too, whichever note a manager reads first.
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("It waits on the user: ")
+    );
     // Given first, then asks.
     let told = std::fs::read_to_string(&log).unwrap_or_default();
     let (given, asks) = (

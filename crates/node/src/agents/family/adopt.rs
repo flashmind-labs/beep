@@ -10,6 +10,7 @@ use crate::agents::child_reach::ChildId;
 use crate::agents::child_view::ChildView;
 use crate::agents::machine_list::{Machine, machine_name};
 use crate::agents::{Session, live::Live, session::Command};
+use crate::text::cut;
 use beep_proto::SessionId;
 use beep_proto::node::agent::{ParentLink, Status};
 use beep_proto::watched;
@@ -24,6 +25,8 @@ use std::{
 /// stops counting.
 const ADOPT_TRIES: u32 = 3;
 const ADOPT_PAUSE: Duration = Duration::from_secs(5);
+/// The most of a question the note of a given session says.
+const ASKED_MAX: usize = 200;
 
 impl Family {
     /// Makes `session`, which runs on `machine` (here when `None`), a child
@@ -81,13 +84,20 @@ impl Family {
         }
 
         let name = view.title.clone().unwrap_or_else(|| view.harness.clone());
+        let mut text = match &view.branch {
+            Some(branch) => format!("{name} on branch {branch}"),
+            None => name.clone(),
+        };
+
+        // Its own note of a question may come first: it is said here too.
+        if let Some(question) = &view.question {
+            text = format!("{text}. It waits on the user: {}", cut(question, ASKED_MAX));
+        }
+
         let note = ChildNote {
             id: ChildId::from(view.id.as_str()).session,
             key: view.key.clone(),
-            text: match &view.branch {
-                Some(branch) => format!("{name} on branch {branch}"),
-                None => name.clone(),
-            },
+            text,
             name,
             state: NoteState::Adopted,
         };
@@ -117,10 +127,11 @@ impl Family {
         };
         let kid = RemoteKid {
             id: session.clone(),
+            adopting: true,
             ..RemoteKid::expected(name, machine.id, &machine.name)
         };
         self.links.adopt_remote(manager, kid);
-        let mut order = PeerAdopt {
+        let order = PeerAdopt {
             id: session.clone(),
             parent: link,
             undo: false,
@@ -152,10 +163,12 @@ impl Family {
 
                 // The manager ended while the session was taken in: it goes on alone.
                 if watched::read(&manager.live, is_ended) {
-                    order.undo = true;
-                    order.id = own.clone();
-                    self.links.drop_remote(name, machine.id, &own);
-                    let _ = peer::adopt_on(&mesh, name, machine, &order).await;
+                    let kid = RemoteKid {
+                        id: own,
+                        ..RemoteKid::expected(name, machine.id, &machine.name)
+                    };
+                    self.links.drop_remote(name, machine.id, &kid.id);
+                    let _ = peer::undo_adopt(&mesh, name, &kid).await;
 
                     return Err("The manager ended.".to_owned());
                 }

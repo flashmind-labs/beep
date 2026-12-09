@@ -82,6 +82,45 @@ pub(crate) async fn adopt_on(
         .await
 }
 
+/// Has the machine of `kid` take back the parent `parent` it was given for its session
+/// `kid.id`, as often as a stop is sent. Done once it did, or once it has no such link.
+pub(crate) async fn undo_adopt(
+    mesh: &Mesh,
+    parent: &SessionId,
+    kid: &RemoteKid,
+) -> Result<(), String> {
+    // The machine looks at the manager's name and machine alone.
+    let link = ParentLink {
+        machine: Some(mesh.me()),
+        session: parent.clone(),
+        key: parent.clone(),
+        root_machine: Some(mesh.me()),
+        root: parent.clone(),
+        depth: 1,
+        others: 0,
+        agent: String::new(),
+        mode: None,
+        background: false,
+    };
+    let order = PeerAdopt {
+        id: kid.id.clone(),
+        parent: link,
+        undo: true,
+    };
+    let machine = Machine {
+        id: kid.machine,
+        name: kid.name.clone(),
+    };
+
+    retrying(STOP_TRIES, STOP_PAUSE, || async {
+        match adopt_on(mesh, parent, &machine, &order).await {
+            Answer::Text(_) | Answer::Refused(_) => Ok(()),
+            Answer::Silent(why) => Err(why),
+        }
+    })
+    .await
+}
+
 /// How long a call to a child on another machine may take.
 pub(crate) const REMOTE_LIMIT: Duration = Duration::from_secs(20);
 /// How many times a stop is sent, and the pause before the next one grows

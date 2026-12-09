@@ -63,13 +63,10 @@ impl Links {
         from: &SessionId,
         to: &SessionId,
     ) {
-        if from == to {
-            return;
-        }
-
         for kid in crate::lock(&self.remote).iter_mut() {
             if kid.parent == *parent && kid.machine == machine && kid.id == *from {
                 kid.id = to.clone();
+                kid.adopting = false;
             }
         }
         crate::events::open_changed();
@@ -134,9 +131,23 @@ impl Links {
                 .filter(|kid| kid.parent == parent && !kid.ended && !kid.pending())
                 .cloned()
                 .collect();
-            let stops = kids.iter().map(|kid| async {
-                match super::peer::stop_remote_retrying(&mesh, &parent, kid).await {
-                    Ok(()) => mark_ended(&remote, &following, kid),
+            let (mesh, parent, remote, following) = (&mesh, &parent, &remote, &following);
+            let stops = kids.iter().map(|kid| async move {
+                // A session not yet said to be taken in is the user's own, and may
+                // not be below this parent: it is given back, never stopped.
+                if kid.adopting {
+                    match super::peer::undo_adopt(mesh, parent, kid).await {
+                        Ok(()) => crate::lock(remote).retain(|own| own != kid),
+                        Err(e) => {
+                            log::warn!("session {} on {} was not given back: {e}", kid.id, kid.name)
+                        }
+                    }
+
+                    return;
+                }
+
+                match super::peer::stop_remote_retrying(mesh, parent, kid).await {
+                    Ok(()) => mark_ended(remote, following, kid),
                     Err(e) => log::warn!(
                         "child {} on {} was not stopped: {e}; it closes itself once it finds \
                          its parent gone",
