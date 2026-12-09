@@ -64,6 +64,10 @@ pub(crate) struct PeerAdopt {
     /// The session to adopt, on the machine that gets the call.
     pub(crate) id: SessionId,
     pub(crate) parent: ParentLink,
+    /// Takes the parent away again, when the session still has this one: the
+    /// manager ended before it heard the session was taken in.
+    #[serde(default)]
+    pub(crate) undo: bool,
 }
 
 /// Has `machine` make its session `order.id` a child of the manager `parent`.

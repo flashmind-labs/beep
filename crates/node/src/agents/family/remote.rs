@@ -17,7 +17,11 @@ impl Links {
         {
             let mut remote = crate::lock(&self.remote);
 
-            if !kid.pending() && remote.contains(&kid) {
+            let known = |own: &RemoteKid| {
+                own.parent == kid.parent && own.machine == kid.machine && own.id == kid.id
+            };
+
+            if !kid.pending() && remote.iter().any(known) {
                 return;
             }
 
@@ -43,14 +47,38 @@ impl Links {
             let waiting = remote
                 .iter()
                 .position(|kid| kid.parent == *parent && kid.machine == machine && kid.pending());
-            if let Some(at) = waiting {
-                if known {
-                    remote.remove(at);
-                } else {
-                    remote[at].id = id.to_owned();
-                }
+            // An id already kept is no news; another start's place is not its.
+            if let Some(at) = waiting.filter(|_| !known) {
+                remote[at].id = id.to_owned();
             }
         }
+        crate::events::open_changed();
+    }
+
+    /// The child kept as `from` is known on its machine as `to`.
+    pub(crate) fn rename_remote(
+        &self,
+        parent: &SessionId,
+        machine: EndpointId,
+        from: &SessionId,
+        to: &SessionId,
+    ) {
+        if from == to {
+            return;
+        }
+
+        for kid in crate::lock(&self.remote).iter_mut() {
+            if kid.parent == *parent && kid.machine == machine && kid.id == *from {
+                kid.id = to.clone();
+            }
+        }
+        crate::events::open_changed();
+    }
+
+    /// The machine turned an adoption down: it keeps no child `id` of `parent`.
+    pub(crate) fn drop_remote(&self, parent: &SessionId, machine: EndpointId, id: &SessionId) {
+        crate::lock(&self.remote)
+            .retain(|kid| !(kid.parent == *parent && kid.machine == machine && kid.id == *id));
         crate::events::open_changed();
     }
 

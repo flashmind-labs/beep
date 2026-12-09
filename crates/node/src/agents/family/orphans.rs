@@ -163,7 +163,7 @@ pub(super) async fn orphaned(mut heard: mpsc::Receiver<Parent>) -> bool {
 impl Family {
     /// Has `session`, a child, tell its parent how it stands, and when the
     /// parent is on another machine check on it, for as long as it runs.
-    pub(in crate::agents) fn watch_parent(&self, session: &Arc<Session>, since: Since) {
+    pub(crate) fn watch_parent(&self, session: &Arc<Session>, since: Since) {
         self.tell_parent(session, since);
         let Some(link) = session.info().parent else {
             return;
@@ -234,7 +234,10 @@ async fn check_parent(
             );
             session.close().await;
         }
-        _ = watched::wait_for(&mut live, |live| live.status() == Status::Ended) => {}
+        // Ended, or given back by its manager.
+        _ = watched::wait_for(&mut live, |live| {
+            live.status() == Status::Ended || live.info.parent.is_none()
+        }) => {}
     }
 }
 

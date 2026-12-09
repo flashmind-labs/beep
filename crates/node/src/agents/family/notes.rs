@@ -47,7 +47,7 @@ pub(crate) enum Delivery {
 
 /// From where a child's notes begin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::agents) enum Since {
+pub(crate) enum Since {
     /// Its start: a session counts its turns from there, so a turn that
     /// ended before the first look is told too.
     Start,
@@ -207,10 +207,17 @@ async fn follow(child: Child, to: To, membership: Membership, since: Since) {
 
     while std::mem::take(&mut first) || live.changed().await.is_ok() {
         let mut ended = false;
+        let mut released = false;
         let mut quiet = false;
         // The turn it ends is the user's if so marked, and the mark ends with it.
         let mut take = false;
         let told = watched::read_and_update(&mut live, |now| {
+            // Given back: it has no parent to tell.
+            if now.info.parent.is_none() {
+                released = true;
+                return None;
+            }
+
             let note = match now.status() {
                 // A turn that ended just before a close this did not see
                 // finish is told as finished.
@@ -272,6 +279,10 @@ async fn follow(child: Child, to: To, membership: Membership, since: Since) {
                 quiet,
             })
         });
+        if released {
+            return;
+        }
+
         let user = take
             && match session.upgrade() {
                 Some(session) => session.take_user_turn().await,

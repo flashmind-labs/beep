@@ -2406,35 +2406,71 @@ async fn another_machines_manager_gives_a_session_here_a_parent_only_as_itself()
 }
 
 #[tokio::test]
-async fn a_given_session_whose_answer_was_lost_is_found_when_it_asks_for_its_parent() {
+async fn a_remote_session_given_to_a_manager_is_kept_by_its_own_id_before_any_answer() {
     let rig = Rig::new();
     let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
     let who = rig.agents.family.who_of(&manager);
     let far = SecretKeyFor::id();
-    // The order went out and no answer came: the child is still expected.
+    let session: SessionId = "s1".into();
+    // The order went out and no answer came: the child is kept by its own id.
+    let kid = RemoteKid {
+        id: session.clone(),
+        ..RemoteKid::expected(&who.session, far, "box")
+    };
+    rig.agents.links.adopt_remote(&manager, kid.clone());
+    rig.agents.links.adopt_remote(&manager, kid);
+    assert_eq!(rig.agents.links.remote_kids(&who.session).len(), 1);
+    let keeps = |id: &SessionId| rig.agents.family.keeps_child(far, &who.session, id, id);
+    assert!(keeps(&session));
+    assert!(!keeps(&"s2".into()));
+
+    // Its first words are accepted: it asks before any answer is settled.
+    let note = ChildNote {
+        id: session.clone(),
+        key: session.clone(),
+        name: "Given".to_owned(),
+        state: crate::agents::family::links::NoteState::Asking,
+        text: "Which one?".to_owned(),
+    };
     rig.agents
+        .family
+        .note_from(far, &who.session, &note)
+        .await
+        .expect("the note is taken");
+    until(&manager, |live| live.info.turns == 2).await;
+    assert!(rig.read("top.log").contains("Which one?"));
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn parallel_starts_on_one_machine_each_settle_to_their_own_child() {
+    let rig = Rig::new();
+    let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let who = rig.agents.family.who_of(&manager);
+    let far = SecretKeyFor::id();
+    for _ in 0..2 {
+        rig.agents
+            .links
+            .adopt_remote(&manager, RemoteKid::expected(&who.session, far, "box"));
+    }
+    let (x, y): (SessionId, SessionId) = ("x1".into(), "y1".into());
+    // X asks for its parent before its answer is settled, which settles nothing.
+    assert!(rig.agents.family.keeps_child(far, &who.session, &x, &x));
+    rig.agents.links.settle_remote(&who.session, far, &x);
+    assert!(rig.agents.family.keeps_child(far, &who.session, &x, &x));
+    rig.agents.links.settle_remote(&who.session, far, &y);
+    let mut ids: Vec<_> = rig
+        .agents
         .links
-        .adopt_remote(&manager, RemoteKid::expected(&who.session, far, "box"));
-    let (session, other): (SessionId, SessionId) = ("s1".into(), "s2".into());
-    assert!(
-        rig.agents
-            .family
-            .keeps_child(far, &who.session, &session, &session)
-    );
-    let kids = rig.agents.links.remote_kids(&who.session);
-    assert_eq!(kids.len(), 1);
-    assert_eq!(kids[0].id, session);
-    // A second one is not that one: it keeps nothing it was not given.
-    assert!(
-        !rig.agents
-            .family
-            .keeps_child(far, &who.session, &other, &other)
-    );
-    assert!(
-        rig.agents
-            .family
-            .keeps_child(far, &who.session, &session, &session)
-    );
+        .remote_kids(&who.session)
+        .into_iter()
+        .map(|kid| kid.id)
+        .collect();
+    ids.sort();
+    assert_eq!(ids, [x.clone(), y.clone()]);
+    // A repeat of an answer takes no other start's place.
+    rig.agents.links.settle_remote(&who.session, far, &x);
+    assert_eq!(rig.agents.links.remote_kids(&who.session).len(), 2);
     rig.agents.shutdown().await;
 }
 
@@ -2445,16 +2481,19 @@ async fn taking_a_session_in_again_changes_nothing() {
     let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
     let who = rig.agents.family.who_of(&manager);
     let link = rig.agents.family.link_for(&manager, &who).expect("a link");
-    rig.agents
-        .family
-        .take_in(&other, link.clone())
-        .await
-        .expect("taken in");
-    rig.agents
-        .family
-        .take_in(&other, link.clone())
-        .await
-        .expect("taken in again");
+    let family = &rig.agents.family;
+    assert!(
+        family
+            .take_in(&other, link.clone())
+            .await
+            .expect("taken in")
+    );
+    assert!(
+        !family
+            .take_in(&other, link.clone())
+            .await
+            .expect("taken in again")
+    );
     assert_eq!(other.info().parent, Some(link));
     rig.agents.shutdown().await;
 }
@@ -2500,5 +2539,71 @@ async fn a_turn_the_user_began_is_the_managers_to_hear_the_end_of_once_given() {
         .await
         .expect("the session is given");
     assert!(!watched::read(&other.live, |live| live.user_turn));
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn giving_a_session_to_the_manager_it_already_has_tells_it_nothing_more() {
+    let rig = Rig::new();
+    let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    let family = &rig.agents.family;
+    family
+        .adopt(&manager.id, &other.id, None)
+        .await
+        .expect("given");
+    until(&manager, |live| live.info.turns == 2).await;
+    family
+        .adopt(&manager.id, &other.id, None)
+        .await
+        .expect("given again");
+    manager
+        .order(Command::Prompt("marker".to_owned().into()))
+        .await
+        .expect("the manager takes a prompt");
+    timeout(Duration::from_secs(20), async {
+        while !rig.read("top.log").contains("marker") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the manager read it");
+    assert_eq!(
+        rig.read("top.log").matches("state=\\\"adopted\\\"").count(),
+        1
+    );
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_manager_that_ended_takes_its_link_back_only_while_the_session_still_has_it() {
+    let rig = Rig::new();
+    let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    let family = &rig.agents.family;
+    let who = family.who_of(&manager);
+    let link = family.link_for(&manager, &who).expect("a link");
+    assert!(
+        family
+            .take_in(&other, link.clone())
+            .await
+            .expect("taken in")
+    );
+    family.watch_parent(&other, crate::agents::family::Since::Now);
+    // Another manager's undo changes nothing.
+    let stranger = ParentLink {
+        session: "elsewhere".into(),
+        ..link.clone()
+    };
+    family
+        .release(&other, &stranger)
+        .await
+        .expect("nothing to do");
+    assert_eq!(other.info().parent, Some(link.clone()));
+    family.release(&other, &link).await.expect("released");
+    assert!(other.info().parent.is_none());
+    assert_ne!(other.info().state.status, Status::Ended);
+    // It can be given again.
+    assert!(family.take_in(&other, link).await.expect("taken in again"));
     rig.agents.shutdown().await;
 }

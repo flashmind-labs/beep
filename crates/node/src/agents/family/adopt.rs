@@ -49,14 +49,16 @@ impl Family {
         let link = self.link_for(&manager, &who)?;
         let mesh = self.links.mesh();
         let here = machine.is_none_or(|machine| Some(machine) == self.links.me());
-        let view = if here {
+        let (view, taken) = if here {
             let child = self
                 .sessions
                 .get(session)
                 .ok_or_else(|| format!("There is no session {session} here."))?;
-            self.take_in(&child, link).await?;
+            let new = self.take_in(&child, link).await?;
+            let view = ChildView::of(&child.info(), &child.link_name())
+                .named(&machine_name(mesh.as_ref()));
 
-            ChildView::of(&child.info(), &child.link_name()).named(&machine_name(mesh.as_ref()))
+            (view, new.then_some(child))
         } else {
             let (Some(mesh), Some(machine)) = (&mesh, machine) else {
                 return Err("This machine is in no mesh.".to_owned());
@@ -67,10 +69,17 @@ impl Family {
                 .find(|status| status.device.id == machine && status.online)
                 .map(Machine::from)
                 .ok_or("That machine is not online.")?;
+            let view = self
+                .adopt_there(&manager, &who.session, &target, session, link)
+                .await?;
 
-            self.adopt_there(&manager, &who.session, &target, session, link)
-                .await?
+            (view, None)
         };
+        // One that was the manager's child already is no news.
+        if here && taken.is_none() {
+            return Ok(());
+        }
+
         let name = view.title.clone().unwrap_or_else(|| view.harness.clone());
         let note = ChildNote {
             id: ChildId::from(view.id.as_str()).session,
@@ -82,13 +91,19 @@ impl Family {
             name,
             state: NoteState::Adopted,
         };
+        let told = deliver(&manager, &self.links.waits, &view.id, &note, None).await;
 
-        deliver(&manager, &self.links.waits, &view.id, &note, None).await
+        // The session tells of itself only after it was told of: it may already ask.
+        if let Some(child) = taken {
+            self.watch_parent(&child, Since::Now);
+        }
+
+        told
     }
 
     /// Has `machine`, which the manager `name` is on this node, take its
-    /// session `session` in. The child is noted before the order goes, as a
-    /// start's is.
+    /// session `session` in. The child is kept under the session's own id
+    /// before the order goes, so its first note or question finds it.
     async fn adopt_there(
         &self,
         manager: &Arc<Session>,
@@ -100,19 +115,19 @@ impl Family {
         let Some(mesh) = self.links.mesh() else {
             return Err("This machine is in no mesh.".to_owned());
         };
-        self.links.adopt_remote(
-            manager,
-            RemoteKid::expected(name, machine.id, &machine.name),
-        );
-        let order = PeerAdopt {
+        let kid = RemoteKid {
+            id: session.clone(),
+            ..RemoteKid::expected(name, machine.id, &machine.name)
+        };
+        self.links.adopt_remote(manager, kid);
+        let mut order = PeerAdopt {
             id: session.clone(),
             parent: link,
+            undo: false,
         };
 
         // An answer that does not come leaves it unknown whether the session was
-        // taken in. It is asked again (taking in twice is the same as once), and
-        // the child stays expected meanwhile: the session, if it was taken in, asks
-        // its parent and is found.
+        // taken in. It is asked again (taking in twice is the same as once).
         let answer = Mutex::new(Answer::Silent("not tried".to_owned()));
         let _ = peer::retrying(ADOPT_TRIES, ADOPT_PAUSE, || async {
             let heard = peer::adopt_on(&mesh, name, machine, &order).await;
@@ -132,16 +147,23 @@ impl Family {
         {
             Answer::Text(text) => {
                 let view = parse_view(&machine.name, &text)?.named(&machine.name);
-                self.links.settle_remote(
-                    name,
-                    machine.id,
-                    &ChildId::from(view.id.as_str()).session,
-                );
+                let own = ChildId::from(view.id.as_str()).session;
+                self.links.rename_remote(name, machine.id, session, &own);
+
+                // The manager ended while the session was taken in: it goes on alone.
+                if watched::read(&manager.live, is_ended) {
+                    order.undo = true;
+                    order.id = own.clone();
+                    self.links.drop_remote(name, machine.id, &own);
+                    let _ = peer::adopt_on(&mesh, name, machine, &order).await;
+
+                    return Err("The manager ended.".to_owned());
+                }
 
                 Ok(view)
             }
             Answer::Refused(why) => {
-                self.links.forget_expected(name, machine.id);
+                self.links.drop_remote(name, machine.id, session);
 
                 Err(if why.contains(UNKNOWN_TOOL) {
                     format!(
@@ -152,21 +174,34 @@ impl Family {
                     why
                 })
             }
-            Answer::Silent(why) => {
-                self.links.forget_expected(name, machine.id);
-
-                Err(why)
-            }
+            // The child stays kept: if it was taken in, it asks its parent and is found.
+            Answer::Silent(why) => Err(format!("{why} It may have been given anyway.")),
         }
     }
 
+    /// Takes the parent `link` away from the session `child`, if it is still
+    /// the one it has: its manager ended before it was told.
+    pub(crate) async fn release(&self, child: &Session, link: &ParentLink) -> Result<(), String> {
+        let named = child
+            .info()
+            .parent
+            .is_some_and(|own| own.machine == link.machine && own.session == link.session);
+
+        if named {
+            child.order(Command::SetParent(None)).await?;
+        }
+
+        Ok(())
+    }
+
     /// Makes the session `child` of this node, which has no parent, a child
-    /// as `link` says, and has it tell its parent from now on.
+    /// as `link` says. True when it was not already that child. The caller has
+    /// it tell its parent (`watch_parent`) once it has said so.
     pub(crate) async fn take_in(
         &self,
         child: &Arc<Session>,
         link: ParentLink,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let info = child.info();
 
         // Asked again after an answer was lost: it is done.
@@ -175,7 +210,7 @@ impl Family {
             .as_ref()
             .is_some_and(|own| own.machine == link.machine && own.session == link.session)
         {
-            return Ok(());
+            return Ok(false);
         }
 
         if child.reviewer || info.state.status == Status::Ended {
@@ -227,9 +262,7 @@ impl Family {
             child.follow(live);
         }
 
-        self.watch_parent(child, Since::Now);
-
-        Ok(())
+        Ok(true)
     }
 }
 

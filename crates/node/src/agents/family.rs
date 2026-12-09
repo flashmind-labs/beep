@@ -29,7 +29,7 @@ mod views;
 pub(crate) use links::NO_AGENT;
 pub(crate) use links::{ChildNote, ChildStart, RemoteKid, Review, Waiting, Who};
 use links::{MAX_CHILDREN, MAX_DEPTH, Root};
-pub(in crate::agents) use notes::Since;
+pub(crate) use notes::Since;
 
 /// How long the count of a root's agents on another machine may take.
 const COUNT_LIMIT: Duration = Duration::from_secs(3);

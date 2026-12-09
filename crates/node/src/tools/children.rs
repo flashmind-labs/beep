@@ -16,7 +16,7 @@ use crate::agents::reply::{fail, json_of, ok, parse};
 use crate::agents::running::child_folder;
 use crate::agents::{
     Agents, Session,
-    family::{ChildNote, ChildStart, RemoteKid, WAIT_LIMIT, Waiting, Who},
+    family::{ChildNote, ChildStart, RemoteKid, Since, WAIT_LIMIT, Waiting, Who},
     live::Live,
 };
 use beep_mesh::Mesh;
@@ -757,7 +757,12 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
                 .sessions
                 .get(&order.id)
                 .ok_or_else(|| format!("There is no session {} here.", order.id))?;
-            agents.family.take_in(&child, order.parent).await?;
+
+            if order.undo {
+                agents.family.release(&child, &order.parent).await?;
+            } else if agents.family.take_in(&child, order.parent).await? {
+                agents.family.watch_parent(&child, Since::Now);
+            }
 
             Ok(child_view(&child))
         }
