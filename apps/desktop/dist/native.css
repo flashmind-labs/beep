@@ -34,7 +34,7 @@ body:not(.mobile) .dcoderen.agent:has(+ .dcoderturn) { color: var(--muted) }
 
 /* ----- Message field: one line in a box set into the column, dragged taller from its top edge -----
    The doubled id outranks the pane's own field rule in center.css. */
-body:not(.mobile) #agfield#agfield.dinput.small { position: relative; isolation: isolate; align-items: flex-end; flex-wrap: wrap; width: calc(100% - 28px); max-width: 720px; margin: 0 auto 6px; padding: 5px 6px; gap: 4px; border: 1px solid color-mix(in srgb, var(--fg) 16%, transparent); border-radius: var(--radius); background: var(--lit); box-shadow: 0 10px 30px -8px color-mix(in srgb, var(--shade) 70%, transparent), 0 1px 0 color-mix(in srgb, var(--fg) 6%, transparent) inset; font-size: 13.5px }
+body:not(.mobile) #agfield#agfield.dinput.small { position: relative; isolation: isolate; align-items: flex-end; flex-wrap: wrap; width: calc(100% - 40px); max-width: 720px; margin: 0 auto 6px 20px; padding: 5px 6px; gap: 4px; border: 1px solid color-mix(in srgb, var(--fg) 16%, transparent); border-radius: var(--radius); background: var(--lit); box-shadow: 0 10px 30px -8px color-mix(in srgb, var(--shade) 70%, transparent), 0 1px 0 color-mix(in srgb, var(--fg) 6%, transparent) inset; font-size: 13.5px }
 /* No padding above or below the words: the field's height is measured from them, and engines disagree on whether that counts padding. */
 body:not(.mobile) #agfield.dinput.small > textarea { min-height: max(1.25em, var(--field-h, 0px)); margin-block: calc(var(--ctl-h) / 2 - .625em); padding: 0 4px; line-height: 1.25 }
 body:not(.mobile) #agfield button[aria-label="Attach files"] { width: var(--ctl-h); height: var(--ctl-h); min-height: 0; margin: 0; color: var(--muted) }
@@ -139,12 +139,12 @@ body:not(.mobile) :is(.ag-head, .dchat) .dstate::before { content: ""; display: 
 body:not(.mobile) .dcoderturn { padding-bottom: 0; border-bottom: 0 }
 body:not(.mobile) .agphead, body:not(.mobile) .agfbar { border-bottom: 0 }
 body:not(.mobile) button.pv-row + button.pv-row, body:not(.mobile) .agpacts { border-top: 0 }
-body:not(.mobile) .dagmain { container: aglog / inline-size; gap: 14px; padding-top: 10px }
-body:not(.mobile) .dagmain > :is(.dcoderlog, .dcoder, .dmuted, .derr) { max-width: clamp(720px, 60%, 960px) }
-/* The log is one centered column; a wide table may run on to the log's right edge. */
-body:not(.mobile) .dcoderen.agent.md :is(table:not(.oui-table), .oui-table-wrap) { width: max-content; max-width: calc(50% + 50cqw - 8px) }
-body:not(.mobile) .dcoderen.agent.md .oui-table-wrap { min-width: 100% }
-body:not(.mobile) .dcoderen.agent.md .oui-table { width: max-content; min-width: 100% }
+/* The log is one 720px column on the left, lined up with the message field; wide tables and code run on to the pane's edge. */
+body:not(.mobile) .dagmain { gap: 14px; padding-top: 10px; --agcol: 720px }
+body:not(.mobile) .dagmain > :is(.dcoderlog, .dcoder, .dmuted, .derr) { max-width: var(--agcol); margin-inline: 0 }
+body:not(.mobile) #agbody .dcoderen.agent.md > .reply-body > table:not(.oui-table) { width: max-content; max-width: 100cqw }
+body:not(.mobile) #agbody .dcoderen.agent.md > .reply-body > pre.dcode, body:not(.mobile) #agbody .dcoderen.agent.md .oui-table-wrap { width: fit-content; min-width: 100%; max-width: 100cqw }
+body:not(.mobile) #agbody .oui-table { width: max-content; min-width: 100% }
 body:not(.mobile) .dcoderen.agent { font-size: 14px; line-height: 23px; color: var(--fg) }
 body:not(.mobile) .dcard.dcoder:has(> .q:last-child) { padding-bottom: 0 }
 
