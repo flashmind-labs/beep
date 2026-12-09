@@ -27,7 +27,7 @@ use reqwest::Client;
 use std::{
     collections::HashMap,
     ffi::OsString,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::Mutex,
     time::{Duration, Instant},
@@ -760,6 +760,9 @@ pub(super) async fn update(
         );
         let step = install::pinned(package, version)?;
         let result = install::run(&install::Processes, agent, &[step], UPDATE_TIMEOUT).await;
+        if result.is_ok() {
+            update_extensions(agent, Some(cli)).await;
+        }
         latest.invalidate_report();
         return result;
     }
@@ -774,8 +777,23 @@ pub(super) async fn update(
         .with_context(|| format!("this node knows no agent {agent}"))?;
     let steps = update_steps(&found, &latest.npm().await, &find);
     let result = install::run(&install::Processes, agent, &steps, UPDATE_TIMEOUT).await;
+    if result.is_ok() {
+        update_extensions(agent, found.cli.as_deref()).await;
+    }
     latest.invalidate_report();
     result
+}
+
+/// Brings `agent`'s extensions to the releases that match the one just
+/// installed. A failure leaves the update itself done.
+async fn update_extensions(agent: &str, cli: Option<&Path>) {
+    let Some(step) = cli.and_then(|cli| install::extensions(agent, cli)) else {
+        return;
+    };
+
+    if let Err(e) = install::run(&install::Processes, agent, &[step], UPDATE_TIMEOUT).await {
+        log::warn!("updating {agent}'s extensions failed: {e:#}");
+    }
 }
 
 #[cfg(test)]

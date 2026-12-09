@@ -86,6 +86,18 @@ fn own_updater(agent: &str, cli: &Path) -> Option<&'static [&'static str]> {
     }
 }
 
+/// The command that updates `agent`'s extensions, for a harness whose
+/// extensions break when it moves on without them: Pi's npm packages.
+/// Project-local packages are left alone.
+pub(super) fn extensions(agent: &str, cli: &Path) -> Option<Step> {
+    (agent == "pi").then(|| {
+        Step::new(
+            cli.display().to_string(),
+            &["update", "--extensions", "--no-approve"],
+        )
+    })
+}
+
 /// Whether `cli`, with its links followed, is Codex's standalone install.
 fn standalone_codex(cli: &Path) -> bool {
     let real = paths::canonicalize(cli).unwrap_or_else(|_| cli.to_path_buf());
