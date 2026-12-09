@@ -5,8 +5,26 @@ fn text(value: &str) -> Option<PiValue> {
     Some(PiValue::Text(value.into()))
 }
 
-fn entry(value: Option<PiValue>, at: u64) -> PiEntry {
-    PiEntry { value, at }
+fn origin() -> iroh::EndpointId {
+    iroh::SecretKey::from_bytes(&[7; 32]).public()
+}
+
+fn entry(value: Option<PiValue>, at: u64) -> PiHeld {
+    PiHeld {
+        value,
+        stamp: PiStamp {
+            at_ms: at,
+            origin: origin(),
+        },
+    }
+}
+
+/// The value each changed field would be offered with.
+fn values(plan: &Plan) -> BTreeMap<PiField, Option<PiValue>> {
+    plan.local
+        .iter()
+        .map(|(field, local)| (*field, local.value.clone()))
+        .collect()
 }
 
 fn entries<const N: usize>(items: [(PiField, Option<PiValue>, u64); N]) -> Entries {
@@ -56,7 +74,7 @@ fn the_mesh_moving_writes_the_file_and_offers_nothing() {
 fn a_field_the_mesh_lacks_is_offered_to_seed_it() {
     let plan = plan(&fields([(THEME, dark())]), &Entries::new(), &Entries::new());
 
-    assert_eq!(plan.local, BTreeMap::from([(THEME, Some(dark()))]));
+    assert_eq!(values(&plan), BTreeMap::from([(THEME, Some(dark()))]));
     assert_eq!(plan.desired, fields([(THEME, dark())]));
     assert!(plan.baseline.is_empty());
 }
@@ -72,10 +90,51 @@ fn with_no_baseline_the_mesh_wins_where_it_holds_a_field_and_the_rest_stays_loca
         fields([(THEME, dark()), (MODEL, PiValue::Text("sonnet".into()))])
     );
     assert_eq!(
-        plan.local,
+        values(&plan),
         BTreeMap::from([(MODEL, Some(PiValue::Text("sonnet".into())))])
     );
     assert_eq!(plan.baseline, mesh);
+}
+
+#[test]
+fn an_offer_names_the_mesh_write_it_is_based_on_and_none_for_a_field_the_mesh_lacks() {
+    let base = entries([(THEME, text("dark"), 5)]);
+    let file = fields([(THEME, light()), (MODEL, PiValue::Text("opus".into()))]);
+    let plan = plan(&file, &base, &base);
+
+    assert_eq!(plan.local[&THEME].base, Some(entry(None, 5).stamp));
+    assert_eq!(plan.local[&MODEL].base, None);
+}
+
+#[test]
+fn a_field_the_mesh_lost_is_offered_again_and_its_baseline_dropped() {
+    // The mesh was reset: Beep wrote the theme before, the mesh holds nothing, the file has it.
+    let base = entries([(THEME, text("dark"), 5)]);
+    let plan = plan(&fields([(THEME, dark())]), &base, &Entries::new());
+
+    assert_eq!(values(&plan), BTreeMap::from([(THEME, Some(dark()))]));
+    assert!(plan.baseline.is_empty());
+    assert_eq!(plan.local[&THEME].base, None);
+}
+
+#[test]
+fn a_field_that_fails_its_check_is_left_out_of_the_offer_and_the_rest_goes() {
+    let file = fields([
+        (THEME, PiValue::Text("two words".into())),
+        (MODEL, PiValue::Text("opus".into())),
+    ]);
+    let offer = offer(&plan(&file, &Entries::new(), &Entries::new())).unwrap();
+
+    assert_eq!(
+        offer
+            .fields
+            .iter()
+            .map(|offered| offered.field)
+            .collect::<Vec<_>>(),
+        vec![MODEL]
+    );
+    assert_eq!(offer.settings.theme, None);
+    assert_eq!(offer.settings.default_model.as_deref(), Some("opus"));
 }
 
 #[test]
@@ -85,7 +144,7 @@ fn an_edit_in_the_file_is_offered_and_kept() {
     let plan = plan(&file, &base, &base);
 
     assert_eq!(plan.desired, file);
-    assert_eq!(plan.local, BTreeMap::from([(THEME, Some(light()))]));
+    assert_eq!(values(&plan), BTreeMap::from([(THEME, Some(light()))]));
     assert_eq!(plan.baseline, base);
 }
 
@@ -102,7 +161,7 @@ fn two_machines_editing_different_fields_both_keep_theirs() {
         fields([(THEME, light()), (MODEL, PiValue::Text("opus".into()))])
     );
     assert_eq!(
-        plan.local,
+        values(&plan),
         BTreeMap::from([(MODEL, Some(PiValue::Text("opus".into())))])
     );
 }
@@ -126,7 +185,7 @@ fn a_field_removed_in_the_file_is_offered_as_unset() {
     let base = entries([(THEME, text("dark"), 5)]);
     let plan = plan(&Fields::new(), &base, &base);
 
-    assert_eq!(plan.local, BTreeMap::from([(THEME, None)]));
+    assert_eq!(values(&plan), BTreeMap::from([(THEME, None)]));
 }
 
 #[test]
@@ -142,8 +201,8 @@ fn a_field_unset_on_the_mesh_leaves_the_file() {
 }
 
 #[test]
-fn a_mesh_view_older_than_the_baseline_is_skipped() {
-    // The file was written from a write at 8; a stale view still holds the one at 5.
+fn a_mesh_view_earlier_in_the_mesh_order_than_the_baseline_is_skipped() {
+    // The file was written from the write stamped 8; a stale view still holds the one stamped 5.
     let base = entries([(THEME, text("light"), 8)]);
     let stale = entries([(THEME, text("dark"), 5)]);
     let plan = plan(&fields([(THEME, light())]), &base, &stale);
@@ -202,7 +261,16 @@ fn reconcile_offers_an_edit_made_after_its_write_and_only_that_field() {
     std::fs::write(dir.path().join(SETTINGS), file.to_string()).unwrap();
 
     let offer = reconcile(dir.path(), &mesh).unwrap().unwrap();
-    assert_eq!(offer.fields, vec![PiField::HideThinkingBlock]);
+    assert_eq!(
+        offer
+            .fields
+            .iter()
+            .map(|offered| offered.field)
+            .collect::<Vec<_>>(),
+        vec![PiField::HideThinkingBlock]
+    );
+    // The mesh holds no such field, so nothing is based on.
+    assert_eq!(offer.fields[0].base, None);
     assert_eq!(offer.settings.hide_thinking_block, Some(true));
     assert_eq!(offer.settings.theme, None);
     assert_eq!(read_back(dir.path())["hideThinkingBlock"], true);

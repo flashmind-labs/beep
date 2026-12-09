@@ -3287,6 +3287,84 @@ async fn pi_settings_save_per_field_and_never_overwrite_another_field() {
 }
 
 #[tokio::test]
+async fn a_node_offer_writes_a_field_only_while_the_mesh_has_the_write_it_was_based_on() {
+    use beep_proto::node::mesh_state::{PiField, PiOffered, PiSettings, PiStamp};
+
+    let studio = create("Studio").await;
+    let a = desk(&studio, &[]).await;
+    let stamp = |field| studio.mesh.stamp(&Key::Pi(field)).map(PiStamp::from);
+    let offer = |field, base| PiOffered { field, base };
+    let theme = |name: &str| PiSettings {
+        theme: Some(name.into()),
+        ..PiSettings::default()
+    };
+
+    // The mesh holds nothing: an offer based on nothing seeds it.
+    let seeded = a
+        .import_pi(&theme("dark"), &[offer(PiField::Theme, None)])
+        .await
+        .expect("imports");
+    assert_eq!((seeded.written, seeded.skipped), (1, 0));
+    let first = stamp(PiField::Theme).expect("held");
+
+    // A node that still saw it unheld is behind.
+    let behind = a
+        .import_pi(&theme("light"), &[offer(PiField::Theme, None)])
+        .await
+        .expect("imports");
+    assert_eq!((behind.written, behind.skipped), (0, 1));
+    assert_eq!(a.pi().theme.as_deref(), Some("dark"));
+
+    // One based on the held write wins, and its old stamp is behind afterwards.
+    let won = a
+        .import_pi(&theme("light"), &[offer(PiField::Theme, Some(first))])
+        .await
+        .expect("imports");
+    assert_eq!(won.written, 1);
+    assert_ne!(stamp(PiField::Theme), Some(first));
+    let stale = a
+        .import_pi(&theme("solarized"), &[offer(PiField::Theme, Some(first))])
+        .await
+        .expect("imports");
+    assert_eq!((stale.written, stale.skipped), (0, 1));
+    assert_eq!(a.pi().theme.as_deref(), Some("light"));
+
+    // A bad value, a field this build does not know and a good one: only the good one is written.
+    let mixed = PiSettings {
+        theme: Some("two words".into()),
+        default_model: Some("sonnet".into()),
+        ..PiSettings::default()
+    };
+    let done = a
+        .import_pi(
+            &mixed,
+            &[
+                offer(PiField::Theme, stamp(PiField::Theme)),
+                offer(PiField::Unknown, None),
+                offer(PiField::DefaultModel, None),
+            ],
+        )
+        .await
+        .expect("imports");
+    assert_eq!((done.written, done.skipped), (1, 1));
+    assert_eq!(a.pi().theme.as_deref(), Some("light"));
+    assert_eq!(a.pi().default_model.as_deref(), Some("sonnet"));
+
+    // The user's save writes the good fields too when one is refused.
+    let save = PiSettings {
+        theme: Some("two words".into()),
+        default_provider: Some("anthropic".into()),
+        ..PiSettings::default()
+    };
+    assert!(
+        a.save_pi(&save, &[PiField::Theme, PiField::DefaultProvider])
+            .await
+            .is_err()
+    );
+    assert_eq!(a.pi().default_provider.as_deref(), Some("anthropic"));
+}
+
+#[tokio::test]
 async fn project_syncthing_choice_reaches_a_machine_that_joins_later() {
     use beep_proto::node::mesh_state::ProjectRecord;
     let studio = create("studio").await;

@@ -48,5 +48,6 @@ pub use observer::{observe, phone_ticket};
 pub use peer::PeerShell;
 pub use projects::{ImportJob, RenameRepositoryTarget, RepositoryRename, RepositoryRenameResult};
 pub use session::{Options, Session};
+pub use settings::PiImported;
 
 pub(crate) type AsyncMutex<T> = tokio::sync::Mutex<T>;

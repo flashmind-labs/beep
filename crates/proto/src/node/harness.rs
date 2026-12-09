@@ -131,7 +131,7 @@ pub struct AgentSettings {
     /// leaves flsh's config alone.
     pub flsh: Option<crate::FlshSettings>,
     /// The user's shared pi settings by field, which the node merges into pi's `settings.json`.
-    pub pi: std::collections::BTreeMap<PiField, PiEntry>,
+    pub pi: std::collections::BTreeMap<PiField, PiHeld>,
 }
 
 /// How the node starts one harness.
@@ -569,13 +569,43 @@ wire_structs! {
     }
 
     /// `settings/pi/<field>`: one shared field as a machine last wrote it. `None` is "unset", which
-    /// is written rather than deleted so it replicates. `at` is the write time in milliseconds.
+    /// is written rather than deleted so it replicates.
     #[derive(Default)]
     #[serde(default)]
     pub struct PiEntry {
         pub value: Option<PiValue>,
-        pub at: u64,
     }
+}
+
+/// The stamp the mesh gives a write: its time in milliseconds and the device that made it. The
+/// mesh orders writes by it, so a different stamp is a different write and a greater one a later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PiStamp {
+    pub at_ms: u64,
+    pub origin: iroh::EndpointId,
+}
+
+impl From<(u64, iroh::EndpointId)> for PiStamp {
+    fn from((at_ms, origin): (u64, iroh::EndpointId)) -> Self {
+        Self { at_ms, origin }
+    }
+}
+
+/// A shared field as the mesh holds it, or as Beep last wrote it into pi's file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PiHeld {
+    pub value: Option<PiValue>,
+    /// The mesh write the value is from.
+    pub stamp: PiStamp,
+}
+
+/// One field a node offers, and the stamp of the mesh write it based the change on: `None` when
+/// the mesh held none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PiOffered {
+    pub field: PiField,
+    #[serde(default)]
+    pub base: Option<PiStamp>,
 }
 
 /// A shared pi setting, named as its mesh key and its `settings.json` key.
@@ -591,7 +621,6 @@ wire_structs! {
     Deserialize,
     strum::AsRefStr,
     strum::EnumString,
-    strum::VariantArray,
 )]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
@@ -603,6 +632,23 @@ pub enum PiField {
     Theme,
     HideThinkingBlock,
     Packages,
+    /// A field a newer Beep shares that this one does not know.
+    #[serde(other)]
+    #[strum(disabled)]
+    Unknown,
+}
+
+impl PiField {
+    /// The fields this build shares.
+    pub const KNOWN: [PiField; 7] = [
+        PiField::DefaultProvider,
+        PiField::DefaultModel,
+        PiField::DefaultThinkingLevel,
+        PiField::DefaultTools,
+        PiField::Theme,
+        PiField::HideThinkingBlock,
+        PiField::Packages,
+    ];
 }
 
 impl std::fmt::Display for PiField {
@@ -644,6 +690,7 @@ impl PiSettings {
             PiField::Theme => self.theme.clone().map(PiValue::Text),
             PiField::HideThinkingBlock => self.hide_thinking_block.map(PiValue::Flag),
             PiField::Packages => self.packages.clone().map(PiValue::Packages),
+            PiField::Unknown => None,
         }
     }
 
@@ -668,54 +715,50 @@ impl PiSettings {
             (PiField::HideThinkingBlock, _) => self.hide_thinking_block = None,
             (PiField::Packages, Some(PiValue::Packages(v))) => self.packages = Some(v),
             (PiField::Packages, _) => self.packages = None,
+            (PiField::Unknown, _) => {}
         }
     }
 
-    /// Whether these settings can be saved or imported.
+    /// Whether these settings can be saved or imported: every field passes `check_field`.
     pub fn check(&self) -> Result<(), crate::ApiError> {
-        let bad = || crate::ApiError::bad_request("Enter valid pi settings.");
+        PiField::KNOWN
+            .into_iter()
+            .try_for_each(|field| self.check_field(field))
+    }
+
+    /// Whether the value of `field` can be saved or imported. One bad field does not make
+    /// another one wrong.
+    pub fn check_field(&self, field: PiField) -> Result<(), crate::ApiError> {
+        let bad = || crate::ApiError::bad_request(format!("Enter a valid {field}."));
         let token =
             |value: &str| super::agent::valid_model(value) && !value.contains(char::is_whitespace);
-        let singles = [
-            &self.default_provider,
-            &self.default_model,
-            &self.default_thinking_level,
-            &self.theme,
-        ];
-
-        if singles.into_iter().flatten().any(|value| !token(value)) {
-            return Err(bad());
-        }
-
-        if let Some(tools) = &self.default_tools
-            && (tools.len() > PI_MAX_ITEMS || tools.iter().any(|tool| !token(tool)))
-        {
-            return Err(bad());
-        }
-
-        if let Some(packages) = &self.packages {
-            let filters_ok = |filters: &Option<Vec<String>>| {
-                filters.as_ref().is_none_or(|filters| {
-                    filters.len() <= PI_MAX_ITEMS
-                        && filters.iter().all(|f| super::agent::valid_model(f))
-                })
-            };
-
-            if packages.len() > PI_MAX_ITEMS
-                || packages.iter().any(|package| {
-                    !super::agent::valid_model(&package.source)
-                        || package.source.trim() != package.source
-                        || !filters_ok(&package.extensions)
-                        || !filters_ok(&package.skills)
-                        || !filters_ok(&package.prompts)
-                        || !filters_ok(&package.themes)
-                })
-            {
-                return Err(bad());
+        let filters_ok = |filters: &Option<Vec<String>>| {
+            filters.as_ref().is_none_or(|filters| {
+                filters.len() <= PI_MAX_ITEMS
+                    && filters.iter().all(|f| super::agent::valid_model(f))
+            })
+        };
+        let ok = match (field, self.get(field)) {
+            (_, None) | (PiField::Unknown, _) => true,
+            (_, Some(PiValue::Text(text))) => token(&text),
+            (_, Some(PiValue::List(tools))) => {
+                tools.len() <= PI_MAX_ITEMS && tools.iter().all(|tool| token(tool))
             }
-        }
+            (_, Some(PiValue::Flag(_))) => true,
+            (_, Some(PiValue::Packages(packages))) => {
+                packages.len() <= PI_MAX_ITEMS
+                    && packages.iter().all(|package| {
+                        super::agent::valid_model(&package.source)
+                            && package.source.trim() == package.source
+                            && filters_ok(&package.extensions)
+                            && filters_ok(&package.skills)
+                            && filters_ok(&package.prompts)
+                            && filters_ok(&package.themes)
+                    })
+            }
+        };
 
-        Ok(())
+        if ok { Ok(()) } else { Err(bad()) }
     }
 }
 

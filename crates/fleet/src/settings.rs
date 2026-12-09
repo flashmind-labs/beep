@@ -17,13 +17,27 @@ use beep_proto::{
     node::harness::{AutoCompact, HarnessConfig, HarnessDriver, ModelCompact},
     node::mesh_state::{
         AssistantSettings, DictationSettings, DockerSettings, EditorSettings, PiEntry, PiField,
-        PiSettings, SkillSync, StateValue, ToolUpdateSettings, VoiceSettings,
+        PiOffered, PiSettings, PiStamp, SkillSync, StateValue, ToolUpdateSettings, VoiceSettings,
     },
     settings::Changed,
 };
 use iroh::EndpointId;
 use serde_json::Value;
 use uuid::Uuid;
+
+/// What `Desk::import_pi` did with the fields offered.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PiImported {
+    pub written: usize,
+    /// Fields not written: the mesh had moved since the node read it, or the value was refused.
+    pub skipped: usize,
+}
+
+enum PiPut {
+    Written,
+    Same,
+    Behind,
+}
 
 /// The longest instructions, in bytes.
 const MAX_TEXT: usize = beep_proto::settings::MAX_INSTRUCTIONS;
@@ -462,37 +476,94 @@ impl Desk {
         settings
     }
 
-    /// Writes the `fields` of `settings`, one key each, so another machine's change to a field
-    /// not named here stays. A field the mesh holds is set (the last writer wins); one it never
-    /// held is written only if still unheld, so two machines seeding at once keep the first.
-    /// A field left unset is written as "unset", not deleted, so it replicates.
+    /// Writes the `fields` of `settings` as the user set them: one key each, so another
+    /// machine's change to a field not named here stays, and the last writer of a field wins.
+    /// A field left unset is written as "unset", not deleted, so it replicates. A field that fails
+    /// its check is not written and the others are; the first failure is returned after.
     pub async fn save_pi(&self, settings: &PiSettings, fields: &[PiField]) -> Result<PiSettings> {
-        settings.check()?;
         let _write = WRITES.lock().await;
+        let mut refused = None;
 
         for field in fields {
-            let key = Key::Pi(*field);
-            let value = settings.get(*field);
-            let held = read::<PiEntry>(&self.mesh, &key);
-
-            if held.as_ref().is_some_and(|held| held.value == value) {
-                continue;
-            }
-
-            let entry = PiEntry {
-                value,
-                at: now_ms(),
-            };
-            let bytes = StateValue::to_bytes(&entry).map_err(anyhow::Error::from)?;
-
-            if held.is_some() {
-                self.mesh.set(key, Some(bytes)).await?;
-            } else {
-                self.mesh.set_if_new(key, bytes).await?;
+            match settings.check_field(*field) {
+                Ok(()) => {
+                    self.put_pi(settings, *field, None).await?;
+                }
+                Err(e) => {
+                    refused.get_or_insert(e);
+                }
             }
         }
 
-        Ok(self.pi())
+        match refused {
+            Some(e) => Err(e.into()),
+            None => Ok(self.pi()),
+        }
+    }
+
+    /// Writes the fields a node offers from its settings file. A field is written only while the
+    /// mesh still holds the write the node based it on (`PiOffered::base`, none when the mesh held
+    /// none), so a change made since is not overwritten with an older view: that field is skipped
+    /// and the node offers it again once it has caught up. A field that fails its check is skipped
+    /// too, and never blocks the others.
+    pub async fn import_pi(
+        &self,
+        settings: &PiSettings,
+        offered: &[PiOffered],
+    ) -> Result<PiImported> {
+        let _write = WRITES.lock().await;
+        let mut imported = PiImported::default();
+
+        for offer in offered {
+            if offer.field == PiField::Unknown {
+                continue;
+            }
+
+            if settings.check_field(offer.field).is_err() {
+                imported.skipped += 1;
+                continue;
+            }
+
+            match self.put_pi(settings, offer.field, Some(offer.base)).await? {
+                PiPut::Written => imported.written += 1,
+                PiPut::Same => {}
+                PiPut::Behind => imported.skipped += 1,
+            }
+        }
+
+        Ok(imported)
+    }
+
+    /// Writes one pi field. With a `base` (an import), only if the mesh's write of it is that one.
+    /// The caller holds `WRITES`.
+    async fn put_pi(
+        &self,
+        settings: &PiSettings,
+        field: PiField,
+        base: Option<Option<PiStamp>>,
+    ) -> Result<PiPut> {
+        let key = Key::Pi(field);
+        let stamp = self.mesh.stamp(&key).map(PiStamp::from);
+
+        if base.is_some_and(|base| base != stamp) {
+            return Ok(PiPut::Behind);
+        }
+
+        let value = settings.get(field);
+
+        if read::<PiEntry>(&self.mesh, &key).is_some_and(|held| held.value == value) {
+            return Ok(PiPut::Same);
+        }
+
+        let bytes = StateValue::to_bytes(&PiEntry { value }).map_err(anyhow::Error::from)?;
+
+        if stamp.is_some() {
+            self.mesh.set(key, Some(bytes)).await?;
+        } else if !self.mesh.set_if_new(key, bytes).await? {
+            return Ok(PiPut::Behind);
+        }
+
+        Ok(PiPut::Written)
     }
 
     /// Every saved version with its key, oldest first.

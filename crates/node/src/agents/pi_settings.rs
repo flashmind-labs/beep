@@ -9,12 +9,11 @@ use crate::{fs::note, lock};
 use anyhow::Result;
 use beep_mesh::{Mesh, values::scan};
 use beep_proto::node::{
-    mesh_state::{PiEntry, PiField, PiPackage, PiSettings, PiValue},
+    mesh_state::{PiEntry, PiField, PiHeld, PiOffered, PiPackage, PiSettings, PiStamp, PiValue},
     tools::ImportPiSettingsArgs,
 };
 use serde_json::{Map, Value};
 use std::{collections::BTreeMap, fs, io, path::Path, time::Duration};
-use strum::VariantArray;
 
 const SETTINGS: &str = "settings.json";
 const BASELINE: &str = "beep-owned-settings.json";
@@ -26,24 +25,41 @@ const LOCK_STALE: Duration = Duration::from_secs(10);
 /// The shared fields that are set (absent is unset).
 type Fields = BTreeMap<PiField, PiValue>;
 /// What the mesh holds, or what Beep last wrote, by field.
-pub(crate) type Entries = BTreeMap<PiField, PiEntry>;
+pub(crate) type Entries = BTreeMap<PiField, PiHeld>;
 
-/// What the file should hold, the baseline to record, and the fields changed in the file that the
-/// mesh does not have (`None` is a field cleared there).
+/// A field changed in the file that the mesh does not have: its value (`None` is a field cleared
+/// there) and the mesh write the change is based on, `None` when the mesh held none.
+#[derive(Debug, PartialEq)]
+struct Local {
+    value: Option<PiValue>,
+    base: Option<PiStamp>,
+}
+
+/// What the file should hold, the baseline to record, and the changes to offer.
 #[derive(Debug, PartialEq)]
 struct Plan {
     desired: Fields,
     baseline: Entries,
-    local: BTreeMap<PiField, Option<PiValue>>,
+    local: BTreeMap<PiField, Local>,
 }
 
-/// The shared pi settings the mesh holds, by field.
+/// The shared pi settings the mesh holds, by field, each with the stamp of its write.
 pub(crate) fn entries(mesh: &Mesh) -> Entries {
     scan::<PiEntry>(mesh, "settings/pi/")
         .into_iter()
-        .filter_map(|(key, entry)| match key {
-            beep_mesh::Key::Pi(field) => Some((field, entry)),
-            _ => None,
+        .filter_map(|(key, entry)| {
+            let stamp = PiStamp::from(mesh.stamp(&key)?);
+
+            match key {
+                beep_mesh::Key::Pi(field) => Some((
+                    field,
+                    PiHeld {
+                        value: entry.value,
+                        stamp,
+                    },
+                )),
+                _ => None,
+            }
         })
         .collect()
 }
@@ -58,6 +74,7 @@ fn json_key(field: PiField) -> &'static str {
         PiField::Theme => "theme",
         PiField::HideThinkingBlock => "hideThinkingBlock",
         PiField::Packages => "packages",
+        PiField::Unknown => "",
     }
 }
 
@@ -102,12 +119,10 @@ pub(crate) fn reconcile(dir: &Path, mesh: &Entries) -> Result<Option<ImportPiSet
     let plan = self::plan(&seen.file, &seen.baseline, mesh);
 
     if plan.desired != seen.file {
-        for field in PiField::VARIANTS {
-            match plan.desired.get(field) {
-                Some(value) => seen
-                    .root
-                    .insert(json_key(*field).to_owned(), to_json(value)),
-                None => seen.root.remove(json_key(*field)),
+        for field in PiField::KNOWN {
+            match plan.desired.get(&field) {
+                Some(value) => seen.root.insert(json_key(field).to_owned(), to_json(value)),
+                None => seen.root.remove(json_key(field)),
             };
         }
 
@@ -176,21 +191,28 @@ fn record(dir: &Path, before: &Entries, after: &Entries) -> Result<()> {
     Ok(())
 }
 
+/// What to offer a desktop: the changed fields that pass the check. A field that does not is left
+/// out and logged by name, so it never blocks the others.
 fn offer(plan: &Plan) -> Option<ImportPiSettingsArgs> {
-    if plan.local.is_empty() {
-        return None;
-    }
-
     let mut settings = PiSettings::default();
+    let mut fields = Vec::new();
 
-    for (field, value) in &plan.local {
-        settings.set(*field, value.clone());
+    for (field, local) in &plan.local {
+        settings.set(*field, local.value.clone());
+
+        if settings.check_field(*field).is_err() {
+            log::warn!("pi setting not shared: {field} is not valid");
+            settings.set(*field, None);
+            continue;
+        }
+
+        fields.push(PiOffered {
+            field: *field,
+            base: local.base,
+        });
     }
 
-    Some(ImportPiSettingsArgs {
-        settings,
-        fields: plan.local.keys().copied().collect(),
-    })
+    (!fields.is_empty()).then_some(ImportPiSettingsArgs { settings, fields })
 }
 
 /// pi's own lock on its settings file, taken the way pi takes it (a folder made beside the file),
@@ -229,37 +251,59 @@ fn stale(lock: &Path) -> bool {
 }
 
 /// What the file should hold, given what it holds, what Beep last wrote and what the mesh holds,
-/// field by field. A field the mesh holds wins when Beep wrote none or the mesh moved since. A
-/// field only the file moved stays and is offered, and so is one the mesh does not hold yet. A
-/// mesh write older than what Beep last wrote for a field is a stale view, and is skipped.
+/// field by field. A field the mesh holds wins when Beep wrote none or the mesh's write of it is a
+/// later one than the baseline's (stamps order as the mesh orders its writes). A field only the
+/// file moved stays and is offered. A field the mesh does not hold is offered when the file has
+/// it, as a first value or after a mesh reset, and its baseline is dropped. A mesh write earlier
+/// than the baseline's is a stale view, and is skipped.
 fn plan(file: &Fields, baseline: &Entries, mesh: &Entries) -> Plan {
     let mut desired = Fields::new();
     let mut kept = Entries::new();
     let mut local = BTreeMap::new();
 
-    for field in PiField::VARIANTS {
-        let f = file.get(field);
-        let base = baseline.get(field);
-        let b = base.and_then(|entry| entry.value.as_ref());
-        let held = mesh.get(field);
-        let (value, entry) = match held {
-            Some(m) if base.is_some_and(|base| m.at < base.at) => (f, base),
-            Some(m) if base.is_none() || m.value.as_ref() != b => (m.value.as_ref(), Some(m)),
-            _ => {
-                if f != b {
-                    local.insert(*field, f.cloned());
+    for field in PiField::KNOWN {
+        let f = file.get(&field);
+        let base = baseline.get(&field);
+        let (value, entry) = match (mesh.get(&field), base) {
+            (Some(m), None) => (m.value.as_ref(), Some(m)),
+            (Some(m), Some(b)) => match m.stamp.cmp(&b.stamp) {
+                std::cmp::Ordering::Greater => (m.value.as_ref(), Some(m)),
+                std::cmp::Ordering::Less => (f, base),
+                std::cmp::Ordering::Equal => {
+                    if f != b.value.as_ref() {
+                        local.insert(
+                            field,
+                            Local {
+                                value: f.cloned(),
+                                base: Some(m.stamp),
+                            },
+                        );
+                    }
+
+                    (f, base)
+                }
+            },
+            (None, _) => {
+                if let Some(f) = f {
+                    local.insert(
+                        field,
+                        Local {
+                            value: Some(f.clone()),
+                            base: None,
+                        },
+                    );
                 }
 
-                (f, base)
+                (f, None)
             }
         };
 
         if let Some(value) = value {
-            desired.insert(*field, value.clone());
+            desired.insert(field, value.clone());
         }
 
         if let Some(entry) = entry {
-            kept.insert(*field, entry.clone());
+            kept.insert(field, entry.clone());
         }
     }
 
@@ -281,8 +325,8 @@ fn from_root(root: &Map<String, Value>) -> Fields {
     };
     let mut fields = Fields::new();
 
-    for field in PiField::VARIANTS {
-        let Some(value) = root.get(json_key(*field)) else {
+    for field in PiField::KNOWN {
+        let Some(value) = root.get(json_key(field)) else {
             continue;
         };
         let read = match field {
@@ -295,10 +339,11 @@ fn from_root(root: &Map<String, Value>) -> Fields {
             PiField::Packages => value
                 .as_array()
                 .map(|items| PiValue::Packages(items.iter().filter_map(package_from).collect())),
+            PiField::Unknown => None,
         };
 
         if let Some(read) = read {
-            fields.insert(*field, read);
+            fields.insert(field, read);
         }
     }
 

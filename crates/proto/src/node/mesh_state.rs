@@ -5,7 +5,9 @@
 //! compact msgpack, read by position, like the node link: a field is added
 //! at the end with `#[serde(default)]`.
 
-pub use super::harness::{PiEntry, PiField, PiPackage, PiSettings, PiValue};
+pub use super::harness::{
+    PiEntry, PiField, PiHeld, PiOffered, PiPackage, PiSettings, PiStamp, PiValue,
+};
 use super::{AgentLogin, EnvSecret, ForgejoLogin, agent::Effort, harness::HarnessConfig};
 use crate::SessionId;
 use crate::{AgentSlug, ModelId};

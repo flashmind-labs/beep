@@ -55,6 +55,8 @@ fn remove_if_present(dir: &Path) -> Result<(), MeshError> {
 pub(crate) struct View {
     pub devices: Devices,
     pub values: BTreeMap<Key, Vec<u8>>,
+    /// The stamp of each live value (`State::stamp`).
+    pub stamps: BTreeMap<Key, (u64, EndpointId)>,
 }
 
 pub(crate) type SharedView = Arc<RwLock<Arc<View>>>;
@@ -93,6 +95,7 @@ impl Core {
         let view = Arc::new(View {
             devices: devices.clone(),
             values: BTreeMap::new(),
+            stamps: BTreeMap::new(),
         });
         let core = Core {
             key,
@@ -272,9 +275,16 @@ impl Core {
             .into_iter()
             .map(|(key, value)| (key, value.to_vec()))
             .collect();
+        let stamps = self
+            .state
+            .scan("")
+            .into_iter()
+            .filter_map(|(key, _)| Some((key.clone(), self.state.stamp(&key)?)))
+            .collect();
         let view = View {
             devices: self.devices.clone(),
             values,
+            stamps,
         };
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(view);
         self.rev.send_modify(|n| *n = n.wrapping_add(1));

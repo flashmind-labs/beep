@@ -11,6 +11,7 @@ use beep_proto::node::{
     },
 };
 use beep_proto::{FlshSettings, settings::Settings};
+use iroh::EndpointId;
 use tokio::sync::{broadcast, watch};
 
 impl Mesh {
@@ -45,6 +46,12 @@ impl Mesh {
 
     pub fn get(&self, key: &Key) -> Option<Vec<u8>> {
         self.inner.view().values.get(key).cloned()
+    }
+
+    /// When the value of `key` was written and by which device: the stamp the mesh orders its
+    /// writes by, so a different stamp is a different write and a greater one a later.
+    pub fn stamp(&self, key: &Key) -> Option<(u64, EndpointId)> {
+        self.inner.view().stamps.get(key).copied()
     }
 
     /// Live keys whose text form starts with `prefix`, such as `project/`.

@@ -75,10 +75,7 @@ fn pi_entries_roundtrip_and_fields_name_their_keys() {
         }])),
         None,
     ] {
-        let entry = PiEntry {
-            value,
-            at: 1_793_000_000_000,
-        };
+        let entry = PiEntry { value };
         assert_eq!(
             PiEntry::from_bytes(&entry.to_bytes().unwrap()).unwrap(),
             entry
@@ -99,8 +96,8 @@ fn pi_entries_roundtrip_and_fields_name_their_keys() {
 fn pi_settings_get_set_and_check() {
     let mut settings = PiSettings::default();
 
-    for field in <PiField as strum::VariantArray>::VARIANTS {
-        assert_eq!(settings.get(*field), None);
+    for field in PiField::KNOWN {
+        assert_eq!(settings.get(field), None);
     }
 
     settings.set(PiField::DefaultTools, Some(PiValue::List(vec![])));
@@ -109,11 +106,31 @@ fn pi_settings_get_set_and_check() {
     assert_eq!(settings.theme, None);
     settings.check().unwrap();
 
-    // A model without a provider is allowed; whitespace in a name is not.
+    // A model without a provider is allowed; whitespace in a name is not, and a bad field does
+    // not make another one wrong.
     settings.set(PiField::DefaultModel, Some(PiValue::Text("sonnet".into())));
     settings.check().unwrap();
     settings.set(PiField::Theme, Some(PiValue::Text("two words".into())));
     assert!(settings.check().is_err());
+    assert!(settings.check_field(PiField::Theme).is_err());
+    settings.check_field(PiField::DefaultModel).unwrap();
+}
+
+#[test]
+fn a_field_a_newer_beep_shares_reads_as_unknown_and_the_offer_survives() {
+    #[derive(Serialize)]
+    struct Newer {
+        field: &'static str,
+    }
+    let bytes = rmp_serde::to_vec(&Newer {
+        field: "future_setting",
+    })
+    .unwrap();
+    let offered: PiOffered = crate::lenient::from_slice(&bytes).unwrap();
+    assert_eq!(offered.field, PiField::Unknown);
+    assert_eq!(offered.base, None);
+    assert!("unknown".parse::<PiField>().is_err());
+    assert!("future_setting".parse::<PiField>().is_err());
 }
 
 #[test]

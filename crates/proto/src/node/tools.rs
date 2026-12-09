@@ -260,7 +260,7 @@ pub struct ImportKeysArgs {
 pub struct ImportPiSettingsArgs {
     /// The values of the fields that changed in pi's file; the desktop writes only `fields`.
     pub settings: super::mesh_state::PiSettings,
-    pub fields: Vec<super::mesh_state::PiField>,
+    pub fields: Vec<super::mesh_state::PiOffered>,
 }
 
 /// An API key a coding agent on a node is signed in with.

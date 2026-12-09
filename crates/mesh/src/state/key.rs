@@ -156,7 +156,7 @@ impl FromStr for Key {
 
         if let Some(field) = s
             .strip_prefix("settings/pi/")
-            .and_then(|name| name.parse().ok())
+            .and_then(|name| name.parse::<PiField>().ok())
         {
             return Ok(Key::Pi(field));
         }

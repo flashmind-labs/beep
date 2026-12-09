@@ -308,6 +308,14 @@ impl State {
         self.winner(key)?.value.as_deref()
     }
 
+    /// The stamp the winning entry of `key` carries: when it was written and by whom. The mesh
+    /// orders writes by it, so a different stamp is a different write and a greater one a later.
+    pub fn stamp(&self, key: &Key) -> Option<(u64, EndpointId)> {
+        let entry = self.winner(key)?;
+
+        Some((entry.at_ms, entry.origin))
+    }
+
     /// Live keys whose text form starts with `prefix`, such as `project/`.
     pub fn scan(&self, prefix: &str) -> Vec<(Key, &[u8])> {
         self.winners

@@ -166,21 +166,26 @@ impl ProjectTools for Tools {
     }
 }
 
-/// Saves the pi fields a node's file changed, and only those.
+/// Saves the pi fields a node's file changed, and only those, where the mesh has not moved on.
 async fn import_pi_settings(app: &AppHandle, args: &str) -> Result<String, String> {
     let ImportPiSettingsArgs { settings, fields } =
         serde_json::from_str(args).map_err(|e| format!("The arguments do not fit: {e}"))?;
     let Some(session) = app.try_state::<Arc<Session>>() else {
         return Err("The desktop's mesh did not start.".to_owned());
     };
-    desk(&session)
+    let imported = desk(&session)
         .await
         .map_err(|e| e.to_string())?
-        .save_pi(&settings, &fields)
+        .import_pi(&settings, &fields)
         .await
         .map_err(|e| e.to_string())?;
 
-    Ok("Saved pi's settings.".to_owned())
+    // Fields behind the mesh are skipped: the node offers them again once it has caught up.
+    if imported.written == 0 && imported.skipped > 0 {
+        return Err("The mesh has newer pi settings.".to_owned());
+    }
+
+    Ok(format!("Saved {} pi settings.", imported.written))
 }
 
 /// Saves the keys a node's coding agents are signed in with, which the mesh lacks.
