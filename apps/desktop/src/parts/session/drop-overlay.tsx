@@ -1,6 +1,5 @@
 import type { DragEvent } from "react";
-import type { AgentSession } from "../../stores/agents/agents-state.ts";
-import { sessionLink } from "../../stores/agents/mention-state.ts";
+import { sessionLink, type ChatRef } from "../../stores/agents/mention-state.ts";
 import { createDocumentScope } from "../../ui/document-root.tsx";
 import { ICON } from "../../ui/icons.tsx";
 
@@ -11,7 +10,7 @@ export const PATH_TYPE = "application/x-beep-path";
 export const SESSION_TYPE = "application/x-beep-session";
 
 /// Props that make a chat's row draggable onto a composer, which writes its link.
-export function sessionDrag(session: Pick<AgentSession, "id" | "machine_name" | "title" | "reply_html">) {
+export function sessionDrag(session: ChatRef) {
   return {
     draggable: true,
     onDragStart(event: DragEvent<HTMLElement>) {

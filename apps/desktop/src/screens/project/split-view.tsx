@@ -13,6 +13,7 @@ import { HarnessIcon, Icon } from "../../ui/icons.tsx";
 import { ProjectArt } from "../../ui/painted-art.tsx";
 import { SideToggle } from "../../parts/center/side-toggle.tsx";
 import { sessionMenu } from "../../parts/session/sessionmenu.ts";
+import { sessionDrag } from "../../parts/session/drop-overlay.tsx";
 import { sessionOffers } from "../../stores/agents/sessionmenu-state.ts";
 import { closeAgentSession } from "../../parts/session/session.tsx";
 import type { AgentRow, AgentSession } from "../../stores/agents/agents-state.ts";
@@ -40,7 +41,7 @@ export function LabelGroup({ filter }: { filter: LabelFilter }) {
 }
 
 export function Row({ item, picked, filter, nav, openTile, onMiddleClick }: { item: SplitItem; picked: string | null; filter?: LabelFilter; nav: boolean; openTile: (key: string) => void; onMiddleClick?: () => void }) {
-  return <button type="button" className={`pj-li${nav ? " nav" : ""}`} title={item.title} aria-current={item.key === picked ? "true" : undefined}
+  return <button type="button" className={`pj-li${nav ? " nav" : ""}`} title={item.title} aria-current={item.key === picked ? "true" : undefined} {...(item.chat ? sessionDrag(item.chat) : null)}
     onClick={() => item.open ? item.open() : openTile(item.key)} onContextMenu={item.menu ? e => item.menu?.(e.nativeEvent) : undefined}
     onMouseDown={onMiddleClick && (event => { if (event.button === 1) event.preventDefault(); })}
     onAuxClick={onMiddleClick && (event => {
@@ -139,7 +140,7 @@ const RailLiveRow = memo(function RailLiveRow({ session, current }: { session: R
   const key = runningKey(session);
   const close = session.status === "idle" && !sessionRuns(session) && sessionOffers(session).close ? () => void closeAgentSession(session) : undefined;
   return <Row picked={current ? key : null} nav={false} openTile={noopTile} onMiddleClick={close} item={{
-    key, lead: <HarnessIcon agent={session.agent} />, title: session.title || agentName(session.agent),
+    key, chat: session, lead: <HarnessIcon agent={session.agent} />, title: session.title || agentName(session.agent),
     sub: <><PersonaTag persona={session.persona} />{workLine(session)}</>,
     right: <><RunningStatus row={session} /><LineCounts changes={session.changes} /></>,
     open: () => go("pane", { agent: session }),
@@ -156,7 +157,7 @@ const RailLiveRow = memo(function RailLiveRow({ session, current }: { session: R
 const RailPastRow = memo(function RailPastRow({ session, current }: { session: AgentRow & Pick<AgentSession, "last_activity">; current: boolean }) {
   const key = runningKey(session);
   return <Row picked={current ? key : null} nav={false} openTile={noopTile} item={{
-    key, lead: <HarnessIcon agent={session.agent} />, title: session.title || agentName(session.agent),
+    key, chat: session, lead: <HarnessIcon agent={session.agent} />, title: session.title || agentName(session.agent),
     sub: <PersonaTag persona={session.persona} />,
     right: formatAgo(session.last_activity, "short"),
     open: () => go("pane", { agent: session }),

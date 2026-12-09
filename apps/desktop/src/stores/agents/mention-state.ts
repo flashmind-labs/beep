@@ -152,7 +152,8 @@ export function sessionLink(session: ChatRef) {
   return `[${chatLabel(session).replace(/[\\[\]]/g, "\\$&")}](${sessionHref(session)})`;
 }
 
-type ChatRef = Pick<AgentSession, "id" | "machine_name" | "title" | "reply_html">;
+/// What a chat link is made of; rows that know no title or reply leave them out.
+export type ChatRef = Pick<AgentSession, "id" | "machine_name"> & Partial<Pick<AgentSession, "title" | "reply_html">>;
 
 const stripTags = (html: string) => html.replace(/<[^>]*>/g, "").replace(/&(amp|lt|gt|quot|#39);/g, (_, e: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[e] ?? "").replace(/\s+/g, " ").trim();
 

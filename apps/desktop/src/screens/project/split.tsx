@@ -1,3 +1,4 @@
+import type { ChatRef } from "../../stores/agents/mention-state.ts";
 import { projectPlaces } from "../../stores/project/projectrows.ts";
 import { moveStore } from "../../stores/agents/move-store.ts";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
@@ -118,6 +119,8 @@ export interface SplitItem {
   /// Shown after the title.
   mark?: ReactNode;
   open?: () => void;
+  /// The chat it opens, which it drags onto a composer as a link.
+  chat?: ChatRef;
   /// What right-clicking the row does.
   menu?: (e: MouseEvent) => void;
   detail?: () => PagePart[];
@@ -182,7 +185,7 @@ export function projectSplit(p: Project, rows: WhereRow[], known: boolean, runni
   ];
   const runItems: SplitItem[] = byRecent(running).map(r => ({
     key: `run:${runningKey(r)}`, lead: <HarnessIcon agent={r.agent} />, ...runningLineAt(r, state.home?.projects || []), mark: <RoutineMark machine={r.machine_id} session={r.id}/>,
-    right: <RunningStatus row={r} />, open: () => go("pane", { agent: r }),
+    right: <RunningStatus row={r} />, open: () => go("pane", { agent: r }), chat: r,
     menu: e => void sessionMenu(e, r, s => go("pane", { agent: s })),
   }));
   if (runItems.length) top.push({ key: "running", title: "Running", sub: String(runItems.length), detail: () => [viewPart("running", agentsSection(running))] });
