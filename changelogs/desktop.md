@@ -7,6 +7,22 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.13] - 2026-12-09
+
+### Added
+
+- Desktop: API keys that pi and OpenCode are signed in with on any machine are saved under Settings > Credentials, so every machine gets them. OAuth sign-ins are never copied, and a key you remove is not imported again (#1419).
+- Desktop: A machine's Sign-ins row says "Shared key" when a shared API key covers pi or OpenCode there (#1419).
+- Desktop: a project manager's chat shows its work as an activity log. Each turn lists one line per outcome (files read, edits with +/- counts, test and commit results, opened pull requests and issues), with a lane in the margin for each agent, background command and review it runs. Chips open the file changes, the commit, the pull request, the issue or the agent's session, and a line opens to its raw tool calls. A finished turn folds to one summary line.
+- Desktop and phone: Settings > Agents > pi has pi defaults shared by every machine: provider and model, thinking level, tools, theme, hiding thinking blocks and packages. Each setting is shared on its own, so a change on one machine reaches the others without overwriting the rest (#1422).
+- Desktop: a project's composer has an Agent | Manager switch. Manager mode takes a goal and starts a project manager that splits it into agents in that project. While it runs, a bar above the composer shows its status, its latest line and a chip for each of its agents, and the agents' board cards carry a manager tag. Stopping a manager with running agents asks first, because they stop with it. Tab in the task field switches between Agent and Manager.
+
+### Changed
+
+- Desktop: the first machine to save a pi setting sets it for the mesh. A machine paired later takes the mesh's value for each setting the mesh holds, and keeps its own for the rest (#1422).
+- Desktop: agent replies are easier to read. Lines are narrower, paragraphs and headings have more space, inline code has a lighter look, and file references show short names with the full path on hover or keyboard focus. Copying or quoting a reply keeps the full paths.
+- Desktop: a manager opens as a session of its project, not as one of the Assistant's chats.
+
 ## [0.11.12] - 2026-12-09
 
 ### Added

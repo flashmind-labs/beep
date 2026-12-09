@@ -2,6 +2,26 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.9] - 2026-12-09
+
+### Added
+
+- Node: pi and OpenCode API-key sign-ins are offered to your desktop, which shares them with your other machines. pi, OpenCode and flsh use a shared key when the machine has no sign-in of its own. OAuth sign-ins are never copied, and Claude Code and Codex keep their own sign-ins (#1419).
+- Node: The Sign-ins row says when a shared key covers an agent (#1419).
+- Node: pi's `settings.json` follows the settings shared in Beep (default model, thinking level, tools, theme, hiding thinking blocks and packages). Other keys in the file are left alone, and an edit made in the file is offered to a desktop so every machine gets it (#1422).
+- beep-node: an assistant started in a project folder is briefed as that project's manager. It splits a goal into one agent per piece, does not do the work itself or wait for the agents, and reports in one line when an agent's note arrives.
+- beep-node: `start_agent` takes a `worktree` branch name, so a project manager can start each agent in its own new worktree. A machine whose node is too old to do it refuses before starting anything.
+
+### Changed
+
+- Node: agents are told to read a session with `read_session_transcript` when the message links one.
+
+### Fixed
+
+- Pi on nodes: updating Pi from Beep now updates its extensions too, so extensions such as pi-subagents keep working after Pi moves to a new release.
+- beep-node: a pi subagent that runs in the foreground now counts its steps and opens while it works, not only after it finishes.
+- Pi sessions: a message sent while Pi was working, followed by Stop, now runs as the next turn instead of being left unanswered until you send another one.
+
 ## [0.9.8] - 2026-12-08
 
 ### Added
