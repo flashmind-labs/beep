@@ -28,7 +28,6 @@ const entries = [
   { kind: "agent", text: "Fixed and pushed." },
 ];
 const view = (row: typeof manager) => ({ session: row, plan: [], entries, earlier: 0, error: null, queued: 0, queued_messages: [], turns: 0 });
-const calls = (page: Page, command: string) => page.evaluate(name => window.__navigation.calls().filter(call => call.command === name).map(call => call.args), command);
 
 async function openSession(page: Page, row: typeof manager) {
   await openDesktop(page, false, { center_home: home, agent_sessions: [row], project_sessions: [row], agent_view: view(row) });
