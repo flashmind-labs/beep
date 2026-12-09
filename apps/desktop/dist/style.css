@@ -653,7 +653,7 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 :is(.dcoderen.agent.md, .res.md) pre.dcode > code { display: block; overflow-x: auto; scrollbar-width: none; white-space: pre; overflow-wrap: normal }
 :is(.dcoderen.agent.md, .res.md) pre.dcode .dcopy { all: unset; position: absolute; top: 5px; right: 6px; padding: 0 7px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--elev); font: 11px/18px var(--body); color: var(--muted); cursor: default; opacity: 0; transition: opacity var(--dur-press) var(--ease-out) }
 :is(.dcoderen.agent.md, .res.md) pre.dcode .dcopy:focus-visible { opacity: 1 }
-:is(.dcoderen.agent.md, .res.md) table:not(.oui-table) { border-collapse: collapse; font-size: 13px; margin: 6px 0; display: block; overflow-x: auto; scrollbar-width: none; max-width: 100% }
+:is(.dcoderen.agent.md, .res.md) table:not(.oui-table) { border-collapse: collapse; font-size: 13px; margin: 6px 0 12px; display: block; overflow-x: auto; scrollbar-width: none; max-width: min(100%, 100ch) }
 :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) :is(th, td) { padding: 4px 10px; border: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: normal }
 /* Cells break between words, not inside them or inside code: a wide table scrolls instead. */
 :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) td code { white-space: nowrap }
@@ -731,6 +731,9 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 :is(.dcoderen.agent, .res.md) a.imgl { font-family: var(--mono); font-size: 12.5px; color: var(--accent); text-decoration: underline; cursor: pointer }
 :is(.dcoderen, .res.md) code.fref { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px }
 :is(.dcoderen, .res.md) code.fref:focus-visible { color: var(--accent) }
+/* A shortened file reference shows its full path while it has keyboard focus. */
+:is(.dcoderen, .res.md) code.fref[data-file]:focus-visible { position: relative }
+:is(.dcoderen, .res.md) code.fref[data-file]:focus-visible::after { content: attr(data-file); position: absolute; left: 0; top: calc(100% + 4px); z-index: 5; padding: 2px 6px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--elev); color: var(--fg); font: 11px/16px var(--mono); white-space: nowrap; pointer-events: none }
 .dcoderen.tool .pics .pic, .dfoldpics .pic { height: 44px; max-height: 44px; width: auto; border-radius: var(--radius-sm); opacity: .6 }
 .dcoderen.tool .pics img.pic:not([src]), .dfoldpics img.pic:not([src]) { width: 66px }
 .dfoldpics { margin-top: -6px; padding-left: 24px }
@@ -788,9 +791,15 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .dcoderen.user details.paste pre { margin: 0; padding: 6px 8px; max-height: 320px; overflow: auto; font: 11.5px/16px var(--mono, monospace); white-space: pre-wrap; border-top: 1px solid var(--border) }
 /* What the agent said, from Markdown: headings stay near the text's size. */
 .dcoderen.agent.md { white-space: normal }
-.dcoderen.agent.md :is(h1, h2) { font-size: 14.5px; margin: 10px 0 4px } .dcoderen.agent.md :is(h3, h4, h5, h6) { font-size: 14px; margin: 8px 0 2px }
+.dcoderen.agent.md :is(h1, h2) { font-size: 14.5px; margin: 22px 0 6px } .dcoderen.agent.md :is(h3, h4, h5, h6) { font-size: 14px; margin: 18px 0 4px }
+/* Reading text stays near 68 characters a line; code and tables may run to 100. */
+.dcoderen.agent.md > .reply-body > :is(p, ul, ol, blockquote, hr, h1, h2, h3, h4, h5, h6) { max-width: 68ch }
+.dcoderen.agent.md > .reply-body > :is(p, ul, ol, blockquote, pre) { margin-bottom: 12px }
+.dcoderen.agent.md li + li { margin-top: 3px }
+.dcoderen.agent.md :not(pre) > code:not(.fref[data-file]) { border-color: transparent; background: color-mix(in srgb, var(--fg) 7%, transparent); padding: 1px 4px }
+.dcoderen.agent.md code.fref[data-file] { border-color: transparent; background: none; padding: 0; color: var(--muted); text-decoration-color: var(--dim); text-underline-offset: 3px }
 .dcoderen.agent.md > .reply-body > :first-child { margin-top: 0 } .dcoderen.agent.md > .reply-body > :last-child { margin-bottom: 0 }
-.dcoderen.agent.md pre { font-size: 12px; line-height: 18px }
+.dcoderen.agent.md pre { font-size: 12px; line-height: 18px; max-width: min(100%, 100ch) }
 .dcoderen.agent.md img { max-width: 100%; height: auto }
 /* Floating Quote action over selected text in an agent reply. */
 .agquote-pop { position: fixed; z-index: 45; isolation: isolate; display: flex; padding: 3px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--elev); box-shadow: 0 10px 30px -8px rgb(0 0 0 / .5) }

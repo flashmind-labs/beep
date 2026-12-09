@@ -69,7 +69,7 @@ test("a file opened from the log takes a phone's screen", async ({ page }) => {
   await openDesktop(page, false, { agent_view: view, center_home: home });
   await page.evaluate(agent => window.__navigation.open({ agent: { ...agent, kind: "agent" } }), session);
   await expect(page.locator("#agmnav [aria-selected=true]")).toHaveText("Chat");
-  await page.locator("code.fref", { hasText: "src/upload.rs" }).click();
+  await page.locator('code.fref[data-file^="src/upload.rs"]').click();
   await expect(page.locator(".agconv")).toBeHidden();
   await expect(page.locator("#agmnav [aria-selected=true]")).toHaveText("upload.rs");
 });

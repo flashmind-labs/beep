@@ -249,12 +249,40 @@ export function linkImagePaths(html: string) {
   return { html: out.join(""), paths };
 }
 
+const INLINE_CODE = /(?<!<pre>)<code>([^<&]+)<\/code>/g;
+
 /// The reply's inline code that names a file (`codeFile`), such as
-/// `src/main.rs:12`, marked for the pane to open; code blocks stay as they are.
+/// `src/main.rs:12`, marked for the pane to open and shown by its shortest
+/// unique name (`refLabels`); code blocks stay as they are.
 export function linkCodeFiles(html: string) {
   if (!html.includes("<code>")) return html;
-  return html.replace(/(?<!<pre>)<code>([^<&]+)<\/code>/g, (whole, text: string) =>
-    codeFile(text) ? `<code class="fref" data-file="${attr(text)}" role="link" tabindex="0">${text}</code>` : whole);
+  const files = [...new Set([...html.matchAll(INLINE_CODE)].map(match => match[1]).filter(text => codeFile(text)))];
+  if (!files.length) return html;
+
+  const labels = refLabels(files);
+  return html.replace(INLINE_CODE, (whole, text: string) => {
+    const label = labels.get(text);
+    return label === undefined ? whole : `<code class="fref" data-file="${attr(text)}" title="${attr(text)}" role="link" tabindex="0">${label}</code>`;
+  });
+}
+
+/// Each file reference's file name and line, with as many parent folders as
+/// it takes to tell it apart from the other files in the same reply.
+export function refLabels(refs: readonly string[]) {
+  const parts = refs.map(text => {
+    const [, path, anchor = ""] = /^(.*?)(:\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/.exec(text) ?? ["", text];
+    return { text, path, anchor, segments: path.split("/").filter(Boolean) };
+  });
+  const tail = (segments: string[], depth: number) => segments.slice(-depth).join("/");
+  const labels = new Map<string, string>();
+
+  for (const ref of parts) {
+    let depth = 1;
+    while (depth < ref.segments.length && parts.some(other => other.path !== ref.path && tail(other.segments, depth) === tail(ref.segments, depth))) depth++;
+    labels.set(ref.text, depth < ref.segments.length ? tail(ref.segments, depth) + ref.anchor : ref.text);
+  }
+
+  return labels;
 }
 
 /// Inline code in a reply that matches another known session's id (or `<id>@<machine>`),

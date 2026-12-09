@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { answeredQuestions, exitCode, imageLines, linkCodeFiles, linkCodeSessions, linkImagePaths, markWarnings, parseTool, sentFiles, subagent, tailLines } from "../src/stores/agents/agentlog.ts";
+import { answeredQuestions, exitCode, imageLines, linkCodeFiles, linkCodeSessions, linkImagePaths, markWarnings, parseTool, refLabels, sentFiles, subagent, tailLines } from "../src/stores/agents/agentlog.ts";
 import { findLinkedSession, linkedSession, parseSessionRef, sessionHref } from "../src/stores/agents/nesting-state.ts";
 
 test("image lines come out of an entry's text anywhere, in order", () => {
@@ -93,8 +93,13 @@ test("a paragraph starting Warning: is marked, others are not", () => {
 test("inline code naming a file becomes a file reference", () => {
   assert.equal(
     linkCodeFiles("<p>See <code>src/a.rs:12</code>, <code>self.mcp</code>.</p><pre><code>src/b.rs</code></pre>"),
-    '<p>See <code class="fref" data-file="src/a.rs:12" role="link" tabindex="0">src/a.rs:12</code>, <code>self.mcp</code>.</p><pre><code>src/b.rs</code></pre>',
+    '<p>See <code class="fref" data-file="src/a.rs:12" title="src/a.rs:12" role="link" tabindex="0">a.rs:12</code>, <code>self.mcp</code>.</p><pre><code>src/b.rs</code></pre>',
   );
+});
+
+test("file references keep the parent folders that tell them apart", () => {
+  const labels = refLabels(["crates/net/src/socket.rs:4", "crates/mesh/src/socket.rs:9", "crates/net/src/socket.rs#L2-L5", "src/main.rs", "main.rs:3"]);
+  assert.deepEqual([...labels.values()], ["net/src/socket.rs:4", "mesh/src/socket.rs:9", "net/src/socket.rs#L2-L5", "src/main.rs", "main.rs:3"]);
 });
 
 test("Claude API errors use the warning color without changing other paragraphs", () => {

@@ -133,3 +133,21 @@ test("quote copying preserves paragraphs, links and nested content without contr
   assert.match(text, /echo hello/);
   assert.doesNotMatch(text, /Copied|Copy/);
 });
+
+test("copying a shortened file reference keeps its full path", () => {
+  const row = document.createElement("div");
+  row.className = "dcoderen agent md";
+  row.innerHTML = '<div class="reply-body"><p>See <code class="fref" data-file="src/features/mod.rs:12">mod.rs:12</code> first.</p><p>Then run it.</p></div>';
+  document.body.append(row);
+
+  const range = document.createRange();
+  range.setStart(row.querySelector("p")!.firstChild!, 0);
+  range.setEnd(row.querySelector("p + p")!.firstChild!, 4);
+  assert.match(copyRange(range).copied, /`src\/features\/mod\.rs:12`/);
+
+  const inside = document.createRange();
+  inside.setStart(row.querySelector("code")!.firstChild!, 0);
+  inside.setEnd(row.querySelector("code")!.firstChild!, 3);
+  assert.equal(copyRange(inside).copied, "src/features/mod.rs:12");
+  row.remove();
+});

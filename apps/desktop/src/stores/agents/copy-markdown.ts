@@ -10,7 +10,16 @@ export function quotedMarkdown(quote: Element): string {
   const container = document.createElement("div");
   container.append(...[...quote.childNodes].map(node => node.cloneNode(true)));
   container.querySelectorAll("button").forEach(button => button.remove());
+  fullFileRefs(container);
   return markdown.turndown(container);
+}
+
+/// Puts back the full paths that file references show shortened.
+function fullFileRefs(root: ParentNode) {
+  root.querySelectorAll("code.fref[data-file]").forEach(code => {
+    const file = code.getAttribute("data-file");
+    if (file) code.textContent = file;
+  });
 }
 
 function elementOf(node: Node | null): Element | null {
@@ -40,7 +49,11 @@ function soleCode(parent: ParentNode): Element | null {
 }
 
 function copiedText(range: Range, fragment: DocumentFragment): string {
-  if (elementOf(range.commonAncestorContainer)?.closest("pre, code")) return fragment.textContent ?? "";
+  const inside = elementOf(range.commonAncestorContainer)?.closest("pre, code");
+  if (inside?.matches("code.fref[data-file]")) return inside.getAttribute("data-file") ?? "";
+  if (inside) return fragment.textContent ?? "";
+
+  fullFileRefs(fragment);
 
   const code = soleCode(fragment);
   if (code) return code.textContent ?? "";
