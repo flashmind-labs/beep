@@ -58,14 +58,7 @@ impl Roots {
             claude: crate::logs::claude_dir::config_dir(),
             codex: logs.codex.as_ref().map(|home| home.join("auth.json")),
             pi: logs.pi_agent.as_ref().map(|dir| dir.join("auth.json")),
-            opencode: logs.opencode.as_deref().map(|root| {
-                let data = if root.is_file() {
-                    root.parent().unwrap_or(root)
-                } else {
-                    root
-                };
-                data.join("auth.json")
-            }),
+            opencode: logs.opencode.as_deref().map(found::opencode::auth_file_in),
         };
         Self {
             claude: crate::logs::claude_dir::projects_dir(),

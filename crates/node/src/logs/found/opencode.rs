@@ -54,6 +54,17 @@ pub(crate) fn configured() -> Option<PathBuf> {
     })
 }
 
+/// The `auth.json` in the data folder of the databases at `root`.
+pub(crate) fn auth_file_in(root: &Path) -> PathBuf {
+    let data = if root.is_file() {
+        root.parent().unwrap_or(root)
+    } else {
+        root
+    };
+
+    data.join("auth.json")
+}
+
 /// OpenCode's data folder, which follows XDG on every platform.
 fn data_dir() -> Option<PathBuf> {
     Some(xdg_data_dir(dirs::home_dir())?.join("opencode"))

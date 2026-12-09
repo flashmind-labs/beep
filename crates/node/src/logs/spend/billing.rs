@@ -99,7 +99,7 @@ struct ProviderAuth {
 
 /// `path` parsed, when it is there, small and well formed. Nothing of it
 /// is logged: an auth file holds tokens.
-fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+pub(crate) fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     let meta = fs::metadata(path).ok()?;
 
     if !meta.is_file() || meta.len() > MAX_FILE {

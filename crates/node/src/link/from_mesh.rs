@@ -104,6 +104,7 @@ async fn set(own: Own, link: TeamLink, active: Mesh, offers: Offers) {
         offers.agents.sessions.clone(),
         offers.agents.events.clone(),
     );
+    let keys = crate::agents::shared_keys::follow(active.clone(), offers.project_tools.clone());
     let team = crate::team::link::home_io::follow(active.clone(), link.clone());
     let gateway = crate::team::gateway::run(
         active.clone(),
@@ -135,7 +136,7 @@ async fn set(own: Own, link: TeamLink, active: Mesh, offers: Offers) {
     );
 
     tokio::join!(
-        follow, moves, runs, skills, libraries, search, team, gateway
+        follow, moves, runs, skills, libraries, search, team, gateway, keys
     );
 }
 

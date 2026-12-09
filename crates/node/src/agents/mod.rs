@@ -132,6 +132,8 @@ mod session_stream;
 #[cfg(feature = "host")]
 pub(crate) mod sessions;
 #[cfg(feature = "host")]
+pub(crate) mod shared_keys;
+#[cfg(feature = "host")]
 pub(crate) mod spend;
 #[cfg(feature = "host")]
 pub(crate) mod start;
