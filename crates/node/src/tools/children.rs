@@ -22,7 +22,7 @@ use crate::agents::{
 use beep_mesh::Mesh;
 use beep_proto::SessionId;
 use beep_proto::node::{
-    agent::ParentLink,
+    agent::{CheckoutPlan, ParentLink, valid_branch},
     mesh_state::SyncSpec,
     tools::{Reply, Request, Tool},
 };
@@ -55,6 +55,10 @@ pub(crate) struct PeerStart {
     /// The name its parent gives it. A node from before threads ignores it.
     #[serde(default)]
     pub(crate) title: Option<String>,
+    /// The branch of a new worktree it starts in. A node from before it
+    /// ignores it, which the reply shows (`ChildView::worktree`).
+    #[serde(default)]
+    pub(crate) worktree: Option<String>,
 }
 
 /// Answers one agent tool for the session that called it.
@@ -93,6 +97,8 @@ struct StartArgs {
     machine: Option<String>,
     project: Option<String>,
     cwd: Option<String>,
+    /// A branch name: it starts in a new worktree on it.
+    worktree: Option<String>,
     model: Option<String>,
     title: Option<String>,
     /// A custom agent's name: it runs as that one, here only.
@@ -172,6 +178,7 @@ impl Calls<'_> {
             machine,
             project,
             cwd,
+            worktree,
             model,
             title,
             persona,
@@ -189,6 +196,7 @@ impl Calls<'_> {
             return Err(format!("{model:?} is not a model name."));
         }
 
+        let checkout = worktree_plan(worktree.as_deref())?;
         let prompt = Self::tagged(parent, self.reach.who.session.as_ref(), &prompt);
         let target = self.reach.target(machine.as_deref())?;
         let cwd = match project {
@@ -255,6 +263,7 @@ impl Calls<'_> {
             account: parent.account.clone(),
             title,
             persona,
+            checkout,
         };
         let view = match target {
             None => self.start_here(parent, link, start).await?,
@@ -305,6 +314,7 @@ impl Calls<'_> {
         start: ChildStart,
     ) -> Result<ChildView, String> {
         let mesh = self.reach.mesh()?;
+        let wanted = start.checkout.is_some();
         let cwd = match start.cwd {
             Some(cwd) => cwd,
             None => project_folder(mesh, &parent.info().cwd, machine.id)?,
@@ -317,6 +327,11 @@ impl Calls<'_> {
             parent: link,
             account: start.account,
             title: start.title,
+            worktree: start
+                .checkout
+                .as_ref()
+                .and_then(CheckoutPlan::branch)
+                .map(str::to_owned),
         };
         let me = &self.reach.who.session;
         self.agents
@@ -343,6 +358,18 @@ impl Calls<'_> {
         self.agents
             .links
             .settle_remote(me, machine.id, &ChildId::from(view.id.as_str()).session);
+
+        // A node from before worktrees starts the child in the shared folder
+        // and says nothing of one: stop it rather than leave it there.
+        if wanted && view.worktree.is_none() {
+            let _ = self.stop(&view.id).await;
+
+            return Err(format!(
+                "{} runs a node too old to start in a worktree, so the agent was stopped. \
+                 Update it, or give a `cwd` instead.",
+                machine.name
+            ));
+        }
 
         Ok(view)
     }
@@ -616,6 +643,23 @@ where
     view
 }
 
+/// The plan that starts a child in a new worktree on branch `worktree`, when
+/// one is named.
+fn worktree_plan(worktree: Option<&str>) -> Result<Option<CheckoutPlan>, String> {
+    let Some(branch) = trimmed(worktree) else {
+        return Ok(None);
+    };
+
+    if !valid_branch(branch) {
+        return Err(format!("{branch:?} is not a branch name."));
+    }
+
+    Ok(Some(CheckoutPlan::NamedWorktree {
+        base: None,
+        branch: branch.to_owned(),
+    }))
+}
+
 /// The custom agent called `name` for the folder `at` and the user's own,
 /// the one for `harness` first (`custom_agents::persona`).
 async fn find_persona(at: String, name: String, harness: String) -> Result<CustomAgent, String> {
@@ -666,6 +710,7 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
                 account: order.account,
                 title: order.title,
                 persona: None,
+                checkout: worktree_plan(order.worktree.as_deref())?,
             };
             let child = agents.starter.start_child(order.parent, start).await?;
 

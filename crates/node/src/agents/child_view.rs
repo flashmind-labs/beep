@@ -48,6 +48,10 @@ pub(crate) struct ChildView {
     /// does not say it.
     #[serde(default)]
     pub(crate) issue: Option<u64>,
+    /// The worktree Beep made for it when it started. Appended: a node from
+    /// before worktree starts does not say it.
+    #[serde(default)]
+    pub(crate) worktree: Option<String>,
 }
 
 impl ChildView {
@@ -80,6 +84,7 @@ impl ChildView {
             branch: info.place.as_ref().and_then(|place| place.branch.clone()),
             notes_settles: false,
             issue: info.issue,
+            worktree: info.worktrees.first().cloned(),
         }
     }
 

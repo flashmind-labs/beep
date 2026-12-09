@@ -989,3 +989,28 @@ done
 
     node.agents.shutdown().await;
 }
+
+#[test]
+fn a_worktree_names_a_new_worktree_plan_on_that_branch() {
+    assert_eq!(worktree_plan(None), Ok(None));
+    assert_eq!(worktree_plan(Some("  ")), Ok(None));
+    assert_eq!(
+        worktree_plan(Some(" feature/api ")),
+        Ok(Some(CheckoutPlan::NamedWorktree {
+            base: None,
+            branch: "feature/api".to_owned(),
+        }))
+    );
+    assert!(worktree_plan(Some("bad branch")).is_err());
+    assert!(worktree_plan(Some("HEAD")).is_err());
+    assert!(worktree_plan(Some("-x")).is_err());
+}
+
+#[test]
+fn an_order_from_a_node_before_worktrees_has_none() {
+    let old = r#"{"harness":"codex","prompt":"p","cwd":null,"model":null,
+        "parent":{"machine":null,"session":"p0","depth":1,"root_machine":null,"root":"p0","background":false}}"#;
+    let order = serde_json::from_str::<PeerStart>(old);
+
+    assert!(order.is_ok_and(|order| order.worktree.is_none()), "{old}");
+}

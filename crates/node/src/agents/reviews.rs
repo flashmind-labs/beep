@@ -66,6 +66,7 @@ impl Starter {
                     }),
                     account: parent.account.clone(),
                     persona: None,
+                    checkout: None,
                 };
                 let child = self.start_child(link, start).await?;
                 (child, Some(who), Some(parent.id.clone()))

@@ -889,7 +889,7 @@ async fn only_sessions_in_a_team_project_get_the_team_tools() {
 
 #[test]
 fn the_tool_definitions_fit_the_budget() {
-    const TOKENS: usize = 4_800;
+    const TOKENS: usize = 4_850;
     // The home assistant's list has the thread and project tools in place
     // of review.
     const ASSISTANT_TOKENS: usize = 5_600;

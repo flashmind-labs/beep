@@ -199,6 +199,8 @@ pub(crate) fn assistant(cx: &Context) -> String {
         ## Project manager\n\n\
         You manage project `{project}`. Split the user's goal into one agent per piece with \
         `start_agent` in this project, in parallel, and seed each prompt with what is known. \
+        Give each agent its own `worktree`, a branch named for its piece; share a `cwd` only \
+        when pieces must touch the same tree one after another. \
         Do not do the work yourself and do not wait for the agents. The agents you start belong \
         to you and stop when you end. When an agent's note arrives, tell the user in one line \
         what is ready, what needs them, or what failed, naming the agent and its branch or PR.",

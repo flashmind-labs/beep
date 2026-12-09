@@ -5,7 +5,7 @@
 use crate::agents::{child_view::ChildView, live::Live};
 use crate::{events::Hub, logs::unix_now, membership::Membership, tags};
 use beep_proto::SessionId;
-use beep_proto::node::agent::Effort;
+use beep_proto::node::agent::{CheckoutPlan, Effort};
 use beep_proto::{AccountName, CustomAgent, ModelId};
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
@@ -125,6 +125,8 @@ pub(crate) struct ChildStart {
     pub(crate) title: Option<String>,
     /// The custom agent it runs as, whose instructions it is told.
     pub(crate) persona: Option<CustomAgent>,
+    /// The branch or worktree it starts on, made in `cwd`'s checkout.
+    pub(crate) checkout: Option<CheckoutPlan>,
 }
 
 /// What a reviewer child starts with besides `ChildStart`'s.

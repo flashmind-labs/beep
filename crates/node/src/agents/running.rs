@@ -497,7 +497,7 @@ impl Starter {
         // instant, which can refuse a start but never admit one too many.
         let place = self.family.take_place(&root, elsewhere)?;
         let session = self
-            .start_in(&kind, start.cwd.as_deref(), None, begin)
+            .start_in(&kind, start.cwd.as_deref(), start.checkout, begin)
             .await
             .map_err(|e| format!("{e:#}"))?;
         drop(place);

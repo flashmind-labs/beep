@@ -91,6 +91,7 @@ fn start(harness: &str, prompt: &str, dir: &Path) -> ChildStart {
         account: None,
         title: None,
         persona: None,
+        checkout: None,
     }
 }
 

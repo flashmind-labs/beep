@@ -74,6 +74,8 @@ fn assistant_in_a_project_folder_manages_the_project() {
     assert!(managed.contains("You manage project `app`"), "{managed}");
     assert!(managed.contains("`start_agent`"), "{managed}");
     assert!(managed.contains("only for quick research"), "{managed}");
+    assert!(managed.contains("its own `worktree`"), "{managed}");
+    assert!(managed.contains("share a `cwd` only"), "{managed}");
     assert!(
         !managed.contains("**Parallelism & verification**"),
         "{managed}"
