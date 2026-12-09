@@ -11,6 +11,15 @@ function input(call: AgentToolCall | null | undefined): Record<string, unknown> 
   return value != null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
+/// A call's named string argument, such as a command's `description`.
+export function argText(call: AgentToolCall | null | undefined, name: string): string | null {
+  const value = input(call)?.[name];
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
+/// Whether the harness started a command in the background.
+export const runsInBackground = (call: AgentToolCall | null | undefined) => input(call)?.run_in_background === true;
+
 export function commandText(call: AgentToolCall | null | undefined): string | null {
   const args = input(call);
   const command = args?.command ?? args?.cmd;

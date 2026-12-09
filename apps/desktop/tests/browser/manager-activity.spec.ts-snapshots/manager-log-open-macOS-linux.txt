@@ -1,0 +1,47 @@
+- text: You
+- paragraph: Fix it, test it and ship it
+- button "Worked · 8 steps · 1 agent · +4 -1" [expanded]:
+  - text: Worked · 8 steps · 1 agent · +4 -1
+  - img
+- text: Investigate Read 2 files in agents/live
+- button "2 steps":
+  - text: 2 steps
+  - img
+- text: Edited
+- button "a.rs":
+  - img
+  - text: a.rs
+- text: +4 -1
+- button "Step":
+  - text: Step
+  - img
+- text: Ran tests 2 failed
+- button "Step":
+  - text: Step
+  - img
+- text: Ran tests fixed 5 passed
+- button "Step":
+  - text: Step
+  - img
+- text: Commit the fix
+- link "abc1234de":
+  - /url: https://example.test/example/widget/commit/abc1234def
+  - img
+  - text: abc1234de
+- button "Step":
+  - text: Step
+  - img
+- text: Started Drafter
+- button "Drafter":
+  - img
+  - text: Drafter
+- button "Step":
+  - text: Step
+  - img
+- text: Drafter Draft the issue Checked job a1
+- button "Step":
+  - text: Step
+  - img
+- button "Copy":
+  - img
+- text: Fixed and pushed.

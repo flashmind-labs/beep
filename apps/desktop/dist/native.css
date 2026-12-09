@@ -744,3 +744,45 @@ body:not(.mobile) .pm-kids { display: flex; flex-wrap: wrap; gap: 6px; margin-to
 body:not(.mobile) .pm-kid { display: inline-flex; align-items: center; gap: 5px; max-width: 18em; min-height: 0; padding: 2px 7px; border: 0; border-radius: var(--radius-sm); background: var(--ctl-fill); color: var(--muted); font: 11px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 body:not(.mobile) .pm-tag { display: inline-block; margin-left: 6px; padding: 0 4px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 3px; font: 10px var(--mono); color: var(--accent); vertical-align: 1px }
 @media (hover: hover) and (pointer: fine) { body:not(.mobile) .pm-kid:hover { background: var(--ctl-fill-hi); color: var(--fg) } }
+
+/* A manager's activity log: one line per outcome, a rail in the margin for each agent. */
+body:not(.mobile) .mrow, body:not(.mobile) .mphase { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 8px; font-size: 12.5px; line-height: 1.45; border-radius: var(--radius-sm); animation: mrow-in var(--dur-move) var(--ease-out) }
+body:not(.mobile) .mrow { padding: 4px 0 }
+body:not(.mobile) .mphase { padding: 10px 0 2px; font: 11px var(--mono); font-variant: small-caps; letter-spacing: .04em; color: var(--dim) }
+@keyframes mrow-in { from { opacity: 0; transform: translateY(4px) } }
+body:not(.mobile) .mrails { position: relative; align-self: stretch; width: 14px }
+body:not(.mobile) .mrails.w2 { width: 26px } body:not(.mobile) .mrails.w3 { width: 38px } body:not(.mobile) .mrails.w4 { width: 50px } body:not(.mobile) .mrails.w5 { width: 62px } body:not(.mobile) .mrails.w6 { width: 74px }
+body:not(.mobile) .mrails .rl { position: absolute; top: 0; bottom: 0; left: calc(var(--k, 0) * 12px + 5px); width: 1.5px; color: var(--lc, var(--accent)) }
+body:not(.mobile) .rl.k1 { --k: 1 } body:not(.mobile) .rl.k2 { --k: 2 } body:not(.mobile) .rl.k3 { --k: 3 } body:not(.mobile) .rl.k4 { --k: 4 } body:not(.mobile) .rl.k5 { --k: 5 }
+body:not(.mobile) .c0 { --lc: var(--accent) } body:not(.mobile) .c1 { --lc: var(--warn) } body:not(.mobile) .c2 { --lc: var(--link) } body:not(.mobile) .c3 { --lc: var(--ok) } body:not(.mobile) .c4 { --lc: var(--hot, var(--warn)) } body:not(.mobile) .c5 { --lc: var(--err) }
+body:not(.mobile) .rl::before, body:not(.mobile) .rl::after { content: ""; position: absolute; left: 0; width: 100%; background: currentColor; opacity: .55 }
+body:not(.mobile) .rl.top::before { top: 0; height: 13px }
+body:not(.mobile) .rl.bot::after { top: 13px; bottom: 0 }
+body:not(.mobile) .rl.fork::before { top: 13px; left: calc(var(--k, 1) * -12px); width: calc(var(--k, 1) * 12px + 1.5px); height: 10px; background: none; border: solid currentColor; border-width: 1.5px 1.5px 0 0; border-top-right-radius: 8px }
+body:not(.mobile) .rl.fork::after { top: 23px }
+body:not(.mobile) .rl.join::before { height: 3px }
+body:not(.mobile) .rl.join::after { top: 3px; bottom: auto; left: calc(var(--k, 1) * -12px); width: calc(var(--k, 1) * 12px + 1.5px); height: 10px; background: none; border: solid currentColor; border-width: 0 1.5px 1.5px 0; border-bottom-right-radius: 8px }
+body:not(.mobile) .rl b { position: absolute; left: -2.25px; top: 10.5px; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
+body:not(.mobile) .mrow.failed .rl b { background: var(--err) }
+body:not(.mobile) .ml { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0 }
+body:not(.mobile) .mw { color: var(--lc); font-weight: 550 }
+body:not(.mobile) .mv { color: var(--muted) }
+body:not(.mobile) .mm { color: var(--fg) }
+body:not(.mobile) .mchip { all: unset; cursor: default; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 6px; border-radius: var(--radius-sm); background: var(--ctl-fill-hi); font: 11.5px var(--mono); color: var(--fg); transition: scale var(--dur-press) var(--ease-out) }
+body:not(.mobile) .mchip:active { scale: .97 }
+body:not(.mobile) .mchip:focus-visible, body:not(.mobile) .mn:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px }
+body:not(.mobile) .mchip .ki { display: inline-flex; opacity: .8 }
+body:not(.mobile) .ml .pl { color: var(--ok); font: 11.5px var(--mono) } body:not(.mobile) .ml .mi { color: var(--err); font: 11.5px var(--mono) }
+body:not(.mobile) .mbadge { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: var(--radius-sm); font: 11.5px var(--mono); color: var(--muted); background: var(--ctl-fill-hi) }
+body:not(.mobile) .mbadge.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent) }
+body:not(.mobile) .mbadge.err { color: var(--err); background: color-mix(in srgb, var(--err) 14%, transparent) }
+body:not(.mobile) .mn { all: unset; cursor: default; display: inline-flex; align-items: center; gap: 2px; font: 11px var(--mono); color: var(--dim); border-radius: var(--radius-sm) }
+body:not(.mobile) .mn svg { transition: transform var(--dur-move) var(--ease-out) }
+body:not(.mobile) .mrow.open .mn svg { transform: rotate(90deg) }
+body:not(.mobile) .mrow > .entry-time { font: 11px var(--mono); color: var(--dim); padding-top: 2px }
+body:not(.mobile) .msteps { grid-column: 2 / -1; margin: 4px 0 2px; padding-left: 10px; border-left: 1px solid var(--border) }
+@media (hover: hover) and (pointer: fine) {
+  body:not(.mobile) .mrow:hover { background: var(--ctl-fill) }
+  body:not(.mobile) .mchip:hover { background: var(--ctl-fill); color: var(--fg) }
+}
+@media (prefers-reduced-motion: reduce) { body:not(.mobile) .mrow, body:not(.mobile) .mphase { animation: none } body:not(.mobile) .mn svg { transition: none } }

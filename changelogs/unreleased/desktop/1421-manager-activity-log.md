@@ -1,0 +1,2 @@
+### Added
+- Desktop: a project manager's chat shows its work as an activity log. Each turn lists one line per outcome (files read, edits with +/- counts, test and commit results, opened pull requests and issues), with a lane in the margin for each agent, background command and review it runs. Chips open the file changes, the commit, the pull request, the issue or the agent's session, and a line opens to its raw tool calls. A finished turn folds to one summary line.

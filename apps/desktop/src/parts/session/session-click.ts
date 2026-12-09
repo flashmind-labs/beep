@@ -12,6 +12,7 @@ import { AG, type AgentRow, type AgentSession, openOf, where } from "../../store
 import { fullPic } from "./images.tsx";
 import { childRow, findLinkedSession, linkedSession, parseSessionRef, type SessionLinkRef } from "../../stores/agents/nesting-state.ts";
 import { parentSession, keepNativeSession, nextSessions, sessions } from "../../stores/agents/sessions.ts";
+import { showChanges } from "./changes.ts";
 import { turnsOf, clickedRow, drawAgentBody, jumpToLatest, closeSub } from "./logview.tsx";
 import { toggleModelPicker, closeModelPicker, retryWithModel } from "./modelpill.tsx";
 import { cycleMode } from "./modepill.tsx";
@@ -117,6 +118,8 @@ export function agentClick(e: MouseEvent) {
   }
 
   if (inLog("pre.out.all")) return;
+  // A file chip on a manager's line shows the changes.
+  if (inLog("[data-diff]")) return showChanges();
   // A run of calls opens and folds where it is, like a thought.
   const runBtn = inLog<HTMLElement>("[data-run]");
   if (runBtn && AG.open) return toggleRow(turnsOf(AG.open.session).runs, Number(runBtn.dataset.run));

@@ -4,9 +4,8 @@ import { attachmentPictures, promptAttachments } from "../../stores/agents/promp
 // thoughts, subagents and questions, and where it scrolls.
 import { answeredQuestions, exitCode, imageLines, linkCodeFiles, linkCodeSessions, linkImagePaths, markWarnings, mediaPaths, parseTool, sentFiles, subagent, tailLines } from "../../stores/agents/agentlog.ts";
 import { toolDetails } from "./tool-details.ts";
-import { isCommandCall } from "../../stores/agents/tool-details-state.ts";
 import { duration, esc, linkified, money, plural, tokenCount } from "../../ui/format.ts";
-import { beepCall, beepLine, commandOf, keptSteps, liveThought, onlyNotes, rowParts, runLabel, span, splitTurns, stepLabel, stepOpen, progressSummary, toolKind, toolRuns, turnSections, type Turn, type TurnState } from "./agentturns.ts";
+import { beepCall, beepLine, commandOf, diffBlocks, keptSteps, liveThought, onlyNotes, rowParts, runLabel, span, splitTurns, stepLabel, stepOpen, progressSummary, toolKind, toolRuns, turnSections, type Turn, type TurnState } from "./agentturns.ts";
 import { cachedCommandHtml } from "../../stores/agents/command-state.ts";
 import { sessionProject } from "../project/sessionproject.ts";
 import { drawPane } from "./media-draw.ts";
@@ -56,6 +55,13 @@ import type { BlockedRow, ContextRow, PromptRow, ReplyRow } from "./reply-view.t
 import { sessionBody } from "../../stores/agents/session-frame-state.ts";
 import { glide } from "../../ui/motion.ts";
 import { baseName } from "../../stores/agentpane/media-state.ts";
+import { activityLog, type Step } from "../../stores/agents/activity-log-state.ts";
+import { inPlaces, isAssistant } from "../../stores/agents/assistant-state.ts";
+import { argText, commandText, isCommandCall, runsInBackground } from "../../stores/agents/tool-details-state.ts";
+import { state } from "../../stores/center/state.ts";
+import { projectOf } from "../../stores/agents/running-state.ts";
+import { forgeLinks } from "../../stores/project/projects-state.ts";
+import { onPhone } from "../../ui/platform.ts";
 
 logStale.follow(() => drawAgentBody());
 sessionsRead.add(() => { if (AG.page) drawPane(paneSubs(AG.page)); });
@@ -775,6 +781,38 @@ function toolRead(en: AgentEntry) {
 
   return read;
 }
+/// A manager's session: an assistant chat in a project's own folder. The phone keeps tool rows.
+function managerSession(s: AgentPage["session"]) {
+  const folders = (state.home?.projects ?? []).map(project => ({ machine: project.machine_id, cwd: project.folder }));
+  return !onPhone() && isAssistant({ assistant: !!s.assistant, reviewer: !!s.reviewer }) && inPlaces(s, folders);
+}
+
+/// A turn entry as the activity log's step: the manager's words, or a call read once.
+function managerStep(p: AgentPage, at: number): Step[] {
+  const en = p.entries[at - p.earlier];
+  if (en.kind === "agent") return [{ at, kind: "say", text: en.text, target: "", status: "", output: "", description: null, diffs: [], child: null, background: false, review: false, time: null }];
+  if (en.kind !== "tool") return [];
+  const { title, status, output } = parseTool(imageLines(en.text).text), sub = subagent(output), kind = toolKind(en.text);
+  const [name, ...prompt] = title.split("\n");
+  const kid = sub?.child ? { id: sub.child.id, key: sub.child.key, name: childRow(sessions, sub.child.id, sub.child.key)?.title || name, state: sub.child.state, prompt: prompt.join("\n") } : null;
+  const target = kind === "command" ? commandText(en.tool) ?? rowParts(en.text).target : rowParts(en.text).target;
+  const background = runsInBackground(en.tool) || backgroundedEntry(at);
+  const review = /^Beep: Review\b/i.test(title) || /review/i.test(en.tool?.name ?? "");
+  const diffs = diffBlocks(output).map(d => ({ path: d.path, added: d.added, removed: d.removed }));
+  return [{ at, kind, text: stepLabel(en.text), target, status, output: sub ? "" : output, description: argText(en.tool, "description"), diffs, child: kid, background, review, time: en.sent_at ?? null }];
+}
+
+/// A manager's turn as activity rows: the log when it is open, its notes, and what it answered.
+function managerRows(p: AgentPage, t: Turn, open: boolean, commitBase: string | null, runs: ReadonlySet<number>) {
+  const log = activityLog(t.steps.flatMap(at => managerStep(p, at)));
+  const lines: ActivityRow[] = !open ? [] : log.items.map(item => item.kind === "phase"
+    ? { kind: "phase", id: `phase:${item.at}`, phase: item, cols: log.cols }
+    : { kind: "outcome", id: String(item.at), line: item, cols: log.cols, commitBase, open: runs.has(item.at), tools: runs.has(item.at) ? item.ats.flatMap(at => toolRows(p.entries[at - p.earlier], at)) : [] });
+  const notes = t.steps.filter(at => p.entries[at - p.earlier].kind === "other");
+  const stats = [plural(log.steps, "step", "steps"), log.agents ? plural(log.agents, "agent", "agents") : "", log.added || log.removed ? `+${log.added} -${log.removed}` : ""].filter(Boolean).join(" · ");
+  return { rows: [...lines, ...rowsOf(p, notes), ...rowsOf(p, t.answer)], stats };
+}
+
 const toolParts = (en: AgentEntry) => toolRead(en)?.parts ?? null;
 /// Whether a tool entry started a subagent.
 const subCall = (en: AgentEntry) => toolRead(en)?.sub ?? false;
@@ -791,6 +829,8 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
   thinking = false;
   turnStarts.clear();
   const turns = splitTurns(p.entries, p.earlier), lastTurn = turns.at(-1);
+  const manager = managerSession(s);
+  const base = manager ? forgeLinks(projectOf(s, state.home?.projects ?? [])?.url, null)[0]?.url ?? null : null;
   const rows = (at: number) => entryRows(p.entries[at - p.earlier], at);
   const entry = (at: number) => p.entries[at - p.earlier];
   const prompt = (t: Turn) => { const said = t.user == null ? null : entry(t.user); return said?.kind === "user" && said.text.trim() ? said.text.trim() : null; };
@@ -862,7 +902,8 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     const doing = (!stopping && thought != null ? thoughtLine(entry(thought).text) : "") || status;
     if (running) thinking = liveAt != null || status === "Thinking";
     return () => {
-      const work = turnSections(p.entries, t, p.earlier).flatMap<TranscriptRow>(section => {
+      const log = manager && t.steps.some(at => entry(at).kind === "tool") ? managerRows(p, t, running || m.opened.has(t.key), base, turnsOf(sessionId).runs) : null;
+      const work = log ? log.rows : turnSections(p.entries, t, p.earlier).flatMap<TranscriptRow>(section => {
         if (!section.progress) return rowsOf(p, section.ats);
         const key = section.ats[0], opened = m.opened.has(key);
         const group: Turn = { key, user: null, steps: section.ats, answer: [] };
@@ -885,7 +926,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
       const reply = work.findLast(row => row.kind === "reply" && row.text);
       if (reply?.kind === "reply") reply.copy = true;
 
-      const head = turnHeading({ state, start: start ?? null, ms, stats: "", turn: null, opened: false });
+      const head = log && !running ? turnHeading({ state, start: start ?? null, ms, stats: log.stats, turn: t.key, opened: m.opened.has(t.key) }) : turnHeading({ state, start: start ?? null, ms, stats: "", turn: null, opened: false });
       const shownTitle = newest != null ? toolParts(entry(newest))?.title.trim() : "";
       const liveDoing = state === "working" && doing !== "Thinking" && !(shownTitle && (shownTitle.includes(doing) || doing.includes(shownTitle))) ? doing : "";
       // Replied, but subagents or commands in the background hold the turn open.
