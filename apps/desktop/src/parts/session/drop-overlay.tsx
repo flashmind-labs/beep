@@ -11,7 +11,7 @@ export const PATH_TYPE = "application/x-beep-path";
 export const SESSION_TYPE = "application/x-beep-session";
 
 /// Props that make a chat's row draggable onto a composer, which writes its link.
-export function sessionDrag(session: Pick<AgentSession, "id" | "machine_name" | "title">) {
+export function sessionDrag(session: Pick<AgentSession, "id" | "machine_name" | "title" | "reply_html">) {
   return {
     draggable: true,
     onDragStart(event: DragEvent<HTMLElement>) {

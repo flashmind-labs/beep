@@ -57,7 +57,7 @@ export function WindowMark() {
 /// line, then `right`. A click anywhere opens it. `current` marks the row in hand.
 export function LineRow({ lead, title, sub, mark, right, onOpen, onContext, dim = false, current = false, otherWindow = false, rowTitle, textTitle, dataKey, events }: {
   lead: ReactNode; title: string; sub: ReactNode; /** Shown after the title. */ mark?: ReactNode; right?: ReactNode; onOpen(): void; onContext?(event: MouseEvent): void;
-  events?: Pick<HTMLAttributes<HTMLDivElement>, "onClickCapture" | "onAuxClick" | "onMouseEnter" | "onMouseLeave" | "onContextMenu">;
+  events?: Pick<HTMLAttributes<HTMLDivElement>, "onClickCapture" | "onAuxClick" | "onMouseEnter" | "onMouseLeave" | "onContextMenu" | "draggable" | "onDragStart">;
   dim?: boolean; current?: boolean; otherWindow?: boolean; rowTitle?: string; textTitle?: string; dataKey?: string;
 }) {
   return <div data-key={dataKey} className={`cc-row cc-line${lead ? "" : " bare"}`} aria-current={current || undefined} title={rowTitle} style={dim ? { opacity: .55 } : undefined} onClick={onOpen} onContextMenu={onContext ? event => onContext(event.nativeEvent) : undefined} {...events}>

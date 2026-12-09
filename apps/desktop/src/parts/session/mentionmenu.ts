@@ -134,6 +134,8 @@ export interface MenuPlace {
   root: string;
   cwd: string;
   commands: MenuCommands | null;
+  /// The open session the field belongs to, which `#` leaves out; null in a start field.
+  session: { machine: string; id: string } | null;
 }
 
 /// Whose commands a menu offers: the running session `session` of harness
@@ -148,7 +150,7 @@ interface MenuCommands {
 function sessionPlace(): MenuPlace | null {
   if (S.view !== "agent" || !paneShown()) return null;
   const s = AG.page?.session;
-  return s && !s.external ? { machine: s.machine_id, root: paneRoot() || s.cwd, cwd: s.cwd, commands: { agent: s.agent, machine: s.machine_id, session: s.id } } : null;
+  return s && !s.external ? { machine: s.machine_id, root: paneRoot() || s.cwd, cwd: s.cwd, commands: { agent: s.agent, machine: s.machine_id, session: s.id }, session: { machine: s.machine_id, id: s.id } } : null;
 }
 
 /// The menus for an agent `agent` about to start in `cwd` on `machine`. A
@@ -162,7 +164,7 @@ export function menuPlaceFor(machine: string, agent: string, cwd: string): MenuP
   const running = sessions.filter(s => s.agent === agent && !s.external && s.status !== "ended" && s.status !== "closing");
   const here = running.filter(s => s.machine_id === machine);
   const session = latest(here.filter(s => s.cwd === cwd)) ?? latest(here) ?? latest(running);
-  return { machine, root: cwd, cwd, commands: { agent, machine: session?.machine_id ?? machine, session: session?.id ?? null } };
+  return { machine, root: cwd, cwd, commands: { agent, machine: session?.machine_id ?? machine, session: session?.id ?? null }, session: null };
 }
 
 /// Makes `field` offer commands and files as it is typed in, for the place
@@ -212,7 +214,7 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
     }
 
     if (t.kind === "chat") {
-      const own = { machine_id: at.machine, id: at.commands?.session ?? "", cwd: at.cwd };
+      const own = { machine_id: at.session?.machine ?? at.machine, id: at.session?.id ?? "", cwd: at.cwd };
       const found = filterChats(sessions, own, state.home?.projects ?? [], t.query);
       return found.length ? draw(found, t) : close();
     }

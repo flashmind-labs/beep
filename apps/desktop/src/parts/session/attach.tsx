@@ -4,6 +4,7 @@ import { hideDropOverlay, PATH_TYPE, SESSION_TYPE, showDropOverlay } from "./dro
 import { pastedFiles } from "../../stores/chat/pics.ts";
 import { paneSession } from "../../stores/agentpane/pane-state.ts";
 import { addMention } from "../../stores/agents/mentions.ts";
+import { insert } from "./compose.tsx";
 import { uploadDropped } from "./workdrop.ts";
 import { bar, S } from "../../stores/bar/core.ts";
 
@@ -28,11 +29,9 @@ export async function agentDrop(files: Iterable<File>) {
 /// Writes `text` and a space over the selection of `field`, with a space before it when the
 /// text before does not end in one.
 function insertAtCaret(field: HTMLTextAreaElement, text: string) {
-  const { selectionStart: from, selectionEnd: to } = field;
+  const from = field.selectionStart;
   const gap = from > 0 && !/\s$/.test(field.value.slice(0, from)) ? " " : "";
-  field.focus();
-  field.setRangeText(`${gap}${text} `, from, to, "end");
-  field.dispatchEvent(new Event("input", { bubbles: true }));
+  insert(field, `${gap}${text} `);
 }
 
 bar.addEventListener("dragover", e => {

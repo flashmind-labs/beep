@@ -61,7 +61,7 @@ export function triggerAt(text: string, caret: number): Trigger | null {
   const command = /^\/([^\s/]*)$/.exec(before);
   if (command) return { kind: "command", start: 0, query: command[1] };
   const chat = /(?:^|\s)#(\S*)$/.exec(before);
-  if (chat) return { kind: "chat", start: before.length - chat[1].length - 1, query: chat[1] };
+  if (chat && !/^\d+$/.test(chat[1])) return { kind: "chat", start: before.length - chat[1].length - 1, query: chat[1] };
   const at = before.lastIndexOf("@");
   if (at < 0 || (at > 0 && !/\s/.test(before[at - 1]))) return null;
   const query = before.slice(at + 1);
@@ -148,12 +148,22 @@ export function filterFiles(index: FileIndex, query: string, shown: (path: strin
 }
 
 /// A Markdown link to `session`, as a chat is referenced in a message.
-export function sessionLink(session: Pick<AgentSession, "id" | "machine_name" | "title">) {
-  const title = (session.title || "Untitled chat").replace(/[[\]]/g, "\\$&").replace(/\s+/g, " ");
-  return `[${title}](${sessionHref(session)})`;
+export function sessionLink(session: ChatRef) {
+  return `[${chatLabel(session).replace(/[\\[\]]/g, "\\$&")}](${sessionHref(session)})`;
 }
 
-const stripTags = (html: string) => html.replace(/<[^>]*>/g, "").replace(/&(amp|lt|gt|quot|#39);/g, (_, e: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[e] ?? "");
+type ChatRef = Pick<AgentSession, "id" | "machine_name" | "title" | "reply_html">;
+
+const stripTags = (html: string) => html.replace(/<[^>]*>/g, "").replace(/&(amp|lt|gt|quot|#39);/g, (_, e: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[e] ?? "").replace(/\s+/g, " ").trim();
+
+const SNIPPET_CHARS = 60;
+
+/// What a chat is called: its title, else the start of its last reply, else "Untitled chat".
+function chatLabel(chat: ChatRef) {
+  if (chat.title) return chat.title.replace(/\s+/g, " ");
+  const reply = stripTags(chat.reply_html ?? "");
+  return reply.length > SNIPPET_CHARS ? `${reply.slice(0, SNIPPET_CHARS).trimEnd()}...` : reply || "Untitled chat";
+}
 
 /// The chats that answer `query`, at most `cap`: the session's own chats are
 /// left out, and so are assistant, reviewer and background ones. The query is matched against title, project and machine, and for a
@@ -175,7 +185,7 @@ export function filterChats(
     if (chat.assistant || chat.reviewer || chat.background) continue;
     if (chat.machine_id === current.machine_id && chat.id === current.id) continue;
     const project = repoOf(chat, projects);
-    const text = chat.title ?? stripTags(chat.reply_html ?? "");
+    const text = chat.title || stripTags(chat.reply_html ?? "");
     if (q && ![text, project, chat.machine_name].some(part => part.toLowerCase().includes(q))) continue;
     found.push({ chat, project, same: project === here });
   }
@@ -183,7 +193,7 @@ export function filterChats(
   found.sort((a, b) => Number(b.same) - Number(a.same) || b.chat.last_activity - a.chat.last_activity);
   return found.slice(0, cap).map(({ chat, project }) => {
     const detail = [project, chat.machine_name, formatAgo(chat.last_activity, "short", now)].filter(Boolean).join(" · ");
-    return { insert: sessionLink(chat), label: chat.title || "Untitled chat", detail, hint: "" };
+    return { insert: sessionLink(chat), label: chatLabel(chat), detail, hint: "" };
   });
 }
 

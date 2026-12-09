@@ -127,6 +127,9 @@ test("a hash opens the chats at the start or after whitespace", () => {
   assert.deepEqual(end("a\n#x"), { kind: "chat", start: 2, query: "x" });
   assert.equal(end("# heading"), null, "a space ends it");
   assert.equal(end("issue#12"), null, "not mid-word");
+  assert.equal(end("see #1420"), null, "an issue number is not a chat query");
+  assert.equal(end("#12"), null);
+  assert.deepEqual(end("#12a"), { kind: "chat", start: 0, query: "12a" });
 });
 
 const chat = (over: Partial<AgentSession>): AgentSession => ({
@@ -149,7 +152,7 @@ test("chats are matched on title, project, machine and an untitled chat's reply"
 
   assert.deepEqual(ask("sync").map(r => r.label), ["Sync tests", "Fix sync"], "same project first, then newest; assistants and reviewers left out");
   assert.equal(ask("").length, 3, "the open chat is never offered");
-  assert.deepEqual(ask("GPU").map(r => r.label), ["Untitled chat"], "machine, case-insensitive");
+  assert.deepEqual(ask("GPU").map(r => r.label), ["Parser & lexer"], "machine, case-insensitive");
   assert.equal(ask("lexer").length, 1, "an untitled chat matches its reply text");
   assert.equal(ask("app")[0].label, "Sync tests", "project name");
   assert.equal(ask("sync")[0].detail, "app · build-box · 5 min");
@@ -161,4 +164,13 @@ test("a title is escaped in the link and the cap holds", () => {
   const out = filterChats(rows, { machine_id: "m1", id: "x", cwd: "/srv/app" }, [], "", 0);
   assert.equal(out.length, 12);
   assert.ok(out.some(r => r.insert.startsWith("[a \\[b\\] c](")));
+});
+
+test("link text escapes backslashes and brackets, and an untitled chat is named by its reply", () => {
+  const link = (title: string | null, reply_html?: string) => filterChats([chat({ id: "z", title, reply_html })], { machine_id: "m1", id: "x", cwd: "/srv/app" }, [], "", 0)[0];
+  assert.equal(link("C:\\tmp\\").insert, "[C:\\\\tmp\\\\](beep://session/z@build-box)");
+  assert.equal(link("a\\[b").insert, "[a\\\\\\[b](beep://session/z@build-box)");
+  assert.equal(link("", "<p>Hello   there</p>").label, "Hello there", "an empty title is untitled");
+  assert.equal(link(null, `<b>${"word ".repeat(30)}</b>`).label.length, 62);
+  assert.equal(link(null).label, "Untitled chat");
 });

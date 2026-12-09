@@ -34,7 +34,7 @@ export interface BoardCard {
   /// True for a session, whose card grows into the session's head.
   session: boolean;
   /// The session a card drags onto a composer as a link, when it is one.
-  chat?: Pick<AgentSession, "id" | "machine_name" | "title">;
+  chat?: Pick<AgentSession, "id" | "machine_name" | "title" | "reply_html">;
   /// True when opening the card hands it to an already-open project window.
   otherWindow?: boolean;
   dim: boolean;
@@ -96,7 +96,7 @@ function dot(card: BoardCard) {
 export function CardRow({ card }: { card: BoardCard }) {
   const action = card.action;
   const open = card.session ? () => { setHeroCard(null); withMove("open", card.open); } : card.open;
-  return <LineRow events={{ ...card.windowProps?.clicks, ...card.windowProps?.menu }} lead={card.lead} title={card.title} mark={card.mark} sub={<>{dot(card)}{card.sub}</>} dim={card.dim} otherWindow={card.otherWindow} rowTitle={card.hint ?? undefined} onOpen={open} onContext={card.menu ?? undefined}
+  return <LineRow events={{ ...card.windowProps?.clicks, ...card.windowProps?.menu, ...(card.chat ? sessionDrag(card.chat) : null) }} lead={card.lead} title={card.title} mark={card.mark} sub={<>{dot(card)}{card.sub}</>} dim={card.dim} otherWindow={card.otherWindow} rowTitle={card.hint ?? undefined} onOpen={open} onContext={card.menu ?? undefined}
     right={action ? <ActionButton action={action} title={card.title}/> : card.foot}/>;
 }
 

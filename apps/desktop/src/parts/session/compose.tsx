@@ -314,7 +314,7 @@ const COPIED_BOX = [...COPIED, "left", "top", "width", "height"] as const;
 // ----- Pills -----
 
 /// Puts `text` where the selection is, as typing would, so undo takes it back.
-function insert(field: HTMLTextAreaElement, text: string) {
+export function insert(field: HTMLTextAreaElement, text: string) {
   field.focus();
   const done = text ? document.execCommand("insertText", false, text) : document.execCommand("delete");
   if (done) return;
