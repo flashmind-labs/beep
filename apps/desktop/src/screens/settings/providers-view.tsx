@@ -4,6 +4,8 @@ import { ModelContextView } from "./model-context-view.tsx";
 import { contextOf, type ModelContextPanel } from "../../stores/settings/model-context.ts";
 import { FlshCompactView } from "./flsh-view.tsx";
 import type { FlshPanel } from "../../stores/settings/flsh.ts";
+import { PiSettingsView } from "./pi-settings-view.tsx";
+import type { PiPanel } from "../../stores/settings/pi-settings.ts";
 import { FailBanner } from "../../ui/failbanner-view.tsx";
 import { HarnessIcon } from "../../ui/icons.tsx";
 import { adapterLine, type AdapterInstall } from "../../stores/machines/adapters-state.ts";
@@ -23,7 +25,7 @@ interface ProviderProps {
   adapter: AdapterInstall | null | undefined; error: string; inSettings: boolean; savedAll: string; includeProgram: boolean;
   shared: SharedProviderSettings | null;
   loadOthers(agent: string): void; loadCompact(agent: string): void; changeCompact(agent: string, change: Partial<AutoCompactDraft>): void; saveCompact(agent: string): void; discardCompact(agent: string): void;
-  flsh: FlshPanel; contexts: ModelContextPanel; invoke: typeof Invoke;
+  flsh: FlshPanel; pi: PiPanel; contexts: ModelContextPanel; invoke: typeof Invoke;
   loading: boolean; checked: string; updateCount: number; canUpdate: boolean;
   pick: (agent: string) => void; toggle: (hv: HarnessView, on: boolean) => void; update: (hv: HarnessView) => void;
   retryAdapter: (agent: string) => void; openAccounts: () => void; setDraft: (value: Partial<HarnessDraft>) => void;
@@ -68,6 +70,7 @@ function SharedSettings({ value, p }: { value: SharedProviderSettings; p: Provid
     </span></SettingField><div className="hv-acts"><Button look="primary" disabled={!compact.canSave} onClick={() => p.saveCompact(value.agent)}>{compact.busy ? "Saving…" : "Save auto-compact"}</Button><Button look="quiet" hidden={!compact.edited} disabled={compact.busy} onClick={() => p.discardCompact(value.agent)}>Discard</Button><span className="derr">{compact.error}</span></div></>}
     {directCli && <DriverField key={value.agent} agent={value.agent} cli={directCli} invoke={p.invoke} />}
     {value.agent === "flsh" && <FlshCompactView panel={p.flsh} catalogModels={catalogModels} />}
+    {value.agent === "pi" && <PiSettingsView panel={p.pi} catalogModels={catalogModels} />}
     {value.machineName && <div className="hv-note">Model choices and reported limits come from {value.machineName}.</div>}
     {p.machine && <ModelContextView panel={p.contexts} machine={p.machine} agent={value.agent} />}
   </section>;

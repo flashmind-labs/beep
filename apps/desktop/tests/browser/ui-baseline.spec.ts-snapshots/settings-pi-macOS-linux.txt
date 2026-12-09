@@ -1,0 +1,383 @@
+body.cbody
+  div.cwin [aria-label="Beep" role="main"] style(--side-w)
+    aside#side.cc-side
+      canvas.haze.painted-art [aria-hidden="true" height="225" width="75"]
+      div.cc-head
+      div.cc-brand
+        b "Beep"
+        button.cc-side-toggle [aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar" type="button"]
+          span
+            svg [aria-hidden="true" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24"]
+      div#side-content.cc-side-list
+        div.cc-grp.cc-nav
+          button.cc-search.cc-si [aria-label="Search" title="Search" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Search"
+            kbd [data-key="⌘K"]
+          button.cc-si [aria-current="true" aria-label="Home" title="Home" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Home"
+          button.cc-si [aria-label="Assistant" title="Assistant" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Assistant"
+            kbd [data-key="⌘L"]
+          button.cc-si [aria-label="Terminals" title="Terminals" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Terminals"
+          button.cc-si [aria-label="Timeline" title="Timeline" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Timeline"
+        div.cc-grp.projects
+          h3
+            button.cc-gt [type="button"] "Projects"
+            button [aria-label="Add a project" title="Add a project" type="button"]
+              svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+          div style(display)
+            button.cc-org [aria-expanded="true" aria-label="example/" title="example/" type="button"]
+              span.open.twist
+                svg [fill="none" height="10" stroke-linecap="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
+              span.tt "example/"
+            div.cc-chat.cc-si.pj-repo
+              button.open [aria-label="example/widget 2" title="example/widget build-box: /srv/project" type="button"]
+                span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
+                span.tt "widget"
+                span.n "2"
+              button.pa [aria-label="Pin to top" data-id="example/widget" type="button"]
+                svg [fill="currentColor" height="12" viewBox="0 0 24 24" width="12"]
+        div.cc-grp.machines
+          h3
+            button.cc-gt [type="button"] "Machines"
+            button [aria-label="Add a machine" title="Add a machine" type="button"]
+              svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+          div style(display)
+            button.cc-si [aria-label="This computer Connecting" title="This computer: Joining your machines" type="button"]
+              span.ddot.off
+              span.tt "This computer"
+              span.mac-state.n "Connecting"
+        div.cc-grp.cc-nav.views
+          h3 "Beep"
+          div style(display)
+            button.cc-si [aria-label="Settings" title="Settings" type="button"]
+              span.sidebar-icon style(display)
+                svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              span.tt "Settings"
+              kbd [data-key="⌘,"]
+        div.cc-foot
+          span "No machines linked"
+          button.dbtn.quiet [aria-label="Add a machine" title="Add a machine" type="button"]
+            svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+    div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
+    div#main.cc-main
+      div.cc-top
+        h2#title "Home"
+        span#scope
+        small#date "Thursday, January 15"
+        span#tools.tools
+        button.dbtn.quiet.vo-btn [aria-label="Voice" aria-pressed="false" title="Voice" type="button"]
+          svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+        span#bell.nt
+          button.nt-bell [aria-expanded="false" aria-label="Notifications" title="Notifications (⌘B)" type="button"]
+            span style(display)
+              svg [fill="none" height="15" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="15"]
+        button.mb-set [aria-label="Settings" type="button"]
+          svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+      div#home-box.cc-box
+        div#view.cc-view
+          canvas.haze.painted-art [aria-hidden="true" height="15" width="243"]
+          div.cc-mstrip
+            div.m.off [title="This computer: Joining your machines"]
+              span.ddot.off
+              b "This computer"
+              span "Connecting"
+          div.cc-tabbar
+            div.cc-tabs [role="tablist"]
+              button [aria-selected="true" role="tab" type="button"] "Board"
+              button [aria-selected="false" role="tab" type="button"] "PRs and issues"
+              button [aria-selected="false" role="tab" type="button"] "Machines"
+            div.hv-seg [aria-label="Lay out sessions" aria-orientation="horizontal" data-orientation="horizontal" data-rac role="radiogroup"]
+              button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "Review"
+              button.react-aria-ToggleButton [aria-checked="true" data-rac data-react-aria-pressable="true" data-selected="true" role="radio" tabindex="0" type="button"] "Lanes"
+          div#sec-running
+            div.bd-lanes.spread
+              div.bd-lane style(flex-grow)
+                h4
+                  button [type="button"] "Working"
+                  span "2"
+                div.bd-lane.cell style(grid-template-columns)
+                  div.bd-card [data-card="agent:build-box:notice-one" role="button" tabindex="0"]
+                    b "First notification"
+                    span.sub
+                      span.cc-ag.codex.mark
+                        svg [aria-hidden="true" viewBox="0 0 24 24"]
+                      span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
+                      span "example/widget · build-box"
+                    span.ft
+                      span.cc-running "now"
+                        span.drun [aria-label="Working" role="img"] style(--mx-t)
+                          svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
+                      span.sp
+                  div.bd-card [data-card="agent:build-box:notice-two" role="button" tabindex="0"]
+                    b "Second notification"
+                    span.sub
+                      span.cc-ag.codex.mark
+                        svg [aria-hidden="true" viewBox="0 0 24 24"]
+                      span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
+                      span "example/widget · build-box"
+                    span.ft
+                      span.cc-running "now"
+                        span.drun [aria-label="Working" role="img"] style(--mx-t)
+                          svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
+                      span.sp
+              div.bd-lane.empty style(flex-grow)
+                h4 "Ready to review"
+                  span
+                div.bd-lane.cell
+              div.bd-lane.empty.log style(flex-grow)
+                h4
+                  button [type="button"] "Done today"
+                  span
+                div.bd-log
+    nav#mb-tabs.mb-tabs [aria-label="Sections"]
+      button [type="button"] "Home"
+        span.ic
+          svg [aria-hidden="true" fill="none" height="21" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="21"]
+      button [type="button"] "Projects"
+        span.ic
+          svg [aria-hidden="true" fill="none" height="21" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="21"]
+      button [type="button"] "Agents"
+        span.ic
+          svg [aria-hidden="true" fill="none" height="21" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="21"]
+      button [type="button"] "Terminals"
+        span.ic
+          svg [aria-hidden="true" fill="none" height="21" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="21"]
+      button [type="button"] "Machines"
+        span.ic
+          svg [aria-hidden="true" fill="none" height="21" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="21"]
+  div.cc-set-scrim
+    div.cc-set [aria-label="Settings" aria-modal="true" role="dialog" tabindex="-1"] (focused)
+      nav.dset-nav [aria-label="Settings pages"]
+        b "Settings"
+        div.dset-find-wrap
+          svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+          input.dset-find [aria-label="Search settings" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Search settings" spellcheck="false" type="search" value] value=""
+          kbd.dset-find-key "/"
+        div.dset-pages
+          div.dset-grp "App"
+          button.cc-si [data-goto="general"]
+            svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "General"
+          button.cc-si [data-goto="appearance"]
+            svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Appearance"
+          div.dset-grp "Fleet"
+          button.cc-si [data-goto="mac"]
+            svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "This computer"
+          button.cc-si [data-goto="machines"]
+            svg [aria-hidden="true" fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Machines"
+            span.n "1"
+          div.dset-grp "Agents"
+          button.cc-si [aria-current="true" data-goto="agents"]
+            svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Agents"
+          button.cc-si [data-goto="assistant"]
+            svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Assistant"
+          button.cc-si [data-goto="routines"]
+            svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Routines"
+          button.cc-si [data-goto="voice"]
+            svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Voice"
+          button.cc-si [data-goto="creds"]
+            svg [aria-hidden="true" fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Credentials"
+          div.dset-grp "Extensions"
+          button.cc-si [data-goto="instr"]
+            svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Instructions"
+          button.cc-si [data-goto="skills"]
+            svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Skills"
+          button.cc-si [data-goto="plugins"]
+            svg [aria-hidden="true" fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Plugins"
+        small.dset-ver "Beep desktop 0.9.0"
+      div.dset-body
+        div.dset-top
+          span.dset-crumbs
+            button.dset-back [aria-label="Back to Agents" data-goto="agents"]
+              svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="12"]
+            button.dset-crumb [data-goto="agents"] "Agents"
+            svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="12"]
+            b "pi"
+          kbd "esc"
+          button.dbtn.dset-close.quiet [type="button"] "Close"
+        div.dform.dset-page
+          section#set-agents-sec [data-sec="agents"]
+            div#set-agents-host.dset-host
+              div.cc-view.hv-view.in-set
+                section.hv-d.hv-scope
+                  h3 "All machines"
+                  div.hv-note "These settings apply on every machine."
+                  div.hv-f
+                    span
+                      b "Auto-compact"
+                      small "Applies to sessions on every machine."
+                    span.fl-row
+                      button.dswitch [aria-checked="true" aria-label="Auto-compact for pi" role="switch" type="button"]
+                      input.hv-in [aria-label="Auto-compact threshold" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="80% or 350000" spellcheck="false" value] value=""
+                  div.hv-acts
+                    button.dbtn.pri [disabled type="button"] "Save auto-compact"
+                    span.derr
+                  h4 "pi defaults"
+                  div.hv-f
+                    span
+                      b "Provider"
+                      small "pi's own default, used in a terminal and when Beep names no model."
+                  div.hv-f
+                    span
+                      b "Model"
+                      small "The model's name under its provider."
+                    span.fl-row
+                      input.hv-in [aria-label="pi model" autocapitalize="off" autocomplete="off" autocorrect="off" list="pi-default-models" placeholder="pi default" spellcheck="false" value="vendor/model"] value="vendor/model"
+                    datalist#pi-default-models
+                      option [value="vendor/model"]
+                  div.hv-f
+                    span
+                      b "Thinking level"
+                      small "pi's own default, used in a terminal and when Beep names no model."
+                  div.hv-f
+                    span
+                      b "Tools"
+                      small "Names pi starts with, separated by spaces. +name adds one, -name removes one."
+                    input.hv-in [aria-label="pi tools" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="pi default" spellcheck="false" value="read +grep"] value="read +grep"
+                  div.hv-f
+                    span
+                      b "Theme"
+                      small "The name of a built-in or custom theme."
+                    input.hv-in [aria-label="pi theme" autocapitalize="off" autocomplete="off" autocorrect="off" list="pi-themes" placeholder="pi default" spellcheck="false" value="dark"] value="dark"
+                    datalist#pi-themes
+                      option [value="dark"]
+                      option [value="light"]
+                  div.hv-f
+                    span
+                      b "Hide thinking"
+                      small "Collapse the thinking blocks pi prints."
+                    button.dswitch [aria-checked="true" aria-label="Hide thinking blocks in pi" role="switch" type="button"]
+                  h4 "Packages"
+                  div.hv-note "pi installs a missing package itself the next time it starts."
+                  div.fl-list
+                    div.fl-card
+                      div.fl-card-head
+                        span.hv-name
+                          b "npm:pi-extra"
+                        button.dbtn.quiet.small [aria-label="Remove npm:pi-extra" type="button"] "×"
+                    div.fl-card
+                      div.fl-card-head
+                        span.hv-name
+                          b "git:github.com/example/pack"
+                        span.chip [title="Resource filters set in pi's file are kept; edit them there."] "filtered"
+                        button.dbtn.quiet.small [aria-label="Remove git:github.com/example/pack" type="button"] "×"
+                  div.hv-f
+                    span
+                      b "Add package"
+                      small "An npm: or git: source, such as npm:pi-extension."
+                    input.hv-in [aria-label="Add pi package" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="npm:name" spellcheck="false" value] value=""
+                  div.hv-acts
+                    button.dbtn.pri [disabled type="button"] "Save"
+                    span.derr
+                  div.hv-note "Model choices and reported limits come from build-box ."
+                  h4 "Models and context"
+                  div.hv-f
+                    span
+                      b "Default model"
+                      small "Used for new sessions on every machine. Blank uses the harness default."
+                    div
+                      input.hv-in [aria-label="Default model" autocapitalize="off" autocorrect="off" list="harness-default-models" placeholder="Harness default" spellcheck="false" value] value=""
+                      datalist#harness-default-models
+                        option [value="sonnet"]
+                        option [value="vendor/model"]
+                      button.dbtn.pri [disabled type="button"] "Save default model"
+                      span.derr
+                  div.hv-note "Overrides apply to new or resumed sessions on every machine, between turns. Blank uses Auto-compact above; off disables Beep's trigger. The harness may compact earlier. Enter 80%, 350000, or off."
+                  input.hv-in [aria-label="Filter models" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Filter models" spellcheck="false" value] value=""
+                  div.model-context-scroll
+                    table.fl-tbl.model-context
+                      thead
+                        tr
+                          th "Model"
+                          th "Compact at"
+                      tbody
+                        tr [data-model="anthropic/sonnet sonnet"]
+                          td [title="anthropic/sonnet"]
+                            b "sonnet"
+                            small "anthropic/sonnet"
+                          td
+                            input.hv-in [aria-label="Compact at for anthropic/sonnet" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Harness setting" spellcheck="false" value] value=""
+                        tr [data-model="openrouter/vendor/model vendor/model"]
+                          td [title="openrouter/vendor/model"]
+                            b "vendor/model"
+                            small "openrouter/vendor/model"
+                          td
+                            input.hv-in [aria-label="Compact at for openrouter/vendor/model" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Harness setting" spellcheck="false" value] value=""
+                  div.hv-acts
+                    button.dbtn.small [type="button"] "Add model"
+                    button.dbtn.pri [disabled type="button"] "Save model overrides"
+                    button.dbtn.quiet [type="button"] "Discard"
+                    span.derr
+                section.hv-scope
+                  div.hv-bar
+                    span.crowded.hv-pick
+                      span.hv-seg [aria-label="Machine" role="group"]
+                        button [aria-pressed="true" title="build-box" type="button"] "build-box"
+                    span.sp
+                    button.dbtn.quiet [title="Check the versions again" type="button"] "Check for updates"
+                    button.dbtn [disabled title="Everything is up to date" type="button"] "Update all"
+                  div.hv-sum
+                    span.cc-ag.mark.pi
+                      svg [aria-hidden="true" viewBox="0 0 24 24"]
+                    span.hv-name
+                      span.hv-nm
+                        b "pi"
+                        span.ver "v0.73.1"
+                      small [title="Installed"] "Installed"
+                    span.on "On for build-box"
+                    button.dswitch [aria-checked="true" aria-label="pi on build-box" role="switch" type="button"]
+                  div.hv-d
+                    div.hv-note "pi does not say whether it is signed in. Run it on build-box to sign in."
+                    h4 "Runtime"
+                    div.hv-f
+                      span
+                        b "Binary path"
+                        small "The command Beep starts for pi on build-box."
+                      input.hv-in [aria-label="Binary path" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="pi" spellcheck="false" type="text" value] value=""
+                    div.hv-f
+                      span
+                        b "PI_CODING_AGENT_DIR"
+                        small "Its home and config folder."
+                      input.hv-in [aria-label="PI_CODING_AGENT_DIR" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="~/.pi/agent" spellcheck="false" type="text" value] value=""
+                    div.hv-f
+                      span
+                        b "Launch arguments"
+                        small "Added to every session it starts."
+                      input.hv-in [aria-label="Launch arguments" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="none" spellcheck="false" type="text" value] value=""
+                    div.hv-f
+                      span
+                        b "Environment"
+                        small "Encrypted, never shown again. Put keys in Credentials."
+                      div.hv-envs
+                        div.hv-env
+                          input.hv-in [aria-label="Variable name" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="NAME" spellcheck="false" type="text" value] value=""
+                          input.hv-in [aria-label="Value" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="value" spellcheck="false" type="password" value] value=""
+                          span
+                    div.hv-acts.hv-save
+                      button.dbtn.pri [disabled title="Save for build-box only" type="button"] "Save"
+                      span.hv-ok
+                      span.derr

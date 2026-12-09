@@ -781,6 +781,38 @@ test("settings flsh stream idle timeout", async ({ page }) => {
   await baseline(page, "settings-flsh");
 });
 
+test("settings pi", async ({ page }) => {
+  const pi = {
+    agent: "pi", installed: true, runnable: true, version: "0.73.1", latest: null, program: "pi", home_var: "PI_CODING_AGENT_DIR", home_default: "~/.pi/agent",
+    sign_in: { state: "unknown", account: null, plan: null, last4: null }, install: null,
+    settings: { enabled: true, program: "", home: "", args: [], env: [] },
+  };
+  const models = [{ id: "anthropic/sonnet", name: "sonnet", description: null, provider: "anthropic" }, { id: "openrouter/vendor/model", name: "vendor/model", description: null, provider: "openrouter" }];
+  const record = {
+    default_provider: "openrouter", default_model: "vendor/model", default_thinking_level: "high", default_tools: ["read", "+grep"], theme: "dark", hide_thinking_block: true,
+    packages: [{ source: "npm:pi-extra", autoload: null, extensions: [], skills: [], prompts: [], themes: [] }, { source: "git:github.com/example/pack", autoload: false, extensions: [], skills: ["-draft"], prompts: [], themes: [] }],
+    revision: 1_790_000_000_000,
+  };
+  await openDesktop(page, false, {
+    ...settingsResponses,
+    list_machines: [machine("build-box", "build-box", true, 0)],
+    agent_harnesses: { machine_id: "build-box", machine_name: "build-box", checked_at: null, harnesses: [pi] },
+    harness_settings_all: [], harness_compact: null, harness_model_compacts: [], harness_default_model: null, harness_driver: "acp", agent_models: { pick: "listed", current: null, models },
+    pi_settings_get: record,
+  });
+  await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const nav = settings.getByRole("navigation", { name: "Settings pages" });
+  await nav.getByRole("button", { name: "Agents", exact: true }).click();
+  await settings.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await settings.locator('#set-agent-overview [data-sub="agent:pi"]').click();
+  await expect(settings.getByRole("heading", { name: "pi defaults" })).toBeVisible();
+  await expect(settings.getByRole("combobox", { name: "pi model" })).toHaveValue("vendor/model");
+  await expect(settings.getByText("filtered")).toBeVisible();
+  await settings.getByRole("heading", { name: "pi defaults" }).scrollIntoViewIfNeeded();
+  await baseline(page, "settings-pi");
+});
+
 test("settings codex", async ({ page }) => {
   const codex = {
     agent: "codex", installed: true, runnable: true, version: "0.169.0", latest: null, program: "codex-acp", home_var: "CODEX_HOME", home_default: "~/.codex",

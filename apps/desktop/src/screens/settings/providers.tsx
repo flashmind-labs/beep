@@ -11,6 +11,7 @@ import type { CenterView } from "../../stores/center/state.ts";
 import { modelContextPanel } from "../../stores/settings/model-context.ts";
 import { ensureModels } from "../../stores/agents/model-store.ts";
 import { flshSettings } from "../../stores/settings/flsh.ts";
+import { piSettings } from "../../stores/settings/pi-settings.ts";
 import { type AdapterInstall, adapterOf } from "../../stores/machines/adapters-state.ts";
 import { ensureMachines, MACHINES } from "../../stores/machines/machine-store.ts";
 import { reason } from "../../ui/format.ts";
@@ -70,6 +71,7 @@ export function providersPage(deps: ProvidersDeps): CenterView<"providers"> {
   let inSettings = false;
   const contexts = modelContextPanel(invoke, ensureModels);
   const flsh = flshSettings;
+  const pi = piSettings;
   /// A machine's agents stand until the push brings them again.
   deps.follow(data => {
     for (const { args, pushed } of pushedEach<HarnessesView>(data, "agent_harnesses")) {
@@ -334,7 +336,7 @@ export function providersPage(deps: ProvidersDeps): CenterView<"providers"> {
       draft={draft} others={hv ? st.others.get(hv.agent) : undefined} saving={st.saving}
       updating={hv ? st.updating.has(key(hv.agent)) : false} adapter={hv ? adapter(hv.agent) : null}
       error={machines() === null ? st.note : machine ? st.errors.get(machine) ?? "" : st.note} inSettings={inSettings} savedAll={st.savedAll.get(draftKey) ?? ""}
-      includeProgram={st.includeProgram} shared={sharedAgent ? sharedSettings(sharedAgent) : null} flsh={flsh} contexts={contexts} invoke={invoke}
+      includeProgram={st.includeProgram} shared={sharedAgent ? sharedSettings(sharedAgent) : null} flsh={flsh} pi={pi} contexts={contexts} invoke={invoke}
       loadOthers={loadOthers} loadCompact={loadCompact} changeCompact={changeCompact} saveCompact={saveSharedCompact} discardCompact={discardCompact}
       loading={isLoading()} checked={checkedLabel(current ? current.checked_at : null, Date.now())} updateCount={updateCount} canUpdate={!!behind.length}
       pick={(agent: string) => { st.picked = agent; draw(); }}
