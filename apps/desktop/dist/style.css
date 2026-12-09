@@ -649,7 +649,7 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .agrail .tk:focus-visible { opacity: 1; height: 4px; margin-top: -1px }
 .agpeek { position: absolute; right: 18px; width: max-content; max-width: min(420px, 70vw); transform: translateY(-50%); padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--elev); box-shadow: 0 6px 20px rgb(0 0 0 / .28); font-size: 12.5px; line-height: 18px; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; pointer-events: none }
 /* Code blocks in replies, with a copy button; tables. */
-:is(.dcoderen.agent.md, .res.md) pre.dcode { position: relative; padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface); overflow: hidden }
+:is(.dcoderen.agent.md, .res.md) pre.dcode { position: relative; padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid transparent; background: color-mix(in srgb, var(--fg) 5%, transparent); overflow: hidden }
 :is(.dcoderen.agent.md, .res.md) pre.dcode > code { display: block; overflow-x: auto; scrollbar-width: none; white-space: pre; overflow-wrap: normal }
 :is(.dcoderen.agent.md, .res.md) pre.dcode .dcopy { all: unset; position: absolute; top: 5px; right: 6px; padding: 0 7px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--elev); font: 11px/18px var(--body); color: var(--muted); cursor: default; opacity: 0; transition: opacity var(--dur-press) var(--ease-out) }
 :is(.dcoderen.agent.md, .res.md) pre.dcode .dcopy:focus-visible { opacity: 1 }
@@ -791,13 +791,13 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .dcoderen.user details.paste pre { margin: 0; padding: 6px 8px; max-height: 320px; overflow: auto; font: 11.5px/16px var(--mono, monospace); white-space: pre-wrap; border-top: 1px solid var(--border) }
 /* What the agent said, from Markdown: headings stay near the text's size. */
 .dcoderen.agent.md { white-space: normal }
-.dcoderen.agent.md :is(h1, h2) { font-size: 14.5px; margin: 22px 0 6px } .dcoderen.agent.md :is(h3, h4, h5, h6) { font-size: 14px; margin: 18px 0 4px }
+.dcoderen.agent.md :is(h1, h2, h3, h4, h5, h6) { font-size: 14.5px; margin: 22px 0 6px }
 /* Reading text stays near 68 characters a line; code and tables may run to 100. */
 .dcoderen.agent.md > .reply-body > :is(p, ul, ol, blockquote, hr, h1, h2, h3, h4, h5, h6) { max-width: 68ch }
 .dcoderen.agent.md > .reply-body > :is(p, ul, ol, blockquote, pre) { margin-bottom: 12px }
-.dcoderen.agent.md li + li { margin-top: 3px }
+.dcoderen.agent.md li + li { margin-top: 4px } .dcoderen.agent.md li > :is(ul, ol) { margin: 4px 0 0 }
 .dcoderen.agent.md :not(pre) > code:not(.fref[data-file]) { border-color: transparent; background: color-mix(in srgb, var(--fg) 7%, transparent); padding: 1px 4px }
-.dcoderen.agent.md code.fref[data-file] { border-color: transparent; background: none; padding: 0; color: var(--muted); text-decoration-color: var(--dim); text-underline-offset: 3px }
+.dcoderen.agent.md code.fref[data-file] { border-color: transparent; background: none; padding: 0; font-size: 12px; color: var(--muted); text-decoration-color: var(--dim); text-underline-offset: 3px }
 .dcoderen.agent.md code.fref[data-file]:focus-visible { color: var(--accent) }
 .dcoderen.agent.md > .reply-body > :first-child { margin-top: 0 } .dcoderen.agent.md > .reply-body > :last-child { margin-bottom: 0 }
 .dcoderen.agent.md pre { font-size: 12px; line-height: 18px; max-width: min(100%, 100ch) }
