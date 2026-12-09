@@ -27,13 +27,27 @@ use beep_proto::{
     AccountName, AgentAccount, AgentAccounts, AgentMachine, AgentToken, ApiKey, Credential,
     CredentialCheck, ForgejoUrl, GITHUB_ENV_VAR, GitHubAccount, NamedAgentToken, SecretText,
     Service,
-    node::{AgentLogin, EnvReport, EnvSecret, ForgejoLogin, mesh_state::Credential as Value},
+    node::{
+        AgentLogin, EnvReport, EnvSecret, ForgejoLogin,
+        mesh_state::{Credential as Value, CredentialSkip},
+        tools::FoundKey,
+    },
 };
 use futures::{StreamExt, stream};
 use iroh::EndpointId;
 use secrecy::{ExposeSecret, SecretString};
 use std::{collections::BTreeMap, str::FromStr, time::Duration};
 use tokio::time::timeout;
+
+/// What `import_api_keys` did with the key of a provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Imported {
+    Saved,
+    /// The mesh already has a key for the provider.
+    Kept,
+    /// The user removed this key.
+    Removed,
+}
 
 /// Machines asked about their agents at once.
 const ACCOUNTS_AT_ONCE: usize = 4;
@@ -476,6 +490,43 @@ impl Desk {
         Ok(())
     }
 
+    /// Saves the API keys the mesh has none of for their provider and did not have removed, as
+    /// `save_credential` would. The first key of a provider stays: replacing it is Settings' to do.
+    pub async fn import_api_keys(&self, keys: Vec<FoundKey>) -> Result<Vec<(ApiKey, Imported)>> {
+        let _write = WRITES.lock().await;
+        let mut done = Vec::new();
+
+        for FoundKey {
+            provider, secret, ..
+        } in keys
+        {
+            let secret = trimmed(&secret)?;
+            let fingerprint = SecretText::new(secret.expose_secret()).fingerprint();
+            let held = self
+                .saved()
+                .iter()
+                .any(|saved| saved.service == Service::ApiKey { provider });
+            let removed = crate::records::read::<CredentialSkip>(
+                &self.mesh,
+                &Key::CredentialSkip(fingerprint),
+            )
+            .is_some();
+            let outcome = if removed {
+                Imported::Removed
+            } else if held {
+                Imported::Kept
+            } else {
+                let id = make_id(API_KEY, now_ms(), &provider.to_string());
+                let value = env(provider.env_var(), &secret);
+                crate::records::write(&self.mesh, key(&id), Some(&value)).await?;
+                Imported::Saved
+            };
+            done.push((provider, outcome));
+        }
+
+        Ok(done)
+    }
+
     /// Removes a credential. Removing the default GitHub account leaves none the default, so the
     /// oldest left takes over.
     pub async fn remove_credential(&self, id: &str) -> Result<()> {
@@ -484,6 +535,17 @@ impl Desk {
         let Some(removed) = saved.iter().find(|saved| saved.id == id) else {
             return Err(FleetError::NotFound);
         };
+
+        if let Service::ApiKey { provider } = removed.service {
+            // So a node's sign-in with this key is not imported again.
+            let skip = CredentialSkip {
+                provider,
+                removed_ms: now_ms(),
+            };
+            let fingerprint = SecretText::new(removed.secret.expose_secret()).fingerprint();
+            crate::records::write(&self.mesh, Key::CredentialSkip(fingerprint), Some(&skip))
+                .await?;
+        }
 
         if removed.github.is_none() {
             return self.drop_keys(id).await;

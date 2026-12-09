@@ -1360,6 +1360,50 @@ async fn a_node_cannot_write_a_credential() {
     assert!(f.studio.mesh.get(&key).is_none());
 }
 
+fn found(provider: beep_proto::ApiKey, secret: &str) -> beep_proto::node::tools::FoundKey {
+    beep_proto::node::tools::FoundKey {
+        provider,
+        secret: SecretText::new(secret),
+        agent: "pi".into(),
+    }
+}
+
+#[tokio::test]
+async fn an_imported_api_key_saves_once_and_a_removed_one_stays_out() {
+    use beep_fleet::Imported;
+    use beep_proto::ApiKey;
+
+    let f = fleet().await;
+    let studio = desk(&f.studio, &[]).await;
+    let first = studio
+        .import_api_keys(vec![found(ApiKey::OpenRouter, "or-key-1")])
+        .await
+        .expect("imports");
+    assert_eq!(first, vec![(ApiKey::OpenRouter, Imported::Saved)]);
+    // Another key for the same provider does not replace the first.
+    let second = studio
+        .import_api_keys(vec![found(ApiKey::OpenRouter, "or-key-2")])
+        .await
+        .expect("imports");
+    assert_eq!(second, vec![(ApiKey::OpenRouter, Imported::Kept)]);
+    assert_eq!(studio.credentials().len(), 1);
+
+    let id = studio.credentials()[0].id.clone();
+    studio.remove_credential(&id).await.expect("removed");
+    // The removed key does not come back, a different one does.
+    let again = studio
+        .import_api_keys(vec![found(ApiKey::OpenRouter, "or-key-1")])
+        .await
+        .expect("imports");
+    assert_eq!(again, vec![(ApiKey::OpenRouter, Imported::Removed)]);
+    assert!(studio.credentials().is_empty());
+    let other = studio
+        .import_api_keys(vec![found(ApiKey::OpenRouter, "or-key-3")])
+        .await
+        .expect("imports");
+    assert_eq!(other, vec![(ApiKey::OpenRouter, Imported::Saved)]);
+}
+
 #[tokio::test]
 async fn a_removed_token_leaves_every_node() {
     let f = fleet().await;
@@ -3017,6 +3061,7 @@ fn with_agents() -> EnvReport {
             tool: "codex".into(),
             signed_in: true,
             account: None,
+            shared: false,
         }],
         ..EnvReport::default()
     }

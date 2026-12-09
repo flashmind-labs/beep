@@ -393,8 +393,8 @@ pub struct MovedWorktree {
     pub from: String,
 }
 
-/// `credential-skip/<sha256 of the key>`: an API key the user removed, so a node's sign-in with
-/// it is not imported again. The key is named by its SHA-256, which sits in replicated state: it
+/// `credential-skip/<fingerprint of the key>`: an API key the user removed, so a node's sign-in with
+/// it is not imported again. The key is named by its BLAKE3 hash (`SecretText::fingerprint`), which sits in replicated state: it
 /// is not reversible and grants no access. A new key for the same provider imports as usual.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CredentialSkip {

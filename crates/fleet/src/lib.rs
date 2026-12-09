@@ -32,6 +32,7 @@ mod usage_cache;
 pub use alerts::{project_at, project_holding};
 pub use beep_mesh::machine::sessions::MoveState;
 pub use beep_proto::node::skill_library::library_name;
+pub use credentials::Imported;
 pub use changed::{Changed, ProjectRead};
 pub use desk::Desk;
 pub use error::{FleetError, Result};

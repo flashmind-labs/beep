@@ -16,6 +16,12 @@ impl SecretText {
         Self(text.into())
     }
 
+    /// The BLAKE3 hash of the secret in hex, to name it without holding it. It is not reversible
+    /// and grants no access.
+    pub fn fingerprint(&self) -> String {
+        blake3::hash(self.0.as_bytes()).to_hex().to_string()
+    }
+
     /// The secret itself. Call it only where the value is used.
     pub fn expose(&self) -> &str {
         &self.0

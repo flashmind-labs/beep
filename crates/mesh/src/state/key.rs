@@ -13,7 +13,7 @@ pub enum Key {
     Pin(String),
     Credential(String),
     Harness(String),
-    /// An API key the user removed, by the SHA-256 of its secret: `credential-skip/<hex>`.
+    /// An API key the user removed, by the fingerprint of its secret: `credential-skip/<hex>`.
     CredentialSkip(String),
     Flsh,
     /// Whether coding agent skills sync across the mesh: `skills/sync`.
