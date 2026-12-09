@@ -15,6 +15,25 @@ pub(crate) fn of_folder(dir: &Path) -> Option<WorkPlace> {
     place(dir)
 }
 
+/// The place of a session started in `cwd` whose last call named `folder`:
+/// `folder`'s checkout when it is of the same repository as `cwd`'s, as a
+/// linked worktree of it is, or when `cwd` is in none; else `cwd`'s. A file
+/// edited in another repository does not move the session there.
+/// Blocks (git): run it with `spawn_blocking`.
+pub(crate) fn of_session(cwd: &Path, folder: &Path) -> Option<WorkPlace> {
+    let Some(home) = of_folder(cwd) else {
+        return of_folder(folder);
+    };
+    if folder == cwd {
+        return Some(home);
+    }
+
+    match of_folder(folder) {
+        Some(place) if place.main == home.main => Some(place),
+        _ => Some(home),
+    }
+}
+
 /// The folder a tool call works in: the one its input names (`workdir`,
 /// `cwd`), else the folder of the file an edit changes. A relative one is
 /// taken from `base`. `None` when it names none, or names a `machine`: Beep's

@@ -52,6 +52,46 @@ fn a_linked_worktree_is_told_from_the_main_checkout() {
 }
 
 #[test]
+fn a_session_follows_only_its_own_repository() {
+    if !has_git() {
+        eprintln!("skipped: no git");
+        return;
+    }
+
+    let root = tempfile::tempdir().expect("a temp folder");
+    let root = paths::canonicalize(root.path()).expect("a real path");
+    let (repo, notes, loose) = (root.join("proj"), root.join("notes"), root.join("loose"));
+    for dir in [&repo, &notes, &loose] {
+        fs::create_dir_all(dir).expect("a folder");
+    }
+    for dir in [&repo, &notes] {
+        run(dir, &["init", "-q", "-b", "main"]);
+        run(dir, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    }
+    run(
+        &repo,
+        &["worktree", "add", "-q", "-b", "fix", ".worktrees/fix"],
+    );
+
+    let tree = repo.join(".worktrees/fix");
+    let linked = of_session(&repo, &tree).expect("a place");
+    assert_eq!(linked.folder, tree.to_string_lossy(), "its own worktree");
+
+    for elsewhere in [notes.join("todo.md"), loose.clone()] {
+        let home = of_session(&repo, &elsewhere).expect("a place");
+        assert_eq!(
+            home.folder,
+            repo.to_string_lossy(),
+            "{}",
+            elsewhere.display()
+        );
+    }
+
+    let entered = of_session(&loose, &notes).expect("a place");
+    assert_eq!(entered.folder, notes.to_string_lossy(), "from no checkout");
+}
+
+#[test]
 fn a_call_names_its_folder_by_workdir_or_the_file_it_edits() {
     let base = Path::new("/srv/project");
     let workdir = json!({"cmd": "ls", "workdir": "/srv/project/.worktrees/fix"});

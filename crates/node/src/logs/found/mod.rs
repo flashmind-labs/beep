@@ -7,7 +7,7 @@ use beep_proto::SessionId;
 use beep_proto::node::agent::{
     AgentSessions, ExternalSession, HistoryCursor, Presence, SessionFolder,
 };
-use folder_place::of_folder;
+use folder_place::of_session;
 use std::{
     cmp::Reverse,
     collections::HashMap,
@@ -41,6 +41,11 @@ pub(crate) use crate::fs::git_read::{
 pub(crate) use delete::{remove_dir_in, remove_file_in};
 pub(crate) use disk::{forget_checkouts, rescan, saved_checkouts, walk};
 pub(crate) use memo::Memo;
+
+/// `folder` as this machine names it: a Codex file in WSL names its folders as Linux does.
+fn native(folder: PathBuf) -> PathBuf {
+    crate::machine::wsl::windows_drive_path(&folder.to_string_lossy()).map_or(folder, PathBuf::from)
+}
 
 /// The most distinct folders looked up with git in one listing.
 const MAX_LOOKUPS: usize = 400;
@@ -257,8 +262,7 @@ impl Stores {
             seen.title = title;
         }
 
-        let folder = self.working_folder(&seen);
-        let place = of_folder(&folder);
+        let place = of_session(&native(seen.cwd.clone()), &self.working_folder(&seen));
         let mut session = ExternalSession {
             place,
             ..describe(seen, now)
@@ -294,10 +298,7 @@ impl Stores {
             }
             _ => None,
         };
-        let folder = recorded.unwrap_or_else(|| seen.cwd.clone());
-        // A Codex file in WSL names its folders as Linux does.
-        crate::machine::wsl::windows_drive_path(&folder.to_string_lossy())
-            .map_or(folder, PathBuf::from)
+        native(recorded.unwrap_or_else(|| seen.cwd.clone()))
     }
 
     /// Direct Codex children, including task-path spawns not exposed over ACP.

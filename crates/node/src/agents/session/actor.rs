@@ -14,7 +14,7 @@ use crate::agents::{
     made_files,
 };
 use crate::known::known;
-use crate::logs::found::folder_place::of_folder;
+use crate::logs::found::folder_place::of_session;
 use crate::logs::picture::Picture;
 use crate::process::STOP_GRACE;
 use crate::text::cut;
@@ -959,13 +959,16 @@ impl Actor {
     pub(super) fn look_for_place(&mut self) {
         let mut wanted = None;
         self.live.send_if_modified(|live| {
-            wanted = live.place_wanted.take();
+            wanted = live
+                .place_wanted
+                .take()
+                .map(|folder| (PathBuf::from(&live.info.cwd), folder));
             false
         });
-        let Some(folder) = wanted else {
+        let Some((cwd, folder)) = wanted else {
             return;
         };
-        let read = spawn_blocking(move || of_folder(&folder));
+        let read = spawn_blocking(move || of_session(&cwd, &folder));
         self.replies.push(
             async move {
                 Reply::Placed(read.await.unwrap_or_else(|e| {
