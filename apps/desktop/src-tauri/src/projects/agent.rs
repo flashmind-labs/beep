@@ -180,7 +180,9 @@ async fn import_keys(app: &AppHandle, args: &str) -> Result<String, String> {
             Imported::Saved => format!("Saved the {provider} key from {agent}."),
             Imported::Kept => format!("Kept the saved {provider} key."),
             Imported::Removed => format!("Skipped the {provider} key you removed."),
-            Imported::Refused => format!("The {provider} key from {agent} does not look like a key."),
+            Imported::Refused => {
+                format!("The {provider} key from {agent} does not look like a key.")
+            }
         })
         .collect::<Vec<_>>()
         .join(" "))
