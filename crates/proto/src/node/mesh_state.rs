@@ -5,6 +5,7 @@
 //! compact msgpack, read by position, like the node link: a field is added
 //! at the end with `#[serde(default)]`.
 
+pub use super::harness::{PiPackage, PiSettings};
 use super::{AgentLogin, EnvSecret, ForgejoLogin, agent::Effort, harness::HarnessConfig};
 use crate::SessionId;
 use crate::{AgentSlug, ModelId};
@@ -94,107 +95,6 @@ wire_structs! {
         pub gemini_voice: Option<String>,
         pub elevenlabs_agent: Option<String>,
         pub elevenlabs_voice: Option<String>,
-    }
-
-    /// `settings/pi`: the fields of pi's `settings.json` every machine shares. `None` leaves the
-    /// key to pi (the node removes it when Beep wrote it before).
-    #[derive(Default)]
-    #[serde(default)]
-    pub struct PiSettings {
-        pub default_provider: Option<String>,
-        pub default_model: Option<String>,
-        pub default_thinking_level: Option<String>,
-        pub default_tools: Option<Vec<String>>,
-        pub theme: Option<String>,
-        pub hide_thinking_block: Option<bool>,
-        pub packages: Option<Vec<PiPackage>>,
-        /// Milliseconds of the last write; 0 is "no record". Every writer bumps it, and a save
-        /// names the one it was based on.
-        pub revision: u64,
-    }
-
-    /// One `packages` entry of pi's settings: its string form, or its object form with resource
-    /// filters. The string form is written back when every filter is default.
-    #[derive(Default)]
-    #[serde(default)]
-    pub struct PiPackage {
-        pub source: String,
-        pub autoload: Option<bool>,
-        pub extensions: Vec<String>,
-        pub skills: Vec<String>,
-        pub prompts: Vec<String>,
-        pub themes: Vec<String>,
-    }
-}
-
-const PI_MAX_ITEMS: usize = 100;
-
-impl PiPackage {
-    /// Whether this is a plain source with no filters, which pi writes as a string.
-    pub fn is_plain(&self) -> bool {
-        self.autoload.is_none()
-            && self.extensions.is_empty()
-            && self.skills.is_empty()
-            && self.prompts.is_empty()
-            && self.themes.is_empty()
-    }
-}
-
-impl PiSettings {
-    /// Whether these settings can be saved or imported.
-    pub fn check(&self) -> Result<(), crate::ApiError> {
-        let bad = || crate::ApiError::bad_request("Enter valid pi settings.");
-        let token =
-            |value: &str| super::agent::valid_model(value) && !value.contains(char::is_whitespace);
-
-        if self.default_provider.is_some() != self.default_model.is_some() {
-            return Err(crate::ApiError::bad_request(
-                "Set the provider and the model together.",
-            ));
-        }
-
-        let singles = [
-            &self.default_provider,
-            &self.default_model,
-            &self.default_thinking_level,
-            &self.theme,
-        ];
-
-        if singles.into_iter().flatten().any(|value| !token(value)) {
-            return Err(bad());
-        }
-
-        if let Some(tools) = &self.default_tools
-            && (tools.len() > PI_MAX_ITEMS || tools.iter().any(|tool| !token(tool)))
-        {
-            return Err(bad());
-        }
-
-        if let Some(packages) = &self.packages {
-            let filters_ok = |filters: &[String]| {
-                filters.len() <= PI_MAX_ITEMS
-                    && filters.iter().all(|f| super::agent::valid_model(f))
-            };
-
-            if packages.len() > PI_MAX_ITEMS
-                || packages.iter().any(|package| {
-                    !super::agent::valid_model(&package.source)
-                        || package.source.trim() != package.source
-                        || ![
-                            &package.extensions,
-                            &package.skills,
-                            &package.prompts,
-                            &package.themes,
-                        ]
-                        .into_iter()
-                        .all(|filters| filters_ok(filters))
-                })
-            {
-                return Err(bad());
-            }
-        }
-
-        Ok(())
     }
 }
 
