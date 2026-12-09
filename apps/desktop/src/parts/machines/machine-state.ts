@@ -41,7 +41,7 @@ export interface MachineEnv {
   /// The folder commands start in.
   home: string;
   tools: MachineTool[];
-  logins: { tool: string; signed_in: boolean; account: string | null }[];
+  logins: { tool: string; signed_in: boolean; account: string | null; shared?: boolean }[];
   avds: string[];
   gpus: MachineGpu[];
   /// The WSL distributions of a Windows machine.

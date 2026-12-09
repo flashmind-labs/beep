@@ -105,7 +105,7 @@ function CredentialsView({ state, machines, actions }: { state: CredState; machi
     {addingForgejo && <Form state={state} actions={actions} title="New Forgejo/Gitea server" subtitle="one token per server, teacli on every machine">Make one on your server at <code>/user/settings/applications</code>, with repository and issue access. Or run <code>{"teacli login https://<server> --token <token>"}</code> on this computer and use that sign-in.</Form>}
     {(canAddGithub || !addingForgejo) && <div className="dline tight wrap dmt6">{canAddGithub && <Button small onClick={() => actions.addAccount(true)}>+ Add another GitHub account</Button>}{!addingForgejo && <Button small onClick={() => actions.edit("forgejo")}>+ Add a Forgejo/Gitea server</Button>}</div>}
     <div className="dcred-head">API keys</div>
-    {!keys.length && !addingKey && <span className="dsub">Your machines get each key as an env var, for flsh's image, video, 3D and speech tools.</span>}
+    {!keys.length && !addingKey && <span className="dsub">Your machines get each key as an env var, for flsh's image, video, 3D and speech tools. Keys your machines' coding agents are signed in with are added here too.</span>}
     {keys.map(credential => <ApiKeyRow key={credential.id} credential={credential} state={state} actions={actions} />)}
     {addingKey ? <Form state={state} actions={actions} title="New API key">{null}</Form> : unsavedProviders(state).length > 0 && <div className="dline tight wrap dmt6"><Button small onClick={() => actions.edit("api_key")}>+ Add an API key</Button></div>}
   </div>;
