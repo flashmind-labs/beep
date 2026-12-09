@@ -1,7 +1,7 @@
 import { flushSync } from "react-dom";
 import { keepProjectAccount, keepProjectPick, lastProjectPick, type ProjectPick, startAccount } from "../../stores/agents/agentmodels.ts";
 import { pickPopover } from "../session/pick-popover.ts";
-import { reopened, sessionVisible } from "../../stores/agents/closing.ts";
+import { onClosing, reopened, sessionVisible } from "../../stores/agents/closing.ts";
 import type { AgentButtonItem, AgentState, PickButton } from "../review/feedback-view.tsx";
 import { agentLabel } from "../../stores/project/projects-state.ts";
 import { syncRepairPrompt } from "../../stores/project/gitsync-state.ts";
@@ -282,9 +282,11 @@ function managerOf(p: { places: readonly Place[] } | null) {
 
 /// What the bar last drew of the manager. The sessions are pushed, and the bar follows them.
 let shown = "";
-sessionsRead.add(() => {
+const followManager = () => {
   if (pc.project && barOn(pc.project) && managerOf(barProject()).key !== shown) drawProjectComp(pc.project);
-});
+};
+sessionsRead.add(followManager);
+onClosing(followManager);
 
 /// Whether a send goes to the project's manager: Manager is picked and no target fills the bar.
 const managing = () => pc.mode === "manager" && !pc.target;
@@ -630,7 +632,7 @@ async function startFromBar() {
     const { earlier } = t;
     return continueInBar(earlier, text, (prompt, images) => steerReview(t.task.number, earlier, prompt, images));
   }
-  const running = managing() ? projectManager(sessions, p.places) : null;
+  const running = managing() ? projectManager(sessions.filter(sessionVisible), p.places) : null;
   // A manager its machine has not named takes no message yet.
   if (running && managerStarting(running)) return;
   // Files go where the manager works, which may be another machine than the bar's.

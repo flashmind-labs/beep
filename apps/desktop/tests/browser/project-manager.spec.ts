@@ -64,6 +64,13 @@ test("a running manager shows its bar and agents, and the next message goes to i
   await expect(page.locator("#agshell")).toBeVisible();
 });
 
+test("opening one of the manager's agents keeps the project's framing", async ({ page }) => {
+  await openProject(page, { agent_sessions: [manager, ...agents], project_sessions: [manager, ...agents], agent_view: view(manager, "Ship the dock") });
+  await page.locator(".pm-bar .pm-kid").first().click();
+  await expect(page.locator("#agshell")).toBeVisible();
+  await expect(page.locator(".asst-list")).toBeHidden();
+});
+
 test("closing a manager from the project's Running list asks before its agents stop", async ({ page }) => {
   const project = { name: projectName, url: "https://example.test/example/widget", machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", cloned: true };
   const home = { machines: [], projects: [project], running: [manager, ...agents].map(row => ({ ...row, kind: "agent" })), needs_you: [] };

@@ -67,9 +67,9 @@ export function syncAssistantPage() {
   const same = (row: AgentRow) => row.machine_id === id.machine_id && row.id === id.id;
   const rows = [...sessions, lastRow, AG.page?.session ?? null].filter((row): row is AgentRow => !!row && same(row));
   const chat = rows.map(row => chatOf(sessions, row)).find(found => !!found);
-  // A project's manager (a chat in the project's own folder) shows as the project's session, not as one of the Assistant's chats. Its threads and other folders keep the Assistant's.
+  // A project's manager (a chat in the project's own folder) and its agents show as the project's sessions, not as the Assistant's chats. Other folders keep the Assistant's framing.
   const folders = (state.home?.projects ?? []).map(project => ({ machine: project.machine_id, cwd: project.folder }));
-  const managing = rows.some(row => !!row.assistant && inPlaces({ machine_id: row.machine_id, cwd: row.cwd }, folders));
+  const managing = !!chat && inPlaces({ machine_id: chat.machine_id, cwd: chat.cwd }, folders);
   const on = !managing && (rows.length ? !!chat : !!shell.getState().assistant);
   show(on, true, runningKey(id));
 }
