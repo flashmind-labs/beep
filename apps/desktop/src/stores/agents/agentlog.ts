@@ -260,8 +260,9 @@ export function linkCodeFiles(html: string) {
   if (!files.length) return html;
 
   const labels = refLabels(files);
-  return html.replace(INLINE_CODE, (whole, text: string) => {
-    const label = labels.get(text);
+  return html.replace(INLINE_CODE, (whole, text: string, at: number) => {
+    // A table scrolls and would clip the full path shown on focus, so its refs stay whole.
+    const label = html.lastIndexOf("<table", at) > html.lastIndexOf("</table>", at) ? text : labels.get(text);
     return label === undefined ? whole : `<code class="fref" data-file="${attr(text)}" title="${attr(text)}" role="link" tabindex="0">${label}</code>`;
   });
 }

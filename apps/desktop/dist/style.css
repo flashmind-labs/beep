@@ -756,7 +756,7 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .sessioncard button.kh:active { background: var(--surface) }
 @media (hover: hover) and (pointer: fine) {
   .ag-queue button:hover { color: var(--fg) }
-  :is(.dcoderen, .res.md) code.fref:hover { color: var(--accent) }
+  :is(.dcoderen, .res.md) code.fref:hover, .dcoderen.agent.md code.fref[data-file]:hover { color: var(--accent) }
   .sessioncard button.kh:hover { background: var(--elev) }
 }
 .sessioncard .kh > .dcoderav { width: 24px; height: 24px; border-radius: var(--radius-sm); flex: none }
@@ -798,6 +798,7 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .dcoderen.agent.md li + li { margin-top: 3px }
 .dcoderen.agent.md :not(pre) > code:not(.fref[data-file]) { border-color: transparent; background: color-mix(in srgb, var(--fg) 7%, transparent); padding: 1px 4px }
 .dcoderen.agent.md code.fref[data-file] { border-color: transparent; background: none; padding: 0; color: var(--muted); text-decoration-color: var(--dim); text-underline-offset: 3px }
+.dcoderen.agent.md code.fref[data-file]:focus-visible { color: var(--accent) }
 .dcoderen.agent.md > .reply-body > :first-child { margin-top: 0 } .dcoderen.agent.md > .reply-body > :last-child { margin-bottom: 0 }
 .dcoderen.agent.md pre { font-size: 12px; line-height: 18px; max-width: min(100%, 100ch) }
 .dcoderen.agent.md img { max-width: 100%; height: auto }

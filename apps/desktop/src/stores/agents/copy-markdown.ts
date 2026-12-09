@@ -48,6 +48,16 @@ function soleCode(parent: ParentNode): Element | null {
   return sole.tagName === "DIV" ? soleCode(sole) : null;
 }
 
+/// The selected text as written, with file references' full paths.
+export function selectedText(range: Range): string {
+  const inside = elementOf(range.commonAncestorContainer)?.closest("code.fref[data-file]");
+  if (inside) return inside.getAttribute("data-file") ?? "";
+
+  const fragment = range.cloneContents();
+  fullFileRefs(fragment);
+  return fragment.textContent ?? "";
+}
+
 function copiedText(range: Range, fragment: DocumentFragment): string {
   const inside = elementOf(range.commonAncestorContainer)?.closest("pre, code");
   if (inside?.matches("code.fref[data-file]")) return inside.getAttribute("data-file") ?? "";

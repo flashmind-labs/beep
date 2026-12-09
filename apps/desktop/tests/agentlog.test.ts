@@ -97,6 +97,13 @@ test("inline code naming a file becomes a file reference", () => {
   );
 });
 
+test("file references in a table keep their full path", () => {
+  assert.equal(
+    linkCodeFiles("<table><tr><td><code>src/a.rs</code></td></tr></table><p><code>src/a.rs</code></p>"),
+    '<table><tr><td><code class="fref" data-file="src/a.rs" title="src/a.rs" role="link" tabindex="0">src/a.rs</code></td></tr></table><p><code class="fref" data-file="src/a.rs" title="src/a.rs" role="link" tabindex="0">a.rs</code></p>',
+  );
+});
+
 test("file references keep the parent folders that tell them apart", () => {
   const labels = refLabels(["crates/net/src/socket.rs:4", "crates/mesh/src/socket.rs:9", "crates/net/src/socket.rs#L2-L5", "src/main.rs", "main.rs:3"]);
   assert.deepEqual([...labels.values()], ["net/src/socket.rs:4", "mesh/src/socket.rs:9", "net/src/socket.rs#L2-L5", "src/main.rs", "main.rs:3"]);

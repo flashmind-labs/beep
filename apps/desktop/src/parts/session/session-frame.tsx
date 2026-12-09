@@ -8,6 +8,7 @@ import { SessionTitle } from "./title-view.tsx";
 import { fixedTitle } from "../../stores/project/projectbar.ts";
 import { createPortal } from "react-dom";
 import { agentMessage, draw, frameOwner, sessionBody, sessionEditors } from "../../stores/agents/session-frame-state.ts";
+import { selectedText } from "../../stores/agents/copy-markdown.ts";
 
 import { HarnessIcon, Icon } from "../../ui/icons.tsx";
 import { RunningPages } from "./running-view.tsx";
@@ -178,7 +179,7 @@ function quoteSelectedReply(): boolean {
   if (!field || !field.isConnected || field.readOnly) return false;
 
   const selection = getSelection(), range = selectedAgentRange(selection);
-  const text = range?.toString() ?? "";
+  const text = range ? selectedText(range) : "";
   if (!text.trim()) return false;
 
   // Clear the DOM selection before focusing the textarea: in WebKit,
