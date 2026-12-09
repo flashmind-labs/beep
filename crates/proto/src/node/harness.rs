@@ -130,6 +130,8 @@ pub struct AgentSettings {
     /// user saves some: the node then
     /// leaves flsh's config alone.
     pub flsh: Option<crate::FlshSettings>,
+    /// The user's shared pi settings, which the node merges into pi's `settings.json`.
+    pub pi: Option<super::mesh_state::PiSettings>,
 }
 
 /// How the node starts one harness.

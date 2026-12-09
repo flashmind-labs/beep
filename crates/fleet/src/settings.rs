@@ -16,8 +16,8 @@ use beep_proto::{
     node::agent::valid_model,
     node::harness::{AutoCompact, HarnessConfig, HarnessDriver, ModelCompact},
     node::mesh_state::{
-        AssistantSettings, DictationSettings, DockerSettings, EditorSettings, SkillSync,
-        ToolUpdateSettings, VoiceSettings,
+        AssistantSettings, DictationSettings, DockerSettings, EditorSettings, PiSettings,
+        SkillSync, StateValue, ToolUpdateSettings, VoiceSettings,
     },
     settings::Changed,
 };
@@ -447,6 +447,39 @@ impl Desk {
     pub async fn save_voice(&self, settings: &VoiceSettings) -> Result<()> {
         settings.check()?;
         write(&self.mesh, Key::Voice, Some(settings)).await
+    }
+
+    /// The fields of pi's `settings.json` every machine shares, or `None` until one is saved.
+    pub fn pi(&self) -> Option<PiSettings> {
+        read::<PiSettings>(&self.mesh, &Key::Pi)
+    }
+
+    /// Saves pi's shared settings. `settings.revision` is the one the caller based them on: 0 when
+    /// it saw no record, which writes only if the mesh never held one. Anything else writes only
+    /// while the record still has that revision. Returns what was written.
+    pub async fn save_pi(&self, mut settings: PiSettings) -> Result<PiSettings> {
+        settings.check()?;
+        let _write = WRITES.lock().await;
+        let current = self.pi().map_or(0, |current| current.revision);
+        let changed = || FleetError::Conflict("Changed on another machine.".into());
+        let based_on = settings.revision;
+
+        if based_on != current {
+            return Err(changed());
+        }
+
+        settings.revision = now_ms().max(current + 1);
+        let bytes = StateValue::to_bytes(&settings).map_err(anyhow::Error::from)?;
+
+        if based_on == 0 {
+            if !self.mesh.set_if_new(Key::Pi, bytes).await? {
+                return Err(changed());
+            }
+        } else {
+            self.mesh.set(Key::Pi, Some(bytes)).await?;
+        }
+
+        Ok(settings)
     }
 
     /// Every saved version with its key, oldest first.

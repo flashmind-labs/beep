@@ -32,6 +32,8 @@ pub enum Key {
     Dictation,
     /// Live voice mode provider and voices: `settings/voice`.
     Voice,
+    /// The fields of pi's `settings.json` every machine shares: `settings/pi`.
+    Pi,
     /// One saved version of the user's instructions: `instructions/<ms>.<id>`.
     InstructionVersion(String),
     /// A terminal kept running on a machine: `terminal/<id>`.
@@ -89,6 +91,7 @@ impl fmt::Display for Key {
             Key::ToolUpdates => f.write_str("settings/tool-updates"),
             Key::Dictation => f.write_str("settings/dictation"),
             Key::Voice => f.write_str("settings/voice"),
+            Key::Pi => f.write_str("settings/pi"),
             Key::InstructionVersion(n) => write!(f, "instructions/{n}"),
             Key::Terminal(n) => write!(f, "terminal/{n}"),
             Key::SessionMove(n) => write!(f, "session-move/{n}"),
@@ -148,6 +151,10 @@ impl FromStr for Key {
 
         if s == "settings/voice" {
             return Ok(Key::Voice);
+        }
+
+        if s == "settings/pi" {
+            return Ok(Key::Pi);
         }
 
         let (kind, name) = s.split_once('/').ok_or_else(bad)?;

@@ -61,3 +61,50 @@ fn dictation_settings_preserve_positional_compatibility() {
     );
     assert_eq!(DictationSettings::from_bytes(&bytes).unwrap(), saved);
 }
+
+#[test]
+fn pi_settings_roundtrip_and_check() {
+    let saved = PiSettings {
+        default_provider: Some("anthropic".into()),
+        default_model: Some("sonnet".into()),
+        default_thinking_level: Some("high".into()),
+        default_tools: Some(vec!["read".into(), "+grep".into()]),
+        theme: Some("dark".into()),
+        hide_thinking_block: Some(true),
+        packages: Some(vec![
+            PiPackage {
+                source: "npm:pi-extra".into(),
+                ..Default::default()
+            },
+            PiPackage {
+                source: "git:github.com/a/b".into(),
+                extensions: vec!["-old.ts".into()],
+                ..Default::default()
+            },
+        ]),
+        revision: 1_793_000_000_000,
+    };
+    saved.check().unwrap();
+    assert_eq!(
+        PiSettings::from_bytes(&saved.to_bytes().unwrap()).unwrap(),
+        saved
+    );
+    assert_eq!(
+        PiSettings::from_bytes(&rmp_serde::to_vec(&[(); 0]).unwrap()).unwrap(),
+        PiSettings::default(),
+    );
+    assert!(saved.packages.as_ref().unwrap()[0].is_plain());
+    assert!(!saved.packages.as_ref().unwrap()[1].is_plain());
+
+    let half = PiSettings {
+        default_model: Some("sonnet".into()),
+        ..Default::default()
+    };
+    assert!(half.check().is_err());
+
+    let spaced = PiSettings {
+        theme: Some("two words".into()),
+        ..Default::default()
+    };
+    assert!(spaced.check().is_err());
+}

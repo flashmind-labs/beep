@@ -98,6 +98,8 @@ mod models;
 #[cfg(feature = "host")]
 pub(crate) mod moving;
 #[cfg(feature = "host")]
+pub(crate) mod pi_settings;
+#[cfg(feature = "host")]
 mod pipe;
 #[cfg(feature = "host")]
 mod plans;

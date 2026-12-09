@@ -47,6 +47,18 @@ pub(crate) async fn serve(mut tx: LinkTx, mut rx: LinkRx, caller: Caller) -> Res
     tx.finish().await
 }
 
+/// Saves the pi settings another node offers, on the same terms as its keys.
+async fn answer_import_pi_settings(caller: &Caller, request: &Request) -> Reply {
+    if caller.from.is_none() {
+        return fail("Only another node offers pi settings, an agent cannot.");
+    }
+
+    match &caller.project_tools {
+        Some(projects) => projects.import_pi_settings(request.args.clone()).await,
+        None => fail("Only the Beep desktop saves pi settings."),
+    }
+}
+
 /// Saves the keys another node offers. Only the desktop writes the mesh, and a session of this
 /// node never calls this.
 async fn answer_import_keys(caller: &Caller, request: &Request) -> Reply {
@@ -77,6 +89,10 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
 
     if request.tool == Tool::ImportKeys {
         return answer_import_keys(&caller, &request).await;
+    }
+
+    if request.tool == Tool::ImportPiSettings {
+        return answer_import_pi_settings(&caller, &request).await;
     }
 
     if request.tool == Tool::Projects {

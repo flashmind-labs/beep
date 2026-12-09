@@ -39,6 +39,7 @@ async fn flsh_settings_go_to_the_config_its_home_names() {
             zdr: Some(true),
             ..FlshSettings::default()
         }),
+        ..AgentSettings::default()
     });
     let flsh = settings.configured(&kind("flsh")).unwrap();
     settings.prepare(&flsh).await.unwrap();
@@ -56,6 +57,7 @@ async fn flsh_settings_go_to_the_config_its_home_names() {
             ..HarnessConfig::new("flsh")
         }],
         flsh: None,
+        ..AgentSettings::default()
     });
     let flsh = settings.configured(&kind("flsh")).unwrap();
     settings.prepare(&flsh).await.unwrap();
@@ -75,6 +77,7 @@ fn opencode_starts_with_the_openrouter_routing() {
             zdr: Some(true),
             ..FlshSettings::default()
         }),
+        ..AgentSettings::default()
     });
     let opencode = settings.configured(&kind("opencode")).unwrap();
     let config: serde_json::Value = serde_json::from_str(&opencode.env[OPENCODE_CONFIG]).unwrap();
@@ -100,6 +103,7 @@ fn opencode_starts_with_the_openrouter_routing() {
             }],
             ..FlshSettings::default()
         }),
+        ..AgentSettings::default()
     });
     let opencode = settings.configured(&kind("opencode")).unwrap();
     let config: serde_json::Value = serde_json::from_str(&opencode.env[OPENCODE_CONFIG]).unwrap();

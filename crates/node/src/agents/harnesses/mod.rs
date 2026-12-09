@@ -8,6 +8,7 @@ use super::{
     AgentKind,
     flsh_config::{self, OPENCODE_CONFIG, flsh_dir_of, opencode_config, pi_dir_of},
     kinds::{direct, in_wsl},
+    pi_settings,
 };
 use crate::logs::unix_now;
 use crate::{
@@ -22,7 +23,7 @@ use beep_proto::node::harness::{
     AgentSettings, HARNESSES, HarnessConfig, HarnessDriver, HarnessInfo, HarnessReport, harness,
     parse_version,
 };
-use beep_proto::{AgentSlug, FlshSettings};
+use beep_proto::{AgentSlug, FlshSettings, node::mesh_state::PiSettings};
 use reqwest::Client;
 use std::{
     collections::HashMap,
@@ -60,6 +61,8 @@ struct Saved {
     harnesses: HashMap<String, HarnessConfig>,
     /// flsh's own, written to its config before it starts.
     flsh: Option<FlshSettings>,
+    /// The shared pi settings, merged into pi's `settings.json` before it starts.
+    pi: Option<PiSettings>,
     /// Bumped on every `set`, so cached harness reports re-probe after settings change.
     version: u64,
 }
@@ -85,6 +88,7 @@ impl Settings {
         let mut saved = lock(&self.0);
         saved.harnesses = harnesses;
         saved.flsh = settings.flsh;
+        saved.pi = settings.pi;
         saved.version = saved.version.wrapping_add(1);
     }
 
@@ -100,6 +104,7 @@ impl Settings {
         AgentSettings {
             harnesses,
             flsh: saved.flsh.clone(),
+            pi: saved.pi.clone(),
         }
     }
 
@@ -112,21 +117,39 @@ impl Settings {
         let config_dir = |dir: Option<PathBuf>| {
             dir.with_context(|| format!("{name}'s config folder is not known"))
         };
-        let settings = lock(&self.0).flsh.clone();
+        let (settings, shared) = {
+            let saved = lock(&self.0);
+            (saved.flsh.clone(), saved.pi.clone())
+        };
         let write = if AgentSlug::FLSH == name.as_str() {
             let dir = config_dir(flsh_dir_of(kind))?;
             tokio::task::spawn_blocking(move || flsh_config::apply(&dir, settings.as_ref()))
-        } else if AgentSlug::PI == name.as_str()
-            && let Some(settings) = settings
-        {
-            let dir = config_dir(pi_dir_of(kind))?;
-            let openrouter_models = if flsh_config::pi::has_vendor_wildcards(&settings) {
-                flsh_config::pi::list_openrouter_models(kind).await
-            } else {
-                Some(Vec::new())
+        } else if AgentSlug::PI == name.as_str() {
+            let dir = match pi_dir_of(kind) {
+                Some(dir) => dir,
+                None if settings.is_none() => return Ok(()),
+                None => config_dir(None)?,
+            };
+            let routing = match settings {
+                Some(settings) if flsh_config::pi::has_vendor_wildcards(&settings) => Some((
+                    settings,
+                    flsh_config::pi::list_openrouter_models(kind).await,
+                )),
+                Some(settings) => Some((settings, Some(Vec::new()))),
+                None => None,
             };
             tokio::task::spawn_blocking(move || {
-                flsh_config::pi::apply(&dir, &settings, openrouter_models.as_deref())
+                // The shared settings are not worth a pi that does not start.
+                if let Err(e) = pi_settings::reconcile(&dir, shared.as_ref()) {
+                    log::warn!("pi's shared settings were not written: {e:#}");
+                }
+
+                match routing {
+                    Some((settings, models)) => {
+                        flsh_config::pi::apply(&dir, &settings, models.as_deref())
+                    }
+                    None => Ok(()),
+                }
             })
         } else {
             return Ok(());

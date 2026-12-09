@@ -34,7 +34,7 @@ const MAX_CONFIG: u64 = 1024 * 1024;
 
 /// One write at a time, so two flsh sessions starting together do not
 /// lose each other's record of what Beep owns.
-static WRITING: Mutex<()> = Mutex::new(());
+pub(in crate::agents) static WRITING: Mutex<()> = Mutex::new(());
 
 /// The keys of `[openrouter.routing]` Beep sets.
 #[derive(
@@ -313,7 +313,7 @@ fn existing<'a>(root: &'a mut dyn TableLike, path: &[&str]) -> Option<&'a mut dy
 }
 
 /// The file at `path`, empty when there is none.
-fn read_capped(path: &Path) -> Result<String> {
+pub(in crate::agents) fn read_capped(path: &Path) -> Result<String> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
@@ -332,7 +332,7 @@ fn read_capped(path: &Path) -> Result<String> {
 
 /// What Beep set last time. A record that does not read counts as none:
 /// Beep then leaves every key it does not set now as it is.
-fn read_owned<T: Default + DeserializeOwned>(path: &Path) -> T {
+pub(in crate::agents) fn read_owned<T: Default + DeserializeOwned>(path: &Path) -> T {
     let ignored = |e: &dyn Display| {
         log::warn!(
             "agent settings record not read; path={} error={e}",
@@ -346,6 +346,30 @@ fn read_owned<T: Default + DeserializeOwned>(path: &Path) -> T {
         Err(e) => return ignored(&e),
     };
     serde_json::from_slice(&text).unwrap_or_else(|e| ignored(&e))
+}
+
+/// What Beep wrote last time, or `None` when it wrote none or the record does not read.
+pub(in crate::agents) fn read_owned_option<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let text = match fs::read(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            log::warn!(
+                "agent settings record not read; path={} error={e}",
+                path.display()
+            );
+            return None;
+        }
+    };
+
+    serde_json::from_slice(&text)
+        .map_err(|e| {
+            log::warn!(
+                "agent settings record not read; path={} error={e}",
+                path.display()
+            )
+        })
+        .ok()
 }
 
 /// The variable OpenCode reads a config from, laid over its own files.

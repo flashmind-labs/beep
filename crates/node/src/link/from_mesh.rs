@@ -22,7 +22,7 @@ use beep_proto::{
     node::{
         MachineCredentials,
         harness::{AgentSettings, HarnessConfig},
-        mesh_state::{ProjectRecord, SavedVersion, StateValue, SyncSpec},
+        mesh_state::{PiSettings, ProjectRecord, SavedVersion, StateValue, SyncSpec},
         sync::{Project, ignored_project},
     },
 };
@@ -105,6 +105,8 @@ async fn set(own: Own, link: TeamLink, active: Mesh, offers: Offers) {
         offers.agents.events.clone(),
     );
     let keys = crate::upkeep::shared_keys::follow(active.clone(), offers.project_tools.clone());
+    let pi_settings =
+        crate::upkeep::pi_settings::follow(active.clone(), offers.project_tools.clone());
     let team = crate::team::link::home_io::follow(active.clone(), link.clone());
     let gateway = crate::team::gateway::run(
         active.clone(),
@@ -399,6 +401,9 @@ fn settings(mesh: &Mesh) -> AgentSettings {
     AgentSettings {
         harnesses: harnesses_for(&mesh.me().to_string(), named),
         flsh,
+        pi: mesh
+            .get(&Key::Pi)
+            .and_then(|bytes| PiSettings::from_bytes(&bytes).ok()),
     }
 }
 

@@ -3236,6 +3236,56 @@ async fn skill_sync_is_off_by_default_and_shared_between_desktops() {
 }
 
 #[tokio::test]
+async fn pi_settings_seed_once_and_save_only_from_the_current_record() {
+    use beep_proto::node::mesh_state::PiSettings;
+
+    let studio = create("Studio").await;
+    let laptop = join(&studio, DeviceKind::Desktop, "Laptop").await;
+    let a = desk(&studio, &[]).await;
+    let b = desk(&laptop, &[]).await;
+    assert_eq!(a.pi(), None);
+
+    let theme = |name: &str, revision: u64| PiSettings {
+        theme: Some(name.into()),
+        revision,
+        ..PiSettings::default()
+    };
+
+    // A seed writes with a revision.
+    let seeded = a.save_pi(theme("dark", 0)).await.expect("seeds");
+    assert!(seeded.revision > 0);
+    until(&laptop.mesh, |mesh| mesh.get(&Key::Pi).is_some()).await;
+
+    // A second seed from a desktop that saw no record loses.
+    assert!(matches!(
+        b.save_pi(theme("light", 0)).await,
+        Err(FleetError::Conflict(_))
+    ));
+    assert_eq!(b.pi().and_then(|pi| pi.theme).as_deref(), Some("dark"));
+
+    // A save on the current revision wins and bumps it.
+    let saved = b
+        .save_pi(theme("light", seeded.revision))
+        .await
+        .expect("saves");
+    assert!(saved.revision > seeded.revision);
+
+    // A save on the old revision is refused.
+    assert!(matches!(
+        a.save_pi(theme("dark", seeded.revision)).await,
+        Err(FleetError::Conflict(_))
+    ));
+    assert_eq!(b.pi(), Some(saved));
+
+    // A half-set model is refused.
+    let half = PiSettings {
+        default_model: Some("m".into()),
+        ..PiSettings::default()
+    };
+    assert!(b.save_pi(half).await.is_err());
+}
+
+#[tokio::test]
 async fn project_syncthing_choice_reaches_a_machine_that_joins_later() {
     use beep_proto::node::mesh_state::ProjectRecord;
     let studio = create("studio").await;

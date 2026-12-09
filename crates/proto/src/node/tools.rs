@@ -130,6 +130,9 @@ pub enum Tool {
     /// A node hands the API keys its coding agents signed in with to a desktop, which saves the
     /// ones the mesh lacks: `ImportKeysArgs`. Between a node and a desktop only.
     ImportKeys,
+    /// A node hands a desktop the pi settings its file holds that the mesh lacks or differs on:
+    /// `ImportPiSettingsArgs`. Between a node and a desktop only.
+    ImportPiSettings,
     /// A tool a newer node calls that this one does not know.
     #[serde(other)]
     Unknown,
@@ -250,6 +253,13 @@ pub struct TeamRosterArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportKeysArgs {
     pub keys: Vec<FoundKey>,
+}
+
+/// `Tool::ImportPiSettings`'s arguments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImportPiSettingsArgs {
+    /// `revision` is the one the node based these on: 0 when it saw no record.
+    pub settings: super::mesh_state::PiSettings,
 }
 
 /// An API key a coding agent on a node is signed in with.

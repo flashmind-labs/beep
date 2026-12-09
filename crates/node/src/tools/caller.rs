@@ -26,6 +26,9 @@ pub trait ProjectTools: Send + Sync {
     /// Saves the API keys a node's coding agents are signed in with, from
     /// `ImportKeysArgs` as JSON text, the ones the mesh lacks.
     fn import_keys(&self, args: String) -> BoxFuture<'_, Reply>;
+    /// Saves the pi settings a node's file holds that the mesh lacks, from `ImportPiSettingsArgs`
+    /// as JSON text. Fails when the mesh's record changed since the node read it.
+    fn import_pi_settings(&self, args: String) -> BoxFuture<'_, Reply>;
 }
 
 /// What the tools read of this node, which `link` builds from what it
