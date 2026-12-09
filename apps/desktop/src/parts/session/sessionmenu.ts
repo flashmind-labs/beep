@@ -79,7 +79,7 @@ function stopAll(s: AgentRow) {
 
 /// Walks `Continue with` in the menu: the harness, its model, then its thinking
 /// level when it has levels. The last pick starts the continued session, which opens.
-function continueSteps(e: MouseEvent, s: AgentRow, open: (s: AgentRow) => void) {
+function continueSteps(e: MouseEvent, s: AgentRow, open: (s: AgentRow) => void, onProject: boolean) {
   const back = (to: () => void): MenuItem[] => [{ label: "Back", icon: "back", on: to }, { kind: "separator" }];
   const start = (agent: string, model: string, effort: string | null) => {
     continuePicks.set(s.id, { agent, model: modelId(knownModels(s.machine_id, agent), model), effort, fast: null });
@@ -93,7 +93,7 @@ function continueSteps(e: MouseEvent, s: AgentRow, open: (s: AgentRow) => void) 
   };
 
   const harnesses = () => openMenu(e, "Continue with", [
-    ...back(() => void sessionMenu(e, s, open)),
+    ...back(() => void sessionMenu(e, s, open, onProject)),
     ...harnessesFor(s).filter(agent => agent !== s.agent).map(agent => ({ label: agentKind(agent).name, chevron: true, on: () => models(agent) })),
   ]);
 
@@ -125,7 +125,7 @@ function continueSteps(e: MouseEvent, s: AgentRow, open: (s: AgentRow) => void) 
 }
 
 /// Opens the menu for `s` where `e` was clicked. `open` is what clicking the row does.
-export async function sessionMenu(e: MouseEvent, s: AgentRow, open: (s: AgentRow) => void) {
+export async function sessionMenu(e: MouseEvent, s: AgentRow, open: (s: AgentRow) => void, onProject = false) {
   e.preventDefault();
   e.stopPropagation();
   const at = where(openOf(s));
@@ -162,13 +162,13 @@ export async function sessionMenu(e: MouseEvent, s: AgentRow, open: (s: AgentRow
       runGroup.push({ label: "Stop all", icon: "stopAll", on: () => stopAll(s) });
     }
     if (canContinueElsewhere(s) && canContinueWith(s)) {
-      runGroup.push({ label: "Continue with", icon: "sync", chevron: true, on: () => continueSteps(e, s, open) });
+      runGroup.push({ label: "Continue with", icon: "sync", chevron: true, on: () => continueSteps(e, s, open, onProject) });
     }
     if (offers.resume) {
       runGroup.push({ label: "Resume", icon: "run", on: () => resumeEndedSession(openOf(s), started => open(started)) });
     }
 
-    const manager = project && !onPhone() ? projectManager(sessions, (state.home?.projects ?? []).filter(p => p.name === project).map(p => ({ machine: p.machine_id, cwd: p.folder }))) : null;
+    const manager = onProject && project && !onPhone() ? projectManager(sessions, (state.home?.projects ?? []).filter(p => p.name === project).map(p => ({ machine: p.machine_id, cwd: p.folder }))) : null;
     if (manager && canGiveToManager(s, manager)) {
       runGroup.push({ label: "Give to manager", icon: "group", on: () => confirmSheet({
         title: "Give this session to the manager?",
@@ -189,7 +189,7 @@ export async function sessionMenu(e: MouseEvent, s: AgentRow, open: (s: AgentRow
       const targets = sessionDestinations(s);
       if (targets.length) workspaceGroup.push({ label: "Move to project", icon: "move", chevron: true, on: () => {
         openMenu(e, "Move to project", [
-          { label: "Back", icon: "back", on: () => void sessionMenu(e, s, open) },
+          { label: "Back", icon: "back", on: () => void sessionMenu(e, s, open, onProject) },
           { kind: "separator" },
           ...targets.map(target => ({ label: target.name, icon: "folder" as const, on: () => confirmSheet({
             title: `Move to ${target.name}?`,

@@ -36,7 +36,7 @@ export function projectCards({ project, url, places, running, past, openTile }: 
     cards.push({ key: runningKey(row), lane, project, color: null, session: true, chat: row, mark: <><RoutineMark machine={row.machine_id} session={row.id}/>{managed.has(runningKey(row)) && <span className="pm-tag">manager</span>}</>, lead: <HarnessIcon agent={row.agent}/>, title: line.title, sub: withoutProject(line.sub, project),
       foot: <RunningStatus row={row} doing/>,
       action: lane === "needs" ? { kind: "run", label: "Answer", primary: true, run: open } : null, dim: false, theirs: false, hint: null, open,
-      menu: event => { void sessionMenu(event, row, session => go("pane", { agent: session })); } });
+      menu: event => { void sessionMenu(event, row, session => go("pane", { agent: session }), true); } });
   }
 
   const detail = fsync.detail(project);

@@ -826,23 +826,26 @@ function toolStep(en: AgentEntry, at: number, turn: number, held: StepRead | und
   return step;
 }
 
-/// A child's report that opens a turn, as a step, read again only when the message or a child's title changes.
-const reportsRead = new WeakMap<AgentEntry, { text: string; turn: number; names: string; step: Step | null }>();
+/// The steps of a prompt's child notes, read again only when the message or a child's title changes: the
+/// sessions given to the manager first, then the reports of the rest.
+const reportsRead = new WeakMap<AgentEntry, { text: string; turn: number; names: string; steps: Step[] }>();
 
-function reportStep(p: AgentPage, t: Turn): Step | null {
+function reportSteps(p: AgentPage, t: Turn): Step[] {
   const en = t.user == null ? null : p.entries[t.user - p.earlier];
-  if (!en || en.kind !== "user" || t.user == null || !en.text.includes("<beep-child")) return null;
+  if (!en || en.kind !== "user" || t.user == null || !en.text.includes("<beep-child")) return [];
   const kids = promptParts(en.text).flatMap(part => part.kind === "child" ? [part] : []);
   const names = kids.map(kid => childRow(sessions, kid.id)?.title || kid.name).join(", ");
   const held = reportsRead.get(en);
-  if (held && held.text === en.text && held.turn === t.key && held.names === names) return held.step;
-  const step: Step | null = !kids.length ? null : { ...BARE, at: t.user, turn: t.key, kind: kids.every(kid => kid.state === "adopted") ? "adopt" : "report", text: names, target: kids.map(kid => kid.id).join(" "), child: { id: kids[0].id, key: "", name: names.split(", ")[0], state: kids[0].state, prompt: "" }, time: en.sent_at ?? null };
-  reportsRead.set(en, { text: en.text, turn: t.key, names, step });
-  return step;
+  if (held && held.text === en.text && held.turn === t.key && held.names === names) return held.steps;
+  const at = t.user;
+  const stepOf = (kind: "adopt" | "report", own: typeof kids): Step[] => !own.length ? [] : [{ ...BARE, at, turn: t.key, kind, text: own.map(kid => childRow(sessions, kid.id)?.title || kid.name).join(", "), target: own.map(kid => kid.id).join(" "), child: { id: own[0].id, key: "", name: childRow(sessions, own[0].id)?.title || own[0].name, state: own[0].state, prompt: "" }, time: en.sent_at ?? null }];
+  const steps = [...stepOf("adopt", kids.filter(kid => kid.state === "adopted")), ...stepOf("report", kids.filter(kid => kid.state !== "adopted"))];
+  reportsRead.set(en, { text: en.text, turn: t.key, names, steps });
+  return steps;
 }
 
 function managerLog(p: AgentPage, turns: Turn[], session: string) {
-  return sessionLog(session, turns.flatMap(t => [reportStep(p, t), ...t.steps.map(at => managerStep(p, at, t.key))].filter((step): step is Step => !!step)));
+  return sessionLog(session, turns.flatMap(t => [...reportSteps(p, t), ...t.steps.map(at => managerStep(p, at, t.key))].filter((step): step is Step => !!step)));
 }
 
 /// The lines last drawn for a session, so a line is new only when a later draw adds it.

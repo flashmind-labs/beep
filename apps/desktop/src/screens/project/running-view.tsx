@@ -15,6 +15,6 @@ export function ProjectRunning({ running }: { running: RunningAgent[] }) {
     const { title, sub } = runningLineAt(row, state.home?.projects || []);
     const moving = moveLabel(row);
     const open = () => go("pane", { agent: row });
-    return <LineRow key={runningKey(row)} dataKey={runningKey(row)} lead={<HarnessIcon agent={row.agent} />} title={title} mark={<RoutineMark machine={row.machine_id} session={row.id}/>} sub={sub} right={<RunningStatus row={row} />} rowTitle={moving?.why || undefined} events={sessionDrag(row)} onOpen={open} onContext={event => void sessionMenu(event, row, selected => go("pane", { agent: selected }))} />;
+    return <LineRow key={runningKey(row)} dataKey={runningKey(row)} lead={<HarnessIcon agent={row.agent} />} title={title} mark={<RoutineMark machine={row.machine_id} session={row.id}/>} sub={sub} right={<RunningStatus row={row} />} rowTitle={moving?.why || undefined} events={sessionDrag(row)} onOpen={open} onContext={event => void sessionMenu(event, row, selected => go("pane", { agent: selected }), true)} />;
   })}</div> : <EmptyPanel text="No agent is working in this project right now." />}</>;
 }

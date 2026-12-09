@@ -14,7 +14,7 @@ import { sessionDrag } from "../../parts/session/drop-overlay.tsx";
 /// them, virtual once there are many. Each opens its agent.
 export function ProjectSessions({ rows, all }: { rows: SessionRow[]; all: boolean }) {
   const open = (row: SessionRow) => go("pane", { agent: { kind: "agent", ...row } });
-  const menu = (event: MouseEvent, row: SessionRow) => void sessionMenu(event, row, selected => go("pane", { agent: selected }));
+  const menu = (event: MouseEvent, row: SessionRow) => void sessionMenu(event, row, selected => go("pane", { agent: selected }), true);
 
   // Keep the selected rendering mode for this mounted list so a refresh cannot
   // replace a focused row when the list crosses the threshold.

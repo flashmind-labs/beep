@@ -186,6 +186,8 @@ export function activityLog(steps: readonly Step[]): ActivityLog {
       endPhase();
       const kid = step.child;
       push(make(step, [], `${kid?.name ?? "An agent"} reported`, kid ? [{ kind: "child", id: kid.id, key: kid.key, name: kid.name }] : [], 0, false, `report:${step.at}`), [step.at]);
+      // A lane joins here, not on an adoption line that shares the prompt.
+      itemAt.set(step.at, items.length - 1);
       return;
     }
 

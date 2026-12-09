@@ -194,3 +194,18 @@ test("a session given to the manager and never reported stays open, and the note
   assert.equal(log.items.at(-1)!.slots.find(s => s.col === 1)?.bot, true);
   assert.equal(log.items[0].slots.find(s => s.col === 1)?.curve, "fork");
 });
+
+test("a prompt holding an adopted note and a report forks the lane, then reports", () => {
+  const at = 40;
+  const other = { id: "d4e5f6@box", key: "k2", name: "Tester", state: "finished", prompt: "" };
+  const log = activityLog([
+    step({ at: 10, kind: "beep", child: { ...kid(), id: "d4e5f6@box", name: "Tester" } }),
+    step({ at, turn: 3, kind: "adopt", text: "Drafter", target: "a1b2c3@box", child: { ...kid("adopted"), prompt: "" } }),
+    step({ at, turn: 3, kind: "report", text: "Tester", target: "d4e5f6@box", child: other }),
+  ]);
+  const ids = (log.items as Line[]).map(i => i.id);
+  assert.deepEqual(ids.slice(-2), [`adopt:${at}`, `report:${at}`]);
+  // The started lane joins on the report line, the adopted one forks at its own.
+  assert.equal(log.items.at(-1)!.slots.find(s => s.col === 1)?.curve, "join");
+  assert.equal(log.items.at(-2)!.slots.some(s => s.curve === "fork"), true);
+});

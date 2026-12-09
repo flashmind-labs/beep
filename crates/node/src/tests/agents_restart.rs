@@ -1033,3 +1033,50 @@ async fn a_session_given_to_a_manager_keeps_its_parent_over_a_restart() {
     drop(keeping);
     agents.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_session_that_already_asks_when_given_tells_its_manager_it_waits() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let log = dir.path().join("log");
+    let kind = adapter(&log);
+    let agents = Agents::new(Parts {
+        kinds: vec![kind.clone()],
+        ..Parts::default()
+    });
+    let cwd = dir.path().to_string_lossy().into_owned();
+    // The adapter names every session `held-1`: the manager names its own.
+    let mut second = kind.clone();
+    second.args[1] = second.args[1].replace("held-1", "held-2");
+    let manager = agents
+        .starter
+        .start(&second, Some(&cwd), begin("hello"))
+        .await
+        .expect("the manager starts");
+    until(&mut manager.live.clone(), |live| live.info.turns == 1).await;
+    let asking = agents
+        .starter
+        .start(&kind, Some(&cwd), begin("first"))
+        .await
+        .expect("the session starts");
+    until(&mut asking.live.clone(), |live| {
+        live.status() == Status::Asking
+    })
+    .await;
+
+    agents
+        .family
+        .adopt(&manager.id, &asking.id, None)
+        .await
+        .expect("the session is given");
+    timeout(Duration::from_secs(20), async {
+        while !std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("state=\\\"asking\\\"")
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the manager is told it waits on the user");
+    agents.shutdown().await;
+}

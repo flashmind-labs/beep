@@ -197,9 +197,8 @@ async fn follow(child: Child, to: To, membership: Membership, since: Since) {
     } = child;
     let (mut turns, mut asking) = match since {
         Since::Start => (0, false),
-        Since::Now => watched::read(&live, |now| {
-            (now.info.turns, now.status() == Status::Asking)
-        }),
+        // A session already asking tells its parent so.
+        Since::Now => (watched::read(&live, |now| now.info.turns), false),
     };
     // Whether the child looked settled to its parent, which a parent on
     // another machine waits on; one settling at the first look is not news.

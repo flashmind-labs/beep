@@ -42,3 +42,12 @@ test("a project with no running manager offers no item", async ({ page }) => {
   await expect(page.getByRole("menuitem", { name: "Close session" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Give to manager" })).toHaveCount(0);
 });
+
+test("Home's session menu does not offer the item", async ({ page }) => {
+  const rows = [manager, loose];
+  const home = { machines: [], projects: [project], running: rows.map(row => ({ ...row, kind: "agent" })), needs_you: [] };
+  await openDesktop(page, false, { center_home: home, agent_sessions: rows, project_sessions: rows });
+  await page.locator(".bd-card").filter({ hasText: "Loose work" }).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Close session" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Give to manager" })).toHaveCount(0);
+});

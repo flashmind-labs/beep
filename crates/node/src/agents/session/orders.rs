@@ -128,10 +128,10 @@ impl Actor {
             Command::SetParent(link) => {
                 let mut taken = false;
                 self.live.send_if_modified(|live| {
-                    taken = live.info.parent.is_none();
+                    taken = link.is_none() || live.info.parent.is_none();
 
                     if taken {
-                        live.info.parent = Some(link);
+                        live.info.parent = link;
                     }
                     taken
                 });

@@ -144,7 +144,7 @@ const RailLiveRow = memo(function RailLiveRow({ session, current }: { session: R
     sub: <><PersonaTag persona={session.persona} />{workLine(session)}</>,
     right: <><RunningStatus row={session} /><LineCounts changes={session.changes} /></>,
     open: () => go("pane", { agent: session }),
-    menu: event => void sessionMenu(event, session, picked => go("pane", { agent: picked })),
+    menu: event => void sessionMenu(event, session, picked => go("pane", { agent: picked }), true),
   }} />;
 }, (prev, next) => {
   if (prev.current !== next.current) return false;
@@ -161,7 +161,7 @@ const RailPastRow = memo(function RailPastRow({ session, current }: { session: A
     sub: <PersonaTag persona={session.persona} />,
     right: formatAgo(session.last_activity, "short"),
     open: () => go("pane", { agent: session }),
-    menu: event => void sessionMenu(event, session, picked => go("pane", { agent: picked })),
+    menu: event => void sessionMenu(event, session, picked => go("pane", { agent: picked }), true),
   }} />;
 }, (prev, next) => {
   if (prev.current !== next.current) return false;

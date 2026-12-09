@@ -2248,10 +2248,12 @@ async fn a_session_that_cannot_be_a_child_is_refused_and_keeps_no_parent() {
     let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
     let family = &rig.agents.family;
 
-    // One with a parent, here the manager's own child.
+    // One with a parent, another session's child; the manager's own is already its.
     let child = child_of(&rig.agents, &manager, "kid", "work", rig.dir.path()).await;
-    let refused = family.adopt(&manager.id, &child.id, None).await;
+    let theirs = child_of(&rig.agents, &other, "kid", "work", rig.dir.path()).await;
+    let refused = family.adopt(&manager.id, &theirs.id, None).await;
     assert!(refused.unwrap_err().contains("already has a parent"));
+    assert!(family.adopt(&manager.id, &child.id, None).await.is_ok());
     // The manager itself, and the root the manager runs under.
     let refused = family.adopt(&manager.id, &manager.id, None).await;
     assert!(refused.unwrap_err().contains("cannot be given"));
@@ -2390,7 +2392,113 @@ async fn another_machines_manager_gives_a_session_here_a_parent_only_as_itself()
         serde_json::from_str(&text).expect("a child view");
     assert_eq!(view.id, session.link_name().to_string());
     assert_eq!(session.info().parent, Some(link.clone()));
-    // A session with a parent is not taken again.
-    assert!(refused(adopt("p1", &session.id, &link).await).contains("already has a parent"));
+    // Asked again, it is the same; a session with another parent is not taken.
+    assert!(matches!(
+        adopt("p1", &session.id, &link).await,
+        Reply::Done { failed: false, .. }
+    ));
+    let other = ParentLink {
+        session: "p2".into(),
+        ..link.clone()
+    };
+    assert!(refused(adopt("p2", &session.id, &other).await).contains("already has a parent"));
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_given_session_whose_answer_was_lost_is_found_when_it_asks_for_its_parent() {
+    let rig = Rig::new();
+    let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let who = rig.agents.family.who_of(&manager);
+    let far = SecretKeyFor::id();
+    // The order went out and no answer came: the child is still expected.
+    rig.agents
+        .links
+        .adopt_remote(&manager, RemoteKid::expected(&who.session, far, "box"));
+    let (session, other): (SessionId, SessionId) = ("s1".into(), "s2".into());
+    assert!(
+        rig.agents
+            .family
+            .keeps_child(far, &who.session, &session, &session)
+    );
+    let kids = rig.agents.links.remote_kids(&who.session);
+    assert_eq!(kids.len(), 1);
+    assert_eq!(kids[0].id, session);
+    // A second one is not that one: it keeps nothing it was not given.
+    assert!(
+        !rig.agents
+            .family
+            .keeps_child(far, &who.session, &other, &other)
+    );
+    assert!(
+        rig.agents
+            .family
+            .keeps_child(far, &who.session, &session, &session)
+    );
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn taking_a_session_in_again_changes_nothing() {
+    let rig = Rig::new();
+    let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    let who = rig.agents.family.who_of(&manager);
+    let link = rig.agents.family.link_for(&manager, &who).expect("a link");
+    rig.agents
+        .family
+        .take_in(&other, link.clone())
+        .await
+        .expect("taken in");
+    rig.agents
+        .family
+        .take_in(&other, link.clone())
+        .await
+        .expect("taken in again");
+    assert_eq!(other.info().parent, Some(link));
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_session_with_agents_of_its_own_is_not_given() {
+    let rig = Rig::new();
+    let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let busy = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    let _kid = child_of(&rig.agents, &busy, "kid", "work", rig.dir.path()).await;
+    let refused = rig.agents.family.adopt(&manager.id, &busy.id, None).await;
+    assert!(refused.unwrap_err().contains("give it once they finish"));
+    assert!(busy.info().parent.is_none());
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_manager_that_ended_meanwhile_leaves_the_session_running_and_alone() {
+    let rig = Rig::new();
+    let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    let who = rig.agents.family.who_of(&manager);
+    let link = rig.agents.family.link_for(&manager, &who).expect("a link");
+    manager.close().await;
+    until(&manager, |live| live.status() == Status::Ended).await;
+    let refused = rig.agents.family.take_in(&other, link).await;
+    assert!(refused.unwrap_err().contains("The manager ended"));
+    assert!(other.info().parent.is_none());
+    assert_ne!(other.info().state.status, Status::Ended);
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_turn_the_user_began_is_the_managers_to_hear_the_end_of_once_given() {
+    let rig = Rig::new();
+    let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    other.set_user_turn(true).await;
+    assert!(watched::read(&other.live, |live| live.user_turn));
+    rig.agents
+        .family
+        .adopt(&manager.id, &other.id, None)
+        .await
+        .expect("the session is given");
+    assert!(!watched::read(&other.live, |live| live.user_turn));
     rig.agents.shutdown().await;
 }

@@ -51,8 +51,9 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(11 * 60);
 /// the parent on every machine and waits for the agent's id.
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a node may take to give a session to a manager: it counts the
-/// agents under the manager on every machine, and asks the session's machine.
-const ADOPT_TIMEOUT: Duration = Duration::from_secs(40);
+/// agents under the manager on every machine, and asks the session's machine
+/// a few times.
+const ADOPT_TIMEOUT: Duration = Duration::from_secs(100);
 
 /// How a read is kept. A view the app follows is served from the live query
 /// that owns it, which the node reads again on every matching change; a read

@@ -186,7 +186,7 @@ export function projectSplit(p: Project, rows: WhereRow[], known: boolean, runni
   const runItems: SplitItem[] = byRecent(running).map(r => ({
     key: `run:${runningKey(r)}`, lead: <HarnessIcon agent={r.agent} />, ...runningLineAt(r, state.home?.projects || []), mark: <RoutineMark machine={r.machine_id} session={r.id}/>,
     right: <RunningStatus row={r} />, open: () => go("pane", { agent: r }), chat: r,
-    menu: e => void sessionMenu(e, r, s => go("pane", { agent: s })),
+    menu: e => void sessionMenu(e, r, s => go("pane", { agent: s }), true),
   }));
   if (runItems.length) top.push({ key: "running", title: "Running", sub: String(runItems.length), detail: () => [viewPart("running", agentsSection(running))] });
   // A phone neither invites nor joins: its board shows the team's cards alone.

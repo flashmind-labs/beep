@@ -14,7 +14,16 @@ use beep_proto::SessionId;
 use beep_proto::node::agent::{ParentLink, Status};
 use beep_proto::watched;
 use iroh::EndpointId;
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+/// How often, and after how long a pause that grows, an adoption is sent when
+/// the machine does not answer. All of it ends well before an expected child
+/// stops counting.
+const ADOPT_TRIES: u32 = 3;
+const ADOPT_PAUSE: Duration = Duration::from_secs(5);
 
 impl Family {
     /// Makes `session`, which runs on `machine` (here when `None`), a child
@@ -100,7 +109,27 @@ impl Family {
             parent: link,
         };
 
-        match peer::adopt_on(&mesh, name, machine, &order).await {
+        // An answer that does not come leaves it unknown whether the session was
+        // taken in. It is asked again (taking in twice is the same as once), and
+        // the child stays expected meanwhile: the session, if it was taken in, asks
+        // its parent and is found.
+        let answer = Mutex::new(Answer::Silent("not tried".to_owned()));
+        let _ = peer::retrying(ADOPT_TRIES, ADOPT_PAUSE, || async {
+            let heard = peer::adopt_on(&mesh, name, machine, &order).await;
+            let silent = match &heard {
+                Answer::Silent(why) => Err(why.clone()),
+                _ => Ok(()),
+            };
+            *crate::lock(&answer) = heard;
+
+            silent
+        })
+        .await;
+
+        match answer
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
             Answer::Text(text) => {
                 let view = parse_view(&machine.name, &text)?.named(&machine.name);
                 self.links.settle_remote(
@@ -140,16 +169,21 @@ impl Family {
     ) -> Result<(), String> {
         let info = child.info();
 
+        // Asked again after an answer was lost: it is done.
+        if info
+            .parent
+            .as_ref()
+            .is_some_and(|own| own.machine == link.machine && own.session == link.session)
+        {
+            return Ok(());
+        }
+
         if child.reviewer || info.state.status == Status::Ended {
             return Err("Only a running session can be given to a manager.".to_owned());
         }
 
         if info.parent.is_some() {
             return Err("It already has a parent.".to_owned());
-        }
-
-        if link.depth == 0 || link.depth > MAX_DEPTH {
-            return Err(too_deep());
         }
 
         // A session cannot be below itself: the root is the only parentless
@@ -160,14 +194,36 @@ impl Family {
             return Err("A manager cannot be given the session it runs under.".to_owned());
         }
 
+        if self.children_count(&self.who_of(child)) > 0 {
+            return Err("It runs its own agents; give it once they finish.".to_owned());
+        }
+
+        if link.depth == 0 || link.depth > MAX_DEPTH {
+            return Err(too_deep());
+        }
+
         let root: Root = (link.root_machine, link.root.clone());
         let elsewhere = self.live_elsewhere(&root).await;
         // Held until the child is below its parent, as a start's is.
         let place = self.take_place(&root, elsewhere)?;
-        child.order(Command::SetParent(link.clone())).await?;
+        child.order(Command::SetParent(Some(link.clone()))).await?;
         drop(place);
+        let parent = self.parent_live_of(&link);
 
-        if let Some(live) = self.parent_live_of(&link) {
+        // A manager that ended meanwhile takes nothing: the session goes on alone.
+        if parent
+            .as_ref()
+            .is_some_and(|live| watched::read(live, is_ended))
+        {
+            child.order(Command::SetParent(None)).await?;
+
+            return Err("The manager ended.".to_owned());
+        }
+
+        // Its turn, if one runs, is the manager's to hear the end of.
+        child.set_user_turn(false).await;
+
+        if let Some(live) = parent {
             child.follow(live);
         }
 

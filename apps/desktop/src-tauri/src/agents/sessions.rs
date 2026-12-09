@@ -970,12 +970,12 @@ pub async fn agent_adopt(
     machine: String,
     session: SessionId,
 ) -> Result<()> {
-    let (host, target) = (fleet.member(&machine_id), fleet.member(&machine));
-    let (Some(host), Some(target)) = (host, target) else {
-        return Err(DesktopError::BadRequest(
-            "The session's machine is not in the mesh.".into(),
-        ));
-    };
+    let host = fleet.member(&machine_id).ok_or_else(|| {
+        DesktopError::BadRequest("The manager's machine is not in the mesh.".into())
+    })?;
+    let target = fleet.member(&machine).ok_or_else(|| {
+        DesktopError::BadRequest("The session's machine is not in the mesh.".into())
+    })?;
     let client = tokio::time::timeout(std::time::Duration::from_secs(3), fleet.client(host))
         .await
         .map_err(|_| {

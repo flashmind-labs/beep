@@ -72,8 +72,10 @@ impl Links {
         self.mesh().map(|mesh| mesh.me())
     }
 
-    /// Whether `kid` is one `parent` keeps on `machine`: by the id its machine
-    /// lists it under or the one it had when it started.
+    /// Whether `parent` keeps the child that goes by `id` (or `key`) on `machine`: by
+    /// the id its machine lists it under or the one it had when it started. A child
+    /// not listed that asks while one is expected from its machine is that one: its
+    /// answer to the start or the adoption may never have come.
     pub(super) fn keeps(
         &self,
         parent: &SessionId,
@@ -81,12 +83,25 @@ impl Links {
         id: &SessionId,
         key: &SessionId,
     ) -> bool {
-        crate::lock(&self.remote).iter().any(|kid| {
-            kid.parent == *parent
-                && kid.machine == machine
-                && kid.counts()
-                && (kid.pending() || kid.id == *id || kid.id == *key)
-        })
+        let mut remote = crate::lock(&self.remote);
+        let mine =
+            |kid: &RemoteKid| kid.parent == *parent && kid.machine == machine && kid.counts();
+
+        if remote
+            .iter()
+            .any(|kid| mine(kid) && (kid.id == *id || kid.id == *key))
+        {
+            return true;
+        }
+
+        let Some(expected) = remote.iter_mut().find(|kid| mine(kid) && kid.pending()) else {
+            return false;
+        };
+        expected.id = id.clone();
+        drop(remote);
+        crate::events::open_changed();
+
+        true
     }
 
     /// The links the open sessions keep over a restart: the remote children
