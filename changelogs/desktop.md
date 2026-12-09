@@ -7,6 +7,22 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.14] - 2026-12-09
+
+### Added
+
+- Desktop: a session's menu on a project page has "Give to manager" while the project has a running manager. The session, on any machine, becomes the manager's child: the manager hears when it finishes or asks, can message it, and it stops when the manager closes. It then shows the manager tag and a lane in the manager's activity log (#1426).
+
+### Changed
+
+- Desktop: a chat reads as one centered column lined up with the message field, and wide tables run on past it instead of squeezing.
+- Desktop: tables and code blocks in agent replies are lighter: tables keep only row lines and small headers, and code blocks lose their border.
+
+### Fixed
+
+- Desktop: Folding a file in a diff and switching sessions no longer leaves a blank gap below it when you come back.
+- Desktop: Drag a chat from a project's chat column, overview or Running list onto the message box to link it.
+
 ## [0.11.13] - 2026-12-09
 
 ### Added
