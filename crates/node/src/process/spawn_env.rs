@@ -188,12 +188,26 @@ fn is_api_key(name: &str) -> bool {
     ApiKey::VARIANTS.iter().any(|key| key.env_var() == name)
 }
 
-/// Whether the user gave this node an API key of a model provider.
-pub(crate) fn has_api_key() -> bool {
-    read_lock(&SPAWN_ENV)
-        .vars
-        .iter()
-        .any(|var| is_api_key(&var.name))
+/// The providers whose keys pi reads from its environment under the names Beep sets.
+const PI_KEYS: [ApiKey; 7] = [
+    ApiKey::OpenRouter,
+    ApiKey::Anthropic,
+    ApiKey::OpenAi,
+    ApiKey::Gemini,
+    ApiKey::Mistral,
+    ApiKey::Zai,
+    ApiKey::Moonshot,
+];
+
+/// Whether the user gave this node an API key that `agent` (`pi` or `opencode`) reads from its
+/// environment. OpenCode reads `ZHIPU_API_KEY` for Z.ai, not the variable Beep sets.
+pub(crate) fn has_key_for(agent: &str) -> bool {
+    read_lock(&SPAWN_ENV).vars.iter().any(|var| {
+        PI_KEYS
+            .iter()
+            .filter(|key| agent != "opencode" || **key != ApiKey::Zai)
+            .any(|key| key.env_var() == var.name)
+    })
 }
 
 /// The credential named `name` that processes get, if the user gave one.

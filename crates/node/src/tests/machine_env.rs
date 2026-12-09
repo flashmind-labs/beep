@@ -88,18 +88,28 @@ async fn claude_login_respects_the_status_command() {
 async fn a_shared_api_key_signs_in_an_agent_with_no_login_of_its_own() {
     use beep_proto::{SecretText, node::EnvSecret};
 
+    let held = |name: &str| {
+        spawn_env::set_vars(vec![EnvSecret {
+            name: name.into(),
+            value: SecretText::new("sk"),
+        }]);
+    };
     let _env = crate::process::spawn_env::TEST_LOCK.lock().await;
     let signed_out = stored("pi", false);
-    spawn_env::set_vars(vec![EnvSecret {
-        name: "OPENROUTER_API_KEY".into(),
-        value: SecretText::new("sk-or"),
-    }]);
+    held("OPENROUTER_API_KEY");
     let shared = or_shared_key(signed_out.clone());
     let own = or_shared_key(stored("pi", true));
+    // Keys the agent does not read, or reads under another name, do not count.
+    held("MESHY_API_KEY");
+    let unrelated = or_shared_key(signed_out.clone());
+    held("ZAI_API_KEY");
+    let zai_pi = or_shared_key(signed_out);
+    let zai_opencode = or_shared_key(stored("opencode", false));
     spawn_env::set_vars(Vec::new());
-    let none = or_shared_key(signed_out);
 
     assert!(shared.signed_in && shared.shared);
     assert!(own.signed_in && !own.shared);
-    assert!(!none.signed_in && !none.shared);
+    assert!(!unrelated.signed_in && !unrelated.shared);
+    assert!(zai_pi.shared);
+    assert!(!zai_opencode.signed_in);
 }

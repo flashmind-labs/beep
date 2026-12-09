@@ -124,7 +124,7 @@ async fn pi_gets_provider_keys_and_claude_does_not() {
     ]);
     let keyed = Scope::for_agent("pi", None);
     let claude = Scope::for_agent("claude", None);
-    let held = has_api_key();
+    let held = has_key_for("pi");
     let results = (
         has(&keyed, "OPENROUTER_API_KEY"),
         has(&keyed, "UNRELATED"),

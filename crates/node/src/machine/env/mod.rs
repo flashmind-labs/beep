@@ -251,7 +251,7 @@ fn stored(tool: &str, signed_in: bool) -> Login {
 
 /// `login` signed in by the API key the user shared, when it is not signed in itself.
 fn or_shared_key(mut login: Login) -> Login {
-    if !login.signed_in && spawn_env::has_api_key() {
+    if !login.signed_in && spawn_env::has_key_for(&login.tool) {
         login.signed_in = true;
         login.shared = true;
     }
