@@ -248,6 +248,8 @@ pub fn run() {
             agents::flsh_settings::flsh_settings_get,
             agents::flsh_settings::flsh_settings_save,
             agents::flsh_settings::flsh_openrouter_model_providers,
+            agents::pi_settings::pi_settings_get,
+            agents::pi_settings::pi_settings_save,
             agents::harnesses::agent_adapters_install,
             agents::harnesses::agent_harness_update,
             agents::harnesses::agent_harnesses,

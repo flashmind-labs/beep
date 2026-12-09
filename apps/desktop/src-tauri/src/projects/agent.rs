@@ -11,7 +11,7 @@ use beep_fleet::{Desk, ImportJob, Imported, Session};
 use beep_node::tools::{ProjectTools, command_name};
 use beep_proto::{
     ApiKey, CreateProject, FoundPlace, FoundProject, ImportedProject, NewRepository, ProjectFolder,
-    node::tools::{ImportKeysArgs, Reply},
+    node::tools::{ImportKeysArgs, ImportPiSettingsArgs, Reply},
     settings::Settings,
 };
 use futures::{
@@ -152,6 +152,36 @@ impl ProjectTools for Tools {
             }
         })
     }
+
+    fn import_pi_settings(&self, args: String) -> BoxFuture<'_, Reply> {
+        Box::pin(async move {
+            match import_pi_settings(&self.0, &args).await {
+                Ok(text) => Reply::Done {
+                    text,
+                    failed: false,
+                },
+                Err(text) => Reply::Done { text, failed: true },
+            }
+        })
+    }
+}
+
+/// Saves the pi settings a node's file holds that the mesh lacks. A record that changed since the
+/// node read it is refused, so the node offers again on the new one.
+async fn import_pi_settings(app: &AppHandle, args: &str) -> Result<String, String> {
+    let ImportPiSettingsArgs { settings } =
+        serde_json::from_str(args).map_err(|e| format!("The arguments do not fit: {e}"))?;
+    let Some(session) = app.try_state::<Arc<Session>>() else {
+        return Err("The desktop's mesh did not start.".to_owned());
+    };
+    desk(&session)
+        .await
+        .map_err(|e| e.to_string())?
+        .save_pi(settings)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok("Saved pi's settings.".to_owned())
 }
 
 /// Saves the keys a node's coding agents are signed in with, which the mesh lacks.

@@ -21,6 +21,7 @@ pub(crate) mod media;
 pub(crate) mod moving;
 pub(crate) mod outbox;
 pub(crate) mod overlay;
+pub(crate) mod pi_settings;
 pub(crate) mod processes;
 pub(crate) mod review;
 pub(crate) mod sessions;

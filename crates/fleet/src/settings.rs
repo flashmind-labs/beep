@@ -461,7 +461,8 @@ impl Desk {
         settings.check()?;
         let _write = WRITES.lock().await;
         let current = self.pi().map_or(0, |current| current.revision);
-        let changed = || FleetError::Conflict("Changed on another machine.".into());
+        let changed =
+            || FleetError::Conflict("Changed on another machine; your edit was not saved.".into());
         let based_on = settings.revision;
 
         if based_on != current {
