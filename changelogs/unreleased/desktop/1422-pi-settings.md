@@ -1,7 +1,7 @@
 ### Added
 
-- Desktop and phone: Settings > Agents > pi has pi defaults shared by every machine: provider and model, thinking level, tools, theme, hiding thinking blocks and packages. A change on one machine reaches the others, and a save over a newer change from another machine is refused (#1422).
+- Desktop and phone: Settings > Agents > pi has pi defaults shared by every machine: provider and model, thinking level, tools, theme, hiding thinking blocks and packages. Each setting is shared on its own, so a change on one machine reaches the others without overwriting the rest (#1422).
 
 ### Changed
 
-- Desktop: the first machine to save pi's settings sets them for the mesh. A machine paired later takes the mesh's packages in place of its own (#1422).
+- Desktop: the first machine to save a pi setting sets it for the mesh. A machine paired later takes the mesh's value for each setting the mesh holds, and keeps its own for the rest (#1422).
