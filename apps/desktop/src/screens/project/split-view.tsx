@@ -216,7 +216,7 @@ export function RoutinesBox({ project, sessions, openTile }: { project: string; 
 }
 
 function OverviewRow({ item, openTile }: { item: SplitItem; openTile: (key: string) => void }) {
-  return <LineRow lead={item.lead} title={item.title} mark={item.mark} sub={item.sub} right={<>{item.right}{item.tags?.slice(0, 3).map(label => <i className="pj-tag" key={label}>{label}</i>)}</>} onOpen={() => item.open ? item.open() : openTile(item.key)} onContext={item.menu} />;
+  return <LineRow lead={item.lead} title={item.title} mark={item.mark} sub={item.sub} right={<>{item.right}{item.tags?.slice(0, 3).map(label => <i className="pj-tag" key={label}>{label}</i>)}</>} onOpen={() => item.open ? item.open() : openTile(item.key)} onContext={item.menu} events={item.chat ? sessionDrag(item.chat) : undefined} />;
 }
 
 function OverviewBox({ title, count, open, children }: { title: string; count: number | string; open?: () => void; children: ReactNode }) {
