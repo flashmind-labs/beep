@@ -186,3 +186,32 @@ test("a large diff loaded while hidden renders top files on show without scrolli
   expect(state.openHeaderPosition).toBe("sticky");
   if (state.foldedHeaderPosition !== null) expect(state.foldedHeaderPosition).toBe("static");
 });
+
+test("a file folded as its session is left gives its space back on return", async ({ page }) => {
+  const lines = (n: number, at: number) => Array.from({ length: n }, (_, i) => ({ k: i % 3 ? " " : i % 2 ? "-" : "+", t: `line ${at + i}` }));
+  const file = (path: string, n: number) => ({ path, old_path: null, status: "modified", additions: 23, deletions: 8, left_out: null,
+    hunks: [{ old_start: 1, new_start: 1, old_lines: n, new_lines: n, section: "", lines: lines(n, 1) }] });
+  const work_diff = { root: "/srv/project", base: "main", merge_base: "abc1234", working_tree: true, additions: 1, deletions: 0, more: 0,
+    files: [file("README.md", 40), file("src/b.rs", 12)] };
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await openDesktop(page, true, { work_diff });
+  const open = (id: string) => page.evaluate(id => window.__navigation.open({ agent: {
+    kind: "agent", machine_id: "build-box", machine_name: "build-box", id, agent: "codex", title: id,
+    cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false,
+  } }), id);
+  await open("notice-one");
+  await page.getByRole("tab", { name: "Changes", exact: true }).click();
+  const files = page.locator(".dv-files");
+  const first = files.locator(".dv-file").first(), second = files.locator('.dv-file[data-path="src/b.rs"]');
+  await expect(first.locator(".dv-l").first()).toBeVisible();
+
+  // Folded and left before the fold settles: the kept diff is detached mid-measure.
+  await first.locator(".dv-fh .dv-chev").click();
+  await open("notice-two");
+  await open("notice-one");
+  await expect(first).toHaveClass(/closed/);
+  await expect.poll(async () => {
+    const [a, b] = await Promise.all([first.boundingBox(), second.boundingBox()]);
+    return Math.round((b?.y ?? 0) - ((a?.y ?? 0) + (a?.height ?? 0)));
+  }).toBeLessThan(20);
+});

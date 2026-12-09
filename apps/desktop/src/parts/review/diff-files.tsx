@@ -69,6 +69,8 @@ export const DiffFiles = memo(function DiffFiles({ v }: { v: Viewer }) {
       if (!rect.height) return;
       shownRect = rect;
       report(rect);
+      // Detached while hidden, the drawn files lost their size observers, which their refs do not ask for again.
+      for (const section of v.sections.values()) instance.measureElement(section);
     };
     v.syncViewport = () => {
       const el = instance.scrollElement;
