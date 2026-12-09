@@ -1,11 +1,12 @@
 import { flushSync } from "react-dom";
 import { keepProjectAccount, keepProjectPick, lastProjectPick, type ProjectPick, startAccount } from "../../stores/agents/agentmodels.ts";
 import { pickPopover } from "../session/pick-popover.ts";
-import { reopened } from "../../stores/agents/closing.ts";
+import { reopened, sessionVisible } from "../../stores/agents/closing.ts";
 import type { AgentButtonItem, AgentState, PickButton } from "../review/feedback-view.tsx";
 import { agentLabel } from "../../stores/project/projects-state.ts";
 import { syncRepairPrompt } from "../../stores/project/gitsync-state.ts";
 import type { Picked } from "../session/agentpicker.tsx";
+import { ManagerBar } from "./manager-bar.tsx";
 import { StashBar } from "../session/stash-hints.tsx";
 import { ComposerChoices, type ComposerChoicesState, type ComposerMode, ComposerMachine, ModeSwitch } from "./composer-choices.tsx";
 import { composeMessage } from "../session/compose.tsx";
@@ -26,7 +27,7 @@ import { openMenu } from "../../ui/menu.tsx";
 import { localProjectId } from "../../stores/project/localid.ts";
 import { addHosts, type BarPlace, type BarTarget, barCheckout, barPlace, barPrompt, barReadiness, blockedHosts, forgeOf, nextBarMachine, reviewPrompt, reviewTitled, type SessionTask, sessionIn, type TaskSession, taskSession, taskTitle, targetCheckout, targetFolders, targetPlan } from "../../stores/project/projectbar.ts";
 import { drawStartPicker, isMachineSwitchKey, keepMachine, lastMachine, loadProjectBranches, openAgents, openMachines, recordStartedSession, startAssistant } from "../session/agentnew.tsx";
-import { projectManager, TASK_WORDS } from "../../stores/agents/assistant-state.ts";
+import { assistantHost, managerAgents, managerStarting, type Place, projectManager, resolveAssistant, TASK_WORDS } from "../../stores/agents/assistant-state.ts";
 import { loadAssistant } from "../../stores/settings/assistant.ts";
 import { sendOnce } from "../../stores/agents/agentsend.ts";
 import { AGENT_ORDER, allowedOf, baseFor, byPreference, type CheckoutPick, DEFAULT_CHECKOUT, harnessFor, keepEffort, knownWorktrees, machineRows, type MachineRow, startPlace } from "../../stores/agents/agentpick.ts";
@@ -38,7 +39,7 @@ import { AG, accountsOf, type AgentHost, ensureAgentHosts, loadAccountNames } fr
 import { agentKind } from "../../stores/agents/agent-kind.ts";
 import { ensureMachines, MACHINES } from "../../stores/machines/machine-store.ts";
 import { S, windowRequests } from "../../stores/bar/core.ts";
-import { ensureSessions, sessions } from "../../stores/agents/sessions.ts";
+import { ensureSessions, sessions, sessionsRead } from "../../stores/agents/sessions.ts";
 import { AGENT_ACTIVE } from "../../stores/agents/sessionmenu-state.ts";
 import { issueBranch, issuePrompt, type DiscussionTopic, type IssueRow, type PullRequestHead, type PullRequestRow } from "./threads.ts";
 import { planStarts, type StartEntry, type StartRow } from "../../stores/project/openlist-state.ts";
@@ -269,6 +270,22 @@ function fitField() {
   c.grow();
 }
 
+/// The project's manager and its running agents, and a key that changes when the bar shows
+/// something else.
+function managerOf(p: { places: readonly Place[] } | null) {
+  const rows = sessions.filter(sessionVisible), running = p ? projectManager(rows, p.places) : null;
+  const agents = running ? managerAgents(rows, running).filter(row => row.status !== "ended") : [];
+  const key = running ? [running, ...agents].map(row => `${row.id}\n${row.status}\n${row.title}\n${row.doing}\n${row.reply_html}`).join("\n\n") : "";
+
+  return { running, agents, key };
+}
+
+/// What the bar last drew of the manager. The sessions are pushed, and the bar follows them.
+let shown = "";
+sessionsRead.add(() => {
+  if (pc.project && barOn(pc.project) && managerOf(barProject()).key !== shown) drawProjectComp(pc.project);
+});
+
 /// Whether a send goes to the project's manager: Manager is picked and no target fills the bar.
 const managing = () => pc.mode === "manager" && !pc.target;
 
@@ -330,13 +347,17 @@ export function drawProjectComp(name: string) {
   }
 
   if (!agent) pc.open = false;
+  const { running, agents, key } = managerOf(p);
+  const starting = managing() && !!running && managerStarting(running);
+  shown = key;
   c.update({
+    above: running ? <ManagerBar manager={running} agents={agents} /> : null,
     placeholder: managing() && readiness.kind === "ready" ? `Describe a goal. The manager splits it into agents in ${name}`
       : c.centered() && readiness.kind === "ready" ? TASK_WORDS.placeholder : barPrompt(name, pc.adding ? { kind: "no checkout" } : readiness),
     project: name,
     harnessDisabled: !agent || pc.starting, open: pc.open ? "pick" : null,
-    sendDisabled: pc.starting || barAttachments().reading || !place || !!pc.adding, busy: pc.starting,
-    notes: readiness.kind === "no agent" ? <NoAgentHelp openAgents={openAgents} openMachines={openMachines} />
+    sendDisabled: pc.starting || barAttachments().reading || !place || !!pc.adding || starting, busy: pc.starting,
+    notes: starting ? <p className="cc-err cc-progress">The manager is starting</p> : readiness.kind === "no agent" ? <NoAgentHelp openAgents={openAgents} openMachines={openMachines} />
       : readiness.kind === "blocked" && !pc.adding ? <BlockedHelp host={readiness.host} open={() => windowRequests.notify({ kind: "machine-settings", id: readiness.host.machine_id })} /> : null,
   });
   drawBarPicker(host, offered);
@@ -609,6 +630,11 @@ async function startFromBar() {
     const { earlier } = t;
     return continueInBar(earlier, text, (prompt, images) => steerReview(t.task.number, earlier, prompt, images));
   }
+  const running = managing() ? projectManager(sessions, p.places) : null;
+  // A manager its machine has not named takes no message yet.
+  if (running && managerStarting(running)) return;
+  // Files go where the manager works, which may be another machine than the bar's.
+  const at = running ? { machine_id: running.machine_id, cwd: running.cwd } : place;
   const { agent } = barHarness(place);
   c.update({ error: "" });
   pc.starting = true;
@@ -616,12 +642,11 @@ async function startFromBar() {
   projectChanged.notify();
 
   try {
-    const prompt = await barAttachments().files.prompt(text, place.machine_id, place.cwd);
+    const prompt = await barAttachments().files.prompt(text, at.machine_id, at.cwd);
     if (barAttachments().files.pending.length) c.update({ progress: "Starting the agent…" });
     const images = barAttachments().images.map(({ name, mime, data }) => ({ name, mime, data }));
-    const running = managing() ? projectManager(sessions, p.places) : null;
-    if (running) await tellManager(running, prompt);
-    const session = running ?? (managing() ? await startManager(p.name, place, prompt, images) : await startSession(p.name, place, { ...pc.picked, agent }, prompt, images, t, pc.checkout));
+    if (running) await tellManager(running, prompt, images);
+    const session = running ?? (managing() ? await startManager(p.name, p.places, place, prompt, images) : await startSession(p.name, place, { ...pc.picked, agent }, prompt, images, t, pc.checkout));
     c.setText("");
     barAttachments().clear();
     pc.target = null;
@@ -637,18 +662,24 @@ async function startFromBar() {
 
 type Image = { name: string; mime: string; data: string };
 
-/// Starts the assistant as the project's manager in its folder on `place`'s machine.
-async function startManager(name: string, place: BarPlace, prompt: string, images: Image[]) {
-  const pick = await loadAssistant();
-  const started = await startAssistant(prompt, pick, AG.hosts ?? [], place.machine_id, images, place.cwd);
-  keepMachine(name, place.machine_id);
+/// Starts the assistant as the project's manager, in the project's folder on a machine that runs
+/// the assistant and offers its harness; the bar's machine when it does.
+async function startManager(name: string, places: readonly Place[], place: BarPlace, prompt: string, images: Image[]) {
+  const pick = await loadAssistant(), hosts = AG.hosts ?? [];
+  const { agent } = resolveAssistant(pick, hosts);
+  const host = agent ? assistantHost(hosts.filter(h => places.some(there => there.machine === h.machine_id)), place.machine_id, agent) : null;
+  const folder = places.find(there => there.machine === host?.machine_id);
+  if (!host || !folder) throw new Error("No machine with this project runs the assistant.");
+
+  const started = await startAssistant(prompt, pick, hosts, host.machine_id, images, folder.cwd);
+  keepMachine(name, host.machine_id);
 
   return started.session;
 }
 
-/// Sends `prompt` to the running manager: it takes it as a new turn, or steers the one under way.
-async function tellManager(manager: AgentSession, prompt: string) {
-  const error = await sendOnce({ machine_id: manager.machine_id, agent: manager.agent, session: manager.id }, { steer: { text: prompt } }, null);
+/// Sends `prompt` and `images` to the running manager: it takes them as a new turn, or steers the one under way.
+async function tellManager(manager: AgentSession, prompt: string, images: Image[]) {
+  const error = await sendOnce({ machine_id: manager.machine_id, agent: manager.agent, session: manager.id }, { steer: { text: prompt, ...(images.length ? { images } : {}) } }, null);
   if (error) throw new Error(error.message);
 }
 

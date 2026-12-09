@@ -8,7 +8,7 @@ import { terminalNote, terminalWhere } from "../../stores/terminals/terminal-lis
 import type { Freshness } from "../../ui/pagecache.ts";
 import type { TileData } from "./board.ts";
 import type { LabelFilter, SplitGroup, SplitItem } from "./split.tsx";
-import { Button, EmptyPanel, LineRow, NO_AUTO, Section, SectionHead, Spinner } from "../../ui/kit.tsx";
+import { Button, EmptyPanel, LineRow, NO_AUTO, Section, SectionHead, Spinner, workLine } from "../../ui/kit.tsx";
 import { HarnessIcon, Icon } from "../../ui/icons.tsx";
 import { ProjectArt } from "../../ui/painted-art.tsx";
 import { SideToggle } from "../../parts/center/side-toggle.tsx";
@@ -185,13 +185,6 @@ const ProjectCard = memo(function ProjectCard({ project, card }: { project: stri
   </div>;
 }, (prev, next) => prev.project === next.project && prev.card.prs === next.card.prs && prev.card.issues === next.card.issues
   && prev.card.actions === next.card.actions && prev.card.failed === next.card.failed && prev.card.machines === next.card.machines);
-
-/// A running row's second line: what it does, else the first line of its last reply, with
-/// its emphasis and code as notifications show them.
-export function workLine(session: RunningAgent) {
-  if (session.doing) return session.doing;
-  return session.reply_html ? <i className="rail-reply nt-md" dangerouslySetInnerHTML={{ __html: session.reply_html }} /> : "";
-}
 
 /// The lines its checkout changed, green and red, as its last turn left them.
 export function LineCounts({ changes }: { changes: RunningAgent["changes"] }) {

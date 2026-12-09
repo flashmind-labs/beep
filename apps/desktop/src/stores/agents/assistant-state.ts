@@ -26,18 +26,29 @@ export function assistantRows(sessions: readonly AgentSession[]): { running: Age
   return { running: listed.filter(s => s.status !== "ended"), ended: listed.filter(s => s.status === "ended") };
 }
 
-/// A project's manager: its newest running assistant session working in one of its folders
-/// (`places`, a machine and folder each).
-export function projectManager(rows: readonly AgentSession[], places: readonly { machine: string; cwd: string }[]): AgentSession | null {
-  const bare = (path: string) => path.replace(/(.)[\\/]+$/, "$1");
-  const held = (row: AgentSession) => places.some(place => place.machine === row.machine_id && bare(place.cwd) === bare(row.cwd));
+/// A machine and a folder on it.
+export interface Place { machine: string; cwd: string }
 
-  return rows.filter(row => isAssistant(row) && row.status !== "ended" && held(row)).sort((a, b) => b.started_at - a.started_at)[0] ?? null;
+/// Whether a session works in exactly one of `places`: a project's folder, not one inside it.
+export function inPlaces(row: Pick<AgentSession, "machine_id" | "cwd">, places: readonly Place[]): boolean {
+  const bare = (path: string) => path.replace(/(.)[\\/]+$/, "$1");
+  return places.some(place => place.machine === row.machine_id && bare(place.cwd) === bare(row.cwd));
 }
 
-/// The agents `manager` started, by their parent link.
+/// A project's manager: its newest running assistant session working in one of its folders.
+/// A start its machine has not named is one only while it starts: a failed one lists as idle.
+export function projectManager(rows: readonly AgentSession[], places: readonly Place[]): AgentSession | null {
+  const live = (row: AgentSession) => row.status !== "ended" && (!row.id.startsWith("start:") || row.status === "starting");
+
+  return rows.filter(row => isAssistant(row) && live(row) && inPlaces(row, places)).sort((a, b) => b.started_at - a.started_at)[0] ?? null;
+}
+
+/// Whether a manager's machine has not named its session yet, so it takes no message.
+export const managerStarting = (manager: Pick<AgentSession, "id">) => manager.id.startsWith("start:");
+
+/// The agents `manager` started, by their parent link, on any machine.
 export function managerAgents(rows: readonly AgentSession[], manager: Pick<AgentSession, "machine_id" | "id">): AgentSession[] {
-  return rows.filter(row => row.machine_id === manager.machine_id && (row.parent?.id === manager.id || (!!row.parent?.key && row.parent.key === manager.id)));
+  return rows.filter(row => row.parent?.machine_id === manager.machine_id && (row.parent.id === manager.id || (!!row.parent.key && row.parent.key === manager.id)));
 }
 
 /// The harnesses the machines whose node runs the assistant offer.

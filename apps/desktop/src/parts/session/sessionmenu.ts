@@ -37,11 +37,11 @@ import { placeOf } from "../../stores/agents/place.ts";
 import { chatOf } from "../../stores/agents/threads-state.ts";
 import { redrawAgentHints } from "./session-head.tsx";
 
-/// Runs `close` for `s`, after asking when it is a manager with agents that still run: they stop
-/// with it.
-export function closeAsking(s: AgentRow, close: () => Promise<unknown>): Promise<unknown> | void {
+/// Runs `close` for `s`, after asking when agents it started still run: they stop with it. Every
+/// close goes through here, whichever row it comes from.
+export async function closeAsking(s: AgentRow, close: () => Promise<unknown>): Promise<unknown> {
   const running = startedRunning(s);
-  if (!s.assistant || !running) return close();
+  if (!running) return close();
   confirmSheet({
     title: `Stop ${plural(running, "running agent", "running agents")}?`,
     text: "The agents it started stop when it closes. Their work stays in their folders.",
@@ -193,7 +193,7 @@ export async function sessionMenu(e: MouseEvent, s: AgentRow, open: (s: AgentRow
 
     const dangerGroup: MenuLine[] = [];
     if (offers.close) {
-      dangerGroup.push({ label: "Close session", icon: "close", warn: true, on: () => void closeAsking(s, () => closeSession(s)) });
+      dangerGroup.push({ label: "Close session", icon: "close", warn: true, on: () => void closeAsking(s, () => closeSession(s)).catch(error => console.warn("close:", error)) });
     }
     if (offers.delete) {
       dangerGroup.push({

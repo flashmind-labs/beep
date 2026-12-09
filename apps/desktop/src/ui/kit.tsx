@@ -277,3 +277,10 @@ export function Group({ title, children }: { title: ReactNode; children: ReactNo
     {rows}
   </>;
 }
+
+/// A running row's second line: what it does, else the first line of its last reply, with
+/// its emphasis and code as notifications show them.
+export function workLine(session: { doing: string | null; reply_html?: string | null }) {
+  if (session.doing) return session.doing;
+  return session.reply_html ? <i className="rail-reply nt-md" dangerouslySetInnerHTML={{ __html: session.reply_html }} /> : "";
+}

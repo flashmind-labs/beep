@@ -902,6 +902,7 @@ fn the_tool_definitions_fit_the_budget() {
     let full = crate::agents::brief::Context {
         harness: Some("flsh".into()),
         machine: Some("workstation".into()),
+        manages: false,
         project: Some("project".into()),
         multi_machine: true,
         rust_or_c: true,

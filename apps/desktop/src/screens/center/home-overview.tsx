@@ -8,7 +8,7 @@ import { agentName, byRecent, projectOf, runningActiveSince, runningKey, running
 import { transcriptKey, transcripts } from "../../stores/agents/transcript-cache-state.ts";
 import { Board, Card, CardRow, type BoardCard } from "./lanes-view.tsx";
 import { LANES, STRETCHES, byLane, endedToday, laneOf, stretchOf } from "../../stores/center/lanes-state.ts";
-import { sessionMenu } from "../../parts/session/sessionmenu.ts";
+import { closeAsking, sessionMenu } from "../../parts/session/sessionmenu.ts";
 import { conflictList, conflictSub } from "../../parts/project/filesync.ts";
 import { fsync } from "../../parts/project/sections.ts";
 import { syncProjects } from "../../parts/project/syncpage.ts";
@@ -28,14 +28,14 @@ import { go, openFromMain } from "../../parts/center/nav.ts";
 import { formatAgo, linkified, reason } from "../../ui/format.ts";
 import { conflicted, invoke, openUrl } from "../../ui/tauri.ts";
 import { machinesReach } from "../../parts/machines/machine-state.ts";
-import { Button, LineRow, NO_AUTO, Section, SectionHead, EmptyPanel, Spinner, WindowMark, onRowKey } from "../../ui/kit.tsx";
+import { Button, LineRow, NO_AUTO, workLine, Section, SectionHead, EmptyPanel, Spinner, WindowMark, onRowKey } from "../../ui/kit.tsx";
 import { useRichHtml } from "../../ui/openui.tsx";
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { Dropdown } from "../../ui/dropdown.tsx";
 import { setHeroCard, withMove } from "../../ui/motion.ts";
 import { dialogOpen } from "../../ui/parts.tsx";
 import { PaintedEmpty } from "../../ui/painted-art.tsx";
-import { LineCounts, RunningStatus, workLine } from "../project/split-view.tsx";
+import { LineCounts, RunningStatus } from "../project/split-view.tsx";
 import { sessions } from "../../stores/agents/sessions.ts";
 import { isAssistant } from "../../stores/agents/assistant-state.ts";
 import { inviteCard, useInvites } from "../project/teamjoin.tsx";
@@ -117,7 +117,7 @@ function runningCards(home: HomeView, assistants: ReadonlySet<string>, grouped: 
     const title = line.title, sub = !grouped ? line.sub : work ? <>{row.machine_name} · {work}</> : row.machine_name;
     const status = runningStatus(row, home, !grouped), lane = laneOf(row.status), project = sessionProject(row, home);
     // A finished turn can be closed from its lane's card, so Ready to review empties.
-    const close = () => { closeSession(row).catch(error => console.warn("close:", error)); };
+    const close = () => { closeAsking(row, () => closeSession(row)).catch(error => console.warn("close:", error)); };
     return { key: runningKey(row), lane, project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, chat: row, mark: <RoutineMark machine={row.machine_id} session={row.id}/>, lead: <HarnessIcon agent={row.agent} />,
       title, sub, foot: status.foot, action: lane === "review" && !grouped ? { kind: "close", run: close } as const : null, dim: status.waiting, theirs: false, hint: status.why,
       open: () => openFromMain({ view: "pane", arg: { agent: row } }, null),
@@ -268,7 +268,7 @@ function Deck({ card, row, done, expanded, toggleExpand, open, step }: { card: B
 
   const close = (event: MouseEvent) => {
     event.stopPropagation();
-    if (row) closeSession(row).catch(error => console.warn("close:", error));
+    if (row) closeAsking(row, () => closeSession(row)).catch(error => console.warn("close:", error));
   };
 
   const sendReply = () => {

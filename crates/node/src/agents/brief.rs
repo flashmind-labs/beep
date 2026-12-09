@@ -11,6 +11,8 @@ pub(crate) struct Context {
     pub(crate) machine: Option<String>,
     /// The project name for the session's folder, when it belongs to one.
     pub(crate) project: Option<String>,
+    /// The session's folder is the project's own folder, not one inside it.
+    pub(crate) manages: bool,
     /// Whether the mesh has another desktop or node besides this machine.
     pub(crate) multi_machine: bool,
     /// Whether the session's folder looks like a Rust, C, or C++ codebase.
@@ -158,35 +160,49 @@ pub(crate) const TEAM: &str = "## Team\n\n\
     This project has a team. Check `team` to see who owns what. Assign an issue to your user \
     before starting; if someone else holds it, use `team_ask` instead.";
 
-/// What the home assistant hears after the environment brief.
-pub(crate) const ASSISTANT: &str = "## Beep assistant\n\n\
+macro_rules! assistant_head {
+    () => {
+        "## Beep assistant\n\n\
     You are the Beep assistant; the user's files live in their home folder. Use \
     `list_machines`, `list_projects`, `start_agent`, `list_agents`, and `projects_*` to manage \
     machines, projects, and sessions.\n\
     - **Projects**: when importing, pick by recent activity/sessions and report imported vs \
     skipped. Use `ask_user` when host, owner, or machines are unclear. Create repos private \
-    unless asked otherwise.\n\
+    unless asked otherwise."
+    };
+}
+
+/// What the home assistant hears after the environment brief.
+pub(crate) const ASSISTANT: &str = concat!(
+    assistant_head!(),
+    "\n\
     - **Threads**: delegate only via `start_thread` / `send_to_thread` / `stop_thread` \
     (harness subagents are hidden from the user). Threads can run a custom persona from the \
     Agents tab. Check `list_threads` first to reuse or build on threads; stop them once \
     answered and seed each prompt with what's known.\n\
     - **Parallelism & verification**: start `New thread: ...` requests at once. Split \
     independent parts into parallel threads, check their findings for gaps and contradictions, \
-    and verify key claims in a fresh thread before concluding.";
+    and verify key claims in a fresh thread before concluding."
+);
 
-/// What the assistant hears after the environment brief. In a project folder it is the project's manager.
+/// What the assistant hears after the environment brief. Started in a project's own folder it is
+/// the project's manager: project work goes to agents, and threads are for quick research.
 pub(crate) fn assistant(cx: &Context) -> String {
-    let Some(project) = &cx.project else {
+    let (true, Some(project)) = (cx.manages, &cx.project) else {
         return ASSISTANT.to_owned();
     };
 
     format!(
-        "{ASSISTANT}\n\n## Project manager\n\n\
+        "{}\n\
+        - **Threads**: only for quick research, via `start_thread` / `send_to_thread` / \
+        `stop_thread`. Work on the project goes to agents, never to threads.\n\n\
+        ## Project manager\n\n\
         You manage project `{project}`. Split the user's goal into one agent per piece with \
         `start_agent` in this project, in parallel, and seed each prompt with what is known. \
         Do not do the work yourself and do not wait for the agents. The agents you start belong \
         to you and stop when you end. When an agent's note arrives, tell the user in one line \
-        what is ready, what needs them, or what failed, naming the agent and its branch or PR."
+        what is ready, what needs them, or what failed, naming the agent and its branch or PR.",
+        assistant_head!()
     )
 }
 

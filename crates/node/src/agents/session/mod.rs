@@ -278,8 +278,13 @@ impl Session {
             .then(dirs::home_dir)
             .flatten()
             .and_then(|home| super::conversation::brief(&home, cwd));
-        let assistant_brief =
-            (assistant && mcp.is_some()).then(|| super::brief::assistant(&context));
+        // Only a session in the project's own folder, not a chat's, manages it.
+        let assistant_brief = (assistant && mcp.is_some()).then(|| {
+            super::brief::assistant(&super::brief::Context {
+                manages: context.manages && own_folder.is_none(),
+                ..context.clone()
+            })
+        });
         let mut standing = [
             environment.as_deref(),
             rule.as_deref(),

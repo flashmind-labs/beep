@@ -64,11 +64,46 @@ test("a running manager shows its bar and agents, and the next message goes to i
   await expect(page.locator("#agshell")).toBeVisible();
 });
 
+test("closing a manager from the project's Running list asks before its agents stop", async ({ page }) => {
+  const project = { name: projectName, url: "https://example.test/example/widget", machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", cloned: true };
+  const home = { machines: [], projects: [project], running: [manager, ...agents].map(row => ({ ...row, kind: "agent" })), needs_you: [] };
+  await openProject(page, { center_home: home, agent_sessions: [manager, ...agents], project_sessions: [manager, ...agents], agent_steer: [] });
+  await page.locator(".pj-strip button").filter({ hasText: "running" }).click();
+  await page.locator("#sec-project-agents .cc-line").filter({ has: page.getByText("Manager", { exact: true }) }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close session" }).click();
+  const sheet = page.getByRole("dialog", { name: "Stop 1 running agent?" });
+  await expect(sheet).toBeVisible();
+  expect(await calls(page, "agent_steer")).toHaveLength(0);
+
+  await sheet.getByRole("button", { name: "Stop and close" }).click();
+  await expect.poll(() => calls(page, "agent_steer")).toEqual([expect.objectContaining({ session: "manager-one", steer: "close" })]);
+});
+
+test("a send while the manager is starting waits for its machine to name it", async ({ page }) => {
+  const start = { ...manager, id: "start:one", status: "starting", doing: "Starting flsh on build-box" };
+  const form = await openProject(page, { agent_sessions: [start], project_sessions: [start], agent_steer: [] });
+  await form.getByRole("button", { name: "Manager", exact: true }).click();
+  await expect(form.getByText("The manager is starting")).toBeVisible();
+  await expect(form.locator('button[type="submit"]')).toBeDisabled();
+
+  const input = form.getByRole("textbox", { name: "Task for a coding agent" });
+  await input.fill("Also add a test");
+  await input.press("Enter");
+  expect(await calls(page, "agent_steer")).toHaveLength(0);
+  expect(await calls(page, "agent_begin")).toHaveLength(0);
+
+  // Its machine names the session: the note goes and the message can be sent.
+  await page.evaluate(row => { window.__navigation.respond("agent_sessions", [row]); window.__navigation.notify("home"); }, { ...manager, doing: null });
+  await expect(form.getByText("The manager is starting")).toHaveCount(0);
+  await input.press("Enter");
+  await expect.poll(() => calls(page, "agent_steer")).toHaveLength(1);
+});
+
 test("a phone shows no manager switch, bar or tag", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openDesktop(page, false, { agent_hosts: [host], assistant_settings_get: settings, agent_sessions: [manager, ...agents], project_sessions: [manager, ...agents] });
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   await expect(page.locator("body")).toHaveClass(/mobile/);
-  await expect(page.locator(".cc-view")).toBeVisible();
+  await expect(page.locator(".cc-view[data-project]")).toBeVisible();
   await expect(page.locator(".pm-mode:visible, .pm-bar:visible, .pm-tag:visible")).toHaveCount(0);
 });

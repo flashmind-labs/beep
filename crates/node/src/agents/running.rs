@@ -220,15 +220,24 @@ impl Starter {
             self.timeline.clone()
         };
         let mesh = self.links.mesh();
+        let project = mesh
+            .as_ref()
+            .and_then(|mesh| projects::of_folder(mesh, &cwd.to_string_lossy(), mesh.me()));
+        let manages = mesh
+            .as_ref()
+            .zip(project.as_deref())
+            .is_some_and(|(mesh, name)| {
+                projects::project_folder(mesh, name, &mesh.me())
+                    .is_some_and(|folder| std::path::Path::new(&folder) == cwd.as_path())
+            });
         let context = super::brief::Context {
             harness: Some(kind.name.clone()),
             machine: mesh
                 .as_ref()
                 .map(|mesh| machine_list::machine_name(Some(mesh)))
                 .filter(|name| !name.is_empty()),
-            project: mesh
-                .as_ref()
-                .and_then(|mesh| projects::of_folder(mesh, &cwd.to_string_lossy(), mesh.me())),
+            project,
+            manages,
             multi_machine: mesh.as_ref().is_some_and(|mesh| !machine_list::alone(mesh)),
             rust_or_c: super::brief::has_native_build(&cwd),
         };

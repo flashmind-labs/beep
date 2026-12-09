@@ -5,10 +5,10 @@ import { go } from "../../parts/center/nav.ts";
 import { Fragment, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { createStore, useStore } from "zustand";
 import { AG, type AgentRow, type AgentSession } from "../../stores/agents/agents-state.ts";
-import { assistantRows } from "../../stores/agents/assistant-state.ts";
+import { assistantRows, inPlaces } from "../../stores/agents/assistant-state.ts";
 import { chatActivity, chatOf, type chatRail, type Thread, type ThreadDetail, threadsByChat } from "../../stores/agents/threads-state.ts";
 import { sessionMenu } from "../../parts/session/sessionmenu.ts";
-import { agentName, projectOf, runningKey } from "../../stores/agents/running-state.ts";
+import { agentName, runningKey } from "../../stores/agents/running-state.ts";
 import { ensureSessions, sessions, sessionsRead } from "../../stores/agents/sessions.ts";
 import { sessionVisible } from "../../stores/agents/closing.ts";
 import { S } from "../../stores/bar/core.ts";
@@ -67,8 +67,9 @@ export function syncAssistantPage() {
   const same = (row: AgentRow) => row.machine_id === id.machine_id && row.id === id.id;
   const rows = [...sessions, lastRow, AG.page?.session ?? null].filter((row): row is AgentRow => !!row && same(row));
   const chat = rows.map(row => chatOf(sessions, row)).find(found => !!found);
-  // A project's manager is shown as the project's session, not as one of the Assistant's chats.
-  const managing = rows.some(row => !!projectOf(row, state.home?.projects ?? []));
+  // A project's manager (a chat in the project's own folder) shows as the project's session, not as one of the Assistant's chats. Its threads and other folders keep the Assistant's.
+  const folders = (state.home?.projects ?? []).map(project => ({ machine: project.machine_id, cwd: project.folder }));
+  const managing = rows.some(row => !!row.assistant && inPlaces({ machine_id: row.machine_id, cwd: row.cwd }, folders));
   const on = !managing && (rows.length ? !!chat : !!shell.getState().assistant);
   show(on, true, runningKey(id));
 }
