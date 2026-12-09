@@ -289,7 +289,7 @@ impl Calls<'_> {
             && let Some(tree) = parent
                 .info()
                 .start_tree
-                .map(|tree| tree.folder)
+                .and_then(|tree| tree.folder)
                 .filter(|folder| Path::new(folder).is_dir())
         {
             start.cwd = Some(tree);

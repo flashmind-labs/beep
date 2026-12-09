@@ -307,3 +307,58 @@ fn a_thread_that_moves_with_its_chat_stays_its_chats() {
         None
     );
 }
+
+#[test]
+fn a_moved_session_keeps_its_start_branch_and_the_worktree_that_moved() {
+    use super::resume::Arrival;
+    use crate::agents::SavedSession;
+    use beep_proto::node::agent::{SessionInfo, StartTree};
+
+    let saved = |folder: &str| SavedSession {
+        info: SessionInfo {
+            id: "held-1".into(),
+            start_tree: Some(StartTree {
+                folder: Some(folder.into()),
+                branch: "piece-2".into(),
+            }),
+            ..SessionInfo::default()
+        },
+        effort: None,
+        fast: None,
+        account: None,
+        named: false,
+    };
+    let me = iroh::SecretKey::generate().public();
+    let id = SessionId::from("held-1");
+    let arrival = |worktrees: Vec<String>| Arrival {
+        id: &id,
+        mode: None,
+        model: None,
+        worktrees,
+        from: iroh::SecretKey::generate().public(),
+        saved: Some(saved("/old/app/.worktrees/piece-2")),
+        chat: false,
+    };
+
+    let moved = arrival(vec!["/new/app/.worktrees/piece-2".into()]);
+    let tree = moved.begin("m".into(), "b".into(), me).start_tree;
+    assert_eq!(
+        tree,
+        Some(StartTree {
+            folder: Some("/new/app/.worktrees/piece-2".into()),
+            branch: "piece-2".into(),
+        })
+    );
+
+    // Not taken along: the branch stays, the old machine's folder goes.
+    let tree = arrival(Vec::new())
+        .begin("m".into(), "b".into(), me)
+        .start_tree;
+    assert_eq!(
+        tree,
+        Some(StartTree {
+            folder: None,
+            branch: "piece-2".into(),
+        })
+    );
+}

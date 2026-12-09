@@ -298,32 +298,28 @@ pub(super) fn make(dir: &Path, plan: &CheckoutPlan, prompt: &str) -> Result<Made
 fn new_worktree(at: &Checkout, base: &str, first: &str) -> Result<Made> {
     let start = start_point(&at.top, base)?;
     let mut tried = 1;
-    // A name taken between the check and the add (or one only git sees)
-    // moves on to the next.
-    let (branch, tree) = loop {
+    // The branch is made first, so one taken since the check moves on to
+    // the next name, and a worktree that fails to add takes back a branch
+    // that is certainly ours.
+    let branch = loop {
         let branch = free_branch(&at.top, Some(&at.root), first, tried)?;
-        let tree = at.root.join(worktree_path(&branch));
-        let path = tree
-            .to_str()
-            .context("the checkout's folder is not UTF-8")?;
-        let added = git(
-            &at.top,
-            &["worktree", "add", "--quiet", "-b", &branch, path, &start],
-        );
 
-        match added {
-            Ok(_) => break (branch, tree),
-            Err(e) if tried < MAX_NAMES && format!("{e:#}").contains("already exists") => {
-                // Git makes the branch before it finds the folder taken; a
-                // branch that was taken is not ours to delete.
-                if !format!("{e:#}").contains("a branch named") {
-                    let _ = git(&at.top, &["branch", "-D", &branch]);
-                }
-                tried += 1;
-            }
-            Err(e) => return Err(e),
+        match git(&at.top, &["branch", "--quiet", &branch, &start]) {
+            Ok(_) => break branch,
+            Err(_) => tried += 1,
         }
     };
+    let tree = at.root.join(worktree_path(&branch));
+    let path = tree
+        .to_str()
+        .context("the checkout's folder is not UTF-8")?;
+
+    if let Err(e) = git(&at.top, &["worktree", "add", "--quiet", path, &branch]) {
+        let _ = git(&at.top, &["branch", "-D", &branch]);
+
+        return Err(e);
+    }
+
     exclude_worktrees(&at.root)?;
     Ok(Made {
         folder: at.inside(tree.clone()),
@@ -667,6 +663,20 @@ pub(crate) mod tests {
         undo(tree.clone(), made.new_branch).await;
 
         assert!(!Path::new(&tree).exists());
+        assert_eq!(run(&work, &["branch", "--list", "piece"]), "");
+    }
+
+    #[test]
+    fn a_worktree_that_cannot_be_added_leaves_no_branch() {
+        let (_dir, work) = repo("noadd");
+        // A file where the folder for worktrees goes.
+        fs::write(work.join(".worktrees"), "x").expect("a file");
+        let plan = CheckoutPlan::NamedWorktree {
+            base: None,
+            branch: "piece".into(),
+        };
+
+        assert!(make(&work, &plan, "go").is_err());
         assert_eq!(run(&work, &["branch", "--list", "piece"]), "");
     }
 

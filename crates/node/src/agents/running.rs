@@ -84,7 +84,10 @@ impl Starter {
             .worktree
             .clone()
             .zip(place.branch)
-            .map(|(folder, branch)| StartTree { folder, branch });
+            .map(|(folder, branch)| StartTree {
+                folder: Some(folder),
+                branch,
+            });
         let started = self.start(kind, place.folder.as_deref(), begin).await;
 
         // A start that failed leaves no worktree or branch behind.

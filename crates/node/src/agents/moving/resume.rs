@@ -150,6 +150,18 @@ impl Arrival<'_> {
         begin.mode = begin.mode.or_else(|| self.mode.clone());
         begin.model = begin.model.or_else(|| self.model.clone());
         begin.worktrees = self.worktrees.clone();
+        // The start plan's worktree is the moved one of the same name, if
+        // it moved; the branch stays either way.
+        if let Some(tree) = &mut begin.start_tree {
+            tree.folder = tree.folder.take().and_then(|folder| {
+                let name = Path::new(&folder).file_name()?.to_owned();
+
+                self.worktrees
+                    .iter()
+                    .find(|moved| Path::new(moved).file_name() == Some(&name))
+                    .cloned()
+            });
+        }
         begin.account = None;
         begin.issue = None;
         begin.note = Some(note);

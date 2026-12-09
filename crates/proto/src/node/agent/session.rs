@@ -225,10 +225,11 @@ pub struct SessionInfo {
 }
 
 /// The worktree a start plan made for a session, and its branch as made
-/// (after any `-2`).
+/// (after any `-2`). The folder is `None` once the session moved to a machine
+/// that did not take the worktree along.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartTree {
-    pub folder: String,
+    pub folder: Option<String>,
     pub branch: String,
 }
 

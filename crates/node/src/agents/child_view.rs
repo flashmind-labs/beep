@@ -88,7 +88,7 @@ impl ChildView {
                 .or_else(|| info.place.as_ref().and_then(|place| place.branch.clone())),
             notes_settles: false,
             issue: info.issue,
-            worktree: tree.map(|tree| tree.folder.clone()),
+            worktree: tree.and_then(|tree| tree.folder.clone()),
         }
     }
 
