@@ -138,7 +138,16 @@ async fn set(own: Own, link: TeamLink, active: Mesh, offers: Offers) {
     );
 
     tokio::join!(
-        follow, moves, runs, skills, libraries, search, team, gateway, keys
+        follow,
+        moves,
+        runs,
+        skills,
+        libraries,
+        search,
+        team,
+        gateway,
+        keys,
+        pi_settings
     );
 }
 

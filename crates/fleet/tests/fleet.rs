@@ -3270,7 +3270,13 @@ async fn pi_settings_seed_once_and_save_only_from_the_current_record() {
         .expect("saves");
     assert!(saved.revision > seeded.revision);
 
-    // A save on the old revision is refused.
+    // A save on the old revision is refused once the new one has arrived.
+    until(&studio.mesh, |mesh| {
+        mesh.get(&Key::Pi)
+            .and_then(|bytes| PiSettings::from_bytes(&bytes).ok())
+            .is_some_and(|pi| pi.revision == saved.revision)
+    })
+    .await;
     assert!(matches!(
         a.save_pi(theme("dark", seeded.revision)).await,
         Err(FleetError::Conflict(_))

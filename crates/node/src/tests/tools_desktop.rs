@@ -38,6 +38,15 @@ impl ProjectTools for Echo {
             }
         })
     }
+
+    fn import_pi_settings(&self, args: String) -> BoxFuture<'_, Reply> {
+        Box::pin(async move {
+            Reply::Done {
+                text: format!("pi {args}"),
+                failed: false,
+            }
+        })
+    }
 }
 
 fn request() -> Request {

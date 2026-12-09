@@ -216,6 +216,15 @@ async fn a_node_gets_a_projects_answer_from_a_desktop_and_a_refusal_otherwise() 
                 }
             })
         }
+
+        fn import_pi_settings(&self, _args: String) -> futures::future::BoxFuture<'_, Reply> {
+            Box::pin(async {
+                Reply::Done {
+                    text: "saved".to_owned(),
+                    failed: false,
+                }
+            })
+        }
     }
 
     let table = Table::Peer(iroh::SecretKey::generate().public());
@@ -272,39 +281,53 @@ async fn imported_keys_are_saved_by_a_desktop_for_a_node_only() {
                 }
             })
         }
+
+        fn import_pi_settings(&self, _args: String) -> futures::future::BoxFuture<'_, Reply> {
+            Box::pin(async {
+                Reply::Done {
+                    text: "saved".to_owned(),
+                    failed: false,
+                }
+            })
+        }
     }
 
-    let request = Request {
-        tool: Tool::ImportKeys,
-        args: r#"{"keys":[]}"#.to_owned(),
-        ..run_on()
-    };
-    let peer = Table::Peer(iroh::SecretKey::generate().public());
-    let desktop = Caller {
-        from: Some(iroh::SecretKey::generate().public()),
-        project_tools: Some(Arc::new(Saves)),
-        ..caller(peer)
-    };
-    let own_agent = Caller {
-        project_tools: Some(Arc::new(Saves)),
-        ..caller(Table::Shared)
-    };
-
-    for (caller, saved) in [
-        (desktop, true),
-        (own_agent, false),
-        (
-            Caller {
-                from: Some(iroh::SecretKey::generate().public()),
-                ..self::caller(peer)
-            },
-            false,
-        ),
+    for (tool, args) in [
+        (Tool::ImportKeys, r#"{"keys":[]}"#),
+        (Tool::ImportPiSettings, r#"{"settings":[]}"#),
     ] {
-        let Reply::Done { text, failed } = answer(request.clone(), caller).await else {
-            panic!("not done");
+        let request = Request {
+            tool,
+            args: args.to_owned(),
+            ..run_on()
         };
-        assert_eq!(!failed, saved, "{text}");
+        let peer = Table::Peer(iroh::SecretKey::generate().public());
+        let desktop = Caller {
+            from: Some(iroh::SecretKey::generate().public()),
+            project_tools: Some(Arc::new(Saves)),
+            ..caller(peer)
+        };
+        let own_agent = Caller {
+            project_tools: Some(Arc::new(Saves)),
+            ..caller(Table::Shared)
+        };
+
+        for (caller, saved) in [
+            (desktop, true),
+            (own_agent, false),
+            (
+                Caller {
+                    from: Some(iroh::SecretKey::generate().public()),
+                    ..self::caller(peer)
+                },
+                false,
+            ),
+        ] {
+            let Reply::Done { text, failed } = answer(request.clone(), caller).await else {
+                panic!("not done");
+            };
+            assert_eq!(!failed, saved, "{text}");
+        }
     }
 }
 
