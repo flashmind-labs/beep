@@ -16,6 +16,18 @@ impl SecretText {
         Self(text.into())
     }
 
+    /// The longest key or token taken.
+    pub const MAX_LEN: usize = 4096;
+
+    /// The secret without surrounding blanks, when it looks like a key or token: not empty, not
+    /// too long and with no blank inside.
+    pub fn token(&self) -> Option<&str> {
+        let text = self.0.trim();
+
+        (!text.is_empty() && text.len() <= Self::MAX_LEN && !text.contains(char::is_whitespace))
+            .then_some(text)
+    }
+
     /// The BLAKE3 hash of the secret in hex, to name it without holding it. It is not reversible
     /// and grants no access.
     pub fn fingerprint(&self) -> String {

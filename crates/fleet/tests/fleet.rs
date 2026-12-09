@@ -1405,6 +1405,45 @@ async fn an_imported_api_key_saves_once_and_a_removed_one_stays_out() {
 }
 
 #[tokio::test]
+async fn a_bad_key_does_not_stop_the_others_and_a_replaced_key_is_not_imported_back() {
+    use beep_fleet::Imported;
+    use beep_proto::ApiKey;
+
+    let f = fleet().await;
+    let studio = desk(&f.studio, &[]).await;
+    let done = studio
+        .import_api_keys(vec![
+            found(ApiKey::OpenRouter, "has a space"),
+            found(ApiKey::Mistral, "mistral-key-1"),
+        ])
+        .await
+        .expect("imports");
+    assert_eq!(
+        done,
+        vec![
+            (ApiKey::OpenRouter, Imported::Refused),
+            (ApiKey::Mistral, Imported::Saved)
+        ]
+    );
+
+    // Pasting another key over the imported one removes the old one for good.
+    studio
+        .save_credential(
+            &Service::ApiKey {
+                provider: ApiKey::Mistral,
+            },
+            &SecretText::new("mistral-key-2"),
+        )
+        .await
+        .expect("saved");
+    let again = studio
+        .import_api_keys(vec![found(ApiKey::Mistral, "mistral-key-1")])
+        .await
+        .expect("imports");
+    assert_eq!(again, vec![(ApiKey::Mistral, Imported::Removed)]);
+}
+
+#[tokio::test]
 async fn a_removed_token_leaves_every_node() {
     let f = fleet().await;
     let api = github().await;

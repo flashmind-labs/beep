@@ -47,14 +47,14 @@ pub enum Imported {
     Kept,
     /// The user removed this key.
     Removed,
+    /// It does not look like a key.
+    Refused,
 }
 
 /// Machines asked about their agents at once.
 const ACCOUNTS_AT_ONCE: usize = 4;
 /// How long one machine has to answer, so an unreachable one does not hold the card.
 const ACCOUNTS_PER_MACHINE: Duration = Duration::from_secs(8);
-/// The longest secret taken.
-const MAX_SECRET: usize = 4096;
 const PREFIX: &str = "credential/";
 
 const GITHUB: &str = "gh";
@@ -113,20 +113,17 @@ fn env(name: &str, secret: &SecretString) -> Value {
 
 /// `secret` trimmed, refused when it does not look like a token.
 fn trimmed(secret: &SecretText) -> Result<SecretString> {
-    let secret = SecretString::from(secret.expose().trim());
-    let text = secret.expose_secret();
-
-    if text.is_empty() {
+    if secret.expose().trim().is_empty() {
         return Err(FleetError::refused("Paste the token or key first."));
     }
 
-    if text.len() > MAX_SECRET || text.chars().any(char::is_whitespace) {
+    let Some(text) = secret.token() else {
         return Err(FleetError::refused(
             "That does not look like a token or key: it has spaces or is too long.",
         ));
-    }
+    };
 
-    Ok(secret)
+    Ok(SecretString::from(text))
 }
 
 impl Desk {
@@ -306,6 +303,13 @@ impl Desk {
             .into_iter()
             .filter(|old| old.service == *service)
         {
+            // A key the new one replaces is not imported back from a node.
+            if let Service::ApiKey { provider } = service
+                && old.secret.expose_secret() != secret.expose_secret()
+            {
+                self.skip_key(*provider, &old.secret).await?;
+            }
+
             self.drop_keys(&old.id).await?;
         }
 
@@ -500,7 +504,10 @@ impl Desk {
             provider, secret, ..
         } in keys
         {
-            let secret = trimmed(&secret)?;
+            let Ok(secret) = trimmed(&secret) else {
+                done.push((provider, Imported::Refused));
+                continue;
+            };
             let fingerprint = SecretText::new(secret.expose_secret()).fingerprint();
             let held = self
                 .saved()
@@ -527,6 +534,17 @@ impl Desk {
         Ok(done)
     }
 
+    /// Records that the user dropped `secret`, so a node's sign-in with it is not imported again.
+    async fn skip_key(&self, provider: ApiKey, secret: &SecretString) -> Result<()> {
+        let skip = CredentialSkip {
+            provider,
+            removed_ms: now_ms(),
+        };
+        let fingerprint = SecretText::new(secret.expose_secret()).fingerprint();
+
+        crate::records::write(&self.mesh, Key::CredentialSkip(fingerprint), Some(&skip)).await
+    }
+
     /// Removes a credential. Removing the default GitHub account leaves none the default, so the
     /// oldest left takes over.
     pub async fn remove_credential(&self, id: &str) -> Result<()> {
@@ -537,14 +555,7 @@ impl Desk {
         };
 
         if let Service::ApiKey { provider } = removed.service {
-            // So a node's sign-in with this key is not imported again.
-            let skip = CredentialSkip {
-                provider,
-                removed_ms: now_ms(),
-            };
-            let fingerprint = SecretText::new(removed.secret.expose_secret()).fingerprint();
-            crate::records::write(&self.mesh, Key::CredentialSkip(fingerprint), Some(&skip))
-                .await?;
+            self.skip_key(provider, &removed.secret).await?;
         }
 
         if removed.github.is_none() {
