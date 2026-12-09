@@ -63,7 +63,7 @@ export const AgentContext = memo(function AgentContext({ row }: { row: ContextRo
   if (row.type === "context") return <details className="dcoderen beepctx"><summary>Beep context</summary><pre>{row.text}</pre></details>;
   if (row.type === "child") {
     const title = sessionMessageTitle(row.name) || "Child session";
-    const state = row.part.state === "asking" ? "Waiting on you" : row.part.state === "closed" ? "Session ended" : row.part.state === "stopped" ? "Stopped" : "Done";
+    const state = row.part.state === "asking" ? "Waiting on you" : row.part.state === "closed" ? "Session ended" : row.part.state === "stopped" ? "Stopped" : row.part.state === "adopted" ? "Given to you" : "Done";
     // The header opens the child's session; its reply stays selectable.
     return <div className="dcoderen kidreply sessioncard" role="group" aria-label={`Reply from ${title}`}><button className="kh" type="button" data-kid={row.part.id} title={`Open ${title}`}>{row.agent ? <HarnessIcon agent={row.agent} className="dapp dcoderav" /> : <SubIcon />}<span className="kt"><span className="kl">{row.project || "Session reply"}</span><b>{title}</b></span><span className="ks" data-state={row.part.state}>{state}</span></button><div className="dcoderen agent md sessionbody" dangerouslySetInnerHTML={{ __html: row.body }} /></div>;
   }

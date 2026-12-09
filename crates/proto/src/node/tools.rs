@@ -133,6 +133,9 @@ pub enum Tool {
     /// A node hands a desktop the shared pi fields its file changed:
     /// `ImportPiSettingsArgs`. Between a node and a desktop only.
     ImportPiSettings,
+    /// A manager's node gives a session of this node a parent: `PeerAdopt`. Between nodes only.
+    /// A node from before reads it as `Unknown` and refuses it.
+    AgentAdopt,
     /// A tool a newer node calls that this one does not know.
     #[serde(other)]
     Unknown,

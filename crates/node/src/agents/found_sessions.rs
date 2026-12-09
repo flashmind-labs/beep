@@ -2,6 +2,7 @@
 
 use super::{
     AgentKind, Begin, SavedSession, Session, claude,
+    family::Since,
     limits::{DEFAULT_FOLDERS, DEFAULT_IN_FOLDERS, MAX_ASKED_FOLDERS, MAX_FOLDERS, MAX_IN_FOLDERS},
     listings::{Listed, Listings},
     live::TAIL_ENTRIES,
@@ -1033,7 +1034,7 @@ impl Starter {
         let mut begin = self.resumed_begin(id, before.unwrap_or_default());
         begin.model = model.or(begin.model);
         let session = self.start(kind, Some(&cwd), begin).await?;
-        self.family.watch_parent(&session);
+        self.family.watch_parent(&session, Since::Start);
 
         let bare_resume = prompt.as_deref().is_none_or(|text| text.trim().is_empty());
         if bare_resume && !held.is_empty() {

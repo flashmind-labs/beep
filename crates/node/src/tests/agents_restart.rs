@@ -987,3 +987,49 @@ async fn a_saved_assistant_chat_still_names_its_folder_to_delete() {
     );
     agents.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_session_given_to_a_manager_keeps_its_parent_over_a_restart() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let kind = adapter(&dir.path().join("log"));
+    let agents = Arc::new(Agents::new(Parts {
+        kinds: vec![kind.clone()],
+        ..Parts::default()
+    }));
+    let keeping = {
+        let (dir, agents) = (dir.path().to_path_buf(), agents.clone());
+        tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+            restart::keep(&dir, &agents).await;
+        }))
+    };
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let mut sessions = Vec::new();
+    // The adapter names every session `held-1`: the second names its own.
+    let mut second = kind.clone();
+    second.args[1] = second.args[1].replace("held-1", "held-2");
+
+    for harness in [&kind, &second] {
+        let session = agents
+            .starter
+            .start(harness, Some(&cwd), begin("hello"))
+            .await
+            .expect("the session starts");
+        let mut live = session.live.clone();
+        until(&mut live, |live| live.info.turns == 1).await;
+        sessions.push(session);
+    }
+
+    let [manager, other] = &sessions[..] else {
+        unreachable!("two sessions");
+    };
+    agents
+        .family
+        .adopt(&manager.id, &other.id, None)
+        .await
+        .expect("the session is given");
+    let noted = note_with(dir.path(), |open| open.parent.is_some()).await;
+    let parent = noted.parent.expect("the note names the parent");
+    assert_eq!(parent.session, manager.link_name());
+    drop(keeping);
+    agents.shutdown().await;
+}

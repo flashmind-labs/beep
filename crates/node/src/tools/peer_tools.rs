@@ -148,6 +148,7 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
             | Tool::AgentParent
             | Tool::AgentCount
             | Tool::AgentNote
+            | Tool::AgentAdopt
     ) {
         return agent_call(request, &caller).await;
     }

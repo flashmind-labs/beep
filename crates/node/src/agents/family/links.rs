@@ -222,6 +222,9 @@ pub(crate) enum NoteState {
     /// and goes in no prompt. A parent's node that does not know it refuses
     /// the note.
     Settled,
+    /// The user gave a running session to its parent. Told by the parent's
+    /// own node, never sent to another.
+    Adopted,
 }
 
 /// What a child's node tells the parent's: JSON in an `AgentNote` call.
@@ -264,6 +267,11 @@ impl ChildNote {
                 "Its session ended.",
             ),
             NoteState::Settled => (format!("[child {id} settled] {}", self.text), ""),
+            NoteState::Adopted => (
+                format!("[child {id} was given to you] {}", self.text),
+                "It tells you when it finishes or asks, and stops when you end. Reply with \
+                 send_to_agent to brief it.",
+            ),
         };
         let body = format!("{}\n{tail}", head.trim_end());
         tags::from_child(id, &self.name, self.state.as_ref(), &body)

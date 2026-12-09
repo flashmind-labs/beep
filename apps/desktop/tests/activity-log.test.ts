@@ -174,3 +174,23 @@ test("the same steps give the same log object, a changed step a new one", () => 
   assert.equal(sessionLog("s", [a, b]), log);
   assert.notEqual(sessionLog("s", [a, step({ target: "pwd" })]), log);
 });
+
+test("a session given to the manager forks a lane that joins on its later report", () => {
+  const log = activityLog([
+    step({ kind: "adopt", text: "Drafter", target: "a1b2c3@box", child: { ...kid("adopted"), prompt: "" } }),
+    step({ turn: 1, target: "ls" }),
+    step({ kind: "report", turn: 2, text: "Drafter", target: "a1b2c3@box", child: kid("idle") }),
+  ]);
+  const [took] = log.items as Line[];
+  assert.equal(took.text, "Took on Drafter");
+  assert.equal(took.agent, true);
+  assert.equal(took.slots.find(s => s.col === 1)?.curve, "fork");
+  assert.equal(log.items.at(-1)!.slots.find(s => s.col === 1)?.curve, "join");
+  assert.equal(log.items.map(i => i.slots.find(s => s.col === 1)?.curve).filter(c => c === "join").length, 1);
+});
+
+test("a session given to the manager and never reported stays open, and the note joins nothing", () => {
+  const log = activityLog([step({ kind: "adopt", target: "a1b2c3@box", child: { ...kid("adopted"), prompt: "" } }), step({ turn: 1, target: "ls" })]);
+  assert.equal(log.items.at(-1)!.slots.find(s => s.col === 1)?.bot, true);
+  assert.equal(log.items[0].slots.find(s => s.col === 1)?.curve, "fork");
+});

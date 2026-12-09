@@ -228,6 +228,7 @@ pub fn run() {
             machines::forwards::machine_forward_port,
             agents::processes::agent_close_external,
             agents::processes::agent_cancel_routine,
+            agents::sessions::agent_adopt,
             agents::moving::session_move,
             agents::moving::chat_move,
             agents::moving::session_move_cancel,

@@ -5,7 +5,7 @@ use super::{
     AgentKind, Begin,
     acp::Prompt,
     checkout,
-    family::{ChildStart, Family},
+    family::{ChildStart, Family, Since},
     moving,
     reopen::{OpenSession, Reopen, SavedSession},
     routines::{Routine, Schedule},
@@ -361,7 +361,7 @@ impl Starter {
                 },
             )
             .await?;
-        self.family.watch_parent(&session);
+        self.family.watch_parent(&session, Since::Start);
 
         if open.device.is_some() {
             session

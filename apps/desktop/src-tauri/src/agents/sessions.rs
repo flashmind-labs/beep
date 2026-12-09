@@ -23,6 +23,7 @@ use crate::{
     markdown,
     projects::known,
 };
+use beep_mesh::machine::sessions::{self, NodeWork};
 use beep_node::tags::own_words;
 use beep_proto::SessionId;
 use beep_proto::node::mesh_state::SessionMove;
@@ -957,6 +958,35 @@ pub(crate) async fn moves(fleet: FleetState<'_>) -> Result<Vec<MoveView>> {
         .into_iter()
         .map(Into::into)
         .collect())
+}
+
+/// Has the node of the running session `manager` on `manager_machine` make
+/// `session`, which runs on `machine`, its child.
+#[tauri::command]
+pub async fn agent_adopt(
+    fleet: Machines<'_>,
+    machine_id: String,
+    manager: SessionId,
+    machine: String,
+    session: SessionId,
+) -> Result<()> {
+    let (host, target) = (fleet.member(&machine_id), fleet.member(&machine));
+    let (Some(host), Some(target)) = (host, target) else {
+        return Err(DesktopError::BadRequest(
+            "The session's machine is not in the mesh.".into(),
+        ));
+    };
+    let client = tokio::time::timeout(std::time::Duration::from_secs(3), fleet.client(host))
+        .await
+        .map_err(|_| {
+            DesktopError::TimedOut(format!("{} did not answer in time.", fleet.name_of(host)))
+        })??;
+    let target = Some(target).filter(|target| *target != host);
+
+    match sessions::adopt_session(&client, &manager, &session, target).await? {
+        NodeWork::Done(()) => Ok(()),
+        NodeWork::Refused(why) => Err(DesktopError::BadRequest(why)),
+    }
 }
 
 #[cfg(test)]

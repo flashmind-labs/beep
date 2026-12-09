@@ -13,6 +13,7 @@ use crate::agents::{
 use crate::peer_stream::over_the_mesh;
 use beep_mesh::Mesh;
 use beep_proto::SessionId;
+use beep_proto::node::agent::ParentLink;
 use beep_proto::node::tools::{Reply, Request, Tool};
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,30 @@ impl PeerCall {
             ..Self::default()
         }
     }
+}
+
+/// What a node from before a tool refuses it with: it reads it as `Unknown`.
+pub(crate) const UNKNOWN_TOOL: &str = "does not serve unknown";
+
+/// What a manager's node sends the machine of the session it is given: JSON
+/// in an `AgentAdopt` call, whose session is the manager's name.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct PeerAdopt {
+    /// The session to adopt, on the machine that gets the call.
+    pub(crate) id: SessionId,
+    pub(crate) parent: ParentLink,
+}
+
+/// Has `machine` make its session `order.id` a child of the manager `parent`.
+pub(crate) async fn adopt_on(
+    mesh: &Mesh,
+    parent: &SessionId,
+    machine: &Machine,
+    order: &PeerAdopt,
+) -> Answer {
+    Call::to_machine(mesh, parent, machine)
+        .ask(Tool::AgentAdopt, order, REMOTE_LIMIT)
+        .await
 }
 
 /// How long a call to a child on another machine may take.

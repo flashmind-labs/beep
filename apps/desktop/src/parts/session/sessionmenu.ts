@@ -12,7 +12,7 @@ import { openInEditor } from "../project/editors.ts";
 import { chatFolder, sessionHref } from "../../stores/agents/nesting-state.ts";
 import type { AgentRow } from "../../stores/agents/agents-state.ts";
 import { parentSession, sessions } from "../../stores/agents/sessions.ts";
-import { type SideWork, sessionOffers, stopAllAsks } from "../../stores/agents/sessionmenu-state.ts";
+import { type SideWork, canGiveToManager, sessionOffers, stopAllAsks } from "../../stores/agents/sessionmenu-state.ts";
 import { AG, AGENT_ACTIVE, ensureAgentHosts, openOf, where } from "../../stores/agents/agents-state.ts";
 import { sameSession } from "../../stores/agents/running-state.ts";
 import { plural } from "../../ui/format.ts";
@@ -36,6 +36,8 @@ import { aloneProject, windowAlone } from "../center/nav.ts";
 import { placeOf } from "../../stores/agents/place.ts";
 import { chatOf } from "../../stores/agents/threads-state.ts";
 import { redrawAgentHints } from "./session-head.tsx";
+import { projectManager } from "../../stores/agents/assistant-state.ts";
+import { state } from "../../stores/center/state.ts";
 
 /// Runs `close` for `s`, after asking when agents it started still run: they stop with it. Every
 /// close goes through here, whichever row it comes from.
@@ -164,6 +166,18 @@ export async function sessionMenu(e: MouseEvent, s: AgentRow, open: (s: AgentRow
     }
     if (offers.resume) {
       runGroup.push({ label: "Resume", icon: "run", on: () => resumeEndedSession(openOf(s), started => open(started)) });
+    }
+
+    const manager = project && !onPhone() ? projectManager(sessions, (state.home?.projects ?? []).filter(p => p.name === project).map(p => ({ machine: p.machine_id, cwd: p.folder }))) : null;
+    if (manager && canGiveToManager(s, manager)) {
+      runGroup.push({ label: "Give to manager", icon: "group", on: () => confirmSheet({
+        title: "Give this session to the manager?",
+        text: "The manager hears when it finishes or asks, and can message it. It will stop when the manager closes.",
+        action: "Give to manager",
+        run: async () => {
+          await invoke("agent_adopt", { machineId: manager.machine_id, manager: manager.id, machine: s.machine_id, session: s.id });
+        },
+      }) });
     }
 
     const workspaceGroup: MenuLine[] = [];

@@ -123,6 +123,8 @@ fn watch_slow(request: &SessionsRequest, caller: EndpointId) -> Option<AbortOnDr
         }
         // The file takes as long as its device's link does.
         SessionsRequest::FetchUpload { .. } => return None,
+        // It waits on the machine of the session.
+        SessionsRequest::AdoptSession { .. } => return None,
         SessionsRequest::LspDefinition {
             path, line, column, ..
         } => format!("LspDefinition {path}:{line}:{column}"),
@@ -515,6 +517,15 @@ pub async fn serve_sessions(
             .close_external(&agent, &session)
             .await
             .map_or_else(failed, |()| SessionsReply::ProcessStopped {}),
+        SessionsRequest::AdoptSession {
+            manager,
+            session,
+            machine,
+        } => agents
+            .family
+            .adopt(&manager, &session, machine)
+            .await
+            .map_or_else(failed, |()| SessionsReply::Adopted {}),
         SessionsRequest::RelocateSession {
             agent,
             session,

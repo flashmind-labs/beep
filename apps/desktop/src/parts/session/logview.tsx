@@ -836,7 +836,7 @@ function reportStep(p: AgentPage, t: Turn): Step | null {
   const names = kids.map(kid => childRow(sessions, kid.id)?.title || kid.name).join(", ");
   const held = reportsRead.get(en);
   if (held && held.text === en.text && held.turn === t.key && held.names === names) return held.step;
-  const step: Step | null = !kids.length ? null : { ...BARE, at: t.user, turn: t.key, kind: "report", text: names, target: kids.map(kid => kid.id).join(" "), child: { id: kids[0].id, key: "", name: names.split(", ")[0], state: kids[0].state, prompt: "" }, time: en.sent_at ?? null };
+  const step: Step | null = !kids.length ? null : { ...BARE, at: t.user, turn: t.key, kind: kids.every(kid => kid.state === "adopted") ? "adopt" : "report", text: names, target: kids.map(kid => kid.id).join(" "), child: { id: kids[0].id, key: "", name: names.split(", ")[0], state: kids[0].state, prompt: "" }, time: en.sent_at ?? null };
   reportsRead.set(en, { text: en.text, turn: t.key, names, step });
   return step;
 }
@@ -862,7 +862,7 @@ interface ManagerView { log: ActivityLog; base: string | null; fresh: ReadonlySe
 function managerRows(p: AgentPage, t: Turn, open: boolean, view: ManagerView) {
   const mine = view.log.items.filter(item => item.turn === t.key);
   const worked = t.steps.some(at => p.entries[at - p.earlier].kind === "tool");
-  if (!worked && !mine.some(item => item.kind === "line" && item.id.startsWith("report:"))) return null;
+  if (!worked && !mine.some(item => item.kind === "line" && /^(?:report|adopt):/.test(item.id))) return null;
   const cols = view.log.cols;
   const lines: TranscriptRow[] = !worked || open ? mine.flatMap((item): TranscriptRow[] => {
     if (item.kind === "phase") return [{ kind: "phase", id: `phase:${item.at}`, text: item.text, slots: item.slots, cols }];

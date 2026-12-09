@@ -555,6 +555,7 @@ mod tools {
             (Tool::Review, "review"),
             (Tool::SubmitReview, "submit_review"),
             (Tool::AgentNote, "agent_note"),
+            (Tool::AgentAdopt, "agent_adopt"),
             (Tool::BeepStatus, "beep_status"),
             (Tool::BeepLogs, "beep_logs"),
             (Tool::BeepMetrics, "beep_metrics"),
@@ -1132,6 +1133,43 @@ mod agent {
             assert_eq!(
                 rmp_serde::from_slice::<BeforeMoves>(&list).expect("decodes"),
                 BeforeMoves::List {}
+            );
+        }
+
+        #[test]
+        fn the_adopt_request_is_new_and_reads_without_the_machine() {
+            let asked = SessionsRequest::AdoptSession {
+                manager: "m1".into(),
+                session: "s1".into(),
+                machine: None,
+            };
+            let bytes = rmp_serde::to_vec(&asked).expect("encodes");
+            // Fixture: a map of one entry, the variant's name, its fields in a
+            // list. It never changes once released.
+            let mut fixture = vec![0x81, 0xac];
+            fixture.extend_from_slice(b"AdoptSession");
+            fixture.extend_from_slice(&[0x93, 0xa2, b'm', b'1', 0xa2, b's', b'1', 0xc0]);
+            assert_eq!(bytes, fixture);
+            assert_eq!(
+                beep_proto::lenient::from_slice::<SessionsRequest>(&fixture).expect("decodes"),
+                asked
+            );
+            // A caller that leaves the machine out reads as this node's own.
+            let mut short = vec![0x81, 0xac];
+            short.extend_from_slice(b"AdoptSession");
+            short.extend_from_slice(&[0x92, 0xa2, b'm', b'1', 0xa2, b's', b'1']);
+            assert_eq!(
+                beep_proto::lenient::from_slice::<SessionsRequest>(&short).expect("decodes"),
+                asked
+            );
+            // A node from before it cannot read the request: its stream closes.
+            assert!(rmp_serde::from_slice::<BeforeMoves>(&bytes).is_err());
+            // The reply is an empty map entry that a newer reader names.
+            let reply = rmp_serde::to_vec(&SessionsReply::Adopted {}).expect("encodes");
+            assert_eq!(reply[..2], [0x81, 0xa7]);
+            assert_eq!(
+                beep_proto::lenient::from_slice::<SessionsReply>(&reply).expect("decodes"),
+                SessionsReply::Adopted {}
             );
         }
 

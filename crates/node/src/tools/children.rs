@@ -36,12 +36,9 @@ use std::{path::Path, sync::Arc, time::Duration};
 use tokio::{sync::watch, time::sleep};
 
 use crate::agents::family::peer::{
-    Answer, Call, CountCall, GONE, KEPT, PeerCall, REMOTE_LIMIT, fetch_view, in_the_mesh, listed,
-    parse_view, stop_remote,
+    Answer, Call, CountCall, GONE, KEPT, PeerAdopt, PeerCall, REMOTE_LIMIT, UNKNOWN_TOOL,
+    fetch_view, in_the_mesh, listed, parse_view, stop_remote,
 };
-
-/// What a node from before a tool refuses it with: it reads it as `Unknown`.
-const UNKNOWN_TOOL: &str = "does not serve unknown";
 
 /// What `start_agent` sends the machine that starts the child.
 #[derive(Debug, Serialize, Deserialize)]
@@ -740,6 +737,27 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
                 checkout: worktree_plan(order.worktree.as_deref())?,
             };
             let child = agents.starter.start_child(order.parent, start).await?;
+
+            Ok(child_view(&child))
+        }
+        // A manager's node gives a session here a parent: the call's session
+        // is the manager there, and `peer` its machine.
+        Tool::AgentAdopt => {
+            let order: PeerAdopt = parse(&request.args)?;
+
+            if order.parent.machine != Some(peer) {
+                return Err("The link names another machine than the one calling.".to_owned());
+            }
+
+            if order.parent.session != who.session {
+                return Err("The link names another session than the one calling.".to_owned());
+            }
+
+            let child = agents
+                .sessions
+                .get(&order.id)
+                .ok_or_else(|| format!("There is no session {} here.", order.id))?;
+            agents.family.take_in(&child, order.parent).await?;
 
             Ok(child_view(&child))
         }

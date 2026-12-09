@@ -45,6 +45,16 @@ pub(crate) enum Delivery {
     Reply,
 }
 
+/// From where a child's notes begin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::agents) enum Since {
+    /// Its start: a session counts its turns from there, so a turn that
+    /// ended before the first look is told too.
+    Start,
+    /// Now: what it already did is no news.
+    Now,
+}
+
 /// A note and how the child stood when it was made.
 struct Told {
     note: ChildNote,
@@ -64,7 +74,7 @@ enum To {
 impl Family {
     /// Has `session`, a child, tell its parent when it finishes a turn or
     /// asks the user, for as long as it runs.
-    pub(in crate::agents) fn tell_parent(&self, session: &Arc<Session>) {
+    pub(in crate::agents) fn tell_parent(&self, session: &Arc<Session>, since: Since) {
         if session.reviewer {
             return;
         }
@@ -90,7 +100,7 @@ impl Family {
             live: session.live.clone(),
             session: Arc::downgrade(session),
         };
-        let task = follow(child, to, self.links.membership.clone());
+        let task = follow(child, to, self.links.membership.clone(), since);
         session.keep(tokio::spawn(task));
     }
 
@@ -179,15 +189,18 @@ struct Child {
 
 /// Follows a child's state and sends a note for each turn it finishes, each
 /// time it starts to ask and each stop by the user, until it ends.
-async fn follow(child: Child, to: To, membership: Membership) {
+async fn follow(child: Child, to: To, membership: Membership, since: Since) {
     let Child {
         id: key,
         mut live,
         session,
     } = child;
-    // A session counts its turns from its start, so one that ended before
-    // this first look is told too.
-    let (mut turns, mut asking) = (0, false);
+    let (mut turns, mut asking) = match since {
+        Since::Start => (0, false),
+        Since::Now => watched::read(&live, |now| {
+            (now.info.turns, now.status() == Status::Asking)
+        }),
+    };
     // Whether the child looked settled to its parent, which a parent on
     // another machine waits on; one settling at the first look is not news.
     let (remote, mut was_settled) = (matches!(to, To::There { .. }), true);
@@ -344,6 +357,7 @@ fn note_of(live: &Live, state: NoteState) -> ChildNote {
         NoteState::Finished | NoteState::Stopped | NoteState::Closed | NoteState::Settled => {
             view.last_message
         }
+        NoteState::Adopted => String::new(),
         NoteState::Asking => view.question.unwrap_or_default(),
     };
     ChildNote {
@@ -363,7 +377,7 @@ fn note_of(live: &Live, state: NoteState) -> ChildNote {
 }
 
 /// What a parent here is to note of the child a note is about.
-struct Seen<'a> {
+pub(super) struct Seen<'a> {
     /// The child's id on this node.
     child: &'a SessionId,
     /// How it stood when the note was made.
@@ -376,7 +390,7 @@ struct Seen<'a> {
 /// when the parent ended or was stopped, or waits on that child, and none of
 /// the user's doing while the parent is idle, which stays unseen for the
 /// parent's next turn to say. `seen` is of a child on this node.
-async fn deliver(
+pub(super) async fn deliver(
     parent: &Session,
     waits: &Waits,
     id: &str,

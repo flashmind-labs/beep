@@ -6,6 +6,7 @@
 //! `ORPHAN_CHECK` instead.
 
 use super::links::Parent;
+use super::notes::Since;
 use crate::agents::session::{NODE_STOPPED, ended_for_good};
 use crate::agents::{Session, family::Family, live::Live};
 use crate::machine::elect::online;
@@ -162,8 +163,8 @@ pub(super) async fn orphaned(mut heard: mpsc::Receiver<Parent>) -> bool {
 impl Family {
     /// Has `session`, a child, tell its parent how it stands, and when the
     /// parent is on another machine check on it, for as long as it runs.
-    pub(in crate::agents) fn watch_parent(&self, session: &Arc<Session>) {
-        self.tell_parent(session);
+    pub(in crate::agents) fn watch_parent(&self, session: &Arc<Session>, since: Since) {
+        self.tell_parent(session, since);
         let Some(link) = session.info().parent else {
             return;
         };

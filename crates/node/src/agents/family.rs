@@ -17,6 +17,7 @@ use beep_proto::watched;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 
+mod adopt;
 mod changes;
 pub(crate) mod links;
 pub(crate) mod notes;
@@ -28,6 +29,7 @@ mod views;
 pub(crate) use links::NO_AGENT;
 pub(crate) use links::{ChildNote, ChildStart, RemoteKid, Review, Waiting, Who};
 use links::{MAX_CHILDREN, MAX_DEPTH, Root};
+pub(in crate::agents) use notes::Since;
 
 /// How long the count of a root's agents on another machine may take.
 const COUNT_LIMIT: Duration = Duration::from_secs(3);
@@ -168,10 +170,10 @@ impl Family {
     /// here: it tells its parent how it stands, and its children that came
     /// before it tell it and end with it, as those started after it do.
     pub(in crate::agents) fn join_family(&self, session: &Arc<Session>) {
-        self.watch_parent(session);
+        self.watch_parent(session, Since::Start);
 
         for child in self.sessions.children_of(&self.who_of(session)) {
-            self.watch_parent(&child);
+            self.watch_parent(&child, Since::Start);
             child.follow(session.live.clone());
         }
     }

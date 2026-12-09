@@ -125,6 +125,23 @@ impl Actor {
                 });
                 Ok(Ok(()))
             }
+            Command::SetParent(link) => {
+                let mut taken = false;
+                self.live.send_if_modified(|live| {
+                    taken = live.info.parent.is_none();
+
+                    if taken {
+                        live.info.parent = Some(link);
+                    }
+                    taken
+                });
+
+                Ok(if taken {
+                    Ok(())
+                } else {
+                    Err("It already has a parent.".to_owned())
+                })
+            }
             Command::Sending(sent) => {
                 self.live.send_if_modified(|live| live.sending(sent));
                 Ok(Ok(()))

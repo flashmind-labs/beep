@@ -2172,3 +2172,225 @@ async fn a_background_child_that_closes_is_handed_to_the_deleter_at_once() {
     assert!(closed.try_recv().is_err());
     rig.agents.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_running_session_given_to_a_manager_becomes_its_child_and_the_manager_hears_of_it() {
+    let rig = Rig::new();
+    let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    rig.agents
+        .family
+        .adopt(&manager.id, &other.id, None)
+        .await
+        .expect("the session is given");
+
+    let link = other.info().parent.expect("it names its parent");
+    assert_eq!(link.session, manager.link_name());
+    assert_eq!((link.depth, link.root), (1, manager.link_name()));
+    let who = rig.agents.family.who_of(&manager);
+    assert_eq!(rig.agents.sessions.children_of(&who).len(), 1);
+    // The idle manager takes the one note as a prompt.
+    until(&manager, |live| live.info.turns == 2).await;
+    let log = rig.read("top.log");
+    assert_eq!(log.matches("<beep-child ").count(), 1, "{log}");
+    assert!(log.contains("state=\\\"adopted\\\""), "{log}");
+    assert!(
+        log.contains(&format!("[child {} was given to you]", other.link_name())),
+        "{log}"
+    );
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_given_session_tells_its_manager_of_its_next_turn_and_not_of_the_one_before() {
+    let rig = Rig::new();
+    let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    rig.agents
+        .family
+        .adopt(&manager.id, &other.id, None)
+        .await
+        .expect("the session is given");
+    until(&manager, |live| live.info.turns == 2).await;
+    let notes = |log: &str, state: &str| log.matches(&format!("state=\\\"{state}\\\"")).count();
+    let log = rig.read("top.log");
+    assert_eq!((notes(&log, "adopted"), notes(&log, "finished")), (1, 0));
+
+    other
+        .order(Command::Prompt("more".to_owned().into()))
+        .await
+        .expect("the session takes a prompt");
+    until(&manager, |live| live.info.turns == 3).await;
+    let log = rig.read("top.log");
+    assert_eq!((notes(&log, "adopted"), notes(&log, "finished")), (1, 1));
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn closing_the_manager_ends_a_session_it_was_given() {
+    let rig = Rig::new();
+    let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    rig.agents
+        .family
+        .adopt(&manager.id, &other.id, None)
+        .await
+        .expect("the session is given");
+    manager.close().await;
+    until(&other, |live| live.status() == Status::Ended).await;
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_be_a_child_is_refused_and_keeps_no_parent() {
+    let rig = Rig::new();
+    let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    let family = &rig.agents.family;
+
+    // One with a parent, here the manager's own child.
+    let child = child_of(&rig.agents, &manager, "kid", "work", rig.dir.path()).await;
+    let refused = family.adopt(&manager.id, &child.id, None).await;
+    assert!(refused.unwrap_err().contains("already has a parent"));
+    // The manager itself, and the root the manager runs under.
+    let refused = family.adopt(&manager.id, &manager.id, None).await;
+    assert!(refused.unwrap_err().contains("cannot be given"));
+    let refused = family.adopt(&child.id, &manager.id, None).await;
+    assert!(refused.unwrap_err().contains("cannot be given"));
+    assert!(manager.info().parent.is_none());
+    // One that is not here, and a manager that is not.
+    let refused = family.adopt(&manager.id, &"nobody".into(), None).await;
+    assert!(refused.unwrap_err().contains("There is no session"));
+    let refused = family.adopt(&"nobody".into(), &other.id, None).await;
+    assert!(refused.unwrap_err().contains("There is no session"));
+    // One that ended.
+    other.close().await;
+    until(&other, |live| live.status() == Status::Ended).await;
+    let refused = family.adopt(&manager.id, &other.id, None).await;
+    assert!(refused.unwrap_err().contains("Only a running session"));
+    assert!(other.info().parent.is_none());
+    // An ended manager.
+    let third = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    manager.close().await;
+    until(&manager, |live| live.status() == Status::Ended).await;
+    let refused = family.adopt(&manager.id, &third.id, None).await;
+    assert!(refused.unwrap_err().contains("not running"));
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_session_is_given_only_within_the_start_limits() {
+    let rig = Rig::new();
+    let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    let who = rig.agents.family.who_of(&manager);
+    // The node runs eight sessions at most, so the manager's children are
+    // kept on another machine for this count.
+    for at in 0..MAX_CHILDREN {
+        let kid = RemoteKid {
+            parent: who.session.clone(),
+            machine: SecretKeyFor::id(),
+            name: format!("box-{at}"),
+            id: SessionId::from(format!("k{at}")),
+            ended: false,
+            since: 0,
+        };
+        crate::lock(&rig.agents.links.remote).push(kid);
+    }
+    let refused = rig.agents.family.adopt(&manager.id, &other.id, None).await;
+    assert!(refused.unwrap_err().contains("8 children"));
+    assert!(other.info().parent.is_none());
+    rig.agents.shutdown().await;
+
+    // A manager at the deepest level has no room for a child.
+    let rig = Rig::new();
+    let first = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let second = child_of(&rig.agents, &first, "kid", "one", rig.dir.path()).await;
+    let third = child_of(&rig.agents, &second, "kid", "two", rig.dir.path()).await;
+    let fourth = child_of(&rig.agents, &third, "kid", "three", rig.dir.path()).await;
+    let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    let refused = rig.agents.family.adopt(&fourth.id, &other.id, None).await;
+    assert!(refused.unwrap_err().contains("3 levels deep"));
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_given_session_counts_towards_its_managers_root() {
+    let rig = Rig::new();
+    let top = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let manager = child_of(&rig.agents, &top, "kid", "manage", rig.dir.path()).await;
+    let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    rig.agents
+        .family
+        .adopt(&manager.id, &other.id, None)
+        .await
+        .expect("the session is given");
+    let link = other.info().parent.expect("it names its parent");
+    assert_eq!((link.depth, link.root), (2, top.link_name()));
+    assert_eq!(
+        rig.agents.sessions.live_descendants(None, &top.link_name()),
+        2
+    );
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn another_machines_manager_gives_a_session_here_a_parent_only_as_itself() {
+    use beep_proto::node::tools::{Reply, Request as ToolRequest, Tool};
+
+    let rig = Rig::new();
+    let session = root(&rig.agents, &rig.kid, rig.dir.path()).await;
+    let far = SecretKeyFor::id();
+    let link = ParentLink {
+        machine: Some(far),
+        session: "p1".into(),
+        key: "p1".into(),
+        root_machine: Some(far),
+        root: "p1".into(),
+        depth: 1,
+        others: 0,
+        agent: "top".into(),
+        mode: None,
+        background: false,
+    };
+    let adopt = |from: &str, id: &SessionId, link: &ParentLink| {
+        crate::tools::children::answer_peer(
+            &rig.agents,
+            far,
+            ToolRequest {
+                session: from.into(),
+                tool: Tool::AgentAdopt,
+                args: serde_json::json!({ "id": id, "parent": link }).to_string(),
+                approved: Default::default(),
+            },
+        )
+    };
+    let refused = |reply: Reply| match reply {
+        Reply::Done { text, failed: true } => text,
+        other => panic!("not refused: {other:?}"),
+    };
+    let named = ParentLink {
+        machine: Some(SecretKeyFor::id()),
+        ..link.clone()
+    };
+
+    assert!(refused(adopt("p1", &session.id, &named).await).contains("another machine"));
+    assert!(refused(adopt("p2", &session.id, &link).await).contains("another session"));
+    assert!(refused(adopt("p1", &"nobody".into(), &link).await).contains("There is no session"));
+    assert!(session.info().parent.is_none());
+
+    let Reply::Done {
+        text,
+        failed: false,
+    } = adopt("p1", &session.id, &link).await
+    else {
+        panic!("the session is taken in");
+    };
+    let view: crate::agents::child_view::ChildView =
+        serde_json::from_str(&text).expect("a child view");
+    assert_eq!(view.id, session.link_name().to_string());
+    assert_eq!(session.info().parent, Some(link.clone()));
+    // A session with a parent is not taken again.
+    assert!(refused(adopt("p1", &session.id, &link).await).contains("already has a parent"));
+    rig.agents.shutdown().await;
+}

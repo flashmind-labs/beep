@@ -4,7 +4,7 @@ use crate::agents::{
     acp::Prompt,
     live::{Live, Mark, Sent},
 };
-use beep_proto::node::agent::{AnswerOption, Effort, SessionDevice};
+use beep_proto::node::agent::{AnswerOption, Effort, ParentLink, SessionDevice};
 use beep_proto::{ModelId, SessionId};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{oneshot, watch};
@@ -77,6 +77,9 @@ pub(in crate::agents) enum Command {
     StopTask(String),
     /// Keeps the device the session uses, or forgets it.
     SetDevice(Option<SessionDevice>),
+    /// Makes the session a child of `ParentLink`'s session. Refused when it
+    /// already has a parent.
+    SetParent(ParentLink),
     /// How far the running `send_files` call has sent its files.
     Sending(Sent),
     /// Puts a question of the node's own to the user, as the agent's are:

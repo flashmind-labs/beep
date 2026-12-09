@@ -1,6 +1,6 @@
 use super::{
-    DIFF_TIMEOUT, NodeWork, READ_TIMEOUT, REPORT_TIMEOUT, REVIEW_TIMEOUT, Reading, Sessions,
-    UPDATE_TIMEOUT, ask, hinted, once, work_reply,
+    ADOPT_TIMEOUT, DIFF_TIMEOUT, NodeWork, READ_TIMEOUT, REPORT_TIMEOUT, REVIEW_TIMEOUT, Reading,
+    Sessions, UPDATE_TIMEOUT, ask, hinted, once, work_reply,
 };
 use crate::{
     MeshError, PeerClient,
@@ -14,6 +14,7 @@ use beep_proto::{
         harness::HarnessReport,
     },
 };
+use iroh::EndpointId;
 
 /// The commands and skills the running session `session` offers on the
 /// node; none when it is not running or the agent reports none.
@@ -155,6 +156,26 @@ fn harness_reply(
         }
         Err(e) => Err(e),
     }
+}
+
+/// Has the node of the live session `manager` make the running session
+/// `session` of `machine` (the node's own when `None`) its child.
+pub async fn adopt_session(
+    node: &PeerClient,
+    manager: &SessionId,
+    session: &SessionId,
+    machine: Option<EndpointId>,
+) -> Result<NodeWork<()>, MeshError> {
+    let request = SessionsRequest::AdoptSession {
+        manager: manager.clone(),
+        session: session.clone(),
+        machine,
+    };
+    let reply = hinted(
+        node.sessions(request, Reading::Once, ADOPT_TIMEOUT).await,
+        "give sessions to a manager",
+    )?;
+    work_reply!(reply, SessionsReply::Adopted {} => ())
 }
 
 /// Moves a closed session to another working folder.

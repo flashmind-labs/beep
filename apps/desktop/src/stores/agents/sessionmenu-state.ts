@@ -1,4 +1,6 @@
 // What a coding agent session's right-click menu offers, apart from the DOM.
+import type { AgentSession } from "./agents-state.ts";
+import { managerStarting } from "./assistant-state.ts";
 
 /// A turn is under way in these states.
 export const AGENT_ACTIVE = new Set<string | undefined>(["asking", "working", "running", "starting"]);
@@ -40,3 +42,17 @@ export interface SideWork {
 
 /// Stop all asks first while anything besides the main turn runs.
 export const stopAllAsks = (work: SideWork) => work.subagents > 0 || work.tasks > 0 || work.started > 0;
+
+/// Whether `s` can be given to `manager`, a project's running manager: a running session that has no
+/// parent and is not itself a manager, and that does not run the manager.
+export function canGiveToManager(
+  s: Pick<AgentSession, "id" | "machine_id" | "status" | "external"> & Partial<Pick<AgentSession, "reviewer" | "assistant" | "parent">>,
+  manager: Pick<AgentSession, "id" | "machine_id"> & Partial<Pick<AgentSession, "parent">> | null,
+): boolean {
+  if (!manager || managerStarting(manager)) return false;
+  if (s.id === manager.id && s.machine_id === manager.machine_id) return false;
+  if (s.status === "ended" || s.external || s.reviewer || s.assistant || s.parent) return false;
+  if (s.id.startsWith("subagent:") || s.id.startsWith("start:")) return false;
+  const above = manager.parent;
+  return !(above && above.machine_id === s.machine_id && (above.id === s.id || above.key === s.id));
+}

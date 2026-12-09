@@ -11,8 +11,9 @@ export interface Step {
   /// The place of the turn the entry is in.
   turn: number;
   /// "say" for the manager's own words, "note" for a note of the session, "report" for a child's
-  /// report that opens a turn, else the kind of tool.
-  kind: "say" | "note" | "report" | "command" | "edit" | "read" | "search" | "web" | "beep" | "mcp" | "other";
+  /// report that opens a turn, "adopt" for the note that a session was given to the manager, else
+  /// the kind of tool.
+  kind: "say" | "note" | "report" | "adopt" | "command" | "edit" | "read" | "search" | "web" | "beep" | "mcp" | "other";
   /// The words of a "say", or a tool's one-line label ("Read src/x.rs").
   text: string;
   /// A command's text, or the path a read or edit names.
@@ -192,11 +193,12 @@ export function activityLog(steps: readonly Step[]): ActivityLog {
 
     if (step.child) {
       flush();
-      const kid = step.child, lane = nextLane++;
-      const line = { ...make(step, [step.at], `Started ${kid.name}`, [{ kind: "child", id: kid.id, key: kid.key, name: kid.name }]), agent: true };
-      push(line);
+      const kid = step.child, lane = nextLane++, adopted = step.kind === "adopt";
+      const bits: Bit[] = [{ kind: "child", id: kid.id, key: kid.key, name: kid.name }];
+      const line = { ...make(step, adopted ? [] : [step.at], `${adopted ? "Took on" : "Started"} ${kid.name}`, bits, 0, false, adopted ? `adopt:${step.at}` : undefined), agent: true };
+      push(line, [step.at]);
       const row = { ...make(step, [], firstLine(kid.prompt) || kid.name, [], lane, false, `${step.at}:lane`), who: kid.name, color: laneColor(lane) };
-      lanes.set(lane, { color: laneColor(lane), fork: items.length - 1, from: index, ended: kid.state !== "working", turn: step.turn, session: sessionOf(kid.id) });
+      lanes.set(lane, { color: laneColor(lane), fork: items.length - 1, from: index, ended: kid.state !== "working" && !adopted, turn: step.turn, session: sessionOf(kid.id) });
       if (kid.prompt.trim()) push(row, []);
       return;
     }

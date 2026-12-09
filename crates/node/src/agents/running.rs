@@ -8,7 +8,7 @@ use super::{
     delete::Delete,
     family,
     family::{
-        ChildStart, Family,
+        ChildStart, Family, Since,
         links::{Links, MAX_DEPTH},
     },
     images::Images,
@@ -322,6 +322,7 @@ impl Starter {
                     info.mode.clone(),
                     info.device.clone(),
                     info.worktrees.clone(),
+                    info.parent.clone(),
                 );
 
                 if saved.as_ref() != Some(&keeps) {
@@ -356,6 +357,7 @@ impl Starter {
                     info.turns,
                     info.state.tasks.clone(),
                     info.place.clone(),
+                    info.parent.clone(),
                 );
 
                 if previous.as_ref() != Some(&summary) {
@@ -516,7 +518,7 @@ impl Starter {
             .await
             .map_err(|e| format!("{e:#}"))?;
         drop(place);
-        self.family.watch_parent(&session);
+        self.family.watch_parent(&session, Since::Start);
 
         // Its prompt says what the parent knew: it has seen the parent so far.
         if let Some(parent) = parent {

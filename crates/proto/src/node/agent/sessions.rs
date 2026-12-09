@@ -6,7 +6,7 @@ use super::{
     RoutineView, SessionFolder, SessionInfo, Steer, StopReason,
 };
 use crate::{RoutineId, SessionId};
-use iroh::EndpointAddr;
+use iroh::{EndpointAddr, EndpointId};
 use serde::{Deserialize, Serialize};
 
 /// What the caller sends on an `agents/1` stream: one request, one reply.
@@ -436,6 +436,17 @@ pub enum SessionsRequest {
     /// Every routine on this node. Answered with `Routines`. Older nodes
     /// refuse it.
     AllRoutines {},
+    /// Makes `session`, a running session of `machine` (this node when
+    /// `None`) with no parent, a child of the live session `manager` of this
+    /// node. Refused when `session` has a parent, is a reviewer or has ended,
+    /// or when the start limits refuse a child. Answered with `Adopted`, or
+    /// `Error` saying why; a node from before it closes the stream.
+    AdoptSession {
+        manager: SessionId,
+        session: SessionId,
+        #[serde(default)]
+        machine: Option<EndpointId>,
+    },
 }
 
 /// One session `SessionsRequest::Search` found.
@@ -872,6 +883,8 @@ pub enum SessionsReply {
     },
     /// The answer to `CancelRoutine`.
     RoutineCancelled {},
+    /// The answer to `AdoptSession`.
+    Adopted {},
 }
 
 /// Who sent a turn's opening prompt on the Timeline.
