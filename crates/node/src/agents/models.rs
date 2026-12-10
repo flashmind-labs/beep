@@ -1,6 +1,7 @@
 //! The models a coding agent can run on here, for the start form's Model
-//! field (`find`, `ModelCache`). flsh lists them with `flsh models`; the
-//! others are read from a `session/new` made only to ask.
+//! field (`find`, `ModelCache`). flsh lists its text models that call tools
+//! with `flsh models`; the others are read from a `session/new` made only to
+//! ask.
 
 #[cfg(test)]
 use super::flsh_config::flsh_config_dir;
@@ -232,12 +233,13 @@ async fn flsh(kind: &AgentKind) -> ModelList {
     }
 }
 
-/// What `flsh models` prints: one `provider:model` per line.
+/// What `flsh models` prints for models that call tools and answer only in
+/// text: one `provider:model` per line.
 async fn flsh_models(kind: &AgentKind) -> Result<Vec<ModelOption>> {
     let mut process = command(&kind.program);
     spawn_env::apply(&mut process, Scope::for_agent(&kind.name, None));
     process
-        .arg("models")
+        .args(["models", "--feature", "tools", "--output", "text"])
         .envs(&kind.env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
