@@ -1,3 +1,3 @@
 ### Fixed
 
-- The flsh model list now shows only text models that can call tools, so image, video and audio models such as Gemini Nano Banana no longer appear.
+- The flsh model list leaves out OpenRouter models that make images, video or audio, such as Gemini Nano Banana, and models that cannot call tools.
