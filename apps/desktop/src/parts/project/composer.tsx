@@ -679,7 +679,8 @@ async function startManager(name: string, places: readonly Place[], place: BarPl
   const hosts = AG.hosts ?? [];
   const host = pick.agent ? assistantHost(hosts.filter(h => places.some(there => there.machine === h.machine_id)), place.machine_id, pick.agent) : null;
   const folder = places.find(there => there.machine === host?.machine_id);
-  if (!host || !folder) throw new Error("No machine with this project runs the assistant.");
+  if (!pick.agent) throw new Error("Pick a coding agent for the manager.");
+  if (!host || !folder) throw new Error(`No machine with this project runs the manager with ${agentKind(pick.agent).name}. Pick another machine or coding agent.`);
 
   const started = await startAssistant(prompt, pick, hosts, host.machine_id, images, folder.cwd);
   keepMachine(name, host.machine_id);
