@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { openDesktop, projectName } from "./harness.ts";
 
 const host = { machine_id: "build-box", machine_name: "build-box", agents: ["codex", "flsh"], workspace: null, home: "/srv", capabilities: [], assistant: true };
+// The Home assistant's harness, which the manager does not take: it starts with the bar's.
 const settings = { agent: "flsh", model: null, effort: null, fast: null };
 const base = { machine_id: "build-box", machine_name: "build-box", cwd: "/srv/project", external: false, question: null, doing: null as string | null, started_at: 1, last_activity: 1 };
 const manager = { ...base, id: "manager-one", agent: "flsh", title: "Manager", status: "working", doing: "Splitting the goal", assistant: true, started_at: 2 };
@@ -19,7 +20,7 @@ async function openProject(page: Page, responses: Record<string, unknown>) {
   return form;
 }
 
-test("Manager mode starts the project's manager in its folder and opens it as a project session", async ({ page }) => {
+test("Manager mode starts the project's manager with the bar's harness in its folder and opens it as a project session", async ({ page }) => {
   const start = { ...manager, id: "start:one", status: "starting", doing: "Starting flsh on build-box" };
   const form = await openProject(page, { agent_begin: { session: start, why: "" }, agent_view: view(start, "Ship the dock") });
   const input = form.getByRole("textbox", { name: "Task for a coding agent" });
@@ -33,7 +34,7 @@ test("Manager mode starts the project's manager in its folder and opens it as a 
   await input.fill("Ship the dock");
   await input.press("Enter");
   await expect.poll(() => calls(page, "agent_begin")).toEqual([
-    { machineId: "build-box", agent: "flsh", cwd: "/srv/project", prompt: "Ship the dock", images: [], model: null, effort: null, fast: null, checkout: null, assistant: true, account: null },
+    { machineId: "build-box", agent: "codex", cwd: "/srv/project", prompt: "Ship the dock", images: [], model: null, effort: null, fast: null, checkout: null, assistant: true, account: null },
   ]);
   // The manager shows as the project's session: the Assistant's chats stay off.
   await expect(page.locator("#agshell")).toBeVisible();

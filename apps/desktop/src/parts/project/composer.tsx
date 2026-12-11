@@ -27,8 +27,8 @@ import { openMenu } from "../../ui/menu.tsx";
 import { localProjectId } from "../../stores/project/localid.ts";
 import { addHosts, type BarPlace, type BarTarget, barCheckout, barPlace, barPrompt, barReadiness, blockedHosts, forgeOf, nextBarMachine, reviewPrompt, reviewTitled, type SessionTask, sessionIn, type TaskSession, taskSession, taskTitle, targetCheckout, targetFolders, targetPlan } from "../../stores/project/projectbar.ts";
 import { drawStartPicker, isMachineSwitchKey, keepMachine, lastMachine, loadProjectBranches, openAgents, openMachines, recordStartedSession, startAssistant } from "../session/agentnew.tsx";
-import { assistantHost, managerAgents, managerStarting, type Place, projectManager, resolveAssistant, TASK_WORDS } from "../../stores/agents/assistant-state.ts";
-import { loadAssistant } from "../../stores/settings/assistant.ts";
+import { assistantHost, managerAgents, managerStarting, type Place, projectManager, TASK_WORDS } from "../../stores/agents/assistant-state.ts";
+import type { AssistantPick } from "../../stores/settings/assistant.ts";
 import { sendOnce } from "../../stores/agents/agentsend.ts";
 import { AGENT_ORDER, allowedOf, baseFor, byPreference, type CheckoutPick, DEFAULT_CHECKOUT, harnessFor, keepEffort, knownWorktrees, machineRows, type MachineRow, startPlace } from "../../stores/agents/agentpick.ts";
 import { BlockedHelp, NoAgentHelp } from "../session/start-composer-view.tsx";
@@ -656,7 +656,7 @@ async function startFromBar() {
     if (barAttachments().files.pending.length) c.update({ progress: "Starting the agent…" });
     const images = barAttachments().images.map(({ name, mime, data }) => ({ name, mime, data }));
     if (running) await tellManager(running, prompt, images);
-    const session = running ?? (managing() ? await startManager(p.name, p.places, place, prompt, images) : await startSession(p.name, place, { ...pc.picked, agent }, prompt, images, t, pc.checkout));
+    const session = running ?? (managing() ? await startManager(p.name, p.places, place, { agent, model: pc.picked.model.trim() || null, effort: pc.picked.effort, fast: agent === "codex" ? pc.picked.fast : null }, prompt, images) : await startSession(p.name, place, { ...pc.picked, agent }, prompt, images, t, pc.checkout));
     c.setText("");
     barAttachments().clear();
     pc.target = null;
@@ -672,12 +672,12 @@ async function startFromBar() {
 
 type Image = { name: string; mime: string; data: string };
 
-/// Starts the assistant as the project's manager, in the project's folder on a machine that runs
-/// the assistant and offers its harness; the bar's machine when it does.
-async function startManager(name: string, places: readonly Place[], place: BarPlace, prompt: string, images: Image[]) {
-  const pick = await loadAssistant(), hosts = AG.hosts ?? [];
-  const { agent } = resolveAssistant(pick, hosts);
-  const host = agent ? assistantHost(hosts.filter(h => places.some(there => there.machine === h.machine_id)), place.machine_id, agent) : null;
+/// Starts the assistant as the project's manager with the bar's harness, model and thinking level,
+/// in the project's folder on a machine that runs the assistant and offers that harness; the bar's
+/// machine when it does.
+async function startManager(name: string, places: readonly Place[], place: BarPlace, pick: AssistantPick, prompt: string, images: Image[]) {
+  const hosts = AG.hosts ?? [];
+  const host = pick.agent ? assistantHost(hosts.filter(h => places.some(there => there.machine === h.machine_id)), place.machine_id, pick.agent) : null;
   const folder = places.find(there => there.machine === host?.machine_id);
   if (!host || !folder) throw new Error("No machine with this project runs the assistant.");
 
