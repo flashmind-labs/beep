@@ -7,6 +7,12 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.16] - 2026-12-11
+
+### Fixed
+
+- Desktop: a project manager now starts with the harness, model and thinking level picked in the project bar, not the Home assistant's, so it runs in projects that limit their harnesses.
+
 ## [0.11.15] - 2026-12-09
 
 ### Changed
