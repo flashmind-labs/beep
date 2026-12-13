@@ -5,7 +5,6 @@ use crate::SessionId;
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL: &str = "events/1";
-pub const MAX_TOPICS: usize = 64;
 /// The topic of a team's cards, keyed by the project's name: `Value::TeamCards`.
 pub const TEAM_CARDS_TOPIC: &str = "team-cards";
 /// The topic of how each move to a node stands, as `SessionsReply::Moves`
@@ -27,8 +26,6 @@ pub use git::{GitOutput, GitRead};
 
 mod topic;
 pub use topic::{Topic, TopicError};
-
-pub const MAX_QUERIES: usize = 128;
 
 /// A projection of current resource state. Mutating and following requests are rejected.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

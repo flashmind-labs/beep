@@ -107,3 +107,83 @@ async fn a_socket_that_cannot_bind_gives_no_launch() {
 
     assert!(bind(&file).is_none());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn serve_accepts_more_than_sixty_four_concurrent_mcp_connections() {
+    use crate::agents::{AgentKind, Agents, Begin, Parts};
+    use std::collections::BTreeMap;
+
+    const ADAPTER: &str = r#"
+id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
+reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
+while read -r line; do
+  case "$line" in
+    *'"initialize"'*) reply '{"protocolVersion":1,"agentCapabilities":{}}' ;;
+    *'"session/new"'*) reply '{"sessionId":"s-mcp"}' ;;
+    *'"session/prompt"'*) reply '{"stopReason":"end_turn"}' ;;
+    *'"id"'*) reply '{}' ;;
+  esac
+done
+"#;
+
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let kind = AgentKind {
+        name: "fake".into(),
+        program: "sh".into(),
+        args: vec!["-c".into(), ADAPTER.into(), "fake-adapter".into()],
+        env: BTreeMap::new(),
+        compact: None,
+        compact_models: Vec::new(),
+        default_model: None,
+        bridge: None,
+    };
+    let mut node = Node::test(dir.path()).await;
+    node.agents = Arc::new(Agents::new(Parts {
+        kinds: vec![kind.clone()],
+        mesh: node.mesh.clone(),
+        ..Parts::default()
+    }));
+    let session = node
+        .agents
+        .starter
+        .start(&kind, Some(&dir.path().to_string_lossy()), Begin::default())
+        .await
+        .expect("the session starts");
+    let id = session.id.clone();
+
+    let socket = bind(dir.path()).expect("the socket binds");
+    let launch = socket.launch();
+    let token = launch.token(&id).to_hex().to_string();
+    let _server = serve(socket, node.clone());
+
+    let mut held = Vec::new();
+    for number in 0..70u32 {
+        let stream = local_socket::connect(&launch.socket)
+            .await
+            .expect("the MCP socket connects");
+        let (read, mut write) = tokio::io::split(stream);
+        let mut reader = BufReader::new(read);
+        let hello = serde_json::json!({ "session": id, "token": token });
+        write
+            .write_all(format!("{hello}\n").as_bytes())
+            .await
+            .expect("hello writes");
+        let ping = serde_json::json!({ "jsonrpc": "2.0", "id": number, "method": "ping" });
+        write
+            .write_all(format!("{ping}\n").as_bytes())
+            .await
+            .expect("ping writes");
+        let mut line = String::new();
+        reader
+            .read_line(&mut line)
+            .await
+            .expect("the MCP server answers past 64 open connections");
+        let reply: Value = serde_json::from_str(&line).expect("valid JSON-RPC reply");
+        assert_eq!(reply["id"], number);
+        held.push((reader, write));
+    }
+
+    drop(held);
+    node.agents.shutdown().await;
+}

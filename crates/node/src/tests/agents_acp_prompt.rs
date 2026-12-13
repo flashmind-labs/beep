@@ -16,11 +16,19 @@ fn the_node_refuses_images_the_server_would() {
     let ok = Prompt::with_images(text(), vec![png("a.png", 100)]).unwrap();
     assert_eq!(ok.images.len(), 1);
 
-    let many = (0..=beep_proto::MAX_AGENT_IMAGES)
-        .map(|i| png(&format!("{i}.png"), 10))
-        .collect();
-    let refused = Prompt::with_images(text(), many).unwrap_err();
-    assert!(refused.starts_with("At most"), "{refused}");
+    let many: Vec<_> = (0..8).map(|i| png(&format!("{i}.png"), 10)).collect();
+    let ok = Prompt::with_images(text(), many).unwrap();
+    assert_eq!(ok.images.len(), 8);
+
+    let too_much = vec![
+        png("one.png", beep_proto::MAX_AGENT_IMAGE),
+        png(
+            "two.png",
+            beep_proto::MAX_AGENT_IMAGES_TOTAL - beep_proto::MAX_AGENT_IMAGE + 1,
+        ),
+    ];
+    let refused = Prompt::with_images(text(), too_much).unwrap_err();
+    assert!(refused.starts_with("The images are over"), "{refused}");
 
     let big = png("big.png", beep_proto::MAX_AGENT_IMAGE + 1);
     let refused = Prompt::with_images(text(), vec![big]).unwrap_err();

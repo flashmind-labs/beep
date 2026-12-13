@@ -53,8 +53,6 @@ const IDLE_EXIT: Duration = Duration::from_secs(10);
 const START_WAIT: Duration = Duration::from_secs(10);
 /// How often it looks meanwhile.
 const START_POLL: Duration = Duration::from_millis(25);
-/// The most connections served at once: one per stream of the caller's.
-const MAX_CONNECTIONS: usize = 64;
 
 /// The node's folder, where its host listens.
 static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -191,12 +189,6 @@ async fn serve(dir: &Path, mut listener: Listener, terminals: &Terminals) -> Res
             () = &mut keeping => return Ok(()),
             stream = listener.accept() => {
                 let stream = stream.context("taking a node's connection")?;
-
-                if connections.len() >= MAX_CONNECTIONS {
-                    log::warn!("refused a connection: {MAX_CONNECTIONS} are open");
-                    continue;
-                }
-
                 connections.push(connection(stream, &host));
             }
             Some(()) = connections.next() => {}

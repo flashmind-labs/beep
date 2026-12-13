@@ -15,7 +15,7 @@ use serde_bytes::ByteBuf;
 
 pub const PROTOCOL: &str = "terminal/1";
 
-/// The most terminals a node keeps, running or finished.
+/// The total count past which finished terminals are evicted to make room.
 pub const MAX_TERMINALS: usize = 16;
 /// The most output a node keeps per terminal, in lines.
 pub const MAX_SCROLLBACK: usize = 2000;

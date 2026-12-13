@@ -1,7 +1,7 @@
 //! The file roots a subscription's topics name, and the bindings kept for them.
 
 use crate::link::Offers;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use beep_proto::node::events::Topic;
 use futures::future::join_all;
 use std::{
@@ -9,10 +9,6 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-
-pub(super) const MAX_FILE_ROOTS: usize = 512;
-pub(super) const TOO_MANY_ROOTS: &str =
-    "too many watched directories; subscribe to specific file roots";
 
 pub(super) type FileBindings = BTreeMap<Topic, Vec<PathBuf>>;
 
@@ -82,10 +78,6 @@ pub(super) async fn resolve(offers: &Offers, topics: &[Topic]) -> Result<BTreeMa
 
     for ((topic, _), root) in literal.into_iter().zip(reached) {
         wanted.insert(topic.clone(), root?);
-    }
-
-    if wanted.len() > MAX_FILE_ROOTS {
-        bail!(TOO_MANY_ROOTS);
     }
 
     Ok(wanted)

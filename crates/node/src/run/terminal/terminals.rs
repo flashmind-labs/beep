@@ -312,10 +312,7 @@ impl Actor {
                 size,
                 reply,
             } => {
-                if let Err(message) = self.make_room() {
-                    let _ = reply.send(Reply::Error { message });
-                    return;
-                }
+                self.make_room();
 
                 self.last = self.last.wrapping_add(1);
                 let id = TaskId(self.last);
@@ -327,13 +324,10 @@ impl Actor {
                 let id = TaskId(was.id);
                 let taken = self.slots.iter().any(|slot| slot.term.id == id);
 
-                if self.places() >= MAX_TERMINALS {
-                    let _ = reply.send(Err(anyhow::anyhow!(
-                        "{MAX_TERMINALS} terminals already run"
-                    )));
-                } else if taken {
+                if taken {
                     let _ = reply.send(Err(anyhow::anyhow!("terminal {id} already runs")));
                 } else {
+                    self.make_room();
                     // Ids handed out later stay clear of it.
                     self.last = self.last.max(was.id);
                     self.open(Asked::Reopen(reply), move |opener| {
@@ -405,21 +399,14 @@ impl Actor {
         self.slots.len() + self.opening.len()
     }
 
-    /// Frees a place for a new terminal: at the limit the oldest that ended
-    /// makes room.
-    fn make_room(&mut self) -> Result<(), String> {
-        if self.places() < MAX_TERMINALS {
-            return Ok(());
-        }
-
-        match self.slots.iter().position(|slot| !slot.term.is_running()) {
-            Some(oldest) => {
-                self.slots.remove(oldest);
-                Ok(())
-            }
-            None => Err(format!(
-                "Terminal limit reached ({MAX_TERMINALS}). Close a terminal first."
-            )),
+    /// Evicts finished terminals once the set holds `MAX_TERMINALS` or more;
+    /// running terminals are never refused.
+    fn make_room(&mut self) {
+        while self.places() >= MAX_TERMINALS {
+            let Some(oldest) = self.slots.iter().position(|slot| !slot.term.is_running()) else {
+                break;
+            };
+            self.slots.remove(oldest);
         }
     }
 

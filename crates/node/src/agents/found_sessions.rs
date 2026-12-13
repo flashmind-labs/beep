@@ -3,7 +3,7 @@
 use super::{
     AgentKind, Begin, SavedSession, Session, claude,
     family::Since,
-    limits::{DEFAULT_FOLDERS, DEFAULT_IN_FOLDERS, MAX_ASKED_FOLDERS, MAX_FOLDERS, MAX_IN_FOLDERS},
+    limits::{DEFAULT_FOLDERS, DEFAULT_IN_FOLDERS, MAX_FOLDERS, MAX_IN_FOLDERS},
     listings::{Listed, Listings},
     live::TAIL_ENTRIES,
     running::Starter,
@@ -50,7 +50,6 @@ const CLOSE_WAIT: Duration = Duration::from_secs(8);
 async fn asked_folders(folders: Vec<String>) -> Result<Vec<PathBuf>> {
     let folders: Vec<PathBuf> = folders
         .into_iter()
-        .take(MAX_ASKED_FOLDERS)
         .map(PathBuf::from)
         .filter(|folder| folder.is_absolute())
         .collect();

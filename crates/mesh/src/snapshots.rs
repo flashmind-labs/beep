@@ -3,8 +3,7 @@
 
 use crate::MeshError;
 use beep_proto::node::events::{
-    self, MOVE_PROGRESS_TOPIC, Query, Read, Snapshot, TEAM_CARDS_TOPIC, TEAM_INVITES_TOPIC, Topic,
-    Value,
+    MOVE_PROGRESS_TOPIC, Query, Read, Snapshot, TEAM_CARDS_TOPIC, TEAM_INVITES_TOPIC, Topic, Value,
 };
 use beep_proto::watched;
 use iroh::EndpointId;
@@ -385,7 +384,9 @@ impl Snapshots {
             }
         }
 
-        if machine.entries.len() >= events::MAX_QUERIES
+        const KEPT_UNUSED_QUERIES: usize = 128;
+
+        while machine.entries.len() >= KEPT_UNUSED_QUERIES
             && let Some(oldest) = machine
                 .entries
                 .iter()
@@ -394,10 +395,6 @@ impl Snapshots {
                 .map(|(id, _)| *id)
         {
             machine.entries.remove(&oldest);
-        }
-
-        if machine.entries.len() >= events::MAX_QUERIES {
-            return Some(Err(error("too many snapshot reads are waiting")));
         }
 
         let (current, receiver) = watch::channel(None);

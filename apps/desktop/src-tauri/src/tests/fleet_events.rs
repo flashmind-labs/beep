@@ -1,7 +1,7 @@
 use super::*;
 use crate::fleet::outbox::*;
 use beep_mesh::Snapshots;
-use beep_proto::node::events::{self, Read};
+use beep_proto::node::events::Read;
 use beep_proto::watched;
 use tokio::sync::mpsc;
 
@@ -292,10 +292,10 @@ fn a_destroyed_window_cannot_register_or_retain_demand() {
 }
 
 #[test]
-fn an_overflowing_window_does_not_disrupt_existing_subscriptions() {
+fn windows_may_subscribe_past_sixty_four_topics() {
     let events = WindowOutbox::new(iroh::SecretKey::generate().public());
     let machine = iroh::SecretKey::generate().public();
-    let mut topics: Vec<_> = (0..events::MAX_TOPICS)
+    let mut topics: Vec<_> = (0..80)
         .map(|number| interest(&format!("plugin_{number}"), None))
         .collect();
     topics.sort();
@@ -310,59 +310,18 @@ fn an_overflowing_window_does_not_disrupt_existing_subscriptions() {
         )
         .unwrap()
         .unwrap();
-    let overflow = events.register(
-        "two",
-        Uuid::new_v4(),
-        vec![interest("another", Some(machine))],
-        Arc::new(|_| true),
-        || true,
-        None,
-    );
-    assert!(matches!(overflow, Err(DesktopError::BadRequest(_))));
-    assert_eq!(watched::read_sent(&events.demand, Clone::clone), topics);
-    assert!(!events.registry.lock().unwrap().windows.contains_key("two"));
-}
-
-#[test]
-fn a_rejected_topic_change_keeps_the_previous_window_topics() {
-    let mut registry = Registry::default();
-    let first = Uuid::new_v4();
-    let second = Uuid::new_v4();
-    let topics: Vec<_> = (0..events::MAX_TOPICS)
-        .map(|number| interest(&format!("plugin_{number}"), None))
-        .collect();
-    let _first = registry
-        .register("one", first, topics.clone(), Arc::new(|_| true))
+    let _second = events
+        .register(
+            "two",
+            Uuid::new_v4(),
+            vec![interest("another", Some(machine))],
+            Arc::new(|_| true),
+            || true,
+            None,
+        )
         .unwrap()
         .unwrap();
-    let _second = registry
-        .register("two", second, vec![topics[0].clone()], Arc::new(|_| true))
-        .unwrap()
-        .unwrap();
-    assert!(
-        registry
-            .topics("two", second, vec![interest("another", None)])
-            .is_err()
-    );
-    assert_eq!(registry.windows["two"].topics, [topics[0].clone()]);
-}
-
-#[test]
-fn topic_limits_apply_separately_to_distinct_nodes() {
-    let mut registry = Registry::default();
-
-    for window in ["one", "two"] {
-        let machine = iroh::SecretKey::generate().public();
-        let topics = (0..events::MAX_TOPICS)
-            .map(|number| interest(&format!("plugin_{number}"), Some(machine)))
-            .collect();
-        let _reader = registry
-            .register(window, Uuid::new_v4(), topics, Arc::new(|_| true))
-            .unwrap()
-            .unwrap();
-    }
-
-    assert_eq!(registry.windows.len(), 2);
+    assert_eq!(events.registry.lock().unwrap().windows.len(), 2);
 }
 
 #[test]
@@ -381,7 +340,7 @@ fn broad_namespace_subscriptions_compact_redundant_resource_topics() {
         )
         .unwrap()
         .unwrap();
-    let resources: Vec<_> = (0..events::MAX_TOPICS)
+    let resources: Vec<_> = (0..80)
         .map(|number| Interest {
             machine: None,
             topic: Topic::keyed("reviews", format!("review_{number}")),
@@ -1139,40 +1098,6 @@ fn interest_diffs_ring_only_newly_wanted_controller_views() {
     assert_eq!(
         newly_wanted_topics(&base, &added),
         (vec![Topic::new("accounts")], true)
-    );
-}
-
-#[test]
-fn a_rejected_pause_topic_change_leaves_the_window_shown() {
-    let events = WindowOutbox::new(iroh::SecretKey::generate().public());
-    let id = Uuid::new_v4();
-    let topics: Vec<_> = (0..events::MAX_TOPICS)
-        .map(|number| interest(&format!("plugin_{number}"), None))
-        .collect();
-    let _one = events
-        .register("one", id, topics, Arc::new(|_| true), || true, None)
-        .unwrap()
-        .unwrap();
-    let second = Uuid::new_v4();
-    let _two = events
-        .register(
-            "two",
-            second,
-            vec![interest("plugin_0", None)],
-            Arc::new(|_| true),
-            || true,
-            None,
-        )
-        .unwrap()
-        .unwrap();
-
-    let result = events.pause("two", second, Some(vec![interest("another", None)]));
-
-    assert!(result.is_err());
-    assert!(
-        events.registry.lock().unwrap().windows["two"]
-            .paused
-            .is_none()
     );
 }
 

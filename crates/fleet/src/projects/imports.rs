@@ -23,9 +23,6 @@ use beep_proto::{
 use iroh::EndpointId;
 use std::{collections::HashMap, sync::Arc};
 
-const MAX_IMPORT_WORKTREES: usize = 20;
-const MAX_REPOS: usize = 100;
-
 /// An import as the Add a project sheet asks for it.
 pub struct ImportJob<'a> {
     pub repo: &'a str,
@@ -113,7 +110,7 @@ impl Desk {
             .collect();
         let servers = forgejo_of(&self.opened());
 
-        for place in worktrees.iter().take(MAX_IMPORT_WORKTREES) {
+        for place in worktrees {
             let on = place.machine_id.as_deref().unwrap_or(&imported.machine_id);
             let Some(branch) = branch_name(&place.branch) else {
                 log::info!("import: not a branch name for a worktree");
@@ -245,7 +242,6 @@ impl Desk {
         for host in &mut hosts {
             host.repos
                 .retain(|repo| !imported.contains(&repo.name.to_ascii_lowercase()));
-            host.repos.truncate(MAX_REPOS);
         }
 
         Ok(hosts)

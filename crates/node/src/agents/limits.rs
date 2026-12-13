@@ -13,8 +13,6 @@ pub(crate) const DEFAULT_FOLDERS: usize = 100;
 /// The most sessions `InFolders` answers, and how many by default.
 pub(crate) const MAX_IN_FOLDERS: usize = crate::occupancy::MAX_IN_FOLDERS;
 pub(crate) const DEFAULT_IN_FOLDERS: usize = 50;
-/// The most folders one `InFolders` names.
-pub(crate) const MAX_ASKED_FOLDERS: usize = 32;
 /// The largest picture `Image` answers, under the link's frame limit.
 pub(crate) const MAX_IMAGE: usize = 7 * 1024 * 1024;
 /// How often the plans' usage is read while the caller follows it, and

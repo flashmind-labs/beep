@@ -232,7 +232,7 @@ async fn the_depth_a_caller_on_another_machine_passes_is_checked_here() {
 }
 
 #[tokio::test]
-async fn a_root_may_not_have_more_than_eight_agents_across_machines() {
+async fn a_session_may_start_more_than_eight_children() {
     let rig = Rig::new();
     let far = SecretKeyFor::id();
     let link = ParentLink {
@@ -247,61 +247,19 @@ async fn a_root_may_not_have_more_than_eight_agents_across_machines() {
         mode: None,
         background: false,
     };
-    // Starts under way count too: each holds a place until its child is listed.
-    let root = (Some(far), SessionId::from("p0"));
-    let places: Vec<_> = (0..MAX_CHILDREN)
-        .map(|_| {
-            rig.agents
-                .family
-                .take_place(&root, 0)
-                .expect("within the limit")
-        })
-        .collect();
-    let refused = rig
-        .agents
-        .starter
-        .start_child(link.clone(), start("kid", "go", rig.dir.path()))
-        .await
-        .unwrap_err();
-    assert!(refused.contains("at most 8 agents"), "{refused}");
-    drop(places);
-    let mut started = Vec::new();
 
-    for _ in 0..MAX_CHILDREN {
-        let child = rig
-            .agents
+    for _ in 0..10 {
+        rig.agents
             .starter
             .start_child(link.clone(), start("kid", "go", rig.dir.path()))
             .await
-            .expect("within the limit");
-        started.push(child);
+            .expect("children are not capped at eight");
     }
 
-    let refused = rig
-        .agents
-        .starter
-        .start_child(link.clone(), start("kid", "go", rig.dir.path()))
-        .await
-        .unwrap_err();
-    assert!(refused.contains("at most 8 agents"), "{refused}");
-    // Once one ends there is room again.
-    started[0].close().await;
-    rig.agents
-        .starter
-        .start_child(link, start("kid", "go", rig.dir.path()))
-        .await
-        .expect("a slot is free");
-    rig.agents.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_session_may_not_have_more_than_eight_children() {
-    let rig = Rig::new();
     let parent = root(&rig.agents, &rig.top, rig.dir.path()).await;
     let who = rig.agents.family.who_of(&parent);
-    // The node itself runs eight sessions at most, so the children are
-    // kept on another machine for this count.
-    for at in 0..MAX_CHILDREN {
+
+    for at in 0..10 {
         let kid = RemoteKid {
             parent: who.session.clone(),
             machine: SecretKeyFor::id(),
@@ -314,16 +272,7 @@ async fn a_session_may_not_have_more_than_eight_children() {
         crate::lock(&rig.agents.links.remote).push(kid);
     }
 
-    let refused = rig.agents.family.link_for(&parent, &who).unwrap_err();
-    assert!(refused.contains("8 children"), "{refused}");
-    // One that ended frees its place but stays there to read.
-    let first = rig.agents.links.remote_kids(&who.session)[0].clone();
-    rig.agents.links.end_remote(&first);
     assert!(rig.agents.family.link_for(&parent, &who).is_ok());
-    assert_eq!(
-        rig.agents.links.remote_kids(&who.session).len(),
-        MAX_CHILDREN
-    );
     rig.agents.shutdown().await;
 }
 
@@ -1618,24 +1567,22 @@ async fn a_settle_note_wakes_a_wait_and_goes_in_no_prompt() {
 }
 
 #[tokio::test]
-async fn a_start_with_no_answer_holds_its_place_until_it_expires_and_a_refusal_frees_it() {
+async fn a_start_with_no_answer_settles_once_or_expires_and_a_refusal_forgets_it() {
     let rig = Rig::new();
     let parent = root(&rig.agents, &rig.top, rig.dir.path()).await;
     let name = parent.link_name();
     let who = rig.agents.family.who_of(&parent);
     let there = SecretKeyFor::id();
 
-    for _ in 0..MAX_CHILDREN {
+    for _ in 0..2 {
         rig.agents
             .links
             .adopt_remote(&parent, RemoteKid::expected(&name, there, "box"));
     }
-    // A retry cannot start a ninth behind the eight that may be running.
-    let refused = rig.agents.family.link_for(&parent, &who).unwrap_err();
-    assert!(refused.contains("8 children"), "{refused}");
+    assert_eq!(rig.agents.family.children_count(&who), 2);
     // One the machine turned down never started.
     rig.agents.links.forget_expected(&name, there);
-    assert!(rig.agents.family.link_for(&parent, &who).is_ok());
+    assert_eq!(rig.agents.family.children_count(&who), 1);
     // One that answered takes the id it was given, once.
     rig.agents
         .links
@@ -2229,14 +2176,13 @@ async fn a_session_that_cannot_be_a_child_is_refused_and_keeps_no_parent() {
 }
 
 #[tokio::test]
-async fn a_session_is_given_only_within_the_start_limits() {
+async fn a_session_is_given_beyond_eight_children_only_within_max_depth() {
     let rig = Rig::new();
     let manager = root(&rig.agents, &rig.top, rig.dir.path()).await;
     let other = root(&rig.agents, &rig.kid, rig.dir.path()).await;
     let who = rig.agents.family.who_of(&manager);
-    // The node runs eight sessions at most, so the manager's children are
-    // kept on another machine for this count.
-    for at in 0..MAX_CHILDREN {
+
+    for at in 0..9 {
         let kid = RemoteKid {
             parent: who.session.clone(),
             machine: SecretKeyFor::id(),
@@ -2248,9 +2194,15 @@ async fn a_session_is_given_only_within_the_start_limits() {
         };
         crate::lock(&rig.agents.links.remote).push(kid);
     }
-    let refused = rig.agents.family.adopt(&manager.id, &other.id, None).await;
-    assert!(refused.unwrap_err().contains("8 children"));
-    assert!(other.info().parent.is_none());
+    rig.agents
+        .family
+        .adopt(&manager.id, &other.id, None)
+        .await
+        .expect("a manager with nine children can adopt another");
+    assert_eq!(
+        other.info().parent.expect("adopted").session,
+        manager.link_name()
+    );
     rig.agents.shutdown().await;
 
     // A manager at the deepest level has no room for a child.

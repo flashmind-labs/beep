@@ -69,7 +69,7 @@ pub(super) const CHANNEL_OPEN_WAIT: Duration = Duration::from_secs(10);
 /// takes them as it sets the mesh, so none is refused in between.
 pub(super) struct Installed {
     pub(super) mesh: Mesh,
-    pub(super) incoming: mpsc::Receiver<PeerStream>,
+    pub(super) incoming: mpsc::UnboundedReceiver<PeerStream>,
 }
 
 pub(super) struct Inner {
@@ -493,12 +493,6 @@ pub(crate) async fn listen(dir: &Path, peers: Peers) -> Result<()> {
 
     loop {
         let stream = listener.accept().await.context("taking a mesh command")?;
-
-        if commands.len() >= MAX_COMMANDS {
-            log::warn!("refused a mesh command: {MAX_COMMANDS} already open");
-            continue;
-        }
-
         let peers = peers.clone();
         commands.spawn(async move {
             let _running = watchdog::enter(Step::MeshCommand);
@@ -514,8 +508,6 @@ pub(crate) async fn listen(dir: &Path, peers: Peers) -> Result<()> {
     }
 }
 
-/// The most mesh commands open at once.
-const MAX_COMMANDS: usize = 8;
 /// How long a command may take; a join dials a desktop, which has its own
 /// shorter limits.
 const COMMAND_LIMIT: Duration = Duration::from_secs(60);

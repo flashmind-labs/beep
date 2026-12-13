@@ -860,17 +860,14 @@ async fn a_node_peer_cannot_fill_the_desktops_tasks_or_read_its_jobs() {
         panic!("not done");
     };
     assert!(failed && text.contains("No background process"), "{text}");
-    // Filling its own slots leaves the desktop's `process/1` working.
-    let mut refused = false;
-
-    for _ in 0..40 {
-        let Reply::Done { failed, .. } = run_background(&from_first, "sleep 30").await else {
+    // Running past 32 peer jobs leaves both the peer's jobs and the desktop's
+    // `process/1` working.
+    for _ in 0..35 {
+        let Reply::Done { failed, text } = run_background(&from_first, "sleep 30").await else {
             panic!("not done");
         };
-        refused |= failed;
+        assert!(!failed, "{text}");
     }
-
-    assert!(refused, "the peer's slots never ran out");
     process
         .tx
         .send(&ProcessRequest::Start {

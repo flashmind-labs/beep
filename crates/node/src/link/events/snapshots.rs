@@ -9,7 +9,7 @@ use beep_proto::node::subscriptions::Reply;
 use beep_proto::node::{
     agent::{SessionsReply, SessionsRequest},
     events::{
-        self, CallReply, ExternalDelta, FORGE_REACH_TOPIC, MOVE_PROGRESS_TOPIC, Operation, Query,
+        CallReply, ExternalDelta, FORGE_REACH_TOPIC, MOVE_PROGRESS_TOPIC, Operation, Query,
         ROUTINE_LIST_TOPIC, Read, SessionsDelta, Snapshot, TEAM_CARDS_TOPIC, TEAM_INVITES_TOPIC,
         Topic, Value,
     },
@@ -241,10 +241,6 @@ impl Snapshots {
 
     pub(super) fn validate(queries: &[Query]) -> Result<()> {
         let mut ids = HashSet::new();
-        anyhow::ensure!(
-            queries.len() <= events::MAX_QUERIES,
-            "too many snapshot queries"
-        );
 
         for query in queries {
             anyhow::ensure!(ids.insert(query.id), "duplicate snapshot query id");

@@ -47,9 +47,6 @@ use std::{
 };
 use store::StoreRoots;
 
-/// The most moves one node takes part in at once.
-const MAX_MOVES: usize = 8;
-
 /// What the moves of this node share.
 struct Env {
     moves: Arc<Moves>,

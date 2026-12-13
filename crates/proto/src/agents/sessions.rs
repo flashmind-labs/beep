@@ -270,9 +270,6 @@ wire_enum! {
 /// The image types `AgentSteer::PromptImages` may carry.
 const AGENT_IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
 
-/// The most images one `AgentSteer::PromptImages` may carry.
-pub const MAX_AGENT_IMAGES: usize = 5;
-
 /// The largest one image may be.
 pub const MAX_AGENT_IMAGE: usize = 5 * 1024 * 1024;
 
@@ -280,15 +277,9 @@ pub const MAX_AGENT_IMAGE: usize = 5 * 1024 * 1024;
 /// under a frame.
 pub const MAX_AGENT_IMAGES_TOTAL: usize = 7 * 1024 * 1024;
 
-/// Refuses images an agent prompt may not carry: too many, too large, or
-/// not a PNG, JPEG, GIF or WebP whose bytes say so too.
+/// Refuses images an agent prompt may not carry: too large, or not a PNG,
+/// JPEG, GIF or WebP whose bytes say so too.
 pub fn check_agent_images(images: &[Upload]) -> Result<(), ApiError> {
-    if images.len() > MAX_AGENT_IMAGES {
-        return Err(ApiError::bad_request(format!(
-            "At most {MAX_AGENT_IMAGES} images go with one message."
-        )));
-    }
-
     let mut total = 0usize;
 
     for image in images {

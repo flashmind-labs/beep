@@ -1,8 +1,6 @@
 //! Topic streams own the sources they keep running. Registries hold weak references only.
 
-use super::roots::{
-    FileBindings, FileWatcher, MAX_FILE_ROOTS, TOO_MANY_ROOTS, broad_files, has_git, resolve,
-};
+use super::roots::{FileBindings, FileWatcher, broad_files, has_git, resolve};
 use crate::link::Offers;
 use crate::{
     AsyncMutex,
@@ -362,11 +360,6 @@ pub(super) async fn subscribe(offers: &Offers, topics: &[Topic]) -> Result<Subsc
         subscriptions.insert(topic.clone(), Subscription { stream, source });
     }
 
-    ensure!(
-        roots(&subscriptions).len() <= MAX_FILE_ROOTS,
-        TOO_MANY_ROOTS
-    );
-
     Ok(subscriptions)
 }
 
@@ -483,10 +476,6 @@ impl Pass {
             try_join_all(self.sources.iter().map(|source| source.resolve(&offers))).await?;
         }
 
-        ensure!(
-            source_roots(&self.sources).len() <= MAX_FILE_ROOTS,
-            TOO_MANY_ROOTS
-        );
         try_join_all(self.sources.iter().map(|source| source.bind(&offers))).await?;
 
         if self.rebind_bare {

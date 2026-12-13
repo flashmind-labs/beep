@@ -1,7 +1,7 @@
 // The fake agents are sh scripts, so most tests run on Unix only.
 #![cfg_attr(windows, allow(dead_code, unused_imports))]
 
-use super::types::{MAX_QUEUED, MAX_QUEUED_BYTES};
+use super::types::MAX_QUEUED_BYTES;
 use super::*;
 use super::{
     backlog::Backlog,
@@ -16,7 +16,7 @@ use beep_proto::node::{
     harness::{AutoCompact, ModelCompact},
 };
 use beep_proto::watched;
-use beep_proto::{MAX_AGENT_IMAGES, Upload};
+use beep_proto::{MAX_AGENT_IMAGES_TOTAL, Upload};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -415,17 +415,15 @@ async fn a_declining_answer_waits_only_where_there_is_room() {
     settle(&session).await;
     let question = session.info().question.expect("a question").id;
 
-    for n in 0..MAX_QUEUED {
-        let prompt = Command::Prompt(format!("later {n}").into());
-        session.order(prompt).await.unwrap();
-    }
+    let fill = "x".repeat(MAX_QUEUED_BYTES);
+    session.order(Command::Prompt(fill.into())).await.unwrap();
 
     let answer = Command::Answer {
         question,
         reply: "neither, look in docs".into(),
     };
     assert!(session.order(answer).await.is_err());
-    assert_eq!(session.info().state.queued as usize, MAX_QUEUED);
+    assert_eq!(session.info().state.queued, 1);
     assert!(session.info().question.is_some(), "still open");
     session.close().await;
 }
@@ -440,13 +438,12 @@ async fn a_declining_answer_counts_steers_against_the_queue_limit() {
     settle(&session).await;
     let question = session.info().question.expect("a question").id;
 
-    for n in 0..MAX_QUEUED - 1 {
-        let prompt = Command::Prompt(format!("later {n}").into());
-        session.order(prompt).await.unwrap();
-    }
-
-    let steer = Command::Steer("correction".to_owned().into());
-    session.order(steer).await.unwrap();
+    let half = "x".repeat(MAX_QUEUED_BYTES / 2);
+    session
+        .order(Command::Prompt(half.clone().into()))
+        .await
+        .unwrap();
+    session.order(Command::Steer(half.into())).await.unwrap();
 
     let answer = Command::Answer {
         question,
@@ -969,12 +966,8 @@ fn the_queue_is_bounded_in_prompts_and_bytes() {
     let full = queue_room(&queued, &text(11)).unwrap_err();
     assert!(full.starts_with("Too much already waits"), "{full}");
 
-    let many: VecDeque<_> = (0..MAX_QUEUED).map(|_| text(1)).collect();
-    let full = queue_room(&many, &text(1)).unwrap_err();
-    assert_eq!(
-        full,
-        format!("{MAX_QUEUED} prompts already wait for this turn")
-    );
+    let many: VecDeque<_> = (0..32).map(|_| text(1)).collect();
+    assert_eq!(queue_room(&many, &text(1)), Ok(()));
 }
 
 #[test]
@@ -1955,12 +1948,28 @@ fn steers_waiting_together_go_as_one_prompt_within_the_image_limit() {
     assert_eq!(merged.images.len(), 1);
     assert!(!backlog.has_prompts());
 
-    // One more image than a prompt takes waits for the next prompt.
-    for _ in 0..=MAX_AGENT_IMAGES {
+    // Many small images merge into one prompt; one that pushes the total over
+    // the wire byte limit waits for the next prompt.
+    for _ in 0..8 {
         backlog.push(shot(), true);
     }
     let merged = backlog.next().unwrap();
-    assert_eq!(merged.images.len(), MAX_AGENT_IMAGES);
+    assert_eq!(merged.images.len(), 8);
+    assert_eq!(backlog.waiting(), 0);
+
+    let big = || Prompt {
+        text: "shot".into(),
+        images: vec![Upload {
+            name: "big.png".into(),
+            mime: "image/png".into(),
+            data: vec![0; MAX_AGENT_IMAGES_TOTAL / 2 + 1],
+        }],
+        context: None,
+    };
+    backlog.push(big(), true);
+    backlog.push(big(), true);
+    let merged = backlog.next().unwrap();
+    assert_eq!(merged.images.len(), 1);
     assert_eq!(backlog.waiting(), 1);
 }
 

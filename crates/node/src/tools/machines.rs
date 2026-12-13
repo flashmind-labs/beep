@@ -32,8 +32,6 @@ use tokio::{sync::watch, time::timeout};
 
 /// How long a machine has to report itself for `list_machines`.
 const STATUS_WAIT: Duration = Duration::from_secs(5);
-/// The most paths one `send_files` call takes.
-const MAX_SEND: usize = 20;
 /// How often a session is shown how far its files have gone.
 const SHOW_SENT_EVERY: Duration = Duration::from_secs(1);
 
@@ -106,8 +104,8 @@ async fn send_files(
     let Args { paths, dest } = serde_json::from_value(args.clone())
         .map_err(|_| "Give `machine` and `paths`.".to_owned())?;
 
-    if paths.is_empty() || paths.len() > MAX_SEND {
-        return Err(format!("Send between 1 and {MAX_SEND} paths at a time."));
+    if paths.is_empty() {
+        return Err("Give at least one path to send.".to_owned());
     }
 
     let transfers = node

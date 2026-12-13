@@ -89,7 +89,7 @@ pub(super) fn tools(reviewer: bool, alone: bool, assistant: bool) -> Value {
             machine. Can take 45 seconds, then cached for five minutes." },
         spec! { REMOTE_RUN, Act("Run on a machine"), ["machine", "command"], {
             "machine": Machine, "command": Str, "cwd": Str,
-            "timeout_secs": Int(1, 1800), "background": Bool,
+            "timeout_secs": Raw(json!({ "type": "integer", "minimum": 1 })), "background": Bool,
         }, "Run a shell command on another machine, never your own (use your shell there). \
             Returns the exit code and the last 200 lines, stopping after timeout_secs (default \
             600), or with background a job id at once. cwd defaults to home." },
@@ -103,7 +103,7 @@ pub(super) fn tools(reviewer: bool, alone: bool, assistant: bool) -> Value {
             chosen in project settings and non-Git folders exchange files; uncommitted Git edits \
             never move. Waits up to 90 seconds, for machine when given, and reports each machine." },
         spec! { "send_files", World("Send files"), ["machine", "paths"], {
-            "machine": Machine, "paths": StrList(Some(1), Some(20)), "dest": Str,
+            "machine": Machine, "paths": StrList(Some(1), None), "dest": Str,
         }, "Send files to a machine. paths are absolute or from your home; dest is a folder \
             there (default home). A taken name gets a number, nothing is replaced." },
     ];
@@ -122,8 +122,8 @@ pub(super) fn tools(reviewer: bool, alone: bool, assistant: bool) -> Value {
             answers its permission questions. prompt is its only context. It works in cwd or \
             project, default your folder or your project's checkout on machine. It stays \
             open after it answers, until stop_agent or you end; background agents are deleted \
-            with you. Never above your permission mode; 3 levels deep, 8 \
-            running per session. Returns its id; with wait its answer, or its state after ~45s. \
+            with you. Never above your permission mode; 3 levels deep. \
+            Returns its id; with wait its answer, or its state after ~45s. \
             Replies come to you." },
         spec! { "agent_status", Read("Check an agent"), ["id"], { "id": Desc(AGENT_ID) },
         "The state of one of your agents." },

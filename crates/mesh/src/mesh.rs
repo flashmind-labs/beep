@@ -171,9 +171,8 @@ impl Mesh {
 
     /// The streams peers open after the sync stream, whose first bytes are the
     /// caller's own protocol. One reader takes them: a call replaces the
-    /// reader before it. A stream is refused while nobody reads or the queue
-    /// is full.
-    pub fn incoming(&self) -> mpsc::Receiver<PeerStream> {
+    /// reader before it. A stream is refused while nobody reads.
+    pub fn incoming(&self) -> mpsc::UnboundedReceiver<PeerStream> {
         self.inner.take_incoming()
     }
 

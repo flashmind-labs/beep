@@ -35,7 +35,7 @@ pub(crate) const REDIAL: Duration = Duration::from_secs(5);
 #[error("the machine refused the call: {0}")]
 pub(crate) struct Refused(pub(crate) String);
 
-/// How long one call may run: a command runs at most half an hour.
+/// How long one call waits by default when the request gives no longer timeout.
 const CALL_LIMIT: Duration = Duration::from_secs(35 * 60);
 
 /// Opens `protocol` on `peer`. A link replaced while it opens (two machines
@@ -202,18 +202,30 @@ pub(crate) async fn over_the_mesh(
     peer: EndpointId,
     request: &tools::Request,
 ) -> Result<tools::Reply, CallFailed> {
+    let limit = call_limit(request);
     let (mut tx, mut rx) = handshake(mesh, peer, tools::PROTOCOL)
         .await
         .map_err(CallFailed::Unsent)?;
     let answer = async {
         tx.send(request).await?;
-        timeout(CALL_LIMIT, rx.recv())
+        timeout(limit, rx.recv())
             .await
             .context("the call ran too long")??
             .context("the machine closed the call before answering")
     };
 
     answer.await.map_err(CallFailed::Sent)
+}
+
+fn call_limit(request: &tools::Request) -> Duration {
+    if request.tool == tools::Tool::RunOn
+        && let Ok(args) = serde_json::from_str::<serde_json::Value>(&request.args)
+        && let Some(secs) = args.get("timeout_secs").and_then(serde_json::Value::as_u64)
+    {
+        return Duration::from_secs(secs.saturating_add(5 * 60)).max(CALL_LIMIT);
+    }
+
+    CALL_LIMIT
 }
 
 /// Why a call `over_the_mesh` failed.

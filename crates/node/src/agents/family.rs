@@ -14,7 +14,7 @@ use crate::known::known;
 use beep_proto::SessionId;
 use beep_proto::node::agent::{ParentLink, Status};
 use beep_proto::watched;
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 mod adopt;
@@ -26,13 +26,11 @@ pub(crate) mod peer;
 mod remote;
 mod views;
 
+use links::MAX_DEPTH;
 pub(crate) use links::NO_AGENT;
 pub(crate) use links::{ChildNote, ChildStart, RemoteKid, Review, Waiting, Who};
-use links::{MAX_CHILDREN, MAX_DEPTH, Root};
 pub(crate) use notes::Since;
 
-/// How long the count of a root's agents on another machine may take.
-const COUNT_LIMIT: Duration = Duration::from_secs(3);
 /// The family trees the node takes part in: who is whose child, here and on
 /// other machines, and what they tell each other.
 pub(crate) struct Family {
@@ -68,10 +66,6 @@ impl Family {
             return Err(too_deep());
         }
 
-        if self.children_count(who) >= MAX_CHILDREN {
-            return Err(too_many(&format!("this agent has {MAX_CHILDREN} children")));
-        }
-
         let (root_machine, root) = match above {
             Some(link) => (link.root_machine, link.root.clone()),
             None => (who.machine, who.session.clone()),
@@ -90,44 +84,7 @@ impl Family {
         })
     }
 
-    /// The live sessions on other machines that descend from `root`, as
-    /// each online machine says of its own. A machine that does not answer
-    /// in time counts none.
-    pub(super) async fn live_elsewhere(&self, root: &Root) -> usize {
-        let Some(mesh) = self.links.mesh() else {
-            return 0;
-        };
-        let me = mesh.me();
-        let there = mesh
-            .code_hosts()
-            .into_iter()
-            .filter(|status| status.online && status.device.id != me)
-            .map(|status| peer::count_on(&mesh, status.device.id, root.0, &root.1, COUNT_LIMIT));
-
-        futures::future::join_all(there).await.into_iter().sum()
-    }
-
-    /// Takes a place under `root` for a child that is starting, held until
-    /// what it returns is dropped. Refused when the root's live agents,
-    /// `elsewhere` and here, and the starts under way here fill it.
-    pub(super) fn take_place(&self, root: &Root, elsewhere: usize) -> Result<Arc<()>, String> {
-        let mut starting = crate::lock(&self.links.starting);
-        starting.retain(|(_, held)| held.strong_count() > 0);
-        let here = self.sessions.live_descendants(root.0, &root.1)
-            + starting.iter().filter(|(under, _)| under == root).count();
-
-        if elsewhere + here >= MAX_CHILDREN {
-            return Err(too_many(&format!(
-                "the session this chain started from has {MAX_CHILDREN} agents running"
-            )));
-        }
-
-        let held = Arc::new(());
-        starting.push((root.clone(), Arc::downgrade(&held)));
-        Ok(held)
-    }
-
-    fn children_count(&self, who: &Who) -> usize {
+    pub(super) fn children_count(&self, who: &Who) -> usize {
         let local = self.sessions.local_children(who);
         let remote = self
             .links
@@ -206,12 +163,12 @@ impl Family {
     pub(crate) async fn cancel_family(&self, session: &Arc<Session>) {
         let mut local: Vec<Arc<Session>> = Vec::new();
         let mut remote: Vec<(SessionId, RemoteKid)> = Vec::new();
+        let mut seen = HashSet::new();
         let mut queue = vec![session.clone()];
 
         while let Some(next) = queue.pop() {
-            // The tree is bounded by the limits; this guards a loop in links.
-            if local.len() + remote.len() > MAX_CHILDREN * usize::from(MAX_DEPTH) {
-                break;
+            if !seen.insert(next.id.clone()) {
+                continue;
             }
 
             let who = self.who_of(&next);
@@ -265,10 +222,6 @@ pub(super) fn too_deep() -> String {
         "Not started: agents may start agents at most {MAX_DEPTH} levels deep, and this one is \
          at the limit."
     )
-}
-
-fn too_many(what: &str) -> String {
-    format!("Not started: at most {MAX_CHILDREN} agents may run under one session, and {what}.")
 }
 
 /// How long `wait` waits at most on a child or a review.

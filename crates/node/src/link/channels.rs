@@ -19,8 +19,6 @@ use iroh::{
 use tokio::task::JoinSet;
 use tracing::Instrument;
 
-const MAX_STREAMS: usize = 64;
-
 /// Which protocol a channel's connection carries.
 #[derive(Clone, Copy, Debug)]
 enum Channel {
@@ -94,7 +92,7 @@ async fn serve_connection(
             accepted = connection.accept_bi() => {
                 let Ok((mut send, mut recv)) = accepted else { break; };
 
-                if tasks.len() >= MAX_STREAMS || !peers.channel_allowed(peer, mesh) {
+                if !peers.channel_allowed(peer, mesh) {
                     send.reset(1u32.into()).ok();
                     recv.stop(1u32.into()).ok();
                     continue;

@@ -177,45 +177,24 @@ async fn a_task_spawned_after_kill_all_is_killed() {
     assert!(!task.state.is_running());
 }
 
-// A start in flight holds a place: with it, the set is full and the next
-// start is refused, though only MAX_TASKS - 1 tasks are listed.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_start_in_flight_holds_a_place() {
+async fn running_tasks_are_not_capped_at_max_tasks() {
     let tasks = Tasks::default();
     let _kill = KillOnDrop(tasks.clone());
+    let mut ids = Vec::new();
 
-    for _ in 0..MAX_TASKS - 1 {
-        started(
+    for _ in 0..MAX_TASKS + 2 {
+        ids.push(started(
             tasks
                 .start_limited("sleep 300".to_owned(), None, None)
                 .await,
-        );
+        ));
     }
 
-    let (reached, reached_rx) = oneshot::channel();
-    let (release_tx, release) = oneshot::channel();
-    *lock(&tasks.gate) = Some(Gate { reached, release });
-    let last = tokio::spawn({
-        let tasks = tasks.clone();
-        async move {
-            tasks
-                .start_limited("sleep 300".to_owned(), None, None)
-                .await
-        }
-    });
-    reached_rx.await.expect("the spawn reports it is held");
-
-    match tasks
-        .start_limited("sleep 300".to_owned(), None, None)
-        .await
-    {
-        Reply::Error { message } => assert!(message.contains("limit reached"), "{message}"),
-        other => panic!("the full set took another start: {other:?}"),
+    for id in ids {
+        assert!(tasks.entry(id).is_some());
     }
-
-    release_tx.send(()).expect("the spawn waits");
-    started(last.await.expect("the start ends"));
 }
 
 #[cfg(unix)]
@@ -241,30 +220,4 @@ async fn a_full_set_makes_room_from_the_oldest_finished_task() {
     );
     assert!(tasks.entry(first).is_none(), "the finished task made room");
     assert!(tasks.entry(next).is_some());
-}
-
-// Starts on several threads race for the last place: one gets it.
-#[test]
-fn two_starts_never_take_the_last_place_together() {
-    for _ in 0..200 {
-        let tasks = Tasks::default();
-        tasks.starting.store(MAX_TASKS - 1, Ordering::SeqCst);
-        let barrier = std::sync::Barrier::new(8);
-        let places: Vec<_> = std::thread::scope(|scope| {
-            let racers: Vec<_> = (0..8)
-                .map(|_| {
-                    scope.spawn(|| {
-                        barrier.wait();
-                        tasks.reserve()
-                    })
-                })
-                .collect();
-            racers
-                .into_iter()
-                .filter_map(|racer| racer.join().expect("a racer ends").ok())
-                .collect()
-        });
-
-        assert_eq!(places.len(), 1, "the set took more than its places");
-    }
 }

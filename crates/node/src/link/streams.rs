@@ -56,7 +56,7 @@ pub(super) async fn serve_meshes(
 /// membership changes; the streams being served end with it.
 async fn serve_incoming(
     node: Weak<Inner>,
-    mut incoming: mpsc::Receiver<PeerStream>,
+    mut incoming: mpsc::UnboundedReceiver<PeerStream>,
     membership: &mut watch::Receiver<Option<Mesh>>,
 ) {
     let mut serving = JoinSet::new();

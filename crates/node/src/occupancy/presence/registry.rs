@@ -16,7 +16,6 @@ use std::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
-const MAX_ACTIVE: usize = 256;
 const MAX_ENDED: usize = 256;
 
 #[derive(Debug, Deserialize)]
@@ -72,18 +71,6 @@ impl Registry {
     pub(crate) fn register(&self, registration: Registration, connection: Uuid) -> Result<()> {
         registration.validate()?;
         let mut tracked = lock(&self.tracked);
-        let exists = tracked.get(&registration.session_id);
-
-        if !exists.is_some_and(|session| !session.connections.is_empty())
-            && tracked
-                .values()
-                .filter(|s| !s.connections.is_empty())
-                .count()
-                >= MAX_ACTIVE
-        {
-            bail!("too many open sessions");
-        }
-
         let now = unix_now();
         let session = tracked
             .entry(registration.session_id.clone())

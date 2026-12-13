@@ -232,12 +232,8 @@ enum Slot {
 /// never come.
 pub struct Late {
     slot: watch::Sender<Slot>,
-    /// Connections waiting for the services; more are closed.
-    waiting: Arc<Semaphore>,
 }
 
-/// How many connections may wait for the services at once.
-const MAX_WAITING: usize = 16;
 /// How long a connection waits for the services before it is closed.
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
 
@@ -245,7 +241,6 @@ impl Default for Late {
     fn default() -> Self {
         Self {
             slot: watch::channel(Slot::Waiting).0,
-            waiting: Arc::new(Semaphore::new(MAX_WAITING)),
         }
     }
 }
@@ -254,7 +249,6 @@ impl Late {
     pub fn add_to(&self, router: RouterBuilder) -> RouterBuilder {
         let waiting = |blobs| Waiting {
             slot: self.slot.subscribe(),
-            waiting: self.waiting.clone(),
             blobs,
         };
         router
@@ -284,7 +278,6 @@ impl Late {
 /// One of `Late`'s two protocols.
 struct Waiting {
     slot: watch::Receiver<Slot>,
-    waiting: Arc<Semaphore>,
     blobs: bool,
 }
 
@@ -297,21 +290,14 @@ impl std::fmt::Debug for Waiting {
 impl ProtocolHandler for Waiting {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let mut slot = self.slot.clone();
-        // The permit is held while waiting, and no longer.
-        let ready = match self.waiting.clone().try_acquire_owned() {
-            Ok(_permit) => {
-                let waited = timeout(
-                    WAIT_LIMIT,
-                    watched::wait_for(&mut slot, |slot| !matches!(slot, Slot::Waiting)),
-                )
-                .await;
-
-                match waited {
-                    Ok(Ok(())) => Some(watched::read(&slot, Clone::clone)),
-                    _ => None,
-                }
-            }
-            Err(_) => None,
+        let waited = timeout(
+            WAIT_LIMIT,
+            watched::wait_for(&mut slot, |slot| !matches!(slot, Slot::Waiting)),
+        )
+        .await;
+        let ready = match waited {
+            Ok(Ok(())) => Some(watched::read(&slot, Clone::clone)),
+            _ => None,
         };
 
         match ready {
@@ -490,7 +476,7 @@ impl Transfers {
     /// renews the lease.
     pub(crate) async fn share(&self, path: &Path, peer: EndpointId) -> Result<Shared> {
         let inner = &self.inner;
-        let _permit = inner.permit()?;
+        let _permit = inner.permit().await?;
         let offered = offer::offer(
             &inner.parts.store,
             path,
@@ -550,7 +536,7 @@ impl Transfers {
             "the file is larger than {} GiB",
             MAX_BYTES >> 30
         );
-        let _permit = inner.permit()?;
+        let _permit = inner.permit().await?;
         let held = lock(&inner.partials).remove(&(caller, hash));
         let tag = match held {
             Some(partial) => partial.held._tag,
@@ -597,7 +583,7 @@ impl Transfers {
     /// writing under the first free name.
     pub(crate) async fn receive(&self, incoming: Incoming) -> Result<Fetched> {
         let inner = &self.inner;
-        let _permit = inner.permit()?;
+        let _permit = inner.permit().await?;
         place::plain_name(&incoming.name)?;
         let (folders, dest) = (inner.folders.clone(), incoming.dest.clone());
         let folder = spawn_blocking(move || {
@@ -716,12 +702,13 @@ impl Protocol for Transfers {
 }
 
 impl Inner {
-    /// A place among the `MAX_RUNNING` transfers, or a busy error.
-    fn permit(&self) -> Result<OwnedSemaphorePermit> {
+    /// Waits for a place among the `MAX_RUNNING` concurrent transfers.
+    async fn permit(&self) -> Result<OwnedSemaphorePermit> {
         self.running
             .clone()
-            .try_acquire_owned()
-            .map_err(|_| anyhow!("busy: {MAX_RUNNING} transfers are running on this machine"))
+            .acquire_owned()
+            .await
+            .map_err(|_| anyhow!("transfers closed"))
     }
 }
 
@@ -730,7 +717,7 @@ async fn serve(inner: Arc<Inner>, mut tx: LinkTx, mut rx: LinkRx) -> Result<()> 
     let Some(request) = rx.recv::<Request>().await? else {
         return Ok(());
     };
-    let permit = match inner.permit() {
+    let permit = match inner.permit().await {
         Ok(permit) => permit,
         Err(e) => return tx.send(&failed(&e)).await,
     };

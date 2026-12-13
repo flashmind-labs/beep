@@ -2,7 +2,7 @@
 //! child, the node of the session takes it in as a start would, and the
 //! manager is told once.
 
-use super::links::{ChildNote, MAX_DEPTH, NoteState, RemoteKid, Root};
+use super::links::{ChildNote, MAX_DEPTH, NoteState, RemoteKid};
 use super::notes::{Since, deliver};
 use super::peer::{self, Answer, PeerAdopt, UNKNOWN_TOOL, parse_view};
 use super::{Family, too_deep};
@@ -250,12 +250,7 @@ impl Family {
             return Err(too_deep());
         }
 
-        let root: Root = (link.root_machine, link.root.clone());
-        let elsewhere = self.live_elsewhere(&root).await;
-        // Held until the child is below its parent, as a start's is.
-        let place = self.take_place(&root, elsewhere)?;
         child.order(Command::SetParent(Some(link.clone()))).await?;
-        drop(place);
         let parent = self.parent_live_of(&link);
 
         // A manager that ended meanwhile takes nothing: the session goes on alone.

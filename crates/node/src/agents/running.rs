@@ -486,7 +486,6 @@ impl Starter {
         let parent = (link.machine == self.links.me())
             .then(|| self.sessions.get(&link.session))
             .flatten();
-        let root = (link.root_machine, link.root.clone());
         let title = start.title.filter(|title| !title.trim().is_empty());
         let begin = Begin {
             prompt: Some(start.prompt),
@@ -509,15 +508,10 @@ impl Starter {
                 .map(crate::custom_agents::persona_brief),
             ..Begin::default()
         };
-        let elsewhere = self.family.live_elsewhere(&root).await;
-        // Held until the child is listed. It then counts twice for an
-        // instant, which can refuse a start but never admit one too many.
-        let place = self.family.take_place(&root, elsewhere)?;
         let session = self
             .start_in(&kind, start.cwd.as_deref(), start.checkout, begin)
             .await
             .map_err(|e| format!("{e:#}"))?;
-        drop(place);
         self.family.watch_parent(&session, Since::Start);
 
         // Its prompt says what the parent knew: it has seen the parent so far.

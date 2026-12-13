@@ -11,7 +11,7 @@ use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{sync::Notify, time::Instant};
@@ -20,11 +20,6 @@ use tokio_util::task::AbortOnDropHandle;
 /// How many starts deep a chain may go: a session started by a session
 /// started by a session started by one the user began.
 pub(crate) const MAX_DEPTH: u8 = 3;
-/// The most live descendants one root session may have, and the most direct
-/// children one session may have.
-pub(crate) const MAX_CHILDREN: usize = 8;
-/// The session a chain of starts began from, and its machine.
-pub(super) type Root = (Option<EndpointId>, SessionId);
 
 /// What a machine says when it has no child of that name for the caller: also
 /// what stopping one that is already gone reads as success on.
@@ -42,10 +37,6 @@ pub(crate) struct Links {
     /// Per machine that runs children of this node's sessions, the task that
     /// follows its `agents` list for their cards.
     pub(super) following: Following,
-    /// The child starts under way here, each under its root. They count
-    /// with the root's live agents, so two starts cannot both take the last
-    /// place.
-    pub(super) starting: Mutex<Vec<(Root, Weak<()>)>>,
     /// What transcripts show of children on other machines.
     pub(crate) views: Views,
     /// The children parents wait on in `start_agent`, which send no note

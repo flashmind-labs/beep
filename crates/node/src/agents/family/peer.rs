@@ -293,30 +293,6 @@ pub(crate) struct CountCall {
     pub(crate) root: SessionId,
 }
 
-/// How many live agents `machine` runs under the root `root`; none when it
-/// does not say in time.
-pub(crate) async fn count_on(
-    mesh: &Mesh,
-    machine: EndpointId,
-    root_machine: Option<EndpointId>,
-    root: &SessionId,
-    limit: Duration,
-) -> usize {
-    let call = Call::to_peer(mesh, root, machine);
-    let args = CountCall {
-        root_machine,
-        root: root.clone(),
-    };
-
-    match call.ask_ok(Tool::AgentCount, &args, limit).await {
-        Ok(text) => text.trim().parse().unwrap_or(0),
-        Err(why) => {
-            log::debug!("{} did not count the agents under {root}: {why}", call.name);
-            0
-        }
-    }
-}
-
 /// Asks `peer` whether its session `parent` still keeps the child that goes
 /// by `id` (or `key`) here.
 pub(crate) async fn ask_parent(

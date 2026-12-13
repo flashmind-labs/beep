@@ -9,8 +9,6 @@ use beep_proto::{ModelId, SessionId};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{oneshot, watch};
 
-/// The most prompts waiting behind a running turn.
-pub(super) const MAX_QUEUED: usize = 8;
 /// The most bytes, text and images, waiting behind a running turn.
 pub(super) const MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
 /// The stderr lines kept to say why an agent stopped.

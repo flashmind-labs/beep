@@ -17,10 +17,6 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
-/// The most connections one forward carries at once, as many as the
-/// machine takes on one connection.
-const MAX_STREAMS: usize = 64;
-
 /// The open forwards, by machine and port.
 #[derive(Default)]
 pub struct Forwards(Mutex<HashMap<(EndpointId, u16), Forward>>);
@@ -112,9 +108,7 @@ async fn serve(listener: TcpListener, mesh: Mesh, machine: EndpointId, port: u16
                     }
                 };
 
-                if streams.len() < MAX_STREAMS {
-                    streams.spawn(pipe(tcp, mesh.clone(), machine, port));
-                }
+                streams.spawn(pipe(tcp, mesh.clone(), machine, port));
             },
             Some(ended) = streams.join_next(), if !streams.is_empty() => {
                 if let Ok(Err(error)) = ended {

@@ -32,8 +32,6 @@ fn project_group_path(path: &str) -> String {
 const MAX_NAME: usize = 100;
 /// The longest folder.
 const MAX_PATH: usize = 500;
-/// The most folders one group holds.
-const MAX_PATHS: usize = 16;
 
 /// The folders as groups keep them, repeats left out, in the order given.
 pub fn group_paths(given: &[String]) -> Result<Vec<String>, ApiError> {
@@ -62,12 +60,6 @@ pub fn group_paths(given: &[String]) -> Result<Vec<String>, ApiError> {
 
     if paths.is_empty() {
         return Err(ApiError::bad_request("A group needs a folder."));
-    }
-
-    if paths.len() > MAX_PATHS {
-        return Err(ApiError::bad_request(format!(
-            "A group holds at most {MAX_PATHS} folders."
-        )));
     }
 
     Ok(paths)

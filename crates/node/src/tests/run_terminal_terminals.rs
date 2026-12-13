@@ -233,3 +233,27 @@ async fn stop_waits_for_output_from_a_terminal_that_already_exited() {
     };
     assert_eq!(task.state, exit);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn running_terminals_are_not_capped_at_sixteen() {
+    let terminals = Terminals::default();
+    let mut ids = Vec::new();
+
+    for _ in 0..MAX_TERMINALS + 2 {
+        ids.push(started(
+            terminals
+                .answer(Request::Start {
+                    command: Some("read wait".into()),
+                    cwd: None,
+                    size: Size::DEFAULT,
+                })
+                .await,
+        ));
+    }
+
+    assert_eq!(terminals.list().len(), MAX_TERMINALS + 2);
+    for id in ids {
+        terminals.answer(Request::Stop { id }).await;
+    }
+}

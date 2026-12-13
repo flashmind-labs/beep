@@ -24,7 +24,15 @@ fn images_go_as_prompt_images_within_the_limits() {
         text: "look".into(),
         images: (0..6).map(|_| pasted(&png)).collect(),
     };
-    assert!(AgentSteer::try_from(six).is_err());
+    assert!(AgentSteer::try_from(six).is_ok());
+
+    let mut big = png;
+    big.resize(beep_proto::MAX_AGENT_IMAGE + 1, 0);
+    let oversized = Steer::Prompt {
+        text: "look".into(),
+        images: vec![pasted(&big)],
+    };
+    assert!(AgentSteer::try_from(oversized).is_err());
 }
 
 #[test]

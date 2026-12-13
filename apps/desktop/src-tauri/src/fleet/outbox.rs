@@ -352,7 +352,6 @@ impl Registry {
             topics = wanted;
         }
 
-        self.check_topics(window, &topics)?;
         let (stop, stopped) = watch::channel(());
         self.windows.insert(
             window.to_owned(),
@@ -388,63 +387,12 @@ impl Registry {
             return Ok(());
         }
 
-        if self
-            .windows
-            .get(window)
-            .is_some_and(|current| current.id == id)
-        {
-            self.check_topics(window, &topics)?;
-        }
-
         if let Some(current) = self.windows.get_mut(window)
             && current.id == id
         {
             current.topics = topics;
         } else {
             self.remember(window, id, Some(topics));
-        }
-
-        Ok(())
-    }
-
-    /// A rejected reader must not make every existing node stream exceed its wire bound.
-    pub(crate) fn check_topics(&self, window: &str, wanted: &[Interest]) -> Result<()> {
-        let mut global = BTreeSet::new();
-        let mut scoped: BTreeMap<&str, BTreeSet<Topic>> = BTreeMap::new();
-
-        for interest in self
-            .windows
-            .iter()
-            .filter(|(label, _)| label.as_str() != window)
-            .flat_map(|(_, held)| held.topics.iter())
-            .chain(wanted)
-        {
-            match interest.machine.as_deref() {
-                Some(machine) => {
-                    scoped
-                        .entry(machine)
-                        .or_default()
-                        .insert(interest.topic.clone());
-                }
-                None => {
-                    global.insert(interest.topic.clone());
-                }
-            }
-        }
-
-        let exceeds = |topics: BTreeSet<Topic>| {
-            compact_topics(topics.into_iter().collect()).len() > events::MAX_TOPICS
-        };
-
-        if exceeds(global.clone())
-            || scoped.into_values().any(|mut topics| {
-                topics.extend(global.iter().cloned());
-                exceeds(topics)
-            })
-        {
-            return Err(DesktopError::BadRequest(
-                "too many topic subscriptions for one node across open windows".into(),
-            ));
         }
 
         Ok(())
@@ -1052,15 +1000,13 @@ pub(crate) fn validate(topics: &[Interest]) -> Result<()> {
         ));
     }
 
-    if topics.len() > events::MAX_TOPICS
-        || topics.iter().any(|interest| {
-            !interest.topic.valid()
-                || interest
-                    .machine
-                    .as_ref()
-                    .is_some_and(|machine| machine.parse::<EndpointId>().is_err())
-        })
-    {
+    if topics.iter().any(|interest| {
+        !interest.topic.valid()
+            || interest
+                .machine
+                .as_ref()
+                .is_some_and(|machine| machine.parse::<EndpointId>().is_err())
+    }) {
         return Err(DesktopError::BadRequest(
             "invalid subscription topics".into(),
         ));

@@ -1,7 +1,7 @@
 //! The prompts a session holds for its agent.
 
 use crate::agents::acp::Prompt;
-use beep_proto::{MAX_AGENT_IMAGES, MAX_AGENT_IMAGES_TOTAL};
+use beep_proto::MAX_AGENT_IMAGES_TOTAL;
 use std::collections::VecDeque;
 
 /// The prompts a session holds for its agent: the ones queued behind the turn, the
@@ -163,13 +163,12 @@ fn take_steers(steers: &mut VecDeque<Prompt>) -> Option<Prompt> {
     let mut merged = steers.pop_front()?;
 
     while let Some(next) = steers.front() {
-        let images = merged.images.len() + next.images.len();
         let bytes = merged
             .images
             .iter()
             .chain(&next.images)
             .fold(0usize, |n, image| n.saturating_add(image.data.len()));
-        if images > MAX_AGENT_IMAGES || bytes > MAX_AGENT_IMAGES_TOTAL {
+        if bytes > MAX_AGENT_IMAGES_TOTAL {
             break;
         }
 

@@ -33,8 +33,7 @@ use tokio::{
 
 /// How long a peer has to send its call.
 const READ_LIMIT: Duration = Duration::from_secs(10);
-/// The longest a command may run; the default when the call sets none.
-const MAX_RUN_SECS: u64 = 1800;
+/// The default time a command runs when the call sets none.
 const DEFAULT_RUN_SECS: u64 = 600;
 
 /// Serves one `tools/1` call: its request, then its reply.
@@ -220,10 +219,7 @@ async fn run_on(args: RunOn, table: Table) -> Outcome {
         _ => return Err("Give `command`.".into()),
     };
 
-    let secs = args
-        .timeout_secs
-        .unwrap_or(DEFAULT_RUN_SECS)
-        .clamp(1, MAX_RUN_SECS);
+    let secs = args.timeout_secs.unwrap_or(DEFAULT_RUN_SECS).max(1);
     let limit = Duration::from_secs(secs);
 
     if args.background {
@@ -277,14 +273,16 @@ static SYNC_SLOTS: Semaphore = Semaphore::const_new(MAX_SYNCS);
 async fn sync_project(args: &str, caller: &Caller) -> Outcome {
     let SyncArgs { project } = parse(args)?;
     // Capped for node peers only; the server's calls are not theirs to crowd.
-    let _slot =
-        if matches!(caller.table, Table::Peer(_)) {
-            Some(SYNC_SLOTS.try_acquire().map_err(|_| {
-                format!("busy: {MAX_SYNCS} syncs are already waiting on this machine")
-            })?)
-        } else {
-            None
-        };
+    let _slot = if matches!(caller.table, Table::Peer(_)) {
+        Some(
+            SYNC_SLOTS
+                .acquire()
+                .await
+                .map_err(|_| "sync stopped".to_owned())?,
+        )
+    } else {
+        None
+    };
     let Some(transfers) = &caller.transfers else {
         return Err("Sync did not start on this machine, so it syncs no projects.".to_owned());
     };

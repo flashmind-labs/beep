@@ -2,7 +2,7 @@
 
 use super::{
     actor::{Actor, Asked, Reply, Waiting, agent_title},
-    types::{Answered, Command, MAX_ASKED, MAX_PLAN, MAX_QUEUED, MAX_QUEUED_BYTES},
+    types::{Answered, Command, MAX_ASKED, MAX_PLAN, MAX_QUEUED_BYTES},
 };
 use crate::agents::{
     acp::{self, Prompt},
@@ -759,21 +759,14 @@ impl Actor {
     }
 }
 
-/// Refuses a prompt the queue has no room for: too many waiting already,
-/// or too many bytes with this one.
+/// Refuses a prompt the queue has no room for when its bytes exceed the limit.
 pub(super) fn queue_room<'a>(
     queued: impl IntoIterator<Item = &'a Prompt>,
     prompt: &Prompt,
 ) -> Result<(), String> {
-    let mut count = 0usize;
-    let waiting = queued.into_iter().fold(prompt.size(), |n, queued| {
-        count += 1;
-        n.saturating_add(queued.size())
-    });
-
-    if count >= MAX_QUEUED {
-        return Err(format!("{MAX_QUEUED} prompts already wait for this turn"));
-    }
+    let waiting = queued
+        .into_iter()
+        .fold(prompt.size(), |n, queued| n.saturating_add(queued.size()));
 
     if waiting > MAX_QUEUED_BYTES {
         return Err(format!(

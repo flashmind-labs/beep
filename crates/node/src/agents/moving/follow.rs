@@ -4,7 +4,7 @@
 //! `saved` keeps.
 
 use super::{
-    Env, MAX_MOVES,
+    Env,
     dial::watch_target,
     progress::{Moves, Target, Tracker},
     saved::{Folder, Phase, valid_id},
@@ -46,15 +46,6 @@ impl Side {
             Self::Target(tracker) => tracker.request_cancel(),
         }
     }
-}
-
-/// Whether another move fits: those that ended do not take room.
-fn has_room(running: &HashMap<SessionId, Running>) -> bool {
-    running
-        .values()
-        .filter(|one| !one.task.is_finished())
-        .count()
-        < MAX_MOVES
 }
 
 /// Takes away the copies background copying left in `<state>/sessions/`,
@@ -199,11 +190,6 @@ pub(super) async fn reconcile(env: &Arc<Env>, running: &mut HashMap<SessionId, R
 
     for (id, record) in in_order(records(env)) {
         if running.contains_key(&id) {
-            continue;
-        }
-
-        if !has_room(running) {
-            log::warn!("not taking part in the move of session {id}: {MAX_MOVES} are going");
             continue;
         }
 

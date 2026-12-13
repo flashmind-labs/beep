@@ -21,9 +21,6 @@ use std::{fmt, path::PathBuf, sync::Arc};
 use tokio::task::JoinSet;
 use tracing::Instrument;
 
-/// The most reads one peer has open at once.
-const MAX_STREAMS: usize = 4;
-
 /// Answers other devices' reads of the sessions this node keeps.
 #[derive(Clone)]
 pub struct SessionsAlpn {
@@ -125,11 +122,6 @@ impl ProtocolHandler for SessionsAlpn {
                     let Ok((send, recv)) = stream else {
                         return Ok(());
                     };
-
-                    if streams.len() >= MAX_STREAMS {
-                        log::warn!("refused a session read from {peer}: {MAX_STREAMS} open");
-                        continue;
-                    }
 
                     let (tx, rx) = beep_proto::node::link(send, recv);
                     let moves = self.moves.clone();

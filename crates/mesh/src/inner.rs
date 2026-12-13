@@ -22,8 +22,6 @@ use tracing::debug;
 const CHANGES: usize = 256;
 /// How far ahead of our clock a relayed address counter may be.
 const MAX_AHEAD_MS: u64 = 60_000;
-/// Further streams one peer may have open at once.
-pub(crate) const MAX_STREAMS: usize = 64;
 /// Addresses taken from one message.
 const MAX_ADDRS: usize = 256;
 
@@ -97,7 +95,7 @@ pub(crate) struct Inner {
     pub wake: Notify,
     /// Where the streams peers open after the sync stream go: to the last
     /// reader of `Mesh::incoming`. None until there is one.
-    incoming: Mutex<Option<mpsc::Sender<PeerStream>>>,
+    incoming: Mutex<Option<mpsc::UnboundedSender<PeerStream>>>,
     pub joins: Semaphore,
     pub closed: AtomicBool,
 }
@@ -151,14 +149,14 @@ impl Inner {
 
     /// A new queue for the streams peers open; the one before it, if any,
     /// ends.
-    pub(crate) fn take_incoming(&self) -> mpsc::Receiver<PeerStream> {
-        let (sender, receiver) = mpsc::channel(MAX_STREAMS);
+    pub(crate) fn take_incoming(&self) -> mpsc::UnboundedReceiver<PeerStream> {
+        let (sender, receiver) = mpsc::unbounded_channel();
         *self.incoming.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
         receiver
     }
 
     /// Hands `stream` to the reader of `Mesh::incoming`; gives it back when
-    /// there is none or its queue is full.
+    /// there is none.
     pub(crate) fn offer_stream(&self, stream: PeerStream) -> Result<(), PeerStream> {
         let sender = self
             .incoming
@@ -167,9 +165,7 @@ impl Inner {
             .clone();
 
         match sender {
-            Some(sender) => sender
-                .try_send(stream)
-                .map_err(mpsc::error::TrySendError::into_inner),
+            Some(sender) => sender.send(stream).map_err(|err| err.0),
             None => Err(stream),
         }
     }

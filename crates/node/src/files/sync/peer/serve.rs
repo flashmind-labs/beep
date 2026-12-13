@@ -23,8 +23,6 @@ use tracing::Instrument;
 
 /// The most entries one batch carries.
 const BATCH: usize = 1000;
-/// The most projects one peer pulls at once over a shared connection.
-const MAX_STREAMS: usize = 256;
 /// The most commits a puller offers as had.
 const MAX_HAVES: usize = 64;
 
@@ -58,11 +56,6 @@ impl ProtocolHandler for PeerHandler {
                     let Ok((send, recv)) = stream else {
                         return Ok(());
                     };
-
-                    if streams.len() >= MAX_STREAMS {
-                        log::warn!("refused a pull from {peer}: {MAX_STREAMS} open");
-                        continue;
-                    }
 
                     let (tx, rx) = link(send, recv);
                     streams.spawn(serve(self.syncs.clone(), peer, tx, rx).in_current_span());

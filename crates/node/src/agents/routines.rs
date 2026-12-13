@@ -21,9 +21,6 @@ use std::{
 };
 use tokio::sync::Notify;
 
-/// The most routines one session keeps.
-const MAX_PER_SESSION: usize = 8;
-
 /// The longest prompt a routine sends, in characters.
 pub(crate) const MAX_PROMPT: usize = 4000;
 
@@ -263,30 +260,20 @@ impl Routines {
         }
     }
 
-    /// Keeps `routine`, unless its session has too many or the prompt is too long.
+    /// Keeps `routine`, unless the prompt is too long.
     pub(crate) fn create(&self, routine: Routine) -> Result<(), String> {
         if routine.prompt.chars().count() > MAX_PROMPT {
             return Err(format!("The prompt is at most {MAX_PROMPT} characters."));
         }
 
-        let mut refused = None;
         self.change(|kept| {
-            if kept
-                .iter()
-                .filter(|kept| kept.session == routine.session)
-                .count()
-                >= MAX_PER_SESSION
-            {
-                refused = Some(format!("A chat keeps at most {MAX_PER_SESSION} routines."));
-                return None;
-            }
             let session = routine.session.clone();
             kept.push(routine);
 
             Some(session)
         });
 
-        refused.map_or(Ok(()), Err)
+        Ok(())
     }
 
     /// Drops routine `id` of `session`; whether it was there.

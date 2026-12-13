@@ -7,7 +7,7 @@
 //! checks origins against the list. Sync never decides "in sync" from
 //! heads: it sends `since(what the peer holds)` and keeps going.
 
-use crate::inner::{AddrNote, Inner, Lease, Live, MAX_STREAMS, PeerStream, Retired};
+use crate::inner::{AddrNote, Inner, Lease, Live, PeerStream, Retired};
 use crate::wire::{self, FrameReader, MAX_FRAME};
 use crate::{DeviceOp, Entry, Heads, MeshError};
 use beep_proto::watched;
@@ -553,13 +553,11 @@ async fn streams(
                 let (mut send, mut recv) = accepted.map_err(wire::net)?;
                 let kind = inner.view().devices.members().into_iter().find(|d| d.id == peer).map(|d| d.kind);
 
-                if let Some(kind) = kind
-                    && watched::read_sent(&open, |n| *n < MAX_STREAMS)
-                {
+                if let Some(kind) = kind {
                     let stream = PeerStream { peer, kind, send, recv, lease: Lease::take(&open) };
 
                     if let Err(refused) = inner.offer_stream(stream) {
-                        // Nobody reads, or the queue is full.
+                        // Nobody reads.
                         let PeerStream { mut send, mut recv, .. } = refused;
                         send.reset(1u32.into()).ok();
                         recv.stop(1u32.into()).ok();

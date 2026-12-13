@@ -56,9 +56,6 @@ pub use caller::{Node, ProjectTools};
 pub(crate) use server::Backend;
 use server::Called;
 
-/// The most MCP connections served at once: one per running session, and
-/// a node runs at most a few dozen.
-const MAX_CONNECTIONS: usize = 64;
 /// Wait after a failed accept: a file-descriptor limit or a dropped client
 /// clears in that time. Accept errors are transient, so the server keeps
 /// trying.
@@ -266,11 +263,6 @@ async fn listen(socket: Socket, node: Node) -> Result<()> {
                         continue;
                     }
                 };
-
-                if connections.len() >= MAX_CONNECTIONS {
-                    log::warn!("refused an MCP connection: {MAX_CONNECTIONS} already open");
-                    continue;
-                }
 
                 connections.spawn(connection(launch.clone(), node.clone(), stream));
             }

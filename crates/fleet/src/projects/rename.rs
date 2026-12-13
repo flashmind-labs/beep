@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
 static RENAMES: AsyncMutex<()> = AsyncMutex::const_new(());
-const MAX_REPOSITORIES: usize = 16;
 
 /// One repository copy offered by the rename dialog.
 #[derive(Debug, Clone, Serialize)]
@@ -104,7 +103,6 @@ impl Desk {
             }
         }
 
-        repos.truncate(MAX_REPOSITORIES);
         repos
     }
 
@@ -120,9 +118,6 @@ impl Desk {
             return Err(FleetError::refused(
                 "Use a project name of 1 to 200 characters without control characters.",
             ));
-        }
-        if repositories.len() > MAX_REPOSITORIES {
-            return Err(FleetError::refused("Select at most 16 repository copies."));
         }
 
         let _rename = RENAMES.lock().await;

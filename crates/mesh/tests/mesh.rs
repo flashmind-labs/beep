@@ -854,7 +854,7 @@ async fn a_peers_extra_stream_reaches_the_handler() {
 }
 
 #[tokio::test]
-async fn a_peer_may_have_64_streams_open_and_no_more() {
+async fn a_peer_may_open_more_than_64_streams() {
     let a = create("a").await;
     let (entered, mut entries) = unbounded_channel();
     on_stream(
@@ -874,27 +874,18 @@ async fn a_peer_may_have_64_streams_open_and_no_more() {
     let conn = b.mesh.peer(a.id()).expect("connected");
     let mut open = Vec::new();
 
-    for _ in 0..64 {
+    for _ in 0..70 {
         let (mut send, recv) = conn.open_bi().await.expect("stream");
         send.write_all(b"x").await.expect("write");
         open.push((send, recv));
     }
 
-    for _ in 0..64 {
+    for _ in 0..70 {
         timeout(LIMIT, entries.recv())
             .await
             .expect("entered")
             .expect("open");
     }
-
-    let (mut send, mut recv) = conn.open_bi().await.expect("stream");
-    send.write_all(b"x").await.expect("write");
-    let mut byte = [0u8; 1];
-    let refused = timeout(LIMIT, recv.read_exact(&mut byte))
-        .await
-        .expect("the 65th was answered");
-    assert!(refused.is_err(), "the 65th stream was served");
-    assert!(entries.try_recv().is_err());
 }
 
 /// A stand-in for the node's `session()`.

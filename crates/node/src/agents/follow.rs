@@ -9,8 +9,8 @@ use anyhow::{Context, Result, bail};
 use beep_proto::node::{
     LinkRx, LinkTx,
     agent::{
-        Entry, EntryKind, EntryPatch, FOLLOW_READERS_FULL, FollowControl, FollowSession,
-        SessionCursor, SessionPatch, SessionSnapshot, SessionSource, SessionUpdate, Status,
+        Entry, EntryKind, EntryPatch, FollowControl, FollowSession, SessionCursor, SessionPatch,
+        SessionSnapshot, SessionSource, SessionUpdate, Status,
     },
 };
 use beep_proto::watched;
@@ -26,14 +26,11 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Semaphore, SemaphorePermit, mpsc},
+    sync::mpsc,
     task::spawn_blocking,
     time::{Instant, MissedTickBehavior, interval_at, sleep, timeout},
 };
 
-/// Every desktop window and phone shares these; a desktop window may hold
-/// several sessions. A refused reader hears `FOLLOW_READERS_FULL`.
-static READERS: Semaphore = Semaphore::const_new(128);
 /// The most entries a reconnecting or opening view reads, to find what it
 /// already holds. Later updates of a session this node runs read its live tail.
 const RETAINED_ENTRIES: usize = 1000;
@@ -64,15 +61,7 @@ pub async fn serve_follow(mut tx: LinkTx, mut rx: LinkRx, agents: Arc<Agents>) -
     let request: FollowSession = timeout(WRITE_WAIT, rx.recv())
         .await??
         .context("session subscription closed before its request")?;
-    let Ok(permit) = READERS.try_acquire() else {
-        tracing::info!(session = %request.session, "session follow refused because all readers are in use");
-        tx.send(&SessionUpdate::Error {
-            reason: FOLLOW_READERS_FULL.into(),
-        })
-        .await?;
-        return Ok(());
-    };
-    let reader = Reader::new(permit);
+    let reader = Reader::new();
     let started = Instant::now();
     let (shown_tx, shown_rx) = tokio::sync::watch::channel(!request.patches || request.shown);
     let client_rx = async {
@@ -370,19 +359,17 @@ async fn follow(
     }
 }
 
-/// One session reader: its slot among `READERS` and its cached window.
+/// One session reader and its cached window.
 struct Reader {
     id: u64,
-    _permit: SemaphorePermit<'static>,
 }
 
 impl Reader {
-    fn new(permit: SemaphorePermit<'static>) -> Self {
+    fn new() -> Self {
         let mut windows = crate::lock(&WINDOWS);
         windows.next_id += 1;
         Self {
             id: windows.next_id,
-            _permit: permit,
         }
     }
 

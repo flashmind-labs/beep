@@ -105,8 +105,6 @@ async fn begin_watch(
         Err(anyhow::anyhow!(
             "a node may watch only the agents and forge-reach topics"
         ))
-    } else if wanted.len() > events::MAX_TOPICS {
-        Err(anyhow::anyhow!("too many subscription topics"))
     } else if wanted.iter().any(|topic| !topic.valid()) {
         Err(anyhow::anyhow!("invalid subscription topics"))
     } else {
@@ -205,15 +203,6 @@ async fn run(
     let mut snapshots = Snapshots::new();
     let stream = snapshots.stream();
     tracing::info!(%stream, "subscription stream opened");
-    // Several controllers may each keep one stream per demanded topic; each
-    // protocol has its own limit.
-    static EVENT_READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(256);
-    static PEER_READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(256);
-    let readers = match wire {
-        Wire::Events => &EVENT_READERS,
-        Wire::Subscriptions => &PEER_READERS,
-    };
-    let _reader = readers.try_acquire().context("too many topic readers")?;
     let mut lending = offers.lending();
     let mut membership = offers.mesh.subscribe();
     let mut project_changes = watched::read_and_update(&mut membership, |mesh| {

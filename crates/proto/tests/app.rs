@@ -365,8 +365,7 @@ mod agents {
             let six: Vec<Upload> = (0..6)
                 .map(|_| image("a.png", "image/png", png(10)))
                 .collect();
-            let error = check_agent_images(&six).unwrap_err().to_string();
-            assert!(error.contains("At most 5 images"), "{error}");
+            assert_eq!(check_agent_images(&six), Ok(()));
 
             let big = [image("big.png", "image/png", png(MAX_AGENT_IMAGE + 1))];
             let error = check_agent_images(&big).unwrap_err().to_string();
@@ -417,7 +416,7 @@ mod projects {
                 );
             }
             let many: Vec<String> = (0..=16).map(|i| format!("~/f{i}")).collect();
-            assert!(group_paths(&many).is_err());
+            assert_eq!(group_paths(&many).unwrap().len(), 17);
         }
     }
 }

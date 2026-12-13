@@ -25,7 +25,6 @@ use uuid::Uuid;
 
 const MAX_LINE: u64 = 16 * 1024;
 const HELLO_WAIT: Duration = Duration::from_secs(5);
-const MAX_CONNECTIONS: usize = 256;
 
 #[derive(Serialize)]
 struct Locator<'a> {
@@ -144,7 +143,7 @@ async fn serve(listener: &mut Listener, registry: Arc<Registry>) -> Result<()> {
 
     loop {
         tokio::select! {
-            accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
+            accepted = listener.accept() => {
                 let stream = accepted?;
                 let registry = registry.clone();
                 connections.spawn(async move {

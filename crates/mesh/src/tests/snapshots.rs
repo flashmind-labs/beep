@@ -110,13 +110,14 @@ fn removing_demand_drops_queries_and_wakes_pending_readers() {
 
 #[test]
 fn query_storage_evicts_the_least_recent_read_and_keeps_reused_projections() {
+    const KEPT_UNUSED_QUERIES: usize = 128;
     let snapshots = Snapshots::default();
     let (id, _) = demanded_machine(&snapshots, "process-output");
     let first = Read::Process(process::Request::Status {
         id: process::TaskId(0),
     });
 
-    for number in 0..u32::try_from(events::MAX_QUERIES).unwrap() {
+    for number in 0..u32::try_from(KEPT_UNUSED_QUERIES).unwrap() {
         snapshots
             .register(
                 id,
@@ -139,12 +140,29 @@ fn query_storage_evicts_the_least_recent_read_and_keeps_reused_projections() {
         .unwrap()
         .unwrap();
     let queries = snapshots.queries(id);
-    assert_eq!(queries.len(), events::MAX_QUERIES);
+    assert_eq!(queries.len(), KEPT_UNUSED_QUERIES);
     assert!(queries.iter().any(|query| query.read == first));
     assert!(!queries.iter().any(|query| query.read
         == Read::Process(process::Request::Status {
             id: process::TaskId(1)
         })));
+
+    // Held receivers are never refused past 128.
+    let held: Vec<_> = (200..340)
+        .map(|number| {
+            snapshots
+                .register(
+                    id,
+                    Read::Process(process::Request::Status {
+                        id: process::TaskId(number),
+                    }),
+                )
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(held.len(), 140);
+    assert!(snapshots.queries(id).len() >= 140);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! `process/1`: background commands. They belong to the node, not to the
-//! stream that started them, so they outlive the turn; the node keeps at
-//! most `MAX_TASKS` and the last `MAX_LINES` lines of each.
+//! stream that started them, so they outlive the turn; finished tasks past
+//! `MAX_TASKS` are evicted, and each task keeps its last `MAX_LINES` lines.
 
 use crate::{actor, lock};
 use crate::{
@@ -22,7 +22,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -140,8 +140,6 @@ pub(crate) async fn run_for(
 #[derive(Clone)]
 struct Tasks {
     list: Arc<watch::Sender<Vec<Arc<Entry>>>>,
-    /// Starts that hold a place and are not in the list yet.
-    starting: Arc<AtomicUsize>,
     /// The last id given out.
     last: Arc<AtomicU32>,
     /// Set by `kill_all`: tasks that finish spawning after it are killed.
@@ -162,21 +160,11 @@ impl Default for Tasks {
     fn default() -> Self {
         Self {
             list: Arc::new(watch::channel(Vec::new()).0),
-            starting: Arc::default(),
             last: Arc::new(AtomicU32::new(first_id())),
             killed: Arc::default(),
             #[cfg(test)]
             gate: Arc::default(),
         }
-    }
-}
-
-/// A place in the set for a task that is starting, given back when dropped.
-struct Place(Arc<AtomicUsize>);
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -250,11 +238,6 @@ impl Tasks {
     }
 
     async fn launch(&self, command: String, cwd: Option<String>, limit: Option<Duration>) -> Reply {
-        let place = match self.reserve() {
-            Ok(place) => place,
-            Err(reply) => return reply,
-        };
-
         // Spawning a process is slow, so it runs off the async workers.
         #[cfg(test)]
         let gate = self.gate.clone();
@@ -314,11 +297,17 @@ impl Tasks {
             _task: AbortOnDropHandle::new(task),
         });
 
-        // The place goes back as the task is listed, so the two never count
-        // together.
         self.list.send_modify(|list| {
+            while list.len() >= MAX_TASKS {
+                let Some(oldest) = list
+                    .iter()
+                    .position(|entry| !watched::read(&entry.state, |state| state.is_running()))
+                else {
+                    break;
+                };
+                list.remove(oldest);
+            }
             list.push(entry.clone());
-            drop(place);
         });
 
         // After the list, so `kill_all` either sees the task listed or this
@@ -332,41 +321,6 @@ impl Tasks {
         crate::events::system().changed(beep_proto::node::events::Topic::new("processes"));
 
         Reply::Started { id }
-    }
-
-    /// Takes a place for a start, evicting the oldest finished task when
-    /// the set is full. The count and the eviction happen under the list's
-    /// lock, so two starts never take the last place together.
-    fn reserve(&self) -> Result<Place, Reply> {
-        let mut taken = false;
-        self.list.send_if_modified(|list| {
-            if list.len() + self.starting.load(Ordering::SeqCst) < MAX_TASKS {
-                self.starting.fetch_add(1, Ordering::SeqCst);
-                taken = true;
-                return false;
-            }
-
-            // Room comes from the oldest finished task.
-            let Some(oldest) = list
-                .iter()
-                .position(|entry| !watched::read(&entry.state, |state| state.is_running()))
-            else {
-                return false;
-            };
-            list.remove(oldest);
-            self.starting.fetch_add(1, Ordering::SeqCst);
-            taken = true;
-
-            true
-        });
-
-        if !taken {
-            let message =
-                format!("Background process limit reached ({MAX_TASKS}). Stop a process first.");
-            return Err(Reply::Error { message });
-        }
-
-        Ok(Place(self.starting.clone()))
     }
 
     fn entry(&self, id: TaskId) -> Option<Arc<Entry>> {

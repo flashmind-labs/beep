@@ -8,7 +8,7 @@ use std::fmt;
 
 pub const PROTOCOL: &str = "process/1";
 
-/// The most tasks a node keeps, running or finished.
+/// The total count past which finished tasks are evicted.
 pub const MAX_TASKS: usize = 32;
 /// The most output lines a node keeps per task.
 pub const MAX_LINES: usize = 100;
