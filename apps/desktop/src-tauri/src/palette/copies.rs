@@ -34,11 +34,15 @@ pub(super) async fn follow(app: AppHandle) {
             .map(|status| status.device.id)
             .collect();
         copies.keep(&members);
-        // Ends when the mesh closes, such as on joining another.
-        each_machine(&mesh, |machine| {
-            tokio::spawn(follow_machine(app.clone(), copies.clone(), machine))
-        })
-        .await;
+        // Ends when the mesh changes, such as on joining another, letting go
+        // of it so the join can close it.
+        let mut moves = fleet.mesh_moves();
+        tokio::select! {
+            _ = moves.changed() => {}
+            _ = each_machine(&mesh, |machine| {
+                tokio::spawn(follow_machine(app.clone(), copies.clone(), machine))
+            }) => {}
+        }
     }
 }
 

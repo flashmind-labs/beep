@@ -466,6 +466,12 @@ impl Fleet {
         &self.endpoint
     }
 
+    /// Follows the mesh state from now on: its next change means the mesh a
+    /// follower holds is going (a join closes it), so the follower lets it go.
+    pub(crate) fn mesh_moves(&self) -> watch::Receiver<MeshState> {
+        self.reach.opened()
+    }
+
     /// The mesh, once it is open.
     pub fn mesh(&self) -> Option<Mesh> {
         self.reach.mesh_now()

@@ -401,40 +401,47 @@ pub async fn agent_title_save(
 /// session and the title it shows (the agent's own once the user's is cleared), so an open
 /// session retitles in place.
 pub(crate) async fn follow_titles(app: AppHandle, fleet: Arc<Fleet>) {
-    let mesh = match fleet.ready().await {
-        Ok(mesh) => mesh,
-        Err(e) => {
-            log::warn!("session titles saved elsewhere are not followed: {e}");
-            return;
-        }
-    };
-    let mut changes = mesh.changes();
-
     loop {
-        let key = match changes.recv().await {
-            Ok(key) => key,
-            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(broadcast::error::RecvError::Closed) => return,
+        let mesh = match fleet.ready().await {
+            Ok(mesh) => mesh,
+            Err(e) => {
+                log::warn!("session titles saved elsewhere are not followed: {e}");
+                return;
+            }
         };
-        let Some(mut retitled) = beep_fleet::session_titles::changed(&mesh, &key) else {
-            continue;
-        };
+        // Let go of the mesh when it changes, so a join can close it.
+        let mut moves = fleet.mesh_moves();
+        let mut changes = mesh.changes();
 
-        // A cleared title shows the agent's own, which the mirror's rows hold.
-        if retitled.title.is_none() {
-            let rows = app.state::<Arc<SessionMirror>>().current();
-            retitled.title = rows
-                .iter_of(None)
-                .find(|row| {
-                    row.machine_id == retitled.machine_id
-                        && row.agent == retitled.agent
-                        && row.id == retitled.session
-                })
-                .and_then(|row| row.title.clone());
-        }
+        loop {
+            let key = tokio::select! {
+                _ = moves.changed() => break,
+                key = changes.recv() => match key {
+                    Ok(key) => key,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+            };
+            let Some(mut retitled) = beep_fleet::session_titles::changed(&mesh, &key) else {
+                continue;
+            };
 
-        if let Err(e) = app.emit("agent-title-changed", retitled) {
-            log::warn!("could not tell the windows a session title changed: {e}");
+            // A cleared title shows the agent's own, which the mirror's rows hold.
+            if retitled.title.is_none() {
+                let rows = app.state::<Arc<SessionMirror>>().current();
+                retitled.title = rows
+                    .iter_of(None)
+                    .find(|row| {
+                        row.machine_id == retitled.machine_id
+                            && row.agent == retitled.agent
+                            && row.id == retitled.session
+                    })
+                    .and_then(|row| row.title.clone());
+            }
+
+            if let Err(e) = app.emit("agent-title-changed", retitled) {
+                log::warn!("could not tell the windows a session title changed: {e}");
+            }
         }
     }
 }

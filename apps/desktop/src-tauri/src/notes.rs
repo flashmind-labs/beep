@@ -590,28 +590,35 @@ pub async fn notes_read(
 
 /// Takes the reads other apps make, as the mesh tells of them, for as long as the app runs.
 pub(crate) async fn follow_reads(app: AppHandle, fleet: Arc<Fleet>) {
-    let mesh = match fleet.ready().await {
-        Ok(mesh) => mesh,
-        Err(e) => {
-            log::warn!("notifications read elsewhere are not followed: {e}");
-            return;
-        }
-    };
-    // Subscribed before the first scan, so no change falls between the two.
-    let mut changes = mesh.changes();
-
     loop {
-        let notes = notes(&app);
+        let mesh = match fleet.ready().await {
+            Ok(mesh) => mesh,
+            Err(e) => {
+                log::warn!("notifications read elsewhere are not followed: {e}");
+                return;
+            }
+        };
+        // Let go of the mesh when it changes, so a join can close it.
+        let mut moves = fleet.mesh_moves();
+        // Subscribed before the first scan, so no change falls between the two.
+        let mut changes = mesh.changes();
 
-        if notes.shared_reads(beep_fleet::read_marks(&mesh)) {
-            changed(&app, notes);
-        }
+        'scan: loop {
+            let notes = notes(&app);
 
-        loop {
-            match changes.recv().await {
-                Ok(beep_mesh::Key::NoticeRead(_)) | Err(RecvError::Lagged(_)) => break,
-                Ok(_) => {}
-                Err(RecvError::Closed) => return,
+            if notes.shared_reads(beep_fleet::read_marks(&mesh)) {
+                changed(&app, notes);
+            }
+
+            loop {
+                tokio::select! {
+                    _ = moves.changed() => break 'scan,
+                    change = changes.recv() => match change {
+                        Ok(beep_mesh::Key::NoticeRead(_)) | Err(RecvError::Lagged(_)) => break,
+                        Ok(_) => {}
+                        Err(RecvError::Closed) => break 'scan,
+                    },
+                }
             }
         }
     }
