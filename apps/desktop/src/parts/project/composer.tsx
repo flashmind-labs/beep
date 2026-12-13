@@ -26,9 +26,8 @@ import { filterProjects } from "../../stores/project/projects-state.ts";
 import { openMenu } from "../../ui/menu.tsx";
 import { localProjectId } from "../../stores/project/localid.ts";
 import { addHosts, type BarPlace, type BarTarget, barCheckout, barPlace, barPrompt, barReadiness, blockedHosts, forgeOf, nextBarMachine, reviewPrompt, reviewTitled, type SessionTask, sessionIn, type TaskSession, taskSession, taskTitle, targetCheckout, targetFolders, targetPlan } from "../../stores/project/projectbar.ts";
-import { drawStartPicker, isMachineSwitchKey, keepMachine, lastMachine, loadProjectBranches, openAgents, openMachines, recordStartedSession, startAssistant } from "../session/agentnew.tsx";
+import { drawStartPicker, isMachineSwitchKey, keepMachine, lastMachine, loadProjectBranches, openAgents, openMachines, recordStartedSession, startManagerSession } from "../session/agentnew.tsx";
 import { assistantHost, managerAgents, managerStarting, type Place, projectManager, TASK_WORDS } from "../../stores/agents/assistant-state.ts";
-import type { AssistantPick } from "../../stores/settings/assistant.ts";
 import { sendOnce } from "../../stores/agents/agentsend.ts";
 import { AGENT_ORDER, allowedOf, baseFor, byPreference, type CheckoutPick, DEFAULT_CHECKOUT, harnessFor, keepEffort, knownWorktrees, machineRows, type MachineRow, startPlace } from "../../stores/agents/agentpick.ts";
 import { BlockedHelp, NoAgentHelp } from "../session/start-composer-view.tsx";
@@ -672,17 +671,26 @@ async function startFromBar() {
 
 type Image = { name: string; mime: string; data: string };
 
-/// Starts the assistant as the project's manager with the bar's harness, model and thinking level,
-/// in the project's folder on a machine that runs the assistant and offers that harness; the bar's
+/// Starts a project's manager with the bar's harness, model and thinking level,
+/// in the project's folder on a machine that runs project managers and offers that harness; the bar's
 /// machine when it does.
-async function startManager(name: string, places: readonly Place[], place: BarPlace, pick: AssistantPick, prompt: string, images: Image[]) {
+async function startManager(name: string, places: readonly Place[], place: BarPlace, pick: { agent: string | null; model: string | null; effort: string | null; fast: boolean | null }, prompt: string, images: Image[]) {
   const hosts = AG.hosts ?? [];
   const host = pick.agent ? assistantHost(hosts.filter(h => places.some(there => there.machine === h.machine_id)), place.machine_id, pick.agent) : null;
   const folder = places.find(there => there.machine === host?.machine_id);
   if (!pick.agent) throw new Error("Pick a coding agent for the manager.");
   if (!host || !folder) throw new Error(`No machine with this project runs the manager with ${agentKind(pick.agent).name}. Pick another machine or coding agent.`);
 
-  const started = await startAssistant(prompt, pick, hosts, host.machine_id, images, folder.cwd);
+  const started = await startManagerSession({
+    machine: host.machine_id,
+    agent: pick.agent,
+    cwd: folder.cwd,
+    prompt,
+    images,
+    model: pick.model,
+    effort: pick.effort,
+    fast: pick.agent === "codex" ? pick.fast : null,
+  });
   keepMachine(name, host.machine_id);
 
   return started.session;

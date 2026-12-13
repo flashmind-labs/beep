@@ -1,8 +1,7 @@
 // Draws the pane's docks: works out what each shows (its tab strip,
 // controls and the view of each tab) for dock-view.tsx.
 import type { SubagentRow } from "./subagents-view.tsx";
-import { chatAgentsCount } from "./chat-agents.tsx";
-import { type Dock, DOCKS, AGENTS, ARTS, CHANGES, DEVICE, FILES, RUNNING, SUBS } from "../../stores/agentpane/media-state.ts";
+import { type Dock, DOCKS, ARTS, CHANGES, DEVICE, FILES, RUNNING, SUBS } from "../../stores/agentpane/media-state.ts";
 import type { Artifact } from "../../stores/agentpane/artifacts-state.ts";
 import { artifactCount, artifactsTab, setArtifacts } from "./artifacts.ts";
 import { changesTab } from "./changes.ts";
@@ -14,12 +13,11 @@ import { followFiles } from "./reload.ts";
 import { onShownChange } from "../../ui/active.ts";
 import { WINDOWS } from "../../ui/platform.ts";
 import { refreshTopicSubscriptions } from "../../ui/mesh-events.ts";
-import { sessionsRead } from "../../stores/agents/sessions.ts";
 import { P, paneAsks, type MediaTab } from "../../stores/agentpane/pane-state.ts";
 import { paneTabItem } from "./pane-tabs.ts";
 import { hasDeviceTab } from "./device.ts";
 import { hasFolderEntries } from "./files.ts";
-import { type DockModel, type DockView, type PaneCounts, type PaneModel, chatPane, desktopChatPane, docked, foldNarrow, paneModel, paneOf, drawPaneNow, place, setOn, setPaneModel, shell } from "./media-layout.ts";
+import { type DockModel, type DockView, type PaneCounts, type PaneModel, docked, foldNarrow, paneModel, paneOf, drawPaneNow, place, setOn, setPaneModel, shell } from "./media-layout.ts";
 
 // ----- Tabs -----
 
@@ -79,10 +77,9 @@ export function drawPane(subs?: { rows: SubagentRow[]; count: number }, arts?: P
 /// Reads what the fixed tabs count from their owners into the model, which the
 /// docks lay out by, and gives it.
 export function syncCounts(): PaneCounts {
-  const chat = chatPane();
   const was = paneModel.getState().counts;
-  const next = { running: runningCount(), artifacts: artifactCount(), agents: chat ? chatAgentsCount(chat) : null, device: hasDeviceTab() };
-  const same = was.running === next.running && was.artifacts === next.artifacts && was.agents === next.agents && was.device === next.device;
+  const next = { running: runningCount(), artifacts: artifactCount(), device: hasDeviceTab() };
+  const same = was.running === next.running && was.artifacts === next.artifacts && was.device === next.device;
   const counts = same ? was : next;
   paneModel.setState({ counts, entries: hasFolderEntries() });
   return counts;
@@ -113,10 +110,6 @@ export function draw() {
 
 // The tabs ask for a draw, and for the files they show to be followed.
 paneAsks.subscribe((now, was) => { if (now.draws !== was.draws) draw(); });
-
-sessionsRead.add(() => {
-  if (shell() && desktopChatPane()) draw();
-});
 
 /// Shows the tab now on screen in dock `d` when nothing else changed: dock `d`'s views flip,
 /// without laying the docks out. False when the docks need `draw`.
@@ -171,7 +164,6 @@ export function dockModel(s: PaneModel, d: Dock): DockModel | null {
     ...(has(ARTS) ? [{ kind: "artifacts" as const, hidden: on !== ARTS }] : []),
     ...(has(RUNNING) ? [{ kind: "running" as const, hidden: on !== RUNNING }] : []),
     ...(has(SUBS) ? [{ kind: "subagents" as const, hidden: on !== SUBS }] : []),
-    ...(has(AGENTS) ? [{ kind: "agents" as const, hidden: on !== AGENTS }] : []),
     // A folded dock hides the device too, which stops its stream.
     ...(has(DEVICE) ? [{ kind: "device" as const, hidden: on !== DEVICE || folded }] : []),
     ...s.tabs.filter(t => has(t.id)).map(t => ({ kind: "tab" as const, tab: t, rev: t.rev, hidden: t.id !== on })),

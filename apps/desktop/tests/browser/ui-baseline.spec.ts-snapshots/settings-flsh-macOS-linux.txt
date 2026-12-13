@@ -19,11 +19,6 @@ body.cbody
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Home"
-          button.cc-si [aria-label="Assistant" title="Assistant" type="button"]
-            span.sidebar-icon style(display)
-              svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Assistant"
-            kbd [data-key="⌘L"]
           button.cc-si [aria-label="Terminals" title="Terminals" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
@@ -109,7 +104,7 @@ body.cbody
                   button [type="button"] "Working"
                   span "2"
                 div.bd-lane.cell style(grid-template-columns)
-                  div.bd-card [data-card="agent:build-box:notice-one" role="button" tabindex="0"]
+                  div.bd-card [data-card="agent:build-box:notice-one" draggable="true" role="button" tabindex="0"]
                     b "First notification"
                     span.sub
                       span.cc-ag.codex.mark
@@ -118,10 +113,10 @@ body.cbody
                       span "example/widget · build-box"
                     span.ft
                       span.cc-running "now"
-                        span.drun [aria-label="Working" role="img"] style(--mx-t)
+                        span.drun [aria-label="Working" role="img"]
                           svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
                       span.sp
-                  div.bd-card [data-card="agent:build-box:notice-two" role="button" tabindex="0"]
+                  div.bd-card [data-card="agent:build-box:notice-two" draggable="true" role="button" tabindex="0"]
                     b "Second notification"
                     span.sub
                       span.cc-ag.codex.mark
@@ -130,7 +125,7 @@ body.cbody
                       span "example/widget · build-box"
                     span.ft
                       span.cc-running "now"
-                        span.drun [aria-label="Working" role="img"] style(--mx-t)
+                        span.drun [aria-label="Working" role="img"]
                           svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
                       span.sp
               div.bd-lane.empty style(flex-grow)
@@ -185,9 +180,6 @@ body.cbody
           button.cc-si [aria-current="true" data-goto="agents"]
             svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Agents"
-          button.cc-si [data-goto="assistant"]
-            svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Assistant"
           button.cc-si [data-goto="routines"]
             svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Routines"

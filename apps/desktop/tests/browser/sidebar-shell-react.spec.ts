@@ -78,7 +78,6 @@ test("sidebar project headings fold and middle-click opens a project window", as
 test("project counts line up with the counts of the links above", async ({ page }) => {
   const terminal = { id: "shell-one", project: "", machine_id: "build-box", machine_name: "build-box", name: "shell-one", command: "shell", cwd: "/srv/project", state: "running", code: null, started_at: 1 };
   await openDesktop(page, false, { terminals_all: [terminal] });
-  await expect(page.locator("#side .cc-si", { hasText: "Assistant" }).locator('kbd[data-key="⌘L"]')).toBeVisible();
   const link = page.locator("#side .cc-si", { hasText: "Terminals" }).locator(".n");
   const project = page.locator("#side .cc-chat .n").first();
   await expect(project).toBeVisible();

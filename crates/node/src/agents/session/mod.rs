@@ -275,22 +275,13 @@ impl Session {
         let image_titling = resume.is_none() && title.is_none() && !named;
         let environment = mcp.is_some().then(|| super::brief::environment(&context));
         let chat = mcp.is_some().then(|| super::brief::chat(image_titling));
-        let own_folder = (assistant && mcp.is_some())
-            .then(dirs::home_dir)
-            .flatten()
-            .and_then(|home| super::conversation::brief(&home, cwd));
-        // Only a session in the project's own folder, not a chat's, manages it.
-        let assistant_brief = (assistant && mcp.is_some()).then(|| {
-            super::brief::assistant(&super::brief::Context {
-                manages: context.manages && own_folder.is_none(),
-                ..context.clone()
-            })
-        });
+        let assistant_brief = (assistant && mcp.is_some())
+            .then(|| super::brief::assistant(&context))
+            .flatten();
         let mut standing = [
             environment.as_deref(),
             rule.as_deref(),
             assistant_brief.as_deref(),
-            own_folder,
             chat.as_deref(),
             skills.as_deref(),
         ]

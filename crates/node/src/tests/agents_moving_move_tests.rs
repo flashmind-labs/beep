@@ -102,7 +102,6 @@ async fn source_env() -> Source {
         mesh,
         endpoint,
         state: Folder::new(dir.path()),
-        home: dir.path().join("home"),
         roots: StoreRoots {
             claude: dir.path().join("claude"),
             codex: dir.path().join("codex"),

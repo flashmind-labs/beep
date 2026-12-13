@@ -19,41 +19,24 @@ export function parentRow(rows: readonly AgentSession[], s: Pick<AgentSession, "
   return startedBy(rows, rows.find(r => same(r, s)) ?? {});
 }
 
-/// What names who started a session: its parent link, else its folder.
+/// What names who started a session: its parent link.
 type Started = Partial<Pick<AgentSession, "parent" | "machine_id" | "cwd">>;
 
-/// The row of the session that started `s`: the one it names, else the assistant chat whose
-/// folder holds its own. A thread found in its agent's files, such as one resumed outside
-/// Beep, names no parent, and its folder still says whose it is.
+/// The row of the session that started `s`, when it names a parent.
 export const startedBy = (rows: readonly AgentSession[], s: Started): AgentSession | undefined => starters(rows)(s);
 
 /// `startedBy` for many sessions of the same `rows`, which are read once.
 export function starters(rows: readonly AgentSession[]): (s: Started) => AgentSession | undefined {
-  const byId = new Map<string, AgentSession>(), chats = new Map<string, AgentSession>();
-  const keep = (map: Map<string, AgentSession>, machine: string, name: string, row: AgentSession) => { if (!map.has(`${machine}\n${name}`)) map.set(`${machine}\n${name}`, row); };
+  const byId = new Map<string, AgentSession>();
+  const keep = (machine: string, name: string, row: AgentSession) => { if (!byId.has(`${machine}\n${name}`)) byId.set(`${machine}\n${name}`, row); };
 
-  for (const row of rows) {
-    keep(byId, row.machine_id, row.id, row);
-    if (row.assistant) keep(chats, row.machine_id, row.cwd, row);
-  }
+  for (const row of rows) keep(row.machine_id, row.id, row);
 
   return s => {
     const p = s.parent;
-    if (p) return byId.get(`${p.machine_id}\n${p.id}`) ?? (p.key !== "" ? byId.get(`${p.machine_id}\n${p.key}`) : undefined);
-    const chat = THREAD_FOLDER.exec(s.cwd ?? "")?.[1];
-
-    return chat ? chats.get(`${s.machine_id}\n${chat}`) : undefined;
+    if (!p) return undefined;
+    return byId.get(`${p.machine_id}\n${p.id}`) ?? (p.key !== "" ? byId.get(`${p.machine_id}\n${p.key}`) : undefined);
   };
-}
-
-/// A thread's folder, right under its conversation's (`.beep/assistant/<id>` in the home
-/// folder, as the node makes them), which it captures.
-const THREAD_FOLDER = /^(.*[\\/]\.beep[\\/]assistant[\\/][^\\/]+)[\\/][^\\/]+$/;
-
-/// The name of the folder of its own that an assistant chat working in `cwd` has, which its skills
-/// are picked by; null for a chat elsewhere.
-export function chatFolder(cwd: string): string | null {
-  return /[\\/]\.beep[\\/]assistant[\\/]([^\\/]+)[\\/]*$/.exec(cwd)?.[1] ?? null;
 }
 
 /// `rows` with each child right under its parent, in the order the list had

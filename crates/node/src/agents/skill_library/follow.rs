@@ -8,8 +8,7 @@ use super::{
     online, store,
 };
 use crate::{
-    agents::{conversation, moving::project_folder, sessions::Sessions, skill_disk},
-    events::{Change, Hub},
+    agents::{moving::project_folder, skill_disk},
     files::syncthing::expand,
 };
 use anyhow::{Context, Result, bail};
@@ -46,7 +45,7 @@ const READ_LIMIT: Duration = Duration::from_secs(10);
 const INSPECT_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// Installs the libraries' skills now, whenever a library, a project's checkouts or its skill
-/// settings change, a session starts in a folder none worked in, a machine comes or goes, and
+/// settings change, a machine comes or goes, and
 /// every `EVERY` while a pass had problems, until the mesh stops. Nothing when the host keeps Beep out of the skills
 /// folders.
 pub(crate) async fn follow(
@@ -54,8 +53,6 @@ pub(crate) async fn follow(
     dir: PathBuf,
     home: Option<PathBuf>,
     libraries: Arc<Libraries>,
-    placed: Arc<Sessions>,
-    events: Hub,
 ) {
     // The same folder each time the task starts over.
     let _ = libraries.dir.set(dir.clone());
@@ -64,7 +61,6 @@ pub(crate) async fn follow(
     };
     let mut changes = mesh.changes();
     let mut updates = mesh.updates();
-    let mut sessions = events.subscribe();
     let file_dir = dir.clone();
     let mut record = match spawn_blocking(move || Record::load(&file_dir)).await {
         Ok(Ok(record)) => record,
@@ -82,12 +78,10 @@ pub(crate) async fn follow(
 
     loop {
         let now = online(&mesh);
-        let folders = placed.folders();
         let pass = Pass {
             mesh: &mesh,
             dir: &dir,
             home: &home,
-            folders: &folders,
         };
         let problems = pass.run(&mut record, &libraries).await;
         let summary = (record.installs.len(), problems.len());
@@ -122,13 +116,6 @@ pub(crate) async fn follow(
                         break;
                     }
                 }
-                // A thread of a chat with picks gets them in its folder as it starts.
-                change = sessions.recv() => match change {
-                    Ok(Change { topic, .. }) if topic.name() == "agents" && placed.folders() != folders => break,
-                    Err(RecvError::Lagged(_)) => break,
-                    Err(RecvError::Closed) => sessions = events.subscribe(),
-                    Ok(_) => {}
-                },
             }
         }
 
@@ -171,8 +158,6 @@ struct Pass<'a> {
     mesh: &'a Mesh,
     dir: &'a Path,
     home: &'a Path,
-    /// The folders this node's sessions work in.
-    folders: &'a BTreeSet<PathBuf>,
 }
 
 impl Pass<'_> {
@@ -228,14 +213,11 @@ impl Pass<'_> {
         problems
     }
 
-    /// Each project with a library pick or an install, with its checkout here, and each chat
-    /// with one, with its folder here and its threads' folders.
+    /// Each project with a library pick or an install, with its checkout here.
     fn checkouts(&self, ready: &[Ready], record: &Record) -> Vec<Checkout> {
-        let picked = ready.iter().flat_map(|lib| {
-            let projects = lib.library.projects.keys().cloned().map(Place::Project);
-            let chats = lib.library.chats.keys().cloned().map(Place::Chat);
-            projects.chain(chats)
-        });
+        let picked = ready
+            .iter()
+            .flat_map(|lib| lib.library.projects.keys().cloned().map(Place::Project));
         let installed = record
             .installs
             .values()
@@ -245,9 +227,8 @@ impl Pass<'_> {
         places
             .into_iter()
             .flat_map(|place| match place {
-                Place::Global => Vec::new(),
+                Place::Global | Place::Chat(_) => Vec::new(),
                 Place::Project(project) => self.project_checkout(project).into_iter().collect(),
-                Place::Chat(chat) => self.chat_folders(chat),
             })
             .collect()
     }
@@ -267,20 +248,6 @@ impl Pass<'_> {
             folder,
             keep_out_of_git: settings.keep_out_of_git,
         })
-    }
-
-    /// The folder of the chat `chat` and each folder its threads work in, or none when the chat
-    /// is on another machine. Its folder is no Git checkout, and each harness reads skills only
-    /// from the folder it works in, so every thread's gets them too.
-    fn chat_folders(&self, chat: String) -> Vec<Checkout> {
-        chat_folders(self.home, &chat, self.folders)
-            .into_iter()
-            .map(|folder| Checkout {
-                place: Place::Chat(chat.clone()),
-                folder,
-                keep_out_of_git: false,
-            })
-            .collect()
     }
 
     /// The library's copy at its revision; with no copy and a problem when it could not be
@@ -475,32 +442,9 @@ pub(crate) async fn serve(
     tx.finish().await
 }
 
-/// The folder of the chat named `chat` under `home`, then those of `folders` under it, which its
-/// threads work in; none when the chat's folder is not here.
-fn chat_folders(home: &Path, chat: &str, folders: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
-    let Some(folder) = skill_disk::valid_part(chat)
-        .then(|| conversation::moved(home, chat))
-        .flatten()
-        .filter(|folder| folder.is_dir())
-    else {
-        return Vec::new();
-    };
-    let threads = folders
-        .iter()
-        .filter(|thread| thread.starts_with(&folder) && **thread != folder && thread.is_dir())
-        .cloned();
-
-    std::iter::once(folder.clone()).chain(threads).collect()
-}
-
 /// Whether any place picks the library's skill `name`.
 fn picked(library: &SkillLibrary, name: &str) -> bool {
-    library.global.has(name)
-        || library
-            .projects
-            .values()
-            .chain(library.chats.values())
-            .any(|pick| pick.has(name))
+    library.global.has(name) || library.projects.values().any(|pick| pick.has(name))
 }
 
 /// Fetches the repository at `url` and lists its skills.
@@ -517,7 +461,3 @@ async fn inspect(dir: PathBuf, url: String) -> Reply {
         Err(message) => Reply::Failed { message },
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_skill_library_follow.rs"]
-mod tests;

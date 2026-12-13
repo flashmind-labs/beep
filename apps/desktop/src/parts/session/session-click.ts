@@ -1,11 +1,9 @@
 // What a click in the open session's log and pane does.
 import { PANE, S, windowRequests } from "../../stores/bar/core.ts";
-import { shell } from "../center/window-shell.tsx";
-import { openFileViewer, openViewer } from "./media.tsx";
+import { openViewer } from "./media.tsx";
 import { linkedPath, resolvePath, type FileRef } from "../../stores/agentpane/media-state.ts";
 import { openSessionBeside, showArtifact, showRunning, showSubagents } from "./media.ts";
 import { openLinked, openPath, openPicture } from "./pane-open.ts";
-import { paneSession } from "../../stores/agentpane/pane-state.ts";
 import { atBottom } from "../../stores/agents/logscroll.ts";
 import { copyCode } from "./turnrows.ts";
 import { AG, type AgentRow, type AgentSession, openOf, where } from "../../stores/agents/agents-state.ts";
@@ -35,15 +33,6 @@ function openLinkedOrArtifact(ref: FileRef) {
   const cwd = AG.page?.session.cwd;
   if (cwd && ref.line === null && showArtifact(resolvePath(cwd, ref.path))) return;
   openLinked(ref);
-}
-
-/// A chat on the Assistant page without a pane beside it opens its files over
-/// the window, read from its machine. False elsewhere: the pane shows them.
-function openOver(path: string) {
-  const s = AG.page?.session;
-  if (!s || !shell.getState().assistant || paneSession()?.id === s.id) return false;
-  openFileViewer(s.machine_id, s.id, s.cwd, resolvePath(s.cwd, path));
-  return true;
 }
 
 /// Opens the conversation of the subagent whose call is entry `at`; false when it has none to open.
@@ -165,9 +154,9 @@ export function agentClick(e: MouseEvent) {
 
   // A file a step names opens in the media pane.
   const step = inLog<HTMLElement>("[data-media]");
-  if (step) { if (!openOver(step.dataset.media!)) openPath(step.dataset.media!); return; }
+  if (step) { openPath(step.dataset.media!); return; }
   const attachment = inLog<HTMLElement>("[data-attachment-path]");
-  if (attachment?.dataset.attachmentPath) { if (!openOver(attachment.dataset.attachmentPath)) openPath(attachment.dataset.attachmentPath); return; }
+  if (attachment?.dataset.attachmentPath) { openPath(attachment.dataset.attachmentPath); return; }
 
   // A markdown link to another session opens it (Cmd/Ctrl-click opens beside on desktop).
   const sessionAnchor = inLogOrPane<HTMLAnchorElement>("a[href]");
@@ -181,16 +170,16 @@ export function agentClick(e: MouseEvent) {
   // A markdown link to a file opens it in the pane; bar/events.ts sends web links out.
   const fileLink = inLogOrSub<HTMLAnchorElement>("a[href]");
   const linkedFile = fileLink && linkedPath(fileLink.getAttribute("href")!);
-  if (linkedFile) { if (!openOver(linkedFile.path)) openLinkedOrArtifact(linkedFile); return; }
+  if (linkedFile) { openLinkedOrArtifact(linkedFile); return; }
   // Inline code that names a file opens it the same way.
   const codeRef = inLogOrSub("code.fref[data-file]");
   const codeFile = codeRef && linkedPath(codeRef.dataset.file ?? "");
-  if (codeFile) { if (!openOver(codeFile.path)) openLinkedOrArtifact(codeFile); return; }
+  if (codeFile) { openLinkedOrArtifact(codeFile); return; }
   // A file the reply names opens its picture, as its thumbnail does, or
   // else the file itself from the machine, in the media pane.
   const link = inLogOrSub<HTMLElement>("a.imgl");
   const linked = link?.dataset.img != null ? link.closest(".dcoderen")?.querySelectorAll<HTMLImageElement>(":scope > .pics img.pic, :scope > [data-tool-content] > .pics img.pic")[Number(link.dataset.img)] : null;
-  if (link && !linked?.getAttribute("src")) { if (link.dataset.path && !openOver(link.dataset.path)) openPath(link.dataset.path); return; }
+  if (link && !linked?.getAttribute("src")) { if (link.dataset.path) openPath(link.dataset.path); return; }
   // The agent's pictures open in the media pane, the user's own full size.
   // One still loading opens once it is here. The tile may be a thumbnail, so
   // what opens is read whole.

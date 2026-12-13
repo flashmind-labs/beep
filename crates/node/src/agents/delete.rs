@@ -14,13 +14,10 @@ use crate::occupancy::Occupancy;
 use crate::text::valid_id;
 use anyhow::{Context, Result, bail, ensure};
 use beep_proto::SessionId;
-use beep_proto::node::agent::{SessionInfo, Status};
+use beep_proto::node::agent::Status;
 use beep_proto::watched;
 use futures::{StreamExt, stream::FuturesUnordered};
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender},
     task::spawn_blocking,
@@ -104,7 +101,6 @@ impl Delete {
         }
 
         ensure!(valid_id(id.as_ref()), "{id:?} is not a session id");
-        let conversation = self.conversation_of(id);
         let agent_id = match sessions::find_session(&self.sessions.read(), id) {
             Some(ours) => {
                 ensure!(ours.agent == agent, "session {id} runs {}", ours.agent);
@@ -178,32 +174,7 @@ impl Delete {
             index.forget(indexed).await;
         }
 
-        if let (Some(folder), Some(home)) = (conversation, dirs::home_dir()) {
-            let removed = spawn_blocking(move || super::conversation::remove(&home, &folder)).await;
-
-            if let Ok(Err(e)) = removed {
-                log::warn!("the deleted conversation's folder stays: {e}");
-            }
-        }
-
         Ok(())
-    }
-
-    /// The folder session `id` takes with it when it is deleted: its own,
-    /// when it is the main chat of an assistant conversation, as it is here
-    /// or as it was kept from before the node restarted. `delete_session`
-    /// removes it only if it is a conversation's folder.
-    ///
-    /// A chat started in another's folder shares it, so neither takes it
-    /// while the other is still known here: the last of them does.
-    pub(super) fn conversation_of(&self, id: &SessionId) -> Option<PathBuf> {
-        let main = |info: &SessionInfo| info.assistant && info.parent.is_none();
-        let mine = self.reopen.saved(id).map(|saved| saved.info).filter(main)?;
-        let shared = self.reopen.saved_sessions().iter().any(|other| {
-            other.info.id != mine.id && main(&other.info) && other.info.cwd == mine.cwd
-        });
-
-        (!shared).then(|| PathBuf::from(mine.cwd))
     }
 
     /// Checks that no process has `agent`'s files of its session `id` open.

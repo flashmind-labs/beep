@@ -43,12 +43,6 @@ export function openProjectWindow(name: string, session?: AgentRow) {
   openWindow({ kind: "project", project: name }, session);
 }
 
-/// Opens assistant chat `chat` with its threads in a window of its own, or brings up the one it
-/// already has. With `session`, opens that thread inside the window.
-export function openChatWindow(chat: Pick<AgentRow, "machine_id" | "id">, session?: AgentRow) {
-  openWindow({ kind: "chat", machine_id: chat.machine_id, session: chat.id }, session);
-}
-
 function openWindow(alone: Alone, session?: AgentRow) {
   if (!session) {
     invoke("center_open_window", { alone }).catch(e => console.warn("opening a window:", e));

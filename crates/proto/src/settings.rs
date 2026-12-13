@@ -9,11 +9,11 @@ use crate::{
     check_compact, check_driver, check_model_compacts, check_settings,
     node::{
         EnvSecret,
-        agent::{Effort, valid_model},
+        agent::valid_model,
         harness::{AutoCompact, HARNESSES, HarnessConfig, HarnessDriver, ModelCompact},
         mesh_state::{
-            AssistantSettings, DictationSettings, DockerSettings, EditorSettings,
-            ToolUpdateSettings, VoiceProvider, VoiceSettings,
+            DictationSettings, DockerSettings, EditorSettings, ToolUpdateSettings, VoiceProvider,
+            VoiceSettings,
         },
     },
 };
@@ -62,7 +62,6 @@ pub struct Settings {
     pub docker: DockerSettings,
     pub tool_updates: ToolUpdateSettings,
     pub editor: EditorSettings,
-    pub assistant: AssistantSettings,
     pub dictation: DictationSettings,
     pub voice: VoiceSettings,
     /// The newest saved text of the user's instructions.
@@ -79,7 +78,6 @@ pub enum Changed {
     Docker,
     ToolUpdates,
     Editor,
-    Assistant,
     Dictation,
     Voice,
     Instructions,
@@ -149,13 +147,6 @@ impl Settings {
             ("docker.containers", on_off.to_owned()),
             ("tools.patch_updates", on_off.to_owned()),
             ("editor.vim", on_off.to_owned()),
-            ("assistant.agent", "an agent name, or null".to_owned()),
-            ("assistant.model", "a model id, or null".to_owned()),
-            (
-                "assistant.effort",
-                "off, minimal, low, medium, high, xhigh, max, none, ultra or null".to_owned(),
-            ),
-            ("assistant.fast", on_off.to_owned()),
             ("dictation.enabled", "true or false".to_owned()),
             ("dictation.model", "a model id, or null".to_owned()),
             (
@@ -246,10 +237,6 @@ impl Settings {
             json!(self.tool_updates.patches.unwrap_or(true)),
         );
         put("editor.vim", json!(self.editor.vim));
-        put("assistant.agent", json!(self.assistant.agent));
-        put("assistant.model", json!(self.assistant.model));
-        put("assistant.effort", json!(self.assistant.effort));
-        put("assistant.fast", json!(self.assistant.fast));
         put("dictation.enabled", json!(self.dictation.enabled));
         put("dictation.model", json!(self.dictation.model));
         put("voice.provider", json!(self.voice.provider));
@@ -314,31 +301,6 @@ impl Settings {
             "editor.vim" => {
                 self.editor.vim = take(key, value)?;
                 Ok(Changed::Editor)
-            }
-            "assistant.agent" | "assistant.model" | "assistant.effort" | "assistant.fast" => {
-                let mut next = self.assistant.clone();
-
-                match key {
-                    "assistant.agent" => {
-                        next.agent = take(key, value)?;
-
-                        if let Some(agent) = &next.agent {
-                            check_agent(agent).map_err(plain)?;
-                        }
-                    }
-                    "assistant.model" => {
-                        next.model = take(key, value)?;
-
-                        if next.model.as_deref().is_some_and(|m| !valid_model(m)) {
-                            return Err("Enter a valid model id.".to_owned());
-                        }
-                    }
-                    "assistant.effort" => next.effort = take::<Option<Effort>>(key, value)?,
-                    _ => next.fast = take(key, value)?,
-                }
-
-                self.assistant = next;
-                Ok(Changed::Assistant)
             }
             "dictation.enabled" | "dictation.model" => {
                 let mut next = self.dictation.clone();

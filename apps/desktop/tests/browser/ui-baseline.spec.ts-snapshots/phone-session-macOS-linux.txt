@@ -19,11 +19,6 @@ body.cbody.mb-full.mobile
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Home"
-          button.cc-si [aria-label="Assistant" title="Assistant" type="button"]
-            span.sidebar-icon style(display)
-              svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Assistant"
-            kbd [data-key="⌘L"]
           button.cc-si [aria-label="Terminals" title="Terminals" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
@@ -155,7 +150,7 @@ body.cbody.mb-full.mobile
                     div.ag-worklist
                       div#agtasks
                         button.ag-tasks [title="Show them in the Running tab" type="button"]
-                          span.drun style(--mx-t)
+                          span.drun
                             svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
                           span "3 commands running"
                       div [data-agent-queue-slot="true"] style(display)

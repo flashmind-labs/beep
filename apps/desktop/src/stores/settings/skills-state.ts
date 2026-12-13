@@ -23,9 +23,8 @@ export interface SkillLibrary {
   chats: Record<string, Pick>;
 }
 
-/// Where a Skills sheet picks for: a project's checkouts, or an assistant chat's folder and its
-/// threads'.
-export type SkillsPlace = { kind: "project"; project: string } | { kind: "chat"; chat: string };
+/// Where a Skills sheet picks for: a project's checkouts.
+export type SkillsPlace = { kind: "project"; project: string };
 
 /// What a machine could not fetch or install (`skill_libraries_problems`).
 export interface LibraryProblem {
@@ -111,10 +110,8 @@ export function whereChip(library: SkillLibrary): { text: string; title: string 
   }
 
   const projects = libraryProjects(library);
-  const chats = Object.values(library.chats).filter(pick => pick !== "None").length;
-  if (!projects.length && !chats) return { text: "Not installed", title: null };
-  if (!projects.length) return { text: `In ${plural(chats, "chat", "chats")}`, title: null };
-  return { text: `In ${[plural(projects.length, "project", "projects"), ...chats ? [plural(chats, "chat", "chats")] : []].join(" and ")}`, title: projects.join(", ") };
+  if (!projects.length) return { text: "Not installed", title: null };
+  return { text: `In ${plural(projects.length, "project", "projects")}`, title: projects.join(", ") };
 }
 
 /// The repository as the row shows it: without its scheme or `.git`.
@@ -157,6 +154,6 @@ export function projectLines(libraries: readonly SkillLibrary[], picks: Readonly
 
 /// Each library's pick for `place`, as its sheet starts.
 export function placePicks(libraries: readonly SkillLibrary[], place: SkillsPlace): Record<string, Pick> {
-  const pick = (library: SkillLibrary) => (place.kind === "project" ? library.projects[place.project] : library.chats[place.chat]) ?? "None";
+  const pick = (library: SkillLibrary) => library.projects[place.project] ?? "None";
   return Object.fromEntries(libraries.map(library => [library.name, pick(library)]));
 }

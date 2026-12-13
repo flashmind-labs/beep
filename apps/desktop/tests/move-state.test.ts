@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { AgentSession } from "../src/stores/agents/agents-state.ts";
-import { type MoveProgress, type MoveRecord, type MoveTarget, bySession, chatSessions, movePct, dedupe, effective, going, listLabel, moveRows, movedTo, targetNote } from "../src/stores/agents/move-state.ts";
+import { type MoveProgress, type MoveRecord, type MoveTarget, bySession, movePct, dedupe, effective, going, listLabel, moveRows, movedTo, targetNote } from "../src/stores/agents/move-state.ts";
 
 const progress = (over: Partial<MoveProgress> = {}): MoveProgress => ({ answer: "known", phase: "waiting", copied: 0, total: 0, source_away: false, reason: null, worktree: null, worktree_at: 0, worktrees: 0, edits_left: false, files_copied: 0, files_total: 0, ...over });
 const record: MoveRecord = { session: "s1", agent: "codex", from: "laptop-id", to: "studio-id", project: "acme/app", at: 10 };
@@ -71,38 +70,6 @@ test("the bar over the input fills with the step that copies", () => {
   assert.equal(movePct(progress({ phase: "files" })), null, "a project's checkouts have no size");
   assert.equal(movePct(progress({ phase: "waiting" })), null);
   assert.equal(movePct(progress({ phase: "conversation", copied: 9, total: 4 })), 99, "full only once it is done");
-});
-
-const CHAT = "/home/u/.beep/assistant/c1";
-const row = (over: Partial<AgentSession>): AgentSession => ({
-  machine_id: "laptop-id", machine_name: "laptop", id: "x", agent: "flsh", title: null, cwd: CHAT, status: "idle", doing: null,
-  started_at: 0, last_activity: 0, external: false, question: null, assistant: false, persona: null, ...over,
-});
-const under = (id: string) => ({ machine_id: "laptop-id", id, key: "" });
-
-test("a chat moves with its threads and theirs, the chat first, but not with a reviewer", () => {
-  const chat = row({ id: "c1", assistant: true });
-  const deep = row({ id: "t2", agent: "codex", cwd: `${CHAT}/research/deep`, parent: under("t1"), started_at: 3, status: "ended" });
-  const thread = row({ id: "t1", agent: "claude", cwd: `${CHAT}/research`, parent: under("c1"), started_at: 2 });
-  const reviewer = row({ id: "r1", agent: "claude", cwd: "/srv/project", parent: under("c1"), reviewer: true });
-  const other = row({ id: "o1", assistant: true, cwd: "/home/u/.beep/assistant/o1" });
-
-  assert.deepEqual(chatSessions([deep, other, reviewer, thread, chat], chat), { sessions: [chat, thread, deep], agents: ["flsh", "claude", "codex"] });
-});
-
-test("a chat with a thread on a third machine does not move", () => {
-  const chat = row({ id: "c1", assistant: true });
-  const away = row({ id: "t1", machine_id: "studio-id", machine_name: "studio", cwd: `${CHAT}/research`, parent: under("c1") });
-
-  assert.deepEqual(chatSessions([chat, away], chat), { refused: "a thread of this chat is on studio" });
-});
-
-test("a thread in a project folder blocks the move while it runs, and stays behind once it ended", () => {
-  const chat = row({ id: "c1", assistant: true });
-  const coding = row({ id: "t1", agent: "codex", cwd: "/srv/project", parent: under("c1"), status: "working" });
-
-  assert.deepEqual(chatSessions([chat, coding], chat), { refused: "a thread works outside the chat's folder until it ends" });
-  assert.deepEqual(chatSessions([chat, { ...coding, status: "ended" }], chat), { sessions: [chat], agents: ["flsh"] });
 });
 
 test("a move waits for the source's turn, or for the source itself", () => {

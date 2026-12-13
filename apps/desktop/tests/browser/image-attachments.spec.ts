@@ -5,16 +5,16 @@ const session = { kind: "agent" as const, machine_id: "build-box", machine_name:
 const path = "/srv/project/.beep/uploads/screenshot.png";
 const tiny = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
-test("an assistant can start with a pasted image and no project folder", async ({ page }) => {
+test("a session can start with a pasted image and no project folder", async ({ page }) => {
   const cached = "/cache/beep-node/attachments/draft/files/screenshot.png";
   await openDesktop(page, false, {
     agent_hosts: [{ machine_id: session.machine_id, machine_name: session.machine_name, agents: ["codex"], home: "/srv", workspace: null, capabilities: [], assistant: true }],
     agent_sessions: [],
-    assistant_settings_get: { agent: "codex", model: null, effort: null, fast: null },
-    agent_begin: { session: { ...session, cwd: "/srv", assistant: true }, why: "" },
+    agent_begin: { session: { ...session, cwd: "/srv", assistant: false }, why: "" },
     agent_upload_send: cached,
   });
-  await page.locator("#side").getByRole("button", { name: "Assistant", exact: true }).click();
+  await page.evaluate(() => window.__navigation.open("report"));
+  await page.getByRole("button", { name: "Debug with an agent" }).click();
   const prompt = page.locator("#agprompt");
   await prompt.fill("Read the screenshot");
   await prompt.evaluate((field, png) => {
@@ -28,7 +28,7 @@ test("an assistant can start with a pasted image and no project folder", async (
 
   const calls = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_begin"));
   await expect.poll(calls).toMatchObject([{ args: {
-    machineId: session.machine_id, agent: "codex", assistant: true, cwd: null, prompt: `Read the screenshot\n\n@${cached}`,
+    machineId: session.machine_id, agent: "codex", assistant: false, cwd: null, prompt: `Read the screenshot\n\n@${cached}`,
     images: [{ name: "screenshot.png", mime: "image/png", data: tiny }],
   } }]);
   const uploads = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_upload_send"));

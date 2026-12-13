@@ -2,7 +2,6 @@
 import { useState } from "react";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { invoke, openUrl } from "../../ui/tauri.ts";
-import { isMobile } from "../../ui/platform.ts";
 import { Dropdown } from "../../ui/dropdown.tsx";
 import { Button } from "../../ui/kit.tsx";
 import { Segmented } from "../../ui/aria-kit.tsx";
@@ -177,9 +176,7 @@ onClosing(() => draw());
 let gitReadAt: number | null = null;
 
 export const homeView: CenterView<"home"> = {
-  title: () => ({ title: "Home", sub: new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }),
-    // A phone has no ⌘N: the assistant starts from here.
-    reactTools: isMobile() ? <Button small className="pj-tool fab" aria-label="New assistant" onClick={() => go("pane", { assistant: "chats" })}><span style={{ display: "contents" }}><Icon name="plus" /></span> New assistant</Button> : null }),
+  title: () => ({ title: "Home", sub: new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }) }),
   mount() {
     draw();
     ensureHome();

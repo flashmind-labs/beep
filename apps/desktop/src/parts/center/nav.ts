@@ -9,7 +9,6 @@ import { mainTarget, setCurrentWindowAlone, type Alone } from "../../stores/proj
 import { state, type Location, type NavigationArgs, type ViewName } from "../../stores/center/state.ts";
 import { pa } from "../../stores/project/barstate.ts";
 import { signal } from "../../ui/signal.ts";
-import type { AgentRow } from "../../stores/agents/agents-state.ts";
 import { windowHost } from "./window-shell.tsx";
 import { windowHistory } from "../../stores/center/window-router.ts";
 
@@ -30,8 +29,7 @@ export type ScreenRequest =
   | { screen: "addproject" }
   | { screen: "teamjoin" }
   | { screen: "machines" }
-  | { screen: "settings"; section: string | null }
-  | { screen: "newthread"; chat: AgentRow };
+  | { screen: "settings"; section: string | null };
 
 export const screenWanted = signal<ScreenRequest>();
 

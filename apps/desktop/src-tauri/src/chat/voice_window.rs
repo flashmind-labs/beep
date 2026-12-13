@@ -1,6 +1,6 @@
 //! The voice window: a small card that floats above every window and space, never takes focus,
-//! and owns the whole voice session (microphone, playback, provider channel and the assistant
-//! tools). The command center only asks it to open, close or switch chats.
+//! and owns the whole voice session (microphone, playback, provider channel and direct tools).
+//! The command center only asks it to open or close.
 
 use crate::{
     beep::state::Prefs,
@@ -20,8 +20,6 @@ const WIDTH: f64 = 368.0;
 const MIN_HEIGHT: f64 = 200.0;
 /// Told to every window with whether the voice window is open.
 const EVENT: &str = "voice-orb";
-/// Told to the voice window: the number of the recent chat to switch to, 1 to 5.
-const PICK_EVENT: &str = "voice-pick";
 
 /// The part of a screen a window may sit in, in desktop units.
 type Area = (PhysicalPosition<i32>, PhysicalSize<u32>);
@@ -278,12 +276,6 @@ pub fn voice_orb_close(app: AppHandle, voices: State<'_, Voices>) -> Result<()> 
 #[tauri::command]
 pub fn voice_orb_shown(app: AppHandle) -> bool {
     app.get_webview_window(LABEL).is_some()
-}
-
-/// Switches the voice window to its `n`th recent chat.
-#[tauri::command]
-pub fn voice_orb_pick(app: AppHandle, n: u8) -> Result<()> {
-    Ok(app.emit_to(LABEL, PICK_EVENT, n)?)
 }
 
 /// Sizes the window to the page's `height` at the page zoom, never under the minimum, and keeps

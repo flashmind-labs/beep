@@ -14,7 +14,7 @@ body.cbody.pw
         h4 "Running"
           span.n "2"
         div.rail-live
-          button.pj-li [title="Fix the login redirect" type="button"]
+          button.pj-li [draggable="true" title="Fix the login redirect" type="button"]
             span.lead
               span.cc-ag.codex.mark
                 svg [aria-hidden="true" viewBox="0 0 24 24"]
@@ -23,9 +23,9 @@ body.cbody.pw
               span "cargo test -p beep-node --workspace --all-features -- --nocapture --test-threads 8 2>&1 | tail -40"
             span.r
               span.cc-running "now"
-                span.drun [aria-label="Working" role="img"] style(--mx-t)
+                span.drun [aria-label="Working" role="img"]
                   svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
-          button.pj-li [title="Second notification" type="button"]
+          button.pj-li [draggable="true" title="Second notification" type="button"]
             span.lead
               span.cc-ag.codex.mark
                 svg [aria-hidden="true" viewBox="0 0 24 24"]
@@ -34,7 +34,7 @@ body.cbody.pw
               span
             span.r
               span.cc-running "now"
-                span.drun [aria-label="Working" role="img"] style(--mx-t)
+                span.drun [aria-label="Working" role="img"]
                   svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
       div.rail-card
         button.dbtn.quiet.rail-card-li [type="button"]
@@ -65,7 +65,7 @@ body.cbody.pw
           svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
       div.cc-box
         div.cc-view.split [data-project="example/widget"]
-          div.horizon-art.bridge [aria-hidden="true" data-density="light"]
+          div.bridge.horizon-art [aria-hidden="true" data-density="light"]
             canvas [height="360" width="640"]
           div.cc-mstrip.pj-strip
             button.m [type="button"]
@@ -96,7 +96,7 @@ body.cbody.pw
                   button [type="button"] "Working"
                   span "2"
                 div.bd-lane.cell
-                  div.bd-card [data-card="agent:build-box:notice-one" role="button" tabindex="0"]
+                  div.bd-card [data-card="agent:build-box:notice-one" draggable="true" role="button" tabindex="0"]
                     b "Fix the login redirect"
                     span.sub
                       span.cc-ag.codex.mark
@@ -104,11 +104,11 @@ body.cbody.pw
                       span "build-box"
                     span.ft
                       span.cc-running
-                        span.drun [aria-label="Working" role="img"] style(--mx-t)
+                        span.drun [aria-label="Working" role="img"]
                           svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
                         span.doing "cargo test -p beep-node --workspace --all-features -- --nocapture --test-threads 8 2>&1 | tail -40"
                       span.sp
-                  div.bd-card [data-card="agent:build-box:notice-two" role="button" tabindex="0"]
+                  div.bd-card [data-card="agent:build-box:notice-two" draggable="true" role="button" tabindex="0"]
                     b "Second notification"
                     span.sub
                       span.cc-ag.codex.mark
@@ -116,7 +116,7 @@ body.cbody.pw
                       span "project · build-box"
                     span.ft
                       span.cc-running "now"
-                        span.drun [aria-label="Working" role="img"] style(--mx-t)
+                        span.drun [aria-label="Working" role="img"]
                           svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
                       span.sp
               div.bd-lane.empty
@@ -133,6 +133,9 @@ body.cbody.pw
             textarea.cx-field [aria-label="Task for a coding agent" autocapitalize="off" autocomplete="off" autocorrect="off" data-prompt-stash placeholder="No machine has a coding agent. Install one in Coding agents" rows="1" spellcheck="false" title="Enter starts, Shift+Enter adds a line, Shift+Tab switches machines"] style(height,overflow-y) value=""
             div.row
               span.choices
+                span.pm-mode [aria-label="Send to" role="group"]
+                  button.dbtn.quiet.small [aria-pressed="true" title="Tab in the field switches" type="button"] "Agent"
+                  button.dbtn.quiet.small [aria-pressed="false" title="Tab in the field switches" type="button"] "Manager"
                 button.pill [data-composer="machine" title="The machine it runs on (Shift+Tab in the task field)" type="button"] "Install a coding agent"
                 button.pill [data-composer="folder" disabled title="The checkout, a new worktree, or an existing worktree" type="button"] "Current checkout"
                   small "as it is"

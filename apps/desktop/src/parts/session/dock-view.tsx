@@ -23,7 +23,6 @@ import { ArtifactsView } from "./artifacts-list.tsx";
 import { RunningPane } from "./running-view.tsx";
 import { DevicePane } from "./device-view.tsx";
 import { SubagentsView } from "./subagents-view.tsx";
-import { ChatAgentsPane } from "./chat-agents.tsx";
 import { changesModel, leftChanges, placedChanges, shownChanges } from "./changes.ts";
 import { TextView } from "./text-view.tsx";
 import { ImageView } from "./image-view.tsx";
@@ -182,7 +181,6 @@ function PaneView({ view }: { view: DockView }) {
     case "artifacts": return <ArtifactsView hidden={view.hidden} />;
     case "running": return <RunningPane hidden={view.hidden} />;
     case "device": return <DevicePane hidden={view.hidden} />;
-    case "agents": return <ChatAgentsPane hidden={view.hidden} />;
     case "subagents": return <SubagentsPane hidden={view.hidden} />;
     case "tab": return <TabView tab={view.tab} rev={view.rev} hidden={view.hidden} />;
   }

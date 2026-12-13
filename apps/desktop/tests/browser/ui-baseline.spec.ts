@@ -159,16 +159,6 @@ async function openProject(page: Page, responses: Record<string, unknown> = {}) 
   await expect(page.locator(".pj-strip")).toBeVisible();
 }
 
-/// Assistant sessions: two that run, one ended.
-const linux = { os: "linux", os_version: "Ubuntu 26.04", arch: "x86_64", hostname: "build-box", cpus: 32, memory_mb: 124_000, home: "/srv", tools: [], logins: [], avds: [], gpus: [] };
-const assistantHome = { ...home, machines: [{ ...home.machines[0], env: linux }, home.machines[1]] };
-const assistantSessions = [
-  { ...agentRow("helper-one", "Set up the widget project", "working", 60_000, "/srv"), agent: "flsh", assistant: true, parent: null },
-  { ...agentRow("helper-two", "Check the open pull requests", "idle", 900_000, "/srv"), agent: "claude", assistant: true, parent: null, external: true },
-  { ...agentRow("helper-old", "Import my projects", "ended", 7_200_000, "/srv"), agent: "flsh", assistant: true, parent: null },
-];
-const assistantHost = { machine_id: machineId, machine_name: machineId, agents: ["claude", "codex", "flsh"], workspace: null, home: "/srv", capabilities: [], assistant: true };
-
 const gitItem = (repo: string, number: number, kind: string, title: string, hours: number, extra = {}) => ({ host: "example.test", repo, number, kind, title, url: `https://example.test/${repo}/${number}`, updated_at: NOW - hours * 3_600_000, authored: true, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [], ...extra });
 const gitItems = [
   gitItem("agent/plugins", 412, "pull_request", "feat: add background and foreground task switch", 3, { labels: ["plugins"] }),
@@ -192,17 +182,6 @@ test("detached project header", async ({ page }) => {
   await baseline(page, "detached-project-header", ".cc-top");
 });
 
-test("detached assistant threads", async ({ page }) => {
-  const chat = { ...assistantSessions[0], doing: "Reading the project notes" };
-  const thread = { ...agentRow("thread-one", "Choose a title", "asking", 0), parent: { machine_id: machineId, id: chat.id, key: "" } };
-  await openDesktop(page, false, {
-    center_window_alone: { kind: "chat", machine_id: machineId, session: chat.id },
-    agent_sessions: [chat, thread], agent_hosts: [assistantHost], agent_view: { ...agentView, session: chat },
-  }, "chat-sample");
-  await expect(page.locator("#rail")).toContainText("needs you");
-  await baseline(page, "detached-assistant-threads", "#rail");
-});
-
 test("home overview", async ({ page }) => {
   await openDesktop(page, false, { center_home: home });
   await expect(page.locator("#sec-running .bd-card").first()).toBeVisible();
@@ -219,108 +198,21 @@ test("home review", async ({ page }) => {
   await baseline(page, "home-review");
 });
 
-test("assistant page", async ({ page }) => {
-  const chat = assistantSessions[0];
-  const transcript = [
-    { kind: "user", text: "Set up the widget project on build-box." },
-    { kind: "agent", text: "Cloned example/widget into ~/Projects/example/widget and imported it." },
-  ];
-  await openDesktop(page, false, {
-    center_home: assistantHome, agent_sessions: assistantSessions, agent_hosts: [assistantHost],
-    assistant_settings_get: { agent: "flsh", model: null, effort: "high", fast: null },
-    agent_view: { ...agentView, session: { ...chat, question: null }, entries: transcript },
-    agent_tree: { folders: [{ path: "", entries: [], more: 0 }], truncated: false },
-  });
-  await page.locator("#side").getByRole("button", { name: /^Assistant/ }).click();
-  const list = page.locator(".asst-list");
-  await list.getByRole("button", { name: /Set up the widget project/ }).click();
-  await expect(page.getByText("Cloned example/widget")).toBeVisible();
-  await expect(list.locator('[aria-current="true"]')).toContainText("Set up the widget project");
-  await expect(page.locator("#agpane-right")).toBeHidden();
-  await expect(page.locator("#agpstrip-right")).toBeHidden();
-  await baseline(page, "assistant-page");
-});
-
-test("assistant chat with threads", async ({ page }) => {
-  const chat = { ...assistantSessions[0], title: "Battery chemistries after 2030", cwd: "/srv/.beep/assistant/ab12cd" };
-  const thread = (id: string, title: string, over: object) => ({ ...chat, id, title, status: "idle", assistant: false, parent: { machine_id: machineId, id: chat.id, key: "" }, ...over });
-  const threads = [
-    thread("thread-one", "Sodium-ion cost curve", { status: "working", doing: "Reading the supply reports" }),
-    thread("thread-two", "Solid-state timelines", { reply_html: "Pilot lines in 2027, no volume before 2030" }),
-    thread("thread-three", "Recycling regulation", { status: "asking", question: { id: 1, text: "EU only, or US too?", detail: null, options: [] } }),
-    // One that ended, found in its agent's files once its node started again: no link to its chat but its folder.
-    { ...thread("thread-four", "Cathode prices", { status: "ended", external: true, parent: null }), cwd: `${chat.cwd}/cathode-prices` },
-  ];
-  const view = (row: object, text: string) => ({ ...agentView, session: { ...row, question: null }, entries: [{ kind: "agent", text }] });
-  await openDesktop(page, false, {
-    center_home: assistantHome, agent_sessions: [chat, ...threads, session], agent_hosts: [assistantHost],
-    assistant_settings_get: { agent: "flsh", model: null, effort: "high", fast: null },
-    agent_view: view(chat, "Three threads are on it. I will merge what they find."),
-  });
-  await page.locator("#side").getByRole("button", { name: /^Assistant/ }).click();
-  const list = page.locator(".asst-list");
-  await list.getByRole("button", { name: /Battery chemistries/ }).click();
-  // The chat's threads take the sidebar's place; the one that ended is under Past.
-  const rail = page.locator("#rail");
-  await expect(rail.locator(".rail-threads")).toContainText("Solid-state timelines");
-  await expect(rail.locator(".rail-scroll > .pj-li")).toContainText("Cathode prices");
-  await baseline(page, "assistant-threads");
-
-  // New thread starts the message that asks the chat's agent for one.
-  await rail.getByRole("button", { name: "New thread" }).click();
-  await expect(page.locator("#agmsg")).toHaveValue("New thread: ");
-  await expect(page.locator("#agmsg")).toBeFocused();
-
-  // The chat's own menu offers it too, which is how a phone reaches it: its list hides while a chat shows.
-  await page.locator("#agmsg").fill("");
-  await rail.getByRole("button", { name: /Battery chemistries/ }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "New thread" }).click();
-  await expect(page.locator("#agmsg")).toHaveValue("New thread: ");
-
-  // A thread opens on the page, with its own files and no Changes beside it, as the current item of its chat's rail.
-  await page.evaluate(next => window.__navigation.respond("agent_view", next), view(threads[1], "Pilot lines in 2027, no volume before 2030."));
-  await rail.getByRole("button", { name: /Solid-state timelines/ }).click();
-  await expect(page.getByText("Pilot lines in 2027, no volume before 2030.")).toBeVisible();
-  await expect(rail.locator('[aria-current="true"]')).toContainText("Solid-state timelines");
-  await expect(page.getByRole("tab", { name: "Changes", exact: true })).toHaveCount(0);
-});
-
-test("assistant page empty", async ({ page }, info) => {
-  await openDesktop(page, false, { center_home: home, agent_sessions: [], agent_hosts: [assistantHost], assistant_settings_get: { agent: "flsh", model: null, effort: "high", fast: null } });
-  await expect(page.locator("#sec-running")).toBeVisible();
-  // Cmd+N on Home lands on the page with a new chat.
-  await page.keyboard.press(info.project.name === "Windows" ? "Control+n" : "Meta+n");
-  await expect(page.locator(".asst-list")).toBeVisible();
-  await expect(page.locator("#agpillb .flsh")).toBeVisible();
-  await expect(page.locator("#aghostb")).toHaveText(machineId);
-  await baseline(page, "assistant-page-empty");
-});
-
 test("home first start", async ({ page }) => {
   const place = (dir: string) => ({ machine_id: machineId, machine_name: machineId, folder: dir });
   const found = [
     { name: "example/alpha", remote: "https://example.test/alpha", places: [place("/srv/example/alpha")], agents: [{ agent: "claude", sessions: 12 }], last_activity: NOW - 2 * 86_400_000 },
     { name: "tools/echo", remote: "https://example.test/echo", places: [place("/srv/tools/echo")], agents: [], last_activity: NOW - 7 * 86_400_000 },
   ];
-  await openDesktop(page, false, { center_home: { ...home, projects: [], running: [] }, found_projects: found, agent_hosts: [assistantHost], assistant_settings_get: { agent: "flsh", model: null, effort: "high", fast: null } });
-  const prompt = page.getByRole("textbox", { name: "Message for the assistant" });
-  await expect(prompt).toBeVisible();
+  await openDesktop(page, false, { center_home: { ...home, projects: [], running: [] }, found_projects: found });
+  await expect(page.getByRole("button", { name: "Add project" })).toBeVisible();
   await expect(page.locator("#sec-found .pl-row")).toHaveCount(2);
   await expect(page.locator("#sec-found").getByRole("button", { name: "Import" })).toHaveCount(2);
-  await expect(page.locator(".painted-empty .pill .flsh")).toBeVisible();
   await baseline(page, "home-first-start");
-
-  await page.getByRole("button", { name: "Import my projects" }).click();
-  await expect(prompt).toHaveValue("Import my projects");
 
   await page.evaluate(() => window.__navigation.hold("import_project"));
   await page.locator("#sec-found").getByRole("button", { name: "Import" }).first().click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "import_project").length)).toBe(1);
-
-  await prompt.press("Enter");
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_begin").map(call => call.args))).toEqual([
-    { machineId: null, agent: "flsh", cwd: null, prompt: "Import my projects", images: [], model: null, effort: "high", fast: null, checkout: null, assistant: true, account: null },
-  ]);
 });
 
 test("sidebar star prompt", async ({ page }) => {
@@ -718,16 +610,6 @@ test("settings instructions", async ({ page }) => {
   await baseline(page, "settings-instructions");
 });
 
-test("settings assistant", async ({ page }) => {
-  await openDesktop(page, false, { ...settingsResponses, assistant_settings_get: { agent: null, model: null, effort: null, fast: null }, mac_control: { id: "build-box" }, agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["claude", "codex"], workspace: null, home: "/srv", capabilities: [], assistant: true }], agent_models: { pick: "listed", current: null, models: [{ id: "model-a", name: "Example Model A", description: null, provider: null }, { id: "model-b", name: "Example Model B", description: null, provider: null }] } });
-  await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Settings" });
-  await dialog.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: /^Assistant/ }).click();
-  await dialog.locator("#assistantSetting").getByRole("button").click();
-  await expect(page.getByRole("dialog", { name: "Harness, model and thinking" }).getByText("Example Model B")).toBeVisible();
-  await baseline(page, "settings-assistant");
-});
-
 test("settings claude code", async ({ page }) => {
   const claude = {
     agent: "claude", installed: true, runnable: true, version: "2.1.0", latest: null, program: "claude", home_var: "CLAUDE_CONFIG_DIR", home_default: "~/.claude",
@@ -1122,17 +1004,6 @@ test("phone home", async ({ page }) => {
   await baseline(page, "phone-home");
 });
 
-test("phone assistant", async ({ page }) => {
-  await page.setViewportSize(PHONE);
-  await openDesktop(page, false, { center_home: assistantHome, agent_sessions: assistantSessions, agent_hosts: [assistantHost], assistant_settings_get: { agent: "flsh", model: null, effort: "high", fast: null } });
-  await expect(page.locator("body")).toHaveClass(/mobile/);
-  await page.getByRole("button", { name: "New assistant" }).click();
-  const list = page.locator(".asst-list");
-  await expect(list.locator(".pj-li")).toHaveCount(2);
-  await expect(page.locator("#agprompt")).toBeHidden();
-  await baseline(page, "phone-assistant");
-});
-
 test("phone settings", async ({ page }) => {
   await page.addInitScript(() => { Reflect.set(window, "__BEEP_PHONE__", true); });
   await page.setViewportSize(PHONE);
@@ -1329,27 +1200,6 @@ test("agent sign-in", async ({ page }) => {
   await settings.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Sign in to Claude Code on test-box", exact: true }).getByRole("button", { name: "Open in browser" })).toBeVisible();
   await baseline(page, "agent-sign-in");
-});
-
-test("settings codex fast thinking", async ({ page }) => {
-  await openDesktop(page, false, { ...settingsResponses,
-    assistant_settings_get: { agent: "codex", model: "model-a", effort: "ultra", fast: true },
-    mac_control: { id: "build-box" },
-    agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [], assistant: true }],
-    agent_models: { pick: "listed", current: "model-a", models: [{ id: "model-a", name: "Example Model", description: null, provider: null, efforts: ["low", "medium", "high", "xhigh", "max", "ultra"], fast: true }] },
-  });
-  await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
-  const settings = page.getByRole("dialog", { name: "Settings" });
-  await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: /^Assistant/ }).click();
-  await settings.locator("#assistantSetting").getByRole("button").click();
-  const picker = page.getByRole("dialog", { name: "Harness, model and thinking" });
-  await expect(picker.getByRole("button", { name: "Ultra", exact: true })).toBeVisible();
-  await expect(picker.getByRole("button", { name: "None", exact: true })).toHaveCount(0);
-  const fast = picker.getByRole("switch", { name: "Fast mode", exact: true });
-  await expect(fast).toHaveAttribute("aria-checked", "true");
-  await baseline(page, "settings-codex-fast-thinking");
-  await fast.click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "assistant_settings_save").at(-1)?.args.settings)).toMatchObject({ agent: "codex", effort: "ultra", fast: false });
 });
 
 test("agent split session", async ({ page }) => {

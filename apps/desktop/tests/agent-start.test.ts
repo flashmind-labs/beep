@@ -33,7 +33,7 @@ test("a submitted form keeps its account and cannot finish a later form's start"
   t.after(() => { Reflect.deleteProperty(globalThis, "FileReader"); });
   const host: AgentHost = {
     machine_id: "box", machine_name: "Build box", agents: ["codex"], workspace: "/srv/project",
-    home: null, capabilities: [], assistant: false, moves_chats: false, moves_agy: false,
+    home: null, capabilities: [], assistant: false, moves_agy: false,
   };
   const accounts = [{ agent: "codex", name: "account-a" }, { agent: "codex", name: "account-b" }];
   AG.hosts = answers.agent_hosts = [host];

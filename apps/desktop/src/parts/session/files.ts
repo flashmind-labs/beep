@@ -9,19 +9,15 @@ import { createStore } from "zustand";
 import type { FilesMenuProps } from "./files-menu.tsx";
 import { writeClipboard } from "../../ui/clipboard.ts";
 import { hasPreview } from "../../stores/agentpane/html-preview-state.ts";
-import { reloadChatAgents } from "./chat-agents.tsx";
 import { type Listing, type TreeRow, isTree, atEdge, unreadFolders, failedListing, mergeTree, parentPath, joinPath, treeRows } from "../../stores/agentpane/files-state.ts";
 import { pushedEach } from "../../ui/snapshot-state.ts";
 import { relativeTo } from "../../stores/agentpane/artifacts-state.ts";
 import { baseName, mediaKind, resolvePath } from "../../stores/agentpane/media-state.ts";
 import { paneRoot, watchRoot, worktreesReady } from "../../stores/agentpane/worktree.ts";
 import { mentioned } from "../../stores/agentpane/worktree-state.ts";
-import { sessions } from "../../stores/agents/sessions.ts";
-import { threadFolders } from "../../stores/agents/threads-state.ts";
 import { openWorkFile, previewWorkFile, showFiles } from "./pane-open.ts";
 import { paneSession } from "../../stores/agentpane/pane-state.ts";
 import { saveWorkFile } from "../../stores/agentpane/read-file.ts";
-import { desktopChatPane, place, setPaneModel } from "./media-layout.ts";
 import { localFileItems } from "./localfile.ts";
 import { addMention, askUpload } from "../../stores/agents/mentions.ts";
 import { hideDropOverlay, PATH_TYPE } from "./drop-overlay.tsx";
@@ -168,8 +164,7 @@ const treeKey = () => {
 export function hasFolderEntries() {
   const top = current.listings.get("");
   if (!top?.entries || current.key !== treeKey()) return false;
-  const threads = threadsHere();
-  return top.more > 0 || top.entries.some(entry => !entry.folder || !threads.has(entry.name));
+  return top.more > 0 || top.entries.length > 0;
 }
 
 /// Saves scroll and unfinished reads on the outgoing tree and switches to `key`.
@@ -275,13 +270,12 @@ function takeListings(tree: FolderTree, machine: string, root: string, data: unk
 
 /// Whether the tree was being watched when last asked.
 let watchingFiles = false;
-/// Recheck on changes while the tree shows or Assistant needs to decide whether to show it.
-const revalidate = ambient(() => (current.key && current.dirty ? refresh() : undefined), AMBIENT_MS, () =>
-  filesShown() || (paneShown() && !!desktopChatPane()));
+/// Recheck on changes while the tree shows.
+const revalidate = ambient(() => (current.key && current.dirty ? refresh() : undefined), AMBIENT_MS, () => filesShown());
 
 /// Pick up pending changes immediately when this tree starts being watched again.
 function revalidateFiles(visible: boolean) {
-  const now = paneShown() && (visible || !!desktopChatPane()), appeared = now && !watchingFiles;
+  const now = paneShown() && visible, appeared = now && !watchingFiles;
   watchingFiles = now;
   if (now && current.key && current.dirty) revalidate(appeared);
 }
@@ -345,9 +339,6 @@ async function refresh() {
     if (tree.key) tree.dirty = true;
     throw new Error(error);
   }
-
-  // The chat's agent may have written agents of its own since.
-  reloadChatAgents();
 }
 
 /// Whether the tree can be seen: its tab is picked (a view behind another
@@ -403,8 +394,6 @@ async function readFolder(tree: FolderTree, generation: number, dir: string, dee
   const s = paneSession();
   if (!s?.cwd) return;
   const had = tree.listings.get(dir);
-  const layoutDependsOnFiles = dir === "" && !!desktopChatPane();
-  const hadEntries = layoutDependsOnFiles && hasFolderEntries();
   tree.listings.set(dir, { entries: had?.entries ?? null, more: had?.more ?? 0, error: "" });
   view.reading.add(dir);
   // A folder shown stays as it is while it is read again.
@@ -427,10 +416,6 @@ async function readFolder(tree: FolderTree, generation: number, dir: string, dee
   }
 
   if (changed || !had?.entries) draw();
-  if (layoutDependsOnFiles && hadEntries !== hasFolderEntries()) {
-    setPaneModel({ entries: hasFolderEntries() });
-    place();
-  }
   if (isCurrent(tree, generation) && tree.filter.trim()) readAll();
 }
 
@@ -642,14 +627,7 @@ function menu(path: string, folder: boolean, x: number, y: number) {
   }
 }
 
-const rowsNow = () => treeRows(current.listings, current.open, current.filter, threadsHere());
-
-/// The folders the session's threads work in, which show with each thread and not here. The
-/// tree shows the session's own folder: a worktree has none of them.
-function threadsHere() {
-  const s = paneSession();
-  return s && paneRoot() === s.cwd ? threadFolders(sessions, s) : new Set<string>();
-}
+const rowsNow = () => treeRows(current.listings, current.open, current.filter);
 const visiblePaths = () => rowsNow().map(r => r.path);
 const selectedPaths = () => selectionRoots(visiblePaths().filter(p => current.selected.has(p)));
 function destination() {

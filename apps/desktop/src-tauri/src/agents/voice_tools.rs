@@ -1,6 +1,5 @@
 //! Direct Beep tools for live voice sessions: fast reads and simple actions against
-//! the desktop's live mesh state (machines, projects, sessions, transcripts, PRs/issues)
-//! plus the assistant delegation trio for heavier multi-step work.
+//! the desktop's live mesh state (machines, projects, sessions, transcripts, PRs/issues).
 
 use crate::{
     agents::{kept_transcripts::SessionKey, outbox, overlay::overlaid_rows, steering::Steer},
@@ -287,7 +286,6 @@ async fn list_sessions(
             (Some(p), Some(g)) => format!(", project {} ({g})", p.project),
             (Some(p), None) => format!(", project {}", p.project),
             (None, Some(g)) => format!(", group {g}"),
-            (None, None) if row.assistant => ", assistant".to_owned(),
             (None, None) => String::new(),
         };
         let thread_tag = if row.parent.is_some() { ", thread" } else { "" };

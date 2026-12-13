@@ -9,7 +9,6 @@ const SETTINGS_PAGES = [
   ["mac", "This computer", "control screen recording accessibility"],
   ["machines", "Machines", "nodes devices"],
   ["agents", "Agents", "accounts login sign in models coding agents"],
-  ["assistant", "Assistant", ""],
   ["routines", "Routines", "schedule repeat cron every prompt loop"],
   ["voice", "Voice", "voice speech realtime orb"],
   ["creds", "Credentials", "tokens keys api github forgejo gitea secrets"],
@@ -32,7 +31,6 @@ export function pageGroup(page: SettingsPage): SettingsGroup {
     case "machines":
       return "Fleet";
     case "agents":
-    case "assistant":
     case "routines":
     case "voice":
     case "creds":
@@ -61,7 +59,6 @@ export const SETTING_ROWS: readonly (readonly [SettingsPage, string])[] = [
   ["appearance", "Conversation scrollbar"],
   ["appearance", "Prompt marks"],
   ["mac", "Let Beep use this computer"],
-  ["assistant", "Harness"],
   ["agents", "OpenRouter routing"],
 ];
 

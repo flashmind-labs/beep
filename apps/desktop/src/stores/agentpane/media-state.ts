@@ -102,7 +102,6 @@ export const CHANGES = "changes";
 export const ARTS = "artifacts";
 export const RUNNING = "running";
 export const DEVICE = "device";
-export const AGENTS = "agents";
 
 export type Dock = "right" | "rightBottom" | "bottom";
 

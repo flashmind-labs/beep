@@ -10,8 +10,8 @@ use super::{
 use crate::agents::{AgentKind, Begin, SavedSession};
 use crate::logs::found::Agent;
 use anyhow::{Context, Result};
+use beep_proto::ModelId;
 use beep_proto::SessionId;
-use beep_proto::{ModelId, node::agent::ParentLink};
 use iroh::EndpointId;
 use std::{
     borrow::Cow,
@@ -32,8 +32,6 @@ pub(super) struct Arrival<'a> {
     /// What the source saved of it; `None` from a source from before saved
     /// sessions.
     pub(super) saved: Option<SavedSession>,
-    /// A session of a chat, which moves whole: a thread stays its chat's.
-    pub(super) chat: bool,
 }
 
 /// Writes `copy` (a transcript the other machine named `file_name`) into the
@@ -100,53 +98,28 @@ pub(super) async fn resume(
     let from = env.mesh.name_of(arrival.from);
     let here = env.mesh.name_of(env.mesh.me());
     let note = format!("Moved here from {from}");
-    let now = if arrival.chat {
-        "its folder, with what it held, is now"
-    } else {
-        "the same checkout is now"
-    };
     let brief = format!(
-        "This session moved from another machine, {from}, and now runs on {here}. Paths in the conversation so far name its old folder, {}; {now} {}.",
+        "This session moved from another machine, {from}, and now runs on {here}. Paths in the conversation so far name its old folder, {}; the same checkout is now {}.",
         folders.old.display(),
         folders.new.display()
     );
-    let begin = arrival.begin(note, brief, env.mesh.me());
-    let follows = begin
-        .parent
-        .as_ref()
-        .and_then(|rosters| env.family.parent_live_of(rosters));
-    let session = env
-        .starter
-        .start(kind, Some(&cwd), Begin { follows, ..begin })
-        .await?;
+    let begin = arrival.begin(note, brief);
+    let session = env.starter.start(kind, Some(&cwd), begin).await?;
     env.family.join_family(&session);
     Ok(())
 }
 
-/// What a session that came ended is kept as here: as the source saved it,
-/// in `folder`, with a thread's link to its chat pointing here.
-pub(super) fn kept_here(
-    arrival: &Arrival<'_>,
-    folder: &Path,
-    me: EndpointId,
-) -> Option<SavedSession> {
-    let mut saved = arrival.saved.clone()?;
-    saved.info.cwd = folder.to_string_lossy().into_owned();
-    saved.info.parent = arrival.parent(me);
-    Some(saved)
-}
-
 impl Arrival<'_> {
     /// How the session begins here: as the source saved it, with its title,
-    /// model, thinking level, persona and whether it is the assistant, and with the
+    /// model, thinking level, persona and whether it is a project manager, and with the
     /// move record's model and mode from a source from before saved sessions.
-    pub(super) fn begin(&self, note: String, brief: String, me: EndpointId) -> Begin {
+    pub(super) fn begin(&self, note: String, brief: String) -> Begin {
         let mut begin = self
             .saved
             .clone()
             .unwrap_or_default()
             .begin(self.id.clone());
-        begin.parent = self.parent(me);
+        begin.parent = None;
         begin.mode = begin.mode.or_else(|| self.mode.clone());
         begin.model = begin.model.or_else(|| self.model.clone());
         begin.worktrees = self.worktrees.clone();
@@ -167,26 +140,5 @@ impl Arrival<'_> {
         begin.note = Some(note);
         begin.brief = Some(Cow::Owned(brief));
         begin
-    }
-
-    /// Who started it, for a thread of a chat: its parent as the source
-    /// saved it, on this machine `me` when it ran on the source, since the
-    /// chat moves whole. `None` for any other session, which leaves the one
-    /// that started it behind.
-    fn parent(&self, me: EndpointId) -> Option<ParentLink> {
-        let link = self
-            .saved
-            .as_ref()?
-            .info
-            .parent
-            .clone()
-            .filter(|_| self.chat)?;
-        let here = |machine: Option<EndpointId>| machine.filter(|at| *at != self.from).or(Some(me));
-        Some(ParentLink {
-            machine: here(link.machine),
-            root_machine: here(link.root_machine),
-            key: link.session.clone(),
-            ..link
-        })
     }
 }

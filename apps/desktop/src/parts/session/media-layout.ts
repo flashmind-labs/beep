@@ -5,17 +5,12 @@ import { createRef, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { createStore } from "zustand";
 import { refreshTopicSubscriptions } from "../../ui/mesh-events.ts";
-import { isMobile, onPhone } from "../../ui/platform.ts";
-import { type Box, type Dock, DOCKS, DEFAULT_LAYOUT, FILES, CHANGES, ARTS, RUNNING, SUBS, DEVICE, AGENTS, moveTab, paneSize, type PaneLayout, reorderTabIds, SIDE_BY_SIDE_MIN, splitTabs, withFolded, withTabOrder } from "../../stores/agentpane/media-state.ts";
+import { onPhone } from "../../ui/platform.ts";
+import { type Box, type Dock, DOCKS, DEFAULT_LAYOUT, FILES, CHANGES, ARTS, RUNNING, SUBS, DEVICE, moveTab, paneSize, type PaneLayout, reorderTabIds, SIDE_BY_SIDE_MIN, splitTabs, withFolded, withTabOrder } from "../../stores/agentpane/media-state.ts";
 import type { PaneTabItem } from "./tabs-view.tsx";
 import type { SubagentRow } from "./subagents-view.tsx";
 import type { WorktreeMenuModel } from "./worktree-view.tsx";
-import { PANE } from "../../stores/bar/core.ts";
 import { P, type MediaTab } from "../../stores/agentpane/pane-state.ts";
-import { sessions } from "../../stores/agents/sessions.ts";
-import { sessionVisible } from "../../stores/agents/closing.ts";
-import { chatOf, chatRail } from "../../stores/agents/threads-state.ts";
-import { shell as windowShell } from "../center/window-shell.tsx";
 
 // ----- The pane's place -----
 
@@ -68,31 +63,8 @@ export const dockHolding = (node: Node | null) => DOCKS.find(d => !!node && !!pa
 
 /// Every tab's id, in the order the tab strips show them.
 export function tabIds() {
-  const chat = chatPane();
   const { counts, subCount, tabs } = paneModel.getState();
-  return [FILES, ...(chat ? [] : [CHANGES]), ...(counts.running ? [RUNNING] : []), ...(counts.artifacts ? [ARTS] : []), ...(subCount && !chat ? [SUBS] : []), ...(chat && counts.agents ? [AGENTS] : []), ...(counts.device ? [DEVICE] : []), ...tabs.map(t => t.id)];
-}
-
-/// The chat of the pane of an assistant chat or one of its threads: their folders have no git,
-/// and the list beside them shows the threads. Null for any other session.
-export function chatPane() {
-  const s = P.session;
-  if (!s) return null;
-  const row = sessions.find(r => r.machine_id === s.machine_id && r.id === s.id);
-  return (row && chatOf(sessions, row)) || chatOf(sessions, s);
-}
-
-/// The desktop Assistant keeps watching its working folder even without a pane.
-export function desktopChatPane() {
-  return PANE && !onPhone() && !isMobile() ? chatPane() : null;
-}
-
-function rightPaneAvailable(tabs: string[]) {
-  const chat = desktopChatPane();
-  if (!chat || P.rightRequested || paneModel.getState().entries || paneModel.getState().tabs.some(tab => tabs.includes(tab.id))) return true;
-
-  const rail = chatRail(sessions.filter(sessionVisible), chat);
-  return !!rail?.running.some(row => row !== rail.chat);
+  return [FILES, CHANGES, ...(counts.running ? [RUNNING] : []), ...(counts.artifacts ? [ARTS] : []), ...(subCount ? [SUBS] : []), ...(counts.device ? [DEVICE] : []), ...tabs.map(t => t.id)];
 }
 
 /// The width the docks lay out in. A phone never gets a right dock: the phone layout shows one
@@ -100,17 +72,6 @@ function rightPaneAvailable(tabs: string[]) {
 export function dockWidth(): number {
   if (!shell()) return SIDE_BY_SIDE_MIN;
   return onPhone() || document.body.classList.contains("mobile") ? 0 : shellSize().width;
-}
-
-/// Whether the chats list beside an assistant chat steps aside for the right pane: the pane
-/// shows, and the conversation and the pane fit beside each other only without the list.
-function chatsListCrowded(rightShown: boolean): boolean {
-  const { assistant, side } = windowShell.getState();
-  const box = document.getElementById("pane-box");
-  if (!rightShown || !assistant || (side.rail?.kind === "chat" && !side.railHidden) || !box) return false;
-
-  const list = parseFloat(getComputedStyle(box).getPropertyValue("--asst-w")) || 300;
-  return box.clientWidth >= SIDE_BY_SIDE_MIN && box.clientWidth - list < SIDE_BY_SIDE_MIN;
 }
 
 /// The tabs in each dock, as the shell's width lets them sit.
@@ -130,12 +91,12 @@ export function dockOf(id: string): Dock {
 
 /// One view in a dock: a fixed tab's, or an opened tab's at its revision.
 export type DockView =
-  | { kind: "files" | "changes" | "artifacts" | "running" | "subagents" | "agents" | "device"; hidden: boolean }
+  | { kind: "files" | "changes" | "artifacts" | "running" | "subagents" | "device"; hidden: boolean }
   | { kind: "tab"; tab: MediaTab; rev: number; hidden: boolean };
 
-/// What the fixed tabs count: processes, artifacts and the agents of a chat, and
+/// What the fixed tabs count: processes and artifacts, and
 /// whether a device is there to show. Their owners give them to each draw.
-export interface PaneCounts { running: number; artifacts: number; agents: number | null; device: boolean }
+export interface PaneCounts { running: number; artifacts: number; device: boolean }
 
 /// What a dock holds, worked out from the model: its tab strip, the views of
 /// its tabs, and the worktree menu in its head while it shows Files or Changes.
@@ -200,8 +161,6 @@ export interface PaneModel {
   narrow: boolean;
   /// The dock (or whole split right column) filling the session now.
   zoomed: Dock | "rightColumn" | null;
-  /// The chats list steps aside so the right pane fits beside the conversation.
-  crowded: boolean;
   /// The divider being dragged.
   resizing: Dock | null;
   drag: DragModel | null;
@@ -214,7 +173,7 @@ const HIDDEN: DockPlace = { shown: false, strip: false, size: null };
 
 export const paneModel = createStore<PaneModel>(() => ({
   on: { right: FILES, rightBottom: FILES, bottom: FILES }, layout: { ...DEFAULT_LAYOUT }, zoom: null, wideFolded: null, phoneShown: false,
-  tabs: [], subs: [], subCount: 0, split: null, counts: { running: 0, artifacts: 0, agents: null, device: false }, changes: false, entries: false, worktrees: null, places: { right: HIDDEN, rightBottom: HIDDEN, bottom: HIDDEN }, narrow: false, zoomed: null, crowded: false, resizing: null, drag: null, phone: null, log: false,
+  tabs: [], subs: [], subCount: 0, split: null, counts: { running: 0, artifacts: 0, device: false }, changes: false, entries: false, worktrees: null, places: { right: HIDDEN, rightBottom: HIDDEN, bottom: HIDDEN }, narrow: false, zoomed: null, resizing: null, drag: null, phone: null, log: false,
 }));
 
 /// Sets part of the model; React draws it with the rest of the event.
@@ -280,18 +239,17 @@ export function place(extra: Partial<PaneModel> = {}) {
   const priorPlaces = paneModel.getState().places;
   const places = { ...priorPlaces };
   const rightTabs = [...split.right, ...split.rightBottom];
-  const rightAvailable = rightPaneAvailable(rightTabs);
   let placesChanged = false;
 
   for (const d of DOCKS) {
     let has = false, shown = false, strip = false, total = height;
     if (d === "right") {
-      has = !!P.session && rightTabs.length > 0 && rightAvailable;
+      has = !!P.session && rightTabs.length > 0;
       shown = has && !layout.hidden.right;
       strip = has && layout.hidden.right;
       total = width;
     } else if (d === "rightBottom") {
-      const colShown = !!P.session && rightTabs.length > 0 && rightAvailable && !layout.hidden.right;
+      const colShown = !!P.session && rightTabs.length > 0 && !layout.hidden.right;
       has = colShown && split.rightBottom.length > 0;
       shown = has && !layout.hidden.rightBottom;
       strip = has && layout.hidden.rightBottom;
@@ -313,14 +271,12 @@ export function place(extra: Partial<PaneModel> = {}) {
   const shown = DOCKS.some(d => places[d].shown);
   // A zoomed dock that folded, emptied or moved away ends the zoom.
   const zoom = asked && places[asked].shown ? asked : null;
-  // On a narrow window the right pane, when open, covers the conversation. An assistant chat's
-  // list steps aside instead, when that gives the pane room beside it.
-  const crowded = chatsListCrowded(places.right.shown);
-  const narrowOver = over && places.right.shown && !crowded;
+  // On a narrow window the right pane, when open, covers the conversation.
+  const narrowOver = over && places.right.shown;
   const zoomed: Dock | "rightColumn" | null = narrowOver && !zoom ? (places.rightBottom.shown ? "rightColumn" : "right") : zoom;
   const priorSplit = paneModel.getState().split;
   const sameSplit = priorSplit && DOCKS.every(d => priorSplit[d].length === split[d].length && priorSplit[d].every((id, i) => id === split[d][i]));
-  setPaneModel({ ...extra, split: sameSplit ? priorSplit : split, places: placesChanged ? places : priorPlaces, zoom, narrow, zoomed, crowded });
+  setPaneModel({ ...extra, split: sameSplit ? priorSplit : split, places: placesChanged ? places : priorPlaces, zoom, narrow, zoomed });
   if (shown && !paneWasShown) queueMicrotask(() => window.dispatchEvent(new Event("agent-pane-shown")));
   paneWasShown = shown;
   refreshTopicSubscriptions();

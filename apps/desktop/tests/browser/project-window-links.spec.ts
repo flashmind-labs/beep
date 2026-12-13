@@ -119,7 +119,8 @@ test("a restored project window returns to its conversation and divider size", a
 
   const other = await context.newPage();
   await other.setViewportSize({ width: 1600, height: 1000 });
-  await openDesktop(other, false, { center_window_alone: { kind: "chat", machine_id: "build-box", session: "notice-one" } }, "chat-sample");
+  await openDesktop(other, false, { center_window_alone: { kind: "project", project: projectName } }, "project-other");
+  await other.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "First notification", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
   await other.locator("#agdiv-right").press("ArrowRight");
   expect(await other.evaluate(() => localStorage.getItem("beep.mediaPane.window"))).toBeNull();
   await page.addInitScript(() => { window.__BEEP_RESTORING_WINDOW__ = true; });
@@ -148,7 +149,8 @@ test("each window remembers whether its tabs were collapsed or expanded", async 
   // Another window viewing the same session keeps its own expanded state.
   const other = await context.newPage();
   await other.setViewportSize({ width: 1600, height: 1000 });
-  await openDesktop(other, false, { center_window_alone: { kind: "chat", machine_id: "build-box", session: "notice-one" } }, "chat-sample");
+  await openDesktop(other, false, { center_window_alone: { kind: "project", project: projectName }, agent_tree }, "project-other");
+  await openIn(other, "notice-one");
   await expect(other.locator("#agpane-right")).toBeVisible();
   await expect(other.locator("#agpstrip-right")).toBeHidden();
 

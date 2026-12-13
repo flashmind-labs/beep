@@ -6,8 +6,7 @@ import { type Attached, attachOf, heldMessage, type Extras, type OutboxRow, type
 import { canContinueElsewhere } from "../../stores/agents/continue-state.ts";
 import { imageLines, sentText } from "../../stores/agents/agentlog.ts";
 import { promptParts } from "../../stores/agents/promptparts-state.ts";
-import { composeMessage, prependDraft, startField } from "./compose.tsx";
-import { NEW_THREAD } from "../../stores/agents/threads-state.ts";
+import { composeMessage, prependDraft } from "./compose.tsx";
 import { conversationKey } from "../../stores/agents/conversation-state.ts";
 import { S } from "../../stores/bar/core.ts";
 import { withMentions } from "../../stores/agentpane/files-state.ts";
@@ -17,7 +16,7 @@ import { StartFiles } from "../../stores/agents/start-files.ts";
 import { paneSession } from "../../stores/agentpane/pane-state.ts";
 import { MN, attachReads, currentMentions, mentionImages, releaseFile, setAttachError, setAttached, setMentionImages, type MentionState } from "../../stores/agents/mentions.ts";
 import { disposeQueue, showAgentQueue } from "./composer-ui.tsx";
-import { type AgentRow, type AgentSession, type OpenAgent, type SentImage, type Started, type Steer, AG, sentImage, where } from "../../stores/agents/agents-state.ts";
+import { type AgentSession, type OpenAgent, type SentImage, type Started, type Steer, AG, sentImage, where } from "../../stores/agents/agents-state.ts";
 import { sendError } from "../../stores/agents/reconnect-state.ts";
 import { type Seen, replyToQuestion, sendOnce } from "../../stores/agents/agentsend.ts";
 import { continuePicks, isOpen, logStale, questionKey, resumeFollow, resumePicks, sessionPicks, openSession, setNote, startedWith, turnRuns } from "./open-state.ts";
@@ -856,10 +855,3 @@ const draftOf = ({ text, images, files, mentions }: Taken): Draft => ({
 
 const imagesOf = (images: SentImage[]): Attached[] =>
   images.map(({ name, mime, data }) => ({ name, mime, data, size: Math.floor(data.length * 3 / 4), url: `data:${mime};base64,${data}`, original: null }));
-
-/// Starts the message that asks the chat `s` for a thread, for the user to say what it is for:
-/// in its field when it is open, else in its kept draft, which shows once it opens.
-export function draftNewThread(s: AgentRow) {
-  const field = sameSession(AG.open, s) && AG.page ? agentMessage.current : null;
-  if (field) startField(field, NEW_THREAD); else prependDraft(conversationKey(s), NEW_THREAD);
-}

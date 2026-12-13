@@ -5,7 +5,7 @@ import { FILES, baseName, type Dock, isRightDock, mediaKind, resolvePath, type F
 import { paneRoot, checkoutTop } from "../../stores/agentpane/worktree.ts";
 import type { LspLocation } from "../../stores/agentpane/lsp-state.ts";
 import { load, loadText, startTerminal, togglePreview } from "./read.ts";
-import { dockOf, desktopChatPane, openTabs, paneModel, paneOf, setHidden, setOn } from "./media-layout.ts";
+import { dockOf, openTabs, paneModel, paneOf, setHidden, setOn } from "./media-layout.ts";
 import { memory, rememberPane, saveLayout } from "./pane-memory.ts";
 import { P, newFileEdit, redraw, type MediaTab, type WorkFile } from "../../stores/agentpane/pane-state.ts";
 import { onPhone } from "../../ui/platform.ts";
@@ -19,7 +19,6 @@ export function addTab(tab: MediaTab) {
 /// list steps aside for it; one hidden there leaves the wide layout's choice as it was.
 export function setFolded(d: Dock, folded: boolean) {
   setHidden(d, folded);
-  if (d === "right" && folded) P.rightRequested = false;
   if (isRightDock(d) && !folded) {
     if (d === "rightBottom") setHidden("right", false);
     if (paneModel.getState().wideFolded !== null) paneModel.setState({ wideFolded: false });
@@ -192,10 +191,7 @@ export function openLocation(root: string, location: LspLocation, preferEdit: bo
   if (held) focusTab(held.id); else redraw();
 }
 
-export function requestRightPane(d: Dock) {
-  const { split, places } = paneModel.getState();
-  if (isRightDock(d) && split && !places.right.shown && !places.right.strip && desktopChatPane()) P.rightRequested = true;
-}
+export function requestRightPane(_d: Dock) {}
 
 /// Shows the Files tab, unfolding its dock.
 export function showFiles() {

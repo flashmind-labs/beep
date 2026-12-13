@@ -1,5 +1,5 @@
 // The voice card: the mound, what the session is doing, the last two lines of the talk and the
-// Mute, New and End buttons. It is the whole page of the voice window.
+// Mute and End buttons. It is the whole page of the voice window.
 import { useEffect, useRef, useSyncExternalStore, type PointerEvent } from "react";
 import { Button } from "../../ui/kit.tsx";
 import { Icon } from "../../ui/icons.tsx";
@@ -58,7 +58,6 @@ function Body({ view }: { view: VoiceView }) {
     </div>
     <div className="vo-row">
       <Button aria-pressed={view.muted} onClick={voice.toggleMute}><Icon name={view.muted ? "micOff" : "mic"} size={12} />Mute</Button>
-      <Button onClick={voice.newChat}>New</Button>
       <Button danger onClick={voice.close}>End</Button>
     </div>
   </>;

@@ -9,7 +9,7 @@ use super::{
     moving,
     reopen::{OpenSession, Reopen, SavedSession},
     routines::{Routine, Schedule},
-    running::{Starter, child_folder},
+    running::Starter,
     session::{CONTINUE, Command, NODE_STOPPED, Session},
     sessions::find_session,
 };
@@ -133,15 +133,6 @@ impl Reopen {
     /// Takes the sessions kept in the note from before the node started.
     pub(crate) fn keep_saved(&self, saved: Vec<SavedSession>) {
         *crate::lock(&self.saved) = saved;
-    }
-
-    /// Keeps `saved`, a session that came from another machine ended, as
-    /// one that ended here.
-    pub(crate) fn keep_arrived(&self, saved: SavedSession) {
-        kept_with(&mut crate::lock(&self.saved), vec![saved], |kept| {
-            &kept.info.id
-        });
-        crate::events::open_changed();
     }
 
     /// What session `id`, by the agent's own id, is: from its state when it
@@ -640,14 +631,7 @@ impl Starter {
             ..self.family.link_for(&parent, &who)?
         };
         let title = format!("Routine {}", routine.id);
-        let made = match child_folder(&parent, Some(&title)) {
-            Ok(made) => made,
-            Err(e) => return Err(format!("{e:#}")),
-        };
-        let cwd = made.as_ref().map_or_else(
-            || parent.info().cwd,
-            |made| made.to_string_lossy().into_owned(),
-        );
+        let cwd = parent.info().cwd;
         let start = ChildStart {
             harness: parent.agent.clone(),
             prompt: text,
@@ -659,14 +643,7 @@ impl Starter {
             persona: None,
             checkout: None,
         };
-        let child = self.start_child(link, start).await;
-
-        // A refused start keeps no folder: its empty folder goes.
-        if let (Err(_), Some(made)) = (&child, &made) {
-            let _ = std::fs::remove_dir(made);
-        }
-
-        let child = child?;
+        let child = self.start_child(link, start).await?;
         // Its first turn may be over by now.
         close_after_run(&child, 0);
         self.routines.set_child(&routine.id, child.link_name());

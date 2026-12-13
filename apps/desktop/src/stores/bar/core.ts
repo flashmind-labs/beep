@@ -44,8 +44,7 @@ if (PANE) bar.dataset.view = S.view;
 
 export const $ = <T extends Element = HTMLElement>(sel: string) => bar.querySelector<T>(sel);
 
-/// What the pane asks of the command center window, which follows `windowRequests`. The bar has
-/// no window: it follows only `chat-skills`, which its session menu shows.
+/// What the pane asks of the command center window, which follows `windowRequests`.
 export type WindowRequest =
   /// Opens the window's Settings sheet.
   | { kind: "settings" }
@@ -61,8 +60,6 @@ export type WindowRequest =
   | { kind: "unembed"; token: object }
   /// Opens machine `id`'s page in Settings.
   | { kind: "machine-settings"; id: string }
-  /// Opens the Skills of the chat in `folder`.
-  | { kind: "chat-skills"; folder: string; title: string }
   /// Shows the agent view of `agent` in the pane.
   | { kind: "open-agent"; agent: AgentRow }
   /// Opens `agent` through window navigation so history, sidebar and detached windows stay in sync.

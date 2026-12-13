@@ -16,7 +16,6 @@ function open(request: ScreenRequest) {
     case "teamjoin": return void import("../../screens/project/teamjoin.tsx").then(m => m.openTeamJoin(null));
     case "machines": return void import("../../screens/machines/machines.tsx").then(m => m.renderMachines());
     case "settings": return openSettings(request.section);
-    case "newthread": return void import("../../screens/agents/assistant-page.tsx").then(m => m.newThread(request.chat));
     default: return request satisfies never;
   }
 }

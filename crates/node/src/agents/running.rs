@@ -20,7 +20,6 @@ use super::{
     routines::Routines,
     session::{Begin, Start},
     sessions::Sessions,
-    sessions::new_id,
     timeline::TimelineLog,
     usage::Usage,
 };
@@ -33,12 +32,7 @@ use beep_proto::SessionId;
 use beep_proto::node::agent::{CheckoutPlan, ParentLink, Persona, StartTree, Status};
 use beep_proto::watched;
 use beep_proto::{AccountName, AgentAccount};
-use std::{
-    borrow::Cow,
-    path::{Path, PathBuf},
-    str::FromStr,
-    sync::Arc,
-};
+use std::{borrow::Cow, path::PathBuf, str::FromStr, sync::Arc};
 
 /// Starts sessions: new ones, resumed ones, reopened ones and reviewers,
 /// and puts each in its family.
@@ -145,12 +139,7 @@ impl Starter {
     ) -> Result<Arc<Session>> {
         let kind = &self.catalog.settings.configured(kind)?;
         signs_in(&kind.name, begin.account.as_ref())?;
-        let own = own_folder(cwd, &begin)?;
-        let (cwd, brief) = in_project(
-            own.as_deref().or(cwd),
-            begin.resume.is_some(),
-            begin.brief.take(),
-        )?;
+        let (cwd, brief) = in_project(cwd, begin.resume.is_some(), begin.brief.take())?;
         let brief = match begin.instructions.take() {
             Some(instructions) => {
                 super::session::standing(brief.map(Cow::into_owned), Some(&instructions))
@@ -454,17 +443,6 @@ fn docker_containers(mesh: Option<&beep_mesh::Mesh>) -> bool {
         .unwrap_or(true)
 }
 
-fn own_folder(cwd: Option<&str>, begin: &Begin) -> Result<Option<String>> {
-    if !begin.assistant || begin.resume.is_some() {
-        return Ok(None);
-    }
-
-    let home = dirs::home_dir().context("this machine has no home folder")?;
-    let made =
-        super::conversation::own(&home, cwd, new_id).context("making the conversation's folder")?;
-    Ok(made.map(|folder| folder.to_string_lossy().into_owned()))
-}
-
 impl Starter {
     /// Starts the child `link` describes, here. The node that starts it
     /// checks the limits, whichever machine the parent is on.
@@ -527,16 +505,4 @@ impl Starter {
         session.named_info().await?;
         Ok(session)
     }
-}
-
-/// The subfolder of its own, made now, that a child called `title`
-/// starts in when its parent names none and `parent` is in an assistant
-/// conversation's folder. `None` anywhere else: it starts in the parent's.
-pub(crate) fn child_folder(parent: &Session, title: Option<&str>) -> Result<Option<PathBuf>> {
-    let Some(home) = dirs::home_dir() else {
-        return Ok(None);
-    };
-
-    super::conversation::thread_folder(&home, Path::new(&parent.info().cwd), title, new_id)
-        .context("making the thread's folder")
 }

@@ -107,7 +107,6 @@ apps/desktop/src/stores/terminals/terminal-state.ts | watchGap | setTimeout#1 | 
 apps/desktop/src/parts/terminals/termview.ts | blinking | setInterval#1 | ui | blinks the cursor while focused
 apps/desktop/src/parts/terminals/termview.ts | draw | setTimeout#1 | ui | schedules the next cursor or text animation frame
 apps/desktop/src/parts/terminals/termview.ts | schedule | setTimeout#1 | ui | parses output on a timer while the window is hidden
-apps/desktop/src/parts/voice/voice.ts | ask | setTimeout#1 | deadline | ends a voice tool call after 120 s so the model can ask the assistant again
 apps/desktop/src/ui/active.ts | finish | setTimeout#1 | deadline | stops waiting for a change of a listener set after ms
 apps/desktop/src/ui/active.ts | resume | setTimeout#1 | pace | runs a dirty ambient job when the window shows again
 apps/desktop/src/ui/active.ts | resume | setTimeout#2 | debounce | runs an ambient job once after a burst of requests

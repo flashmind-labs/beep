@@ -29,7 +29,7 @@ export function opensNewWindow(e: ClickLike): boolean {
 }
 
 /// What a window apart from the main one shows alone (`Alone` in window.rs).
-export type Alone = { kind: "project"; project: string } | { kind: "chat"; machine_id: string; session: string };
+export type Alone = { kind: "project"; project: string };
 
 /// Projects that have their own detached window open, apart from `currentAlone`.
 export function otherProjectWindows(open: readonly Alone[], currentAlone: Alone | null): ReadonlySet<string> {
@@ -111,17 +111,15 @@ export function savedWindowSession(): { machine_id: string; id: string } | null 
   return null;
 }
 
-/// The window's title: its project's name, the Assistant for a chat's, Beep for the main window.
+/// The window's title: its project's name, or Beep for the main window.
 export function windowTitle(alone: Alone | null): string {
-  return !alone ? "Beep" : alone.kind === "project" ? alone.project : "Assistant";
+  return alone ? alone.project : "Beep";
 }
 
-/// What a project or chat window knows to tell its own targets from the rest.
+/// What a project window knows to tell its own targets from the rest.
 export type WindowScope =
   /// The project's folder on each machine; empty until they are known.
-  | { kind: "project"; project: string; folders: readonly { id: string; folder: string }[] }
-  /// The chat and its threads.
-  | { kind: "chat"; sessions: readonly { machine_id: string; id: string }[] };
+  { kind: "project"; project: string; folders: readonly { id: string; folder: string }[] };
 
 /// Where a target opens: in this window, or in the main one.
 type Route = "here" | "main";
@@ -154,26 +152,13 @@ export function agentInProject(agent: AgentLike, folders: Extract<WindowScope, {
 /// Where `go(view, arg)` opens.
 export function route(scope: WindowScope | null, page: Location): Route {
   if (!scope) return "here";
-  if (scope.kind === "chat") return chatRoute(scope.sessions, page);
   if (page.view === "projects") return page.arg?.project === scope.project ? "here" : "main";
   if (page.view !== "pane") return "main";
   const target = page.arg;
   if (!target || typeof target !== "object") return "main";
   if ("agentnew" in target) return "here";
-  if ("assistant" in target) return "main";
   if ("draft" in target) return target.draft.project === scope.project ? "here" : "main";
   return agentInProject(target.agent, scope.folders) ? "here" : "main";
-}
-
-/// A chat's window keeps the chat and its threads, and the start of a thread; the rest goes to
-/// the main window.
-function chatRoute(sessions: readonly { machine_id: string; id: string }[], page: Location): Route {
-  const target = page.view === "pane" ? page.arg : null;
-  if (!target || typeof target !== "object") return "main";
-  if ("agentnew" in target) return "here";
-  if (!("agent" in target)) return "main";
-  const agent = target.agent;
-  return sessions.some(row => row.machine_id === agent.machine_id && row.id === agent.id) ? "here" : "main";
 }
 
 /// What the main window is asked to show (`CenterTarget` in center.rs).

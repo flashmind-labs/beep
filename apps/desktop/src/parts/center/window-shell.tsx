@@ -11,14 +11,11 @@ import type { ViewName } from "../../stores/center/state.ts";
 
 /// The places of the window that modules fill.
 export type ShellPart = "opening" | "sidebar" | "mobile-back" | "project-back" | "title" | "date" | "scope" | "tools" | "usage" | "notices"
-  | "mobile-settings" | "home" | "home-composer" | "voice" | "pages" | "mobile-tabs" | "palette" | "assistant" | "rail" | "timeline";
+  | "mobile-settings" | "home" | "home-composer" | "voice" | "pages" | "mobile-tabs" | "palette" | "rail" | "timeline";
 
 interface Shell {
   /// The view showing; null before the first.
   view: ViewName | null;
-  /// The pane shows the Assistant page: its chats beside the bar, and whether a chat or the
-  /// start composer is picked, which the phone shows in place of the chats.
-  assistant: { picked: boolean } | null;
   /// True when Timeline has a session open in the live pane beside/below it.
   timelineHasSession: boolean;
   /// Layout split between the horizontal Timeline card and the live session pane.
@@ -27,21 +24,20 @@ interface Shell {
   side: Side;
 }
 
-/// What takes the sidebar's place: a project's sessions while one of them shows, or an
-/// assistant chat's, by its running key, while it or one of its threads shows.
-export type Rail = { kind: "project"; project: string } | { kind: "chat"; chat: string };
+/// What takes the sidebar's place: a project's sessions while one of them shows.
+export type Rail = { kind: "project"; project: string };
 
 /// The sidebar: folded to its icons by the user, and the rail that takes its place, unless the
 /// user unfolded the sidebar there; `over` lays the sidebar on top of the rail.
 interface Side { collapsed: boolean; rail: Rail | null; railHidden: boolean; over: boolean }
 
 const sameRail = (a: Rail | null, b: Rail | null) =>
-  a?.kind === "project" ? b?.kind === "project" && a.project === b.project : a?.kind === "chat" ? b?.kind === "chat" && a.chat === b.chat : !b;
+  a ? b !== null && a.project === b.project : !b;
 
 /// The project whose sessions the rail shows, if any.
-export const railProject = (rail: Rail | null) => rail?.kind === "project" ? rail.project : null;
+export const railProject = (rail: Rail | null) => rail?.project ?? null;
 
-export const shell = createStore<Shell>(() => ({ view: null, assistant: null, timelineHasSession: false, timelineSplit: "bottom", parts: { title: "Home" }, side: { collapsed: false, rail: null, railHidden: false, over: false } }));
+export const shell = createStore<Shell>(() => ({ view: null, timelineHasSession: false, timelineSplit: "bottom", parts: { title: "Home" }, side: { collapsed: false, rail: null, railHidden: false, over: false } }));
 
 /// Whether the sidebar shows only its icons, as the user left it. Beside a project's session the
 /// sidebar and the project's sessions take turns in its full column, so the session stays put.
@@ -57,16 +53,12 @@ export function toggleSide() {
   }));
 }
 
-/// Esc beside a chat's threads: the sidebar laid over them goes, else the sidebar and chats
-/// take their place. False when there is no such step left.
+/// Esc beside a rail: the sidebar laid over it goes. False when there is no such step left.
 export function stepOutOfRail(): boolean {
   const { side } = shell.getState();
-  const next: Side | null = side.over ? { ...side, over: false }
-    : side.rail?.kind === "chat" && !side.railHidden ? { ...side, railHidden: true }
-    : null;
-  if (next) shell.setState({ side: next });
-
-  return next !== null;
+  if (!side.over) return false;
+  shell.setState({ side: { ...side, over: false } });
+  return true;
 }
 
 /// Takes the sidebar laid over a rail away, as going to another page or clicking beside it does.
@@ -162,7 +154,7 @@ function RailAside() {
   const railKind = useStore(shell, s => s.side.rail?.kind ?? null);
   const inert = useStore(shell, s => !(!!s.side.rail && !s.side.railHidden) || s.side.over);
   const content = useStore(shell, s => s.parts.rail);
-  return <aside className="cc-rail pj-list" id="rail" aria-label={railKind === "chat" ? "Chat threads" : "Project sessions"} hidden={!railKind} inert={inert}>{railKind && content}</aside>;
+  return <aside className="cc-rail pj-list" id="rail" aria-label="Project sessions" hidden={!railKind} inert={inert}>{railKind && content}</aside>;
 }
 
 function HomeBox() {
@@ -300,9 +292,7 @@ function TimelineHost() {
 
 function PaneBox() {
   const hidden = useStore(shell, s => s.view !== "pane" && !(s.view === "timeline" && s.timelineHasSession));
-  const assistant = useStore(shell, s => s.assistant);
-  const content = useStore(shell, s => s.parts.assistant);
-  return <div className={`cc-box${assistant ? ` pj-split${assistant.picked ? " picked" : ""}` : ""}`} id="pane-box" hidden={hidden} ref={refs.paneBox}>{content}</div>;
+  return <div className="cc-box" id="pane-box" hidden={hidden} ref={refs.paneBox} />;
 }
 
 export function CenterWindow() {
@@ -327,7 +317,6 @@ export function CenterWindow() {
       <TimelineHost />
       <TimelineDivider />
       <HomeBox />
-      {/* The Assistant page sets its chats beside the pane's bar, which `adoptBar` appends after them. */}
       <PaneBox />
       <PartSlot name="pages" />
     </div>

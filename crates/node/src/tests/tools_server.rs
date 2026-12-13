@@ -447,89 +447,12 @@ fn names(tools: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// The project tools, which only the home assistant gets.
-const PROJECT_TOOLS: [&str; 5] = [
-    "projects_hosts",
-    "projects_create",
-    "projects_clone",
-    "projects_found",
-    "projects_import",
-];
-
-/// The thread tools, which only the home assistant gets, each with the
-/// agent tool it calls.
-const THREAD_TOOLS: [(&str, Tool); 5] = [
-    ("start_thread", Tool::StartAgent),
-    ("thread_status", Tool::AgentStatus),
-    ("send_to_thread", Tool::SendToAgent),
-    ("stop_thread", Tool::StopAgent),
-    ("list_threads", Tool::ListAgents),
-];
-
-#[tokio::test]
-async fn thread_tools_call_the_agent_tools_for_the_assistant_alone() {
-    let session = SessionId::from("a3f9c1");
-    let args = |name: &str| match name {
-        "start_thread" => json!({ "title": "Pricing", "prompt": "work" }),
-        "send_to_thread" => json!({ "id": "b7e2d4", "text": "and the EU?" }),
-        "list_threads" => json!({}),
-        _ => json!({ "id": "b7e2d4" }),
-    };
-    let other = Fake::new("allow");
-
-    for (name, _) in THREAD_TOOLS {
-        let result = call(&other, &session, name, args(name)).await;
-        assert!(
-            result.failed && result.text == format!("There is no tool {name}."),
-            "{result:?}"
-        );
-    }
-
-    assert!(
-        other.calls.lock().unwrap().is_empty(),
-        "nothing is forwarded"
-    );
-    let assistant = Fake {
-        assistant: true,
-        ..Fake::new("allow")
-    };
-
-    for (name, _) in THREAD_TOOLS {
-        call(&assistant, &session, name, args(name)).await;
-    }
-
-    {
-        let calls = assistant.calls.lock().unwrap();
-        let called: Vec<Tool> = calls.iter().map(|call| call.tool).collect();
-        assert_eq!(called, THREAD_TOOLS.map(|(_, tool)| tool));
-        assert_eq!(calls[0].args, args("start_thread").to_string());
-    }
-
-    // A thread is the chat's: it has a name, and nothing says where it runs.
-    for refused in [
-        json!({ "prompt": "work" }),
-        json!({ "title": " ", "prompt": "work" }),
-        json!({ "title": "Pricing", "prompt": "work", "machine": "build-box" }),
-        json!({ "title": "Pricing", "prompt": "work", "cwd": "/srv/project" }),
-    ] {
-        let result = call(&assistant, &session, "start_thread", refused).await;
-        assert!(result.failed, "{result:?}");
-    }
-
-    assert_eq!(assistant.calls.lock().unwrap().len(), THREAD_TOOLS.len());
-}
-
 #[test]
-fn assistant_session_lists_the_project_tools_in_place_of_review() {
+fn manager_session_omits_review() {
     let listed = catalog::tools(false, false, true);
-    let assistant = names(&listed);
-    let expected: Vec<&str> = ALL
-        .into_iter()
-        .filter(|name| *name != "review")
-        .chain(THREAD_TOOLS.map(|(name, _)| name))
-        .chain(PROJECT_TOOLS)
-        .collect();
-    assert_eq!(assistant, expected);
+    let manager = names(&listed);
+    let expected: Vec<&str> = ALL.into_iter().filter(|name| *name != "review").collect();
+    assert_eq!(manager, expected);
     assert_eq!(names(&catalog::tools(false, false, false)), ALL);
 }
 
@@ -552,67 +475,6 @@ async fn initialize_omits_instructions_without_media_tools() {
         out[0]["result"].get("instructions").is_none(),
         "{}",
         out[0]["result"]
-    );
-}
-
-#[tokio::test]
-async fn project_tools_are_refused_for_other_sessions_before_validation() {
-    let fake = Fake::new("allow");
-    // Invalid arguments too: the refusal comes before the schema is checked.
-    for args in [
-        json!({ "name": "notes", "machines": ["build-box"] }),
-        json!({ "unknown": 1 }),
-    ] {
-        let result = call(&fake, &SessionId::from("a3f9c1"), "projects_create", args).await;
-        assert!(
-            result.failed && result.text == "There is no tool projects_create.",
-            "{result:?}"
-        );
-    }
-    let result = call(
-        &fake,
-        &SessionId::from("a3f9c1"),
-        "projects",
-        json!({ "action": "hosts" }),
-    )
-    .await;
-    assert!(result.failed, "{result:?}");
-    assert!(
-        fake.calls.lock().unwrap().is_empty(),
-        "nothing is forwarded"
-    );
-}
-
-#[tokio::test]
-async fn project_tools_reach_the_desktop_as_projects_with_their_action() {
-    let assistant = Fake {
-        assistant: true,
-        ..Fake::new("allow")
-    };
-    let args = json!({ "name": "notes", "machines": ["build-box"] });
-    call(
-        &assistant,
-        &SessionId::from("a3f9c1"),
-        "projects_create",
-        args,
-    )
-    .await;
-    let result = call(
-        &assistant,
-        &SessionId::from("a3f9c1"),
-        "projects_hosts",
-        json!({ "extra": 1 }),
-    )
-    .await;
-    assert!(result.failed && result.text.contains("extra"), "{result:?}");
-
-    let calls = assistant.calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].tool, Tool::Projects);
-    let sent: Value = serde_json::from_str(&calls[0].args).unwrap();
-    assert_eq!(
-        sent,
-        json!({ "action": "create", "name": "notes", "machines": ["build-box"] })
     );
 }
 
@@ -902,16 +764,19 @@ fn the_tool_definitions_fit_the_budget() {
     let full = crate::agents::brief::Context {
         harness: Some("flsh".into()),
         machine: Some("workstation".into()),
-        manages: false,
+        manages: true,
         project: Some("project".into()),
         multi_machine: true,
         rust_or_c: true,
     };
     let brief = (crate::agents::brief::environment(&full).len()
-        + crate::agents::brief::ASSISTANT.len()
+        + crate::agents::brief::assistant(&full).map_or(0, |b| b.len())
         + crate::agents::brief::chat(true).len())
         / 4;
-    assert!(brief <= 1_050, "the assistant's brief is {brief} tokens");
+    assert!(
+        brief <= 1_050,
+        "the project manager's brief is {brief} tokens"
+    );
 }
 
 #[test]

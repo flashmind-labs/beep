@@ -91,10 +91,8 @@ export interface AgentHost {
   workspace: string | null;
   home: string | null;
   capabilities: string[];
-  /// Its node runs the home assistant: this computer's, or one new enough.
+  /// Its node runs project managers: this computer's, or one new enough.
   assistant: boolean;
-  /// Its node takes part in moving a chat.
-  moves_chats: boolean;
   /// Its node moves an Antigravity session.
   moves_agy: boolean;
 }
@@ -211,8 +209,6 @@ export interface OpenAgent {
 /// The start form.
 interface AgentForm {
   prompt: string;
-  /// Starts the Home assistant: no project and no folder.
-  assistant: boolean;
   /// A machine id, or "" until one is picked.
   machine: string;
   /// The user picked `machine` in the Machine menu, rather than the form.
@@ -315,7 +311,7 @@ export const openTasks = () => AG.open ? transcripts.tasks(transcriptKey(AG.open
 export const AG: AgentState = {
   readError: "", link: LINKED,
   hosts: null, error: "",
-  form: { prompt: "", assistant: false, machine: "", machinePicked: false, agent: null, cwd: "" },
+  form: { prompt: "", machine: "", machinePicked: false, agent: null, cwd: "" },
   open: null, draft: null, get page() { return currentPage(); }, set page(next) { setPage(next); }, why: "", back: "hide", timer: undefined, inflight: null, note: "",
   sig: "", rest: "", answering: null,
   att: [], attError: "", attTimer: undefined,

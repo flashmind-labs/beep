@@ -230,7 +230,6 @@ pub fn run() {
             agents::processes::agent_cancel_routine,
             agents::sessions::agent_adopt,
             agents::moving::session_move,
-            agents::moving::chat_move,
             agents::moving::session_move_cancel,
             agents::moving::session_move_probe,
             agents::moving::session_move_progress,
@@ -556,11 +555,8 @@ pub fn run() {
             settings::skill_libraries::skill_library_uninstall_projects,
             settings::skill_libraries::project_skills_get,
             settings::skill_libraries::project_skills_set,
-            settings::skill_libraries::chat_skills_set,
             settings::skill_libraries::skill_libraries_find,
             settings::skill_libraries::skill_libraries_problems,
-            settings::assistant::assistant_settings_get,
-            settings::assistant::assistant_settings_save,
             settings::editor_settings_get,
             settings::editor_settings_save,
             settings::dictation_settings_get,
@@ -593,8 +589,6 @@ pub fn run() {
             chat::voice_window::voice_orb_close,
             #[cfg(desktop)]
             chat::voice_window::voice_orb_shown,
-            #[cfg(desktop)]
-            chat::voice_window::voice_orb_pick,
             #[cfg(desktop)]
             center::targets::voice_orb_keys,
             #[cfg(desktop)]

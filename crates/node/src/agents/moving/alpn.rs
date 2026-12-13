@@ -5,10 +5,7 @@ use super::{
     read::{Access, Asked, Leaving, serve},
     saved::Outgoing,
 };
-use crate::{
-    agents::{conversation, projects::project_folder},
-    membership::Membership,
-};
+use crate::{agents::projects::project_folder, membership::Membership};
 use beep_mesh::{Key, Mesh};
 use beep_proto::SessionId;
 use beep_proto::node::mesh_state::{SessionMove, StateValue};
@@ -62,34 +59,17 @@ pub(super) fn permits(
     }
 }
 
-/// What this machine keeps of the session `record` moves away: its
-/// project's folder, or for a chat's session the folder under this
-/// machine's own chats, whatever the record says of where that is.
+/// What this machine keeps of the session `record` moves away: its project's folder.
 fn leaving(mesh: &Mesh, record: &SessionMove) -> Option<Leaving> {
-    if record.conversation.is_none() {
-        let folder = project_folder(mesh, &record.project, &mesh.me())?;
-        return Some(Leaving::Project {
-            folder: Into::<PathBuf>::into(folder),
-            worktrees: record.worktrees.clone(),
-        });
+    if record.conversation.is_some() {
+        return None;
     }
 
-    let home = dirs::home_dir()?;
-    let folder = conversation::moved(&home, &record.path)?;
-    let apart = chat_moves(mesh)
-        .filter(|other| other.from == record.from && other.id != record.id)
-        .filter_map(|other| conversation::moved(&home, &other.path))
-        .filter(|other| other.starts_with(&folder))
-        .collect();
-    Some(Leaving::Chat { folder, apart })
-}
-
-/// The records in `mesh` that move a chat's session.
-fn chat_moves(mesh: &Mesh) -> impl Iterator<Item = SessionMove> {
-    mesh.scan("session-move/")
-        .into_iter()
-        .filter_map(|(_, bytes)| SessionMove::from_bytes(&bytes).ok())
-        .filter(|record| record.conversation.is_some())
+    let folder = project_folder(mesh, &record.project, &mesh.me())?;
+    Some(Leaving::Project {
+        folder: Into::<PathBuf>::into(folder),
+        worktrees: record.worktrees.clone(),
+    })
 }
 
 /// The move record of session `id` in `mesh`.

@@ -101,8 +101,6 @@ async fn set(own: Own, link: TeamLink, active: Mesh, offers: Offers) {
         dir.clone(),
         offers.skills.home().cloned(),
         offers.skills.libraries().clone(),
-        offers.agents.sessions.clone(),
-        offers.agents.events.clone(),
     );
     let keys = crate::upkeep::shared_keys::follow(active.clone(), offers.project_tools.clone());
     let pi_settings =

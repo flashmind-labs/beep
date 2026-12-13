@@ -1,8 +1,7 @@
 // Moving a coding agent session to another machine, apart from the DOM so it
 // can be tested: the menu's notes, the steps, what the lists say and which
 // machine's copy of a session they show.
-import type { AgentSession, OpenAgent } from "./agents-state.ts";
-import { starters } from "./nesting-state.ts";
+import type { OpenAgent } from "./agents-state.ts";
 import { transferSpeed } from "../agentpane/files-state.ts";
 import { isNewer } from "../../ui/format.ts";
 
@@ -77,33 +76,6 @@ export function targetNote(t: MoveTarget, agents: readonly string[]): { note: st
   if (agents.includes("agy") && t.agy?.here && t.agy.from && isNewer(t.agy.from, t.agy.here)) return { note: "update Antigravity here first", enabled: false, offline: false };
   if (!t.online) return { note: "offline: moves when it returns", enabled: true, offline: true };
   return { note: "folder ready", enabled: true, offline: false };
-}
-
-/// The sessions that move with `chat`, the chat first, then its threads and
-/// theirs, oldest first, and the harnesses they use. A reviewer works on a
-/// project, not in the chat's folder, and stays, as does an ended thread that
-/// worked in another folder. Refused while a thread is on another machine,
-/// or runs outside the chat's folder: the chat leaving would close it.
-export function chatSessions(rows: readonly AgentSession[], chat: AgentSession): { sessions: AgentSession[]; agents: string[] } | { refused: string } {
-  const from = starters(rows), inChat = new Set<AgentSession>([chat]);
-  const threads: AgentSession[] = [];
-
-  // Agents start agents three deep at most, so three passes find them all.
-  for (let depth = 0; depth < 3; depth += 1) {
-    for (const row of rows) {
-      const parent = row.reviewer || inChat.has(row) ? undefined : from(row);
-      if (parent && inChat.has(parent)) { inChat.add(row); threads.push(row); }
-    }
-  }
-
-  const inFolder = (row: AgentSession) => row.cwd.startsWith(`${chat.cwd}/`) || row.cwd.startsWith(`${chat.cwd}\\`);
-  const moving = threads.filter(row => inFolder(row) || row.status !== "ended");
-  const away = moving.find(row => row.machine_id !== chat.machine_id);
-  if (away) return { refused: `a thread of this chat is on ${away.machine_name}` };
-  if (moving.some(row => !inFolder(row))) return { refused: "a thread works outside the chat's folder until it ends" };
-  const sessions = [chat, ...moving.sort((a, b) => a.started_at - b.started_at)];
-
-  return { sessions, agents: [...new Set(sessions.map(row => row.agent))] };
 }
 
 /// Megabytes with one decimal, or kilobytes under one.

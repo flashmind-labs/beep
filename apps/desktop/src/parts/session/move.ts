@@ -6,11 +6,10 @@ import { moveViews, type MoveStatus, type MoveView } from "./move-view.tsx";
 
 import { type AgentHost, type AgentRow, AG, ensureAgentHosts } from "../../stores/agents/agents-state.ts";
 import { agentKey } from "../../stores/agents/conversation-state.ts";
-import { type MoveProgress, type MoveRecord, type MoveTarget, canMove, chatSessions, going, movePct, moveRows, targetNote } from "../../stores/agents/move-state.ts";
-import { isAssistant } from "../../stores/agents/assistant-state.ts";
+import { type MoveProgress, type MoveRecord, type MoveTarget, canMove, going, movePct, moveRows, targetNote } from "../../stores/agents/move-state.ts";
 import { isStarting } from "../../stores/agents/starting-state.ts";
 import { moveStore, nameOf, onMoves, stateOf } from "../../stores/agents/move-store.ts";
-import { sessions, sessionsRead } from "../../stores/agents/sessions.ts";
+import { sessionsRead } from "../../stores/agents/sessions.ts";
 import { S } from "../../stores/bar/core.ts";
 import { sessionProject } from "../project/sessionproject.ts";
 import { placeOf } from "../../stores/agents/place.ts";
@@ -43,15 +42,6 @@ function probe<T>(ask: Promise<T>, fallback: T): Promise<T> {
 
 const here = (s: AgentRow) => moveStore.getState().records.get(s.id);
 
-/// An assistant chat, which moves with its threads and its folder.
-const isChat = (s: AgentRow) => isAssistant({ assistant: s.assistant ?? false, reviewer: s.reviewer });
-
-/// The sessions that move with chat `s`, as the lists have them.
-function chatOf(s: AgentRow) {
-  const row = sessions.find(r => r.machine_id === s.machine_id && r.id === s.id);
-  return row ? chatSessions(sessions, row) : { refused: "the chat is not listed yet" };
-}
-
 /// When the window first saw each session's files coming, for their speed.
 const filesSince = new Map<string, number>();
 
@@ -66,9 +56,8 @@ export function drawMove() {
   if (!s) return;
   const key = agentKey(s);
   if (menuSession !== key) { menuSession = key; menuRead.cancel(); UI.open = false; UI.loading = false; UI.targets = []; closeOutside(); }
-  // A chat on a node from before chat moves is refused when asked, in words.
-  const placed = isChat(s) || !!sessionProject(s)?.name;
-  const eligible = canMove(s) && !s.external && !isStarting(s.id) && placed;
+  const placed = !!sessionProject(s)?.name;
+  const eligible = canMove(s) && !s.external && !s.assistant && !isStarting(s.id) && placed;
   const mid = going(stateOf(s.id)) && here(s)?.from === s.machine_id;
   moveViews.setState({
     key,
@@ -123,18 +112,10 @@ async function toggle(s: AgentRow) {
     return drawMove();
   }
 
-  const chat = isChat(s) ? chatOf(s) : null;
-
-  if (chat && "refused" in chat) {
-    UI.open = false;
-    warn(s, `This chat cannot move: ${chat.refused}.`);
-    return drawMove();
-  }
-
-  UI.targets = []; UI.agents = chat?.agents ?? [s.agent]; UI.loading = true;
+  UI.targets = []; UI.agents = [s.agent]; UI.loading = true;
   document.addEventListener("click", outside);
   drawMove();
-  const found = await menuRead.run(chat ? chatTargets(s, chat.agents) : targets(s));
+  const found = await menuRead.run(targets(s));
   if (found === STALE || !UI.open || AG.page?.session.id !== s.id || AG.page.session.machine_id !== s.machine_id) return;
   UI.loading = false; UI.targets = found;
   drawMove();
@@ -181,25 +162,16 @@ async function targets(s: AgentRow): Promise<MoveTarget[]> {
   }));
 }
 
-/// The machines a chat could go to: those online whose node moves chats.
-async function chatTargets(s: AgentRow, agents: readonly string[]): Promise<MoveTarget[]> {
-  const hosts = await ensureAgentHosts().catch(() => [] as AgentHost[]);
-  const agy = agents.includes("agy") ? await agyVersions(s.machine_id, hosts.filter(h => h.machine_id !== s.machine_id).map(h => h.machine_id)) : new Map<string, MoveTarget["agy"]>();
-  const agyOld = agents.includes("agy") && !hosts.find(h => h.machine_id === s.machine_id)?.moves_agy;
-  return hosts.filter(h => h.machine_id !== s.machine_id).map(h => ({
-    id: h.machine_id, name: h.machine_name, online: true, harnesses: h.agents, checkout: true, agy: agy.get(h.machine_id), old: !h.moves_chats || agyOld || (agents.includes("agy") && !h.moves_agy),
-  }));
-}
-
-/// Asks the machine to take the session over, or the chat with its threads.
+/// Asks the machine to take the session over.
 async function start(s: AgentRow, to: MoveTarget, stop: boolean) {
   UI.open = false; menuRead.cancel(); closeOutside();
   UI.error = "";
 
   try {
-    const moved = isChat(s) ? await moveChat(s, to, stop) : [await moveSession(s, to, stop)];
+    const moved = await moveSession(s, to, stop);
     const records = new Map(moveStore.getState().records), progress = new Map(moveStore.getState().progress);
-    for (const r of moved) { records.set(r.session, r); progress.set(r.session, waiting(!to.online)); }
+    records.set(moved.session, moved);
+    progress.set(moved.session, waiting(!to.online));
     moveStore.setState({ records, progress });
   } catch (e) {
     warn(s, e);
@@ -216,13 +188,6 @@ function moveSession(s: AgentRow, to: MoveTarget, stop: boolean) {
     machineId: s.machine_id, to: to.id, agent: s.agent, session: s.id, project, cwd: tree?.linked ? tree.main : s.cwd,
     mode: null, model: s.model ?? null, stop,
   });
-}
-
-function moveChat(s: AgentRow, to: MoveTarget, stop: boolean) {
-  const chat = chatOf(s);
-  if ("refused" in chat) throw new Error(`This chat cannot move: ${chat.refused}.`);
-  const asked = chat.sessions.map(r => ({ agent: r.agent, session: r.id, cwd: r.cwd, model: r.model ?? null, ended: r.status === "ended" }));
-  return invoke<MoveRecord[]>("chat_move", { machineId: s.machine_id, to: to.id, sessions: asked, stop });
 }
 
 /// Takes the move back: a chat's with its threads', which were asked at once.
@@ -249,7 +214,7 @@ function moveStatus(s: AgentRow): Parameters<typeof MoveStatus>[0] {
     if (p.phase === "files") filesSince.set(s.id, filesSince.get(s.id) ?? now); else filesSince.delete(s.id);
     const since = filesSince.get(s.id);
     if (p.phase === "waiting" && !p.source_away && (s.status === "working" || s.status === "asking")) view = { kind: "waiting", to };
-    else view = { kind: "progress", to, cancelable: p.phase !== "resuming", rows: moveRows(p, s.machine_name, to, UI.targets.find(t => t.id === r.to)?.online ?? true, isChat(s) ? "chat" : "session", since === undefined ? null : { since, now }), pct: movePct(p) };
+    else view = { kind: "progress", to, cancelable: p.phase !== "resuming", rows: moveRows(p, s.machine_name, to, UI.targets.find(t => t.id === r.to)?.online ?? true, "session", since === undefined ? null : { since, now }), pct: movePct(p) };
   }
   return {
     view, cancel: () => { void cancel(s); },

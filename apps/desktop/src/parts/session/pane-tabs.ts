@@ -4,7 +4,7 @@
 import { shownMessage } from "../../stores/agents/session-frame-state.ts";
 import { confirmSheet } from "../../ui/menu.tsx";
 import type { IconName } from "../../ui/icons.tsx";
-import { AGENTS, ARTS, FILES, RUNNING, SUBS } from "../../stores/agentpane/media-state.ts";
+import { ARTS, FILES, RUNNING, SUBS } from "../../stores/agentpane/media-state.ts";
 import { dockHolding, dockOf, docked, openTabs, paneModel, place, setOn, type PaneCounts } from "./media-layout.ts";
 import { rememberPane } from "./pane-memory.ts";
 import { P, redraw, type MediaTab, type TabKind } from "../../stores/agentpane/pane-state.ts";
@@ -117,9 +117,9 @@ export function paneTabItem(id: string, { tabs, counts, subCount } = paneModel.g
   return { id, name: tab?.name ?? id, icon: TAB_ICONS[tab?.kind ?? "text"], count: null, closeIcon: "x" };
 }
 
-type Fixed = "subagents" | "agents" | "files" | "changes" | "artifacts" | "running" | "device";
+type Fixed = "subagents" | "files" | "changes" | "artifacts" | "running" | "device";
 
-const FIXED_NAMES: Record<Fixed, string> = { device: "Device", running: "Running", subagents: "Subagents", agents: "Agents", artifacts: "Artifacts", changes: "Changes", files: "Files" };
+const FIXED_NAMES: Record<Fixed, string> = { device: "Device", running: "Running", subagents: "Subagents", artifacts: "Artifacts", changes: "Changes", files: "Files" };
 
 function isFixed(id: string): id is Fixed {
   return Object.hasOwn(FIXED_NAMES, id);
@@ -129,12 +129,11 @@ function fixedCount(id: Fixed, counts: PaneCounts, subCount: number) {
   if (id === SUBS) return subCount;
   if (id === RUNNING) return counts.running;
   if (id === ARTS) return counts.artifacts;
-  if (id === AGENTS) return counts.agents;
   return null;
 }
 
 const TAB_ICONS: Record<TabKind | Fixed, IconName> = {
   files: "paneFiles", changes: "paneChanges", text: "paneText", term: "paneTerm", session: "paneSubagents", image: "paneImage", model: "paneModel",
-  video: "paneVideo", audio: "paneAudio", pdf: "panePdf", artifacts: "paneArtifacts", running: "paneRunning", subagents: "paneSubagents", agents: "paneSubagents", device: "paneDevice",
+  video: "paneVideo", audio: "paneAudio", pdf: "panePdf", artifacts: "paneArtifacts", running: "paneRunning", subagents: "paneSubagents", device: "paneDevice",
 };
 

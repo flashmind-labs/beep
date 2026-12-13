@@ -52,33 +52,24 @@ fn environment_names_the_running_harness_when_known() {
 
 #[test]
 fn assistant_in_a_project_folder_manages_the_project() {
-    let home = assistant(&Context::default());
-    assert!(home.contains("## Beep assistant"), "{home}");
-    assert!(home.contains("**Parallelism & verification**"), "{home}");
-    assert!(!home.contains("## Project manager"), "{home}");
+    assert_eq!(assistant(&Context::default()), None);
 
-    // A session inside the project, or a chat, is no manager.
+    // A session inside the project without manages is no manager.
     let inside = assistant(&Context {
         project: Some("app".into()),
         ..Context::default()
     });
-    assert_eq!(inside, home);
+    assert_eq!(inside, None);
 
     let managed = assistant(&Context {
         project: Some("app".into()),
         manages: true,
         ..Context::default()
-    });
-    assert!(managed.starts_with("## Beep assistant"), "{managed}");
-    assert!(managed.contains("## Project manager"), "{managed}");
+    })
+    .expect("project manager gets a brief");
+    assert!(managed.starts_with("## Project manager"), "{managed}");
     assert!(managed.contains("You manage project `app`"), "{managed}");
     assert!(managed.contains("`start_agent`"), "{managed}");
-    assert!(managed.contains("only for quick research"), "{managed}");
     assert!(managed.contains("its own `worktree`"), "{managed}");
     assert!(managed.contains("share a `cwd` only"), "{managed}");
-    assert!(
-        !managed.contains("**Parallelism & verification**"),
-        "{managed}"
-    );
-    assert!(!managed.contains("delegate only via"), "{managed}");
 }

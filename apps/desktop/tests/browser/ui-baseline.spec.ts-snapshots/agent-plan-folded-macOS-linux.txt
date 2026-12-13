@@ -14,7 +14,7 @@ body.cbody
         h4 "Running"
           span.n "2"
         div.rail-live
-          button.pj-li [aria-current="true" title="First notification" type="button"]
+          button.pj-li [aria-current="true" draggable="true" title="First notification" type="button"]
             span.lead
               span.cc-ag.codex.mark
                 svg [aria-hidden="true" viewBox="0 0 24 24"]
@@ -23,9 +23,9 @@ body.cbody
               span
             span.r
               span.cc-running "now"
-                span.drun [aria-label="Working" role="img"] style(--mx-t)
+                span.drun [aria-label="Working" role="img"]
                   svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
-          button.pj-li [title="Second notification" type="button"]
+          button.pj-li [draggable="true" title="Second notification" type="button"]
             span.lead
               span.cc-ag.codex.mark
                 svg [aria-hidden="true" viewBox="0 0 24 24"]
@@ -34,7 +34,7 @@ body.cbody
               span
             span.r
               span.cc-running "now"
-                span.drun [aria-label="Working" role="img"] style(--mx-t)
+                span.drun [aria-label="Working" role="img"]
                   svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
       div.rail-card
         button.dbtn.quiet.rail-card-li [type="button"]
@@ -161,7 +161,7 @@ body.cbody
                                     small "claude-sonnet-5-5 · done · 4 steps"
                                 button.dsubrow [data-native="9" title="Open Build the tool"]
                                   span.mk
-                                    span.drun [title="Running"] style(--mx-t)
+                                    span.drun [title="Running"]
                                       svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
                                   span.t
                                     b "Build the tool"
@@ -177,7 +177,7 @@ body.cbody
                   div.ag-work
                     div.ag-worklist
                       button.ag-plan [aria-expanded="false" type="button"]
-                        span.drun style(--mx-t)
+                        span.drun
                           svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
                         span "Plan 1 / 3"
                           b "Answer the projects tool"

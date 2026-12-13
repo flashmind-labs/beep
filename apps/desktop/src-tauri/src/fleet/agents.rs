@@ -4,10 +4,7 @@
 
 use super::{
     Fleet,
-    asked::{
-        BEFORE_ACCOUNTS, BEFORE_AGY_MOVES, BEFORE_ASSISTANT, BEFORE_CHAT_MOVES, BEFORE_TIMELINE,
-        newer_than,
-    },
+    asked::{BEFORE_ACCOUNTS, BEFORE_AGY_MOVES, BEFORE_ASSISTANT, BEFORE_TIMELINE, newer_than},
     view_signal::{Change, ring},
 };
 use crate::error::{DesktopError, Result};
@@ -57,10 +54,8 @@ use tokio::time::{error::Elapsed, timeout};
 pub struct HostRow {
     #[serde(flatten)]
     host: AgentHost,
-    /// Its node runs the home assistant.
+    /// Its node runs project managers.
     assistant: bool,
-    /// Its node takes part in moving a chat.
-    moves_chats: bool,
     /// Its node moves an Antigravity session.
     moves_agy: bool,
 }
@@ -74,9 +69,6 @@ pub async fn agent_hosts(fleet: State<'_, Arc<Fleet>>) -> Result<Vec<HostRow>> {
         .into_iter()
         .map(|host| HostRow {
             assistant: runs_assistant(&fleet, &host),
-            moves_chats: fleet
-                .member(&host.machine_id)
-                .is_some_and(|machine| moves_chats(&fleet, machine)),
             moves_agy: fleet
                 .member(&host.machine_id)
                 .is_some_and(|machine| moves_agy(&fleet, machine)),
@@ -383,8 +375,7 @@ pub(crate) fn pushed_sessions(
 }
 
 /// What only a scan of `machine` finds: the sessions started outside Beep
-/// that run now, and the assistant's conversations that ended, with their
-/// threads. `None` when it did not answer in time.
+/// that run now. `None` when it did not answer in time.
 pub(crate) async fn scanned_sessions_of(
     fleet: &Fleet,
     machine: EndpointId,
@@ -392,31 +383,17 @@ pub(crate) async fn scanned_sessions_of(
     let scan = async {
         let client = fleet.client(machine).await.ok()?;
         let host = fleet.host_of(machine);
-        let home = fleet
-            .reach()
-            .last_env(machine)
-            .map(|env| env.home)
-            .filter(|home| !home.is_empty());
-        let ended = async {
-            match &home {
-                Some(home) => listing::ended_conversations(&client, &host, home).await,
-                None => Vec::new(),
-            }
-        };
-        let (mut found, ended) = tokio::join!(listing::outside_sessions(&client, &host), ended);
-        found.extend(ended);
-        Some(found)
+        Some(listing::outside_sessions(&client, &host).await)
     };
 
     timeout(SCAN_LIMIT, scan).await.ok().flatten()
 }
 
-/// What `listing::outside_sessions` and `listing::ended_conversations` ask a node for.
+/// What `listing::outside_sessions` asks a node for.
 const SCANNED_AGENTS: [&str; 3] = ["claude", "codex", "flsh"];
 /// Every harness whose sessions can be looked up by id on a node.
 const EXTERNAL_AGENTS: [&str; 6] = ["claude", "codex", "pi", "flsh", "opencode", "agy"];
 const EXTERNAL_LIMIT: u32 = 20;
-const CONVERSATIONS_LIMIT: u32 = 100;
 
 /// Looks up one session by id on `machine`, checking Beep's own sessions and
 /// every harness's external store. Returns `None` on miss or timeout.
@@ -459,31 +436,13 @@ pub(crate) async fn find_session(
 /// Holds the reads a scan of `machine` makes, so its node keeps pushing them, until the
 /// stream that carries them ends. False when no stream was open to hold them on.
 pub(crate) async fn hold_scanned_reads(fleet: &Fleet, machine: EndpointId) -> bool {
-    let conversations = fleet
-        .reach()
-        .last_env(machine)
-        .map(|env| env.home)
-        .filter(|home| !home.is_empty())
-        .map(|home| {
-            let separator = if home.contains('\\') { '\\' } else { '/' };
-            let folder = format!(
-                "{}{separator}.beep{separator}assistant",
-                home.trim_end_matches(separator)
-            );
-
-            SessionsRequest::InFolders {
-                folders: vec![folder],
-                limit: CONVERSATIONS_LIMIT,
-            }
-        });
     let requests = SCANNED_AGENTS
         .iter()
         .map(|agent| SessionsRequest::External {
             agent: (*agent).to_owned(),
             limit: EXTERNAL_LIMIT,
             session: None,
-        })
-        .chain(conversations);
+        });
     let held: Vec<_> = requests
         .filter_map(|request| {
             fleet
@@ -993,7 +952,7 @@ fn for_assistant(
     }
 }
 
-/// Whether `host` runs the home assistant: this computer's own node is this
+/// Whether `host` runs project managers: this computer's own node is this
 /// build, and another node must be newer than `BEFORE_ASSISTANT`.
 pub(crate) fn runs_assistant(fleet: &Fleet, host: &AgentHost) -> bool {
     let Some(machine) = fleet.member(&host.machine_id) else {
@@ -1004,16 +963,6 @@ pub(crate) fn runs_assistant(fleet: &Fleet, host: &AgentHost) -> bool {
         || newer_than(
             fleet.status().version(machine).as_deref(),
             &BEFORE_ASSISTANT,
-        )
-}
-
-/// Whether the node of `machine` moves chats: this computer's own node is
-/// this build, and another node must be newer than `BEFORE_CHAT_MOVES`.
-pub(crate) fn moves_chats(fleet: &Fleet, machine: EndpointId) -> bool {
-    machine == fleet.id()
-        || newer_than(
-            fleet.status().version(machine).as_deref(),
-            &BEFORE_CHAT_MOVES,
         )
 }
 

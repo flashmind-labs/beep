@@ -1,6 +1,6 @@
 // settings/: the Settings pages (credentials, coding agents, instructions,
 // machines) and the window's sheet (sheet.ts). Entry: this file.
-import { createRef, lazy, Suspense, useEffect, useRef, useState, type ReactNode, type ReactElement } from "react";
+import { createRef, lazy, Suspense, useEffect, useState, type ReactNode, type ReactElement } from "react";
 import { pickHere } from "../addproject/folderbrowser.tsx";
 import { flushSync } from "react-dom";
 import { useStore } from "zustand";
@@ -14,13 +14,8 @@ import { pluginsSettings } from "./plugins-settings.ts";
 import { SettingsBreadcrumb, SettingsNavigation, SettingsShell, SettingsSection, SettingsHost, AgentSettingsSection, SettingsFailure, SettingsLoading } from "./settings-shell-view.tsx";
 import { conversationAppearance, setConversationAppearance } from "../../ui/conversation-appearance.ts";
 import { Button, Switch } from "../../ui/kit.tsx";
-import { subscribeEach, topic } from "../../ui/mesh-events.ts";
 import { onPhone, WINDOWS } from "../../ui/platform.ts";
 import { SKINS, frontLayout, pluginSkinId, setFrontLayout, setSkin, setSystemSkin, skinPlugins, skinPreference, type FrontLayout, type FrontPage } from "../../ui/skin.ts";
-import { closedPicker, drawPicker, focusSearch, pillContent, type Picked } from "../../parts/session/agentpicker.tsx";
-import { AG, ensureAgentHosts, type AgentHost } from "../../stores/agents/agents-state.ts";
-import { assistantAgents, assistantHost, resolveAssistant } from "../../stores/agents/assistant-state.ts";
-import { loadAssistant, saveAssistant, type AssistantPick } from "../../stores/settings/assistant.ts";
 import { agentAccountsContent, credentialsContent, renderCreds, CRED, ensureAgentAccounts, loadCreds } from "./accounts.tsx";
 import { bar, embedInWindow, PANE, toWindow, windowRequests, setView } from "../../stores/bar/core.ts";
 import { type BarPageSlot, openBarPage } from "../../stores/bar/bar-page.ts";
@@ -78,56 +73,6 @@ function ComputerView({ mac, busy, setEnabled, allow }: { mac: MacControl; busy:
   return <><SettingRow title="Let Beep use this computer" note={sub}><Switch label="Let Beep use this computer" on={mac.enabled} id="usemac" disabled={busy} flip={() => setEnabled(!mac.enabled)} /></SettingRow>
     {mac.enabled && desktopControl && <>{permission("ScreenRecording", "Screen Recording", "To see the screen", p.screen_recording)}{permission("Accessibility", "Accessibility", "To click, type and read app controls", p.accessibility)}</>}
   </>;
-}
-
-function AssistantView() {
-  const [pick, setPick] = useState<AssistantPick | null>(null);
-  const [open, setOpen] = useState(false);
-  const [picker, setPicker] = useState<ReactElement | null>(null);
-  const [error, setError] = useState("");
-  const [own, setOwn] = useState<string | null>(null);
-  const [, listed] = useState(0);
-  const host = useRef<HTMLDivElement>(null), pill = useRef<HTMLButtonElement>(null);
-  const hosts: readonly AgentHost[] = AG.hosts ?? [];
-  const machineFor = (agent: string) => { const h = assistantHost(hosts, own, agent); return h ? { id: h.machine_id, name: h.machine_name } : null; };
-
-  useEffect(() => {
-    ensureAgentHosts().then(() => listed(n => n + 1), e => console.warn("agent hosts:", e));
-    const stop = subscribeEach([topic("machines"), topic("accounts")], () => listed(n => n + 1));
-    ensureMac().then(mac => setOwn(mac.id), () => setOwn(null));
-    return stop;
-  }, []);
-
-  useEffect(() => { loadAssistant().then(setPick, e => setError(String(e))); }, []);
-
-  useEffect(() => {
-    const el = host.current;
-    if (!el) return;
-    const shown = pick && resolveAssistant(pick, hosts);
-    if (!open || !shown?.agent) { closedPicker(el); return; }
-    const offered = assistantAgents(hosts);
-    const picked: Picked = { agent: shown.agent, model: shown.model ?? "", effort: shown.effort, fast: shown.fast ?? null, query: "" };
-    drawPicker(el, {
-      render: setPicker, picked, offered, everywhere: offered, allowed: null,
-      machine: machineFor(picked.agent), noMachine: "No machine is online to list models.", steps: null, anchor: () => pill.current,
-      changed: what => {
-        if (what === "models") return listed(n => n + 1);
-        const next = { agent: picked.agent, model: picked.model || null, effort: picked.effort, fast: picked.agent === "codex" ? picked.fast : null };
-        setPick(next); setError(""); saveAssistant(next).catch(e => setError(String(e)));
-        if (what === "model") setOpen(false);
-      },
-    });
-    focusSearch(el);
-    return () => closedPicker(el);
-  }, [open, pick, hosts, own]);
-
-  const shown = pick && resolveAssistant(pick, hosts), agent = shown?.agent ?? null;
-  return <SettingRow id="assistantSetting" title="Harness" note="The coding agent, model and thinking level the Home assistant starts with" extra={error ? <span className="derr" role="alert">{error}</span> : null}>
-    <div ref={host}>
-      <Button look="quiet" ref={pill} className="agc-pill" aria-expanded={open} disabled={!agent} onClick={() => setOpen(!open)}>{shown && agent ? pillContent(agent, shown.model ?? "", shown.effort, machineFor(agent)?.id ?? null) : "No agent"}</Button>
-      {picker}
-    </div>
-  </SettingRow>;
 }
 
 /// This Mac's own settings (`settings`).
@@ -381,7 +326,6 @@ function settingsSections(mac: MacControl | null, sheet: boolean): [SettingsPage
     ...(mac && !onPhone() ? [["mac", sec("mac", "This computer")] as [SettingsPage, ReactElement]] : []),
     ["machines", sheet ? host("machines") : sec("machines", "Machines")],
     ["agents", agents],
-    ["assistant", sec("assistant", "Assistant")],
     ["routines", sec("routines", "Routines")],
     ["voice", sec("voice", "Voice")],
     ["creds", sec("creds", "Credentials")],
@@ -440,7 +384,7 @@ const generalPending = new Set<string>();
 const macPending = new Set<string>();
 
 /// What a Settings section shows, drawn fresh from the module state on each render.
-type LocalView = "general" | "appearance" | "assistant" | "voice" | "routines" | "mac" | "machines" | "instr" | "creds" | "plugins" | "skills" | "skills-bar" | "agent-overview" | "agent-bar";
+type LocalView = "general" | "appearance" | "voice" | "routines" | "mac" | "machines" | "instr" | "creds" | "plugins" | "skills" | "skills-bar" | "agent-overview" | "agent-bar";
 function localView(kind: LocalView): ReactNode {
   const local = SET.local;
   switch (kind) {
@@ -457,7 +401,6 @@ function localView(kind: LocalView): ReactNode {
       shortcuts={() => PANE ? windowRequests.notify({ kind: "shortcuts" }) : toggleShortcuts()}
       report={() => PANE ? windowRequests.notify({ kind: "report" }) : toWindow("report")} /> : null;
     case "appearance": return <AppearanceView />;
-    case "assistant": return <AssistantView />;
     case "routines": return <AllRoutines />;
     case "voice": return <VoiceView phone={onPhone()} credentials={() => goTo(selectPage("creds"))} />;
     case "mac": return local?.mac ? <ComputerView

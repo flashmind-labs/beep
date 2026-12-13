@@ -94,9 +94,6 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 .cc-empty b { color: var(--fg); font-size: 14px; font-weight: 500 }
 .cc-empty ol { margin: 0; padding-left: 18px; text-align: left; display: grid; gap: 3px; color: color-mix(in srgb, var(--fg) 86%, transparent) }
 .cc-empty code { font-size: 12px; background: var(--elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 4px }
-/* Home's first start: the assistant's composer on the empty card. */
-.cc-empty > .home-assistant { justify-self: stretch; text-align: left }
-.home-assistant > .cc-pjc { margin: 0 }
 /* The project manager: desktop only, see native.css. */
 .pm-mode, .pm-bar, .pm-tag { display: none }
 /* Home's input, docked under the view. */
@@ -439,20 +436,6 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .pj-list h4 { margin: 0; padding: 12px 14px 4px; display: flex; gap: 8px }
 .pj-list h4 .n { font-weight: 400 }
 .pj-list .note { padding: 4px 14px 6px; font-size: 12px; color: var(--muted) }
-/* The Assistant page: its chats before the pane's bar (which the window appends first), New
-   chat by their heading, the Ended fold in line. */
-#pane-box.pj-split { position: relative; grid-template-columns: var(--asst-w, 300px) minmax(0, 1fr) }
-/* A chat with threads lists them in place of the sidebar, and its pane takes the width. */
-#pane-box.pj-split:has(> .asst-list[hidden]) { grid-template-columns: minmax(0, 1fr) }
-.asst-list { order: -1 }
-.asst-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 4px 0 }
-.asst-head > h4 { padding-block: 0 }
-/* A chat's threads, under its name. */
-.asst-threads { display: grid; justify-items: start; padding-bottom: 4px }
-.asst-threads > .pj-li { padding: 4px 12px 4px 50px }
-.asst-threads > .dbtn { margin: 2px 0 0 44px }
-.asst-threads > .dagfold { margin: 0; padding: 4px 12px 4px 50px; border: 0; font-weight: 400 }
-.asst-list > .dagfold { margin: 0; padding: 6px 12px 6px 14px; border: 0 }
 .pj-li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; width: 100%; padding: 6px 12px 6px 14px; border: 0; background: none; color: var(--fg); font: inherit; text-align: left; cursor: default }
 .pj-li:has(> .lead) { grid-template-columns: 28px minmax(0, 1fr) auto }
 @media (hover: hover) and (pointer: fine) {
@@ -1118,8 +1101,8 @@ html[data-material="vibrant"] .side-collapsed .cc-top { padding-left: 32px }
 .rail-scroll > h4 { padding: 10px 6px 3px }
 .cc-rail .pj-li { flex: none; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 8px; padding: 4px 6px; border-radius: var(--radius-sm) }
 .cc-rail .pj-li .lead svg, .cc-rail .pj-li .lead > * { width: 14px; height: 14px }
-.gh-detail-body .dv-head .dv-sum .base, .cc-rail .pj-li .t > span:empty, .asst-threads .pj-li .t > span:empty, .side-collapsed .cc-brand b, .side-collapsed > #side-grip, .side-collapsed .cc-foot, .side-collapsed .cc-star, .side-collapsed .cc-grp h3, .side-collapsed .cc-si.none, .side-collapsed .cc-si > :not(svg):not(.sidebar-icon):not(.cc-pdot):not(.ddot):not(.open), .side-collapsed .cc-si .open > :not(svg):not(.sidebar-icon):not(.cc-pdot):not(.ddot), .side-collapsed .cc-org > :not(svg):not(.sidebar-icon):not(.twist) { display: none }
-.cc-rail .pj-li .t b, .asst-threads .pj-li .t b { font-weight: 400 }
+.gh-detail-body .dv-head .dv-sum .base, .cc-rail .pj-li .t > span:empty, .side-collapsed .cc-brand b, .side-collapsed > #side-grip, .side-collapsed .cc-foot, .side-collapsed .cc-star, .side-collapsed .cc-grp h3, .side-collapsed .cc-si.none, .side-collapsed .cc-si > :not(svg):not(.sidebar-icon):not(.cc-pdot):not(.ddot):not(.open), .side-collapsed .cc-si .open > :not(svg):not(.sidebar-icon):not(.cc-pdot):not(.ddot), .side-collapsed .cc-org > :not(svg):not(.sidebar-icon):not(.twist) { display: none }
+.cc-rail .pj-li .t b { font-weight: 400 }
 .cc-rail .pj-li .r { font-size: 11px }
 /* Running sessions read bigger, with what each is doing under its title. */
 .rail-live { display: grid }

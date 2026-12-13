@@ -23,10 +23,7 @@ import type { MachineCard } from "../../parts/machines/machine-state.ts";
 import { type ReactNode } from "react";
 import { placeWindowParts } from "../../parts/center/window-root.tsx";
 import { type Rail, railProject, setRail, shell } from "../../parts/center/window-shell.tsx";
-import { chatRail, chatsAsking } from "../../stores/agents/threads-state.ts";
-import { sessions, sessionsRead } from "../../stores/agents/sessions.ts";
-import { sessionVisible } from "../../stores/agents/closing.ts";
-import { ChatRail } from "../../screens/agents/assistant-page.tsx";
+import { sessionsRead } from "../../stores/agents/sessions.ts";
 import { SidebarShell, SidebarItem, SidebarGroup as SidebarGroupView, type SideFooter, type SideLink } from "./sidebar-shell.tsx";
 import { SidebarProjectRow } from "./sidebar-rows.tsx";
 import { AG } from "../../stores/agents/agents-state.ts";
@@ -62,7 +59,6 @@ export function projectHere() {
   return newChatTarget({ shown: currentLocation()?.view ?? null, picked: state.picked, view: on.view, agent, mac: MACHINES.mac?.id }, state.home?.projects);
 }
 
-shell.subscribe((now, was) => { if (!now.assistant !== !was.assistant) drawSide(); });
 pluginsStore.subscribe((now, was) => { if (now.views !== was.views) drawSide(); });
 
 /// Draws a project's sessions in place of the sidebar while one of them shows, or the sidebar again. The project's page opened from them keeps
@@ -72,31 +68,15 @@ export function drawRail() {
   const view = currentLocation()?.view, side = shell.getState().side, shown = railProject(side.rail);
   const project = aloneProject() ?? (windowAlone ? null : view === "pane" ? projectHere()?.project ?? null
     : view === "projects" && shown && !side.railHidden && state.picked === shown ? shown : null);
-  // A chat's window lists its threads even before it has any.
-  const chat = !project && view === "pane" ? chatHere(windowAlone?.kind === "chat") : null;
   const rail: Rail | null = onPhone() || isMobile() ? null
-    : project ? { kind: "project", project } : chat ? { kind: "chat", chat: runningKey(chat.chat) } : null;
+    : project ? { kind: "project", project } : null;
   setRail(rail);
   syncProjectFollow();
-  placeWindowParts({ rail: rail?.kind === "project" ? projectRail(rail.project, openKey()) : chat && rail ? <ChatRail rail={chat} current={openKey()} /> : null });
+  placeWindowParts({ rail: rail ? projectRail(rail.project, openKey()) : null });
 }
 
-/// The rail of the assistant chat on screen, or of the chat whose thread is: null when it has
-/// no threads, unless `always`.
-function chatHere(always: boolean) {
-  const open = AG.open;
-  if (!open || AG.draft) return null;
-  const listed = sessions.filter(sessionVisible), session = listed.find(row => row.machine_id === open.machine_id && row.id === open.session) ?? AG.page?.session;
-
-  return session ? chatRail(listed, session, always) : null;
-}
-
-let chatsWaiting = 0;
 sessionsRead.add(() => {
   if (currentLocation()?.view === "pane") drawRail();
-  // The Assistant link counts the chats waiting on an answer.
-  const asking = chatsAsking(sessions.filter(sessionVisible));
-  if (asking !== chatsWaiting) { chatsWaiting = asking; drawSide(); }
 });
 
 /// The running key of the session on screen; null for a draft or none.
@@ -106,7 +86,7 @@ const openKey = () => AG.open && !AG.draft ? runningKey({ machine_id: AG.open.ma
 // round to the first; ⌃⇧Tab the one before. A side pane with focus takes it for its tabs first.
 document.addEventListener("keydown", e => {
   if (e.key !== "Tab" || !e.ctrlKey || e.altKey || e.metaKey || e.isComposing || currentLocation()?.view !== "pane") return;
-  const project = projectHere()?.project, running = project ? railSessions(project)?.running ?? [] : chatHere(false)?.running ?? [];
+  const project = projectHere()?.project, running = project ? railSessions(project)?.running ?? [] : [];
   if (!running.length) return;
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -120,7 +100,6 @@ export function drawSide() {
   const links: SideLink[] = [
     { svg: IC.find, label: "Search", count: 0, className: "cc-search", open: openPalette, shortcut: shortcut("Ctrl+K", "⌘K") },
     { svg: IC.home, label: "Home", count: home?.needs_you.length ?? 0, current: location === "home", hot: true, open: () => go("home") },
-    { svg: IC.chat, label: "Assistant", count: chatsWaiting, hot: true, current: !!shell.getState().assistant, open: () => go("pane", { assistant: "chats" }), shortcut: shortcut("Ctrl+L", "⌘L") },
   ];
   const terms = allTerms.list(ALL);
   if (home?.machines && terms) links.push({ svg: IC.term, label: "Terminals", count: terms.length, current: location === "terminals", open: () => go("terminals") });

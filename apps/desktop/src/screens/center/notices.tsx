@@ -13,7 +13,6 @@ import { asks, badge, bellLabel, conflictProject, copies, copyLine, doneLabel, f
 import { go, openScreen } from "../../parts/center/nav.ts";
 import { placeOf } from "../../stores/agents/place.ts";
 import { sessions } from "../../stores/agents/sessions.ts";
-import { chatOf } from "../../stores/agents/threads-state.ts";
 
 interface NoticesProps {
   windowProps?(project: string): ProjectWindowProps;
@@ -272,10 +271,7 @@ export function mountNotices() {
   void loadNotes();
 }
 
-/// The title of the chat whose thread `note` is about, null for a chat's own note or any other.
-function threadChat(note: Note): string | null {
-  const target = note.target && typeof note.target === "object" && "agent" in note.target ? note.target.agent : null;
-  const row = target && sessions.find(one => one.machine_id === target.machine_id && one.id === target.id);
-  const chat = row ? chatOf(sessions, row) : null;
-  return chat && chat !== row ? chat.title || "Assistant" : null;
+/// The title of the chat whose thread `note` is about, null when there is none.
+function threadChat(_note: Note): string | null {
+  return null;
 }

@@ -160,58 +160,24 @@ pub(crate) const TEAM: &str = "## Team\n\n\
     This project has a team. Check `team` to see who owns what. Assign an issue to your user \
     before starting; if someone else holds it, use `team_ask` instead.";
 
-macro_rules! assistant_head {
-    () => {
-        "## Beep assistant\n\n\
-    You are the Beep assistant; the user's files live in their home folder. Use \
-    `list_machines`, `list_projects`, `start_agent`, `list_agents`, and `projects_*` to manage \
-    machines, projects, and sessions.\n\
-    - **Projects**: when importing, pick by recent activity/sessions and report imported vs \
-    skipped. Use `ask_user` when host, owner, or machines are unclear. Create repos private \
-    unless asked otherwise."
-    };
-}
-
-/// What the home assistant hears after the environment brief.
-pub(crate) const ASSISTANT: &str = concat!(
-    assistant_head!(),
-    "\n\
-    - **Threads**: delegate only via `start_thread` / `send_to_thread` / `stop_thread` \
-    (harness subagents are hidden from the user). Threads can run a custom persona from the \
-    Agents tab. Check `list_threads` first to reuse or build on threads; stop them once \
-    answered and seed each prompt with what's known.\n\
-    - **Parallelism & verification**: start `New thread: ...` requests at once. Split \
-    independent parts into parallel threads, check their findings for gaps and contradictions, \
-    and verify key claims in a fresh thread before concluding."
-);
-
-/// What the assistant hears after the environment brief. Started in a project's own folder it is
-/// the project's manager: project work goes to agents, and threads are for quick research.
-pub(crate) fn assistant(cx: &Context) -> String {
+/// What a project manager hears after the environment brief.
+pub(crate) fn assistant(cx: &Context) -> Option<String> {
     let (true, Some(project)) = (cx.manages, &cx.project) else {
-        return ASSISTANT.to_owned();
+        return None;
     };
 
-    format!(
-        "{}\n\
-        - **Threads**: only for quick research, via `start_thread` / `send_to_thread` / \
-        `stop_thread`. Work on the project goes to agents, never to threads.\n\n\
-        ## Project manager\n\n\
+    Some(format!(
+        "## Project manager\n\n\
         You manage project `{project}`. Split the user's goal into one agent per piece with \
         `start_agent` in this project, in parallel, and seed each prompt with what is known. \
         Give each agent its own `worktree`, a branch named for its piece; share a `cwd` only \
         when pieces must touch the same tree one after another. \
         Do not do the work yourself and do not wait for the agents. The agents you start belong \
         to you and stop when you end. When an agent's note arrives, tell the user in one line \
-        what is ready, what needs them, or what failed, naming the agent and its branch or PR.",
-        assistant_head!()
-    )
+        what is ready, what needs them, or what failed, naming the agent and its branch or PR."
+    ))
 }
 
-/// What the home assistant hears after that when its conversation runs in a
-/// folder of its own (`conversation`): one from before those folders, or
-/// started in a folder the user named, shares its folder and keeps no notes
-/// there.
 /// What a session that carries on `session` (`Request::Start::continues`)
 /// hears: to read that one's transcript before it answers.
 pub(crate) fn continues(session: &beep_proto::SessionId) -> String {
@@ -223,10 +189,6 @@ pub(crate) fn continues(session: &beep_proto::SessionId) -> String {
          chat's history: continue from it without recapping it."
     )
 }
-
-pub(crate) const OWN_FOLDER: &str = "This conversation owns its starting folder: keep \
-    established facts and open items in `notes.md` there, and have each thread save its \
-    findings in its subfolder.";
 
 #[cfg(test)]
 #[path = "../tests/agents_brief.rs"]

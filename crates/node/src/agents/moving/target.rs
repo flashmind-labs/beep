@@ -7,15 +7,14 @@
 use super::{
     Env,
     dial::with_stream,
-    files,
     progress::{Tracker, show},
     read::{self, Checkout, Refused},
-    resume::{Arrival, kept_here, resume, store},
+    resume::{Arrival, resume, store},
     saved::{Folder, Phase, PlacedTree, Saved},
     store::{Folders, Harness, flsh},
     worktree,
 };
-use crate::agents::{SavedSession, checkouts::watch_paths, conversation, projects::project_folder};
+use crate::agents::{checkouts::watch_paths, projects::project_folder};
 use crate::events::paths::Paths;
 use crate::logs::found::Agent;
 use anyhow::{Context, Result, bail};
@@ -24,15 +23,13 @@ use beep_proto::node::{agent::MovePhase, mesh_state::SessionMove};
 use std::{
     path::{Component, Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{sync::Notify, task::spawn_blocking, time::sleep};
 
 /// The waits between tries to reach the source, doubling up to the last.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LAST_WAIT: Duration = Duration::from_secs(10);
-/// The longest a chat's files go untold while they come in.
-const TELL_EVERY: Duration = Duration::from_millis(250);
 
 pub(super) async fn run(env: &Env, record: &SessionMove, tracker: &Tracker) -> Result<()> {
     let saved = env.state.load(&record.id);
@@ -89,10 +86,13 @@ async fn move_here(env: &Env, record: &SessionMove, tracker: &Tracker) -> Result
         bail!("{} sessions cannot move yet", record.agent);
     }
 
-    let (folders, roots) = folders(env, record)?;
-    let chat = record.conversation.as_ref();
+    if record.conversation.is_some() {
+        bail!("assistant chat moves are no longer supported");
+    }
 
-    if chat.is_none() && !folders.new.is_dir() {
+    let (folders, roots) = folders(env, record)?;
+
+    if !folders.new.is_dir() {
         bail!(
             "{} has no checkout on this machine to resume in",
             record.project
@@ -117,41 +117,19 @@ async fn move_here(env: &Env, record: &SessionMove, tracker: &Tracker) -> Result
     );
     let copy = env.state.copy(&record.id);
     let file_name = conversation(env, record, tracker, &copy).await?;
-    let (saved, moved, archive) = match chat {
-        Some(_) => {
-            log::info!(
-                "session {}: the conversation is here, bringing its files",
-                record.id
-            );
-            let (saved, archive) = chat_files(env, record, tracker).await?;
-            (saved, Vec::new(), Some(archive))
-        }
-        None => {
-            log::info!(
-                "session {}: the conversation is here, waiting for the checkouts",
-                record.id
-            );
-            let mut checkout = checkouts(env, record, tracker, &roots.new).await?;
-            let saved = checkout.session.take();
-            let moved: Vec<String> = checkout
-                .worktrees
-                .iter()
-                .map(|tree| roots.new.join(&tree.path).to_string_lossy().into_owned())
-                .collect();
-            worktrees(env, record, tracker, &roots.new, checkout).await?;
-            (saved, moved, None)
-        }
-    };
+    log::info!(
+        "session {}: the conversation is here, waiting for the checkouts",
+        record.id
+    );
+    let mut checkout = checkouts(env, record, tracker, &roots.new).await?;
+    let saved = checkout.session.take();
+    let moved: Vec<String> = checkout
+        .worktrees
+        .iter()
+        .map(|tree| roots.new.join(&tree.path).to_string_lossy().into_owned())
+        .collect();
+    worktrees(env, record, tracker, &roots.new, checkout).await?;
     anyhow::ensure!(tracker.resume(), "the move was cancelled");
-    if let Some(archive) = archive {
-        let folder = folders.new.clone();
-        spawn_blocking(move || {
-            let archive = std::fs::File::open(archive)?;
-            files::unpack(archive, &folder)
-        })
-        .await?
-        .context("unpacking the chat's files")?;
-    }
 
     log::info!("session {}: its files are here, resuming", record.id);
     let arrival = Arrival {
@@ -161,42 +139,16 @@ async fn move_here(env: &Env, record: &SessionMove, tracker: &Tracker) -> Result
         worktrees: moved,
         from: record.from,
         saved,
-        chat: chat.is_some(),
     };
     store(env, &record.id, &kind, &folders, file_name, copy).await?;
-
-    if chat.is_some_and(|chat| chat.ended) {
-        // It lists as ended from the store; what the source saved of it
-        // keeps its name and its place under its chat.
-        if let Some(saved) = kept_here(&arrival, &folders.new, env.mesh.me()) {
-            env.moves.reopen.keep_arrived(saved);
-        }
-
-        return Ok(());
-    }
-
     resume(env, &arrival, &kind, &folders).await
 }
 
 /// The session's folder in the source's checkout and in this machine's, and
-/// the two checkouts themselves (for a chat's session, its folder twice). A
-/// session works in its project folder,
+/// the two checkouts themselves. A session works in its project folder,
 /// never in a worktree: a record from an app that still sent a worktree
 /// move resumes in the project folder.
 fn folders(env: &Env, record: &SessionMove) -> Result<(Folders, Folders)> {
-    if let Some(chat) = &record.conversation {
-        // A chat's session keeps its place under the chats, which here are
-        // in this machine's home folder.
-        let new = conversation::moved(&env.home, &record.path)
-            .context("the session's folder is not a chat's")?;
-        let old = record
-            .path
-            .split('/')
-            .fold(PathBuf::from(&chat.root), |folder, name| folder.join(name));
-        let folders = Folders { old, new };
-        return Ok((folders.clone(), folders));
-    }
-
     let theirs = project_folder(&env.mesh, &record.project, &record.from)
         .context("the source does not keep the project")?;
     let mine = project_folder(&env.mesh, &record.project, &env.mesh.me())
@@ -560,37 +512,6 @@ pub(super) async fn take_back(env: &Env, id: &SessionId, at: u64) {
             Err(e) => log::warn!("taking back the worktree {shown} failed: {e}"),
         }
     }
-}
-
-/// What the source saved of a chat's session, and the downloaded file archive.
-async fn chat_files(
-    env: &Env,
-    record: &SessionMove,
-    tracker: &Tracker,
-) -> Result<(Option<SavedSession>, PathBuf)> {
-    show(tracker, |progress| progress.phase = MovePhase::Files);
-    let archive = env.state.copy(&record.id).with_file_name("files.tar");
-    let saved = from_source(record, tracker, "its files", || async {
-        let checkout = ask_checkout(env, record).await?;
-        show(tracker, |progress| {
-            (progress.files_copied, progress.files_total) = (0, checkout.files)
-        });
-        // Chunks come hundreds a second: each percent, or a quarter second, is told.
-        let (step, mut told) = ((checkout.files / 100).max(1), (Instant::now(), 0));
-        let came = move |held: u64| {
-            if held.saturating_sub(told.1) >= step || told.0.elapsed() >= TELL_EVERY {
-                told = (Instant::now(), held);
-                show(tracker, |progress| progress.files_copied = held);
-            }
-        };
-        with_stream(env, record.from, |tx, rx| {
-            read::files(tx, rx, &record.id, &archive, came)
-        })
-        .await
-        .map(|()| checkout.session)
-    })
-    .await?;
-    Ok((saved, archive))
 }
 
 /// One worktree from the source.

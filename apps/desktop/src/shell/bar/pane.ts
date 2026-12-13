@@ -5,7 +5,6 @@ import type { AgentPlace } from "../../parts/session/agentnew.tsx";
 import { renderAgents } from "../../parts/session/agents-list.ts";
 import { type AgentRow } from "../../stores/agents/agents-state.ts";
 import { openSession } from "../../parts/session/open-state.ts";
-import { type AssistantOpen, openAssistantPage, openedChat } from "../../screens/agents/assistant-page.tsx";
 import { closePaneTabs, newTerminal, openTerminal } from "../../parts/session/media.ts";
 import { showChanges } from "../../parts/session/changes.ts";
 import type { TerminalRow } from "../../stores/terminals/terminal-state.ts";
@@ -24,8 +23,7 @@ export type PaneTarget =
   | null
   | { agent: AgentRow & { kind?: string }; from?: BackTo; adopt?: boolean }
   | { draft: { project: string; machine: string | null; terminal?: true | TerminalRow } }
-  | { agentnew: { prompt?: string; at?: AgentPlace | null; assistant: boolean }; from?: BackTo }
-  | { assistant: AssistantOpen };
+  | { agentnew: { prompt?: string; at?: AgentPlace | null }; from?: BackTo };
 
 export const pane = {
   /// Shows `target`.
@@ -35,10 +33,7 @@ export const pane = {
     if (target && typeof target === "object") {
       // Agent views are not a CenterTarget: Home and the sidebar open them.
       // A notice names a session with no folder: the loaded list has the row, when it has one.
-      if ("assistant" in target) return openAssistantPage(target.assistant);
-
       if ("agent" in target) {
-        openedChat(target.agent);
         const { machine_id, agent, id } = target.agent;
         const row = sessions.find(s => s.machine_id === machine_id && s.agent === agent && s.id === id);
         openSession(row ?? target.agent, { back: target.from ?? "agents", adopt: target.adopt });
@@ -56,7 +51,7 @@ export const pane = {
         });
       }
 
-      return import("../../parts/session/agentnew.tsx").then(m => m.renderAgentNew(target.agentnew.prompt ?? "", target.from ?? "agents", target.agentnew.at ?? null, target.agentnew.assistant));
+      return import("../../parts/session/agentnew.tsx").then(m => m.renderAgentNew(target.agentnew.prompt ?? "", target.from ?? "agents", target.agentnew.at ?? null));
     }
 
     if (target === "settings") return import("../../screens/settings/settings.tsx").then(m => m.renderSettings());

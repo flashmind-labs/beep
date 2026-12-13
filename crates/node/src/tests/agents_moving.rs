@@ -1,7 +1,7 @@
 use super::folder::Folders;
 use super::harness::Stored;
 use super::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const ID: &str = "0b1c2d3e-0000-4000-8000-0123456789ab";
 
@@ -198,10 +198,8 @@ fn a_moved_session_begins_as_its_source_saved_it() {
         worktrees: Vec::new(),
         from,
         saved: Some(saved),
-        chat: false,
     };
-    let me = iroh::SecretKey::generate().public();
-    let begin = arrival.begin("moved".into(), "brief".into(), me);
+    let begin = arrival.begin("moved".into(), "brief".into());
     assert_eq!(begin.title.as_deref(), Some("Plan the week"));
     assert_eq!(begin.model, Some(ModelId::new("deep")));
     assert_eq!(begin.mode.as_deref(), Some("plan"));
@@ -214,98 +212,10 @@ fn a_moved_session_begins_as_its_source_saved_it() {
         saved: None,
         ..arrival
     };
-    let begin = older.begin("moved".into(), "brief".into(), me);
+    let begin = older.begin("moved".into(), "brief".into());
     assert_eq!(begin.model, Some(ModelId::new("fast")));
     assert!(!begin.assistant);
     assert_eq!(begin.title, None);
-}
-
-#[test]
-fn a_thread_that_moves_with_its_chat_stays_its_chats() {
-    use super::resume::{Arrival, kept_here};
-    use crate::agents::SavedSession;
-    use beep_proto::node::agent::{ParentLink, SessionInfo};
-
-    let (from, me, elsewhere) = (
-        iroh::SecretKey::generate().public(),
-        iroh::SecretKey::generate().public(),
-        iroh::SecretKey::generate().public(),
-    );
-    let link = ParentLink {
-        machine: Some(from),
-        session: "chat-1".into(),
-        key: "a3f9c1".into(),
-        root_machine: Some(from),
-        root: "chat-1".into(),
-        depth: 1,
-        others: 0,
-        agent: "claude".into(),
-        mode: None,
-        background: false,
-    };
-    let saved = |parent: ParentLink| SavedSession {
-        info: SessionInfo {
-            id: "held-1".into(),
-            title: Some("Pricing".into()),
-            cwd: "/srv/laptop/.beep/assistant/ab12/pricing".into(),
-            parent: Some(parent),
-            ..SessionInfo::default()
-        },
-        effort: None,
-        fast: None,
-        account: None,
-        named: true,
-    };
-    let thread = Arrival {
-        id: &SessionId::from("held-1"),
-        mode: None,
-        model: None,
-        worktrees: Vec::new(),
-        from,
-        saved: Some(saved(link.clone())),
-        chat: true,
-    };
-
-    // Its chat runs here now, under its own id, and its name is its parent's.
-    let begin = thread.begin("moved".into(), "brief".into(), me);
-    let parent = begin.parent.expect("it keeps its parent");
-    assert_eq!((parent.machine, parent.root_machine), (Some(me), Some(me)));
-    assert_eq!(
-        (parent.session.as_ref(), parent.key.as_ref()),
-        ("chat-1", "chat-1")
-    );
-    assert!(begin.named);
-
-    // One that came ended is kept in its folder here, under its chat.
-    let kept = kept_here(&thread, Path::new("/work/.beep/assistant/ab12/pricing"), me)
-        .expect("what the source saved stays");
-    assert_eq!(kept.info.cwd, "/work/.beep/assistant/ab12/pricing");
-    assert_eq!(
-        kept.info.parent.and_then(|rosters| rosters.machine),
-        Some(me)
-    );
-
-    // A parent on a third machine stays where it is.
-    let remote = Arrival {
-        saved: Some(saved(ParentLink {
-            machine: Some(elsewhere),
-            ..link.clone()
-        })),
-        ..thread
-    };
-    let parent = remote.begin("moved".into(), "brief".into(), me).parent;
-    assert_eq!(parent.and_then(|rosters| rosters.machine), Some(elsewhere));
-
-    // A project's session leaves the one that started it behind.
-    let project = Arrival {
-        saved: Some(saved(link)),
-        chat: false,
-        ..remote
-    };
-    assert_eq!(
-        project.begin("moved".into(), "brief".into(), me).parent,
-        None
-    );
 }
 
 #[test]
@@ -328,7 +238,6 @@ fn a_moved_session_keeps_its_start_branch_and_the_worktree_that_moved() {
         account: None,
         named: false,
     };
-    let me = iroh::SecretKey::generate().public();
     let id = SessionId::from("held-1");
     let arrival = |worktrees: Vec<String>| Arrival {
         id: &id,
@@ -337,11 +246,10 @@ fn a_moved_session_keeps_its_start_branch_and_the_worktree_that_moved() {
         worktrees,
         from: iroh::SecretKey::generate().public(),
         saved: Some(saved("/old/app/.worktrees/piece-2")),
-        chat: false,
     };
 
     let moved = arrival(vec!["/new/app/.worktrees/piece-2".into()]);
-    let tree = moved.begin("m".into(), "b".into(), me).start_tree;
+    let tree = moved.begin("m".into(), "b".into()).start_tree;
     assert_eq!(
         tree,
         Some(StartTree {
@@ -351,9 +259,7 @@ fn a_moved_session_keeps_its_start_branch_and_the_worktree_that_moved() {
     );
 
     // Not taken along: the branch stays, the old machine's folder goes.
-    let tree = arrival(Vec::new())
-        .begin("m".into(), "b".into(), me)
-        .start_tree;
+    let tree = arrival(Vec::new()).begin("m".into(), "b".into()).start_tree;
     assert_eq!(
         tree,
         Some(StartTree {

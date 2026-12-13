@@ -19,11 +19,6 @@ body.cbody
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Home"
-          button.cc-si [aria-label="Assistant" title="Assistant" type="button"]
-            span.sidebar-icon style(display)
-              svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Assistant"
-            kbd [data-key="⌘L"]
           button.cc-si [aria-label="Terminals" title="Terminals" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
@@ -94,7 +89,7 @@ body.cbody
           button.dbtn.quiet [aria-label="Add a machine" title="Add a machine" type="button"]
             svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
     div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
-    div#main.cc-main style(--tline-pane-h,--tline-pane-w)
+    div#main.cc-main [data-timeline="bottom"] style(--tline-pane-h,--tline-pane-w)
       div.cc-top
         h2#title "Timeline"
         span#scope
@@ -172,7 +167,7 @@ body.cbody
                         i.htl-wait-bar style(left,width)
                         i.htl-steer-dot style(left)
                         span.htl-spin
-                          span.drun style(--mx-t)
+                          span.drun
                             svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
                         span.htl-lbl "Check the redirect middleware and keep the query string"
                     div.faint.htl-track

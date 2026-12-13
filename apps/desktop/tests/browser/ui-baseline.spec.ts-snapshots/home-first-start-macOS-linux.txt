@@ -19,11 +19,6 @@ body.cbody
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Home"
-          button.cc-si [aria-label="Assistant" title="Assistant" type="button"]
-            span.sidebar-icon style(display)
-              svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Assistant"
-            kbd [data-key="⌘L"]
           button.cc-si [aria-label="Terminals" title="Terminals" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
@@ -100,25 +95,9 @@ body.cbody
           div.painted-empty
             canvas.painted-art.sunrise [aria-hidden="true" height="130" width="235"]
             div.cc-empty.cc-panel
-              b "What can I help with?"
-              span "Ask about your machines and projects."
-              div.home-assistant
-                form.cc-pjc
-                  div.box
-                    textarea.cx-field [aria-label="Message for the assistant" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Ask the assistant." rows="1" spellcheck="false" title="Enter starts, Shift+Enter adds a line"] style(height,overflow-y) value=""
-                    div.row
-                      span.choices
-                      span.sp
-                      button.pill [aria-expanded="false" title="Harness, model and thinking" type="button"]
-                        span.cc-ag.flsh.mark
-                          svg [aria-hidden="true" viewBox="0 0 28 28"]
-                        span.txt "High Default"
-                        svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="12"]
-                      button.dbtn.pri [type="submit"] "Start"
-                        kbd "⏎"
-                    div.pick
-                  span.cc-err.cc-progress [role="status"]
-              button.dbtn.dchip.small [type="button"] "Import my projects"
+              b "Add a project"
+              span "Import a repository from your machines, or add one to start coding agents."
+              button.dbtn.pri.small [type="button"] "Add project"
           div#sec-found
             section.cc-panel.pl
               button.pl-head [aria-expanded="true" type="button"]

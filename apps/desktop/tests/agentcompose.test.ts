@@ -684,7 +684,7 @@ test("session model choices survive a window reload", async t => {
   assert.equal(new SessionPicks().has("saved-model-session"), false);
 });
 
-test("Cmd+Shift+N detaches a project conversation, linked worktree, draft or assistant thread into its window", async t => {
+test("Cmd+Shift+N detaches a project conversation, linked worktree or draft into its window", async t => {
   const prevHome = state.home;
   t.after(() => {
     state.home = prevHome;
@@ -746,16 +746,4 @@ test("Cmd+Shift+N detaches a project conversation, linked worktree, draft or ass
   assert.equal(agentKeys(shiftN().event, true), true);
   assert.deepEqual(opened(), [{ alone: { kind: "project", project: "acme/widget" } }]);
   AG.draft = null;
-
-  // An assistant thread opens the parent chat's window targeting that thread.
-  calls.length = 0;
-  const chat: AgentRow = { machine_id: "m1", machine_name: "build-box", id: "chat-1", agent: "claude", title: "Plan", cwd: "/srv/chats/plan", status: "idle", external: false, assistant: true, question: null };
-  const thread: AgentRow = { ...chat, id: "thread-1", title: "Pricing", cwd: "/srv/chats/plan/pricing", assistant: false, parent: { machine_id: "m1", id: "chat-1", key: "" } };
-  answers.agent_sessions = [chat, thread];
-  await loadSessions();
-  page.session = thread;
-  AG.open = { machine_id: thread.machine_id, agent: thread.agent, session: thread.id };
-  assert.equal(agentKeys(shiftN().event, true), true);
-  assert.deepEqual(opened()[0]?.alone, { kind: "chat", machine_id: "m1", session: "chat-1" });
-  assert.equal(opened()[0]?.target?.agent?.id, "thread-1");
 });

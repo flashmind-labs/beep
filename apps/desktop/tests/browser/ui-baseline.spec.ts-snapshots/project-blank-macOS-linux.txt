@@ -19,11 +19,6 @@ body.cbody
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Home"
-          button.cc-si [aria-label="Assistant" title="Assistant" type="button"]
-            span.sidebar-icon style(display)
-              svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Assistant"
-            kbd [data-key="⌘L"]
           button.cc-si [aria-label="Terminals" title="Terminals" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
@@ -140,6 +135,9 @@ body.cbody
                 span.agc-word style(--word) "today?"
             p.agc-where
               b "example/widget"
+              span.pm-mode [aria-label="Send to" role="group"]
+                button.dbtn.quiet.small [aria-pressed="true" title="Tab in the field switches" type="button"] "Agent"
+                button.dbtn.quiet.small [aria-pressed="false" title="Tab in the field switches" type="button"] "Manager"
               button.pill [data-composer="machine" title="The machine it runs on (Shift+Tab in the task field)" type="button"] "build-box"
                 span.ddot.on
           div.box

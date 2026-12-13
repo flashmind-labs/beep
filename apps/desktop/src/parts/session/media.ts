@@ -48,7 +48,6 @@ export function startPane(s: PaneSession, drawNow = true) {
   paneModel.setState({ on: { right: FILES, rightBottom: FILES, bottom: FILES }, layout, zoom: null, wideFolded: null, log: true, phoneShown: false, subs: [], subCount: 0 });
   P.moved.clear();
   P.order = [];
-  P.rightRequested = false;
   const el = shell();
   if (!el) return;
   if (!P.watch || watchedShellEl !== el) {

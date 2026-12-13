@@ -4,5 +4,4 @@
   - button "Mute":
     - img
     - text: Mute
-  - button "New"
   - button "End"

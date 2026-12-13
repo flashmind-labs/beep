@@ -158,8 +158,6 @@ export const P = {
   watch: null as ResizeObserver | null,
   /// A tab drag just ended: the click that follows it does nothing.
   dragged: false,
-  /// The user opened a tab while Assistant's right pane was hidden for lack of content.
-  rightRequested: false,
 };
 
 /// The session the pane shows, while one does.

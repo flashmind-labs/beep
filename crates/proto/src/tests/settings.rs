@@ -136,10 +136,6 @@ fn other_sections_take_their_keys() {
         Ok(Changed::Editor)
     );
     assert_eq!(
-        set(&mut settings, "assistant.effort", json!("high")),
-        Ok(Changed::Assistant)
-    );
-    assert_eq!(
         set(&mut settings, "dictation.enabled", json!(true)),
         Ok(Changed::Dictation)
     );
@@ -152,7 +148,6 @@ fn other_sections_take_their_keys() {
         Ok(Changed::Instructions)
     );
     assert!(set(&mut settings, "voice.provider", json!("nobody")).is_err());
-    assert!(set(&mut settings, "assistant.effort", json!("loud")).is_err());
     assert!(
         set(
             &mut settings,

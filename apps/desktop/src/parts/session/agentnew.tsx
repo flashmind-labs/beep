@@ -11,11 +11,9 @@ import { FolderChoice, NewAgentNotes } from "./start-composer-view.tsx";
 import { AccountChoice, BaseChoice, BaseInput, FolderInput } from "./choice-extra-view.tsx";
 import { go, openScreen } from "../center/nav.ts";
 import { renderAgents } from "./agents-list.ts";
-import { AG, accountsOf, type AgentHost, ensureAgentHosts, loadAccountNames, onAgentHosts, sentImage, type SentImage, type Started } from "../../stores/agents/agents-state.ts";
+import { AG, accountsOf, ensureAgentHosts, loadAccountNames, onAgentHosts, sentImage, type SentImage, type Started } from "../../stores/agents/agents-state.ts";
 import { agentKind } from "../../stores/agents/agent-kind.ts";
-import { ASSISTANT_WORDS, TASK_WORDS, assistantHost, resolveAssistant } from "../../stores/agents/assistant-state.ts";
-import { beginAssistant, keepAssistantMachine, lastAssistantMachine } from "../../stores/agents/assistant-start.ts";
-import { loadAssistant, type AssistantPick } from "../../stores/settings/assistant.ts";
+import { TASK_WORDS } from "../../stores/agents/assistant-state.ts";
 import { ensureSessions, sessions } from "../../stores/agents/sessions.ts";
 import { ensureMachines, MACHINES } from "../../stores/machines/machine-store.ts";
 import { openSession, sessionPicks, startedWith } from "./open-state.ts";
@@ -168,20 +166,14 @@ export function recordStartedSession(
 }
 
 const formBranches = () => AG.form.project ? pc.branches.get(AG.form.project) : null;
-/// What was typed for a new assistant chat and not sent: the form starts from it again.
-let assistantDraft = "";
 
 /// The start form with `prompt`; `from` is where Esc goes back to.
 /// `at` presets the machine and folder, as a project's "Start an agent here" does.
-/// `assistant` starts the Home assistant: no project, the machine's home folder.
-export function renderAgentNew(prompt = "", from: AgentReturn = "hide", at: AgentPlace | null = null, assistant = false) {
-  if (assistant) prompt ||= assistantDraft;
+export function renderAgentNew(prompt = "", from: AgentReturn = "hide", at: AgentPlace | null = null) {
   setView("agentnew");
   AG.back = from;
-  AG.form = assistant
-    ? { prompt, assistant, machine: "", machinePicked: false, agent: null, cwd: "", project: null, checkout: DEFAULT_CHECKOUT, base: null, baseTyping: false, effort: null, open: null, query: "", typing: false }
-    : { prompt, assistant, machine: at?.machine || lastMachine(at?.project), machinePicked: false, agent: null, cwd: at?.cwd || "", places: at?.places, project: at?.project ?? null, checkout: DEFAULT_CHECKOUT, base: null, baseTyping: false, effort: null, open: null, query: "", typing: false };
-  if (assistant) presetAssistant(); else restoreProjectPick();
+  AG.form = { prompt, machine: at?.machine || lastMachine(at?.project), machinePicked: false, agent: null, cwd: at?.cwd || "", places: at?.places, project: at?.project ?? null, checkout: DEFAULT_CHECKOUT, base: null, baseTyping: false, effort: null, open: null, query: "", typing: false };
+  restoreProjectPick();
   drawFrame();
   startView?.composer.input.focus();
   void ensureAgentHosts();
@@ -241,7 +233,6 @@ function drawFrame() {
         const view = startView;
         if (view?.composer !== c) return;
         f.prompt = value;
-        if (f.assistant) assistantDraft = value;
         if (view.phase.kind === "editing" && view.phase.error?.kind === "prompt") {
           view.phase = { kind: "editing", error: null };
           drawParts();
@@ -298,11 +289,8 @@ function drawParts() {
 
   // With no machine picked, or one that no longer runs agents: the project's
   // first machine with a checkout and an agent, else the first with an agent.
-  // The assistant's is the one it last ran on, else the first that offers its harness.
   if (AG.hosts && !formHost()) {
-    const harness = f.assistant ? formPick()?.agent ?? null : null;
-    const offering = harness ? assistantHost(addHosts(AG.hosts), lastAssistantMachine(), harness) : null;
-    f.machine = offering?.machine_id || (f.places && barPlace(f.places, AG.hosts, "")?.machine_id) || addHosts(AG.hosts)[0]?.machine_id || "";
+    f.machine = (f.places && barPlace(f.places, AG.hosts, "")?.machine_id) || addHosts(AG.hosts)[0]?.machine_id || "";
     if (f.machine) f.cwd = folderOn(f.cwd, f.machine, f.places);
   }
 
@@ -315,14 +303,14 @@ function drawParts() {
   const missing = error?.kind === "prompt";
   const busy = phase.kind !== "editing";
   const host = formHost();
-  const words = f.assistant ? ASSISTANT_WORDS : TASK_WORDS;
+  const words = TASK_WORDS;
   c.update({
     invalid: missing, placeholder: missing ? PROMPT_MISSING : words.placeholder, words, error: missing ? PROMPT_MISSING : error?.message ?? "",
     project: f.project ?? null,
     sendDisabled: busy || attachments.reading || !hosts.length || !f.machine,
     sendTitle: !f.machine ? "Pick a machine first" : "Start (⌘↩)",
     busy, open: f.open ?? null,
-    folderHidden: f.assistant || !!f.typing, folderTitle: f.cwd.trim() || host?.workspace || "The machine's workspace",
+    folderHidden: !!f.typing, folderTitle: f.cwd.trim() || host?.workspace || "The machine's workspace",
   });
   attachments.setBusy(busy);
   if (!busy) attachments.files.moveTo(f.machine, f.cwd.trim() || host?.workspace || "");
@@ -360,11 +348,11 @@ function drawPicker(c: StartComposer) {
       if (what === "models") return drawPill(c, false);
       Object.assign(f, { agent: picked.agent, model: picked.model, effort: picked.effort, fast: picked.agent === "codex" ? picked.fast : null, query: picked.query });
       if (what === "model" && f.modelFor && machine) f.modelFor = `${machine}/${picked.agent}`;
-      if (what !== "agent" && !f.assistant) keepProjectPick(f.project ?? null, picked);
+      if (what !== "agent") keepProjectPick(f.project ?? null, picked);
       if (what === "model") { f.open = null; drawParts(); return c.input.focus(); }
       drawParts();
       if (what === "agent") {
-        if (f.agent && !f.assistant) keepProjectPick(f.project ?? null, { agent: f.agent, model: f.model ?? "", effort: f.effort ?? null, fast: f.fast ?? null });
+        if (f.agent) keepProjectPick(f.project ?? null, { agent: f.agent, model: f.model ?? "", effort: f.effort ?? null, fast: f.fast ?? null });
         focusSearch(el);
       }
     },
@@ -388,7 +376,7 @@ const accountButton = createRef<HTMLButtonElement>();
 /// The named account the form starts as; null for the agent's default one.
 function formAccount(): string | null {
   const f = AG.form;
-  return f.assistant ? null : startAccount(accountsOf(f.agent), f.project ?? null, f.agent);
+  return startAccount(accountsOf(f.agent), f.project ?? null, f.agent);
 }
 
 function drawExtras(c: StartComposer) {
@@ -399,7 +387,7 @@ function drawExtras(c: StartComposer) {
       ? <BaseInput value={f.base ?? ""} placeholder={base} change={value => { f.base = value.trim() || null; drawExtras(c); }} keyDown={baseKey} leave={() => { if (AG.form.baseTyping) { AG.form.baseTyping = false; drawParts(); } }} />
       : <BaseChoice base={base} open={f.open === "base"} button={baseButton} toggle={toggleBase} />
     : null;
-  const account = !f.assistant && accountsOf(f.agent).length ? <AccountChoice account={formAccount()} open={f.open === "account"} button={accountButton} toggle={toggleAccount} /> : null;
+  const account = accountsOf(f.agent).length ? <AccountChoice account={formAccount()} open={f.open === "account"} button={accountButton} toggle={toggleAccount} /> : null;
   c.update({ extras: <>{folder}{branch}{account}</> });
 }
 
@@ -484,12 +472,12 @@ function folderMenu(checkout: boolean): ChoiceMenu | null {
   return { style: "folder", rows };
 }
 
-/// Shift+Tab in the prompt moves the form to the next machine that can start it: one that runs
-/// the assistant for the assistant, one with a checkout for a project.
+/// Shift+Tab in the prompt moves the form to the next machine that can start it:
+/// one with a checkout for a project.
 function switchMachine(e: KeyboardEvent) {
   const f = AG.form;
   if (!isMachineSwitchKey(e) || formBusy()) return;
-  const hosts = (AG.hosts ?? []).filter(h => !f.assistant || h.assistant);
+  const hosts = AG.hosts ?? [];
   const next = nextBarMachine(f.places ?? null, hosts, f.machine);
   if (!next) return;
   e.preventDefault();
@@ -525,7 +513,7 @@ function pickChoice(action: ChoiceAction, value: string) {
     case "agm":
       f.machine = value;
       f.machinePicked = true;
-      if (f.assistant) keepAssistantMachine(f.machine); else keepMachine(f.project, f.machine);
+      keepMachine(f.project, f.machine);
       f.cwd = folderOn(f.cwd, f.machine, f.places);
       break;
     case "agf": f.cwd = value; f.checkout = DEFAULT_CHECKOUT; break;
@@ -658,34 +646,9 @@ function restoreProjectPick() {
   f.modelFor = "";
 }
 
-/// The assistant setting, once read for the form open now; null until then.
-let assistantPick: AssistantPick | null = null;
-
-/// Presets the form to the assistant setting once it is read.
-function presetAssistant() {
-  const f = AG.form;
-  assistantPick = null;
-  f.model = "";
-  f.modelFor = "";
-  loadAssistant().then(pick => {
-    if (AG.form !== f) return;
-    assistantPick = pick;
-    // The machine is picked again for the harness.
-    f.machine = "";
-    f.machinePicked = false;
-    f.modelFor = "";
-    if (S.view === "agentnew") drawParts();
-  }, e => console.warn("assistant setting:", e));
-}
-
-/// The harness, model and thinking level the form starts on: the assistant
-/// setting, or the ones last picked in the project.
+/// The harness, model and thinking level the form starts on: the ones last picked in the project.
 function formPick(): { agent: string | null; model: string; effort: string | null; fast: boolean | null } | null {
-  const f = AG.form;
-  if (!f.assistant) return lastProjectPick(f.project ?? null);
-  if (!assistantPick || !AG.hosts) return null;
-  const pick = resolveAssistant(assistantPick, AG.hosts);
-  return { ...pick, model: pick.model ?? "" };
+  return lastProjectPick(AG.form.project ?? null);
 }
 
 /// Keeps the model with the machine and harness it was picked for, and
@@ -717,8 +680,8 @@ export async function startAgent() {
   }
   if (!f.machine) { f.open = "host"; return drawParts(); }
 
-  const { agent, assistant, machine, machinePicked } = f;
-  const back = AG.back, hosts = AG.hosts ?? [], typed = f.prompt, folder = f.cwd.trim();
+  const { agent, machine } = f;
+  const back = AG.back, typed = f.prompt, folder = f.cwd.trim();
   const model = f.model?.trim() && f.modelFor ? modelId(knownModels(machine, agent), f.model) : null;
   const effort = f.effort || null, fast = f.fast ?? null;
   const account = projectAccount(f.project ?? null, agent);
@@ -736,20 +699,19 @@ export async function startAgent() {
   drawParts();
 
   try {
-    if (!assistant) keepMachine(f.project, machine);
+    keepMachine(f.project, machine);
     const prompt = await attachments.files.prompt(composeMessage(typed), machine, root);
     const accounts = await loadAccountNames();
 
     view.phase = { kind: "starting" };
     if (showing() && hasFiles) composer.update({ progress: "Starting the agent…" });
-    const started = assistant
-      ? await startAssistant(prompt, { agent, model, effort, fast }, hosts, machinePicked || hasFiles ? machine : null, images)
-      : await start({ machine, agent, cwd: cwd || null, prompt, images, model, effort, fast: agent === "codex" ? fast : null, checkout, assistant: false,
-        account: accounts.some(named => named.agent === agent && named.name === account) ? account : null });
+    const started = await start({
+      machine, agent, cwd: cwd || null, prompt, images, model, effort, fast: agent === "codex" ? fast : null, checkout, assistant: false,
+      account: accounts.some(named => named.agent === agent && named.name === account) ? account : null,
+    });
 
     attachments.clear();
     view.phase = { kind: "editing", error: null };
-    if (assistant && assistantDraft === typed && (startView === view || !startView || !AG.form.assistant)) assistantDraft = "";
     if (showing()) openSession(started.session, { why: started.why, back });
   } catch (e) {
     const message = reason(e);
@@ -763,15 +725,9 @@ export async function startAgent() {
   }
 }
 
-/// Starts the assistant (see `beginAssistant`), in a project's folder `cwd` as its manager, and
-/// records what it started on and with.
-export async function startAssistant(prompt: string, pick: AssistantPick, hosts: readonly AgentHost[], machine: string | null, images: readonly SentImage[] = [], cwd: string | null = null): Promise<Started> {
-  const started = await beginAssistant(prompt, pick, hosts, machine, images, cwd);
-  const resolved = resolveAssistant(pick, hosts);
-  const model = resolved.model ?? knownModels(started.session.machine_id, resolved.agent)?.current ?? "";
-  recordStartedSession(started.session, withMentions(prompt, [], images.length), images, { model, effort: resolved.effort, fast: resolved.fast ?? null }, true);
-
-  return started;
+/// Starts a project's manager session in `cwd` and records what it started on and with.
+export async function startManagerSession(s: Omit<Start, "checkout" | "assistant" | "account">): Promise<Started> {
+  return start({ ...s, checkout: null, assistant: true, account: null });
 }
 
 /// What `agent_begin` takes.

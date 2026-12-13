@@ -13,7 +13,6 @@ use crate::agents::child_view::{ChildView, full_id};
 use crate::agents::family::Family;
 use crate::agents::machine_list::Machine;
 use crate::agents::reply::{fail, json_of, ok, parse};
-use crate::agents::running::child_folder;
 use crate::agents::{
     Agents, Session,
     family::{ChildNote, ChildStart, RemoteKid, Since, WAIT_LIMIT, Waiting, Who},
@@ -299,25 +298,9 @@ impl Calls<'_> {
             return Err("`worktree` needs a project or a `cwd` in a git checkout.".to_owned());
         }
 
-        let made = match start.cwd {
-            Some(_) => None,
-            None => child_folder(parent, start.title.as_deref()).map_err(|e| format!("{e:#}"))?,
-        };
-        let cwd = match (start.cwd.take(), &made) {
-            (Some(cwd), _) => cwd,
-            (None, Some(made)) => made.to_string_lossy().into_owned(),
-            (None, None) => parent.info().cwd,
-        };
+        let cwd = start.cwd.take().unwrap_or_else(|| parent.info().cwd);
         start.cwd = Some(cwd);
-        let child = self.agents.starter.start_child(link, start).await;
-
-        // A start that was refused keeps no folder and no name: its folder,
-        // still empty, goes.
-        if let (Err(_), Some(made)) = (&child, &made) {
-            let _ = std::fs::remove_dir(made);
-        }
-
-        let child = child?;
+        let child = self.agents.starter.start_child(link, start).await?;
 
         Ok(self.reach.view_here(&child))
     }

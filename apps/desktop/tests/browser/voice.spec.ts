@@ -57,17 +57,6 @@ test("a clean close of the session closes the window", async ({ page }) => {
   await expect.poll(() => called(page, "voice_orb_close")).toBe(true);
 });
 
-test("a pick switches the chat the assistant tool talks to", async ({ page }) => {
-  const chat = { machine_id: "build-box", agent: "codex", session: "chat-one" };
-  await page.addInitScript(value => localStorage.setItem("beep.voice.chats", JSON.stringify([value])), chat);
-  await openVoice(page, { events: [{ kind: "ready" }], failure: null });
-  await expect(page.getByRole("dialog", { name: "Voice" }).getByText("Listening")).toBeVisible();
-
-  await page.evaluate(() => window.__navigation.emit("voice-pick", 1));
-  await page.evaluate(() => window.__voiceChannel.onmessage({ kind: "tool_call", callId: "call-1", name: "ask_assistant", arguments: { request: "how is it going" } }));
-  await expect.poll(async () => (await calls(page)).some(call => call.command === "agent_view" && call.args.session === chat.session && typeof call.args.last === "number" && call.args.last > 0)).toBe(true);
-});
-
 test("a zoom change fits the window again", async ({ page }) => {
   await openVoice(page, { events: [{ kind: "ready" }], failure: null });
   await expect.poll(async () => (await calls(page)).filter(call => call.command === "voice_orb_fit").length).toBeGreaterThan(0);

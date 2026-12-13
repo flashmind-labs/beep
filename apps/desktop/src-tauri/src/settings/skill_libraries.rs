@@ -242,18 +242,6 @@ pub async fn project_skills_set(
     Ok(())
 }
 
-/// Saves which skills of each library the assistant chat whose folder is named `chat` gets, in
-/// its folder and its threads'.
-#[tauri::command]
-pub async fn chat_skills_set(
-    session: FleetState<'_>,
-    chat: String,
-    picks: BTreeMap<String, Pick>,
-) -> Result<()> {
-    let desk = desk(&session).await?;
-    set_picks(&desk, picks, &chat, |library| &mut library.chats).await
-}
-
 /// Writes each library whose pick for `place`, in the map `of` gives, is not the one in `picks`.
 async fn set_picks(
     desk: &Desk,

@@ -1,6 +1,6 @@
-//! Desktop live voice mode: a full-duplex speech session with OpenAI Realtime. The window
-//! streams microphone PCM in and plays agent PCM out; the model reaches Beep only through
-//! three assistant tools the window runs. Keys stay in this process.
+//! Desktop live voice mode: a full-duplex speech session with OpenAI Realtime, Gemini Live
+//! or ElevenLabs. The window streams microphone PCM in and plays agent PCM out; the model
+//! reaches Beep through direct mesh tools. Keys stay in this process.
 
 use crate::store::lock;
 use crate::{
@@ -49,10 +49,7 @@ pub(crate) fn window_built() {
 
 const VOICE_INSTRUCTIONS: &str = "You are the voice of Beep, a tool for running coding agents across the user's machines and projects. Speak in short, plain sentences. Never read out code, paths, markdown or lists longer than three items.
 You know nothing about the user's machines, projects, sessions, PRs or issues yourself. Always look them up with your Beep tools before answering, and never invent results.
-Use list_machines, list_projects, list_sessions, read_session, list_project_threads, send_to_session and answer_session directly for querying status, reading transcripts, checking PRs or issues, messaging a session or answering a session's question.
-Use ask_assistant only for heavier or multi-step work like starting new agents, editing code, running commands, syncing repositories or broad investigations. Say briefly what you are doing first, like \"Let me check.\"
-When ask_assistant returns a question from the assistant, ask the user, then send their answer with answer_assistant.
-If the user says stop or cancel while the assistant works, call cancel_assistant.";
+Use list_machines, list_projects, list_sessions, read_session, list_project_threads, send_to_session and answer_session directly for querying status, reading transcripts, checking PRs or issues, messaging a session or answering a session's question. Say briefly what you are doing first, like \"Let me check.\"";
 
 /// How a session starts for one provider, from the saved settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -898,44 +895,6 @@ pub(crate) fn voice_tools() -> Vec<VoiceTool> {
                     },
                 },
                 "required": ["session", "answer"],
-            }),
-        },
-        VoiceTool {
-            name: "ask_assistant".to_owned(),
-            description: "Send a heavier or multi-step request to the Beep assistant (starting new agents, editing code, running commands, syncing repos, or deep investigations)."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "request": {
-                        "type": "string",
-                        "description": "What the user asked, in their words.",
-                    },
-                },
-                "required": ["request"],
-            }),
-        },
-        VoiceTool {
-            name: "answer_assistant".to_owned(),
-            description: "Send the user's answer to a question the Beep assistant asked."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "answer": {
-                        "type": "string",
-                        "description": "What the user answered, in their words.",
-                    },
-                },
-                "required": ["answer"],
-            }),
-        },
-        VoiceTool {
-            name: "cancel_assistant".to_owned(),
-            description: "Stop the Beep assistant's current work.".to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {},
             }),
         },
     ]

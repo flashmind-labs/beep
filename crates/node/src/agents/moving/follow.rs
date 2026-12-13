@@ -97,7 +97,7 @@ pub(crate) async fn follow(
     usage: Arc<Usage>,
     catalog: Arc<Catalog>,
 ) {
-    let (Some(roots), Some(home)) = (StoreRoots::locate(), dirs::home_dir()) else {
+    let Some(roots) = StoreRoots::locate() else {
         log::warn!("not moving sessions: no home folder to find the agents' stores in");
         return;
     };
@@ -112,7 +112,6 @@ pub(crate) async fn follow(
         endpoint,
         state: Folder::new(&dir),
         roots,
-        home,
     });
     let mut updates = env.mesh.updates();
     let mut running: HashMap<SessionId, Running> = HashMap::new();

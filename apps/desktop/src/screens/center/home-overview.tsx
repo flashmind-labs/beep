@@ -18,11 +18,11 @@ import { answerNeed, openAsking } from "./needs.ts";
 import { homeSessions } from "./homesessions.ts";
 import { itemChips, newestFirst, projectsWithOpen, waitsOnYou } from "../../stores/center/openitems-state.ts";
 import { continueButton, reviewButton } from "../../parts/center/openitems.ts";
-import { loadFound } from "../../parts/project/addflow.ts";
+import { addProject, importFromPage, loadFound } from "../../parts/project/addflow.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { projectWindowProps } from "../../parts/project/projectops.ts";
 import { useOpenProjectWindows } from "../../stores/project/projectwindow.ts";
-import { HomeAssistant } from "./home-assistant.tsx";
+import { FoundSection } from "../project/outside-lists.tsx";
 import { state } from "../../stores/center/state.ts";
 import { go, openFromMain } from "../../parts/center/nav.ts";
 import { formatAgo, linkified, reason } from "../../ui/format.ts";
@@ -428,12 +428,21 @@ function ByProject({ cards, openWindows }: { cards: readonly BoardCard[]; openWi
 const ROWS_SHOWN = 5;
 
 /// Nothing to show: nothing runs, or no machine has answered yet. Before any
-/// project, the assistant and the found projects.
+/// project, offer adding a project and show the found projects.
 function Empty({ home }: { home: HomeView }) {
   const first = home.projects?.length === 0;
   useEffect(() => { if (first && !state.found) void loadFound(); }, [first]);
   const reach = machinesReach(home.machines ?? []);
   if (reach !== "reached") return <EmptyPanel text={reach === "connecting" ? "Connecting to your machines…" : "No machine is online."} />;
-  if (first) return <HomeAssistant found={state.found} />;
+  if (first) {
+    return <>
+      <PaintedEmpty>
+        <b>Add a project</b>
+        <span>Import a repository from your machines, or add one to start coding agents.</span>
+        <Button look="primary" small onClick={addProject}>Add project</Button>
+      </PaintedEmpty>
+      {!!state.found?.length && <div id="sec-found"><FoundSection rows={state.found} importing={state.importing} error={state.foundError} importOne={importFromPage} add={addProject} /></div>}
+    </>;
+  }
   return <PaintedEmpty><b>{state.home ? "Nothing running" : "Start an agent"}</b><span>{state.home ? "Start an agent on this computer, or add a machine to run it there." : "Your machines connect in the background."}</span><Button look="primary" small onClick={() => go("projects", { project: null })}>Start an agent</Button></PaintedEmpty>;
 }

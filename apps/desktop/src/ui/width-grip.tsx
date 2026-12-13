@@ -19,8 +19,6 @@ const STEP = 16;
 
 /// The command center's sidebar.
 export const SIDEBAR: Column = { property: "--side-w", key: "beep.sideWidth", min: 180, max: 420, initial: 300, label: "Resize the sidebar" };
-/// The Assistant page's chats.
-export const CHATS: Column = { property: "--asst-w", key: "beep.chatsWidth", min: 200, max: 560, initial: 300, label: "Resize the chats" };
 
 /// The grip on a column's right edge. It sets the column's property on the element it sits in.
 export function WidthGrip({ column, id = null }: { column: Column; id?: string | null }) {

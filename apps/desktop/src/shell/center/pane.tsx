@@ -9,15 +9,12 @@ import { pane } from "../bar/pane.ts";
 import type { CenterTarget } from "../../stores/project/projectwindow.ts";
 import { type CenterView, type ViewHead } from "../../stores/center/state.ts";
 import { currentLocation, drawTop, go } from "../../parts/center/nav.ts";
-import { shell } from "../../parts/center/window-shell.tsx";
 import { drawSide, paneOn } from "./sidebar.tsx";
 import { Button } from "../../ui/kit.tsx";
 import { ensureHome } from "../../parts/center/refresh.ts";
 import { showNotices } from "../../screens/center/notices.tsx";
 import { openSettings } from "../settings/sheet.ts";
 import { debugPrompt } from "../../stores/report/report-state.ts";
-import { AssistantList, leaveAssistantPage, syncAssistantPage } from "../../screens/agents/assistant-page.tsx";
-import { placeWindowParts } from "../../parts/center/window-root.tsx";
 
 /// Titles of the pane's views.
 const PANE_TITLES: Record<View, [string, string]> = {
@@ -29,57 +26,42 @@ const PANE_TITLES: Record<View, [string, string]> = {
   agent: ["Coding agents", "Follow it and answer it here"],
 };
 
-/// The start form's title when it starts the Home assistant.
-const ASSISTANT_TITLE: [string, string] = ["Assistant", "It works across your machines and projects"];
-
 function paneTitle(): ViewHead {
   const on = paneOn();
-  // The Assistant page keeps its header with a chat open too.
-  const [title, sub] = shell.getState().assistant ? ASSISTANT_TITLE : on.view ? PANE_TITLES[on.view] : ["Beep", ""];
+  const [title, sub] = on.view ? PANE_TITLES[on.view] : ["Beep", ""];
   // The phone hides the list's own header, so New sits in the page header there.
   if (on.view === "agents") return { title, sub, reactTools: <Button small className="ag-new-top" onClick={() => go("projects", { project: null })}>New</Button> };
-  if (on.view === "agentnew" || shell.getState().assistant) return { title, sub, reactTools: <Button small onClick={() => go("pane", "agents")}>All sessions</Button> };
+  if (on.view === "agentnew") return { title, sub, reactTools: <Button small onClick={() => go("pane", "agents")}>All sessions</Button> };
   return { title, sub };
 }
 
-let panePlaced = false;
-export function initPaneView() {
-  if (panePlaced) return;
-  panePlaced = true;
-  placeWindowParts({ assistant: <AssistantList /> });
-}
+export function initPaneView() {}
 
 /// Mounts or tears down the shared live pane when Timeline opens a session beside its column.
 export function setTimelinePane(on: boolean) {
   if (on) {
-    initPaneView();
     pane.mounted(true);
   } else {
     pane.mounted(false);
     pane.leave();
-    leaveAssistantPage();
   }
 }
 
 export const paneView: CenterView<"pane"> = {
   title: paneTitle,
   mount(_el, arg) {
-    initPaneView();
     pane.mounted(true);
     const opened = pane.open(arg);
-    if (opened && typeof opened.then === "function") return opened.then(() => { syncAssistantPage(); drawTop(); });
-    syncAssistantPage();
+    if (opened && typeof opened.then === "function") return opened.then(() => { drawTop(); });
     drawTop();
   },
   unmount() {
     pane.mounted(false);
     pane.leave();
-    leaveAssistantPage();
   },
 };
 
 changeListeners.push(() => {
-  syncAssistantPage();
   drawTop();
   drawSide();
 });
@@ -90,7 +72,7 @@ changeListeners.push(() => {
 /// Mac, when Beep may use it, with a prompt to look into Beep and file a report.
 export async function debugWithAgent(text: string) {
   const mac = await ensureMac().catch(() => null);
-  go("pane", { agentnew: { prompt: debugPrompt(text), at: mac?.enabled ? { machine: mac.id } : null, assistant: false } });
+  go("pane", { agentnew: { prompt: debugPrompt(text), at: mac?.enabled ? { machine: mac.id } : null } });
 }
 
 /// What the bar or tray asked the window to show, taken once.

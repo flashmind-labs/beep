@@ -1,6 +1,6 @@
-import { Button, EmptyPanel } from "../../ui/kit.tsx";
+import { Button } from "../../ui/kit.tsx";
 import { projectName } from "../../stores/project/projects-state.ts";
-import { Fragment, memo, useEffect, useState, type ReactNode } from "react";
+import { Fragment, memo, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { useStore } from "zustand";
 import { refreshTopicSubscriptions } from "../../ui/mesh-events.ts";
@@ -10,8 +10,7 @@ import { recordTiming } from "../../ui/tauri.ts";
 import { perfOpened, perfView, perfViewOf } from "../../ui/perf.ts";
 import type { PaneTarget } from "../bar/pane.ts";
 import { keepWindowSession, mainTarget, route, type Alone, type CenterTarget, type WindowScope } from "../../stores/project/projectwindow.ts";
-import { ensureSessions, sessions, sessionsRead } from "../../stores/agents/sessions.ts";
-import { threadsByChat } from "../../stores/agents/threads-state.ts";
+import { sessions } from "../../stores/agents/sessions.ts";
 import { shortName } from "../../stores/project/agent.ts";
 import { type Location, type ViewHead, type CenterView, type ViewName } from "../../stores/center/state.ts";
 import { drawRail, drawSide } from "./sidebar.tsx";
@@ -128,54 +127,18 @@ export function openDetachedWindow(
   }
 
   const preferred = pendingAgent ? { machine_id: pendingAgent.machine_id, id: pendingAgent.id } : saved;
-  const savedThread = alone.kind === "chat" && preferred !== null
-    && (preferred.id !== alone.session || preferred.machine_id !== alone.machine_id);
-
-  const open = (chatOnly: boolean) => {
-    const session = !chatOnly && preferred && sessions.find(row => row.machine_id === preferred.machine_id && row.id === preferred.id);
-    if (session) {
-      const page = { view: "pane" as const, arg: { agent: session } };
-      if (opensHere(page)) return goTo(page);
-    }
-    if (savedThread && !chatOnly && !session) return false;
-    if (alone.kind === "project") return go("projects", { project: alone.project });
-    const chat = sessions.find(row => row.machine_id === alone.machine_id && row.id === alone.session);
-    return !!chat && go("pane", { agent: chat });
-  };
-
-  if (!open(false)) placeWindowParts({ title: document.title, opening: <WaitingForChat open={open} savedThread={savedThread} /> });
+  const session = preferred && sessions.find(row => row.machine_id === preferred.machine_id && row.id === preferred.id);
+  if (session) {
+    const page = { view: "pane" as const, arg: { agent: session } };
+    if (opensHere(page)) return goTo(page);
+  }
+  go("projects", { project: alone.project });
 }
 
-/// The machine can reconnect before it has published its sessions.
-function WaitingForChat({ open, savedThread }: { open(chatOnly: boolean): boolean; savedThread: boolean }) {
-  const [chatOnly, setChatOnly] = useState(false);
-
-  useEffect(() => {
-    let waiting = true;
-    const check = () => { if (waiting && !currentLocation()) open(chatOnly); };
-    sessionsRead.add(check);
-    ensureSessions().then(check, () => {});
-
-    return () => {
-      waiting = false;
-      sessionsRead.delete(check);
-    };
-  }, [open, chatOnly]);
-
-  return <EmptyPanel spin text={savedThread && !chatOnly
-    ? <>Waiting for the machine to list this thread… <Button onClick={() => setChatOnly(true)}>Open parent chat</Button></>
-    : "Waiting for the machine to list this chat…"} />;
-}
-
-/// What a project's or chat's window keeps for itself; null in the main window.
+/// What a project's window keeps for itself; null in the main window.
 function windowScope(): WindowScope | null {
   const alone = windowAlone;
   if (!alone) return null;
-  if (alone.kind === "chat") {
-    const chat = sessions.find(row => row.machine_id === alone.machine_id && row.id === alone.session);
-    const threads = chat ? threadsByChat(sessions).get(chat)?.map(thread => thread.row) ?? [] : [];
-    return { kind: "chat", sessions: [{ machine_id: alone.machine_id, id: alone.session }, ...threads] };
-  }
 
   const p = (projectRows() || []).find(r => r.name === alone.project);
   return { kind: "project", project: alone.project, folders: p?.machines ?? [] };
@@ -293,11 +256,10 @@ let keptProjectBack: { key: string; node: ReactNode } | null = null;
 function drawHead() {
   const view = nav.page ? viewOf(nav.page.view) : null;
   const head: ViewHead = typeof view?.title === "function" ? view.title() : { title: view?.title ?? "Beep" };
-  const project = aloneProject(), alone = windowAlone;
+  const project = aloneProject();
   const row = projectRows()?.find(row => row.name === project);
   const label = row ? projectName(row) : project;
   if (project) document.title = label ?? project;
-  if (alone?.kind === "chat") document.title = sessions.find(row => row.machine_id === alone.machine_id && row.id === alone.session)?.title || "Assistant";
   const page = JSON.stringify([nav.page, nav.page?.view === "pane" ? S.view : null]);
   let projectBack: ReactNode = null;
   if (project) {

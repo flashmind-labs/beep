@@ -269,7 +269,6 @@ pub fn center_open_window(
 ) -> Result<()> {
     let project = match &alone {
         Alone::Project { project } => Some(project.as_str()),
-        Alone::Chat { .. } => None,
     };
     let target = target.map(|mut target| {
         enrich_target(&app, &mut target, project);

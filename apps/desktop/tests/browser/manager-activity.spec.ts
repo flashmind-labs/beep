@@ -92,8 +92,10 @@ test("a manager's turns fold to a summary line and open to an activity log with 
   await page.locator(".mrow").filter({ hasText: "Read 2 files" }).locator(".ml").click();
   await expect(page.locator(".msteps .dcoderen.tool")).toHaveCount(2);
 
-  // A file chip shows the changes; a child chip opens the child.
+  // A file chip shows the changes; unzooming returns to the log where a child chip opens the child.
   await page.locator("[data-diff]").first().click();
+  await expect(page.locator("#agright")).toBeVisible();
+  await page.keyboard.press("Shift+Escape");
   await page.locator("button[data-kid]").filter({ hasText: "Drafter" }).first().click();
 
   await head.click();

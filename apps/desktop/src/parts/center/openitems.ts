@@ -54,7 +54,7 @@ export function continueButton(item: GitItemRow, project: StartProject, machines
 /// bar to work on an issue, Reply with agent opens the start form, and Open
 /// project shows the project's issues or pull requests.
 export function itemMenu(item: GitItemRow, project: StartProject, machines: Hosts): MenuItem[] {
-  const reply = { label: "Reply with agent", on: () => go("pane", { agentnew: { ...replyStart(item, project, machines), assistant: false } }) };
+  const reply = { label: "Reply with agent", on: () => go("pane", { agentnew: replyStart(item, project, machines) }) };
   const open = { label: "Open project", on: () => go("projects", { project: project.name, tile: item.kind === "issue" ? "issues" : "prs" }) };
   if (item.kind === "pull_request") return [reply, open];
 

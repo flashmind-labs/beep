@@ -9,7 +9,7 @@ import { initConversationSwitcher } from "../../parts/session/conversation-switc
 import "../../ui/window-defaults.ts";
 import "../../ui/zoom.ts";
 import { initMobile } from "./mobile.tsx";
-import { shell, toggleSide } from "../../parts/center/window-shell.tsx";
+import { toggleSide } from "../../parts/center/window-shell.tsx";
 import { closeFocusedTab } from "../../parts/session/media.ts";
 import { isCloseKey, isZoomKey } from "../../stores/agentpane/media-state.ts";
 import { isNewKey } from "../../stores/terminals/newkey-state.ts";
@@ -27,7 +27,7 @@ import type { UsageView } from "../../stores/center/usage-state.ts";
 import { mountNotices } from "../../screens/center/notices.tsx";
 import { pairing } from "../../screens/center/pairing.tsx";
 import { windowCommand } from "../../ui/windowkeys.ts";
-import { mountVoice, orbShown } from "../../parts/voice/voice-button.tsx";
+import { mountVoice } from "../../parts/voice/voice-button.tsx";
 import { state, pagesAccount, keepPagesFile, listsChanged, sessionsChanged, sessionsDue, sessionsOf } from "../../stores/center/state.ts";
 import { draw, homeTab, jump } from "../../screens/center/home.tsx";
 import { openDetachedWindow } from "./views.tsx";
@@ -48,12 +48,11 @@ import { escUp } from "../../stores/center/escup-state.ts";
 import { runningKey } from "../../stores/agents/running-state.ts";
 import { itemScroll, setHeroCard, trackpadSwipe, withMove } from "../../ui/motion.ts";
 import { pa, projectChanged } from "../../stores/project/barstate.ts";
-import { newThreadHere } from "../../parts/session/agents.ts";
 import { AG, type AgentRow } from "../../stores/agents/agents-state.ts";
 import { debugWithAgent, initPaneView, markCenterReady, readPending, showPending } from "./pane.tsx";
 import { homeCached, refresh } from "../../parts/center/refresh.ts";
 import { openSettings, embedView, unembedView, closeSettings, openMachineSettings } from "../settings/sheet.ts";
-import { openChatSkills, openProjectSkills } from "../../screens/project/project-skills.tsx";
+import { openProjectSkills } from "../../screens/project/project-skills.tsx";
 import { followSkin, frontLayout } from "../../ui/skin.ts";
 import { guardClicks } from "../../ui/clickguard.ts";
 import { keepConnecting } from "../../parts/machines/machine-state.ts";
@@ -196,7 +195,6 @@ function onWindowKey(e: KeyboardEvent) {
     page: currentLocation()?.view ?? null,
     project: state.picked,
     alone: windowAlone !== null,
-    voice: orbShown(),
   });
   if (!command) return;
 
@@ -210,7 +208,6 @@ function onWindowKey(e: KeyboardEvent) {
   e.preventDefault();
 
   switch (command.kind) {
-    case "voice-chat": return void invoke("voice_orb_pick", { n: command.n });
     case "history": return goHistory(command.forward);
     case "close":
       if (!closeFocusedTab()) invoke("center_close_window").catch(() => window.close());
@@ -219,26 +216,19 @@ function onWindowKey(e: KeyboardEvent) {
     case "palette": return openPalette();
     case "settings": return openSettings();
     case "shortcuts": return showShortcuts();
-    // A project's or chat's window has its sessions for a sidebar: there is nothing to swap them for.
+    // A project's window has its sessions for a sidebar: there is nothing to swap them for.
     case "sidebar": return windowAlone ? undefined : toggleSide();
-    case "assistant": return void go("pane", { assistant: "new" });
     case "new-agent":
       if (currentLocation()?.view === "terminals" && isNewKey(e) && allTerms.newLikeOpen()) return;
       return newAgentHere();
   }
 }
 
-/// ⌘N: beside a chat's threads (its window, or its rail in place of the sidebar) a new thread;
-/// in a project (its page, or one of its sessions) the agent view with an empty conversation
-/// and the project's start input, focused; on Home and the Assistant page beside its chats the
-/// assistant's start form; elsewhere Projects, to pick the project to start in.
+/// ⌘N: in a project (its page, or one of its sessions) the agent view with an empty conversation
+/// and the project's start input, focused; elsewhere Projects, to pick the project to start in.
 function newAgentHere() {
-  const { side, assistant } = shell.getState();
-  if (side.rail?.kind === "chat" && !side.railHidden && newThreadHere()) return;
-  if (assistant) return void go("pane", { assistant: "new" });
   const to = projectHere();
   if (to) return void go("pane", { draft: { project: to.project, machine: to.machine } });
-  if (currentLocation()?.view === "home") return void go("pane", { assistant: "new" });
   go("projects", { project: null });
 }
 windowRequests.follow(request => {
@@ -254,7 +244,6 @@ windowRequests.follow(request => {
     case "embed": return embedView(request.name, request.root, request.arg, request.token);
     case "unembed": return unembedView(request.token);
     case "machine-settings": return openMachineSettings(request.id);
-    case "chat-skills": return openChatSkills(request.folder, request.title);
     case "open-agent": return;
     case "open-session": return void go("pane", { agent: request.agent });
     case "open-session-link": return;
@@ -286,7 +275,7 @@ async function readOpening(): Promise<Opening> {
   const pending = await readPending();
   if (!alone) return { alone, pending };
   const saved = savedWindowSession();
-  if (alone.kind === "chat" || saved || pending) await ensureSessions().catch(() => {});
+  if (saved || pending) await ensureSessions().catch(() => {});
   return { alone, pending, saved };
 }
 

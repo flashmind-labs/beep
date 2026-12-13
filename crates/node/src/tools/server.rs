@@ -3,7 +3,7 @@
 //! `remote_run` does not hold up the next call.
 
 use super::{
-    catalog::{self, ASK_USER, DEVICE, PROJECTS, READ_TRANSCRIPT, REMOTE_RUN, TEAM},
+    catalog::{self, ASK_USER, DEVICE, READ_TRANSCRIPT, REMOTE_RUN, TEAM},
     media::Media,
 };
 use crate::{
@@ -265,11 +265,8 @@ enum Route {
 }
 
 async fn call<B: Backend>(backend: &B, session: &SessionId, name: &str, args: Value) -> Called {
-    // Only the home assistant creates and imports projects and has threads,
-    // and only a reviewer hands a review in.
-    let hidden = ((name.starts_with(PROJECTS) || catalog::is_thread(name))
-        && !backend.assistant(session))
-        || (name == "submit_review" && !backend.reviewer(session));
+    // Only a reviewer hands a review in.
+    let hidden = name == "submit_review" && !backend.reviewer(session);
 
     if hidden {
         return Called::failed(format!("There is no tool {name}."));
@@ -297,11 +294,6 @@ async fn call<B: Backend>(backend: &B, session: &SessionId, name: &str, args: Va
 fn route(name: &str, args: Value) -> Option<(&str, Route)> {
     if let Some(action) = name.strip_prefix(DEVICE) {
         return Some((name, Route::Device(with_action(args, action))));
-    }
-
-    // The desktop takes the project tools as one, by their action.
-    if let Some(action) = name.strip_prefix(PROJECTS) {
-        return Some((name, Route::Node(Tool::Projects, with_action(args, action))));
     }
 
     match name {

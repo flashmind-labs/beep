@@ -1,10 +1,4 @@
-// The pure parts of a voice session: what its updates do to the view, the chats it
-// remembers and how the assistant's transcript reads as progress.
-import type { AgentPage, OpenAgent } from "../agents/agents-state.ts";
-import { isStarting } from "../agents/starting-state.ts";
-
-/// A coding-agent chat the voice talks to.
-export type SessionKey = OpenAgent;
+// The pure parts of a voice session: what its updates do to the view.
 
 export type VoiceProvider = "openai" | "gemini" | "elevenlabs";
 
@@ -30,11 +24,10 @@ export interface VoiceView {
   phase: VoicePhase;
   /// The last two lines, oldest first.
   lines: readonly VoiceLine[];
-  session: SessionKey | null;
   muted: boolean;
 }
 
-export const VOICE_IDLE: VoiceView = { phase: { kind: "idle" }, lines: [], session: null, muted: false };
+export const VOICE_IDLE: VoiceView = { phase: { kind: "idle" }, lines: [], muted: false };
 
 /// What `voice_start` answers with.
 export interface VoiceStarted { id: string; inputRate: number; outputRate: number }
@@ -53,8 +46,6 @@ export type VoiceUpdate =
   | { kind: "closed" };
 
 const MAX_LINES = 2;
-export const MAX_CHATS = 5;
-export const MAX_REPLY_CHARS = 2000;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
@@ -132,8 +123,7 @@ export function voiceReduce(view: VoiceView, update: VoiceUpdate): VoiceView {
     case "agent_text":
       return { ...view, lines: withText(view.lines, "agent", update.text, update.done) };
     case "tool_call":
-      if (update.name === "cancel_assistant") return view;
-      return { ...view, phase: { kind: "thinking", tool: update.name === "ask_assistant" || update.name === "answer_assistant" ? null : update.name } };
+      return { ...view, phase: { kind: "thinking", tool: update.name } };
     case "turn_done":
       return view.phase.kind === "speaking" ? { ...view, phase: { kind: "listening" } } : view;
     case "missing_key":
@@ -159,108 +149,7 @@ export function resetsResponse(phase: VoicePhase, update: VoiceUpdate): boolean 
   }
 }
 
-/// The assistant's current tool shown while it works, else the phase it had.
-export function withTool(view: VoiceView, tool: string | null): VoiceView {
-  return view.phase.kind === "thinking" && view.phase.tool !== tool ? { ...view, phase: { kind: "thinking", tool } } : view;
-}
-
 /// The phase after a tool call has its answer: speech follows, else it listens.
 export function afterTool(view: VoiceView): VoiceView {
   return view.phase.kind === "thinking" ? { ...view, phase: { kind: "listening" } } : view;
-}
-
-/// `key` first, the others after it in their order, at most five.
-export function rememberVoiceChat(list: readonly SessionKey[], key: SessionKey): SessionKey[] {
-  const same = (a: SessionKey, b: SessionKey) => a.machine_id === b.machine_id && a.agent === b.agent && a.session === b.session;
-  return [key, ...list.filter(other => !same(other, key))].slice(0, MAX_CHATS);
-}
-
-/// The chat a start became, when `started` (an `agent-started` payload) is for the start `key` holds.
-export function namedChat(key: SessionKey, started: { start: string; session: Pick<SessionKey, "machine_id" | "agent"> & { id: string } }): SessionKey | null {
-  if (key.session !== started.start) return null;
-  return { machine_id: started.session.machine_id, agent: started.session.agent, session: started.session.id };
-}
-
-/// The remembered chats as stored, dropping what is not one and any start the machine never named.
-export function parseVoiceChats(raw: string | null): SessionKey[] {
-  if (!raw) return [];
-  let value: unknown;
-  try { value = JSON.parse(raw); } catch { return []; }
-  if (!Array.isArray(value)) return [];
-  const chats: SessionKey[] = [];
-
-  for (const item of value) {
-    if (isRecord(item) && typeof item.machine_id === "string" && typeof item.agent === "string" && typeof item.session === "string" && !isStarting(item.session)) {
-      chats.push({ machine_id: item.machine_id, agent: item.agent, session: item.session });
-    }
-  }
-
-  return chats.slice(0, MAX_CHATS);
-}
-
-/// What the assistant's chat is doing, for a tool call waiting on it.
-export type AssistantProgress =
-  | { kind: "working"; tool: string | null }
-  | { kind: "question"; text: string }
-  | { kind: "done"; reply: string };
-
-const ACTIVE = new Set<string | undefined>(["asking", "working", "running", "starting"]);
-
-/// Reads the assistant's page for a request sent when it held `baseline` entries
-/// (`earlier + entries.length`). `sawActive` is whether the chat has been seen at work since,
-/// and `staleQuestion` the id of the question that was open at the send. A question or an error
-/// counts only once the request shows in the page (its user entry past the baseline, or the chat
-/// at work), so what the page held before it cannot answer it. Null until then.
-export function assistantProgress(page: AgentPage, baseline: number, sawActive: boolean, staleQuestion: number | null = null): AssistantProgress | null {
-  const { session } = page;
-  const total = page.earlier + page.entries.length;
-  const fresh = page.entries.slice(Math.max(0, baseline - page.earlier));
-  const lastUser = fresh.findLastIndex(entry => entry.kind === "user");
-  const seen = lastUser >= 0 || sawActive;
-
-  if (session.question) {
-    const fresher = staleQuestion !== null && session.question.id !== staleQuestion;
-    return session.question.id !== staleQuestion && (seen || fresher) ? { kind: "question", text: session.question.text } : null;
-  }
-
-  if (ACTIVE.has(session.status)) {
-    const tool = fresh.findLast(entry => entry.kind === "tool")?.tool?.name ?? session.doing ?? null;
-    return { kind: "working", tool };
-  }
-
-  const reply = replyAfter(lastUser < 0 ? fresh : fresh.slice(lastUser + 1));
-  if (reply) return { kind: "done", reply };
-  if (page.error && seen) return { kind: "done", reply: page.error };
-  if (session.status === "ended" || (sawActive && total > baseline)) return { kind: "done", reply: "" };
-
-  return null;
-}
-
-/// The assistant's closing words: the agent entries after its last tool or thought.
-function replyAfter(entries: readonly { kind: string; text: string }[]): string {
-  const last = entries.findLastIndex(entry => entry.kind !== "agent");
-  const words = entries.slice(last + 1).filter(entry => entry.kind === "agent").map(entry => entry.text.trim()).filter(Boolean);
-  return words.join("\n");
-}
-
-/// The words the model hears for a finished request.
-export function replyText(progress: AssistantProgress): string {
-  if (progress.kind === "question") return `Question from the assistant: ${progress.text.trim()}`;
-  if (progress.kind === "done") return progress.reply.trim().slice(0, MAX_REPLY_CHARS) || "The assistant finished without a reply.";
-  return STILL_WORKING;
-}
-
-export const STILL_WORKING = "The assistant is still working. Ask again for the result.";
-export const CANCELLED = "Cancelled.";
-
-/// The request or answer text of a tool call's arguments, or null when it has none.
-export function toolText(args: unknown, field: "request" | "answer"): string | null {
-  if (!isRecord(args)) return null;
-  const value = args[field];
-  return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-
-/// Whether `n` is the number of one of the five recent chats, as a switch asks for it.
-export function isVoiceChat(n: unknown): n is 1 | 2 | 3 | 4 | 5 {
-  return n === 1 || n === 2 || n === 3 || n === 4 || n === 5;
 }

@@ -6,8 +6,8 @@ use crate::{Key, MeshError};
 use beep_proto::node::{
     harness::HarnessConfig,
     mesh_state::{
-        AssistantSettings, DictationSettings, DockerSettings, EditorSettings, SavedVersion,
-        SkillSync, StateValue, ToolUpdateSettings, VoiceSettings,
+        DictationSettings, DockerSettings, EditorSettings, SavedVersion, SkillSync, StateValue,
+        ToolUpdateSettings, VoiceSettings,
     },
 };
 use beep_proto::{FlshSettings, settings::Settings};
@@ -158,7 +158,6 @@ pub fn settings(mesh: &Mesh) -> Settings {
         docker: read::<DockerSettings>(mesh, &Key::Docker).unwrap_or_default(),
         tool_updates: read::<ToolUpdateSettings>(mesh, &Key::ToolUpdates).unwrap_or_default(),
         editor: read::<EditorSettings>(mesh, &Key::Editor).unwrap_or_default(),
-        assistant: read::<AssistantSettings>(mesh, &Key::Assistant).unwrap_or_default(),
         dictation: read::<DictationSettings>(mesh, &Key::Dictation).unwrap_or_default(),
         voice: read::<VoiceSettings>(mesh, &Key::Voice).unwrap_or_default(),
         instructions: versions

@@ -19,11 +19,6 @@ body.cbody.mobile
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Home"
-          button.cc-si [aria-label="Assistant" title="Assistant" type="button"]
-            span.sidebar-icon style(display)
-              svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Assistant"
-            kbd [data-key="⌘L"]
           button.cc-si [aria-label="Terminals" title="Terminals" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
@@ -118,31 +113,31 @@ body.cbody.mobile
                 kbd "⌘⇧A"
             div.dagscroll
               div.dlist.top [aria-label="Coding agents" role="listbox"]
-                button.dchat [aria-selected="true" data-agi="0" role="option"]
+                button.dchat [aria-selected="true" data-agi="0" draggable="true" role="option"]
                   span.claude.dapp.dcoderav.mark
                     svg [aria-hidden="true" viewBox="0 0 24 24"]
                   span.t
                     span "Asks a question"
                     small "example/widget · login-redirect · build-box"
                   span.ask.dstate "Needs you"
-                button.dchat [aria-selected="false" data-agi="1" role="option"]
+                button.dchat [aria-selected="false" data-agi="1" draggable="true" role="option"]
                   span.codex.dapp.dcoderav.mark
                     svg [aria-hidden="true" viewBox="0 0 24 24"]
                   span.t
                     span "Finished turn"
                     small "project · build-box"
                   span.w "Idle"
-                button.dchat [aria-selected="false" data-agi="2" role="option"]
+                button.dchat [aria-selected="false" data-agi="2" draggable="true" role="option"]
                   span.codex.dapp.dcoderav.mark
                     svg [aria-hidden="true" viewBox="0 0 24 24"]
                   span.t
                     span "Still running"
                     small "project · build-box"
                   span.run [title="cargo test -p beep-node --workspace --all-features -- --nocapture --test-threads 8 2>&1 | tail -40"]
-                    span.drun style(--mx-t)
+                    span.drun
                       svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
                     span.tx "cargo test -p beep-node --workspace --all-features -- --nocapture --test-threads 8 2>&1 | tail -40"
-                button.dchat [aria-selected="false" data-agi="3" role="option"]
+                button.dchat [aria-selected="false" data-agi="3" draggable="true" role="option"]
                   span.codex.dapp.dcoderav.mark
                     svg [aria-hidden="true" viewBox="0 0 24 24"]
                   span.t

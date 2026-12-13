@@ -4,7 +4,6 @@
 
 mod alpn;
 mod dial;
-mod files;
 mod follow;
 mod json;
 mod progress;
@@ -41,10 +40,7 @@ use anyhow::{Context, Result};
 use beep_proto::SessionId;
 use iroh::Endpoint;
 use saved::Folder;
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
 use store::StoreRoots;
 
 /// What the moves of this node share.
@@ -58,8 +54,6 @@ struct Env {
     endpoint: Endpoint,
     state: Folder,
     roots: StoreRoots,
-    /// This machine's home folder, which holds its chats.
-    home: PathBuf,
 }
 
 /// Copies Claude session `id`'s transcript, kept for the folder `old`, to

@@ -1,5 +1,4 @@
 use super::*;
-use crate::store::window_label::hex;
 use beep_proto::watched;
 
 fn project(name: &str) -> Alone {
@@ -10,12 +9,7 @@ fn project(name: &str) -> Alone {
 
 #[test]
 fn a_window_label_reads_back_as_what_it_shows() {
-    let chat = Alone::Chat {
-        machine_id: "build-box".into(),
-        session: "chat-one".into(),
-    };
-
-    for alone in [project("site"), project("docs/API ü"), chat] {
+    for alone in [project("site"), project("docs/API ü")] {
         let label = alone.label();
         assert!(
             label
@@ -30,7 +24,6 @@ fn a_window_label_reads_back_as_what_it_shows() {
     assert_eq!(Alone::of("project-"), None);
     assert_eq!(Alone::of("project-abc"), None);
     assert_eq!(Alone::of("project-zz"), None);
-    assert_eq!(Alone::of(&format!("chat-{}", hex("no-session"))), None);
 }
 
 #[test]
@@ -41,14 +34,10 @@ fn a_project_open_in_a_window_is_focused() {
 }
 
 #[test]
-fn a_new_window_steps_past_the_other_project_and_chat_windows() {
+fn a_new_window_steps_past_the_other_project_windows() {
     let docs = project("docs").label();
-    let chat = Alone::Chat {
-        machine_id: "build-box".into(),
-        session: "chat-one".into(),
-    }
-    .label();
-    let open = [LABEL, docs.as_str(), "research-1", chat.as_str()];
+    let app = project("app").label();
+    let open = [LABEL, docs.as_str(), "research-1", app.as_str()];
     assert_eq!(
         pick(&project("site"), open),
         Pick::Open {
@@ -62,26 +51,16 @@ fn a_new_window_steps_past_the_other_project_and_chat_windows() {
 fn open_detached_windows_leave_out_the_main_bar_and_closing_window() {
     let docs = project("docs").label();
     let site = project("site").label();
-    let chat = Alone::Chat {
-        machine_id: "build-box".into(),
-        session: "chat-one".into(),
-    };
-    let chat_label = chat.label();
-    let open = [
-        LABEL,
-        "bar",
-        site.as_str(),
-        chat_label.as_str(),
-        docs.as_str(),
-    ];
+    let app = project("app").label();
+    let open = [LABEL, "bar", site.as_str(), app.as_str(), docs.as_str()];
 
     assert_eq!(
         alone_windows(open, None),
-        vec![chat.clone(), project("docs"), project("site")]
+        vec![project("app"), project("docs"), project("site")]
     );
     assert_eq!(
         alone_windows(open, Some(docs.as_str())),
-        vec![chat, project("site")]
+        vec![project("app"), project("site")]
     );
 }
 

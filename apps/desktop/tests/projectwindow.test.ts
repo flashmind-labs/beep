@@ -34,7 +34,7 @@ test("a project window keeps its project and what opens from it", () => {
   assert.equal(route(scope, { view: "pane", arg: { agent: agent("build-box", "/srv/site") } }), "here");
   assert.equal(route(scope, { view: "pane", arg: { agent: agent("build-box", "/srv/site/.worktrees/fix") } }), "here");
   assert.equal(route(scope, { view: "pane", arg: { agent: agent("build-box", "/srv/worktrees/site-fix", "/srv/site") } }), "here");
-  assert.equal(route(scope, { view: "pane", arg: { agentnew: { prompt: "", assistant: false } } }), "here");
+  assert.equal(route(scope, { view: "pane", arg: { agentnew: { prompt: "" } } }), "here");
   assert.equal(route(scope, { view: "pane", arg: { draft: { project: "org/site", machine: null } } }), "here");
   assert.equal(route(scope, { view: "pane", arg: { draft: { project: "org/other", machine: null } } }), "main");
 });
@@ -163,12 +163,10 @@ test("open project windows mark items in other windows and leave their own windo
   const open: Alone[] = [
     { kind: "project", project: "org/site" },
     { kind: "project", project: "org/docs" },
-    { kind: "chat", machine_id: "build-box", session: "c1" },
   ];
 
   assert.deepEqual([...otherProjectWindows(open, null)], ["org/site", "org/docs"]);
   assert.deepEqual([...otherProjectWindows(open, { kind: "project", project: "org/site" })], ["org/docs"]);
-  assert.deepEqual([...otherProjectWindows(open, { kind: "chat", machine_id: "build-box", session: "c1" })], ["org/site", "org/docs"]);
 
   setCurrentWindowAlone(null);
   setOpenWindows(open);
@@ -177,7 +175,7 @@ test("open project windows mark items in other windows and leave their own windo
   assert.equal(first.has("org/other"), false);
 
   // An unchanged project set keeps its Set identity so subscribed rows skip re-rendering.
-  setOpenWindows([...open, { kind: "chat", machine_id: "build-box", session: "c2" }]);
+  setOpenWindows([...open]);
   assert.equal(openWindowsStore.getState().projects, first);
 
   setCurrentWindowAlone({ kind: "project", project: "org/site" });

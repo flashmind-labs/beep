@@ -5,7 +5,7 @@ import { AG, ensureAgentHosts, type AgentHost } from "../src/stores/agents/agent
 
 const host: AgentHost = {
   machine_id: "box", machine_name: "Build box", agents: ["codex"], workspace: "/srv/project",
-  home: null, capabilities: [], assistant: false, moves_chats: false, moves_agy: false,
+  home: null, capabilities: [], assistant: false, moves_agy: false,
 };
 const reads = () => calls.filter(call => call.cmd === "agent_hosts").length;
 

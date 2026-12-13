@@ -1,7 +1,6 @@
 /* The bar. Colors, corners, type and label style come from the skin (skins.css). */
 @import url("skins.css");
 @property --side-w { syntax: "<length>"; inherits: false; initial-value: 300px }
-@property --asst-w { syntax: "<length>"; inherits: false; initial-value: 300px }
 @property --dv-tree-width { syntax: "<length>"; inherits: false; initial-value: 250px }
 @property --drag-size { syntax: "*"; inherits: false }
 * { box-sizing: border-box }

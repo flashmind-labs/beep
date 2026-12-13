@@ -1,5 +1,5 @@
 import { AG } from "../../stores/agents/agents-state.ts";
-import { openScreen, windowAlone } from "../center/nav.ts";
+import { windowAlone } from "../center/nav.ts";
 import { onPhone, WINDOWS } from "../../ui/platform.ts";
 // agents/: coding agents in the bar: the start form, the picker, one
 // session's log and messages, and every session. Entry: this file.
@@ -7,8 +7,6 @@ import { onPhone, WINDOWS } from "../../ui/platform.ts";
 // answer it: `agentnew` is the start form, `agent` one session, `agents`
 // every session. They run in the bar and in the window's pane alike. This
 // file holds their keys; the Every session list is in agents-list.ts.
-import { chatOf } from "../../stores/agents/threads-state.ts";
-import { sessions } from "../../stores/agents/sessions.ts";
 import { newTerminal, newTerminalLike, showPaneTab } from "./media.ts";
 import { leavePane } from "./pane-tabs.ts";
 import { PANE, S } from "../../stores/bar/core.ts";
@@ -23,7 +21,7 @@ import { pageDirection } from "./logkeys-state.ts";
 import { toggleModelPicker } from "./modelpill.tsx";
 import { interruptAgent, answerFirst } from "./messages.ts";
 import { cycleMode } from "./modepill.tsx";
-import { openChatWindow, openProjectWindow } from "../project/projectops.ts";
+import { openProjectWindow } from "../project/projectops.ts";
 import { sessionProject } from "../project/sessionproject.ts";
 import { placeOf } from "../../stores/agents/place.ts";
 import { agentMessage, sessionBody, shownMessage } from "../../stores/agents/session-frame-state.ts";
@@ -122,27 +120,9 @@ function detachConversationHere(repeat: boolean) {
   const s = AG.page?.session;
   if (!s) return false;
 
-  const chat = chatOf(sessions, s);
-  if (chat?.assistant) {
-    if (!repeat) {
-      const thread = s.machine_id !== chat.machine_id || s.id !== chat.id ? s : undefined;
-      openChatWindow(chat, thread);
-    }
-    return true;
-  }
-
   const place = s.place ?? placeOf(s);
   const project = sessionProject({ ...s, main: place?.main })?.name ?? null;
   if (!project) return false;
   if (!repeat) openProjectWindow(project, place ? { ...s, place } : s);
-  return true;
-}
-
-/// ⌘N beside a chat's threads: a new thread of the chat, asked for in the chat's field. False
-/// elsewhere, and for a chat that ended.
-export function newThreadHere() {
-  const s = AG.draft ? null : AG.page?.session, chat = s ? chatOf(sessions, s) : null;
-  if (!chat?.assistant || chat.status === "ended") return false;
-  openScreen({ screen: "newthread", chat });
   return true;
 }

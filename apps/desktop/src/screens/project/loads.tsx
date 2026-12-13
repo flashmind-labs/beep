@@ -245,7 +245,7 @@ export function missingMachine(p: Project, m: WhereRow) {
 /// Actions shared by a checkout's machine header and table row.
 export function checkoutItems(p: Project, m: WhereRow, path: string): MenuItem[] {
   return [
-    { label: "Start an agent here", on: () => go("pane", { agentnew: { prompt: "", at: { machine: m.id, cwd: path, places: projectPlaces(p), project: p.name }, assistant: false } }) },
+    { label: "Start an agent here", on: () => go("pane", { agentnew: { prompt: "", at: { machine: m.id, cwd: path, places: projectPlaces(p), project: p.name } } }) },
     ...(m.mac ? [{ label: "Open in Finder", on: () => void invoke("open_folder", { path }).catch(e => console.warn("open folder:", e)) }] : []),
     { label: "Copy path", on: () => void copy(path) },
   ];

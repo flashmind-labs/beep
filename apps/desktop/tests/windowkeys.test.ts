@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { windowCommand, type WindowKeyContext } from "../src/ui/windowkeys.ts";
 
-const at: WindowKeyContext = { page: "home", project: null, alone: false, voice: false };
+const at: WindowKeyContext = { page: "home", project: null, alone: false };
 const key = (key: string, extra: Partial<KeyboardEvent> = {}) => ({ key, ctrlKey: false, metaKey: true, shiftKey: false, altKey: false, defaultPrevented: false, ...extra });
 
 test("window history and closing retain priority and modifier behavior", () => {
@@ -41,10 +41,4 @@ test("app modifier and permissive matching remain platform-specific", () => {
   assert.deepEqual(windowCommand(key("k", { metaKey: false, ctrlKey: true }), at, true), { kind: "palette" });
   assert.deepEqual(windowCommand(key("K", { altKey: true, shiftKey: true }), at, false), { kind: "palette" });
   assert.deepEqual(windowCommand(key("k", { defaultPrevented: true }), at, false), { kind: "palette" });
-});
-
-test("the voice overlay takes the number keys only while it shows", () => {
-  assert.equal(windowCommand(key("2"), at, false), null);
-  assert.deepEqual(windowCommand(key("2"), { ...at, voice: true }, false), { kind: "voice-chat", n: 2 });
-  assert.equal(windowCommand(key("6"), { ...at, voice: true }, false), null);
 });

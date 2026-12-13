@@ -5,7 +5,7 @@ use crate::{
     link::restart::{self, Reopen},
 };
 use beep_proto::ModelId;
-use beep_proto::node::agent::{EntryKind, ExternalSession, ParentLink};
+use beep_proto::node::agent::{EntryKind, ExternalSession};
 use beep_proto::watched;
 use std::time::Duration;
 use std::{path::Path, sync::Arc};
@@ -902,90 +902,6 @@ async fn a_reopened_session_keeps_its_title_when_the_agent_titles_a_prompt() {
         Some("explain lifetimes")
     );
     after.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_saved_assistant_chat_still_names_its_folder_to_delete() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let agents = Agents::new(Parts {
-        kinds: vec![adapter(&dir.path().join("log"))],
-        ..Parts::default()
-    });
-    let kept = |id: &str, assistant: bool, parent: Option<ParentLink>| SavedSession {
-        info: SessionInfo {
-            id: id.into(),
-            agent: "fake".into(),
-            cwd: format!("/home/user/.beep/assistant/{id}"),
-            assistant,
-            parent,
-            ..SessionInfo::default()
-        },
-        effort: None,
-        fast: None,
-        account: None,
-        named: false,
-    };
-    let link = ParentLink {
-        machine: None,
-        session: "main-1".into(),
-        key: "main-1".into(),
-        root_machine: None,
-        root: "main-1".into(),
-        depth: 1,
-        others: 0,
-        agent: "fake".into(),
-        mode: None,
-        background: false,
-    };
-    agents.reopen.keep_saved(vec![
-        kept("main-1", true, None),
-        kept("thread-1", true, Some(link)),
-        kept("plain-1", false, None),
-    ]);
-
-    // Only the main chat of an assistant conversation takes its folder with it.
-    assert_eq!(
-        agents.delete.conversation_of(&SessionId::from("main-1")),
-        Some(std::path::PathBuf::from(
-            "/home/user/.beep/assistant/main-1"
-        ))
-    );
-    assert_eq!(
-        agents.delete.conversation_of(&SessionId::from("thread-1")),
-        None
-    );
-    assert_eq!(
-        agents.delete.conversation_of(&SessionId::from("plain-1")),
-        None
-    );
-
-    // A chat started in another's folder shares it: neither takes it while
-    // the other is there, and the last of them does.
-    let mut guest = kept("main-2", true, None);
-    guest.info.cwd = "/home/user/.beep/assistant/main-1".into();
-    agents
-        .reopen
-        .keep_saved(vec![kept("main-1", true, None), guest]);
-    assert_eq!(
-        agents.delete.conversation_of(&SessionId::from("main-1")),
-        None
-    );
-    assert_eq!(
-        agents.delete.conversation_of(&SessionId::from("main-2")),
-        None
-    );
-    agents.reopen.forget_saved(&SessionId::from("main-2"));
-    assert_eq!(
-        agents.delete.conversation_of(&SessionId::from("main-1")),
-        Some(std::path::PathBuf::from(
-            "/home/user/.beep/assistant/main-1"
-        ))
-    );
-    assert_eq!(
-        agents.delete.conversation_of(&SessionId::from("gone-1")),
-        None
-    );
-    agents.shutdown().await;
 }
 
 #[tokio::test]

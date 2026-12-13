@@ -12,17 +12,12 @@ pub(super) const REMOTE_RUN: &str = "remote_run";
 /// What every device tool's name starts with, before its action. This node
 /// answers them over `device/1`.
 pub(super) const DEVICE: &str = "device_";
-/// What every tool of the home assistant's projects starts with, before its
-/// action. A desktop answers them, as `Tool::Projects` with the action in
-/// the arguments.
-pub(super) const PROJECTS: &str = "projects_";
 /// The tools of sessions in a team project.
 pub(super) const TEAM: [&str; 2] = ["team", "team_ask"];
 /// The tool that has an agent's changes reviewed.
 const REVIEW: &str = "review";
 const JOB_ID: &str = "The job id remote_run gave";
 const AGENT_ID: &str = "The id start_agent or list_agents gave";
-const THREAD_ID: &str = "A thread's id";
 
 /// The tools that reach other machines, left out while there are none.
 const ELSEWHERE: [&str; 5] = [
@@ -31,16 +26,6 @@ const ELSEWHERE: [&str; 5] = [
     "remote_run_cancel",
     "sync_project",
     "send_files",
-];
-
-/// The home assistant's thread tools, each with the agent tool it calls:
-/// a thread is an agent of the chat's own.
-const THREADS: [(&str, &str); 5] = [
-    ("start_thread", "start_agent"),
-    ("thread_status", "agent_status"),
-    ("send_to_thread", "send_to_agent"),
-    ("stop_thread", "stop_agent"),
-    ("list_threads", "list_agents"),
 ];
 
 macro_rules! spec {
@@ -52,28 +37,19 @@ macro_rules! spec {
     };
 }
 
-/// Whether `name` is one of the home assistant's thread tools.
-pub(super) fn is_thread(name: &str) -> bool {
-    THREADS.iter().any(|(thread, _)| *thread == name)
-}
-
 /// The name `tools/1` knows a tool by, where it differs from the MCP name.
 pub(super) fn wire(name: &str) -> &str {
     match name {
         "remote_run_status" => "job_status",
         "remote_run_cancel" => "cancel",
         "beep_report" => "file_report",
-        _ => THREADS
-            .iter()
-            .find(|(thread, _)| *thread == name)
-            .map_or(name, |(_, agent)| agent),
+        _ => name,
     }
 }
 
 /// Every tool, in the order agents see them. A reviewer gets
 /// `submit_review` in place of `review`; without other machines, the tools
-/// in `ELSEWHERE` are left out. Only the home assistant gets the project
-/// tools, and it has no changes to `review`.
+/// in `ELSEWHERE` are left out. A project manager has no changes to `review`.
 pub(super) fn tools(reviewer: bool, alone: bool, assistant: bool) -> Value {
     let mut tools = vec![
         spec! { "list_machines", Read("List machines"), [], {},
@@ -157,8 +133,6 @@ pub(super) fn tools(reviewer: bool, alone: bool, assistant: bool) -> Value {
 
     if assistant {
         tools.retain(|tool| tool["name"] != REVIEW);
-        tools.extend(threads());
-        tools.extend(projects());
     }
 
     tools
@@ -176,8 +150,8 @@ pub(super) fn validate(name: &str, args: &Value) -> Result<(), String> {
         LazyLock::new(|| {
             let mut validators = HashMap::new();
 
-            for (reviewer, assistant) in [(false, false), (true, false), (false, true)] {
-                let listed = tools(reviewer, false, assistant);
+            for reviewer in [false, true] {
+                let listed = tools(reviewer, false, false);
                 let listed = listed.as_array().ok_or("Invalid tool catalog")?;
                 for tool in listed.iter().chain(&team()) {
                     let name = tool["name"].as_str().ok_or("Tool has no name")?;
@@ -264,30 +238,6 @@ fn device_tool(
     )
 }
 
-/// The home assistant's thread tools (`THREADS`): the agent tools, for an
-/// agent that is part of its chat, so nothing says where it runs.
-fn threads() -> Vec<Value> {
-    vec![
-        spec! { "start_thread", Act("Start a thread"), ["title", "prompt"], {
-            "title": Raw(json!({ "type": "string", "pattern": "\\S", "description": "Its name, which the user sees" })),
-            "prompt": Str,
-            "harness": Desc("Default the persona's or yours"),
-            "model": Desc("From harness_info; default: yours on same harness"),
-            "persona": Str,
-        }, "Start a thread of this chat: an agent on this machine, in a subfolder of the \
-            chat's folder, which the user sees under the chat and can open. prompt is its only \
-            context: begin it with what the chat established. It may run as a persona \
-            from the chat's Agents tab. Returns its id; its replies come to you." },
-        spec! { "thread_status", Read("Check a thread"), ["id"], { "id": Desc(THREAD_ID) }, "The state of a thread." },
-        spec! { "send_to_thread", Act("Message a thread"), ["id", "text"], {
-            "id": Desc(THREAD_ID), "text": Str,
-        }, "Message a thread. 5 at most until the user writes." },
-        spec! { "stop_thread", Act("End a thread"), ["id"], { "id": Desc(THREAD_ID) },
-        "End a thread. It stays in the user's list." },
-        spec! { "list_threads", Read("List threads"), [], {}, "This chat's threads." },
-    ]
-}
-
 /// The team tools, which only sessions in a team project get.
 pub(super) fn team() -> Vec<Value> {
     vec![
@@ -301,32 +251,6 @@ pub(super) fn team() -> Vec<Value> {
         }, "Ask a teammate's agent (to: a card id from team) or a teammate (to: their login), \
             at most 10 asks an hour. Returns once sent; the answer arrives in this session. To \
             answer an ask, give its id as reply_to, once, and no to: it goes to whoever asked." },
-    ]
-}
-
-/// The home assistant's project tools, which the Beep desktop answers.
-fn projects() -> Vec<Value> {
-    let machines = || StrList(None, None);
-    let repo = schema(
-        props(&[("host", Str), ("owner", Str), ("private", Bool)]),
-        &["host", "owner"],
-    );
-
-    vec![
-        spec! { &format!("{PROJECTS}hosts"), Read("List Git hosts"), [], {},
-        "The Git hosts and owners projects_create can make a repository on." },
-        spec! { &format!("{PROJECTS}create"), OpenAct("Create a project"), ["name", "machines"], {
-            "name": Str, "machines": machines(), "folder": Str, "repository": Raw(repo),
-        }, "Make a project on machines, in folder or the default one, with a new repository on \
-            a host and owner from projects_hosts (private unless said)." },
-        spec! { &format!("{PROJECTS}clone"), OpenAct("Clone a project"), ["url", "machines"], {
-            "url": Str, "machines": machines(), "name": Str, "folder": Str,
-        }, "Clone a repository url as a project on machines, optionally named and in folder." },
-        spec! { &format!("{PROJECTS}found"), Read("Find projects"), [], { "machines": machines() },
-        "Checkouts on the machines (or those named) that are no project yet." },
-        spec! { &format!("{PROJECTS}import"), OpenAct("Import projects"), ["projects"], {
-            "projects": StrList(Some(1), None), "machines": machines(),
-        }, "Make projects of checkouts projects_found gave, by name, optionally only on machines." },
     ]
 }
 
