@@ -747,39 +747,24 @@ body:not(.mobile) .pm-kid { display: inline-flex; align-items: center; gap: 5px;
 body:not(.mobile) .pm-tag { display: inline-block; margin-left: 6px; padding: 0 4px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 3px; font: 10px var(--mono); color: var(--accent); vertical-align: 1px }
 @media (hover: hover) and (pointer: fine) { body:not(.mobile) .pm-kid:hover { background: var(--ctl-fill-hi); color: var(--fg) } }
 
-/* A manager's activity log: one line per outcome, a rail in the margin for each agent. */
-body:not(.mobile) .mrow, body:not(.mobile) .mphase { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 8px; font-size: 12.5px; line-height: 1.45; border-radius: var(--radius-sm) }
+/* A manager's activity log: one line per outcome. */
+body:not(.mobile) .mrow, body:not(.mobile) .mphase { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; font-size: 12.5px; line-height: 1.45; border-radius: var(--radius-sm) }
 body:not(.mobile) .mrow.new { animation: mrow-in var(--dur-move) var(--ease-out) }
-/* The turn puts --mgap between its rows. A row takes half of it back on each side and pads itself with it, and its margin cell reaches over that padding, so a rail runs unbroken from row to row. */
-body:not(.mobile) :is(.mrow, .mphase, .mgut) { --mgap: 12px; margin-block: calc(var(--mgap) / -2) }
-:root[data-skin="studio"] body:not(.mobile) :is(.mrow, .mphase, .mgut) { --mgap: 18px }
-body:not(.mobile) .mrow { --pt: calc(var(--mgap) / 2); --pb: calc(var(--mgap) / 2); padding: var(--pt) 0 var(--pb) }
-body:not(.mobile) .mphase { --pt: calc(var(--mgap) / 2 + 8px); --pb: calc(var(--mgap) / 2 - 3px); padding: var(--pt) 0 var(--pb); font: 11px var(--mono); font-variant: small-caps; letter-spacing: .04em; color: var(--dim) }
-body:not(.mobile) .mphase:not(:has(.mt)) { --pt: 0px; --pb: 0px; min-height: var(--mgap) }
-body:not(.mobile) .mgut { --pt: calc(var(--mgap) / 2); padding-block: var(--pt) }
+/* The turn puts --mgap between its rows; a row takes it back and pads itself with it, so its hover fill covers the gap. */
+body:not(.mobile) :is(.mrow, .mphase) { --mgap: 12px; margin-block: calc(var(--mgap) / -2) }
+:root[data-skin="studio"] body:not(.mobile) :is(.mrow, .mphase) { --mgap: 18px }
+body:not(.mobile) .mrow { padding-block: calc(var(--mgap) / 2) }
+body:not(.mobile) .mphase { padding: calc(var(--mgap) / 2 + 8px) 0 calc(var(--mgap) / 2 - 3px); font: 11px var(--mono); font-variant: small-caps; letter-spacing: .04em; color: var(--dim) }
+body:not(.mobile) .mphase:not(:has(.mt)) { padding: 0; min-height: var(--mgap) }
 @keyframes mrow-in { from { opacity: 0; transform: translateY(4px) } }
-/* --c is the middle of a line's first line of text, where its dot sits. */
-body:not(.mobile) .mrails { --c: calc(var(--pt, 0px) + 9px); position: relative; align-self: stretch; flex: none; margin-block: calc(var(--pt, 0px) * -1) calc(var(--pb, var(--pt, 0px)) * -1) }
-body:not(.mobile) .mrails .rl { position: absolute; top: 0; bottom: 0; width: 1.5px; color: var(--lc, var(--accent)) }
-body:not(.mobile) .c0 { --lc: var(--accent) } body:not(.mobile) .c1 { --lc: var(--warn) } body:not(.mobile) .c2 { --lc: var(--link) } body:not(.mobile) .c3 { --lc: var(--ok) } body:not(.mobile) .c4 { --lc: var(--hot, var(--warn)) } body:not(.mobile) .c5 { --lc: color-mix(in srgb, var(--accent) 50%, var(--fg)) }
-body:not(.mobile) .rl::before, body:not(.mobile) .rl::after { content: ""; position: absolute; left: 0; width: 100%; background: currentColor }
-body:not(.mobile) .rl.top::before { top: 0; height: calc(var(--c) + 1px) }
-body:not(.mobile) .rl.bot::after { top: calc(var(--c) - 1px); bottom: 0 }
-body:not(.mobile) .rl s { position: absolute; box-sizing: border-box; height: 10px; border: solid currentColor }
-body:not(.mobile) .rl.fork s { top: calc(var(--c) - .75px); border-width: 1.5px 1.5px 0 0; border-top-right-radius: 8px }
-body:not(.mobile) .rl.fork::after { top: calc(var(--c) + 8px) }
-body:not(.mobile) .rl.join s { top: calc(var(--c) - 9.25px); border-width: 0 1.5px 1.5px 0; border-bottom-right-radius: 8px }
-body:not(.mobile) .rl.join::before { height: calc(var(--c) - 8.25px) }
-body:not(.mobile) .rl.join::after { display: none }
-body:not(.mobile) .rl b { position: absolute; left: -2.25px; top: calc(var(--c) - 3px); width: 6px; height: 6px; border-radius: 50%; background: currentColor }
-body:not(.mobile) .mrow.failed .rl b { background: var(--err) }
 body:not(.mobile) .ml { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: clip }
 body:not(.mobile) .ml > :is(.mm, .mv) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 body:not(.mobile) .ml > :not(.mm, .mv) { flex: none }
 body:not(.mobile) .ml > .mm[role="button"]:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; border-radius: var(--radius-sm) }
 body:not(.mobile) .ml[data-run] { cursor: default }
-body:not(.mobile) .msay .tx { grid-column: 2 / -1; min-width: 0; color: var(--fg) }
-body:not(.mobile) .mw { color: var(--lc); font-weight: 550 }
+body:not(.mobile) .msay .tx { grid-column: 1 / -1; min-width: 0; color: var(--fg) }
+body:not(.mobile) .mrow.c1 { --lc: var(--warn) } body:not(.mobile) .mrow.c2 { --lc: var(--link) } body:not(.mobile) .mrow.c3 { --lc: var(--ok) } body:not(.mobile) .mrow.c4 { --lc: var(--hot, var(--warn)) } body:not(.mobile) .mrow.c5 { --lc: color-mix(in srgb, var(--accent) 50%, var(--fg)) }
+body:not(.mobile) .mw { color: var(--lc, var(--accent)); font-weight: 550 }
 body:not(.mobile) .mv { color: var(--muted) }
 body:not(.mobile) .mm { color: var(--fg) }
 body:not(.mobile) .mchip { all: unset; cursor: default; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 6px; border-radius: var(--radius-sm); background: var(--ctl-fill-hi); font: 11.5px var(--mono); color: var(--fg); transition: scale var(--dur-press) var(--ease-out) }
@@ -787,7 +772,6 @@ body:not(.mobile) .mchip:active { scale: .97 }
 body:not(.mobile) .mchip:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px }
 body:not(.mobile) .mchip .ki { display: inline-flex; opacity: .8 }
 body:not(.mobile) .madd { color: var(--ok); font: 11.5px/20px var(--mono) } body:not(.mobile) .mdel { color: var(--err); font: 11.5px/20px var(--mono) }
-body:not(.mobile) .mgut { display: flex; column-gap: 8px } body:not(.mobile) .mgut > .mbody { flex: 1; min-width: 0 }
 body:not(.mobile) .mbadge { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: var(--radius-sm); font: 11.5px var(--mono); color: var(--muted); background: var(--ctl-fill-hi) }
 body:not(.mobile) .mbadge.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent) }
 body:not(.mobile) .mbadge.err { color: var(--err); background: color-mix(in srgb, var(--err) 14%, transparent) }
@@ -796,7 +780,7 @@ body:not(.mobile) .mn svg { transition: transform var(--dur-move) var(--ease-out
 body:not(.mobile) .mrow.open .mn svg { transform: rotate(90deg) }
 body:not(.mobile) .mrow:not(.open, :focus-within) .mn svg { opacity: 0 }
 body:not(.mobile) .mrow > .entry-time { font: 11px var(--mono); color: var(--dim); padding-top: 2px }
-body:not(.mobile) .msteps { grid-column: 2 / -1; margin: 4px 0 2px; padding-left: 10px; border-left: 1px solid var(--border) }
+body:not(.mobile) .msteps { grid-column: 1 / -1; margin: 4px 0 2px; padding-left: 10px; border-left: 1px solid var(--border) }
 @media (hover: hover) and (pointer: fine) {
   body:not(.mobile) .mrow:hover { background: var(--ctl-fill) }
   body:not(.mobile) .mrow:hover .mn svg { opacity: 1 }

@@ -1631,4 +1631,4 @@ input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-sele
 .pluginview-wrap > .oui-block { margin: 0 }
 
 /* A manager's activity log; drawn on desktop only (native.css). */
-.mrow, .mphase, .mgut { display: none }
+.mrow, .mphase { display: none }

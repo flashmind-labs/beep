@@ -48,7 +48,7 @@ async function openSession(page: Page, row: typeof manager) {
   await page.evaluate(agent => window.__navigation.open({ agent }), row);
 }
 
-test("a manager's turns fold to a summary line and open to an activity log with lanes and chips", async ({ page }) => {
+test("a manager's turns fold to a summary line and open to an activity log with chips", async ({ page }) => {
   await openSession(page, manager);
   const turns = page.locator(".agturn");
   // Both turns are finished, so both start folded.
@@ -57,8 +57,6 @@ test("a manager's turns fold to a summary line and open to an activity log with 
   await expect(head).toContainText("Worked");
   await expect(head).toContainText("1 agent");
   await expect(head).toContainText("+4 -1");
-  // The agent is still out, so its lane runs past the folded turn and joins at its report.
-  await expect(page.locator(".mgut .rl").first()).toBeVisible();
   await expect(page.locator("#agmsg")).toHaveAttribute("placeholder", "Message the manager");
 
   await head.click();
@@ -84,8 +82,6 @@ test("a manager's turns fold to a summary line and open to an activity log with 
   await expect(page.locator(".mrow").filter({ hasText: "fixed" })).toContainText("5 passed");
   await expect(page.locator(".mrow").filter({ hasText: "Commit the fix" }).locator("a.mchip")).toHaveAttribute("href", "https://example.test/example/widget/commit/abc1234def");
   await expect(page.locator(".mrow.lane")).toContainText("Drafter");
-  await expect(page.locator(".rl.fork")).toHaveCount(1);
-  await expect(page.locator(".rl.join")).toHaveCount(1);
   expect(await turns.nth(-2).ariaSnapshot()).toMatchSnapshot("manager-log-open.txt");
 
   // A line opens to the raw calls behind it.

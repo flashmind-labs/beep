@@ -55,7 +55,7 @@ import type { BlockedRow, ContextRow, PromptRow, ReplyRow } from "./reply-view.t
 import { sessionBody } from "../../stores/agents/session-frame-state.ts";
 import { glide } from "../../ui/motion.ts";
 import { baseName } from "../../stores/agentpane/media-state.ts";
-import { crossing, gapsOf, sessionLog, turnStats, type ActivityLog, type Slot, type Step } from "../../stores/agents/activity-log-state.ts";
+import { sessionLog, turnStats, type ActivityLog, type Step } from "../../stores/agents/activity-log-state.ts";
 import { isManagerChat } from "../../stores/agents/assistant-state.ts";
 import { argText, beepToolCall, commandText, isCommandCall, runsInBackground } from "../../stores/agents/tool-details-state.ts";
 import { state } from "../../stores/center/state.ts";
@@ -871,37 +871,16 @@ function managerRows(p: AgentPage, t: Turn, open: boolean, view: ManagerView) {
   const mine = view.log.items.filter(item => item.turn === t.key);
   const worked = t.steps.some(at => p.entries[at - p.earlier].kind === "tool");
   if (!worked && !mine.some(item => item.kind === "line" && /^(?:report|adopt):/.test(item.id))) return null;
-  const cols = view.log.cols;
   const lines: TranscriptRow[] = !worked || open ? mine.flatMap((item): TranscriptRow[] => {
-    if (item.kind === "phase") return [{ kind: "phase", id: `phase:${item.at}`, text: item.text, slots: item.slots, cols }];
-    if (item.kind === "note") return rowsOf(p, [item.at]).map(row => railed(row, item.slots, cols));
+    if (item.kind === "phase") return [{ kind: "phase", id: `phase:${item.at}`, text: item.text }];
+    if (item.kind === "note") return rowsOf(p, [item.at]);
     const on = item.ats.length > 0 && view.runs.has(item.at), en = p.entries[item.at - p.earlier];
     const html = item.say && en?.kind === "agent" ? answerHtml(linkedReply(en.html ?? `<p>${esc(en.text)}</p>`)) : null;
-    return [{ kind: "outcome", id: item.id, line: item, cols, open: on, fresh: view.fresh.has(item.id), html, commitBase: view.base, tools: on ? item.ats.flatMap(at => toolRows(p.entries[at - p.earlier], at)) : [] }];
+    return [{ kind: "outcome", id: item.id, line: item, open: on, fresh: view.fresh.has(item.id), html, commitBase: view.base, tools: on ? item.ats.flatMap(at => toolRows(p.entries[at - p.earlier], at)) : [] }];
   }) : [];
   const stats = turnStats(view.log, t.key);
   const text = [plural(stats.steps, "step", "steps"), stats.agents ? plural(stats.agents, "agent", "agents") : "", stats.added || stats.removed ? `+${stats.added} -${stats.removed}` : ""].filter(Boolean).join(" · ");
   return { rows: [...lines, ...rowsOf(p, t.answer)], stats: text, foldable: worked };
-}
-
-/// A row with the lanes that run past it in its margin.
-function railed(row: TranscriptRow, slots: Slot[], cols: number): TranscriptRow {
-  const id = row.kind === "reply" || row.kind === "prompt" ? row.row : row.id;
-  return { kind: "railed", id: `${row.kind}:${id}`, slots, cols, row };
-}
-
-/// The rows of a manager's turn that no line draws (its message, heading, answer, live line) with
-/// the lanes that cross the turn beside them, so a lane runs unbroken through it.
-function withLanes(rows: TranscriptRow[], view: ManagerView, turn: number) {
-  const gaps = gapsOf(view.log, turn), before = crossing(view.log, gaps.before), after = crossing(view.log, gaps.after);
-  let past = false;
-  return rows.map(row => {
-    if (row.kind === "outcome" || row.kind === "phase" || row.kind === "railed") return row;
-    const slots = past ? after : before;
-    if (row.kind === "heading" || row.kind === "prompt" || row.kind === "context") return slots.length ? railed(row, slots, view.log.cols) : row;
-    past = true;
-    return after.length ? railed(row, after, view.log.cols) : row;
-  });
 }
 
 const toolParts = (en: AgentEntry) => toolRead(en)?.parts ?? null;
@@ -974,7 +953,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
       const item = entry(t.user);
       return item.kind === "user" && !answeredQuestions(item.text) ? userRows(item, t.user) : rows(t.user);
     };
-    if (!running && !t.steps.length && !t.answer.length) return view ? () => withLanes(user(), view, t.key) : user;
+    if (!running && !t.steps.length && !t.answer.length) return user;
     const { start, end } = span({
       first: p.earlier === 0 && t.key === 0, last, running,
       seenStart: m.starts.get(t.key), seenEnd: m.ends.get(t.key),
@@ -1028,8 +1007,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
       // A compaction the node started after the reply says so instead.
       const wait = state === "working" && t.answer.length && status !== COMPACTING ? waitLine(backgroundWork(p)) : null;
       const live: ActivityRow | null = !running ? null : wait ? { kind: "waiting", id: String(t.key), line: wait } : { kind: "live", id: String(t.key), state, thinking, start: start ?? null, doing: liveDoing };
-      const all = [...user(), ...(head ? [head] : []), ...work, ...(live ? [live] : [])];
-      return view ? withLanes(all, view, t.key) : all;
+      return [...user(), ...(head ? [head] : []), ...work, ...(live ? [live] : [])];
     };
   }
 }

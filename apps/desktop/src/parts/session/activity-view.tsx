@@ -13,7 +13,7 @@ import { waitedFor, type WaitLine } from "../../stores/agents/waiting-state.ts";
 import { onShownChange, paneShown } from "../../ui/active.ts";
 import { Button, DotMatrix } from "../../ui/kit.tsx";
 import { highlight, languageOf } from "../../stores/agentpane/files-state.ts";
-import { capBits, type Bit, type Line, type Slot } from "../../stores/agents/activity-log-state.ts";
+import { capBits, type Bit, type Line } from "../../stores/agents/activity-log-state.ts";
 
 /// What an opened tool call shows under its row.
 export type ToolBody =
@@ -47,9 +47,9 @@ export type ActivityRow =
   | ToolActivity
   | { kind: "run"; id: string; at: number; toolKind: ToolKind; label: string; summary: string; open: boolean; tools: ActivityRow[] }
   /// A manager's work as outcome lines: a phase header, or one line with the calls behind it.
-  | { kind: "phase"; id: string; text: string; slots: Slot[]; cols: number }
+  | { kind: "phase"; id: string; text: string }
   /// `html` is a long message of the manager's as Markdown; `fresh` plays the line in once as it streams.
-  | { kind: "outcome"; id: string; line: Line; cols: number; open: boolean; fresh: boolean; html: string | null; commitBase: string | null; tools: ActivityRow[] }
+  | { kind: "outcome"; id: string; line: Line; open: boolean; fresh: boolean; html: string | null; commitBase: string | null; tools: ActivityRow[] }
   | { kind: "subagents"; id: string; at: number; heading: string | null; counts: string; rows: SubagentRow[] }
   /// Pictures shown by steps folded away, or by a subagent's call.
   | { kind: "pictures"; id: string; at: number | null; folded: boolean; pictures: string }
@@ -70,19 +70,13 @@ export function ActivityView({ row }: { row: ActivityRow }) {
       : <div className="dcoderen tool"><span className="pics" dangerouslySetInnerHTML={{ __html: row.pictures }} /></div>;
     case "subagents": return <div className="dsubgrp" data-row={row.at}>{row.heading !== null && <div className="h"><SubIcon /><b>{row.heading}</b><span>{row.counts}</span></div>}<SubagentsView rows={row.rows} /></div>;
     case "run": return <div className={`dtrun${row.open ? " open" : ""}`} data-row={row.at}><button data-run={row.at} aria-expanded={row.open}><span className="ki" dangerouslySetInnerHTML={{ __html: KIND_ICONS[row.toolKind] }} /><span className="vb">{row.label}</span><span className="sm">{row.summary}</span><span className="cv"><Icon name="chev" /></span></button><div className="bd"><div><div className="in">{row.tools.map(tool => <ActivityView key={`${tool.kind}:${tool.id}`} row={tool} />)}</div></div></div></div>;
-    case "phase": return <div className="mphase"><Rails slots={row.slots} cols={row.cols} />{row.text && <span className="mt">{row.text}</span>}</div>;
+    case "phase": return <div className="mphase">{row.text && <span className="mt">{row.text}</span>}</div>;
     case "outcome": return <Outcome row={row} />;
     case "tool": return <Tool row={row} />;
     case "live": return <LiveLine row={row} />;
     case "waiting": return <WaitingLine line={row.line} />;
     case "thought": return <Thought row={row} />;
   }
-}
-
-/// The lanes in a line's margin: a rail for each agent running beside the manager. A curve joins
-/// the manager's rail to a lane where it forks or joins.
-export function Rails({ slots, cols }: { slots: Slot[]; cols: number }) {
-  return <span className="mrails" style={{ width: `${cols * 12 + 2}px` }}>{slots.map(slot => <i key={slot.col} className={`rl c${slot.color}${slot.top ? " top" : ""}${slot.bot ? " bot" : ""}${slot.curve ? ` ${slot.curve}` : ""}`} style={{ left: `${slot.col * 12 + 5}px` }}>{slot.curve && <s style={{ left: `${-slot.col * 12}px`, width: `${slot.col * 12 + 1.5}px` }} />}{slot.dot && <b />}</i>)}</span>;
 }
 
 function BitView({ bit, commitBase }: { bit: Bit; commitBase: string | null }) {
@@ -101,9 +95,8 @@ function BitView({ bit, commitBase }: { bit: Bit; commitBase: string | null }) {
 function Outcome({ row }: { row: Extract<ActivityRow, { kind: "outcome" }> }) {
   const { line } = row, calls = line.ats.length;
   const cls = `mrow${row.open ? " open" : ""}${row.fresh ? " new" : ""}${line.failed ? " failed" : ""}${line.who ? ` lane c${line.color}` : ""}`;
-  if (row.html !== null) return <div className={`${cls} msay`} data-row={line.id}><Rails slots={line.slots} cols={row.cols} /><div className="tx md" dangerouslySetInnerHTML={{ __html: row.html }} /></div>;
+  if (row.html !== null) return <div className={`${cls} msay`} data-row={line.id}><div className="tx md" dangerouslySetInnerHTML={{ __html: row.html }} /></div>;
   return <div className={cls} data-row={calls ? line.at : line.id}>
-    <Rails slots={line.slots} cols={row.cols} />
     <div className="ml" data-run={calls ? line.at : undefined}>
       {line.who && <b className="mw">{line.who}</b>}<span className={line.who ? "mv" : "mm"} role={calls ? "button" : undefined} tabIndex={calls ? 0 : undefined} aria-expanded={calls ? row.open : undefined}>{line.text}</span>{capBits(line.bits).map((bit, index) => <BitView key={index} bit={bit} commitBase={row.commitBase} />)}
       {calls > 0 && <span className="mn">{calls > 1 && `${calls} steps`}<Icon name="chev" /></span>}

@@ -1,7 +1,6 @@
 // A project manager's work as an activity log: one line per outcome instead of one row per tool
-// call, with a lane for each agent, background command or review it runs beside its own. The log
-// spans the whole session, so a lane runs through folded turns and joins where the agent's report
-// lands, even in a later turn. Built from plain steps, so the rules are testable without rows.
+// call, with the lines of each agent, background command or review it starts named after them.
+// Built from plain steps, so the rules are testable without rows.
 import { exitCode } from "./agentlog.ts";
 import { plural } from "../../ui/format.ts";
 
@@ -46,11 +45,7 @@ export type Bit =
   | { kind: "del"; n: number }
   | { kind: "badge"; tone: "ok" | "err" | "mute"; text: string };
 
-/// One lane's mark in the margin of a line: its column and color, whether it runs above and
-/// below the line, whether the line's dot sits on it, and a curve to or from the manager's lane.
-export interface Slot { col: number; color: number; top: boolean; bot: boolean; dot: boolean; curve: "fork" | "join" | null }
-
-interface Marked { turn: number; slots: Slot[] }
+interface Marked { turn: number }
 
 export interface Line extends Marked {
   kind: "line";
@@ -81,16 +76,10 @@ export interface Phase extends Marked { kind: "phase"; at: number; text: string 
 /// A note of the session, which keeps its place among the lines.
 export interface Note extends Marked { kind: "note"; at: number }
 
-export interface Span { col: number; color: number; from: number; to: number; open: boolean }
-
 export interface ActivityLog {
   items: (Line | Phase | Note)[];
-  spans: Span[];
-  /// The columns the margin needs.
-  cols: number;
-  /// Each turn's first and last item, and the turns that have items, in order.
+  /// Each turn's first and last item.
   turns: Map<number, { first: number; last: number }>;
-  order: number[];
 }
 
 /// A manager's words this short, between two calls, head the work after them.
@@ -103,17 +92,12 @@ const PLUMBING = new Set(["ToolSearch", "TaskCreate", "TaskUpdate", "TaskList", 
 /// Calls that look at the state of agents, machines and projects, which a row of them sums up.
 const LOOKUPS = new Set(["list_agents", "agent_status", "read_session_transcript", "list_machines", "list_projects", "beep_status", "beep_logs"]);
 
-interface Lane { color: number; fork: number; from: number; ended: boolean; turn: number; session?: string }
-
 type Rule = "commit" | "pr" | "issue" | "push" | "test" | "lint";
 
-/// Builds the log of a session's steps: its lines, in order, and the lanes beside them.
+/// Builds the log of a session's steps: its lines, in order.
 export function activityLog(steps: readonly Step[]): ActivityLog {
   const items: (Line | Phase | Note)[] = [];
-  const itemAt = new Map<number, number>();
-  const lanes = new Map<number, Lane>();
   const failedCommand = new Map<string, Line>();
-  const mentions = mentionIndex(steps);
   let group: Step[] = [];
   let pending: Step | null = null;
   let turn: number | null = null;
@@ -122,17 +106,15 @@ export function activityLog(steps: readonly Step[]): ActivityLog {
   let carried: Step[] = [];
 
   const make = (first: Step, ats: number[], text: string, bits: Bit[] = [], lane = 0, failed = false, id = String(first.at)): Line => ({
-    kind: "line", id, at: first.at, ats, lane, who: null, color: 0, text, say: false, agent: false, bits, failed, time: first.time, turn: first.turn, slots: [],
+    kind: "line", id, at: first.at, ats, lane, who: null, color: 0, text, say: false, agent: false, bits, failed, time: first.time, turn: first.turn
   });
-  const push = (line: Line, steps: number[] = [line.at, ...line.ats]) => {
+  const push = (line: Line) => {
     if (carried.length && line.kind === "line" && !line.say && line.lane === 0 && line.ats.length) {
       line.ats = [...carried.map(c => c.at), ...line.ats].sort((a, b) => a - b);
       line.at = line.ats[0];
-      steps = [...line.ats];
       carried = [];
     }
     items.push(line);
-    for (const at of steps) if (!itemAt.has(at)) itemAt.set(at, items.length - 1);
     return line;
   };
   const say = (step: Step) => push({ ...make(step, [], step.text.trim()), say: true });
@@ -150,8 +132,6 @@ export function activityLog(steps: readonly Step[]): ActivityLog {
     if (line) {
       line.ats = [...line.ats, ...own.map(c => c.at)].sort((a, b) => a - b);
       line.at = line.ats[0];
-      const index = items.indexOf(line);
-      for (const c of own) itemAt.set(c.at, index);
       return;
     }
 
@@ -197,12 +177,11 @@ export function activityLog(steps: readonly Step[]): ActivityLog {
 
   const endPhase = () => {
     if (!pending) return;
-    items.push({ kind: "phase", at: pending.at, text: pending.text.trim().replace(/[.:]$/, ""), turn: pending.turn, slots: [] });
-    itemAt.set(pending.at, items.length - 1);
+    items.push({ kind: "phase", at: pending.at, text: pending.text.trim().replace(/[.:]$/, ""), turn: pending.turn });
     pending = null;
   };
 
-  steps.forEach((step, index) => {
+  steps.forEach(step => {
     if (turn !== step.turn) {
       flush();
       settle();
@@ -222,8 +201,7 @@ export function activityLog(steps: readonly Step[]): ActivityLog {
     if (step.kind === "note") {
       flush();
       endPhase();
-      items.push({ kind: "note", at: step.at, turn: step.turn, slots: [] });
-      itemAt.set(step.at, items.length - 1);
+      items.push({ kind: "note", at: step.at, turn: step.turn });
       return;
     }
 
@@ -231,9 +209,7 @@ export function activityLog(steps: readonly Step[]): ActivityLog {
       flush();
       endPhase();
       const kid = step.child;
-      push(make(step, [], `${kid?.name ?? "An agent"} reported`, kid ? [{ kind: "child", id: kid.id, key: kid.key, name: kid.name }] : [], 0, false, `report:${step.at}`), [step.at]);
-      // A lane joins here, not on an adoption line that shares the prompt.
-      itemAt.set(step.at, items.length - 1);
+      push(make(step, [], `${kid?.name ?? "An agent"} reported`, kid ? [{ kind: "child", id: kid.id, key: kid.key, name: kid.name }] : [], 0, false, `report:${step.at}`));
       return;
     }
 
@@ -244,10 +220,9 @@ export function activityLog(steps: readonly Step[]): ActivityLog {
       const kid = step.child, lane = nextLane++, adopted = step.kind === "adopt";
       const bits: Bit[] = [{ kind: "child", id: kid.id, key: kid.key, name: kid.name }];
       const line = { ...make(step, adopted ? [] : [step.at], `${adopted ? "Took on" : "Started"} ${kid.name}`, bits, 0, false, adopted ? `adopt:${step.at}` : undefined), agent: true };
-      push(line, [step.at]);
+      push(line);
       const row = { ...make(step, [], firstLine(kid.prompt) || kid.name, [], lane, false, `${step.at}:lane`), who: kid.name, color: laneColor(lane) };
-      lanes.set(lane, { color: laneColor(lane), fork: items.length - 1, from: index, ended: kid.state !== "working" && !adopted, turn: step.turn, session: sessionOf(kid.id) });
-      if (kid.prompt.trim()) push(row, []);
+      if (kid.prompt.trim()) push(row);
       return;
     }
 
@@ -256,8 +231,7 @@ export function activityLog(steps: readonly Step[]): ActivityLog {
       const lane = nextLane++, name = step.review ? "Review" : "Background";
       push(make(step, [step.at], capital(step.description?.trim() || (step.review ? "Asked for a review" : `Started ${firstLine(step.target)} in the background`)), failBits(step), 0, step.status === "failed"));
       const row = { ...make(step, [], step.review ? firstLine(step.output) || "Reviewing" : firstLine(step.target), [], lane, step.status === "failed", `${step.at}:lane`), who: name, color: laneColor(lane) };
-      lanes.set(lane, { color: laneColor(lane), fork: items.length - 1, from: index, ended: step.status === "completed" || step.status === "failed", turn: step.turn });
-      push(row, []);
+      push(row);
       return;
     }
 
@@ -275,7 +249,7 @@ export function activityLog(steps: readonly Step[]): ActivityLog {
   settle();
   if (pending) say(pending);
 
-  return finish(items, [...lanes], steps, itemAt, mentions);
+  return finish(items);
 }
 
 /// Which calls in a row make one line: edits, reads and searches, or lookups.
@@ -341,80 +315,18 @@ function beepLine(step: Step): Line {
   }
 
   bits.push(...failBits(step));
-  return { kind: "line", id: String(step.at), at: step.at, ats: [step.at], lane: 0, who: null, color: 0, text: capital(text), say: false, agent: false, bits, failed: step.status === "failed", time: step.time, turn: step.turn, slots: [] };
+  return { kind: "line", id: String(step.at), at: step.at, ats: [step.at], lane: 0, who: null, color: 0, text: capital(text), say: false, agent: false, bits, failed: step.status === "failed", time: step.time, turn: step.turn };
 }
 
-function finish(
-  items: (Line | Phase | Note)[],
-  lanes: [number, Lane][],
-  steps: readonly Step[],
-  itemAt: Map<number, number>,
-  mentions: Map<string, number[]>,
-): ActivityLog {
-  const last = items.length - 1;
-  const turns = new Map<number, { first: number; last: number }>(), order: number[] = [];
+function finish(items: (Line | Phase | Note)[]): ActivityLog {
+  const turns = new Map<number, { first: number; last: number }>();
   items.forEach((item, i) => {
     const t = turns.get(item.turn);
     if (t) t.last = i;
-    else { turns.set(item.turn, { first: i, last: i }); order.push(item.turn); }
-  });
-  // Each lane joins on the line of the first later step that names its agent: its report, in a
-  // later turn too. One whose agent is done and never named joins at the end of its own turn; one
-  // still working stays open to the newest line.
-  const spans: Span[] = lanes.map(([, info]) => {
-    const hits = info.session ? mentions.get(info.session)?.find(i => i > info.from && reports(steps[i], info.session)) : undefined;
-    const joined = hits == null ? undefined : itemAt.get(steps[hits].at);
-    let to = joined != null && joined > info.fork ? joined : -1;
-    let open = false;
-
-    if (to < 0) {
-      if (info.ended) to = turns.get(info.turn)?.last ?? last;
-      else { to = last; open = true; }
-    }
-
-    return { col: 0, color: info.color, from: info.fork, to: Math.max(to, info.fork), open };
+    else turns.set(item.turn, { first: i, last: i });
   });
 
-  spans.forEach((s, i) => {
-    let col = 1;
-    while (spans.slice(0, i).some(o => o.col === col && o.from <= s.to && s.from <= o.to)) col++;
-    s.col = col;
-  });
-
-
-  items.forEach((item, i) => {
-    const slots: Slot[] = [];
-    slots.push({ col: 0, color: 0, top: i > 0, bot: i < last, dot: item.kind === "line" && item.lane === 0, curve: null });
-
-    spans.forEach((s, n) => {
-      if (i < s.from || i > s.to) return;
-      const own = item.kind === "line" && item.lane === lanes[n][0];
-      const joins = i === s.to && !s.open && item.kind === "line" && item.lane === 0 && i > s.from;
-      slots.push({ col: s.col, color: s.color, top: i > s.from, bot: s.open || i < s.to, dot: own, curve: i === s.from ? "fork" : joins ? "join" : null });
-    });
-
-    item.slots = slots;
-  });
-
-  return { items, spans, cols: Math.max(1, ...spans.map(s => s.col + 1)), turns, order };
-}
-
-/// The gaps in the items a turn stands between: before its first item and after its last, or
-/// both where the next item would go when it has none.
-export function gapsOf(log: ActivityLog, turn: number) {
-  const own = log.turns.get(turn);
-  if (own) return { before: own.first, after: own.last + 1 };
-  const next = log.order.find(t => t > turn);
-  const at = next === undefined ? log.items.length : log.turns.get(next)!.first;
-  return { before: at, after: at };
-}
-
-/// The margin of a row that sits in the gap before item `gap`: the manager's rail and each lane
-/// that runs on both sides of the gap. Empty when no agent is out there.
-export function crossing(log: ActivityLog, gap: number): Slot[] {
-  const through = log.spans.filter(s => s.from < gap && (s.open || s.to >= gap));
-  if (!through.length) return [];
-  return [{ col: 0, color: 0, top: true, bot: true, dot: false, curve: null }, ...through.map((s): Slot => ({ col: s.col, color: s.color, top: true, bot: true, dot: false, curve: null }))];
+  return { items, turns };
 }
 
 /// What a turn did, for its fold line.
@@ -453,7 +365,7 @@ function command(step: Step, failedCommand: Map<string, Line>): Line {
     if (step.description?.trim()) text = step.description.trim();
   } else bits.push(...failBits(step));
 
-  const line: Line = { kind: "line", id: String(step.at), at: step.at, ats: [step.at], lane: 0, who: null, color: 0, text: capital(text), say: false, agent: false, bits, failed, time: step.time, turn: step.turn, slots: [] };
+  const line: Line = { kind: "line", id: String(step.at), at: step.at, ats: [step.at], lane: 0, who: null, color: 0, text: capital(text), say: false, agent: false, bits, failed, time: step.time, turn: step.turn };
   const key = cmd ? `${step.kind}\0${cmd}` : "";
 
   if (key && failed) failedCommand.set(key, line);
@@ -523,36 +435,12 @@ function failBits(step: Step): Bit[] {
   return [{ kind: "badge", tone: "err", text: exit !== null ? `exit ${exit}` : "failed" }];
 }
 
-/// The steps that name each word, by the word, in order: where a child's session turns up again.
-const MENTION = /[A-Za-z0-9_-]{4,}/g;
-const mentioned = new WeakMap<Step, string[]>();
-
-function mentionIndex(steps: readonly Step[]) {
-  const index = new Map<string, number[]>();
-  if (!steps.some(s => s.child)) return index;
-
-  steps.forEach((step, i) => {
-    let words = mentioned.get(step);
-    if (!words) mentioned.set(step, words = [...new Set(`${step.text} ${step.target} ${step.output.slice(0, 2000)}`.match(MENTION) ?? [])]);
-    for (const word of words) { const at = index.get(word); if (at) at.push(i); else index.set(word, [i]); }
-  });
-
-  return index;
-}
-
 function isPhase(text: string) {
   const t = text.trim();
   return t.length > 0 && t.length <= PHASE_MAX && !t.includes("\n");
 }
 
 const sessionOf = (id: string) => { const session = id.split("@")[0]; return session.length >= 4 ? session : undefined; };
-/// Whether a step is where an agent's work comes back: its report, or a call on it whose result
-/// shows it done. A call that only names it (its status while it works, a message to it) is not.
-const FINISHED = /\b(?:idle|ended|finished)\b/i;
-function reports(step: Step, session: string | undefined) {
-  if (step.kind === "report") return true;
-  return !!session && step.status === "completed" && FINISHED.test(step.output) && !/\bworking\b/i.test(step.output);
-}
 
 const laneColor = (lane: number) => 1 + ((lane - 1) % LANE_COLORS);
 const firstLine = (text: string) => text.trim().split("\n")[0];

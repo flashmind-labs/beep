@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { beepToolCall } from "../src/stores/agents/tool-details-state.ts";
-import { activityLog, capBits, crossing, gapsOf, sessionLog, turnStats, type Bit, type Line, type Step } from "../src/stores/agents/activity-log-state.ts";
+import { activityLog, capBits, sessionLog, turnStats, type Bit, type Line, type Step } from "../src/stores/agents/activity-log-state.ts";
 
 let n = 0;
 const step = (o: Partial<Step>): Step => ({ at: n++, turn: 0, kind: "command", text: "", target: "", status: "completed", output: "", description: null, diffs: [], child: null, background: false, review: false, beep: null, time: null, ...o });
@@ -55,24 +55,14 @@ test("a command's description is the line's text", () => {
   assert.equal(l.text, "List the folder");
 });
 
-test("a started agent forks a lane that joins where its session is named", () => {
+test("a started agent gets a line and its brief on a line named for it", () => {
   const log = activityLog([step({ kind: "beep", child: kid() }), step({ kind: "read", target: "/a/b.rs" }), step({ kind: "mcp", text: "read a1b2c3 transcript", output: "state: idle" })]);
-  const [start, brief, , report] = log.items as Line[];
+  const [start, brief] = log.items as Line[];
   assert.equal(start.text, "Started Drafter");
   assert.equal(brief.who, "Drafter");
   assert.equal(brief.text, "Draft the issue");
-  assert.equal(start.slots.find(s => s.col === 1)?.curve, "fork");
-  assert.equal(report.slots.find(s => s.col === 1)?.curve, "join");
   assert.equal(turnStats(log, 0).agents, 1);
   assert.notEqual(brief.id, start.id);
-  assert.equal(log.cols, 2);
-});
-
-test("a finished agent never named joins at the last line; a working one stays open", () => {
-  const done = activityLog([step({ kind: "beep", child: kid("idle") }), step({ target: "ls" })]).items as Line[];
-  assert.equal(done.at(-1)!.slots.find(s => s.col === 1)?.curve, "join");
-  const open = activityLog([step({ kind: "beep", child: kid() }), step({ target: "ls" })]).items as Line[];
-  assert.equal(open.at(-1)!.slots.find(s => s.col === 1)?.bot, true);
 });
 
 test("background commands and reviews get lanes named for them", () => {
@@ -120,53 +110,14 @@ test("fixed pairs a call with the same kind and target, and skips empty targets"
   assert.ok(a.failed && c.failed);
 });
 
-test("a lane joins where the report lands, in a later turn, and runs through the turns between", () => {
-  const log = activityLog([
-    step({ kind: "beep", child: kid() }),
-    step({ turn: 5, target: "ls" }),
-    step({ turn: 9, kind: "report", text: "Drafter", target: "a1b2c3@box", child: kid("idle") }),
-  ]);
-  const report = log.items.at(-1)!;
-  assert.equal(report.slots.find(s => s.col === 1)?.curve, "join");
-  const mid = gapsOf(log, 5);
-  assert.equal(crossing(log, mid.before).length, 2);
-  assert.equal(crossing(log, mid.after).length, 2);
-  assert.equal(crossing(log, gapsOf(log, 9).after).length, 0);
-  // A turn with no items sits in the gap before the next one.
-  assert.equal(crossing(log, gapsOf(log, 7).before).length, 2);
-});
-
-test("an unfinished agent stays open to the newest line", () => {
-  const log = activityLog([step({ kind: "beep", child: kid() }), step({ turn: 4, target: "ls" })]);
-  assert.equal(log.items.at(-1)!.slots.find(s => s.col === 1)?.bot, true);
-});
-
-test("more than five lanes get their own columns and never the manager's color", () => {
-  const log = activityLog(Array.from({ length: 7 }, (_, i) => step({ kind: "beep", child: { ...kid(), id: `abcd${i}@box`, name: `K${i}` } })));
-  assert.equal(log.cols, 8);
-  assert.equal(new Set(log.spans.map(s => s.col)).size, 7);
-  assert.ok(log.spans.every(s => s.color >= 1 && s.color <= 5));
+test("agents' lines never take the manager's color", () => {
+  const named = lines(Array.from({ length: 7 }, (_, i) => step({ kind: "beep", child: { ...kid(), id: `abcd${i}@box`, name: `K${i}` } }))).filter(l => l.who);
+  assert.equal(named.length, 7);
+  assert.ok(named.every(l => l.color >= 1 && l.color <= 5));
 });
 
 test("notes keep their place among the lines", () => {
   assert.deepEqual(activityLog([step({ target: "ls" }), step({ kind: "note", text: "n" }), step({ target: "pwd" })]).items.map(i => i.kind), ["line", "note", "line"]);
-});
-
-test("a call that only names the agent does not join its lane; its report does", () => {
-  const log = activityLog([
-    step({ kind: "beep", child: kid() }),
-    step({ kind: "mcp", turn: 1, text: "agent_status a1b2c3", output: "a1b2c3 state: working" }),
-    step({ kind: "mcp", turn: 1, text: "send_to_agent a1b2c3", output: "sent" }),
-    step({ kind: "report", turn: 2, text: "Drafter", target: "a1b2c3@box", child: kid("idle") }),
-  ]);
-  const joins = log.items.map(i => i.slots.find(s => s.col === 1)?.curve);
-  assert.equal(joins.at(-1), "join");
-  assert.equal(joins.filter(c => c === "join").length, 1);
-});
-
-test("a status call that shows the agent finished joins its lane", () => {
-  const log = activityLog([step({ kind: "beep", child: kid() }), step({ kind: "mcp", turn: 1, text: "agent_status a1b2c3", output: "a1b2c3 state: idle" })]);
-  assert.equal(log.items.at(-1)!.slots.find(s => s.col === 1)?.curve, "join");
 });
 
 test("the same steps give the same log object, a changed step a new one", () => {
@@ -176,7 +127,7 @@ test("the same steps give the same log object, a changed step a new one", () => 
   assert.notEqual(sessionLog("s", [a, step({ target: "pwd" })]), log);
 });
 
-test("a session given to the manager forks a lane that joins on its later report", () => {
+test("a session given to the manager is a line that took it on", () => {
   const log = activityLog([
     step({ kind: "adopt", text: "Drafter", target: "a1b2c3@box", child: { ...kid("adopted"), prompt: "" } }),
     step({ turn: 1, target: "ls" }),
@@ -185,18 +136,9 @@ test("a session given to the manager forks a lane that joins on its later report
   const [took] = log.items as Line[];
   assert.equal(took.text, "Took on Drafter");
   assert.equal(took.agent, true);
-  assert.equal(took.slots.find(s => s.col === 1)?.curve, "fork");
-  assert.equal(log.items.at(-1)!.slots.find(s => s.col === 1)?.curve, "join");
-  assert.equal(log.items.map(i => i.slots.find(s => s.col === 1)?.curve).filter(c => c === "join").length, 1);
 });
 
-test("a session given to the manager and never reported stays open, and the note joins nothing", () => {
-  const log = activityLog([step({ kind: "adopt", target: "a1b2c3@box", child: { ...kid("adopted"), prompt: "" } }), step({ turn: 1, target: "ls" })]);
-  assert.equal(log.items.at(-1)!.slots.find(s => s.col === 1)?.bot, true);
-  assert.equal(log.items[0].slots.find(s => s.col === 1)?.curve, "fork");
-});
-
-test("a prompt holding an adopted note and a report forks the lane, then reports", () => {
+test("a prompt holding an adopted note and a report shows both, in order", () => {
   const at = 40;
   const other = { id: "d4e5f6@box", key: "k2", name: "Tester", state: "finished", prompt: "" };
   const log = activityLog([
@@ -206,9 +148,6 @@ test("a prompt holding an adopted note and a report forks the lane, then reports
   ]);
   const ids = (log.items as Line[]).map(i => i.id);
   assert.deepEqual(ids.slice(-2), [`adopt:${at}`, `report:${at}`]);
-  // The started lane joins on the report line, the adopted one forks at its own.
-  assert.equal(log.items.at(-1)!.slots.find(s => s.col === 1)?.curve, "join");
-  assert.equal(log.items.at(-2)!.slots.some(s => s.curve === "fork"), true);
 });
 
 test("a manager's Beep calls sum up in a few lines with no ids or message bodies", () => {
