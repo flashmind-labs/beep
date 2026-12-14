@@ -78,11 +78,11 @@ wire_structs! {
 
     /// `settings/dictation`: voice dictation preferences shared across desktops and phones.
     /// `model` is `None` until picked, which uses the first configured speech-to-text model.
-    #[derive(Default)]
     #[serde(default)]
     pub struct DictationSettings {
         pub enabled: bool,
         pub model: Option<String>,
+        pub shortcut: bool,
     }
 
     /// `settings/voice`: the live voice mode provider and voices. `provider` is `None` until
@@ -97,6 +97,16 @@ wire_structs! {
         pub gemini_voice: Option<String>,
         pub elevenlabs_agent: Option<String>,
         pub elevenlabs_voice: Option<String>,
+    }
+}
+
+impl Default for DictationSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model: None,
+            shortcut: true,
+        }
     }
 }
 

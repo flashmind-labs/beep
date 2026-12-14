@@ -49,7 +49,7 @@ export function DictateButton({ field, host }: Props) {
   }, []);
 
   if (onPhone() || !settings?.enabled) return null;
-  return <Dictation field={field} host={host} />;
+  return <Dictation field={field} host={host} shortcut={settings.shortcut} />;
 }
 
 /// One dictation, from the press to its last transcript.
@@ -75,7 +75,7 @@ interface Run {
 
 const ACTIVE = new Set<Turn["phase"]>(["starting", "listening", "thinking"]);
 
-function Dictation({ field, host }: Props) {
+function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
   const micStatus = useStore(dictationSettings.state, state => state.micStatus);
   const [turn, setTurn] = useState<Turn>(IDLE);
   const prevMicKind = useRef(micStatus.kind);
@@ -293,6 +293,7 @@ function Dictation({ field, host }: Props) {
   // Holding Option/Alt alone while a composer is on screen runs push-to-talk;
   // another key or click leaves Option shortcuts and character input alone.
   useEffect(() => {
+    if (!shortcut) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const clearHold = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
     const abortCombo = () => {
@@ -331,13 +332,13 @@ function Dictation({ field, host }: Props) {
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("blur", abortCombo);
     return () => {
-      clearHold();
+      abortCombo();
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("blur", abortCombo);
     };
-  }, []);
+  }, [shortcut]);
 
   // Escape stops it without waiting for the last words.
   useEffect(() => {
@@ -409,7 +410,7 @@ function Dictation({ field, host }: Props) {
   const look = baseLook === "idle" && micNote !== null ? "unavailable" : baseLook;
   const label = turn.phase === "listening" ? "Stop dictation (Esc cancels)" : turn.phase === "starting" ? "Cancel dictation" : micNote ?? "Dictate prompt";
   const optKey = APPLE ? "⌥" : "Alt";
-  const title = turn.phase === "listening" ? (run.current?.held ? `Release ${optKey} to finish (Esc cancels)` : label) : turn.phase === "starting" || micNote !== null ? label : `Dictate prompt (or hold ${optKey})`;
+  const title = turn.phase === "listening" ? (run.current?.held ? `Release ${optKey} to finish (Esc cancels)` : label) : turn.phase === "starting" || micNote !== null || !shortcut ? label : `Dictate prompt (or hold ${optKey})`;
   const box = host.current;
 
   return <>

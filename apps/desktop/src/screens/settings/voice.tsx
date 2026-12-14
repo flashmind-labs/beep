@@ -10,6 +10,7 @@ import { openScreen } from "../../parts/center/nav.ts";
 import { Button, GitChip, Group, Picker, Spinner, Switch } from "../../ui/kit.tsx";
 import { Icon } from "../../ui/icons.tsx";
 import { bytes, spoken } from "../../ui/format.ts";
+import { APPLE } from "../../ui/platform.ts";
 import { useDialogRef } from "../../ui/parts.tsx";
 import { SettingRow } from "./overview-view.tsx";
 import { dictationSettings, ensureMicWatch } from "../../parts/session/dictation.tsx";
@@ -148,11 +149,19 @@ function DictationPreference({ credentials }: { credentials(): void }) {
     </>;
   };
 
+  const holdKey = APPLE ? "Option" : "Alt";
+  const shortcutTitle = `Hold ${holdKey} to dictate`;
+  const shortcutNote = saved.shortcut
+    ? `Hold ${holdKey} in a composer to dictate while held, or click the mic button`
+    : "Only the mic button in composers starts dictation";
   const controls = saved.enabled && <span className="dict-sub">
     <DictationModelPicker model={saved.model} keys={state.keys} localModels={state.localModels} disabled={state.busy} onChange={next => dictationSettings.setModel(next)} />
     {renderActions()}
   </span>;
-  return <SettingRow id="dictationSetting" title={title} note={dictationNote(saved, state.keys, state.localModels, state.micStatus)} extra={<>{controls}{state.error && <span className="derr" role="alert">{state.error}</span>}</>}><Switch label={title} on={saved.enabled} disabled={state.busy} flip={() => dictationSettings.setEnabled(!saved.enabled)} /></SettingRow>;
+  return <>
+    <SettingRow id="dictationSetting" title={title} note={dictationNote(saved, state.keys, state.localModels, state.micStatus)} extra={<>{controls}{state.error && <span className="derr" role="alert">{state.error}</span>}</>}><Switch label={title} on={saved.enabled} disabled={state.busy} flip={() => dictationSettings.setEnabled(!saved.enabled)} /></SettingRow>
+    {saved.enabled && <SettingRow id="dictationShortcutSetting" title={shortcutTitle} note={shortcutNote}><Switch id="dictationShortcut" label={shortcutTitle} on={saved.shortcut} disabled={state.busy} flip={() => dictationSettings.setShortcut(!saved.shortcut)} /></SettingRow>}
+  </>;
 }
 
 const voiceMode = <>Voice mode <span className="dtag">Beta</span></>;

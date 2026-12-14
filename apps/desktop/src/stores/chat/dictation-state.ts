@@ -5,7 +5,7 @@ import { createStore } from "zustand/vanilla";
 import { bytes, reason } from "../../ui/format.ts";
 
 /// `settings/dictation` (DictationSettings): `model` null picks the first ready live model.
-export interface DictationSettings { enabled: boolean; model: string | null }
+export interface DictationSettings { enabled: boolean; model: string | null; shortcut: boolean }
 
 type CloudDictationProvider = "elevenlabs" | "mistral";
 export type DictationProvider = "local" | CloudDictationProvider;
@@ -184,6 +184,7 @@ export function dictationNote(
 ): string {
   if (!settings.enabled) return "Dictate prompts live on this computer or with ElevenLabs or Mistral";
   const unavailable = micSettingsNote(micStatus);
+  const how = settings.shortcut ? "mic button or hold Option in composers" : "mic button in composers";
 
   if (settings.model !== null) {
     const provider = providerOf(settings.model);
@@ -192,20 +193,20 @@ export function dictationNote(
       const status = localModelStatus(settings.model, localModels);
       const total = status?.bytes ?? entry?.bytes ?? 0;
       if (entry && status?.downloading) return `Downloading ${entry.name} · ${bytes(status.downloadedBytes)} of ${bytes(total)}`;
-      if (status?.installed) return unavailable ?? "Ready on this computer · mic button or hold Option in composers";
+      if (status?.installed) return unavailable ?? `Ready on this computer · ${how}`;
       const lang = entry?.langNote ? ` ${entry.langNote}` : "";
       return `Download once (${bytes(total)}) to dictate live${lang} on this computer`;
     }
     if (provider === "elevenlabs" || provider === "mistral") {
-      if (keys[provider] !== undefined) return unavailable ?? `Live via ${PROVIDER_NAMES[provider]} · mic button or hold Option in composers`;
+      if (keys[provider] !== undefined) return unavailable ?? `Live via ${PROVIDER_NAMES[provider]} · ${how}`;
       return `Add your ${PROVIDER_NAMES[provider]} API key in Credentials to start dictating`;
     }
     return "Pick a live dictation model";
   }
 
   const ready = activeModel(null, keys, localModels);
-  if (ready?.provider === "local") return unavailable ?? "Ready on this computer · mic button or hold Option in composers";
-  if (ready) return unavailable ?? `Live via ${PROVIDER_NAMES[ready.provider]} · mic button or hold Option in composers`;
+  if (ready?.provider === "local") return unavailable ?? `Ready on this computer · ${how}`;
+  if (ready) return unavailable ?? `Live via ${PROVIDER_NAMES[ready.provider]} · ${how}`;
   return "Download a local model or add an ElevenLabs or Mistral API key in Credentials to start dictating";
 }
 
@@ -215,7 +216,8 @@ export function parseSettings(value: unknown): DictationSettings {
   }
   const raw = "model" in value && typeof value.model === "string" ? value.model.trim() : "";
   const model = !raw || raw.startsWith("openrouter:") ? null : raw;
-  return { enabled: value.enabled, model };
+  const shortcut = !("shortcut" in value) || typeof value.shortcut !== "boolean" ? true : value.shortcut;
+  return { enabled: value.enabled, model, shortcut };
 }
 
 /// The live dictation keys among `list_credentials`' rows.
@@ -345,6 +347,7 @@ export function createDictationSettings(call: Call, makeChannel: () => DownloadC
     },
     setEnabled(enabled: boolean) { const saved = state.getState().saved; if (saved) void save({ ...saved, enabled }); },
     setModel(model: string | null) { const saved = state.getState().saved; if (saved) void save({ ...saved, model }); },
+    setShortcut(shortcut: boolean) { const saved = state.getState().saved; if (saved) void save({ ...saved, shortcut }); },
     async downloadModel(model: string): Promise<void> {
       const current = localModelStatus(model, state.getState().localModels);
       if (!current || current.installed || current.downloading) return;

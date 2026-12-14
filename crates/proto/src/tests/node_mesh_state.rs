@@ -38,6 +38,11 @@ fn dictation_settings_preserve_positional_compatibility() {
     struct ReleasedDictation {
         enabled: bool,
     }
+    #[derive(Debug, Serialize, Deserialize, PartialEq)]
+    struct ReleasedDictationWithModel {
+        enabled: bool,
+        model: Option<String>,
+    }
     assert_eq!(
         DictationSettings::from_bytes(&rmp_serde::to_vec(&[(); 0]).unwrap()).unwrap(),
         DictationSettings::default(),
@@ -48,16 +53,34 @@ fn dictation_settings_preserve_positional_compatibility() {
         DictationSettings {
             enabled: true,
             model: None,
+            shortcut: true,
+        },
+    );
+    let with_model = ReleasedDictationWithModel {
+        enabled: true,
+        model: Some("elevenlabs:scribe_v3_live".into()),
+    };
+    assert_eq!(
+        DictationSettings::from_bytes(&rmp_serde::to_vec(&with_model).unwrap()).unwrap(),
+        DictationSettings {
+            enabled: true,
+            model: Some("elevenlabs:scribe_v3_live".into()),
+            shortcut: true,
         },
     );
     let saved = DictationSettings {
         enabled: true,
         model: Some("elevenlabs:scribe_v3_live".into()),
+        shortcut: false,
     };
     let bytes = saved.to_bytes().unwrap();
     assert_eq!(
         crate::lenient::from_slice::<ReleasedDictation>(&bytes).unwrap(),
         old,
+    );
+    assert_eq!(
+        crate::lenient::from_slice::<ReleasedDictationWithModel>(&bytes).unwrap(),
+        with_model,
     );
     assert_eq!(DictationSettings::from_bytes(&bytes).unwrap(), saved);
 }

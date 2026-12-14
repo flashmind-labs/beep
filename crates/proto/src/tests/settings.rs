@@ -140,6 +140,10 @@ fn other_sections_take_their_keys() {
         Ok(Changed::Dictation)
     );
     assert_eq!(
+        set(&mut settings, "dictation.shortcut", json!(false)),
+        Ok(Changed::Dictation)
+    );
+    assert_eq!(
         set(&mut settings, "voice.provider", json!("gemini")),
         Ok(Changed::Voice)
     );
@@ -164,6 +168,8 @@ fn other_sections_take_their_keys() {
         Settings::default().get()["tools.patch_updates"],
         json!(true)
     );
+    assert_eq!(Settings::default().get()["dictation.shortcut"], json!(true));
+    assert_eq!(got["dictation.shortcut"], json!(false));
     assert_eq!(got["voice.provider"], json!("gemini"));
     assert_eq!(got["instructions"], json!("Be brief."));
 }

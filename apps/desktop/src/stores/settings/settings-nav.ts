@@ -10,7 +10,7 @@ const SETTINGS_PAGES = [
   ["machines", "Machines", "nodes devices"],
   ["agents", "Agents", "accounts login sign in models coding agents"],
   ["routines", "Routines", "schedule repeat cron every prompt loop"],
-  ["voice", "Voice", "voice speech realtime orb"],
+  ["voice", "Voice", "voice speech realtime orb dictation shortcut option alt"],
   ["creds", "Credentials", "tokens keys api github forgejo gitea secrets"],
   ["instr", "Instructions", "agents.md claude.md prompt rules"],
   ["skills", "Skills", ""],

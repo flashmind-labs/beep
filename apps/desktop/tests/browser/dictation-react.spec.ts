@@ -166,6 +166,39 @@ test("holding Option on screen runs push-to-talk and stops on release, while tap
   await expect(input).toHaveValue("push to talk works");
 });
 
+test("turning off the Option shortcut disables push-to-talk while keeping the mic button active", async ({ page }) => {
+  await openDesktop(page, false, { agent_hosts: hosts, dictation_settings_get: { enabled: true, model: null, shortcut: false } });
+  await fakeDictation(page);
+  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await sessionSettled(page);
+
+  const input = page.locator("#agmsg");
+  const mic = page.getByRole("button", { name: "Dictate prompt" });
+  await expect(mic).toBeVisible();
+  await expect(mic).toHaveAttribute("title", "Dictate prompt");
+
+  // Holding Option past HOLD_OPTION_MS does not trigger dictation.
+  await input.focus();
+  await page.keyboard.down("Alt");
+  await page.waitForTimeout(300);
+  await page.keyboard.up("Alt");
+  expect(await page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_start"))).toBe(false);
+
+  // Clicking the mic button still starts and stops dictation.
+  await mic.click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_start"))).toBe(true);
+  await page.evaluate(() => {
+    const say = Reflect.get(window, "say");
+    if (typeof say === "function") {
+      say({ kind: "ready" });
+      say({ kind: "transcript", committed: "button still works", partial: "" });
+    }
+  });
+  await expect(input).toHaveValue("button still works");
+  await page.getByRole("button", { name: "Stop dictation (Esc cancels)" }).click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_stop"))).toBe(true);
+});
+
 test("pauses playing audio before opening the mic and resumes it only after leaving call mode", async ({ page }) => {
   await openDesktop(page, false, { agent_hosts: hosts, dictation_settings_get: { enabled: true, model: null } });
   await fakeDictation(page);

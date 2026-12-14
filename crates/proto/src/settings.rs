@@ -149,6 +149,7 @@ impl Settings {
             ("editor.vim", on_off.to_owned()),
             ("dictation.enabled", "true or false".to_owned()),
             ("dictation.model", "a model id, or null".to_owned()),
+            ("dictation.shortcut", "true or false".to_owned()),
             (
                 "voice.provider",
                 "openai, gemini, elevenlabs or null".to_owned(),
@@ -239,6 +240,7 @@ impl Settings {
         put("editor.vim", json!(self.editor.vim));
         put("dictation.enabled", json!(self.dictation.enabled));
         put("dictation.model", json!(self.dictation.model));
+        put("dictation.shortcut", json!(self.dictation.shortcut));
         put("voice.provider", json!(self.voice.provider));
         put("voice.openai_voice", json!(self.voice.openai_voice));
         put("voice.gemini_model", json!(self.voice.gemini_model));
@@ -302,13 +304,13 @@ impl Settings {
                 self.editor.vim = take(key, value)?;
                 Ok(Changed::Editor)
             }
-            "dictation.enabled" | "dictation.model" => {
+            "dictation.enabled" | "dictation.model" | "dictation.shortcut" => {
                 let mut next = self.dictation.clone();
 
-                if key == "dictation.enabled" {
-                    next.enabled = take(key, value)?;
-                } else {
-                    next.model = take(key, value)?;
+                match key {
+                    "dictation.enabled" => next.enabled = take(key, value)?,
+                    "dictation.model" => next.model = take(key, value)?,
+                    _ => next.shortcut = take(key, value)?,
                 }
 
                 next.check().map_err(plain)?;
