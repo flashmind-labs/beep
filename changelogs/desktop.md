@@ -7,6 +7,31 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.18] - 2026-12-14
+
+### Added
+
+- Companion pairing option in **Add a machine** (`beep-companion join <ticket>`) that mints a one-use 5-minute observer ticket for external assistants and scripts. Companions can start coding agents, run commands, read transcripts, and drive devices on online nodes without mesh-admin or team rights, and can be revoked anytime under **Machines**.
+- **Companion** (`Observer`) badge for paired companions in **Machines** and **Home**. Older desktops display companions as phones until updated.
+- Desktop: added a Hold Option to dictate (Hold Alt to dictate on Windows and Linux) switch in Settings > Voice so you can turn off the push-to-talk shortcut while keeping the microphone button in chat composers.
+
+### Changed
+
+- Desktop: saved OpenRouter routing, quantization, provider filter, and compaction settings now reach the `flsh` and `pi` config files of the local node right away, instead of waiting for the next session start.
+- Desktop: manager activity logs no longer draw colored rails for each agent in the margin.
+
+### Fixed
+
+- Desktop: Reopening or restoring the main window or a detached project window on macOS, Windows and X11 now places it on its saved virtual desktop or Space without switching away from your current desktop, while still focusing windows that open on the active desktop. Wayland placement stays controlled by the compositor.
+- Desktop: Remembers the main window's open state and virtual desktop across restarts and updates alongside detached project windows.
+- Desktop: changing a coding agent's default model now updates the model picker and open model pills right away instead of showing the previous default until restart.
+
+### Performance
+
+- Desktop: hidden, minimized, and background-Space windows pause updates, GPU compositing, and global event delivery until visible, while keeping 60 FPS animations in the active window.
+- Desktop: the quick-access tray bar window is created on first open instead of running a hidden WebView in the background after launch.
+- macOS: window glass effects follow active window state to reduce idle GPU and battery usage.
+
 ## [0.11.17] - 2026-12-14
 
 ### Added
