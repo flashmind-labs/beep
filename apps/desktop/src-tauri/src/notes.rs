@@ -30,7 +30,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::SystemTime,
 };
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 use tokio::sync::broadcast::error::RecvError;
 
 /// The most notes kept, newest first.
@@ -368,7 +368,7 @@ fn notes(app: &AppHandle) -> Arc<Notes> {
 
 /// Tells the windows and writes the file.
 fn changed(app: &AppHandle, notes: Arc<Notes>) {
-    if let Err(e) = app.emit("notes", notes.list()) {
+    if let Err(e) = crate::store::on_screen::emit_latest(app, "notes", notes.list()) {
         log::warn!("telling the windows about the notifications: {e}");
     }
 

@@ -1315,3 +1315,47 @@ async fn apply_does_not_overwrite_or_repeat_a_failed_unmarked_scan() {
     assert_eq!(project.task.shared.status().error, error_after_scan);
     project.stop().await;
 }
+
+#[tokio::test]
+async fn unmarked_scan_missing_files_fails_before_hashing_and_waits_on_watcher() {
+    let mut project = Project::new(&["a.txt", "b.txt"]).await;
+    project.task.mode = crate::files::sync::watch::Mode::Watching;
+    fs::remove_file(project.path(MARKER)).unwrap();
+    fs::remove_file(project.path("a.txt")).unwrap();
+    let extra = b"unhashed while unmarked";
+    fs::write(project.path("extra.txt"), extra).unwrap();
+    let extra_hash = iroh_blobs::Hash::new(extra);
+
+    project.task.scan(Reason::Retry).await;
+    assert!(project.task.scan_failed);
+    assert!(project.task.waits_for_marker());
+    assert!(
+        !project
+            .task
+            .parts
+            .store
+            .blobs()
+            .has(extra_hash)
+            .await
+            .unwrap(),
+        "must fail before walking and importing new files"
+    );
+
+    // Restoring the missing file lets the next scan restore `.beep-sync` and import `extra.txt`.
+    fs::write(project.path("a.txt"), "a.txt").unwrap();
+    project.task.scan(Reason::Changes).await;
+    assert!(!project.task.scan_failed);
+    assert!(!project.task.waits_for_marker());
+    assert!(project.path(MARKER).is_file());
+    assert!(
+        project
+            .task
+            .parts
+            .store
+            .blobs()
+            .has(extra_hash)
+            .await
+            .unwrap()
+    );
+    project.stop().await;
+}

@@ -38,7 +38,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{
-    AppHandle, Emitter, Manager, State, WebviewWindow,
+    AppHandle, Manager, State, WebviewWindow,
     ipc::{Channel, InvokeResponseBody},
 };
 use tokio::{
@@ -129,7 +129,7 @@ pub async fn device_list(
             let fleet_arc = fleet_arc.clone();
             async move {
                 let notify = move || {
-                    let _ = app.emit("devices-changed", ());
+                    let _ = crate::store::on_screen::emit_latest(&app, "devices-changed", ());
                 };
                 let fleet_fetch = fleet_arc.clone();
                 let outcome = read_devices(

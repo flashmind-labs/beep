@@ -27,7 +27,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow};
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
@@ -454,7 +454,12 @@ async fn emit(app: &AppHandle, id: Uuid) {
         payload
     };
 
-    if let Err(error) = app.emit("team-changed", payload) {
+    if let Err(error) = crate::store::on_screen::emit_keyed(
+        app,
+        "team-changed",
+        payload.project_id.to_string(),
+        payload,
+    ) {
         log::debug!("the team page missed an update: {error}");
     }
 }
@@ -478,7 +483,7 @@ async fn emit_invites(app: &AppHandle) {
         held.sent_invites = Some(payload.clone());
     }
 
-    if let Err(error) = app.emit("team-invites", payload) {
+    if let Err(error) = crate::store::on_screen::emit_latest(app, "team-invites", payload) {
         log::debug!("the invites page missed an update: {error}");
     }
 }

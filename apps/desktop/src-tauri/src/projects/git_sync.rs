@@ -19,7 +19,7 @@ use futures::future::join_all;
 use iroh::EndpointId;
 use serde::Serialize;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::time::timeout;
 
 /// Event fired with a `GitChanged` when a checkout's Git branch/ahead-behind projection changes
@@ -148,7 +148,16 @@ pub async fn project_git_state(
                     move || {
                         if let Some(cached) = fleet.projections().git_state.peek(&key) {
                             let row = GitRow::new(machine, cached);
-                            let _ = app.emit(GIT_CHANGED, GitChanged { project, row });
+                            let slot = format!("{project}:{machine}");
+                            let _ = crate::store::on_screen::emit_keyed(
+                                &app,
+                                GIT_CHANGED,
+                                slot,
+                                GitChanged {
+                                    project: project.clone(),
+                                    row,
+                                },
+                            );
                         }
                     }
                 };
@@ -204,8 +213,11 @@ pub async fn project_git_state(
 
                 if stored && timed_out && changed {
                     let row = GitRow::new(place_bg.machine, cached);
-                    let _ = app_bg.emit(
+                    let slot = format!("{project_bg}:{}", place_bg.machine);
+                    let _ = crate::store::on_screen::emit_keyed(
+                        &app_bg,
                         GIT_CHANGED,
+                        slot,
                         GitChanged {
                             project: project_bg,
                             row,
@@ -299,8 +311,11 @@ pub async fn project_git_switch(
         .projections()
         .git_state
         .put((machine, place.folder), cached);
-    let _ = app.emit(
+    let slot = format!("{project}:{machine}");
+    let _ = crate::store::on_screen::emit_keyed(
+        &app,
         GIT_CHANGED,
+        slot,
         GitChanged {
             project,
             row: updated.clone(),

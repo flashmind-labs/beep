@@ -3,7 +3,11 @@
 //! machines too. The copies themselves are kept in `palette_store`.
 
 use super::projects::Found;
-use crate::{fleet::Fleet, palette_store::copies::Copies, store::lock};
+use crate::{
+    fleet::Fleet,
+    palette_store::copies::Copies,
+    store::{lock, on_screen::emit_only_shown},
+};
 use anyhow::{Context, bail};
 use beep_fleet::alerts::each_machine;
 use beep_mesh::RETRY;
@@ -11,7 +15,7 @@ use beep_proto::node::agent::{SESSIONS_PROTOCOL, SessionsReply, SessionsRequest}
 use futures::StreamExt;
 use iroh::EndpointId;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::{task::spawn_blocking, time::sleep};
 
 /// Follows every online machine's index while a mesh is open.
@@ -94,7 +98,7 @@ async fn copy_from(
                 copied = epoch;
 
                 if changed {
-                    let _ = app.emit("palette-text-changed", ());
+                    let _ = emit_only_shown(app, "palette-text-changed", ());
                 }
             }
             SessionsReply::Error { message } => bail!(message),

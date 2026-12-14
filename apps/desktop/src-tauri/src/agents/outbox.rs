@@ -43,7 +43,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tokio::{
     sync::oneshot,
     time::{sleep, timeout},
@@ -2136,9 +2136,13 @@ impl Link for MeshLink {
             );
             // The open session re-reads itself: no push carries a refused order, which leaves
             // the machine's session as it was.
-            let _ = self
-                .app
-                .emit("sessions-changed", order.key.session.as_ref());
+            let session = order.key.session.as_ref();
+            let _ = crate::store::on_screen::emit_keyed(
+                &self.app,
+                "sessions-changed",
+                session,
+                session,
+            );
             crate::fleet::view_signal::poke_home(&self.app);
             return;
         }
@@ -2516,7 +2520,7 @@ fn lists(entry: &AgentEntry, message: &Message) -> bool {
 }
 
 fn emit(app: &AppHandle, changed: Changed) {
-    let _ = app.emit(CHANGED, changed);
+    let _ = crate::store::on_screen::emit_queued(app, CHANGED, changed);
 }
 
 /// Whether `key` has sent rows or in-flight sends waiting for a session push to list them.

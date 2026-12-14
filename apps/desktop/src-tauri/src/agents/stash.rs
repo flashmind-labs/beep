@@ -5,7 +5,7 @@ use anyhow::{Context, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{fs::OpenOptions, path::Path, time::Duration};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use uuid::Uuid;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -134,7 +134,12 @@ async fn run<T: Send + 'static>(
         .await
         .map_err(anyhow::Error::from)??;
     if changed {
-        let _ = app.emit("prompt-stash-changed", event_project);
+        let _ = crate::store::on_screen::emit_keyed(
+            &app,
+            "prompt-stash-changed",
+            event_project.clone(),
+            event_project,
+        );
     }
 
     Ok(result)

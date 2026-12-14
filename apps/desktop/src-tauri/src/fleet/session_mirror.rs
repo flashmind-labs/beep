@@ -26,7 +26,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     task::{AbortHandle, JoinSet},
@@ -1448,7 +1448,12 @@ impl Outside for Desk {
         if let Drawn::Session(session) = drawn {
             crate::fleet::view_signal::ring(app, crate::fleet::view_signal::Change::Edited);
 
-            if let Err(e) = app.emit("sessions-changed", session) {
+            if let Err(e) = crate::store::on_screen::emit_keyed(
+                app,
+                "sessions-changed",
+                session.to_string(),
+                session,
+            ) {
                 log::warn!("telling the windows the sessions changed: {e}");
             }
         }

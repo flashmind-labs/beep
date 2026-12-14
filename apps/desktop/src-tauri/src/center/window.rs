@@ -2,22 +2,22 @@
 //! one per project, labelled by what it shows. Entry
 //! points: `open`, `open_detached`, `hide_on_close`, `is_center`.
 
-use crate::store::window_label::{Alone, alone};
-use crate::{bar, beep::state::Prefs, error::Result};
-use beep_proto::watched;
-use serde::Deserialize;
-use std::{
-    collections::HashMap,
-    sync::{Mutex, MutexGuard},
+pub(crate) use crate::store::on_screen::{OnScreen, hidden};
+use crate::store::{
+    on_screen::{emit_latest, flush_held},
+    window_label::{Alone, alone},
 };
+use crate::{bar, beep::state::Prefs, error::Result};
+use serde::Deserialize;
+#[cfg(target_os = "macos")]
+use std::collections::HashMap;
 #[cfg(desktop)]
 use tauri::window::{Effect, EffectState, EffectsBuilder};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Runtime, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, Window, WindowEvent,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Runtime, Webview, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
     utils::config::{BackgroundThrottlingPolicy, WindowEffectsConfig},
 };
-use tokio::sync::watch;
 
 pub(crate) use crate::store::window_label::LABEL;
 /// The window never shrinks below this.
@@ -190,10 +190,23 @@ fn build<R: Runtime>(
     #[cfg(target_os = "ios")]
     window.with_webview(|webview| crate::platform::ios_keyboard::hide_bar(webview.inner()))?;
     #[cfg(desktop)]
-    if alone(label) {
+    {
+        let is_alone = alone(label);
         let window = window.as_ref().window();
-        app.run_on_main_thread(move || crate::store::window_session::opened(&window))?;
-        tell_windows(app, None);
+        app.run_on_main_thread(move || {
+            if is_alone {
+                crate::store::window_session::opened(&window);
+            }
+            tell(
+                window.app_handle(),
+                window.label(),
+                on_screen(&window),
+                Tell::Always,
+            );
+        })?;
+        if is_alone {
+            tell_windows(app, None);
+        }
     }
     if focus {
         window.set_focus()?;
@@ -411,15 +424,15 @@ fn material_effects(material: WindowMaterial) -> WindowEffectsConfig {
             .build(),
         WindowMaterial::Glass => EffectsBuilder::new()
             .effects([Effect::LiquidGlassRegular, Effect::HudWindow])
-            .state(EffectState::Active)
+            .state(EffectState::FollowsWindowActiveState)
             .build(),
         WindowMaterial::GlassClear => EffectsBuilder::new()
             .effects([Effect::LiquidGlassClear, Effect::UnderWindowBackground])
-            .state(EffectState::Active)
+            .state(EffectState::FollowsWindowActiveState)
             .build(),
         WindowMaterial::GlassLight => EffectsBuilder::new()
             .effects([Effect::LiquidGlassRegular, Effect::UnderWindowBackground])
-            .state(EffectState::Active)
+            .state(EffectState::FollowsWindowActiveState)
             .build(),
     }
 }
@@ -471,11 +484,12 @@ fn alone_windows<'a>(open: impl IntoIterator<Item = &'a str>, closing: Option<&s
     list
 }
 
-/// Tells every window which detached project and chat windows are open.
+/// Tells shown windows which detached project and chat windows are open, and
+/// holds the latest list for hidden ones.
 fn tell_windows<R: Runtime>(app: &AppHandle<R>, closing: Option<&str>) {
     let labels: Vec<String> = app.webview_windows().into_keys().collect();
     let open = alone_windows(labels.iter().map(String::as_str), closing);
-    if let Err(e) = app.emit(WINDOWS_EVENT, open) {
+    if let Err(e) = emit_latest(app, WINDOWS_EVENT, open) {
         log::warn!("telling windows which detached windows are open: {e}");
     }
 }
@@ -483,52 +497,24 @@ fn tell_windows<R: Runtime>(app: &AppHandle<R>, closing: Option<&str>) {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn closed<R: Runtime>(_: &AppHandle<R>, _: &str) {}
 
-/// Whether each command center page was last told its window shows, `None`
-/// before it was told anything. Native work for a window waits on it too.
-#[derive(Default)]
-pub(crate) struct OnScreen(Mutex<HashMap<String, watch::Sender<Option<bool>>>>);
-
-impl OnScreen {
-    fn told(&self) -> MutexGuard<'_, HashMap<String, watch::Sender<Option<bool>>>> {
-        crate::store::lock(&self.0)
+/// Tells a newly loaded command center page whether its window is on screen,
+/// so windows restored off screen or on another Space pause immediately.
+pub(crate) fn on_load<R: Runtime>(webview: &Webview<R>) {
+    if !is_center(webview.label()) {
+        return;
     }
 
-    /// Records that `label` shows or not, true if that changed.
-    pub(crate) fn record(&self, label: &str, shown: bool) -> bool {
-        let mut told = self.told();
-        let sender = told
-            .entry(label.to_owned())
-            .or_insert_with(|| watch::Sender::new(None));
-        sender.send_replace(Some(shown)) != Some(shown)
+    let window = webview.window();
+    if let Err(e) = webview.app_handle().run_on_main_thread(move || {
+        tell(
+            window.app_handle(),
+            window.label(),
+            on_screen(&window),
+            Tell::Always,
+        );
+    }) {
+        log::warn!("syncing visibility on load for {}: {e}", webview.label());
     }
-
-    /// Whether window `label` was last told it is hidden; one never told is
-    /// taken as shown.
-    pub(crate) fn is_hidden(&self, label: &str) -> bool {
-        self.told()
-            .get(label)
-            .is_some_and(|shown| watched::read_sent(shown, |shown| *shown == Some(false)))
-    }
-
-    /// Whether window `label` shows, as it changes. The receiver closes with
-    /// the window.
-    pub(crate) fn watch(&self, label: &str) -> watch::Receiver<Option<bool>> {
-        self.told()
-            .entry(label.to_owned())
-            .or_insert_with(|| watch::Sender::new(None))
-            .subscribe()
-    }
-
-    /// The window closed for good.
-    pub(crate) fn clear(&self, label: &str) {
-        self.told().remove(label);
-    }
-}
-
-/// Whether a window `OnScreen::watch` follows is hidden. One never told is
-/// taken as shown.
-pub(crate) fn hidden(shown: &watch::Receiver<Option<bool>>) -> bool {
-    watched::read(shown, |shown| *shown == Some(false))
 }
 
 /// Whether a page hears its window's state again when nothing changed.
@@ -559,6 +545,10 @@ fn tell<R: Runtime>(app: &AppHandle<R>, label: &str, shown: bool, when: Tell) {
 
     if let Err(e) = app.emit_to(label, event, ()) {
         log::warn!("telling {label} whether it shows: {e}");
+    }
+
+    if shown {
+        flush_held(app, label);
     }
 }
 

@@ -11,7 +11,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::sync::watch;
 
 pub(crate) struct PaletteStore {
@@ -80,7 +80,7 @@ impl PaletteStore {
         self.update(app, |lists| changed = lists.read_projects(read, projects));
 
         if changed {
-            let _ = app.emit("palette-text-changed", ());
+            let _ = crate::store::on_screen::emit_only_shown(app, "palette-text-changed", ());
         }
     }
 
@@ -96,7 +96,7 @@ impl PaletteStore {
             lists.removed_at = removed_at;
             lists.forget_project(project);
         });
-        let _ = app.emit("palette-text-changed", ());
+        let _ = crate::store::on_screen::emit_only_shown(app, "palette-text-changed", ());
     }
 
     /// The user opened `session`: the palette finds it even when the mirror does not hold it.

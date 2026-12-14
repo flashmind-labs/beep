@@ -1,10 +1,19 @@
 //! The bar's window: showing it on the screen under the mouse, sizing it to
 //! the page, and handing focus back when it hides.
 
-use crate::{beep::state::Prefs, error::Result};
+use crate::{
+    beep::state::Prefs,
+    error::Result,
+    store::on_screen::{OnScreen, flush_held},
+};
 #[cfg(desktop)]
-use tauri::PhysicalPosition;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Runtime, State, WebviewWindow};
+#[cfg(desktop)]
+use tauri::{PhysicalPosition, Webview};
 
 pub(crate) const LABEL: &str = "bar";
 const WIDTH: f64 = 680.0;
@@ -14,6 +23,10 @@ const MAX_SHARE: f64 = 0.7;
 /// Where the bar's top sits, as a share of the screen's height.
 #[cfg(desktop)]
 const TOP: f64 = 0.22;
+#[cfg(desktop)]
+static BUILDING: AtomicBool = AtomicBool::new(false);
+#[cfg(desktop)]
+static PENDING_VIEW: Mutex<Option<Option<String>>> = Mutex::new(None);
 
 fn window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
     app.get_webview_window(LABEL)
@@ -23,27 +36,87 @@ fn window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
 /// two taps of Option on macOS, the shortcut on Windows.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn toggle<R: Runtime>(app: &AppHandle<R>) {
-    let Some(bar) = window(app) else { return };
-    if bar.is_visible().unwrap_or(false) {
+    if let Some(bar) = window(app)
+        && bar.is_visible().unwrap_or(false)
+    {
         dismiss(app);
-    } else {
-        show(app, None);
+        return;
     }
+
+    show(app, None);
 }
 
-/// Shows the bar. `view` asks the page to open a view.
+/// Shows the bar, building its window on the first open so an unused bar runs
+/// no hidden WebView process. `view` asks the page to open a view.
 #[cfg(desktop)]
 pub fn show<R: Runtime>(app: &AppHandle<R>, view: Option<&str>) {
-    let Some(bar) = window(app) else { return };
+    if let Some(bar) = window(app) {
+        present(app, &bar, view);
+        return;
+    }
 
-    if let Err(e) = place(app, &bar) {
+    *crate::store::lock(&PENDING_VIEW) = Some(view.map(str::to_owned));
+    if BUILDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // Off the main thread, as Windows needs of a window made while the app runs.
+        let built = tauri::async_runtime::spawn_blocking(move || build(&handle)).await;
+        BUILDING.store(false, Ordering::Release);
+        match built {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                *crate::store::lock(&PENDING_VIEW) = None;
+                log::warn!("making the bar: {e:#}");
+            }
+            Err(e) => {
+                *crate::store::lock(&PENDING_VIEW) = None;
+                log::warn!("making the bar stopped: {e}");
+            }
+        }
+    });
+}
+
+#[cfg(desktop)]
+fn present<R: Runtime>(app: &AppHandle<R>, bar: &WebviewWindow<R>, view: Option<&str>) {
+    if let Err(e) = place(app, bar) {
         log::warn!("placing the bar: {e}");
+    }
+
+    if let Some(told) = app.try_state::<OnScreen>() {
+        told.record(LABEL, true);
     }
 
     let _ = bar.show();
     activate();
     let _ = bar.set_focus();
     let _ = app.emit_to(LABEL, "bar-shown", view);
+    flush_held(app, LABEL);
+}
+
+/// Finishes showing the bar once its lazily built page has loaded its listeners.
+#[cfg(desktop)]
+pub(crate) fn on_load<R: Runtime>(webview: &Webview<R>) {
+    if webview.label() != LABEL {
+        return;
+    }
+
+    let app = webview.app_handle();
+    if let Some(view) = crate::store::lock(&PENDING_VIEW).take() {
+        if let Some(bar) = window(app) {
+            present(app, &bar, view.as_deref());
+        }
+        return;
+    }
+
+    if !is_open(app) {
+        if let Some(told) = app.try_state::<OnScreen>() {
+            told.record(LABEL, false);
+        }
+        let _ = app.emit_to(LABEL, "bar-hidden", ());
+    }
 }
 
 /// Makes Beep the active app, so the bar it shows gets the keyboard. A
@@ -75,7 +148,15 @@ pub fn is_open<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// Hides the bar and tells its page, which stops what it follows on
 /// screen (WKWebView may still report a hidden window as visible).
 pub fn hide<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(desktop)]
+    {
+        *crate::store::lock(&PENDING_VIEW) = None;
+    }
+
     if let Some(bar) = window(app) {
+        if let Some(told) = app.try_state::<OnScreen>() {
+            told.record(LABEL, false);
+        }
         let _ = bar.hide();
         let _ = app.emit_to(LABEL, "bar-hidden", ());
     }
@@ -150,7 +231,10 @@ pub fn hide_bar(app: AppHandle) {
 }
 
 #[cfg(desktop)]
-pub(crate) fn build(app: &AppHandle) -> anyhow::Result<()> {
+pub(crate) fn build<R: Runtime>(app: &AppHandle<R>) -> anyhow::Result<()> {
+    if let Some(told) = app.try_state::<OnScreen>() {
+        told.record(LABEL, false);
+    }
     let bar = app
         .config()
         .app

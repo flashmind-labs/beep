@@ -74,10 +74,10 @@ kbd { font-family: var(--body); font-size: 11px; line-height: 16px; min-width: 1
 .dmx rect.mid { opacity: .4 }
 /* Smooth opacity pulse on the promoted layer itself so CoreAnimation runs it
    on the GPU without waking WebContent or software-repainting SVG rects. */
-.dspin, .drun, .dmx.md { animation: dspark 1.8s var(--ease-in-out) infinite }
+.dspin, .drun, .dmx.md { animation: dspark 1.8s var(--ease-in-out) infinite; will-change: opacity }
 @keyframes dspark { 0%, 100% { opacity: .42 } 50% { opacity: 1 } }
 /* Hidden/unfocused windows and concealed panels keep nothing moving (ui/active.ts sets data-hidden / data-unfocused). */
-:is(:root[data-hidden], :root[data-unfocused], [inert], .cwin.rail-on:not(.side-over) > .cc-side, .cwin:not(.rail-on) > .cc-rail) :is(.dspin, .drun, .dmx.md, .dthink.live .lb, .dict-dots i, .dict-status .dot) { animation-play-state: paused }
+:is(:root[data-hidden], :root[data-unfocused], [inert], .cwin.rail-on:not(.side-over) > .cc-side, .cwin:not(.rail-on) > .cc-rail) :is(.dspin, .drun, .dmx.md, .dthink.live .lb, .dict-dots i, .dict-status .dot) { animation-play-state: paused; will-change: auto }
 /* A Mermaid block not yet drawn announces itself to chat/diagrams.ts as it shows. */
 /* Found even with Reduce motion on, which removes every other animation. */
 pre:not([data-diagram]) > code.language-mermaid { animation: diagram-found 1ms !important }
@@ -687,7 +687,7 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .dthink .lb { flex: none; font-size: 12.5px; color: var(--muted) }
 /* GPU-composited opacity pulse on its own layer so live status text never
    triggers software background-position repaints on the main thread. */
-.dthink.live .lb { color: var(--fg); animation: dthinksweep 2.4s var(--ease-in-out) infinite; contain: paint; transform: translateZ(0) }
+.dthink.live .lb { color: var(--fg); animation: dthinksweep 2.4s var(--ease-in-out) infinite; contain: paint; transform: translateZ(0); will-change: opacity }
 @keyframes dthinksweep { 0%, 100% { opacity: .48 } 50% { opacity: .95 } }
 .dlive { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 4px 0; font-size: 12.5px }
 .dlive .since { flex: none; display: inline-block; min-width: 5ch; color: var(--dim); font-variant-numeric: tabular-nums; contain: layout style paint }

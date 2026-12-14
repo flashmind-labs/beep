@@ -94,6 +94,8 @@ pub(super) struct Task {
     last_logged_error: Option<(String, Instant)>,
     /// The last scan failed, so nothing on disk is recorded.
     pub(super) scan_failed: bool,
+    /// The folder is missing `.beep-sync` along with previously synced files.
+    pub(super) unmarked_missing: bool,
     saved_at: Instant,
     /// Files the last scan found missing: still seen, and not deleted in
     /// the list until `send_deletes`.
@@ -324,7 +326,7 @@ pub(in crate::files::sync) async fn run(
                 retry = (retry * 2).min(MAX_RETRY);
                 apply = true;
             }
-            () = sleep_until(last_scan + retry), if task.scan_failed => {
+            () = sleep_until(last_scan + retry), if task.scan_failed && !task.waits_for_marker() => {
                 task.scan(Reason::Retry).await;
                 last_scan = Instant::now();
                 retry = next_scan_retry(retry, task.scan_failed);
@@ -413,6 +415,7 @@ impl Task {
             git_held: false,
             last_logged_error: None,
             scan_failed: false,
+            unmarked_missing: false,
             saved_at: Instant::now(),
             held: BTreeSet::new(),
             waiting: Vec::new(),
@@ -443,6 +446,13 @@ impl Task {
     /// the watcher reports, or a peer's commits, which the pulls report.
     pub(super) fn waits_for_change(&self) -> bool {
         self.waits_for_git() && !self.git_held
+    }
+
+    /// Whether a failed unmarked scan can wait on the filesystem watcher
+    /// instead of retrying on a timer: `root` itself is watched, and `.beep-sync`
+    /// cannot return without changing `root`.
+    pub(super) fn waits_for_marker(&self) -> bool {
+        self.unmarked_missing && matches!(self.mode, Mode::Watching)
     }
 
     /// Keeps what the folder holds in the store, for peers to fetch, under

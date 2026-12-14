@@ -36,7 +36,7 @@ use beep_proto::{
 use iroh::EndpointId;
 use serde::Serialize;
 use std::{str::FromStr, sync::Arc, time::Instant};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tokio::sync::broadcast;
 
 #[derive(Debug, Serialize)]
@@ -439,7 +439,10 @@ pub(crate) async fn follow_titles(app: AppHandle, fleet: Arc<Fleet>) {
                     .and_then(|row| row.title.clone());
             }
 
-            if let Err(e) = app.emit("agent-title-changed", retitled) {
+            let slot = format!("{}:{}", retitled.machine_id, retitled.session);
+            if let Err(e) =
+                crate::store::on_screen::emit_keyed(&app, "agent-title-changed", slot, retitled)
+            {
                 log::warn!("could not tell the windows a session title changed: {e}");
             }
         }

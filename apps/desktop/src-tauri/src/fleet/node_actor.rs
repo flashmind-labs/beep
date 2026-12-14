@@ -28,7 +28,7 @@ use beep_proto::node::{
 use futures::FutureExt;
 use iroh::EndpointId;
 use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::{sync::oneshot, time::timeout};
 
 impl NodeOps {
@@ -149,7 +149,7 @@ fn on_settled(
         JobKind::DevicePower { .. } => {
             fleet.projections().devices.forget(&machine);
             if let Some(app) = app {
-                let _ = app.emit("devices-changed", ());
+                let _ = crate::store::on_screen::emit_latest(app, "devices-changed", ());
             }
         }
         JobKind::SetSearch { .. } if !ok => {

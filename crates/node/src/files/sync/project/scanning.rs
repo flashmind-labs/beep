@@ -122,9 +122,18 @@ impl Task {
     }
 
     async fn try_scan(&mut self, paths: Option<BTreeSet<PathBuf>>) -> Result<()> {
+        self.unmarked_missing = false;
         self.shared.check_ignored().await?;
         let checked = self.check_root().await?;
         let root = self.shared.root().to_owned();
+        if matches!(checked, Checked::Unmarked(_)) && self.any_seen_worktree_missing().await? {
+            self.unmarked_missing = true;
+            bail!(
+                "{} lost its {MARKER} along with files; nothing is synced until it \
+                 is back",
+                root.display()
+            );
+        }
         let checkout = {
             let root = root.clone();
             spawn_blocking(move || -> Result<_> {
@@ -415,6 +424,7 @@ impl Task {
         if let Checked::Unmarked(saved) = checked {
             // Files gone with the marker: the folder is being deleted.
             if deleted.iter().any(|(_, missing)| *missing) {
+                self.unmarked_missing = true;
                 bail!(
                     "{} lost its {MARKER} along with files; nothing is synced until it \
                      is back",
@@ -606,6 +616,31 @@ impl Task {
         }
 
         Ok(checked)
+    }
+
+    /// Checks whether any previously synced working-tree file is absent on
+    /// disk, so an unmarked folder missing files fails before walking or
+    /// hashing the directory tree.
+    async fn any_seen_worktree_missing(&self) -> Result<bool> {
+        let seen: Vec<String> = self
+            .shared
+            .lock()
+            .saved
+            .seen
+            .keys()
+            .filter(|path| !gitdir::in_git(path))
+            .cloned()
+            .collect();
+        if seen.is_empty() {
+            return Ok(false);
+        }
+
+        let folder = self.shared.root.clone();
+        Ok(spawn_blocking(move || {
+            seen.iter()
+                .any(|path| matches!(disk::look(&folder, path), Ok(OnDisk::Missing)))
+        })
+        .await?)
     }
 }
 

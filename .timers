@@ -24,7 +24,6 @@ apps/desktop/src-tauri/src/fleet/session_mirror.rs | list | sleep#1 | retry | as
 apps/desktop/src-tauri/src/fleet/status.rs | follow_mesh | sleep_until#1 | retry | waits RETRY before following the machine status again
 apps/desktop/src-tauri/src/fleet/status.rs | settle_later | sleep#1 | deadline | after CONNECT_WAIT, counts unreached machines as offline
 apps/desktop/src-tauri/src/lib.rs | setup | sleep#1 | pace | sweeps the open-file and chat-file caches every SWEEP_EVERY
-apps/desktop/src-tauri/src/lib.rs | setup | sleep#2 | ui | builds the hidden bar window after Home has drawn
 apps/desktop/src-tauri/src/machines/desktop/mac.rs | post | sleep#1 | pace | gap between synthetic input events
 apps/desktop/src-tauri/src/machines/node_updates.rs | follow | interval_at#1 | outside | looks up the newest node release hourly; the release feed cannot push
 apps/desktop/src-tauri/src/machines/terminals.rs | batch_due | sleep_until#1 | pace | batches terminal output until the batch is due

@@ -40,7 +40,7 @@ use std::{
     sync::{Arc, Mutex},
     time::SystemTime,
 };
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 use tokio::{task::spawn_blocking, time::sleep};
 
 /// The event the windows hear when a start's machine named its session.
@@ -589,7 +589,7 @@ impl Link for MeshLink {
             session: started.session.into(),
         };
 
-        if let Err(e) = self.app.emit(STARTED, event) {
+        if let Err(e) = crate::store::on_screen::emit_queued(&self.app, STARTED, event) {
             log::warn!("could not tell the windows a session started: {e}");
         }
 
@@ -618,7 +618,8 @@ impl Link for MeshLink {
 
 /// Has the windows read their session lists again.
 fn sessions_changed(app: &AppHandle, id: StartId) {
-    if let Err(e) = app.emit(SESSIONS_CHANGED, id.to_string()) {
+    let id = id.to_string();
+    if let Err(e) = crate::store::on_screen::emit_keyed(app, SESSIONS_CHANGED, id.clone(), id) {
         log::warn!("could not tell the windows a start changed: {e}");
     }
 

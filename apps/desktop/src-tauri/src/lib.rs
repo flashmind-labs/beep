@@ -32,10 +32,10 @@ use beep_proto::port::bind_endpoint;
 use fleet::Fleet;
 #[cfg(desktop)]
 use metrics_exporter_prometheus::PrometheusHandle;
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use tauri::ActivationPolicy;
-use tauri::{App, Manager, RunEvent, WindowEvent};
+use tauri::{App, Manager, RunEvent, WindowEvent, webview::PageLoadEvent};
 #[cfg(desktop)]
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 #[cfg(desktop)]
@@ -49,9 +49,6 @@ const WINDOW_GEOMETRY: StateFlags = StateFlags::POSITION
 /// Passed to Beep when it starts as a login item, so it stays in the tray.
 #[cfg(desktop)]
 const LOGIN_ARG: &str = "--login";
-/// How long after it starts Beep makes the bar: after Home has drawn.
-#[cfg(desktop)]
-const BAR_AFTER: Duration = Duration::from_secs(1);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -140,7 +137,14 @@ pub fn run() {
             let started = setup(app);
             Ok(started?)
         })
-        .on_page_load(|webview, _| bar::zoom::on_load(webview))
+        .on_page_load(|webview, payload| {
+            bar::zoom::on_load(webview);
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                center::window::on_load(webview);
+                #[cfg(desktop)]
+                bar::window::on_load(webview);
+            }
+        })
         .on_window_event(|window, event| match event {
             // Only the bar is a popover; the other windows stay put.
             WindowEvent::Focused(false)
@@ -708,6 +712,7 @@ fn setup(
     #[cfg(mobile)]
     let as_login_item = false;
 
+    app.manage(center::window::OnScreen::default());
     // Opened by the user, not as a login item: show the window. It is made first, so its
     // page's process starts while the rest is set up; the page asks for nothing before then.
     if !as_login_item && let Err(e) = center::open(&handle) {
@@ -901,7 +906,6 @@ fn setup(
     #[cfg(not(mobile))]
     app.manage(platform::update::Updates::default());
     app.manage(agents::kept_transcripts::AgentsShown::default());
-    app.manage(center::window::OnScreen::default());
     app.manage(agents::follow::Follows::default());
     app.manage(fleet::events::Events::default());
     app.manage(fleet::outbox::WindowOutbox::new(fleet.me));
@@ -976,20 +980,6 @@ fn setup(
     #[cfg(desktop)]
     center::app_menu::install(app)?;
     tray::install(app)?;
-
-    // The bar is a desktop popover; a phone has the one window. It is made once Home has
-    // drawn, so its hidden page does not load ahead of Home, and zooms as it loads.
-    #[cfg(desktop)]
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(BAR_AFTER).await;
-
-        // Off the main thread, as Windows needs of a window made while the app runs.
-        match tauri::async_runtime::spawn_blocking(move || bar::window::build(&handle)).await {
-            Ok(Ok(())) => platform::startup::stage("bar built"),
-            Ok(Err(e)) => log::warn!("making the bar: {e:#}"),
-            Err(e) => log::warn!("making the bar stopped: {e}"),
-        }
-    });
 
     #[cfg(desktop)]
     center::window::restore_detached(app.handle());

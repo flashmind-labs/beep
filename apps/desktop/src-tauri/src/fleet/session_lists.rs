@@ -8,7 +8,7 @@ use super::{
     files::{Place, in_any_folder},
     session_mirror::{Rows, SessionMirror},
 };
-use crate::{beep::epoch_ms, markdown};
+use crate::{beep::epoch_ms, markdown, store::on_screen::emit_to_holders};
 use beep_mesh::machine::listing::{self, MAX_PROJECT_SESSIONS};
 use beep_proto::{
     AccountName, AgentQuestion, MachineSession, ModelId, SessionId,
@@ -25,7 +25,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     time::timeout,
@@ -261,8 +261,23 @@ async fn serve(
         }
 
         for (list, rows) in moved.sent {
+            let holders: Vec<&str> = lists
+                .holders(&list)
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            if holders.is_empty() {
+                continue;
+            }
+            let key = match &list {
+                ListId::Home => "home".to_owned(),
+                ListId::Project(name) => format!("project:{name}"),
+            };
             let sessions = session_rows(rows);
-            if let Err(e) = app.emit(SESSION_LIST, Update { list, sessions }) {
+            if let Err(e) =
+                emit_to_holders(&app, holders, SESSION_LIST, key, Update { list, sessions })
+            {
                 log::warn!("could not send a session list: {e}");
             }
         }
@@ -807,6 +822,10 @@ impl Lists {
         self.lists
             .retain(|id, listed| *id == ListId::Home || !listed.holders.is_empty());
         self.keep_answers();
+    }
+
+    pub(crate) fn holders(&self, list: &ListId) -> Option<&HashSet<String>> {
+        self.lists.get(list).map(|listed| &listed.holders)
     }
 
     /// Drops the answers no list holds.

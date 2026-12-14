@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, async_runtime::JoinHandle};
+use tauri::{AppHandle, Manager, State, WebviewWindow, async_runtime::JoinHandle};
 use tokio::time::{MissedTickBehavior, interval};
 use uuid::Uuid;
 
@@ -434,7 +434,9 @@ pub(crate) async fn emit_snapshot(app: &AppHandle, mut row: LiveRow) {
             serde_json::json!({ "views": row.views }),
         );
 
-    if let Err(e) = app.emit("project-live", row) {
+    if let Err(e) =
+        crate::store::on_screen::emit_keyed(app, "project-live", row.project_id.to_string(), row)
+    {
         log::debug!("the project page missed an update: {e}");
     }
 }

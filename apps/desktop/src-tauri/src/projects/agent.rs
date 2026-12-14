@@ -23,7 +23,7 @@ use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, future::Future, sync::Arc};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 /// Projects imported at once, as the Add a project sheet does
 /// (`IMPORTS_AT_ONCE` in `addproject-state.ts`).
@@ -253,8 +253,13 @@ async fn set_setting(app: &AppHandle, args: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
 
     if Settings::is_local(&key) {
-        app.emit("settings-set", json!({ "key": key, "value": value }))
-            .map_err(|e| format!("Could not tell the windows: {e}"))?;
+        crate::store::on_screen::emit_keyed(
+            app,
+            "settings-set",
+            key.clone(),
+            json!({ "key": key, "value": value }),
+        )
+        .map_err(|e| format!("Could not tell the windows: {e}"))?;
 
         return Ok(format!("Set {key} on this desktop."));
     }

@@ -20,7 +20,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::{sync::mpsc, time::sleep_until};
 
 /// How long after a machine's stream opens its news waits for the reads of the other apps. What
@@ -124,7 +124,7 @@ pub(crate) async fn serve(app: AppHandle, mut direct: mpsc::Receiver<Direct>) {
             // meanwhile.
             Direct::Connected => {
                 settle = Instant::now() + SETTLE;
-                let _ = app.emit("reconnected", ());
+                let _ = crate::store::on_screen::emit_latest(&app, "reconnected", ());
             }
         }
     }

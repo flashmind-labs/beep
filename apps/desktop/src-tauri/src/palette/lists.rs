@@ -24,7 +24,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager, State, ipc::Response};
+use tauri::{AppHandle, Manager, State, ipc::Response};
 use tokio::{join, sync::Notify, task::JoinSet, time::sleep};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -122,7 +122,7 @@ impl PaletteCache {
         };
 
         if let Some(index) = changed
-            && let Err(e) = app.emit(PALETTE_CHANGED, index)
+            && let Err(e) = crate::store::on_screen::emit_latest(app, PALETTE_CHANGED, index)
         {
             log::warn!("telling the windows the palette changed: {e}");
         }
