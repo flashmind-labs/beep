@@ -74,4 +74,12 @@ impl DeviceOp {
             .verify(&Self::message(mesh, &self.body)?, &self.sig)
             .map_err(|_| MeshError::BadSignature)
     }
+
+    /// Returns the added device if this op is an `OpBody::Add`.
+    pub(crate) fn added_device(&self) -> Option<&Device> {
+        match &self.body {
+            OpBody::Add(device) => Some(device),
+            _ => None,
+        }
+    }
 }

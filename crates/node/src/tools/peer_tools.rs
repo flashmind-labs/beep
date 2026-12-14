@@ -75,8 +75,11 @@ async fn answer_import_keys(caller: &Caller, request: &Request) -> Reply {
 type Outcome = Result<String, String>;
 
 pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
-    if caller.is_companion()
-        && matches!(
+    if caller.is_companion() {
+        if let Some(reason) = &caller.commands_off {
+            return fail(reason);
+        }
+        if matches!(
             request.tool,
             Tool::BeepSettings
                 | Tool::ImportKeys
@@ -94,9 +97,9 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
                 | Tool::AgentParent
                 | Tool::AgentCount
                 | Tool::AgentNote
-        )
-    {
-        return fail("Companions do not have mesh-admin or team rights.");
+        ) {
+            return fail("Companions do not have mesh-admin or team rights.");
+        }
     }
 
     if request.tool == Tool::HarnessInfo {
@@ -192,7 +195,10 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
         Tool::JobStatus => job(args, false, caller.table).await,
         Tool::Cancel => job(args, true, caller.table).await,
         Tool::SyncProject => sync_project(args, &caller).await,
-        Tool::SendFiles => receive_files(args, &caller).await,
+        Tool::SendFiles => match &caller.commands_off {
+            Some(off) => Err(off.clone()),
+            None => receive_files(args, &caller).await,
+        },
         other => Err(format!("A node does not serve {other} for another node.")),
     })
 }

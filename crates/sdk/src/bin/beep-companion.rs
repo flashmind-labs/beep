@@ -182,6 +182,18 @@ async fn main() -> Result<()> {
             };
             let companion = Companion::join(&dir, ticket.trim(), &name).await?;
             let me = companion.me();
+            // Wait briefly for initial PEER_ALPN state replication so Key::Observer(me)
+            // and projects are persisted before exiting.
+            let _ = tokio::time::timeout(CONNECT_WAIT, async {
+                let mut updates = companion.mesh().updates();
+                while !companion.mesh().is_companion(me) {
+                    if updates.changed().await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .await;
+            let _ = companion.wait_online(CONNECT_WAIT).await;
             let machines = companion.machines();
             companion.close().await?;
             if cli.json {

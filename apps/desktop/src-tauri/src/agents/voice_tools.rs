@@ -65,7 +65,19 @@ async fn current_sessions(app: &AppHandle, fleet: &Arc<Fleet>) -> Vec<SessionRow
 }
 
 async fn list_machines(app: &AppHandle, fleet: &Arc<Fleet>) -> Result<String> {
-    let machines = fleet.status().machines();
+    let mesh = fleet.mesh();
+    let machines: Vec<_> = fleet
+        .status()
+        .machines()
+        .into_iter()
+        .filter(|machine| {
+            !machine
+                .id
+                .parse()
+                .ok()
+                .is_some_and(|id| mesh.as_ref().is_some_and(|mesh| mesh.is_observer(id)))
+        })
+        .collect();
     if machines.is_empty() {
         return Ok("No machines paired.".to_owned());
     }

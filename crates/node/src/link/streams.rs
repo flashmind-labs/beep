@@ -288,6 +288,18 @@ pub(super) async fn serve_open(
         return tx.send(&Opened::Refused { reason }).await;
     }
 
+    if matches!(
+        protocol,
+        SessionProtocol::Skills | SessionProtocol::SkillLibrary
+    ) && offers
+        .mesh
+        .get()
+        .is_some_and(|mesh| mesh.is_companion(who.id()))
+    {
+        let reason = format!("a companion may not open {}", protocol);
+        return tx.send(&Opened::Refused { reason }).await;
+    }
+
     let Some(route) = route(&protocol, &offers) else {
         let reason = format!("this node does not offer {protocol}");
         return tx.send(&Opened::Refused { reason }).await;
@@ -355,8 +367,28 @@ pub(super) async fn serve_open(
             }
             SessionProtocol::Tasks => tasks::serve(tx, rx).await,
             SessionProtocol::Terminal => terminal::serve(tx, rx).await,
-            SessionProtocol::Device => offers.agents.reach.serve_device(tx, rx).await,
-            SessionProtocol::DeviceVideo => device::video::serve(tx, rx).await,
+            SessionProtocol::Device => {
+                if local {
+                    offers.agents.reach.serve_device(tx, rx).await
+                } else {
+                    let mut lending = offers.lending();
+                    tokio::select! {
+                        res = offers.agents.reach.serve_device(tx, rx) => res,
+                        _ = beep_proto::watched::wait_for(&mut lending, |lent| !*lent) => Ok(()),
+                    }
+                }
+            }
+            SessionProtocol::DeviceVideo => {
+                if local {
+                    device::video::serve(tx, rx).await
+                } else {
+                    let mut lending = offers.lending();
+                    tokio::select! {
+                        res = device::video::serve(tx, rx) => res,
+                        _ = beep_proto::watched::wait_for(&mut lending, |lent| !*lent) => Ok(()),
+                    }
+                }
+            }
             SessionProtocol::SignIn => crate::machine::sign_in::serve(tx, rx).await,
             SessionProtocol::McpServers => {
                 tools::configured::serve(offers.agents.catalog.clone(), tx, rx).await

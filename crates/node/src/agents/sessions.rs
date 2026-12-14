@@ -92,6 +92,12 @@ impl Sessions {
         let mut pending = self.pending();
         pending.retain(|start| start.id != reservation.id);
         let doomed = doomed(&self.read(), resume.as_ref());
+        if !doomed.is_empty() {
+            let mut companions = crate::lock(&self.companions);
+            for id in &doomed {
+                companions.remove(id);
+            }
+        }
 
         self.map.send_modify(|sessions| {
             let sessions = Arc::make_mut(sessions);

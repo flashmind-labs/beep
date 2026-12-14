@@ -147,4 +147,7 @@ pub(crate) struct OpenSession {
     /// The team issue its first prompt named.
     #[serde(default)]
     pub(super) issue: Option<u64>,
+    /// The paired companion that started this standalone session, if any.
+    #[serde(default)]
+    pub(super) companion: Option<iroh::EndpointId>,
 }

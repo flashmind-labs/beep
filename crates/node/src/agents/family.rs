@@ -123,10 +123,17 @@ impl Family {
         child.order(Command::Steer(text.into())).await
     }
 
-    /// Hands `text`, from the paired companion that started `session`, directly to it.
-    /// Permission and user prompts are never answered by companions.
-    pub(crate) async fn tell_companion(session: &Session, text: String) -> Result<(), String> {
-        session.order(Command::Steer(text.into())).await
+    /// Hands `text`, from the paired companion that started `session`, tagged as a
+    /// peer message so Beep tags are neutralized and permission/form prompts are
+    /// never answered by companions.
+    pub(crate) async fn tell_companion(
+        session: &Session,
+        peer: iroh::EndpointId,
+        name: &str,
+        text: String,
+    ) -> Result<(), String> {
+        let tagged = crate::tags::from_teammate(&peer.fmt_short().to_string(), name, &text);
+        session.order(Command::Steer(tagged.into())).await
     }
 
     /// Puts `session`, which came from another machine, in its family

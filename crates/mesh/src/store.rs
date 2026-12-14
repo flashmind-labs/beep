@@ -361,6 +361,10 @@ impl Core {
             added_at_ms: now,
         };
 
+        // Write observer/temporary flags before adding the device so a partial
+        // failure never publishes a companion as a full compute node.
+        self.set_join_flags(joiner, ticket.observer, ticket.temporary)?;
+
         self.devices.add(&self.key, device)?;
         self.save_devices()?;
         self.redemptions.retain(|claimed| claimed.expires_ms > now);
@@ -372,10 +376,8 @@ impl Core {
         let saved = self.save_redemptions();
 
         // The device is already added and saved, so publish even when a save fails.
-        let flags = self.set_join_flags(joiner, ticket.observer, ticket.temporary);
         self.publish();
         saved?;
-        flags?;
 
         Ok(self.devices.ops().to_vec())
     }
@@ -392,8 +394,9 @@ impl Core {
             (Key::Observer(joiner.to_string()), observer),
             (Key::Temporary(joiner.to_string()), temporary),
         ] {
-            if self.state.get(&key).is_some() != on {
-                self.state.set(key, on.then(Vec::new))?;
+            let wanted = on.then(Vec::new);
+            if self.state.get(&key) != wanted.as_deref() {
+                self.state.set(key, wanted)?;
             }
         }
 
@@ -443,6 +446,14 @@ impl Core {
         self.devices.remove(&self.key, id)?;
         self.save_devices()?;
         self.forget_name(id)?;
+        for key in [
+            Key::Observer(id.to_string()),
+            Key::Temporary(id.to_string()),
+        ] {
+            if self.state.get(&key).is_some() {
+                self.state.set(key, None)?;
+            }
+        }
         self.publish();
         Ok(())
     }

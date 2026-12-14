@@ -720,6 +720,14 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
     match request.tool {
         Tool::StartAgent | Tool::StartAgentWorktree => {
             let order: PeerStart = parse(&request.args)?;
+            if order.prompt.trim().is_empty() {
+                return Err("Give the `prompt` to start the agent with.".to_owned());
+            }
+            if let Some(model) = order.model.as_deref()
+                && !beep_proto::node::agent::valid_model(model)
+            {
+                return Err(format!("Invalid model id {model:?}."));
+            }
             let start = ChildStart {
                 harness: order.harness,
                 prompt: order.prompt,
@@ -731,7 +739,10 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
                 persona: None,
                 checkout: worktree_plan(order.worktree.as_deref())?,
             };
-            let child = if is_companion && order.standalone {
+            let child = if is_companion {
+                if !order.standalone {
+                    return Err("Companions may only start standalone sessions.".to_owned());
+                }
                 agents.starter.start_standalone(peer, start).await?
             } else {
                 same_link(&order.parent, &who)?;
@@ -797,11 +808,18 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
                 return Ok(fail("Give the `text` to send."));
             };
 
-            if is_companion
-                && let Some(session) = find_companion_session(agents, peer, &call.id)
-                && agents.sessions.companion_owner(&session.id) == Some(peer)
-            {
-                Family::tell_companion(&session, text).await?;
+            if is_companion {
+                let session = find_companion_session(agents, peer, &call.id)
+                    .ok_or_else(|| format!("There is no session {} here.", call.id))?;
+                if agents.sessions.companion_owner(&session.id) != Some(peer) {
+                    return Err("Companions can only message sessions they started.".to_owned());
+                }
+                let name = agents
+                    .links
+                    .mesh()
+                    .map(|mesh| mesh.name_of(peer))
+                    .unwrap_or_else(|| "companion".to_owned());
+                Family::tell_companion(&session, peer, &name, text).await?;
             } else {
                 match agents.sessions.child_of(&who, &call.id) {
                     Ok(child) => Family::tell_child(&child, text).await?,
@@ -813,19 +831,17 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
         }
         Tool::AgentStatus | Tool::StopAgent => {
             let call: PeerCall = parse(&request.args)?;
-            let child = match agents.sessions.child_of(&who, &call.id) {
-                Ok(child) => child,
-                Err(_) if is_companion => {
-                    let session = find_companion_session(agents, peer, &call.id)
-                        .ok_or_else(|| format!("There is no session {} here.", call.id))?;
-                    if request.tool == Tool::StopAgent
-                        && agents.sessions.companion_owner(&session.id) != Some(peer)
-                    {
-                        return Err("Companions can only stop sessions they started.".to_owned());
-                    }
-                    session
+            let child = if is_companion {
+                let session = find_companion_session(agents, peer, &call.id)
+                    .ok_or_else(|| format!("There is no session {} here.", call.id))?;
+                if request.tool == Tool::StopAgent
+                    && agents.sessions.companion_owner(&session.id) != Some(peer)
+                {
+                    return Err("Companions can only stop sessions they started.".to_owned());
                 }
-                Err(err) => return Err(err),
+                session
+            } else {
+                agents.sessions.child_of(&who, &call.id)?
             };
 
             Ok(match request.tool {

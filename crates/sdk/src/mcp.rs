@@ -94,6 +94,49 @@ pub async fn serve_stdio(companion: Companion) -> anyhow::Result<()> {
     serve(companion, stdin, stdout).await
 }
 
+struct InflightGuard(HashMap<String, Vec<AbortHandle>>);
+
+impl InflightGuard {
+    fn new() -> Self {
+        Self(HashMap::new())
+    }
+
+    fn insert(&mut self, key: String, handle: AbortHandle) {
+        self.0.entry(key).or_default().push(handle);
+    }
+
+    fn cancel(&mut self, key: &str) {
+        if let Some(handles) = self.0.remove(key) {
+            for handle in handles {
+                handle.abort();
+            }
+        }
+    }
+
+    fn finish(&mut self, key: &str) {
+        if let Some(handles) = self.0.get_mut(key) {
+            handles.retain(|handle| !handle.is_finished());
+            if handles.is_empty() {
+                self.0.remove(key);
+            }
+        }
+    }
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        for (_, handles) in self.0.drain() {
+            for handle in handles {
+                handle.abort();
+            }
+        }
+    }
+}
+
+fn valid_id(id: &Value) -> bool {
+    matches!(id, Value::String(_) | Value::Number(_) | Value::Null)
+}
+
 /// Serves MCP JSON-RPC over any async reader/writer pair (also used by tests).
 pub async fn serve<R, W>(companion: Companion, mut reader: R, mut writer: W) -> anyhow::Result<()>
 where
@@ -101,7 +144,7 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut running = FuturesUnordered::new();
-    let mut inflight = HashMap::<String, Vec<AbortHandle>>::new();
+    let mut inflight = InflightGuard::new();
     let mut pending = VecDeque::<(String, Value)>::new();
     let mut open = true;
 
@@ -112,15 +155,12 @@ where
             let client = companion.clone();
             let id_value = message.get("id").cloned().unwrap_or(Value::Null);
             let handle = tokio::spawn(async move { handle_message(&client, message).await });
-            inflight
-                .entry(key.clone())
-                .or_default()
-                .push(handle.abort_handle());
+            inflight.insert(key.clone(), handle.abort_handle());
             running.push(async move { (key, id_value, handle.await) });
         }
 
         tokio::select! {
-            read = read_bounded_line(&mut reader, MAX_LINE), if open && pending.len() < MAX_PENDING => {
+            read = read_bounded_line(&mut reader, MAX_LINE), if open => {
                 match read? {
                     LineRead::Eof => open = false,
                     LineRead::TooLong => {
@@ -134,27 +174,55 @@ where
                         }
                         match serde_json::from_str::<Value>(trimmed) {
                             Ok(message) => {
-                                if message.get("method").and_then(Value::as_str)
-                                    == Some("notifications/cancelled")
-                                {
-                                    if let Some(req_id) = message
+                                let Some(obj) = message.as_object() else {
+                                    let msg = failure(Value::Null, -32600, "invalid JSON-RPC request");
+                                    write_line(&mut writer, &msg).await?;
+                                    continue;
+                                };
+                                let reply_id = obj
+                                    .get("id")
+                                    .filter(|id| valid_id(id))
+                                    .cloned()
+                                    .unwrap_or(Value::Null);
+                                if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+                                    let msg = failure(reply_id, -32600, "jsonrpc must be \"2.0\"");
+                                    write_line(&mut writer, &msg).await?;
+                                    continue;
+                                }
+                                let Some(method) = obj
+                                    .get("method")
+                                    .and_then(Value::as_str)
+                                    .filter(|m| !m.is_empty())
+                                else {
+                                    let msg = failure(reply_id, -32600, "missing or invalid method");
+                                    write_line(&mut writer, &msg).await?;
+                                    continue;
+                                };
+                                if method == "notifications/cancelled" {
+                                    if let Some(req_id) = obj
                                         .get("params")
                                         .and_then(|params| params.get("requestId"))
                                     {
                                         let key = id_key(req_id);
-                                        if let Some(handles) = inflight.remove(&key) {
-                                            for handle in handles {
-                                                handle.abort();
-                                            }
-                                        }
+                                        inflight.cancel(&key);
                                         pending.retain(|(queued, _)| queued != &key);
                                     }
                                     continue;
                                 }
-                                let Some(id) = message.get("id") else {
+                                let Some(id) = obj.get("id") else {
                                     // JSON-RPC notifications (no id) take no response.
                                     continue;
                                 };
+                                if !valid_id(id) {
+                                    let msg = failure(Value::Null, -32600, "invalid request id");
+                                    write_line(&mut writer, &msg).await?;
+                                    continue;
+                                }
+                                if pending.len() >= MAX_PENDING {
+                                    let msg = failure(id.clone(), -32000, "too many pending requests");
+                                    write_line(&mut writer, &msg).await?;
+                                    continue;
+                                }
                                 pending.push_back((id_key(id), message));
                             }
                             Err(err) => {
@@ -166,12 +234,7 @@ where
                 }
             }
             Some((key, id_value, done)) = running.next() => {
-                if let Some(handles) = inflight.get_mut(&key) {
-                    handles.retain(|handle| !handle.is_finished());
-                    if handles.is_empty() {
-                        inflight.remove(&key);
-                    }
-                }
+                inflight.finish(&key);
                 match done {
                     Ok(Some(reply)) => write_line(&mut writer, &reply).await?,
                     Ok(None) => {}
@@ -182,14 +245,7 @@ where
                     }
                 }
             }
-            else => {
-                for (_, handles) in inflight {
-                    for handle in handles {
-                        handle.abort();
-                    }
-                }
-                return Ok(());
-            }
+            else => return Ok(()),
         }
     }
 }
@@ -1227,8 +1283,8 @@ pub fn tool_catalog() -> Vec<Value> {
                 "properties": {
                     "machine": { "type": "string" },
                     "device": { "type": "string" },
-                    "x": { "type": "number" },
-                    "y": { "type": "number" }
+                    "x": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "y": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
                 },
                 "additionalProperties": false
             }),
@@ -1242,10 +1298,10 @@ pub fn tool_catalog() -> Vec<Value> {
                 "properties": {
                     "machine": { "type": "string" },
                     "device": { "type": "string" },
-                    "x1": { "type": "number" },
-                    "y1": { "type": "number" },
-                    "x2": { "type": "number" },
-                    "y2": { "type": "number" }
+                    "x1": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "y1": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "x2": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "y2": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
                 },
                 "additionalProperties": false
             }),
@@ -1259,7 +1315,7 @@ pub fn tool_catalog() -> Vec<Value> {
                 "properties": {
                     "machine": { "type": "string" },
                     "device": { "type": "string" },
-                    "text": { "type": "string" }
+                    "text": { "type": "string", "minLength": 1, "maxLength": 4096 }
                 },
                 "additionalProperties": false
             }),

@@ -525,6 +525,34 @@ async fn a_companion_is_refused_controller_admin_and_team_tools() {
         );
     }
 
+    // With commands_off set, companion is refused compute/file/session tools too.
+    let lending_off = Caller {
+        commands_off: Some("Let Beep use this computer is off".to_owned()),
+        ..comp_caller
+    };
+    for tool in [
+        Tool::RunOn,
+        Tool::SendFiles,
+        Tool::SyncProject,
+        Tool::SendToAgent,
+        Tool::StopAgent,
+        Tool::HarnessInfo,
+    ] {
+        let req = Request {
+            session: SessionId::from("companion"),
+            tool,
+            args: "{}".to_owned(),
+            approved: Default::default(),
+        };
+        let Reply::Done { text, failed } = answer(req, lending_off.clone()).await else {
+            panic!("expected Reply::Done for {tool:?}");
+        };
+        assert!(
+            failed && text.contains("Let Beep use this computer is off"),
+            "tool {tool:?} bypassed commands_off: failed={failed}, text={text}"
+        );
+    }
+
     drop(desktop_router);
     let _ = comp_mesh.close().await;
     let _ = desktop_mesh.close().await;

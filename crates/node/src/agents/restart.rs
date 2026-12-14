@@ -113,6 +113,7 @@ impl Reopen {
             .filter_map(|session| {
                 let mut open = Self::as_it_runs(session, Keep::Open)?;
                 open.kids = self.links.kids_to_keep(&open.session);
+                open.companion = self.sessions.companion_owner(&session.id);
                 Some(open)
             })
             .collect()
@@ -249,6 +250,7 @@ impl Reopen {
                 persona: live.info.persona.clone(),
                 continues: live.info.continues.clone(),
                 issue: live.info.issue,
+                companion: None,
             })
         })
     }
@@ -273,6 +275,7 @@ impl Reopen {
         let session = find_session(&self.sessions.read(), id)?;
         let mut open = Self::as_it_runs(&session, Keep::Moving)?;
         open.kids = self.links.kids_to_keep(&open.session);
+        open.companion = self.sessions.companion_owner(&session.id);
         Some(open)
     }
 }
@@ -324,6 +327,7 @@ impl Starter {
             .parent
             .as_ref()
             .and_then(|rosters| self.family.parent_live_of(rosters));
+        let companion_owner = open.companion;
         let session = self
             .start(
                 &kind,
@@ -352,6 +356,9 @@ impl Starter {
                 },
             )
             .await?;
+        if let Some(peer) = companion_owner {
+            self.sessions.mark_companion(&session.id, peer);
+        }
         self.family.watch_parent(&session, Since::Start);
 
         if open.device.is_some() {

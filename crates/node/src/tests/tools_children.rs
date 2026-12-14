@@ -1256,6 +1256,86 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
         .expect_err("companion cannot stop user session");
     assert!(err.contains("only stop sessions they started"), "{err}");
 
+    // Companion cannot message a user-started session either.
+    let user_send_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::SendToAgent,
+        args: json!({ "id": user_link, "text": "spoofed" }).to_string(),
+        approved: Default::default(),
+    };
+    let err = serve_peer(&node.agents, comp_id, &user_send_req)
+        .await
+        .expect_err("companion cannot message user session");
+    assert!(err.contains("only message sessions they started"), "{err}");
+
+    // Companion cannot bypass standalone with standalone: false or empty prompt.
+    let non_standalone = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::StartAgent,
+        args: serde_json::to_string(&PeerStart {
+            harness: "kid".into(),
+            prompt: "hello".into(),
+            cwd: Some(cwd.clone()),
+            model: None,
+            parent: ParentLink {
+                machine: Some(comp_id),
+                session: SessionId::from("companion"),
+                key: SessionId::from("companion"),
+                root_machine: Some(comp_id),
+                root: SessionId::from("companion"),
+                depth: 1,
+                others: 0,
+                agent: "companion".into(),
+                mode: None,
+                background: true,
+            },
+            account: None,
+            title: None,
+            worktree: None,
+            standalone: false,
+        })
+        .unwrap(),
+        approved: Default::default(),
+    };
+    let err = serve_peer(&node.agents, comp_id, &non_standalone)
+        .await
+        .expect_err("companion cannot start non-standalone child");
+    assert!(err.contains("only start standalone"), "{err}");
+
+    let empty_prompt = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::StartAgent,
+        args: serde_json::to_string(&PeerStart {
+            harness: "kid".into(),
+            prompt: "   ".into(),
+            cwd: Some(cwd.clone()),
+            model: None,
+            parent: ParentLink {
+                machine: Some(comp_id),
+                session: SessionId::from("standalone"),
+                key: SessionId::from("standalone"),
+                root_machine: Some(comp_id),
+                root: SessionId::from("standalone"),
+                depth: 1,
+                others: 0,
+                agent: "companion".into(),
+                mode: None,
+                background: false,
+            },
+            account: None,
+            title: None,
+            worktree: None,
+            standalone: true,
+        })
+        .unwrap(),
+        approved: Default::default(),
+    };
+    assert!(
+        serve_peer(&node.agents, comp_id, &empty_prompt)
+            .await
+            .is_err()
+    );
+
     // The paired companion starts a top-level standalone session (no parent link, null title).
     let Reply::Done { text, failed } = serve_peer(&node.agents, comp_id, &start_req)
         .await

@@ -4,7 +4,7 @@
 use beep_mesh::{DeviceKind, Invitation, JOIN_ALPN, Key, Mesh, PEER_ALPN};
 use beep_node::link::{Offers, mount, peers::Peers};
 use beep_proto::node::mesh_state::{Place, ProjectRecord, StateValue};
-use beep_sdk::{AgentView, Companion, CompanionEvent, RemoteRun, mcp};
+use beep_sdk::{AgentView, Companion, CompanionEvent, DeviceAction, RemoteRun, mcp};
 use iroh::{Endpoint, SecretKey, endpoint::presets, protocol::Router};
 use iroh_tickets::Ticket;
 use serde_json::{Value, json};
@@ -258,6 +258,30 @@ async fn companion_pairs_reads_mesh_runs_commands_and_cannot_mutate_mesh() {
     .expect("received pushed SessionsSnapshot");
     drop(events);
 
+    // Out-of-range device coordinates are rejected before hitting the node.
+    let bad_tap = companion
+        .device(
+            "build-box",
+            DeviceAction::Tap {
+                id: beep_sdk::DeviceId("emu-1".to_owned()),
+                x: 540.0,
+                y: 0.5,
+            },
+        )
+        .await
+        .expect_err("pixel coordinates rejected");
+    assert!(bad_tap.to_string().contains("0.0 and 1.0"), "{bad_tap}");
+
+    // Concurrent open on the same state directory is refused cleanly by companion.lock.
+    let dup = Companion::open(comp_dir.path())
+        .await
+        .err()
+        .expect("concurrent open refused");
+    assert!(
+        dup.to_string().contains("already using"),
+        "unexpected lock error: {dup}"
+    );
+
     // Closing and reopening preserves identity and mesh membership.
     companion.close().await.expect("close companion");
     let reopened = Companion::open(comp_dir.path())
@@ -266,6 +290,13 @@ async fn companion_pairs_reads_mesh_runs_commands_and_cannot_mutate_mesh() {
     assert_eq!(reopened.me(), comp_id);
     assert!(reopened.wait_online(LIMIT).await);
     reopened.close().await.expect("close reopened companion");
+
+    // Leaving removes membership, key, and blob store cleanly.
+    Companion::leave(comp_dir.path())
+        .await
+        .expect("leave companion");
+    assert!(!comp_dir.path().join("key").exists());
+    assert!(!comp_dir.path().join("blobs").exists());
 }
 
 #[tokio::test]
@@ -415,6 +446,19 @@ async fn companion_mcp_server_handles_initialize_list_and_tool_calls() {
     )
     .await;
     assert_eq!(ping["id"], 6);
+
+    // Malformed JSON-RPC requests (missing method, or batch array) return -32600 instead of hanging.
+    let missing_method = rpc(
+        &mut client_tx,
+        &mut lines,
+        json!({ "jsonrpc": "2.0", "id": 7 }),
+    )
+    .await;
+    assert_eq!(missing_method["id"], 7);
+    assert_eq!(missing_method["error"]["code"], -32600);
+
+    let batch = rpc(&mut client_tx, &mut lines, json!([])).await;
+    assert_eq!(batch["error"]["code"], -32600);
 
     drop(client_tx);
     server

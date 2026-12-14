@@ -1,20 +1,20 @@
 //! High-level async client for a paired Beep companion.
 
 use crate::error::{CompanionError, Result};
-use crate::events::{EventStream, open_agents_watch};
-use crate::identity::{self, Runtime};
+use crate::events::{EventStream, READ_TIMEOUT, open_agents_watch};
+use crate::identity::{self, BlobGrants, Runtime};
 use crate::types::{
     AgentView, CompanionPaths, DeviceAction, DeviceResult, MachineDetail, MachineInfo, ProjectInfo,
     RemoteRun, SessionSummary, StartAgent, TranscriptEntry, TranscriptPage, code_hosts_of,
     machines_of, projects_of,
 };
 use anyhow::Context;
-use beep_mesh::{Mesh, PeerClient};
+use beep_mesh::{DEADLINE as MESH_DEADLINE, Mesh, PeerClient};
 use beep_proto::SessionId;
 use beep_proto::node::{
     agent::{ParentLink, SessionsReply, SessionsRequest, Status, valid_branch, valid_model},
     device::{
-        self, Input as DeviceInput, MAX_LOG_LINES, MAX_SIDE, Reply as DeviceWireReply,
+        self, Input as DeviceInput, MAX_LOG_LINES, MAX_SIDE, MAX_TEXT, Reply as DeviceWireReply,
         Request as DeviceWireRequest, TouchPhase,
     },
     events::{HeldSessions, Value as EventValue},
@@ -31,12 +31,13 @@ use iroh_blobs::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    fs,
+    fs::{self, File},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep, timeout};
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 /// Protocol name for bounded read-only transcript reads on a node.
 const TRANSCRIPT_PROTOCOL: &str = "agent-transcripts/1";
@@ -44,6 +45,12 @@ const TRANSCRIPT_PROTOCOL: &str = "agent-transcripts/1";
 const FAST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default call timeout for remote commands or sync operations.
 const LONG_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Timeout for installing an APK or `.app` bundle on a mobile device/simulator.
+const DEVICE_INSTALL_TIMEOUT: Duration = Duration::from_secs(330);
+/// Pacing delay between touch phases so Android/iOS recognize taps and swipes.
+const TOUCH_PACE: Duration = Duration::from_millis(50);
+/// Settle window after finishing device inputs so the node completes `adb`/`idb` before `rx` closes.
+const DEVICE_INPUT_SETTLE: Duration = Duration::from_millis(500);
 /// Budget for transcript text returned per page.
 const TRANSCRIPT_TEXT_BUDGET: usize = 64 * 1024;
 /// Default max side for device screenshots.
@@ -56,6 +63,10 @@ struct Inner {
     endpoint: Endpoint,
     router: Router,
     blobs: Store,
+    grants: Arc<BlobGrants>,
+    cancel: CancellationToken,
+    _events_task: Option<AbortOnDropHandle<()>>,
+    _lock: Option<File>,
 }
 
 /// A paired Beep companion connected directly to the iroh mesh.
@@ -92,6 +103,9 @@ impl Companion {
             endpoint,
             router,
             blobs: blobs.into(),
+            grants: Arc::new(BlobGrants::default()),
+            _events_task: None,
+            _lock: None,
         })
     }
 
@@ -102,6 +116,10 @@ impl Companion {
                 endpoint: runtime.endpoint,
                 router: runtime.router,
                 blobs: runtime.blobs,
+                grants: runtime.grants,
+                cancel: CancellationToken::new(),
+                _events_task: runtime._events_task,
+                _lock: runtime._lock,
             }),
         }
     }
@@ -140,25 +158,34 @@ impl Companion {
     }
 
     fn has_online_host(&self) -> bool {
+        let me = self.inner.mesh.me();
         self.inner
             .mesh
             .code_hosts()
             .iter()
-            .any(|status| status.online)
+            .any(|status| status.online && status.device.id != me)
     }
 
-    /// Gracefully shuts down the router, mesh, and iroh endpoint.
+    /// Gracefully shuts down active event streams, router, blob store, mesh, and iroh endpoint.
     pub async fn close(self) -> Result<()> {
         let inner = Arc::try_unwrap(self.inner).map_err(|_| {
             CompanionError::Other(anyhow::anyhow!(
                 "other Companion handles are still alive; drop clones before closing"
             ))
         })?;
+        inner.cancel.cancel();
         let _ = inner.router.shutdown().await;
-        if let Err(in_use) = inner.mesh.close().await {
-            drop(in_use);
-        }
+        drop(inner._events_task);
+        let _ = inner.blobs.shutdown().await;
+        let _ = timeout(Duration::from_secs(5), inner.mesh.released()).await;
+        let closed = inner.mesh.close().await;
         inner.endpoint.close().await;
+        drop(inner._lock);
+        if closed.is_err() {
+            return Err(CompanionError::Other(anyhow::anyhow!(
+                "mesh handles are still alive during close"
+            )));
+        }
         Ok(())
     }
 
@@ -190,33 +217,47 @@ impl Companion {
 
     /// Reads detailed live status (`status/1`) from a machine.
     pub async fn machine_status(&self, machine: &str) -> Result<MachineDetail> {
-        let target = self.resolve_online_machine(machine)?;
+        let target = self.resolve_online_machine(machine).await?;
         let client = PeerClient::over(self.inner.mesh.clone(), target.id);
         let (_tx, mut rx) = client.open(status::PROTOCOL).await?;
 
         let mut protocols = Vec::new();
+        let mut saw_offers = false;
         let mut env = None;
         let mut stats = None;
+        let hard_deadline = Instant::now() + Duration::from_secs(5);
+        let mut stats_grace: Option<Instant> = None;
 
-        // Nodes emit Offers first, then Env (and optionally Stats). Collect initial burst.
-        for _ in 0..3 {
-            let wait = if env.is_some() {
-                Duration::from_millis(250)
-            } else {
-                Duration::from_secs(5)
+        loop {
+            if saw_offers && env.is_some() && stats.is_some() {
+                break;
+            }
+            let deadline = match stats_grace {
+                Some(grace) => hard_deadline.min(grace),
+                None => hard_deadline,
             };
-            let Ok(received) = timeout(wait, rx.recv::<StatusReport>()).await else {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let Ok(received) = timeout(remaining, rx.recv::<StatusReport>()).await else {
                 break;
             };
             match received {
-                Ok(Some(StatusReport::Offers(offers))) => protocols = offers,
-                Ok(Some(StatusReport::Env(report))) => env = Some(report),
+                Ok(Some(StatusReport::Offers(offers))) => {
+                    protocols = offers;
+                    saw_offers = true;
+                }
+                Ok(Some(StatusReport::Env(report))) => {
+                    env = Some(report);
+                }
                 Ok(Some(StatusReport::Stats(report))) => {
                     stats = Some(report);
-                    break;
                 }
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => break,
+            }
+            if saw_offers && env.is_some() && stats.is_none() && stats_grace.is_none() {
+                stats_grace = Some(Instant::now() + Duration::from_millis(500));
             }
         }
 
@@ -231,7 +272,7 @@ impl Companion {
 
     /// Queries a coding harness's available models and thinking levels on `machine`.
     pub async fn harness_info(&self, machine: &str, harness: &str) -> Result<Value> {
-        let target = self.resolve_online_machine(machine)?;
+        let target = self.resolve_online_machine(machine).await?;
         let text = self
             .call_tool(
                 target.id,
@@ -252,7 +293,7 @@ impl Companion {
         project: Option<&str>,
     ) -> Result<Vec<SessionSummary>> {
         let targets = match machine {
-            Some(name) => vec![self.resolve_online_machine(name)?],
+            Some(name) => vec![self.resolve_online_machine(name).await?],
             None => self
                 .code_hosts()
                 .into_iter()
@@ -370,7 +411,7 @@ impl Companion {
             )));
         }
 
-        let target = self.resolve_online_machine(&args.machine)?;
+        let target = self.resolve_online_machine(&args.machine).await?;
         let cwd = match (&args.project, &args.cwd) {
             (Some(_), Some(_)) => {
                 return Err(CompanionError::InvalidArgument(
@@ -439,7 +480,7 @@ impl Companion {
 
     /// Fetches status of an agent session on `machine`.
     pub async fn agent_status(&self, machine: &str, session: &str) -> Result<AgentView> {
-        let target = self.resolve_online_machine(machine)?;
+        let target = self.resolve_online_machine(machine).await?;
         let raw_id = strip_machine_suffix(session);
         let text = self
             .call_tool(
@@ -465,7 +506,7 @@ impl Companion {
                 "text must not be empty".into(),
             ));
         }
-        let target = self.resolve_online_machine(machine)?;
+        let target = self.resolve_online_machine(machine).await?;
         let raw_id = strip_machine_suffix(session);
         let payload = json!({
             "id": raw_id,
@@ -483,7 +524,7 @@ impl Companion {
         turn_only: bool,
         stop_all: bool,
     ) -> Result<String> {
-        let target = self.resolve_online_machine(machine)?;
+        let target = self.resolve_online_machine(machine).await?;
         let raw_id = strip_machine_suffix(session);
         self.call_tool(
             target.id,
@@ -506,60 +547,72 @@ impl Companion {
         session: &str,
         wait: Duration,
     ) -> Result<SessionSummary> {
-        let target = self.resolve_online_machine(machine)?;
-        // Fail fast on unknown session IDs and resolve the node's listing `key`
-        // (since `start_agent` returns `id = link_name` while `agents` snapshots key by `key`).
-        let current = self.agent_status(machine, session).await?;
-        let wanted_key = (!current.key.is_empty()).then(|| SessionId::from(current.key.as_str()));
-        let wanted_raw = SessionId::from(strip_machine_suffix(session));
-        let (_tx, mut rx) = open_agents_watch(&self.inner.mesh, target.id, true).await?;
-
-        let mut held = HeldSessions::default();
         let waiting = async {
+            let target = self.resolve_online_machine(machine).await?;
+            // Fail fast on unknown session IDs and resolve the node's listing `key`
+            // (since `start_agent` returns `id = link_name` while `agents` snapshots key by `key`).
+            let current = self.agent_status(machine, session).await?;
+            let wanted_key =
+                (!current.key.is_empty()).then(|| SessionId::from(current.key.as_str()));
+            let wanted_raw = SessionId::from(strip_machine_suffix(session));
+
             loop {
-                let reply = rx
-                    .recv::<SubsReply>()
-                    .await
-                    .map_err(CompanionError::Other)?
-                    .ok_or_else(|| {
-                        CompanionError::Other(anyhow::anyhow!(
-                            "{} closed subscriptions stream",
-                            target.name
-                        ))
-                    })?;
-                match reply {
-                    SubsReply::Watching { .. }
-                    | SubsReply::Pong { .. }
-                    | SubsReply::Ready
-                    | SubsReply::ReadyCompressed => {}
-                    SubsReply::Snapshot(snapshot) => {
-                        let Some(snapshot) = held.hear(*snapshot) else {
-                            continue;
-                        };
-                        let rows = match snapshot.value {
-                            EventValue::Sessions(reply) => match *reply {
-                                SessionsReply::Sessions { sessions } => sessions,
-                                SessionsReply::Error { message } => {
-                                    return Err(CompanionError::NodeRefused(message));
-                                }
+                let (_tx, mut rx) = open_agents_watch(&self.inner.mesh, target.id, true).await?;
+                let mut held = HeldSessions::default();
+
+                loop {
+                    let received = match timeout(READ_TIMEOUT, rx.recv::<SubsReply>()).await {
+                        Ok(Ok(Some(reply))) => reply,
+                        // Stream dropped (e.g., membership refresh) or heartbeat missed: reconnect.
+                        Ok(Ok(None)) | Ok(Err(_)) | Err(_) => break,
+                    };
+                    match received {
+                        SubsReply::Watching { .. }
+                        | SubsReply::Pong { .. }
+                        | SubsReply::Ready
+                        | SubsReply::ReadyCompressed => {}
+                        SubsReply::Snapshot(snapshot) => {
+                            let Some(snapshot) = held.hear(*snapshot) else {
+                                // Missed delta revision: reopen a fresh full snapshot stream.
+                                break;
+                            };
+                            let rows = match snapshot.value {
+                                EventValue::Sessions(reply) => match *reply {
+                                    SessionsReply::Sessions { sessions } => sessions,
+                                    SessionsReply::Error { message } => {
+                                        return Err(CompanionError::NodeRefused(message));
+                                    }
+                                    _ => continue,
+                                },
                                 _ => continue,
-                            },
-                            _ => continue,
-                        };
-                        if let Some(info) = rows.iter().find(|row| {
-                            wanted_key.as_ref().is_some_and(|key| row.id == *key)
-                                || row.id == wanted_raw
-                        }) && session_settled(&info.state)
-                        {
-                            return Ok(SessionSummary::from_info(
-                                target.id,
-                                target.name.clone(),
-                                info.clone(),
-                            ));
+                            };
+                            if let Some(info) = rows.iter().find(|row| {
+                                wanted_key.as_ref().is_some_and(|key| row.id == *key)
+                                    || row.id == wanted_raw
+                            }) {
+                                if session_settled(&info.state) {
+                                    return Ok(SessionSummary::from_info(
+                                        target.id,
+                                        target.name.clone(),
+                                        info.clone(),
+                                    ));
+                                }
+                            } else {
+                                // Session vanished (deleted/evicted) or hasn't received an agent id yet.
+                                // Re-check status: fails fast if deleted, or returns if already settled.
+                                let latest = self.agent_status(machine, session).await?;
+                                if matches!(
+                                    latest.state.as_str(),
+                                    "idle" | "waiting_on_user" | "ended"
+                                ) {
+                                    return Ok(summary_from_view(target.id, &target.name, latest));
+                                }
+                            }
                         }
-                    }
-                    SubsReply::SnapshotError { reason, .. } | SubsReply::Error { reason, .. } => {
-                        return Err(CompanionError::NodeRefused(reason));
+                        SubsReply::SnapshotError { reason, .. }
+                        | SubsReply::Error { reason, .. } => {
+                            return Err(CompanionError::NodeRefused(reason));
+                        }
                     }
                 }
             }
@@ -567,7 +620,7 @@ impl Companion {
 
         timeout(wait, waiting)
             .await
-            .map_err(|_| CompanionError::Timeout(format!("session {session} on {}", target.name)))?
+            .map_err(|_| CompanionError::Timeout(format!("session {session} on {machine}")))?
     }
 
     /// Reads bounded transcript entries for any session on `machine`.
@@ -578,7 +631,7 @@ impl Companion {
         last: u32,
         before: Option<u64>,
     ) -> Result<TranscriptPage> {
-        let session_id = session.trim();
+        let session_id = strip_machine_suffix(session);
         if session_id.is_empty() || session_id.len() > 512 {
             return Err(CompanionError::InvalidArgument(
                 "session must be between 1 and 512 bytes".into(),
@@ -590,7 +643,7 @@ impl Companion {
             ));
         }
 
-        let target = self.resolve_online_machine(machine)?;
+        let target = self.resolve_online_machine(machine).await?;
         let client = PeerClient::over(self.inner.mesh.clone(), target.id);
         let reply: SessionsReply = client
             .call_within(
@@ -611,25 +664,26 @@ impl Companion {
                 earlier,
                 at_start,
             } => {
+                // Spend the byte budget from newest entry backward so the most recent
+                // reply is never wiped out by an earlier giant tool output.
                 let mut used = 0usize;
-                let rendered = entries
-                    .into_iter()
-                    .map(|entry| {
-                        let remaining = TRANSCRIPT_TEXT_BUDGET.saturating_sub(used);
-                        let (text, truncated) = truncate_utf8(entry.text, remaining);
-                        used = used.saturating_add(text.len());
-                        TranscriptEntry {
-                            kind: entry.kind,
-                            text,
-                            truncated,
-                        }
-                    })
-                    .collect();
+                let mut reversed = Vec::with_capacity(entries.len());
+                for entry in entries.into_iter().rev() {
+                    let remaining = TRANSCRIPT_TEXT_BUDGET.saturating_sub(used);
+                    let (text, truncated) = truncate_utf8(entry.text, remaining);
+                    used = used.saturating_add(text.len());
+                    reversed.push(TranscriptEntry {
+                        kind: entry.kind,
+                        text,
+                        truncated,
+                    });
+                }
+                reversed.reverse();
                 let next_before = (!at_start && earlier > 0).then_some(u64::from(earlier));
                 Ok(TranscriptPage {
                     machine: target.name,
                     session: SessionId::from(session_id),
-                    entries: rendered,
+                    entries: reversed,
                     next_before,
                 })
             }
@@ -647,7 +701,7 @@ impl Companion {
                 "command must not be empty".into(),
             ));
         }
-        let target = self.resolve_online_machine(&args.machine)?;
+        let target = self.resolve_online_machine(&args.machine).await?;
         let call_limit = args
             .timeout_secs
             .map(|secs| Duration::from_secs(secs.saturating_add(30)))
@@ -668,7 +722,7 @@ impl Companion {
 
     /// Checks status and output of a background command started by [`Self::remote_run`].
     pub async fn remote_run_status(&self, machine: &str, job_id: &str) -> Result<String> {
-        let target = self.resolve_online_machine(machine)?;
+        let target = self.resolve_online_machine(machine).await?;
         self.call_tool(
             target.id,
             Tool::JobStatus,
@@ -680,7 +734,7 @@ impl Companion {
 
     /// Cancels a background command started by [`Self::remote_run`].
     pub async fn remote_run_cancel(&self, machine: &str, job_id: &str) -> Result<String> {
-        let target = self.resolve_online_machine(machine)?;
+        let target = self.resolve_online_machine(machine).await?;
         self.call_tool(
             target.id,
             Tool::Cancel,
@@ -692,7 +746,7 @@ impl Companion {
 
     /// Triggers a project sync scan on `machine` and waits for it to settle.
     pub async fn sync_project(&self, machine: &str, project: &str) -> Result<String> {
-        let target = self.resolve_online_machine(machine)?;
+        let target = self.resolve_online_machine(machine).await?;
         self.call_tool(
             target.id,
             Tool::SyncProject,
@@ -715,7 +769,7 @@ impl Companion {
             ));
         }
 
-        let target = self.resolve_online_machine(machine)?;
+        let target = self.resolve_online_machine(machine).await?;
         let from = self.inner.endpoint.addr();
         let mut results = Vec::with_capacity(paths.len());
 
@@ -757,7 +811,9 @@ impl Companion {
                 .await
                 .context("failed to stage blob for send_files")
                 .map_err(CompanionError::Other)?;
-            let hash = *tag.hash().as_bytes();
+            let blob_hash = tag.hash();
+            let lease = self.inner.grants.grant(target.id, blob_hash);
+            let hash = *blob_hash.as_bytes();
 
             #[derive(Serialize)]
             struct Incoming {
@@ -788,6 +844,7 @@ impl Companion {
                     LONG_TIMEOUT,
                 )
                 .await;
+            drop(lease);
             drop(tag);
             results.push(reply?);
         }
@@ -797,18 +854,29 @@ impl Companion {
 
     /// Drives Android emulators/phones or iOS simulators on `machine` over `device/1`.
     pub async fn device(&self, machine: &str, action: DeviceAction) -> Result<DeviceResult> {
-        let target = self.resolve_online_machine(machine)?;
+        let target = self.resolve_online_machine(machine).await?;
         let client = PeerClient::over(self.inner.mesh.clone(), target.id);
 
         match action {
-            DeviceAction::List => self.device_call(&client, DeviceWireRequest::List {}).await,
-            DeviceAction::Boot { id } => {
-                self.device_call(&client, DeviceWireRequest::Boot { id })
+            DeviceAction::List => {
+                self.device_call(&client, DeviceWireRequest::List {}, Duration::from_secs(60))
                     .await
             }
+            DeviceAction::Boot { id } => {
+                self.device_call(
+                    &client,
+                    DeviceWireRequest::Boot { id },
+                    Duration::from_secs(60),
+                )
+                .await
+            }
             DeviceAction::Shutdown { id } => {
-                self.device_call(&client, DeviceWireRequest::Shutdown { id })
-                    .await
+                self.device_call(
+                    &client,
+                    DeviceWireRequest::Shutdown { id },
+                    Duration::from_secs(60),
+                )
+                .await
             }
             DeviceAction::Logs { id, lines, filter } => {
                 let lines = lines.unwrap_or(DEFAULT_LOG_LINES).clamp(1, MAX_LOG_LINES);
@@ -819,24 +887,41 @@ impl Companion {
                         lines,
                         filter: filter.unwrap_or_default(),
                     },
+                    Duration::from_secs(60),
                 )
                 .await
             }
             DeviceAction::Ui { id } => {
-                self.device_call(&client, DeviceWireRequest::Ui { id })
-                    .await
+                self.device_call(
+                    &client,
+                    DeviceWireRequest::Ui { id },
+                    Duration::from_secs(60),
+                )
+                .await
             }
             DeviceAction::Install { id, path } => {
-                self.device_call(&client, DeviceWireRequest::Install { id, path })
-                    .await
+                self.device_call(
+                    &client,
+                    DeviceWireRequest::Install { id, path },
+                    DEVICE_INSTALL_TIMEOUT,
+                )
+                .await
             }
             DeviceAction::Launch { id, target } => {
-                self.device_call(&client, DeviceWireRequest::Launch { id, target })
-                    .await
+                self.device_call(
+                    &client,
+                    DeviceWireRequest::Launch { id, target },
+                    Duration::from_secs(60),
+                )
+                .await
             }
             DeviceAction::Reset { id, app } => {
-                self.device_call(&client, DeviceWireRequest::Reset { id, app })
-                    .await
+                self.device_call(
+                    &client,
+                    DeviceWireRequest::Reset { id, app },
+                    Duration::from_secs(60),
+                )
+                .await
             }
             DeviceAction::Screenshot { id, max_side } => {
                 let max_side = max_side
@@ -868,48 +953,78 @@ impl Companion {
                 }
             }
             DeviceAction::Tap { id, x, y } => {
+                validate_unit_coord("x", x)?;
+                validate_unit_coord("y", y)?;
                 self.send_device_inputs(
                     &client,
                     id,
                     vec![
-                        DeviceInput::Touch {
-                            phase: TouchPhase::Down,
-                            x,
-                            y,
-                        },
-                        DeviceInput::Touch {
-                            phase: TouchPhase::Up,
-                            x,
-                            y,
-                        },
+                        (
+                            DeviceInput::Touch {
+                                phase: TouchPhase::Down,
+                                x,
+                                y,
+                            },
+                            TOUCH_PACE,
+                        ),
+                        (
+                            DeviceInput::Touch {
+                                phase: TouchPhase::Up,
+                                x,
+                                y,
+                            },
+                            Duration::ZERO,
+                        ),
                     ],
                 )
                 .await
             }
             DeviceAction::Swipe { id, x1, y1, x2, y2 } => {
-                let mut inputs = vec![DeviceInput::Touch {
-                    phase: TouchPhase::Down,
-                    x: x1,
-                    y: y1,
-                }];
+                validate_unit_coord("x1", x1)?;
+                validate_unit_coord("y1", y1)?;
+                validate_unit_coord("x2", x2)?;
+                validate_unit_coord("y2", y2)?;
+                let mut inputs = vec![(
+                    DeviceInput::Touch {
+                        phase: TouchPhase::Down,
+                        x: x1,
+                        y: y1,
+                    },
+                    TOUCH_PACE,
+                )];
                 for step in 1..=5 {
                     let t = step as f32 / 5.0;
-                    inputs.push(DeviceInput::Touch {
-                        phase: TouchPhase::Move,
-                        x: x1 + (x2 - x1) * t,
-                        y: y1 + (y2 - y1) * t,
-                    });
+                    inputs.push((
+                        DeviceInput::Touch {
+                            phase: TouchPhase::Move,
+                            x: x1 + (x2 - x1) * t,
+                            y: y1 + (y2 - y1) * t,
+                        },
+                        TOUCH_PACE,
+                    ));
                 }
-                inputs.push(DeviceInput::Touch {
-                    phase: TouchPhase::Up,
-                    x: x2,
-                    y: y2,
-                });
+                inputs.push((
+                    DeviceInput::Touch {
+                        phase: TouchPhase::Up,
+                        x: x2,
+                        y: y2,
+                    },
+                    Duration::ZERO,
+                ));
                 self.send_device_inputs(&client, id, inputs).await
             }
             DeviceAction::Type { id, text } => {
-                self.send_device_inputs(&client, id, vec![DeviceInput::Text { text }])
-                    .await
+                if text.is_empty() || text.len() > MAX_TEXT {
+                    return Err(CompanionError::InvalidArgument(format!(
+                        "text must be between 1 and {MAX_TEXT} bytes"
+                    )));
+                }
+                self.send_device_inputs(
+                    &client,
+                    id,
+                    vec![(DeviceInput::Text { text }, Duration::ZERO)],
+                )
+                .await
             }
             DeviceAction::Press { id, key, button } => {
                 let input = match (key, button) {
@@ -921,23 +1036,25 @@ impl Companion {
                         ));
                     }
                 };
-                self.send_device_inputs(&client, id, vec![input]).await
+                self.send_device_inputs(&client, id, vec![(input, Duration::ZERO)])
+                    .await
             }
         }
     }
 
     /// Subscribes to live push events for machines, projects, sessions, and waiting alerts.
     pub fn subscribe(&self) -> EventStream {
-        crate::events::subscribe(self.inner.mesh.clone())
+        crate::events::subscribe(self.inner.mesh.clone(), self.inner.cancel.clone())
     }
 
     async fn device_call(
         &self,
         client: &PeerClient,
         request: DeviceWireRequest,
+        limit: Duration,
     ) -> Result<DeviceResult> {
         let reply: DeviceWireReply = client
-            .call_within(Duration::from_secs(60), device::PROTOCOL, &request)
+            .call_within(limit, device::PROTOCOL, &request)
             .await?;
         DeviceResult::from_wire(reply).map_err(CompanionError::NodeRefused)
     }
@@ -946,7 +1063,7 @@ impl Companion {
         &self,
         client: &PeerClient,
         id: device::DeviceId,
-        inputs: Vec<DeviceInput>,
+        inputs: Vec<(DeviceInput, Duration)>,
     ) -> Result<DeviceResult> {
         let (mut tx, mut rx) = client
             .open_sending(
@@ -971,21 +1088,61 @@ impl Companion {
             }
         }
 
-        for input in inputs {
+        for (input, after) in inputs {
             tx.send(&DeviceWireRequest::Input { input })
                 .await
                 .map_err(CompanionError::Other)?;
+            if !after.is_zero() {
+                sleep(after).await;
+            }
         }
-        let _ = tx.finish().await;
+        timeout(FAST_TIMEOUT, tx.finish())
+            .await
+            .map_err(|_| CompanionError::Timeout("device input finish".into()))?
+            .map_err(CompanionError::Other)?;
+
+        // Keep `rx` alive briefly so the node finishes running `adb`/`idb` before `STOP_SENDING`.
+        let settle_until = Instant::now() + DEVICE_INPUT_SETTLE;
+        while let Some(remaining) = settle_until.checked_duration_since(Instant::now()) {
+            match timeout(remaining, rx.recv::<DeviceWireReply>()).await {
+                Ok(Ok(Some(DeviceWireReply::Failed { reason }))) => {
+                    return Err(CompanionError::NodeRefused(reason));
+                }
+                Ok(Ok(Some(_))) => {}
+                Ok(Ok(None)) | Ok(Err(_)) | Err(_) => break,
+            }
+        }
+
         Ok(DeviceResult::Done)
     }
 
-    fn resolve_online_machine(&self, machine: &str) -> Result<MachineInfo> {
+    async fn resolve_online_machine(&self, machine: &str) -> Result<MachineInfo> {
         let target = self.resolve_machine(machine)?;
-        if !target.online {
-            return Err(CompanionError::MachineOffline(target.name));
+        if target.online {
+            return Ok(target);
         }
-        Ok(target)
+
+        let mut updates = self.inner.mesh.updates();
+        let wanted_id = target.id;
+        let wait = async {
+            loop {
+                if let Some(current) = self
+                    .code_hosts()
+                    .into_iter()
+                    .find(|item| item.id == wanted_id && item.online)
+                {
+                    return Some(current);
+                }
+                if updates.changed().await.is_err() {
+                    return None;
+                }
+            }
+        };
+        timeout(MESH_DEADLINE, wait)
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| CompanionError::MachineOffline(target.name))
     }
 
     fn resolve_project_folder(&self, project: &str, machine: EndpointId) -> Result<String> {
@@ -1049,9 +1206,50 @@ impl Companion {
 
 fn strip_machine_suffix(session: &str) -> &str {
     let trimmed = session.trim();
-    trimmed
-        .rsplit_once('@')
-        .map_or(trimmed, |(id, _)| id.trim())
+    trimmed.split_once('@').map_or(trimmed, |(id, _)| id.trim())
+}
+
+fn validate_unit_coord(name: &str, value: f32) -> Result<()> {
+    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        return Err(CompanionError::InvalidArgument(format!(
+            "{name} must be a normalized coordinate between 0.0 and 1.0"
+        )));
+    }
+    Ok(())
+}
+
+fn summary_from_view(
+    machine_id: EndpointId,
+    machine_name: &str,
+    view: AgentView,
+) -> SessionSummary {
+    let status = match view.state.as_str() {
+        "idle" => Status::Idle,
+        "waiting_on_user" => Status::Asking,
+        "ended" => Status::Ended,
+        _ => Status::Working,
+    };
+    let id = if !view.key.is_empty() {
+        SessionId::from(view.key)
+    } else {
+        SessionId::from(strip_machine_suffix(&view.id))
+    };
+    SessionSummary {
+        machine_id,
+        machine_name: machine_name.to_owned(),
+        id,
+        agent: view.harness,
+        title: view.title.unwrap_or_default(),
+        cwd: String::new(),
+        status,
+        subagents: 0,
+        doing: None,
+        error: view.error,
+        question: None,
+        model: None,
+        started_at: 0,
+        last_activity: 0,
+    }
 }
 
 fn session_settled(state: &beep_proto::node::agent::State) -> bool {

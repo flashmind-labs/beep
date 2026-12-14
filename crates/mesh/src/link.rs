@@ -9,7 +9,7 @@
 
 use crate::inner::{AddrNote, Inner, Lease, Live, PeerStream, Retired};
 use crate::wire::{self, FrameReader, MAX_FRAME};
-use crate::{DeviceOp, Entry, Heads, MeshError};
+use crate::{DeviceKind, DeviceOp, Entry, Heads, Key, MeshError};
 use beep_proto::watched;
 use iroh::EndpointId;
 use iroh::endpoint::{Connection, SendStream};
@@ -458,6 +458,13 @@ async fn flush(
     wire::send(send, &Frame::Entries(page)).await
 }
 
+fn is_observer_node_add(op: &DeviceOp, values: &BTreeMap<Key, Vec<u8>>) -> bool {
+    op.added_device().is_some_and(|device| {
+        device.kind == DeviceKind::Node
+            && values.contains_key(&Key::Observer(device.id.to_string()))
+    })
+}
+
 async fn write(
     inner: Arc<Inner>,
     conn: Connection,
@@ -469,17 +476,26 @@ async fn write(
     let mut rev = inner.rev.subscribe();
     let mut sent_addrs: BTreeMap<EndpointId, AddrNote> =
         first.iter().map(|n| (n.addr.id, n.clone())).collect();
-    let ops = inner.store.run(|core| Ok(core.ops())).await?;
-    let mut sent_ops = ops.len();
-    send_ops(&mut send, &ops).await?;
+    let mut sent_ops = 0usize;
 
     loop {
         watched::read_and_update(&mut rev, |_| ());
         let view = inner.view();
         let ops = view.devices.ops();
 
+        // Partition newly added observer nodes (companions) behind state entries so
+        // `Key::Observer(companion)` always arrives before `OpBody::Add(companion, Node)`.
+        let mut deferred_observer_adds = Vec::new();
         if sent_ops < ops.len() {
-            send_ops(&mut send, &ops[sent_ops..]).await?;
+            let mut immediate = Vec::new();
+            for op in &ops[sent_ops..] {
+                if is_observer_node_add(op, &view.values) {
+                    deferred_observer_adds.push(op.clone());
+                } else {
+                    immediate.push(op.clone());
+                }
+            }
+            send_ops(&mut send, &immediate).await?;
             sent_ops = ops.len();
         }
 
@@ -516,6 +532,10 @@ async fn write(
         let theirs = known.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let entries = inner.store.run(move |core| Ok(core.since(&theirs))).await?;
         send_entries(&mut send, entries, &known).await?;
+
+        if !deferred_observer_adds.is_empty() {
+            send_ops(&mut send, &deferred_observer_adds).await?;
+        }
 
         if rev.changed().await.is_err() {
             return Ok(());

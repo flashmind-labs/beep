@@ -51,7 +51,7 @@ pub struct ProjectInfo {
 }
 
 /// A coding agent session running or recently active on a node.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub machine_id: EndpointId,
     pub machine_name: String,
@@ -60,6 +60,8 @@ pub struct SessionSummary {
     pub title: String,
     pub cwd: String,
     pub status: Status,
+    #[serde(default)]
+    pub subagents: u32,
     pub doing: Option<String>,
     pub error: Option<String>,
     pub question: Option<Question>,
@@ -75,6 +77,11 @@ impl SessionSummary {
         info: SessionInfo,
     ) -> Self {
         let doing = (!info.state.summary.is_empty()).then_some(info.state.summary);
+        let subagents = info.state.subagents;
+        let status = match info.state.status {
+            Status::Idle if subagents > 0 => Status::Working,
+            other => other,
+        };
         Self {
             machine_id,
             machine_name,
@@ -82,7 +89,8 @@ impl SessionSummary {
             agent: info.agent,
             title: info.title.unwrap_or_default(),
             cwd: info.cwd,
-            status: info.state.status,
+            status,
+            subagents,
             doing,
             error: info.state.error,
             question: info.question,
@@ -269,6 +277,9 @@ pub enum CompanionEvent {
     MachineChanged {
         machine: MachineInfo,
     },
+    MachineRemoved {
+        machine_id: EndpointId,
+    },
     ProjectsChanged {
         projects: Vec<ProjectInfo>,
     },
@@ -316,7 +327,11 @@ impl CompanionPaths {
     }
 
     pub fn blobs_dir(&self) -> PathBuf {
-        self.root.join("blobs.db")
+        self.root.join("blobs")
+    }
+
+    pub fn lock_file(&self) -> PathBuf {
+        self.root.join("companion.lock")
     }
 }
 
@@ -325,10 +340,13 @@ pub(crate) fn machines_of(mesh: &Mesh) -> Vec<MachineInfo> {
         .into_iter()
         .map(|device| {
             let kind = Into::<&'static str>::into(&device).to_owned();
-            let (status, can_host) = match device {
-                MeshDevice::Phone(status) | MeshDevice::Companion(status) => (status, false),
-                MeshDevice::Desktop(status) | MeshDevice::Node(status) => (status, true),
+            let status = match device {
+                MeshDevice::Phone(status)
+                | MeshDevice::Companion(status)
+                | MeshDevice::Desktop(status)
+                | MeshDevice::Node(status) => status,
             };
+            let can_host = !mesh.is_observer(status.device.id);
             MachineInfo {
                 id: status.device.id,
                 name: status.device.name,
