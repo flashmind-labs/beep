@@ -420,7 +420,7 @@ impl Companion {
             .call_tool(target.id, tool, order, Duration::from_secs(60))
             .await
             .map_err(|err| match err {
-                CompanionError::NodeRefused(reason) if reason.contains("does not match") => {
+                CompanionError::NodeRefused(reason) if reason.contains("names another ") => {
                     CompanionError::NodeRefused(format!(
                         "{} runs an older beep-node that does not support companion standalone sessions; update beep-node",
                         target.name

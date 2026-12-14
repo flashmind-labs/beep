@@ -101,7 +101,7 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut running = FuturesUnordered::new();
-    let mut inflight = HashMap::<String, AbortHandle>::new();
+    let mut inflight = HashMap::<String, Vec<AbortHandle>>::new();
     let mut pending = VecDeque::<(String, Value)>::new();
     let mut open = true;
 
@@ -110,13 +110,13 @@ where
             && let Some((key, message)) = pending.pop_front()
         {
             let client = companion.clone();
-            let key_clone = key.clone();
-            let handle = tokio::spawn(async move {
-                let reply = handle_message(&client, message).await;
-                (key_clone, reply)
-            });
-            inflight.insert(key, handle.abort_handle());
-            running.push(handle);
+            let id_value = message.get("id").cloned().unwrap_or(Value::Null);
+            let handle = tokio::spawn(async move { handle_message(&client, message).await });
+            inflight
+                .entry(key.clone())
+                .or_default()
+                .push(handle.abort_handle());
+            running.push(async move { (key, id_value, handle.await) });
         }
 
         tokio::select! {
@@ -142,8 +142,10 @@ where
                                         .and_then(|params| params.get("requestId"))
                                     {
                                         let key = id_key(req_id);
-                                        if let Some(handle) = inflight.remove(&key) {
-                                            handle.abort();
+                                        if let Some(handles) = inflight.remove(&key) {
+                                            for handle in handles {
+                                                handle.abort();
+                                            }
                                         }
                                         pending.retain(|(queued, _)| queued != &key);
                                     }
@@ -163,15 +165,28 @@ where
                     }
                 }
             }
-            Some(done) = running.next() => {
-                if let Ok((key, Some(reply))) = done {
-                    inflight.remove(&key);
-                    write_line(&mut writer, &reply).await?;
+            Some((key, id_value, done)) = running.next() => {
+                if let Some(handles) = inflight.get_mut(&key) {
+                    handles.retain(|handle| !handle.is_finished());
+                    if handles.is_empty() {
+                        inflight.remove(&key);
+                    }
+                }
+                match done {
+                    Ok(Some(reply)) => write_line(&mut writer, &reply).await?,
+                    Ok(None) => {}
+                    Err(err) if err.is_cancelled() => {}
+                    Err(err) => {
+                        let msg = failure(id_value, -32603, &format!("internal error: {err}"));
+                        write_line(&mut writer, &msg).await?;
+                    }
                 }
             }
             else => {
-                for (_, handle) in inflight {
-                    handle.abort();
+                for (_, handles) in inflight {
+                    for handle in handles {
+                        handle.abort();
+                    }
                 }
                 return Ok(());
             }
