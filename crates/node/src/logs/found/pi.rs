@@ -40,9 +40,17 @@ pub(crate) fn agent_dir() -> Option<PathBuf> {
 
 /// pi's agent dir with the variables `env` gives.
 pub(crate) fn agent_dir_in(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    agent_dir_with(env, dirs::home_dir().as_deref())
+}
+
+/// pi's agent dir with the variables `env` gives and `home` as the home folder.
+pub(crate) fn agent_dir_with(
+    env: &dyn Fn(&str) -> Option<OsString>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
     match env("PI_CODING_AGENT_DIR") {
         Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
-        _ => Some(dirs::home_dir()?.join(".pi/agent")),
+        _ => Some(home?.join(".pi/agent")),
     }
 }
 

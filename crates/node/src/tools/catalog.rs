@@ -298,9 +298,9 @@ fn beep() -> Vec<Value> {
             "key": Desc("Dotted key such as flsh.zdr; get filters by prefix"),
             "value": Raw(json!({ "description": "set: the new value as JSON; null only where get's keys list it" })),
         }, "Read or change the user's Beep settings (flsh and OpenRouter routing, agents, theme). \
-            get lists keys, values and what each takes. set asks the user first and applies from \
-            the next session. Never hand-edit flsh or pi config for these; see the beep_settings \
-            skill." },
+            get lists keys, values and what each takes. set asks the user first. Online nodes \
+            write flsh and pi config files right away, while launch settings apply from the next \
+            session. Never hand-edit flsh or pi config for these; see the beep_settings skill." },
         spec! { "routine", Act("Schedule a routine"), ["action"], {
             "action": Enum(&["create", "list", "cancel"]),
             "prompt": Desc("What this chat is told when the routine runs; create only"),

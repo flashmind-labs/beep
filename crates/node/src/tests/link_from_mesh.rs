@@ -247,3 +247,91 @@ async fn the_follower_set_starts_on_install_restarts_on_transfers_and_ends_on_le
     assert!(following(&peers).is_none());
     transfers.shutdown().await.expect("the transfers stop");
 }
+
+#[tokio::test]
+async fn flsh_settings_in_the_mesh_are_written_to_disk_without_starting_a_session() {
+    use crate::agents::{AgentKind, Parts, skills::Skills};
+    use crate::link::Offers;
+    use crate::machine::provision::Provision;
+    use beep_proto::{FlshAutoCompact, FlshModelRule};
+
+    let dir = TempDir::new().expect("a temp folder");
+    let home = TempDir::new().expect("a temp home");
+    let flsh_dir = TempDir::new().expect("a temp flsh dir");
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .secret_key(SecretKey::generate())
+        .transport_config(transport_config())
+        .bind()
+        .await
+        .expect("the endpoint binds");
+    let mesh = Mesh::create(dir.path(), endpoint.clone(), "desktop")
+        .await
+        .expect("the mesh is made");
+    let me = mesh.me();
+
+    mesh.set(
+        Key::Harness(format!("flsh/{me}")),
+        Some(
+            HarnessConfig {
+                home: Some(flsh_dir.path().display().to_string()),
+                ..HarnessConfig::new("flsh")
+            }
+            .to_bytes()
+            .unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+
+    let flsh_kind = AgentKind {
+        name: "flsh".into(),
+        program: "flsh".into(),
+        args: vec!["acp".into()],
+        ..AgentKind::default()
+    };
+    let parts = Parts {
+        kinds: vec![flsh_kind],
+        ..Parts::default()
+    };
+    let mut bound =
+        Offers::local(parts, Provision::new(dir.path())).bound(&endpoint, dir.path(), "box");
+    bound.skills = Skills::under(home.path().to_path_buf());
+    let peers = Peers::new(bound).await;
+    peers.install(mesh.clone());
+
+    let updated = FlshSettings {
+        zdr: Some(true),
+        models: vec![FlshModelRule {
+            model: "openrouter:vendor/model".parse().unwrap(),
+            autocompact: FlshAutoCompact {
+                enabled: true,
+                tokens: None,
+            },
+            inherits_compaction: true,
+            quantizations: Some(Vec::new()),
+            only: Some(vec!["cloudflare".into()]),
+        }],
+        ..FlshSettings::default()
+    };
+    mesh.set(Key::Flsh, Some(updated.to_bytes().unwrap()))
+        .await
+        .unwrap();
+
+    let config_path = flsh_dir.path().join("config.toml");
+    let written = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&config_path)
+                && text.contains("cloudflare")
+            {
+                return text;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("flsh config.toml updated from mesh");
+
+    assert!(written.contains("zdr = true"), "{written}");
+    assert!(written.contains("\"vendor/model\" = []"), "{written}");
+    peers.leave().await;
+}

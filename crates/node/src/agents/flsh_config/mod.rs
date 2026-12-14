@@ -1,8 +1,8 @@
-//! The user's flsh settings, written into flsh's own `config.toml` before
-//! flsh starts (`apply`). flsh reads routing and compaction from that file
-//! only: it has no flag, variable or second config file for them. `pi`
-//! writes the routing into pi's config, and `opencode_config` gives it to
-//! OpenCode in a variable.
+//! The user's flsh settings, written into flsh's own `config.toml` when
+//! settings arrive and before flsh starts (`apply`). flsh reads routing and
+//! compaction from that file only: it has no flag, variable or second config
+//! file for them. `pi` writes the routing into pi's config, and
+//! `opencode_config` gives it to OpenCode in a variable.
 
 pub(super) mod pi;
 
@@ -416,12 +416,20 @@ fn routing(settings: &FlshSettings) -> [(RoutingKey, Option<serde_json::Value>);
 /// Where `kind` keeps flsh's `config.toml`: flsh runs with the kind's
 /// variables on top of the node's own.
 pub(in crate::agents) fn flsh_dir_of(kind: &AgentKind) -> Option<PathBuf> {
-    flsh_config_dir(&env_of(kind), dirs::home_dir().as_deref())
+    flsh_dir_in(kind, dirs::home_dir().as_deref())
+}
+
+pub(in crate::agents) fn flsh_dir_in(kind: &AgentKind, home: Option<&Path>) -> Option<PathBuf> {
+    flsh_config_dir(&env_of(kind), home)
 }
 
 /// Where `kind` keeps pi's `models.json`.
 pub(in crate::agents) fn pi_dir_of(kind: &AgentKind) -> Option<PathBuf> {
-    crate::logs::found::pi::agent_dir_in(&env_of(kind))
+    pi_dir_in(kind, dirs::home_dir().as_deref())
+}
+
+pub(in crate::agents) fn pi_dir_in(kind: &AgentKind, home: Option<&Path>) -> Option<PathBuf> {
+    crate::logs::found::pi::agent_dir_with(&env_of(kind), home)
 }
 
 /// The variables `kind` runs with: its own on top of the node's.

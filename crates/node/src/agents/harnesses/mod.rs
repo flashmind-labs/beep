@@ -6,7 +6,9 @@ mod install;
 
 use super::{
     AgentKind,
-    flsh_config::{self, OPENCODE_CONFIG, flsh_dir_of, opencode_config, pi_dir_of},
+    flsh_config::{
+        self, OPENCODE_CONFIG, flsh_dir_in, flsh_dir_of, opencode_config, pi_dir_in, pi_dir_of,
+    },
     kinds::{direct, in_wsl},
     pi_settings,
 };
@@ -52,18 +54,30 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// The user's settings for the harnesses, as the server last sent them.
 #[derive(Default)]
-pub(super) struct Settings(Mutex<Saved>);
+pub(super) struct Settings {
+    saved: Mutex<Saved>,
+    changed: watch::Sender<u64>,
+}
 
 #[derive(Default)]
 struct Saved {
     /// Each harness's, by agent.
     harnesses: HashMap<String, HarnessConfig>,
-    /// flsh's own, written to its config before it starts.
+    /// flsh's own, written to its config when received and before it starts.
     flsh: Option<FlshSettings>,
-    /// The shared pi settings, merged into pi's `settings.json` before it starts.
+    /// The shared pi settings, merged into pi's `settings.json`.
     pi: pi_settings::Entries,
     /// Bumped on every `set`, so cached harness reports re-probe after settings change.
     version: u64,
+}
+
+/// What `sync_configs` last wrote to disk, so unrelated agent settings
+/// neither rewrite files nor run `pi --list-models`.
+#[derive(Default)]
+pub(super) struct SyncedConfigs {
+    flsh: Option<(AgentKind, Option<FlshSettings>)>,
+    pi_routing: Option<(AgentKind, Option<FlshSettings>)>,
+    pi_shared: Option<(AgentKind, pi_settings::Entries)>,
 }
 
 impl Settings {
@@ -84,20 +98,28 @@ impl Settings {
                 "unset"
             },
         );
-        let mut saved = lock(&self.0);
-        saved.harnesses = harnesses;
-        saved.flsh = settings.flsh;
-        saved.pi = settings.pi;
-        saved.version = saved.version.wrapping_add(1);
+        let version = {
+            let mut saved = lock(&self.saved);
+            saved.harnesses = harnesses;
+            saved.flsh = settings.flsh;
+            saved.pi = settings.pi;
+            saved.version = saved.version.wrapping_add(1);
+            saved.version
+        };
+        self.changed.send_replace(version);
+    }
+
+    pub(super) fn changed(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
     }
 
     fn version(&self) -> u64 {
-        lock(&self.0).version
+        lock(&self.saved).version
     }
 
     /// The settings now, as `set` took them.
     pub(super) fn current(&self) -> AgentSettings {
-        let saved = lock(&self.0);
+        let saved = lock(&self.saved);
         let mut harnesses: Vec<HarnessConfig> = saved.harnesses.values().cloned().collect();
         harnesses.sort_by(|a, b| a.agent.cmp(&b.agent));
         AgentSettings {
@@ -117,7 +139,7 @@ impl Settings {
             dir.with_context(|| format!("{name}'s config folder is not known"))
         };
         let (settings, shared) = {
-            let saved = lock(&self.0);
+            let saved = lock(&self.saved);
             (saved.flsh.clone(), saved.pi.clone())
         };
         let write = if AgentSlug::FLSH == name.as_str() {
@@ -132,7 +154,8 @@ impl Settings {
             let routing = match settings {
                 Some(settings) if flsh_config::pi::has_vendor_wildcards(&settings) => Some((
                     settings,
-                    flsh_config::pi::list_openrouter_models(kind).await,
+                    flsh_config::pi::list_openrouter_models(kind, dirs::home_dir().as_deref())
+                        .await,
                 )),
                 Some(settings) => Some((settings, Some(Vec::new()))),
                 None => None,
@@ -160,11 +183,117 @@ impl Settings {
             .with_context(|| format!("Beep's settings could not be written to {name}'s config"))
     }
 
+    /// Writes flsh's `config.toml` and pi's `models.json` and `settings.json`
+    /// under `home` for the runnable `kinds` whose config inputs changed since
+    /// `synced`.
+    pub(super) async fn sync_configs(
+        &self,
+        kinds: &[AgentKind],
+        home: &Path,
+        synced: &mut SyncedConfigs,
+    ) {
+        let (flsh_settings, pi_entries) = {
+            let saved = lock(&self.saved);
+            (saved.flsh.clone(), saved.pi.clone())
+        };
+
+        let configured_for = |slug: AgentSlug| {
+            kinds
+                .iter()
+                .find(|kind| slug == kind.name.as_str() && !in_wsl(kind))
+                .and_then(|kind| self.configured(kind).ok())
+        };
+
+        match configured_for(AgentSlug::FLSH) {
+            Some(kind) => {
+                let target = (kind, flsh_settings.clone());
+
+                if synced.flsh.as_ref() != Some(&target)
+                    && let Some(dir) = flsh_dir_in(&target.0, Some(home))
+                {
+                    let settings = target.1.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        flsh_config::apply(&dir, settings.as_ref())
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => synced.flsh = Some(target),
+                        Ok(Err(e)) => {
+                            log::warn!(
+                                "Beep's settings could not be written to flsh's config: {e:#}"
+                            );
+                        }
+                        Err(e) => log::warn!("writing flsh's settings stopped: {e}"),
+                    }
+                }
+            }
+            None => synced.flsh = None,
+        }
+
+        match configured_for(AgentSlug::PI) {
+            Some(kind) => {
+                let Some(dir) = pi_dir_in(&kind, Some(home)) else {
+                    return;
+                };
+
+                let shared_target = (kind.clone(), pi_entries);
+                if synced.pi_shared.as_ref() != Some(&shared_target) {
+                    let shared_dir = dir.clone();
+                    let entries = shared_target.1.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        pi_settings::reconcile(&shared_dir, &entries)
+                    })
+                    .await
+                    {
+                        Ok(Ok(_)) => synced.pi_shared = Some(shared_target),
+                        Ok(Err(e)) => log::warn!("pi's shared settings were not written: {e:#}"),
+                        Err(e) => log::warn!("writing pi's shared settings stopped: {e}"),
+                    }
+                }
+
+                let routing_target = (kind, flsh_settings);
+                if synced.pi_routing.as_ref() != Some(&routing_target) {
+                    match routing_target.1.clone() {
+                        Some(settings) => {
+                            let models = if flsh_config::pi::has_vendor_wildcards(&settings) {
+                                flsh_config::pi::list_openrouter_models(
+                                    &routing_target.0,
+                                    Some(home),
+                                )
+                                .await
+                            } else {
+                                Some(Vec::new())
+                            };
+                            match tokio::task::spawn_blocking(move || {
+                                flsh_config::pi::apply(&dir, &settings, models.as_deref())
+                            })
+                            .await
+                            {
+                                Ok(Ok(())) => synced.pi_routing = Some(routing_target),
+                                Ok(Err(e)) => {
+                                    log::warn!(
+                                        "Beep's settings could not be written to pi's config: {e:#}"
+                                    );
+                                }
+                                Err(e) => log::warn!("writing pi's settings stopped: {e}"),
+                            }
+                        }
+                        None => synced.pi_routing = Some(routing_target),
+                    }
+                }
+            }
+            None => {
+                synced.pi_routing = None;
+                synced.pi_shared = None;
+            }
+        }
+    }
+
     /// How `kind` starts with the user's settings; an error when they
     /// turned it off. OpenCode gets the OpenRouter routing in its config
     /// variable, unless the user set that variable themselves.
     pub(super) fn configured(&self, kind: &AgentKind) -> Result<AgentKind> {
-        let saved = lock(&self.0);
+        let saved = lock(&self.saved);
         let mut kind = match saved.harnesses.get(&kind.name) {
             Some(config) => {
                 ensure!(
@@ -189,7 +318,7 @@ impl Settings {
     }
 
     fn get(&self, agent: &str) -> Option<HarnessConfig> {
-        lock(&self.0).harnesses.get(agent).cloned()
+        lock(&self.saved).harnesses.get(agent).cloned()
     }
 }
 

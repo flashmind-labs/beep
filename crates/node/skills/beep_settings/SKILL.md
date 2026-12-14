@@ -5,13 +5,13 @@ description: Use when the user wants to read or change a Beep setting: ZDR or ze
 
 # Beep settings
 
-Use the `beep_settings` MCP tool. Never edit flsh's `config.toml` or pi's `models.json` for these settings: Beep rewrites both before every flsh and pi start.
+Use the `beep_settings` MCP tool. Never edit flsh's `config.toml` or pi's `models.json` for these settings: Beep rewrites both on online machines as soon as a setting changes and before every flsh and pi start.
 
 ## How it works
 
 - Most settings are shared by every machine of the user's mesh. Desktops write them and nodes read them.
 - `theme`, `theme.system` and `layout.project` belong to one desktop. They can be set, not read.
-- A change applies from the next session start. Tell the user to start a new session.
+- Online machines write flsh's `config.toml` and pi's `models.json` right away (running flsh sessions pick up `config.toml` on the next turn). Agent launch arguments, environment variables, default models and other harnesses' routing apply from the next session start.
 
 ## Read first
 

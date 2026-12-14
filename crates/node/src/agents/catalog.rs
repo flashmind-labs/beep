@@ -308,6 +308,43 @@ impl Catalog {
         .is_ok()
     }
 
+    /// Keeps flsh's `config.toml` and pi's `models.json` and `settings.json`
+    /// under `home` in step with the mesh's agent settings and detected agents.
+    pub(crate) async fn follow_settings(self: Arc<Self>, home: Option<PathBuf>) {
+        let Some(home) = home else {
+            return;
+        };
+        let mut settled = self.settled.subscribe();
+        if watched::wait_for(&mut settled, |settled| *settled)
+            .await
+            .is_err()
+        {
+            return;
+        }
+
+        let mut settings = self.settings.changed();
+        let mut kinds = self.kinds_changed();
+        let mut synced = harnesses::SyncedConfigs::default();
+
+        loop {
+            watched::read_and_update(&mut settings, |_| ());
+            watched::read_and_update(&mut kinds, |_| ());
+            let current_kinds = self.kinds();
+            self.settings
+                .sync_configs(&current_kinds, &home, &mut synced)
+                .await;
+
+            tokio::select! {
+                changed = settings.changed() => if changed.is_err() {
+                    return;
+                },
+                changed = kinds.changed() => if changed.is_err() {
+                    return;
+                },
+            }
+        }
+    }
+
     /// The settings now in force.
     pub fn settings(&self) -> AgentSettings {
         self.settings.current()

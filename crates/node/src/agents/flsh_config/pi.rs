@@ -60,8 +60,11 @@ pub(in crate::agents) fn has_vendor_wildcards(settings: &FlshSettings) -> bool {
 /// Lists pi's OpenRouter model ids via `pi --list-models openrouter`.
 /// Returns `None` if listing fails or times out so callers can keep prior
 /// wildcard overrides intact instead of dropping them.
-pub(in crate::agents) async fn list_openrouter_models(kind: &AgentKind) -> Option<Vec<String>> {
-    match tokio::time::timeout(LIST_TIMEOUT, run_list_models(kind)).await {
+pub(in crate::agents) async fn list_openrouter_models(
+    kind: &AgentKind,
+    home: Option<&Path>,
+) -> Option<Vec<String>> {
+    match tokio::time::timeout(LIST_TIMEOUT, run_list_models(kind, home)).await {
         Ok(Ok(models)) => Some(models),
         Ok(Err(error)) => {
             log::warn!("pi did not list OpenRouter models for wildcard routing: {error:#}");
@@ -74,7 +77,7 @@ pub(in crate::agents) async fn list_openrouter_models(kind: &AgentKind) -> Optio
     }
 }
 
-async fn run_list_models(kind: &AgentKind) -> Result<Vec<String>> {
+async fn run_list_models(kind: &AgentKind, home: Option<&Path>) -> Result<Vec<String>> {
     let launcher = if cfg!(windows) { "pi.cmd" } else { "pi" };
     let program = kind
         .env
@@ -82,10 +85,7 @@ async fn run_list_models(kind: &AgentKind) -> Result<Vec<String>> {
         .filter(|value| !value.is_empty())
         .map(OsString::from)
         .or_else(|| std::env::var_os(PI_COMMAND).filter(|value| !value.is_empty()))
-        .or_else(|| {
-            crate::machine::env::locate::find(launcher, dirs::home_dir().as_deref())
-                .map(OsString::from)
-        })
+        .or_else(|| crate::machine::env::locate::find(launcher, home).map(OsString::from))
         .unwrap_or_else(|| OsString::from(launcher));
 
     let mut process = command(&program);
