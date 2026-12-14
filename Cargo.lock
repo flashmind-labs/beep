@@ -920,6 +920,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "beep-sdk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "beep-mesh",
+ "beep-node",
+ "beep-proto",
+ "clap",
+ "dirs 7.0.0",
+ "futures",
+ "iroh",
+ "iroh-blobs",
+ "iroh-tickets",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "beep-server"
 version = "0.1.0"
 dependencies = [

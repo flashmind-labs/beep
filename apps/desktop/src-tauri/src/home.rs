@@ -85,6 +85,7 @@ pub struct HomeView {
 #[derive(Debug, Serialize)]
 struct MachineCard {
     can_host: bool,
+    companion: bool,
     id: String,
     name: String,
     online: bool,
@@ -212,6 +213,8 @@ pub async fn center_home(app: AppHandle) -> Result<HomeView> {
         let id = card.id.parse::<EndpointId>().ok();
         card.connecting = id.is_some_and(|id| connecting.contains(&id));
         card.can_host = id.is_none_or(|id| !fleet.mesh().is_some_and(|mesh| mesh.is_observer(id)));
+        card.companion =
+            id.is_some_and(|id| fleet.mesh().is_some_and(|mesh| mesh.is_companion(id)));
     }
 
     cache_view(&cache, View::Home, &view);
@@ -278,6 +281,7 @@ fn machine_cards(
             let detail = details.remove(&machine.id);
             MachineCard {
                 can_host: true,
+                companion: false,
                 stats: stats.remove(&machine.id).map(CardStats::from),
                 agents: agents.get(machine.id.as_str()).copied().unwrap_or(0),
                 seen_at: epoch_ms(machine.seen_at),

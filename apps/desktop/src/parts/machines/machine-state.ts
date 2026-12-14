@@ -54,8 +54,10 @@ export interface MachineView {
   id: string;
   name: string;
   online: boolean;
-  /// False for phones, which control the mesh without running work.
+  /// False for phones and companions, which do not run compute work.
   can_host?: boolean;
+  /// True for paired external companions (observer nodes).
+  companion?: boolean;
   /// In milliseconds since the Unix epoch.
   seen_at: number;
   version: string;
@@ -160,8 +162,9 @@ export function machineCaps(m: { gpus: readonly { model: string }[]; capabilitie
 
 /// What a machine does now, for the quiet line on its card: "2 agents",
 /// "idle", "controller", "connecting" or "offline, last seen 2 h ago".
-export function machineNow(m: Pick<MachineCard, "online" | "agents" | "can_host" | "connecting" | "seen_at">) {
+export function machineNow(m: Pick<MachineCard, "online" | "agents" | "can_host" | "companion" | "connecting" | "seen_at">) {
   if (!m.online) return m.connecting ? "connecting" : `offline, last seen ${formatAgo(m.seen_at, "since")}`;
+  if (m.companion) return "companion";
   if (m.can_host === false) return "controller";
   return m.agents ? plural(m.agents, "agent", "agents") : "idle";
 }

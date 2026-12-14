@@ -53,12 +53,33 @@ impl Mesh {
             .await
     }
 
+    /// Mints a companion ticket: joins as a non-compute observer node with no mesh-admin rights.
+    pub async fn invite_companion(&self, ttl: Duration) -> Result<JoinTicket, MeshError> {
+        let addr = self.inner.endpoint.addr();
+        self.inner
+            .store
+            .run(move |core| core.invite(addr, DeviceKind::Node, ttl, TicketPurpose::Observer))
+            .await
+    }
+
     /// Whether `id` is an observer rather than a code host.
     pub fn is_observer(&self, id: EndpointId) -> bool {
         self.inner
             .view()
             .values
             .contains_key(&Key::Observer(id.to_string()))
+    }
+
+    /// Whether `id` is a paired companion (non-compute observer node).
+    pub fn is_companion(&self, id: EndpointId) -> bool {
+        self.is_observer(id)
+            && self
+                .inner
+                .view()
+                .devices
+                .members()
+                .iter()
+                .any(|device| device.id == id && device.kind == DeviceKind::Node)
     }
 
     /// Whether this observer is a desktop controller rather than a phone.

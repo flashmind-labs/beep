@@ -58,6 +58,10 @@ pub(crate) struct PeerStart {
     /// `Tool::StartAgentWorktree`, which a node from before refuses.
     #[serde(default)]
     pub(crate) worktree: Option<String>,
+    /// Start a standalone top-level session with no parent link; accepted only
+    /// from a paired companion (observer node).
+    #[serde(default)]
+    pub(crate) standalone: bool,
 }
 
 /// Answers one agent tool for the session that called it.
@@ -338,6 +342,7 @@ impl Calls<'_> {
                 .as_ref()
                 .and_then(CheckoutPlan::branch)
                 .map(str::to_owned),
+            standalone: false,
         };
         let me = &self.reach.who.session;
         self.agents
@@ -681,18 +686,30 @@ fn same_link(parent: &ParentLink, who: &Who) -> Result<(), String> {
     Ok(())
 }
 
+fn find_session_by_id(agents: &Agents, id: &SessionId) -> Option<Arc<Session>> {
+    agents.sessions.get(id).or_else(|| {
+        agents
+            .sessions
+            .peers(None)
+            .into_iter()
+            .find(|session| session.id == *id || session.link_name() == *id)
+    })
+}
+
 async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Result<Reply, String> {
     let who = Who {
         machine: Some(peer),
         session: request.session.clone(),
     };
+    let is_companion = agents
+        .links
+        .mesh()
+        .is_some_and(|mesh| mesh.is_companion(peer));
     let child_view = |child: &Session| json_of(&ChildView::of(&child.info(), &child.link_name()));
 
     match request.tool {
         Tool::StartAgent | Tool::StartAgentWorktree => {
             let order: PeerStart = parse(&request.args)?;
-            same_link(&order.parent, &who)?;
-
             let start = ChildStart {
                 harness: order.harness,
                 prompt: order.prompt,
@@ -704,7 +721,12 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
                 persona: None,
                 checkout: worktree_plan(order.worktree.as_deref())?,
             };
-            let child = agents.starter.start_child(order.parent, start).await?;
+            let child = if is_companion && order.standalone {
+                agents.starter.start_standalone(start).await?
+            } else {
+                same_link(&order.parent, &who)?;
+                agents.starter.start_child(order.parent, start).await?
+            };
 
             Ok(child_view(&child))
         }
@@ -765,16 +787,25 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
                 return Ok(fail("Give the `text` to send."));
             };
 
-            match agents.sessions.child_of(&who, &call.id) {
-                Ok(child) => Family::tell_child(&child, text).await?,
-                Err(_) => agents.family.message(&who.session, &call.id, text).await?,
+            if is_companion && let Some(session) = find_session_by_id(agents, &call.id) {
+                Family::tell_companion(&session, text, call.question).await?;
+            } else {
+                match agents.sessions.child_of(&who, &call.id) {
+                    Ok(child) => Family::tell_child(&child, text).await?,
+                    Err(_) => agents.family.message(&who.session, &call.id, text).await?,
+                }
             }
 
             Ok(ok("Sent. It reads it at its next step."))
         }
         Tool::AgentStatus | Tool::StopAgent => {
             let call: PeerCall = parse(&request.args)?;
-            let child = agents.sessions.child_of(&who, &call.id)?;
+            let child = match agents.sessions.child_of(&who, &call.id) {
+                Ok(child) => child,
+                Err(_) if is_companion => find_session_by_id(agents, &call.id)
+                    .ok_or_else(|| format!("There is no session {} here.", call.id))?,
+                Err(err) => return Err(err),
+            };
 
             Ok(match request.tool {
                 Tool::AgentStatus => child_view(&child),

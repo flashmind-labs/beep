@@ -98,9 +98,12 @@ pub async fn mesh_invite(
     kind: DeviceKind,
     temporary: Option<bool>,
     phone: Option<bool>,
+    companion: Option<bool>,
 ) -> Result<TokenView> {
-    let ticket = if phone.unwrap_or(false) {
-        if kind != DeviceKind::Desktop || temporary.unwrap_or(false) {
+    let is_phone = phone.unwrap_or(false);
+    let is_companion = companion.unwrap_or(false);
+    let ticket = if is_phone {
+        if kind != DeviceKind::Desktop || temporary.unwrap_or(false) || is_companion {
             return Err(DesktopError::BadRequest(
                 "A phone pairs as a workspace controller.".into(),
             ));
@@ -111,6 +114,18 @@ pub async fn mesh_invite(
             .await?
             .invite_observer(Duration::from_secs(300))
             .await?
+    } else if is_companion {
+        if kind != DeviceKind::Node || temporary.unwrap_or(false) {
+            return Err(DesktopError::BadRequest(
+                "A companion pairs as a non-compute observer node.".into(),
+            ));
+        }
+
+        fleet
+            .ready()
+            .await?
+            .invite_companion(Duration::from_secs(300))
+            .await?
     } else {
         match (kind, temporary.unwrap_or(false)) {
             (DeviceKind::Node, true) => fleet.invite_temporary().await?,
@@ -119,15 +134,15 @@ pub async fn mesh_invite(
     };
     let code = ShortTicket::from(&ticket);
     let token = code.encode_string();
-    let command = match kind {
-        DeviceKind::Node => format!("beep-node mesh join {token}"),
-        DeviceKind::Desktop => token.clone(),
-    };
-    let qr_svg = if phone.unwrap_or(false) {
-        Some(qr_svg(&code)?)
+    let command = if is_companion {
+        format!("beep-companion join {token}")
     } else {
-        None
+        match kind {
+            DeviceKind::Node => format!("beep-node mesh join {token}"),
+            DeviceKind::Desktop => token.clone(),
+        }
     };
+    let qr_svg = if is_phone { Some(qr_svg(&code)?) } else { None };
     tickets.keep(token.clone(), ticket.expires_ms);
     Ok(TokenView {
         token,

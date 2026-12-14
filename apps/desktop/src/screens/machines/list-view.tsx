@@ -53,7 +53,7 @@ export function RemoveAsk({ machine: m, asking, ids = false, remove, cancel }: {
 
 function MachineCard({ machine: m, columns, props: p }: { machine: Machine; columns: string[]; props: ListProps }) {
   const env = m.env, tag = machineTag(m), clock = clockWarning(m.id, env?.os ?? null);
-  const spec = m.can_host === false ? "Phone · Controller" : env ? specLine(env) : "No report yet";
+  const spec = m.companion ? "Companion · Observer" : m.can_host === false ? "Phone · Controller" : env ? specLine(env) : "No report yet";
   const version = nodeVersion(m.version);
   const behind = m.id !== p.mac && nodeBehind(m.version, p.newest);
   const asking = p.asking?.id === m.id ? p.asking : null;

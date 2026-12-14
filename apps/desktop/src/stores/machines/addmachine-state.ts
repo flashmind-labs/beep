@@ -26,8 +26,8 @@ export function withSearch(command: string, typed: string) {
 }
 
 /// What a ticket is for: a node, a container (a node removed after a day
-/// offline), another Mac, or a phone.
-export type TicketKind = "node" | "container" | "desktop" | "phone";
+/// offline), another Mac, a phone, or a companion.
+export type TicketKind = "node" | "container" | "desktop" | "phone" | "companion";
 
 /// The kinds the sheet offers, in order, with their one line.
 export const KINDS: readonly { kind: TicketKind; title: string; sub: string }[] = [
@@ -35,11 +35,13 @@ export const KINDS: readonly { kind: TicketKind; title: string; sub: string }[] 
   { kind: "container", title: "Container", sub: "Removed after a day offline" },
   { kind: "desktop", title: "Desktop", sub: "macOS or Windows" },
   { kind: "phone", title: "Phone", sub: "Observe projects and agents" },
+  { kind: "companion", title: "Companion", sub: "External assistant or SDK" },
 ];
 
 /// What `mesh_invite` takes for a ticket of `kind`.
 export function inviteArgs(kind: TicketKind) {
   if (kind === "phone") return { kind: "Desktop", temporary: false, phone: true };
+  if (kind === "companion") return { kind: "Node", temporary: false, companion: true };
   return kind === "desktop" ? { kind: "Desktop", temporary: false } : { kind: "Node", temporary: kind === "container" };
 }
 

@@ -120,7 +120,7 @@ async function poll() {
 async function matched(id: string | null, token: string) {
   if (!id) return;
 
-  if (kind === "phone") {
+  if (kind === "phone" || kind === "companion") {
     if (state.step === "waiting" && state.token === token) update({ type: "paired" });
     return;
   }

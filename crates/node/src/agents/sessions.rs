@@ -223,7 +223,7 @@ impl Sessions {
     /// The live sessions here that other agents may list and message: every
     /// one the user sees, oldest first; with those that ended and were last
     /// active at or after `ended_since`, Unix seconds, when given.
-    pub(super) fn peers(&self, ended_since: Option<u64>) -> Vec<Arc<Session>> {
+    pub(crate) fn peers(&self, ended_since: Option<u64>) -> Vec<Arc<Session>> {
         let mut peers: Vec<Arc<Session>> =
             self.read()
                 .values()

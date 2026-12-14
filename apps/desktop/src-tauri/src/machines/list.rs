@@ -96,6 +96,8 @@ pub struct MachineView {
     name: String,
     online: bool,
     can_host: bool,
+    /// True for paired external companions (observer nodes).
+    companion: bool,
     /// When it last connected or reported, in milliseconds since the Unix
     /// epoch.
     seen_at: u64,
@@ -115,6 +117,7 @@ impl From<Machine> for MachineView {
             name: machine.name,
             online: machine.online,
             can_host: true,
+            companion: false,
             seen_at: epoch_ms(machine.seen_at),
             version: machine.version,
             env: machine.env,
@@ -289,6 +292,8 @@ pub async fn list_machines(fleet: State<'_, Arc<Fleet>>) -> Result<Vec<MachineVi
             MachineView {
                 can_host: id
                     .is_none_or(|id| !fleet.mesh().is_some_and(|mesh| mesh.is_observer(id))),
+                companion: id
+                    .is_some_and(|id| fleet.mesh().is_some_and(|mesh| mesh.is_companion(id))),
                 temporary: id.is_some_and(|id| temporary.contains(&id)),
                 adapters: id
                     .and_then(|id| fleet.reach().last_env(id))

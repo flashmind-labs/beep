@@ -1,0 +1,22 @@
+//! Beep companion SDK: thin Rust wrapper over `beep-mesh` and `beep-proto` for
+//! external assistants, bots, CLIs, and MCP servers joining a Beep mesh.
+
+mod client;
+mod error;
+mod events;
+mod identity;
+pub mod mcp;
+mod types;
+
+pub use beep_mesh::{DeviceKind, Mesh};
+pub use beep_proto::SessionId;
+pub use beep_proto::node::agent::Status as SessionStatus;
+pub use beep_proto::node::device::{Button as DeviceButton, DeviceId, Key as DeviceKey};
+pub use client::Companion;
+pub use error::{CompanionError, Result};
+pub use events::EventStream;
+pub use types::{
+    AgentView, CompanionEvent, CompanionPaths, DeviceAction, DeviceResult, MachineDetail,
+    MachineInfo, ProjectCheckout, ProjectInfo, RemoteRun, SessionSummary, StartAgent,
+    TranscriptEntry, TranscriptPage,
+};

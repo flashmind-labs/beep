@@ -9,6 +9,7 @@ members = [
     "crates/projects",
     "crates/proto",
     "crates/report",
+    "crates/sdk",
     "crates/server",
 ]
 # A bare `cargo build`, `clippy` or `test` leaves the Tauri app out: it needs
@@ -21,6 +22,7 @@ default-members = [
     "crates/projects",
     "crates/proto",
     "crates/report",
+    "crates/sdk",
     "crates/server",
 ]
 

@@ -59,7 +59,7 @@ pub(crate) fn alone(mesh: &Mesh) -> bool {
     let me = mesh.me();
 
     mesh.inventory().iter().all(|device| match device {
-        Device::Phone(_) => true,
+        Device::Phone(_) | Device::Companion(_) => true,
         Device::Desktop(status) | Device::Node(status) => status.device.id == me,
     })
 }

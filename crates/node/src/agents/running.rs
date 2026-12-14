@@ -505,4 +505,27 @@ impl Starter {
         session.named_info().await?;
         Ok(session)
     }
+
+    /// Starts a standalone top-level session (with no parent link), for paired
+    /// companions driving coding agents over `tools/1`.
+    pub(crate) async fn start_standalone(&self, start: ChildStart) -> Result<Arc<Session>, String> {
+        let kind = self.catalog.kind_or_refusal(&start.harness)?;
+        let title = start.title.filter(|title| !title.trim().is_empty());
+        let begin = Begin {
+            prompt: Some(start.prompt),
+            named: title.is_some(),
+            title,
+            model: start.model,
+            account: start
+                .account
+                .filter(|_| AgentAccount::from_str(&kind.name).is_ok()),
+            ..Begin::default()
+        };
+        let session = self
+            .start_in(&kind, start.cwd.as_deref(), start.checkout, begin)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        session.named_info().await?;
+        Ok(session)
+    }
 }

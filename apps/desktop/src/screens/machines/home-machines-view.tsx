@@ -44,12 +44,13 @@ function Folded({ machine, projects }: { machine: MachineCard; projects: Machine
   return <div className="mlist"><button type="button" className="cc-row tl-row mfold" aria-expanded={open} onClick={() => toggle(machine.id)}><Icon name="chev" /><span className="t"><b>{plural(projects.length, "project", "projects")} here</b><span>· {projectsSummary(projects)}</span></span></button>{open && <div className="mgrid">{projects.map(project => <Project key={project.project} project={project} compact />)}</div>}</div>;
 }
 function Machine({ machine, terminals }: { machine: MachineCard; terminals: TerminalRow[] }) {
-  const caps = machine.can_host === false ? ["Controller"] : machineCaps(machine);
+  const caps = machine.companion ? ["Companion"] : machine.can_host === false ? ["Controller"] : machineCaps(machine);
+  const label = machine.companion ? "Companion" : machine.can_host === false ? "Controller" : machineOs(machine);
   const disk = machineDisk(machine), memory = machineMemory(machine), moved = trafficSummary(trafficRows(MACHINES.traffic.find(row => row.id === machine.id)));
   const projects = machine.online ? machineProjects(machine.id, state.sync, fsync.detail) : [], live = projects.filter(project => project.pct != null || project.chip.wait);
   const menu = (event: React.MouseEvent) => showMachineMenu(machine, () => [], event.nativeEvent);
   return <div id={`m-${machine.id}`} className={`mcard${machine.online ? "" : " off"}`} onContextMenu={menu}>
-    <div className="mtop"><span className="mname" title={machine.name}><Dot machine={machine} /><b>{machine.name}</b><span className="mnote">{[machine.can_host === false ? "Controller" : machineOs(machine), machineNow(machine)].filter(Boolean).join(" · ")}</span></span><span className="act">{machine.can_host !== false && <Button small disabled={!machine.online} onClick={() => openTerminals({ newOn: machine.id })}>New terminal</Button>}</span></div>
+    <div className="mtop"><span className="mname" title={machine.name}><Dot machine={machine} /><b>{machine.name}</b><span className="mnote">{[label, machineNow(machine)].filter(Boolean).join(" · ")}</span></span><span className="act">{machine.can_host !== false && <Button small disabled={!machine.online} onClick={() => openTerminals({ newOn: machine.id })}>New terminal</Button>}</span></div>
     {machine.online && <>
       <div className="mstats">
         <Stat label="Disk" title={disk.title} bar={disk.used} low={disk.low}><span className="v">{disk.text}</span>{disk.other && <small>{disk.other}</small>}</Stat>

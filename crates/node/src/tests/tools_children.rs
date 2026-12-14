@@ -1117,3 +1117,182 @@ async fn a_worktree_without_a_checkout_is_refused_before_a_folder_is_made() {
 fn the_refusal_of_a_node_from_before_the_tool_is_the_one_a_start_reads() {
     assert_eq!(UNKNOWN_TOOL, format!("does not serve {}", Tool::Unknown));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
+    use beep_mesh::{JOIN_ALPN, PEER_ALPN};
+    use iroh::{Endpoint, endpoint::presets, protocol::Router};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let desktop_ep = Endpoint::builder(presets::Minimal)
+        .transport_config(beep_mesh::transport_config())
+        .bind()
+        .await
+        .expect("desktop endpoint");
+    let desktop_mesh = Mesh::create(&dir.path().join("desktop"), desktop_ep.clone(), "desktop")
+        .await
+        .expect("desktop mesh");
+    let (peer_proto, join_proto) = desktop_mesh.protocols();
+    let desktop_router = Router::builder(desktop_ep.clone())
+        .accept(PEER_ALPN, peer_proto)
+        .accept(JOIN_ALPN, join_proto)
+        .spawn();
+
+    let comp_ticket = desktop_mesh
+        .invite_companion(Duration::from_secs(300))
+        .await
+        .expect("companion ticket");
+    let comp_ep = Endpoint::builder(presets::Minimal)
+        .transport_config(beep_mesh::transport_config())
+        .bind()
+        .await
+        .expect("companion endpoint");
+    let comp_id = comp_ep.id();
+    let comp_mesh = Mesh::join(
+        &dir.path().join("companion"),
+        comp_ep.clone(),
+        &comp_ticket,
+        "ext-companion",
+    )
+    .await
+    .expect("companion joins");
+    assert!(desktop_mesh.is_companion(comp_id));
+
+    let mut node = Node::test(dir.path()).await;
+    node.agents = Arc::new(Agents::new(Parts {
+        kinds: vec![kind("kid")],
+        mesh: node.mesh.clone(),
+        ..Parts::default()
+    }));
+    node.mesh.set(desktop_mesh.clone());
+
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let start_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::StartAgent,
+        args: serde_json::to_string(&PeerStart {
+            harness: "kid".into(),
+            prompt: "hello".into(),
+            cwd: Some(cwd.clone()),
+            model: None,
+            parent: ParentLink {
+                machine: Some(comp_id),
+                session: SessionId::from("companion"),
+                key: SessionId::from("companion"),
+                root_machine: Some(comp_id),
+                root: SessionId::from("companion"),
+                depth: 0,
+                others: 0,
+                agent: "companion".into(),
+                mode: None,
+                background: false,
+            },
+            account: None,
+            title: Some("Standalone task".into()),
+            worktree: None,
+            standalone: true,
+        })
+        .unwrap(),
+        approved: Default::default(),
+    };
+
+    // A non-companion peer cannot use standalone bypass (and mismatched parent fails).
+    let non_companion = endpoint();
+    assert!(
+        serve_peer(&node.agents, non_companion, &start_req)
+            .await
+            .is_err()
+    );
+
+    // The paired companion starts a top-level standalone session (no parent link).
+    let Reply::Done { text, failed } = serve_peer(&node.agents, comp_id, &start_req)
+        .await
+        .expect("companion starts standalone")
+    else {
+        panic!("expected Reply::Done");
+    };
+    assert!(!failed, "{text}");
+    let started = view(&text);
+    let session = node
+        .agents
+        .sessions
+        .get(&started.key)
+        .expect("session running");
+    assert!(session.info().parent.is_none());
+
+    let mut live = session.live.clone();
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        watched::wait_for(&mut live, |live| {
+            live.agent_session.is_some()
+                && live.info.turns == 1
+                && live.info.state.status == Status::Idle
+        }),
+    )
+    .await
+    .expect("turn 1 finishes")
+    .expect("live open");
+    let link_id = session.link_name();
+
+    // Companion inspects status, sends a follow-up, and stops the session.
+    let status_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::AgentStatus,
+        args: json!({ "id": link_id }).to_string(),
+        approved: Default::default(),
+    };
+    let Reply::Done { text, failed } = serve_peer(&node.agents, comp_id, &status_req)
+        .await
+        .expect("companion status")
+    else {
+        panic!("expected Reply::Done");
+    };
+    assert!(!failed, "{text}");
+    assert_eq!(view(&text).turns, 1);
+
+    let send_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::SendToAgent,
+        args: json!({ "id": link_id, "text": "follow up" }).to_string(),
+        approved: Default::default(),
+    };
+    let Reply::Done { text, failed } = serve_peer(&node.agents, comp_id, &send_req)
+        .await
+        .expect("companion send")
+    else {
+        panic!("expected Reply::Done");
+    };
+    assert!(!failed, "{text}");
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        watched::wait_for(&mut live, |live| {
+            live.info.turns == 2 && live.info.state.status == Status::Idle
+        }),
+    )
+    .await
+    .expect("turn 2 finishes")
+    .expect("live open");
+
+    let stop_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::StopAgent,
+        args: json!({ "id": link_id }).to_string(),
+        approved: Default::default(),
+    };
+    let Reply::Done { text, failed } = serve_peer(&node.agents, comp_id, &stop_req)
+        .await
+        .expect("companion stop")
+    else {
+        panic!("expected Reply::Done");
+    };
+    assert!(!failed, "{text}");
+    assert_eq!(session.info().state.status, Status::Ended);
+
+    node.agents.shutdown().await;
+    drop(desktop_router);
+    let _ = comp_mesh.close().await;
+    let _ = desktop_mesh.close().await;
+    comp_ep.close().await;
+    desktop_ep.close().await;
+}

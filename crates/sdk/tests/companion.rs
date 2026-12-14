@@ -1,0 +1,374 @@
+//! End-to-end integration tests for `beep-sdk` and `beep-companion` MCP over a real in-process
+//! iroh mesh (Desktop controller + `beep-node` + `beep_sdk::Companion`).
+
+use beep_mesh::{DeviceKind, Invitation, JOIN_ALPN, Key, Mesh, PEER_ALPN};
+use beep_node::link::{Offers, mount, peers::Peers};
+use beep_proto::node::mesh_state::{Place, ProjectRecord, StateValue};
+use beep_sdk::{Companion, CompanionEvent, RemoteRun, mcp};
+use iroh::{Endpoint, SecretKey, endpoint::presets, protocol::Router};
+use iroh_tickets::Ticket;
+use serde_json::{Value, json};
+use std::time::Duration;
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    time::timeout,
+};
+
+const LIMIT: Duration = Duration::from_secs(30);
+
+struct Harness {
+    desktop_mesh: Mesh,
+    _desktop_router: Router,
+    _desktop_dir: TempDir,
+    node_id: iroh::EndpointId,
+    _node_peers: Peers,
+    _node_router: Router,
+    _node_dir: TempDir,
+}
+
+async fn bind_minimal() -> Endpoint {
+    Endpoint::builder(presets::Minimal)
+        .secret_key(SecretKey::generate())
+        .transport_config(beep_mesh::transport_config())
+        .bind()
+        .await
+        .expect("minimal iroh endpoint binds")
+}
+
+async fn start_mesh_and_node() -> Harness {
+    let desktop_dir = TempDir::new().expect("desktop temp dir");
+    let desktop_ep = bind_minimal().await;
+    let desktop_mesh = Mesh::create(desktop_dir.path(), desktop_ep.clone(), "desktop")
+        .await
+        .expect("desktop mesh creates");
+    let (peer, join) = desktop_mesh.protocols();
+    let desktop_router = Router::builder(desktop_ep)
+        .accept(PEER_ALPN, peer)
+        .accept(JOIN_ALPN, join)
+        .spawn();
+
+    let node_ticket = desktop_mesh
+        .invite(DeviceKind::Node, Duration::from_secs(300))
+        .await
+        .expect("node invite");
+    let node_dir = TempDir::new().expect("node temp dir");
+    let node_ep = bind_minimal().await;
+    let node_id = node_ep.id();
+    let node_invite: Invitation = node_ticket
+        .encode_string()
+        .parse()
+        .expect("parse node invite");
+    let node_mesh = Mesh::join(node_dir.path(), node_ep.clone(), node_invite, "build-box")
+        .await
+        .expect("node joins mesh");
+    let node_peers =
+        Peers::new(Offers::default().bound(&node_ep, node_dir.path(), "build-box")).await;
+    node_peers.install(node_mesh);
+    let node_router = mount(&node_peers, Router::builder(node_ep)).spawn();
+
+    wait_until(&desktop_mesh, |mesh| {
+        mesh.code_hosts()
+            .iter()
+            .any(|host| host.device.id == node_id && host.online)
+    })
+    .await;
+
+    Harness {
+        desktop_mesh,
+        _desktop_router: desktop_router,
+        _desktop_dir: desktop_dir,
+        node_id,
+        _node_peers: node_peers,
+        _node_router: node_router,
+        _node_dir: node_dir,
+    }
+}
+
+async fn wait_until(mesh: &Mesh, predicate: impl Fn(&Mesh) -> bool) {
+    let mut updates = mesh.updates();
+    let mut changes = mesh.changes();
+    timeout(LIMIT, async {
+        while !predicate(mesh) {
+            tokio::select! {
+                _ = updates.changed() => {}
+                _ = changes.recv() => {}
+            }
+        }
+    })
+    .await
+    .expect("condition settled within timeout");
+}
+
+#[tokio::test]
+async fn companion_pairs_reads_mesh_runs_commands_and_cannot_mutate_mesh() {
+    let harness = start_mesh_and_node().await;
+
+    // Register a project and a checkout place on build-box.
+    let project = ProjectRecord {
+        url: "https://example.test/org/demo".to_owned(),
+        display_name: Some("Demo".to_owned()),
+        harnesses: None,
+        ..ProjectRecord::default()
+    };
+    let place = Place {
+        folder: "/srv/org/demo".to_owned(),
+        imported_ms: 1,
+        fork: None,
+    };
+    harness
+        .desktop_mesh
+        .set(
+            Key::Project("org/demo".to_owned()),
+            Some(project.to_bytes().expect("encode project")),
+        )
+        .await
+        .expect("save project");
+    harness
+        .desktop_mesh
+        .set(
+            Key::Project(format!("org/demo/{}", harness.node_id)),
+            Some(place.to_bytes().expect("encode place")),
+        )
+        .await
+        .expect("save place");
+
+    let ticket = harness
+        .desktop_mesh
+        .invite_companion(Duration::from_secs(300))
+        .await
+        .expect("companion ticket");
+    let encoded = ticket.encode_string();
+
+    let comp_dir = TempDir::new().expect("companion dir");
+    let companion = Companion::join(comp_dir.path(), &encoded, "ext-assistant")
+        .await
+        .expect("companion joins");
+    let comp_id = companion.me();
+    assert!(harness.desktop_mesh.is_companion(comp_id));
+    assert!(companion.wait_online(LIMIT).await);
+
+    wait_until(companion.mesh(), |mesh| {
+        mesh.code_hosts()
+            .iter()
+            .any(|host| host.device.id == harness.node_id && host.online)
+            && mesh.get(&Key::Project("org/demo".to_owned())).is_some()
+    })
+    .await;
+
+    // Machines and projects replicate cleanly.
+    let machines = companion.machines();
+    assert!(
+        machines
+            .iter()
+            .any(|m| m.id == comp_id && m.kind == "companion" && !m.can_host)
+    );
+    assert!(
+        machines
+            .iter()
+            .any(|m| m.id == harness.node_id && m.name == "build-box" && m.online && m.can_host)
+    );
+
+    let projects = companion.projects();
+    let demo = projects
+        .iter()
+        .find(|p| p.name == "org/demo")
+        .expect("org/demo replicated");
+    assert_eq!(demo.display_name.as_deref(), Some("Demo"));
+    assert_eq!(demo.checkouts.len(), 1);
+    assert_eq!(demo.checkouts[0].folder, "/srv/org/demo");
+
+    // Companion has no mesh-admin rights.
+    assert!(companion.mesh().remove(harness.node_id).await.is_err());
+    assert!(
+        companion
+            .mesh()
+            .set(Key::Group("unauthorized".into()), Some(b"x".to_vec()))
+            .await
+            .is_err()
+    );
+
+    // Live machine status and remote command execution work directly over iroh.
+    let detail = companion
+        .machine_status("build-box")
+        .await
+        .expect("machine status");
+    assert_eq!(detail.id, harness.node_id);
+    assert!(!detail.protocols.is_empty());
+
+    let output = companion
+        .remote_run(RemoteRun {
+            machine: "build-box".to_owned(),
+            command: "echo hello-from-companion".to_owned(),
+            cwd: None,
+            background: false,
+            timeout_secs: Some(30),
+        })
+        .await
+        .expect("remote_run");
+    assert!(
+        output.contains("hello-from-companion"),
+        "unexpected remote_run output: {output}"
+    );
+
+    // Reading sessions over peer-subscriptions/1 works cleanly.
+    let sessions = companion
+        .list_sessions(Some("build-box"), None)
+        .await
+        .expect("list_sessions");
+    assert!(sessions.is_empty());
+
+    // Push event stream emits initial sessions snapshot and project updates.
+    let mut events = companion.subscribe();
+    let mut saw_snapshot = false;
+    timeout(LIMIT, async {
+        while !saw_snapshot {
+            if let Some(CompanionEvent::SessionsSnapshot { machine_id, .. }) = events.next().await
+                && machine_id == harness.node_id
+            {
+                saw_snapshot = true;
+            }
+        }
+    })
+    .await
+    .expect("received pushed SessionsSnapshot");
+    drop(events);
+
+    // Closing and reopening preserves identity and mesh membership.
+    companion.close().await.expect("close companion");
+    let reopened = Companion::open(comp_dir.path())
+        .await
+        .expect("reopen companion");
+    assert_eq!(reopened.me(), comp_id);
+    assert!(reopened.wait_online(LIMIT).await);
+    reopened.close().await.expect("close reopened companion");
+}
+
+#[tokio::test]
+async fn companion_mcp_server_handles_initialize_list_and_tool_calls() {
+    let harness = start_mesh_and_node().await;
+    let ticket = harness
+        .desktop_mesh
+        .invite_companion(Duration::from_secs(300))
+        .await
+        .expect("companion ticket");
+    let comp_dir = TempDir::new().expect("companion dir");
+    let companion = Companion::join(comp_dir.path(), &ticket.encode_string(), "mcp-client")
+        .await
+        .expect("companion joins");
+
+    wait_until(companion.mesh(), |mesh| {
+        mesh.code_hosts()
+            .iter()
+            .any(|host| host.device.id == harness.node_id && host.online)
+    })
+    .await;
+
+    let (mut client_tx, server_rx) = tokio::io::duplex(64 * 1024);
+    let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn({
+        let companion = companion.clone();
+        async move { mcp::serve(companion, BufReader::new(server_rx), server_tx).await }
+    });
+    let mut lines = BufReader::new(client_rx).lines();
+
+    async fn rpc(
+        tx: &mut tokio::io::DuplexStream,
+        lines: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+        req: Value,
+    ) -> Value {
+        let mut bytes = serde_json::to_vec(&req).expect("serialize request");
+        bytes.push(b'\n');
+        tx.write_all(&bytes).await.expect("write request");
+        tx.flush().await.expect("flush request");
+        let line = timeout(LIMIT, lines.next_line())
+            .await
+            .expect("mcp reply in time")
+            .expect("read line")
+            .expect("non-eof line");
+        serde_json::from_str(&line).expect("valid json-rpc reply")
+    }
+
+    let init = rpc(
+        &mut client_tx,
+        &mut lines,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        }),
+    )
+    .await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "beep-companion");
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+
+    let listed = rpc(
+        &mut client_tx,
+        &mut lines,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+    )
+    .await;
+    let tools = listed["result"]["tools"].as_array().expect("tools array");
+    assert!(tools.iter().any(|t| t["name"] == "list_machines"));
+    assert!(tools.iter().any(|t| t["name"] == "start_agent"));
+    assert!(tools.iter().any(|t| t["name"] == "remote_run"));
+    assert!(tools.iter().any(|t| t["name"] == "device_screenshot"));
+
+    let machines = rpc(
+        &mut client_tx,
+        &mut lines,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "list_machines", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(machines["result"]["isError"], false);
+    let body = machines["result"]["content"][0]["text"]
+        .as_str()
+        .expect("machines text");
+    assert!(body.contains("build-box"));
+
+    let ran = rpc(
+        &mut client_tx,
+        &mut lines,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "remote_run",
+                "arguments": { "machine": "build-box", "command": "echo mcp-ok" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(ran["result"]["isError"], false);
+    let ran_text = ran["result"]["content"][0]["text"]
+        .as_str()
+        .expect("run text");
+    assert!(ran_text.contains("mcp-ok"), "unexpected output: {ran_text}");
+
+    let unknown = rpc(
+        &mut client_tx,
+        &mut lines,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": { "name": "not_a_real_tool", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(unknown["result"]["isError"], true);
+
+    drop(client_tx);
+    server
+        .await
+        .expect("mcp server task joined")
+        .expect("mcp server clean exit");
+    companion.close().await.expect("close companion");
+}

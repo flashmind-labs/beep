@@ -1,0 +1,407 @@
+//! Public domain types for the Beep companion SDK.
+
+use beep_mesh::{Key as MeshKey, Mesh, machine::Device as MeshDevice};
+use beep_proto::SessionId;
+use beep_proto::node::{
+    EnvReport, StatsReport,
+    agent::{EntryKind, Question, SessionInfo, Status},
+    device::{Button, Device, DeviceId, Element, Key, Reply as DeviceWireReply},
+    mesh_state::{Place, ProjectRecord, StateValue, SyncSpec},
+};
+use iroh::EndpointId;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::PathBuf};
+
+/// A machine in the mesh as the companion sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineInfo {
+    pub id: EndpointId,
+    pub name: String,
+    pub kind: String,
+    pub online: bool,
+    pub can_host: bool,
+}
+
+/// Detailed live status returned by a node over `status/1`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineDetail {
+    pub id: EndpointId,
+    pub name: String,
+    pub protocols: Vec<String>,
+    pub env: Option<EnvReport>,
+    pub stats: Option<StatsReport>,
+}
+
+/// One machine's checkout of a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectCheckout {
+    pub machine_id: EndpointId,
+    pub machine_name: String,
+    pub online: bool,
+    pub folder: String,
+}
+
+/// A project registered in the mesh and where it is checked out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectInfo {
+    pub name: String,
+    pub display_name: Option<String>,
+    pub url: Option<String>,
+    pub checkouts: Vec<ProjectCheckout>,
+}
+
+/// A coding agent session running or recently active on a node.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub machine_id: EndpointId,
+    pub machine_name: String,
+    pub id: SessionId,
+    pub agent: String,
+    pub title: String,
+    pub cwd: String,
+    pub status: Status,
+    pub doing: Option<String>,
+    pub error: Option<String>,
+    pub question: Option<Question>,
+    pub model: Option<String>,
+    pub started_at: u64,
+    pub last_activity: u64,
+}
+
+impl SessionSummary {
+    pub(crate) fn from_info(
+        machine_id: EndpointId,
+        machine_name: String,
+        info: SessionInfo,
+    ) -> Self {
+        let doing = (!info.state.summary.is_empty()).then_some(info.state.summary);
+        Self {
+            machine_id,
+            machine_name,
+            id: info.id,
+            agent: info.agent,
+            title: info.title.unwrap_or_default(),
+            cwd: info.cwd,
+            status: info.state.status,
+            doing,
+            error: info.state.error,
+            question: info.question,
+            model: info.model.map(|model| model.to_string()),
+            started_at: info.started_at,
+            last_activity: info.last_activity,
+        }
+    }
+}
+
+/// Parameters for starting a coding agent on a mesh node.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StartAgent {
+    pub machine: String,
+    pub harness: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub worktree: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// Structured status of an agent session returned by `start_agent` / `agent_status`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentView {
+    pub id: String,
+    #[serde(default)]
+    pub key: String,
+    pub harness: String,
+    #[serde(default)]
+    pub machine: String,
+    pub state: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub last_message: String,
+    #[serde(default)]
+    pub files_changed: usize,
+    #[serde(default)]
+    pub question: Option<String>,
+    #[serde(default)]
+    pub turns: usize,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// One entry in a session transcript page.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranscriptEntry {
+    pub kind: EntryKind,
+    pub text: String,
+    pub truncated: bool,
+}
+
+/// A page of session transcript entries.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranscriptPage {
+    pub machine: String,
+    pub session: SessionId,
+    pub entries: Vec<TranscriptEntry>,
+    pub next_before: Option<u64>,
+}
+
+/// Parameters for running a command on a mesh node.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteRun {
+    pub machine: String,
+    pub command: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub background: bool,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+/// Actions against Android emulators/phones and iOS simulators on a node.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum DeviceAction {
+    List,
+    Boot {
+        id: DeviceId,
+    },
+    Shutdown {
+        id: DeviceId,
+    },
+    Screenshot {
+        id: DeviceId,
+        #[serde(default)]
+        max_side: Option<u32>,
+    },
+    Tap {
+        id: DeviceId,
+        x: f32,
+        y: f32,
+    },
+    Swipe {
+        id: DeviceId,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+    },
+    Type {
+        id: DeviceId,
+        text: String,
+    },
+    Press {
+        id: DeviceId,
+        #[serde(default)]
+        key: Option<Key>,
+        #[serde(default)]
+        button: Option<Button>,
+    },
+    Logs {
+        id: DeviceId,
+        #[serde(default)]
+        lines: Option<u32>,
+        #[serde(default)]
+        filter: Option<String>,
+    },
+    Ui {
+        id: DeviceId,
+    },
+    Install {
+        id: DeviceId,
+        path: String,
+    },
+    Launch {
+        id: DeviceId,
+        target: String,
+    },
+    Reset {
+        id: DeviceId,
+        app: String,
+    },
+}
+
+/// Result of a [`DeviceAction`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DeviceResult {
+    Devices {
+        devices: Vec<Device>,
+    },
+    Done,
+    Screenshot {
+        width: u32,
+        height: u32,
+        jpeg: Vec<u8>,
+    },
+    Logs {
+        text: String,
+    },
+    Ui {
+        elements: Vec<Element>,
+    },
+}
+
+impl DeviceResult {
+    pub(crate) fn from_wire(reply: DeviceWireReply) -> Result<Self, String> {
+        match reply {
+            DeviceWireReply::Devices { devices } => Ok(Self::Devices { devices }),
+            DeviceWireReply::Done {} => Ok(Self::Done),
+            DeviceWireReply::Logs { text } => Ok(Self::Logs { text }),
+            DeviceWireReply::Ui { elements } => Ok(Self::Ui { elements }),
+            DeviceWireReply::Failed { reason } => Err(reason),
+            other => Err(format!("unexpected device reply: {other:?}")),
+        }
+    }
+}
+
+/// Push events emitted by [`crate::Companion::subscribe`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum CompanionEvent {
+    MachineChanged {
+        machine: MachineInfo,
+    },
+    ProjectsChanged {
+        projects: Vec<ProjectInfo>,
+    },
+    SessionsSnapshot {
+        machine_id: EndpointId,
+        machine_name: String,
+        sessions: Vec<SessionSummary>,
+    },
+    SessionChanged {
+        session: SessionSummary,
+    },
+    SessionRemoved {
+        machine_id: EndpointId,
+        session_id: SessionId,
+    },
+    AlertWaiting {
+        session: SessionSummary,
+    },
+}
+
+/// Paths for a companion's persistent identity and mesh state.
+#[derive(Debug, Clone)]
+pub struct CompanionPaths {
+    pub root: PathBuf,
+}
+
+impl CompanionPaths {
+    /// Default companion state directory (`<config_dir>/beep-companion`).
+    pub fn default_dir() -> PathBuf {
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("beep-companion")
+    }
+
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    pub fn key_file(&self) -> PathBuf {
+        self.root.join("key")
+    }
+
+    pub fn mesh_dir(&self) -> PathBuf {
+        self.root.join("mesh")
+    }
+}
+
+pub(crate) fn machines_of(mesh: &Mesh) -> Vec<MachineInfo> {
+    mesh.inventory()
+        .into_iter()
+        .map(|device| {
+            let kind = Into::<&'static str>::into(&device).to_owned();
+            let (status, can_host) = match device {
+                MeshDevice::Phone(status) | MeshDevice::Companion(status) => (status, false),
+                MeshDevice::Desktop(status) | MeshDevice::Node(status) => (status, true),
+            };
+            MachineInfo {
+                id: status.device.id,
+                name: status.device.name,
+                kind,
+                online: status.online,
+                can_host,
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn code_hosts_of(mesh: &Mesh) -> Vec<MachineInfo> {
+    machines_of(mesh)
+        .into_iter()
+        .filter(|machine| machine.can_host)
+        .collect()
+}
+
+pub(crate) fn projects_of(mesh: &Mesh) -> Vec<ProjectInfo> {
+    let hosts = code_hosts_of(mesh);
+    let mut names = BTreeMap::<String, Option<String>>::new();
+
+    for (key, bytes) in mesh.scan("project/") {
+        let MeshKey::Project(name) = key else {
+            continue;
+        };
+        if let Some((project, machine)) = name.rsplit_once('/')
+            && machine.parse::<EndpointId>().is_ok()
+            && Place::from_bytes(&bytes).is_ok()
+        {
+            names.entry(project.to_owned()).or_insert(None);
+        } else if let Ok(record) = ProjectRecord::from_bytes(&bytes) {
+            names.insert(name, Some(record.url));
+        }
+    }
+
+    for (key, bytes) in mesh.scan("sync/") {
+        if let MeshKey::Sync(name) = key
+            && SyncSpec::from_bytes(&bytes).is_ok()
+        {
+            names.entry(name).or_insert(None);
+        }
+    }
+
+    names
+        .into_iter()
+        .map(|(name, url)| {
+            let record = mesh
+                .get(&MeshKey::Project(name.clone()))
+                .and_then(|bytes| ProjectRecord::from_bytes(&bytes).ok());
+            let checkouts = hosts
+                .iter()
+                .filter_map(|host| {
+                    project_folder(mesh, &name, &host.id).map(|folder| ProjectCheckout {
+                        machine_id: host.id,
+                        machine_name: host.name.clone(),
+                        online: host.online,
+                        folder,
+                    })
+                })
+                .collect();
+            ProjectInfo {
+                name,
+                display_name: record.and_then(|item| item.display_name),
+                url,
+                checkouts,
+            }
+        })
+        .collect()
+}
+
+fn project_folder(mesh: &Mesh, project: &str, machine: &EndpointId) -> Option<String> {
+    mesh.get(&MeshKey::Sync(project.to_owned()))
+        .and_then(|bytes| SyncSpec::from_bytes(&bytes).ok())
+        .and_then(|mut spec| spec.folders.remove(machine))
+        .or_else(|| {
+            let bytes = mesh.get(&MeshKey::Project(format!("{project}/{machine}")))?;
+            Place::from_bytes(&bytes).ok().map(|place| place.folder)
+        })
+}

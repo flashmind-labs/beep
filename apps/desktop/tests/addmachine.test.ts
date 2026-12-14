@@ -35,6 +35,7 @@ test("a container ticket is a temporary node's", () => {
   assert.deepEqual(inviteArgs("container"), { kind: "Node", temporary: true });
   assert.deepEqual(inviteArgs("desktop"), { kind: "Desktop", temporary: false });
   assert.deepEqual(inviteArgs("phone"), { kind: "Desktop", temporary: false, phone: true });
+  assert.deepEqual(inviteArgs("companion"), { kind: "Node", temporary: false, companion: true });
 });
 
 test("an observer phone finishes pairing without a machine entry", () => {

@@ -123,6 +123,26 @@ impl Family {
         child.order(Command::Steer(text.into())).await
     }
 
+    /// Hands `text`, from a paired companion, directly to `session`, or answers
+    /// its open `question`.
+    pub(crate) async fn tell_companion(
+        session: &Session,
+        text: String,
+        question: Option<u32>,
+    ) -> Result<(), String> {
+        match question {
+            Some(question) => {
+                session
+                    .order(Command::Answer {
+                        question,
+                        reply: text,
+                    })
+                    .await
+            }
+            None => session.order(Command::Steer(text.into())).await,
+        }
+    }
+
     /// Puts `session`, which came from another machine, in its family
     /// here: it tells its parent how it stands, and its children that came
     /// before it tell it and end with it, as those started after it do.

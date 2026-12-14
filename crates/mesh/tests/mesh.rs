@@ -1360,6 +1360,57 @@ async fn observer_phones_stay_members_but_never_become_hosts() {
 }
 
 #[tokio::test]
+async fn companion_nodes_stay_observers_without_admin_rights() {
+    let desktop = create("Desktop").await;
+    let node = join(&desktop, DeviceKind::Node, "Build box").await;
+    let ticket = desktop
+        .mesh
+        .invite_companion(Duration::from_secs(300))
+        .await
+        .unwrap();
+    assert!(ticket.observer);
+    assert_eq!(ticket.kind, DeviceKind::Node);
+
+    let companion = join_with(&ticket, "Companion").await.unwrap();
+    let companion_id = companion.id();
+    assert!(desktop.mesh.is_member(companion_id));
+    assert!(desktop.mesh.is_observer(companion_id));
+    assert!(desktop.mesh.is_companion(companion_id));
+    until(&node.mesh, |mesh| mesh.is_companion(companion_id)).await;
+    until(&companion.mesh, |mesh| mesh.is_companion(companion_id)).await;
+
+    for mesh in [&desktop.mesh, &node.mesh, &companion.mesh] {
+        assert!(mesh.inventory().iter().any(|device| matches!(
+            device,
+            beep_mesh::machine::Device::Companion(status) if status.device.id == companion_id
+        )));
+        assert!(
+            !mesh
+                .code_hosts()
+                .iter()
+                .any(|status| status.device.id == companion_id)
+        );
+    }
+
+    // Companions have no controller or mesh-admin write authority.
+    assert!(
+        companion
+            .mesh
+            .set(Key::Group("denied".into()), Some(b"nope".to_vec()))
+            .await
+            .is_err()
+    );
+    assert!(companion.mesh.remove(node.id()).await.is_err());
+    assert!(
+        companion
+            .mesh
+            .invite_companion(Duration::from_secs(60))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn a_non_host_desktop_keeps_controller_authority_and_can_host_again() {
     let desktop = create("Controller").await;
     let node = join(&desktop, DeviceKind::Node, "Build box").await;

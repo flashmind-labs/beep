@@ -328,7 +328,7 @@ async fn device_lines(mesh: &Mesh) -> Vec<String> {
     futures::future::join_all(mesh.inventory().into_iter().map(|device| async move {
         let label = Into::<&'static str>::into(&device);
         let (status, can_host) = match device {
-            Device::Phone(status) => (status, false),
+            Device::Phone(status) | Device::Companion(status) => (status, false),
             Device::Desktop(status) | Device::Node(status) => (status, true),
         };
         let env = if !can_host {
