@@ -9,7 +9,8 @@ import { checkedLabel, compactDraftOf, compactOf, compactProblem, draftOf, hasCo
 import type { AutoCompactDraft, Compact, HarnessDraft, HarnessesView, HarnessView, MachineSettings } from "../../stores/settings/providers-state.ts";
 import type { CenterView } from "../../stores/center/state.ts";
 import { modelContextPanel } from "../../stores/settings/model-context.ts";
-import { ensureModels } from "../../stores/agents/model-store.ts";
+import type { AgentModels } from "../../stores/agents/agentmodels.ts";
+import { applySavedDefaultModel, ensureModels } from "../../stores/agents/model-store.ts";
 import { flshSettings } from "../../stores/settings/flsh.ts";
 import { piSettings } from "../../stores/settings/pi-settings.ts";
 import { type AdapterInstall, adapterOf } from "../../stores/machines/adapters-state.ts";
@@ -69,7 +70,7 @@ export function providersPage(deps: ProvidersDeps): CenterView<"providers"> {
   /// Drawn in Settings, which lists the agents in its own left pane: the
   /// page shows the one agent it was opened at, under a toolbar of its own.
   let inSettings = false;
-  const contexts = modelContextPanel(invoke, ensureModels);
+  const contexts = modelContextPanel(invoke, ensureModels, applySavedDefaultModel);
   const flsh = flshSettings;
   const pi = piSettings;
   /// A machine's agents stand until the push brings them again.
@@ -82,6 +83,13 @@ export function providersPage(deps: ProvidersDeps): CenterView<"providers"> {
 
       if ("error" in pushed) { st.errors.set(machine, fail(pushed.error)); if (!st.views.get(machine)) st.views.set(machine, null); }
       else { st.views.set(machine, pushed.value); st.errors.delete(machine); }
+    }
+
+    for (const { args, pushed } of pushedEach<AgentModels | null>(data, "agent_models")) {
+      const machine = args.machineId, agent = args.agent;
+      if (typeof machine === "string" && typeof agent === "string" && !("error" in pushed)) {
+        void contexts.refresh(machine, agent);
+      }
     }
 
     if (root) { deps.redrawTop(); draw(); }

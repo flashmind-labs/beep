@@ -1124,3 +1124,43 @@ fn usage_demand_follows_windows_holding_the_usage_topic() {
     events.remove("one", id);
     assert!(!beep_proto::watched::read(&usage, |on| *on));
 }
+
+#[test]
+fn harness_pi_and_credential_keys_invalidate_cached_agent_models() {
+    use crate::fleet::projections::Projections;
+    use beep_proto::node::mesh_state::PiField;
+    use beep_proto::{AgentModelPick, AgentModels};
+
+    let listed = || AgentModels {
+        pick: AgentModelPick::Listed {},
+        current: Some("openrouter:vendor/old".into()),
+        models: Vec::new(),
+    };
+    let projections = Projections::default();
+    let one = iroh::SecretKey::from_bytes(&[1; 32]).public();
+    let two = iroh::SecretKey::from_bytes(&[2; 32]).public();
+
+    for (machine, agent) in [(one, "flsh"), (two, "flsh"), (one, "pi"), (one, "codex")] {
+        projections
+            .models
+            .put((machine, agent.to_owned()), listed());
+    }
+
+    invalidate_mesh_projections(&projections, &Key::Harness("flsh".into()));
+    assert!(projections.models.peek(&(one, "flsh".into())).is_none());
+    assert!(projections.models.peek(&(two, "flsh".into())).is_none());
+    assert!(projections.models.peek(&(one, "pi".into())).is_some());
+    assert!(projections.models.peek(&(one, "codex".into())).is_some());
+
+    invalidate_mesh_projections(&projections, &Key::Pi(PiField::DefaultModel));
+    assert!(projections.models.peek(&(one, "pi".into())).is_none());
+    assert!(projections.models.peek(&(one, "codex".into())).is_some());
+
+    projections.models.put((two, "flsh".into()), listed());
+    invalidate_mesh_projections(&projections, &Key::Harness(format!("flsh/{two}")));
+    assert!(projections.models.peek(&(two, "flsh".into())).is_none());
+    assert!(projections.models.peek(&(one, "codex".into())).is_some());
+
+    invalidate_mesh_projections(&projections, &Key::Credential("key.1.openrouter".into()));
+    assert!(projections.models.peek(&(one, "codex".into())).is_none());
+}

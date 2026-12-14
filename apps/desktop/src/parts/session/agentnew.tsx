@@ -18,7 +18,7 @@ import { ensureSessions, sessions } from "../../stores/agents/sessions.ts";
 import { ensureMachines, MACHINES } from "../../stores/machines/machine-store.ts";
 import { openSession, sessionPicks, startedWith } from "./open-state.ts";
 import { closedPicker, drawPicker as drawPickerIn, focusSearch, type Picked, pillContent } from "./agentpicker.tsx";
-import { knownModels, modelsOn } from "../../stores/agents/model-store.ts";
+import { knownModels, modelsOn, onModelsChanged } from "../../stores/agents/model-store.ts";
 import { AGENT_ORDER, type BaseBranches, baseFor, baseRows, type CheckoutPick, type CheckoutPlan, DEFAULT_CHECKOUT, folderPill, modelId, harnessFor, harnessesOn, keepEffort, knownWorktrees, machineRows, makesBranch, placeMenuAt, startPlace, tildePath } from "../../stores/agents/agentpick.ts";
 import { type AgentReturn, PANE, S, setView } from "../../stores/bar/core.ts";
 import { completed, type FolderMenu, isOpen, menuKey, menuOf, NO_MENU, splitTyped, suggest } from "../../stores/addproject/foldercomplete.ts";
@@ -203,6 +203,7 @@ function formAgents() {
 }
 
 onAgentHosts(() => { if (S.view === "agentnew") drawAgentNew(); });
+onModelsChanged(() => { if (S.view === "agentnew") drawAgentNew(); });
 
 /// Keys of the start form; true when one was taken.
 export function agentNewKeys(e: KeyboardEvent, cmd: boolean) {

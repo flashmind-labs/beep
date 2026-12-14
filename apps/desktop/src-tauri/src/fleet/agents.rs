@@ -1097,8 +1097,23 @@ pub(crate) async fn models(
         .into());
     }
 
-    let found = sessions::models(&client, &list.agent).await?;
+    let mut found = sessions::models(&client, &list.agent).await?;
+    if let Some(model) = configured_default_model(fleet, &list.agent) {
+        found.current = Some(model);
+    }
     Ok(machine::agent_models(found))
+}
+
+/// The mesh-wide default model for `agent`, overlaid here so a draw right
+/// after saving does not race replication to a remote node.
+fn configured_default_model(fleet: &Fleet, agent: &str) -> Option<String> {
+    let mesh = fleet.mesh()?;
+    beep_mesh::values::read::<beep_proto::node::harness::HarnessConfig>(
+        &mesh,
+        &beep_mesh::Key::Harness(agent.to_owned()),
+    )
+    .and_then(|config| config.default_model)
+    .map(|model| model.to_string())
 }
 
 /// Part of a media file on a machine; nothing is kept.

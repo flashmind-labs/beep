@@ -7,7 +7,7 @@ import { isNativeSession } from "../../stores/agents/native-session-state.ts";
 import { harnessesOn, keepEffort, modelId } from "../../stores/agents/agentpick.ts";
 import { canContinueElsewhere } from "../../stores/agents/continue-state.ts";
 import { closedPicker, drawPicker, type Picked, pillContent } from "./agentpicker.tsx";
-import { knownModels, modelsOn } from "../../stores/agents/model-store.ts";
+import { knownModels, modelsOn, onModelsChanged } from "../../stores/agents/model-store.ts";
 import { type AgentRow, AG, canTakeOver, ensureAgentHosts, openOf } from "../../stores/agents/agents-state.ts";
 import { agentKind } from "../../stores/agents/agent-kind.ts";
 import { SWITCHES, continuePicks, logStale, resumePicks, sessionPicks, setNote } from "./open-state.ts";
@@ -212,3 +212,5 @@ export async function switchSessionModel(s: AgentRow, next: SessionPick, what: "
   drawModelPill();
   return switched;
 }
+
+onModelsChanged(() => { if (AG.page) drawModelPill(); });

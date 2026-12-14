@@ -267,6 +267,25 @@ fn newly_wanted_topics(before: &[Interest], after: &[Interest]) -> (Vec<Topic>, 
 }
 
 /// Controller topics affected when a replicated mesh state `key` changes.
+fn invalidate_mesh_projections(projections: &super::projections::Projections, key: &Key) {
+    match key {
+        Key::Project(name) | Key::Sync(name) => projections.forget_syncthing(name),
+        Key::ProjectSync => projections.forget_all_syncthing(),
+        Key::Credential(_) => projections.forget_all_models(),
+        Key::Harness(name) => {
+            let agent = name.split('/').next().unwrap_or(name);
+            projections.forget_models_of(agent);
+        }
+        Key::Pi(
+            beep_proto::node::mesh_state::PiField::DefaultModel
+            | beep_proto::node::mesh_state::PiField::DefaultProvider,
+        ) => {
+            projections.forget_models_of("pi");
+        }
+        _ => {}
+    }
+}
+
 fn mesh_key_topics(key: &Key) -> &'static [&'static str] {
     match key {
         Key::Project(_) | Key::Group(_) | Key::Pin(_) | Key::ProjectSkills(_) => &["projects"],
@@ -471,6 +490,7 @@ async fn run(
                 app.state::<WindowOutbox>().keep_only(fleet.me);
                 fleet.reach.snapshots().reconcile(&BTreeMap::new());
                 fleet.projections().forget_all_syncthing();
+                fleet.projections().forget_all_models();
                 mesh_changes = fleet.mesh().map(|mesh| mesh.changes());
                 beep_node::events::system().changed(Topic::new("projects"));
                 beep_node::events::system().changed(Topic::new("accounts"));
@@ -478,18 +498,14 @@ async fn run(
             changed = async { match &mut mesh_changes { Some(changes) => changes.recv().await, None => std::future::pending().await } } => {
                 match changed {
                     Ok(key) => {
-                        match &key {
-                            Key::Project(name) => {
-                                fleet.projections().forget_syncthing(name);
-                                if name.matches('/').count() == 1 {
-                                    app.state::<Arc<beep_fleet::Session>>().forget();
-                                    ring(&app, Change::Topic(Topic::new("forge")));
-                                }
-                            }
-                            Key::Credential(_) => app.state::<Arc<beep_fleet::Session>>().forget_accounts(),
-                            Key::Sync(name) => fleet.projections().forget_syncthing(name),
-                            Key::ProjectSync => fleet.projections().forget_all_syncthing(),
-                            _ => {}
+                        invalidate_mesh_projections(fleet.projections(), &key);
+                        if let Key::Project(name) = &key
+                            && name.matches('/').count() == 1
+                        {
+                            app.state::<Arc<beep_fleet::Session>>().forget();
+                            ring(&app, Change::Topic(Topic::new("forge")));
+                        } else if matches!(key, Key::Credential(_)) {
+                            app.state::<Arc<beep_fleet::Session>>().forget_accounts();
                         }
                         for &topic in mesh_key_topics(&key) {
                             beep_node::events::system().changed(Topic::new(topic));
@@ -497,6 +513,7 @@ async fn run(
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         fleet.projections().forget_all_syncthing();
+                        fleet.projections().forget_all_models();
                         for topic in ["projects", "accounts", "machines", "sync"] {
                             beep_node::events::system().changed(Topic::new(topic));
                         }

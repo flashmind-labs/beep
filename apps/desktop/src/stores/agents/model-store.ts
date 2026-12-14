@@ -80,8 +80,40 @@ export function ensureModels(machine: string, agent: string): Promise<AgentModel
   });
 }
 
+const modelListeners = new Set<() => void>();
+
+/// `redraw` runs when `MODELS` receives updated model lists.
+export function onModelsChanged(redraw: () => void): () => void {
+  modelListeners.add(redraw);
+  return () => { modelListeners.delete(redraw); };
+}
+
+function notifyModelsChanged() {
+  for (const redraw of modelListeners) redraw();
+}
+
+/// Applies a newly saved non-empty default model immediately across loaded machines
+/// while the refreshed `agent_models` push is in flight.
+export function applySavedDefaultModel(agent: string, model: string) {
+  if (!model) return;
+  let changed = false;
+
+  for (const [key, entry] of MODELS) {
+    if (!key.endsWith(`/${agent}`) || !entry.list || entry.list.current === model) continue;
+    MODELS.set(key, { ...entry, list: { ...entry.list, current: model } });
+    changed = true;
+  }
+
+  if (changed) {
+    storeModels();
+    notifyModelsChanged();
+  }
+}
+
 /// Takes the models a `machines` or `accounts` update pushes. A failed view keeps the list shown.
 export function takeModels(data: unknown) {
+  let changed = false;
+
   for (const { args, pushed } of pushedEach<AgentModels | null>(data, "agent_models")) {
     const { machineId, agent } = args;
     if (typeof machineId !== "string" || typeof agent !== "string") continue;
@@ -93,10 +125,13 @@ export function takeModels(data: unknown) {
     } else {
       MODELS.set(key, { list: pushed.value, at: Date.now(), status: "ready", waiting: [] });
       storeModels();
+      changed = true;
     }
 
     for (const tell of waiting) tell();
   }
+
+  if (changed) notifyModelsChanged();
 }
 
 subscribeEach([topic("machines"), topic("accounts")], event => takeModels(event.data));

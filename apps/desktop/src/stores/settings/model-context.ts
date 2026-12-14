@@ -17,7 +17,11 @@ const contextKey = (machine: string, agent: string) => `${machine}\0${agent}`;
 /// The panel state of `agent` on `machine` in `states`.
 export const contextOf = (states: ContextStates, machine: string, agent: string) => states[contextKey(machine, agent)] ?? INITIAL;
 
-export function modelContextPanel(invoke: typeof Invoke, readModels: (machine: string, agent: string) => Promise<AgentModels | null>) {
+export function modelContextPanel(
+  invoke: typeof Invoke,
+  readModels: (machine: string, agent: string) => Promise<AgentModels | null>,
+  onSavedDefault?: (agent: string, model: string) => void,
+) {
   const states = createStore<ContextStates>()(() => ({}));
   // A save elsewhere makes each other machine's read of the same harness stale.
   const reads = new Map<string, ReturnType<typeof latest>>();
@@ -57,6 +61,36 @@ export function modelContextPanel(invoke: typeof Invoke, readModels: (machine: s
     } catch (error) { update(machine, agent, { error: String(error), loading: false }); }
   }
 
+  async function refresh(machine: string, agent: string) {
+    const before = snapshot(machine, agent);
+    if (!before.loaded || before.loading || before.saving || before.savingDefault) return;
+    const id = contextKey(machine, agent);
+    const read = reads.get(id) ?? latest();
+    reads.set(id, read);
+
+    try {
+      const answer = await read.run(Promise.all([
+        readModels(machine, agent),
+        supportsOverrides(agent) ? invoke<ModelCompact[]>("harness_model_compacts", { agent }) : Promise.resolve([]),
+        invoke<string | null>("harness_default_model", { agent }),
+      ]));
+      if (answer === STALE) return;
+
+      const [models, rules, defaultModel] = answer;
+      const now = snapshot(machine, agent);
+      const nextSavedDefault = defaultModel ?? "";
+      const defaultClean = now.defaultModel.trim() === now.savedDefault;
+      const rulesClean = JSON.stringify(modelRules(now.draft)) === JSON.stringify(now.saved);
+      update(machine, agent, {
+        models,
+        saved: rules,
+        ...(rulesClean ? { draft: modelDraft(rules), customIndexes: rules.flatMap((rule, i) => models?.models.some(model => model.id === rule.model) ? [] : [i]) } : {}),
+        savedDefault: nextSavedDefault,
+        ...(defaultClean ? { defaultModel: nextSavedDefault, defaultText: models?.models.find(model => model.id === defaultModel)?.name ?? nextSavedDefault } : {}),
+      });
+    } catch { /* Keep the loaded state on background refresh errors. */ }
+  }
+
   async function save(machine: string, agent: string) {
     const state = snapshot(machine, agent);
     if (state.saving || modelProblem(state.draft)) return;
@@ -75,11 +109,12 @@ export function modelContextPanel(invoke: typeof Invoke, readModels: (machine: s
     update(machine, agent, { savingDefault: true, defaultError: "" });
     try {
       await invoke("harness_default_model_save", { agent, model: model || null });
+      onSavedDefault?.(agent, model);
       update(machine, agent, { savedDefault: model, defaultModel: model, defaultText: state.models?.models.find(item => item.id === model)?.name ?? model });
       invalidate(machine, agent);
     } catch (error) { update(machine, agent, { defaultError: String(error) }); }
     finally { update(machine, agent, { savingDefault: false }); }
   }
-  return { states, snapshot, update, load, save, saveDefault };
+  return { states, snapshot, update, load, refresh, save, saveDefault };
 }
 export type ModelContextPanel = ReturnType<typeof modelContextPanel>;

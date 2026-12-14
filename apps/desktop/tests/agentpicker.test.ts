@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { act } from "react";
 import type { AgentModels } from "../src/stores/agents/agentmodels.ts";
-import { drawPicker, type PickerOpts } from "../src/parts/session/agentpicker.tsx";
-import { modelsOn, preloadModels, takeModels } from "../src/stores/agents/model-store.ts";
+import { closedPicker, drawPicker, type PickerOpts } from "../src/parts/session/agentpicker.tsx";
+import { applySavedDefaultModel, modelsOn, preloadModels, takeModels } from "../src/stores/agents/model-store.ts";
 
 const list: AgentModels = { pick: "listed", current: "model-a", models: [{ id: "model-a", name: "Model A", description: null, provider: null }] };
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -166,4 +166,66 @@ test("stayOnAgent keeps model search on the picked harness while the rail still 
   assert.match(rows[0].textContent ?? "", /flsh-provider/);
   assert.doesNotMatch(rows[0].textContent ?? "", /pi-provider/);
   assert.ok(host.querySelector('[data-agh="pi"]'), "rail still offers other harnesses");
+  closedPicker(host);
+});
+
+test("saving or pushing a new default model updates an open picker right away", async t => {
+  const dom = new JSDOM("<body><div id='picker'></div></body>");
+  Object.assign(dom.window, { __TAURI__: window.__TAURI__ });
+  Object.defineProperty(dom.window.HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 340 });
+  const previous = new Map<string, PropertyDescriptor | undefined>();
+  for (const [key, value] of Object.entries({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, IS_REACT_ACT_ENVIRONMENT: true })) {
+    previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  }
+  const { createRoot } = await import("react-dom/client");
+  const host = dom.window.document.getElementById("picker");
+  assert.ok(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    closedPicker(host);
+    await act(() => root.unmount());
+    dom.window.close();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+
+  const machine = "default-host";
+  const models = [
+    { id: "openrouter:vendor/old", name: "Vendor Old", description: null, provider: "openrouter" },
+    { id: "openrouter:vendor/new", name: "Vendor New", description: null, provider: "openrouter" },
+  ];
+  takeModels({
+    views: [{ command: "agent_models", args: { machineId: machine, agent: "flsh" }, value: { pick: "listed", current: "openrouter:vendor/old", models } }],
+  });
+
+  let modelEvents = 0;
+  const options: PickerOpts = {
+    render: view => root.render(view),
+    picked: { agent: "flsh", model: "", effort: null, fast: null, query: "" },
+    offered: ["flsh"],
+    everywhere: ["flsh"],
+    allowed: null,
+    machine: { id: machine, name: "build-box" },
+    noMachine: "",
+    steps: null,
+    stayOnAgent: true,
+    anchor: () => null,
+    changed: what => { if (what === "models") modelEvents++; },
+  };
+
+  await act(() => drawPicker(host, options));
+  assert.match(host.querySelector('[data-agmo=""]')?.textContent ?? "", /Vendor Old/);
+
+  await act(() => applySavedDefaultModel("flsh", "openrouter:vendor/new"));
+  assert.match(host.querySelector('[data-agmo=""]')?.textContent ?? "", /Vendor New/);
+  assert.equal(modelEvents, 1);
+
+  await act(() => takeModels({
+    views: [{ command: "agent_models", args: { machineId: machine, agent: "flsh" }, value: { pick: "listed", current: "openrouter:vendor/old", models } }],
+  }));
+  assert.match(host.querySelector('[data-agmo=""]')?.textContent ?? "", /Vendor Old/);
+  assert.equal(modelEvents, 2);
 });

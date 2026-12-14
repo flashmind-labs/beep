@@ -4,7 +4,7 @@ import { AgentPicker, AgentPillContent, StepPicker } from "./agentpicker-view.ts
 // agent bar both show it: the pill that opens it, the popover with its rail,
 // model column and thinking column, and where it goes on screen.
 
-import { MODELS, knownModels, modelsOn } from "../../stores/agents/model-store.ts";
+import { MODELS, knownModels, modelsOn, onModelsChanged } from "../../stores/agents/model-store.ts";
 import { type Allowed, allowedOf, keepEffort, modelLabel, modelSearch, pillDetail, searchedHarnesses, searchRows, type MachineRow, type PickRow } from "../../stores/agents/agentpick.ts";
 
 // ----- Pill and popover -----
@@ -59,10 +59,24 @@ const renderers = new WeakMap<HTMLElement, (view: ReactElement | null) => void>(
 const searches = new WeakMap<HTMLElement, RefObject<HTMLInputElement | null>>();
 /// The options each open picker was last drawn with, for redrawing it when its models arrive.
 const drawn = new WeakMap<HTMLElement, PickerOpts>();
+const openHosts = new Set<HTMLElement>();
+
+onModelsChanged(() => {
+  for (const el of [...openHosts]) {
+    const current = drawn.get(el);
+    if (!current || !el.isConnected || (typeof document !== "undefined" && el.ownerDocument !== document)) {
+      openHosts.delete(el);
+      continue;
+    }
+    drawPicker(el, current);
+    current.changed("models");
+  }
+});
 
 /// Draws the picker into `el` and places it by its pill.
 export function drawPicker(el: HTMLElement, o: PickerOpts) {
   drawn.set(el, o);
+  openHosts.add(el);
   const p = o.picked;
   renderers.set(el, o.render);
   let field = searches.get(el);
@@ -126,6 +140,7 @@ export function focusSearch(el: HTMLElement) {
 /// Unmounts the picker and releases its React root.
 export function closedPicker(el: HTMLElement) {
   drawn.delete(el);
+  openHosts.delete(el);
   const render = renderers.get(el);
   if (render) { renderers.delete(el); render(null); }
 }

@@ -209,4 +209,14 @@ fn models_are_forgotten_for_a_machine_after_a_harness_change_and_for_an_agent_af
             .peek(&(one, "codex".to_owned()))
             .is_some()
     );
+
+    projections.models.put((two, "flsh".to_owned()), listed());
+    projections.forget_all_models();
+    assert!(
+        projections
+            .models
+            .peek(&(one, "codex".to_owned()))
+            .is_none()
+    );
+    assert!(projections.models.peek(&(two, "flsh".to_owned())).is_none());
 }

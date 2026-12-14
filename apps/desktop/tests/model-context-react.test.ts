@@ -84,6 +84,19 @@ test("model context keeps focus and drafts through updates and saves overrides",
     assert.equal(unsupported.queryByText("Compact at"), null);
     assert.equal(unsupported.queryByText("Save model overrides"), null);
     assert.equal(unsupported.queryByText(/Overrides apply/), null);
+    unsupported.unmount();
+
+    const { MODELS, applySavedDefaultModel, takeModels } = await import("../src/stores/agents/model-store.ts");
+    const synced = render(createElement(ModelContextView, { panel: modelContextPanel(invoke, models, applySavedDefaultModel), machine: "one", agent: "agy" }));
+    await synced.findByLabelText("Default model");
+    takeModels({
+      views: [{ command: "agent_models", args: { machineId: "one", agent: "agy" }, value: { pick: "listed", current: "alpha", models: [{ id: "alpha", name: "Alpha", description: null, provider: null }, { id: "beta", name: "Beta", description: null, provider: null }] } }],
+    });
+    const defaultField = synced.getByLabelText("Default model") as HTMLInputElement;
+    fireEvent.change(defaultField, { target: { value: "Beta" } });
+    fireEvent.click(synced.getByText("Save default model"));
+    await waitFor(() => assert.equal(MODELS.get("one/agy")?.list?.current, "beta"));
+    synced.unmount();
   } finally {
     cleanup();
     close();

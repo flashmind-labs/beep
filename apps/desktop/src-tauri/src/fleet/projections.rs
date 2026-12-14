@@ -546,6 +546,10 @@ impl Projections {
         self.models.forget_where(|(_, a)| a == agent);
     }
 
+    pub(crate) fn forget_all_models(&self) {
+        self.models.forget_where(|_| true);
+    }
+
     pub(crate) fn forget_syncthing(&self, project: &str) {
         self.syncthing.forget(&project.to_owned());
     }
