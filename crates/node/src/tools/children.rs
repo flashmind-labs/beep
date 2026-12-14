@@ -686,14 +686,24 @@ fn same_link(parent: &ParentLink, who: &Who) -> Result<(), String> {
     Ok(())
 }
 
-fn find_session_by_id(agents: &Agents, id: &SessionId) -> Option<Arc<Session>> {
-    agents.sessions.get(id).or_else(|| {
-        agents
-            .sessions
-            .peers(None)
-            .into_iter()
-            .find(|session| session.id == *id || session.link_name() == *id)
-    })
+fn find_companion_session(
+    agents: &Agents,
+    peer: EndpointId,
+    id: &SessionId,
+) -> Option<Arc<Session>> {
+    if let Some(session) = agents
+        .sessions
+        .get(id)
+        .filter(|session| agents.sessions.companion_owner(&session.id) == Some(peer))
+    {
+        return Some(session);
+    }
+
+    agents
+        .sessions
+        .peers(Some(0))
+        .into_iter()
+        .find(|session| session.id == *id || session.link_name() == *id)
 }
 
 async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Result<Reply, String> {
@@ -722,7 +732,7 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
                 checkout: worktree_plan(order.worktree.as_deref())?,
             };
             let child = if is_companion && order.standalone {
-                agents.starter.start_standalone(start).await?
+                agents.starter.start_standalone(peer, start).await?
             } else {
                 same_link(&order.parent, &who)?;
                 agents.starter.start_child(order.parent, start).await?
@@ -787,8 +797,11 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
                 return Ok(fail("Give the `text` to send."));
             };
 
-            if is_companion && let Some(session) = find_session_by_id(agents, &call.id) {
-                Family::tell_companion(&session, text, call.question).await?;
+            if is_companion
+                && let Some(session) = find_companion_session(agents, peer, &call.id)
+                && agents.sessions.companion_owner(&session.id) == Some(peer)
+            {
+                Family::tell_companion(&session, text).await?;
             } else {
                 match agents.sessions.child_of(&who, &call.id) {
                     Ok(child) => Family::tell_child(&child, text).await?,
@@ -802,8 +815,16 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
             let call: PeerCall = parse(&request.args)?;
             let child = match agents.sessions.child_of(&who, &call.id) {
                 Ok(child) => child,
-                Err(_) if is_companion => find_session_by_id(agents, &call.id)
-                    .ok_or_else(|| format!("There is no session {} here.", call.id))?,
+                Err(_) if is_companion => {
+                    let session = find_companion_session(agents, peer, &call.id)
+                        .ok_or_else(|| format!("There is no session {} here.", call.id))?;
+                    if request.tool == Tool::StopAgent
+                        && agents.sessions.companion_owner(&session.id) != Some(peer)
+                    {
+                        return Err("Companions can only stop sessions they started.".to_owned());
+                    }
+                    session
+                }
                 Err(err) => return Err(err),
             };
 

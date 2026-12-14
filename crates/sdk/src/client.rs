@@ -24,7 +24,10 @@ use beep_proto::node::{
     transfer::{Content, ContentKind, MAX_BYTES},
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, protocol::Router};
-use iroh_blobs::store::mem::MemStore;
+use iroh_blobs::{
+    BlobFormat,
+    api::{Store, blobs::AddPathOptions, proto::ImportMode},
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -52,7 +55,7 @@ struct Inner {
     mesh: Mesh,
     endpoint: Endpoint,
     router: Router,
-    blobs: MemStore,
+    blobs: Store,
 }
 
 /// A paired Beep companion connected directly to the iroh mesh.
@@ -78,12 +81,17 @@ impl Companion {
 
     /// Wraps an already-running mesh, endpoint, router, and blob store (useful for tests
     /// or custom embedding).
-    pub fn from_parts(mesh: Mesh, endpoint: Endpoint, router: Router, blobs: MemStore) -> Self {
+    pub fn from_parts(
+        mesh: Mesh,
+        endpoint: Endpoint,
+        router: Router,
+        blobs: impl Into<Store>,
+    ) -> Self {
         Self::from_runtime(Runtime {
             mesh,
             endpoint,
             router,
-            blobs,
+            blobs: blobs.into(),
         })
     }
 
@@ -383,6 +391,9 @@ impl Companion {
             Tool::StartAgent
         };
 
+        // `parent.session` intentionally differs from `ToolRequest.session` ("companion"):
+        // updated nodes take the `is_companion && standalone` branch cleanly, while older
+        // nodes (which ignore `standalone`) hit `same_link` and refuse before starting anything.
         let order = json!({
             "harness": args.harness.trim(),
             "prompt": args.prompt,
@@ -390,10 +401,10 @@ impl Companion {
             "model": args.model,
             "parent": ParentLink {
                 machine: Some(self.me()),
-                session: SessionId::from("companion"),
-                key: SessionId::from("companion"),
+                session: SessionId::from("standalone"),
+                key: SessionId::from("standalone"),
                 root_machine: Some(self.me()),
-                root: SessionId::from("companion"),
+                root: SessionId::from("standalone"),
                 depth: 1,
                 others: 0,
                 agent: String::new(),
@@ -407,7 +418,16 @@ impl Companion {
 
         let text = self
             .call_tool(target.id, tool, order, Duration::from_secs(60))
-            .await?;
+            .await
+            .map_err(|err| match err {
+                CompanionError::NodeRefused(reason) if reason.contains("does not match") => {
+                    CompanionError::NodeRefused(format!(
+                        "{} runs an older beep-node that does not support companion standalone sessions; update beep-node",
+                        target.name
+                    ))
+                }
+                other => other,
+            })?;
         let mut view: AgentView = serde_json::from_str(&text)
             .context("invalid JSON returned by start_agent")
             .map_err(CompanionError::Other)?;
@@ -420,11 +440,12 @@ impl Companion {
     /// Fetches status of an agent session on `machine`.
     pub async fn agent_status(&self, machine: &str, session: &str) -> Result<AgentView> {
         let target = self.resolve_online_machine(machine)?;
+        let raw_id = strip_machine_suffix(session);
         let text = self
             .call_tool(
                 target.id,
                 Tool::AgentStatus,
-                json!({ "id": session.trim() }),
+                json!({ "id": raw_id }),
                 FAST_TIMEOUT,
             )
             .await?;
@@ -437,32 +458,24 @@ impl Companion {
         Ok(view)
     }
 
-    /// Sends a follow-up message to a session, or answers its pending question if `question` is set.
-    pub async fn send_to_agent(
-        &self,
-        machine: &str,
-        session: &str,
-        text: &str,
-        question: Option<u32>,
-    ) -> Result<String> {
+    /// Sends a follow-up message to a session.
+    pub async fn send_to_agent(&self, machine: &str, session: &str, text: &str) -> Result<String> {
         if text.trim().is_empty() {
             return Err(CompanionError::InvalidArgument(
                 "text must not be empty".into(),
             ));
         }
         let target = self.resolve_online_machine(machine)?;
-        let mut payload = json!({
-            "id": session.trim(),
+        let raw_id = strip_machine_suffix(session);
+        let payload = json!({
+            "id": raw_id,
             "text": text,
         });
-        if let Some(question_id) = question {
-            payload["question"] = json!(question_id);
-        }
         self.call_tool(target.id, Tool::SendToAgent, payload, FAST_TIMEOUT)
             .await
     }
 
-    /// Stops a session (or only its current turn when `turn_only` is true).
+    /// Stops a session started by this companion (or only its current turn when `turn_only` is true).
     pub async fn stop_agent(
         &self,
         machine: &str,
@@ -471,11 +484,12 @@ impl Companion {
         stop_all: bool,
     ) -> Result<String> {
         let target = self.resolve_online_machine(machine)?;
+        let raw_id = strip_machine_suffix(session);
         self.call_tool(
             target.id,
             Tool::StopAgent,
             json!({
-                "id": session.trim(),
+                "id": raw_id,
                 "turn_only": turn_only,
                 "stop_all": stop_all,
             }),
@@ -485,7 +499,7 @@ impl Companion {
     }
 
     /// Waits using push updates (`peer-subscriptions/1`) until `session` on `machine`
-    /// is no longer working (`Idle`, `Asking`, or `Ended`), or until `wait` elapses.
+    /// settles (`Idle` with no running subagents, `Asking`, or `Ended`), or until `wait` elapses.
     pub async fn wait_for_session(
         &self,
         machine: &str,
@@ -493,7 +507,11 @@ impl Companion {
         wait: Duration,
     ) -> Result<SessionSummary> {
         let target = self.resolve_online_machine(machine)?;
-        let wanted = SessionId::from(session.trim());
+        // Fail fast on unknown session IDs and resolve the node's listing `key`
+        // (since `start_agent` returns `id = link_name` while `agents` snapshots key by `key`).
+        let current = self.agent_status(machine, session).await?;
+        let wanted_key = (!current.key.is_empty()).then(|| SessionId::from(current.key.as_str()));
+        let wanted_raw = SessionId::from(strip_machine_suffix(session));
         let (_tx, mut rx) = open_agents_watch(&self.inner.mesh, target.id, true).await?;
 
         let mut held = HeldSessions::default();
@@ -528,8 +546,10 @@ impl Companion {
                             },
                             _ => continue,
                         };
-                        if let Some(info) = rows.iter().find(|row| row.id == wanted)
-                            && info.state.status != Status::Working
+                        if let Some(info) = rows.iter().find(|row| {
+                            wanted_key.as_ref().is_some_and(|key| row.id == *key)
+                                || row.id == wanted_raw
+                        }) && session_settled(&info.state)
                         {
                             return Ok(SessionSummary::from_info(
                                 target.id,
@@ -700,7 +720,7 @@ impl Companion {
         let mut results = Vec::with_capacity(paths.len());
 
         for path in paths {
-            let meta = fs::metadata(path)?;
+            let meta = tokio::fs::symlink_metadata(path).await?;
             if !meta.is_file() {
                 return Err(CompanionError::InvalidArgument(format!(
                     "{} is not a regular file",
@@ -723,12 +743,16 @@ impl Companion {
                     ))
                 })?
                 .to_owned();
-            let bytes = fs::read(path)?;
+            let canonical = tokio::fs::canonicalize(path).await?;
             let tag = self
                 .inner
                 .blobs
                 .blobs()
-                .add_bytes(bytes)
+                .add_path_with_opts(AddPathOptions {
+                    path: canonical,
+                    format: BlobFormat::Raw,
+                    mode: ImportMode::TryReference,
+                })
                 .temp_tag()
                 .await
                 .context("failed to stage blob for send_files")
@@ -1004,7 +1028,7 @@ impl Companion {
             tool,
             args: args.to_string(),
             session: SessionId::from("companion"),
-            approved: Approved::Once,
+            approved: Approved::No,
         };
         let reply: ToolReply = client.call_within(limit, tools::PROTOCOL, &request).await?;
         match reply {
@@ -1020,6 +1044,21 @@ impl Companion {
                 "unexpected tool reply: {other:?}"
             ))),
         }
+    }
+}
+
+fn strip_machine_suffix(session: &str) -> &str {
+    let trimmed = session.trim();
+    trimmed
+        .rsplit_once('@')
+        .map_or(trimmed, |(id, _)| id.trim())
+}
+
+fn session_settled(state: &beep_proto::node::agent::State) -> bool {
+    match state.status {
+        Status::Ended | Status::Asking => true,
+        Status::Idle => state.subagents == 0,
+        _ => false,
     }
 }
 

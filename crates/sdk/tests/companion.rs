@@ -4,7 +4,7 @@
 use beep_mesh::{DeviceKind, Invitation, JOIN_ALPN, Key, Mesh, PEER_ALPN};
 use beep_node::link::{Offers, mount, peers::Peers};
 use beep_proto::node::mesh_state::{Place, ProjectRecord, StateValue};
-use beep_sdk::{Companion, CompanionEvent, RemoteRun, mcp};
+use beep_sdk::{AgentView, Companion, CompanionEvent, RemoteRun, mcp};
 use iroh::{Endpoint, SecretKey, endpoint::presets, protocol::Router};
 use iroh_tickets::Ticket;
 use serde_json::{Value, json};
@@ -218,6 +218,30 @@ async fn companion_pairs_reads_mesh_runs_commands_and_cannot_mutate_mesh() {
         .expect("list_sessions");
     assert!(sessions.is_empty());
 
+    // wait_for_session fails fast on an unknown session id instead of timing out.
+    let missing = companion
+        .wait_for_session("build-box", "nonexistent-session", Duration::from_secs(30))
+        .await
+        .expect_err("unknown session fails fast");
+    assert!(missing.to_string().contains("no session"), "{missing}");
+
+    // AgentView accepts a null title from ChildView.
+    let untitled: AgentView = serde_json::from_value(json!({
+        "id": "s1@build-box",
+        "key": "k1",
+        "harness": "codex",
+        "machine": "build-box",
+        "state": "idle",
+        "title": null,
+        "last_message": "Done.",
+        "files_changed": 0,
+        "question": null,
+        "turns": 1,
+        "error": null
+    }))
+    .expect("AgentView deserializes null title");
+    assert_eq!(untitled.title, None);
+
     // Push event stream emits initial sessions snapshot and project updates.
     let mut events = companion.subscribe();
     let mut saw_snapshot = false;
@@ -364,6 +388,33 @@ async fn companion_mcp_server_handles_initialize_list_and_tool_calls() {
     )
     .await;
     assert_eq!(unknown["result"]["isError"], true);
+
+    // Oversized line (> 1 MiB) is rejected without closing the stream.
+    let mut huge = vec![b'x'; 1024 * 1024 + 32];
+    huge.push(b'\n');
+    client_tx.write_all(&huge).await.expect("write huge line");
+    client_tx.flush().await.expect("flush huge line");
+    let huge_reply = timeout(LIMIT, lines.next_line())
+        .await
+        .expect("oversize error in time")
+        .expect("read line")
+        .expect("non-eof line");
+    let huge_json: Value = serde_json::from_str(&huge_reply).expect("valid error json");
+    assert_eq!(huge_json["error"]["code"], -32600);
+
+    // Notifications (including notifications/cancelled) produce no response and keep stream healthy.
+    client_tx
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":999}}\n")
+        .await
+        .expect("write cancel notification");
+    client_tx.flush().await.expect("flush cancel notification");
+    let ping = rpc(
+        &mut client_tx,
+        &mut lines,
+        json!({ "jsonrpc": "2.0", "id": 6, "method": "ping" }),
+    )
+    .await;
+    assert_eq!(ping["id"], 6);
 
     drop(client_tx);
     server

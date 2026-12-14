@@ -78,6 +78,14 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
+    /// Whether this call arrived over `tools/1` from a paired companion observer.
+    pub(crate) fn is_companion(&self) -> bool {
+        matches!(
+            (&self.from, &self.mesh),
+            (Some(peer), Some(mesh)) if mesh.is_companion(*peer)
+        )
+    }
+
     /// This node's own agent calling it.
     pub(crate) fn of(node: &Node) -> Self {
         Self {

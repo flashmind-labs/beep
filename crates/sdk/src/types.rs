@@ -122,7 +122,7 @@ pub struct AgentView {
     pub machine: String,
     pub state: String,
     #[serde(default)]
-    pub title: String,
+    pub title: Option<String>,
     #[serde(default)]
     pub last_message: String,
     #[serde(default)]
@@ -313,6 +313,10 @@ impl CompanionPaths {
 
     pub fn mesh_dir(&self) -> PathBuf {
         self.root.join("mesh")
+    }
+
+    pub fn blobs_dir(&self) -> PathBuf {
+        self.root.join("blobs.db")
     }
 }
 

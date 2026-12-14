@@ -35,9 +35,6 @@ pub(crate) struct PeerCall {
     /// stops the turn.
     #[serde(default)]
     pub(crate) stop_all: bool,
-    /// Answer an open question by id, for paired companions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) question: Option<u32>,
 }
 
 impl PeerCall {

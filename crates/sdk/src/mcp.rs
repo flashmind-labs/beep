@@ -8,8 +8,13 @@ use beep_proto::node::device::{Button, DeviceId, Key};
 use futures::{StreamExt, stream::FuturesUnordered};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+    time::Duration,
+};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::task::AbortHandle;
 
 /// Server name advertised in MCP `initialize`.
 pub const SERVER_NAME: &str = "beep-companion";
@@ -17,10 +22,70 @@ pub const SERVER_NAME: &str = "beep-companion";
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /// Maximum concurrent tool calls per stdio connection.
 const MAX_RUNNING: usize = 8;
+/// Maximum queued requests waiting for an execution slot (while notifications/cancelled still read).
+const MAX_PENDING: usize = 64;
 /// Maximum line length accepted from stdin (1 MiB).
 const MAX_LINE: usize = 1024 * 1024;
 /// Default wait timeout for `wait_for_session` in seconds.
 const DEFAULT_WAIT_SECS: u64 = 300;
+
+enum LineRead {
+    Eof,
+    Line(String),
+    TooLong,
+}
+
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> std::io::Result<LineRead> {
+    let mut buf = Vec::new();
+    let mut too_long = false;
+
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return if buf.is_empty() && !too_long {
+                Ok(LineRead::Eof)
+            } else if too_long {
+                Ok(LineRead::TooLong)
+            } else {
+                Ok(LineRead::Line(String::from_utf8_lossy(&buf).into_owned()))
+            };
+        }
+
+        if let Some(pos) = available.iter().position(|&byte| byte == b'\n') {
+            if !too_long {
+                if buf.len() + pos <= limit {
+                    buf.extend_from_slice(&available[..pos]);
+                } else {
+                    too_long = true;
+                }
+            }
+            reader.consume(pos + 1);
+            return if too_long {
+                Ok(LineRead::TooLong)
+            } else {
+                Ok(LineRead::Line(String::from_utf8_lossy(&buf).into_owned()))
+            };
+        }
+
+        let len = available.len();
+        if !too_long {
+            if buf.len() + len <= limit {
+                buf.extend_from_slice(available);
+            } else {
+                buf.clear();
+                too_long = true;
+            }
+        }
+        reader.consume(len);
+    }
+}
+
+fn id_key(id: &Value) -> String {
+    id.to_string()
+}
 
 /// Serves MCP JSON-RPC over process stdin/stdout until EOF.
 pub async fn serve_stdio(companion: Companion) -> anyhow::Result<()> {
@@ -36,44 +101,80 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut running = FuturesUnordered::new();
+    let mut inflight = HashMap::<String, AbortHandle>::new();
+    let mut pending = VecDeque::<(String, Value)>::new();
     let mut open = true;
-    let mut line = String::new();
 
     loop {
+        while running.len() < MAX_RUNNING
+            && let Some((key, message)) = pending.pop_front()
+        {
+            let client = companion.clone();
+            let key_clone = key.clone();
+            let handle = tokio::spawn(async move {
+                let reply = handle_message(&client, message).await;
+                (key_clone, reply)
+            });
+            inflight.insert(key, handle.abort_handle());
+            running.push(handle);
+        }
+
         tokio::select! {
-            read = reader.read_line(&mut line), if open && running.len() < MAX_RUNNING => {
-                let count = read?;
-                if count == 0 {
-                    open = false;
-                    continue;
-                }
-                if line.len() > MAX_LINE {
-                    let msg = failure(Value::Null, -32600, "message exceeds 1 MiB limit");
-                    write_line(&mut writer, &msg).await?;
-                    line.clear();
-                    continue;
-                }
-                let trimmed = line.trim();
-                if !trimmed.is_empty() {
-                    match serde_json::from_str::<Value>(trimmed) {
-                        Ok(message) => {
-                            let client = companion.clone();
-                            running.push(async move { handle_message(&client, message).await });
+            read = read_bounded_line(&mut reader, MAX_LINE), if open && pending.len() < MAX_PENDING => {
+                match read? {
+                    LineRead::Eof => open = false,
+                    LineRead::TooLong => {
+                        let msg = failure(Value::Null, -32600, "message exceeds 1 MiB limit");
+                        write_line(&mut writer, &msg).await?;
+                    }
+                    LineRead::Line(line) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
                         }
-                        Err(err) => {
-                            let msg = failure(Value::Null, -32700, &format!("parse error: {err}"));
-                            write_line(&mut writer, &msg).await?;
+                        match serde_json::from_str::<Value>(trimmed) {
+                            Ok(message) => {
+                                if message.get("method").and_then(Value::as_str)
+                                    == Some("notifications/cancelled")
+                                {
+                                    if let Some(req_id) = message
+                                        .get("params")
+                                        .and_then(|params| params.get("requestId"))
+                                    {
+                                        let key = id_key(req_id);
+                                        if let Some(handle) = inflight.remove(&key) {
+                                            handle.abort();
+                                        }
+                                        pending.retain(|(queued, _)| queued != &key);
+                                    }
+                                    continue;
+                                }
+                                let Some(id) = message.get("id") else {
+                                    // JSON-RPC notifications (no id) take no response.
+                                    continue;
+                                };
+                                pending.push_back((id_key(id), message));
+                            }
+                            Err(err) => {
+                                let msg = failure(Value::Null, -32700, &format!("parse error: {err}"));
+                                write_line(&mut writer, &msg).await?;
+                            }
                         }
                     }
                 }
-                line.clear();
             }
-            Some(reply) = running.next() => {
-                if let Some(reply) = reply {
+            Some(done) = running.next() => {
+                if let Ok((key, Some(reply))) = done {
+                    inflight.remove(&key);
                     write_line(&mut writer, &reply).await?;
                 }
             }
-            else => return Ok(()),
+            else => {
+                for (_, handle) in inflight {
+                    handle.abort();
+                }
+                return Ok(());
+            }
         }
     }
 }
@@ -274,21 +375,16 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
                 machine: String,
                 session: String,
                 text: String,
-                question: Option<u32>,
             }
             let Args {
                 machine,
                 session,
                 text,
-                question,
             } = match parse_args(args) {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
             };
-            match companion
-                .send_to_agent(&machine, &session, &text, question)
-                .await
-            {
+            match companion.send_to_agent(&machine, &session, &text).await {
                 Ok(reply) => text_result(reply, false),
                 Err(err) => err_result(err),
             }
@@ -938,22 +1034,21 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "send_to_agent",
-            "Send a follow-up message to a session, or answer an open question by passing its question id.",
+            "Send a follow-up message to a coding agent session.",
             json!({
                 "type": "object",
                 "required": ["machine", "session", "text"],
                 "properties": {
                     "machine": { "type": "string" },
                     "session": { "type": "string" },
-                    "text": { "type": "string" },
-                    "question": { "type": "integer", "description": "Optional question id when answering an asking session" }
+                    "text": { "type": "string" }
                 },
                 "additionalProperties": false
             }),
         ),
         tool(
             "stop_agent",
-            "Stop a coding agent session or cancel its current turn.",
+            "Stop a coding agent session started by this companion, or cancel its current turn.",
             json!({
                 "type": "object",
                 "required": ["machine", "session"],

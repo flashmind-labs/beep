@@ -4,8 +4,12 @@ use crate::error::{CompanionError, Result};
 use crate::types::CompanionPaths;
 use anyhow::Context;
 use beep_mesh::{Invitation, Mesh, PEER_ALPN, router, transport_config};
-use iroh::{Endpoint, SecretKey, endpoint::presets, protocol::Router};
-use iroh_blobs::{ALPN as BLOBS_ALPN, BlobsProtocol, store::mem::MemStore};
+use iroh::{
+    Endpoint, SecretKey,
+    endpoint::{Connection, presets},
+    protocol::{AcceptError, ProtocolHandler, Router},
+};
+use iroh_blobs::{ALPN as BLOBS_ALPN, BlobsProtocol, api::Store, store::fs::FsStore};
 use std::{fs, path::Path};
 
 /// Loaded companion runtime pieces.
@@ -13,7 +17,24 @@ pub(crate) struct Runtime {
     pub(crate) mesh: Mesh,
     pub(crate) endpoint: Endpoint,
     pub(crate) router: Router,
-    pub(crate) blobs: MemStore,
+    pub(crate) blobs: Store,
+}
+
+/// Restricts incoming `iroh-blobs` transfers to authenticated mesh members.
+#[derive(Debug, Clone)]
+struct MeshOnlyBlobs {
+    mesh: Mesh,
+    blobs: BlobsProtocol,
+}
+
+impl ProtocolHandler for MeshOnlyBlobs {
+    async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
+        if !self.mesh.is_member(connection.remote_id()) {
+            connection.close(1u32.into(), b"not a mesh member");
+            return Ok(());
+        }
+        self.blobs.accept(connection).await
+    }
 }
 
 /// Loads an existing 32-byte ed25519 secret key or generates and saves a new one.
@@ -27,12 +48,26 @@ pub(crate) fn load_or_create_key(path: &Path) -> Result<SecretKey> {
     }
 
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        create_private_dir(parent)?;
     }
 
     let key = SecretKey::generate();
     write_private(path, &key.to_bytes())?;
     Ok(key)
+}
+
+#[cfg(unix)]
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    builder.create(path)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(path)
 }
 
 #[cfg(unix)]
@@ -65,11 +100,23 @@ async fn bind_endpoint(key: SecretKey) -> Result<Endpoint> {
         .map_err(CompanionError::Other)
 }
 
-fn spawn_router(endpoint: &Endpoint, mesh: &Mesh, blobs: &MemStore) -> Router {
+async fn open_blobs(path: &Path) -> Result<Store> {
+    let store = FsStore::load(path)
+        .await
+        .with_context(|| format!("failed to open blob store at {}", path.display()))
+        .map_err(CompanionError::Other)?;
+    Ok(store.into())
+}
+
+fn spawn_router(endpoint: &Endpoint, mesh: &Mesh, blobs: &Store) -> Router {
     let (peer, _join) = mesh.protocols();
+    let blobs = MeshOnlyBlobs {
+        mesh: mesh.clone(),
+        blobs: BlobsProtocol::new(blobs, None),
+    };
     router(endpoint)
         .accept(PEER_ALPN, peer)
-        .accept(BLOBS_ALPN, BlobsProtocol::new(blobs, None))
+        .accept(BLOBS_ALPN, blobs)
         .spawn()
 }
 
@@ -79,7 +126,7 @@ pub(crate) async fn join(paths: &CompanionPaths, ticket: &str, name: &str) -> Re
     let key = load_or_create_key(&paths.key_file())?;
     let endpoint = bind_endpoint(key).await?;
     let mesh = Mesh::join(&paths.mesh_dir(), endpoint.clone(), invite, name).await?;
-    let blobs = MemStore::new();
+    let blobs = open_blobs(&paths.blobs_dir()).await?;
     let router = spawn_router(&endpoint, &mesh, &blobs);
     Ok(Runtime {
         mesh,
@@ -102,7 +149,7 @@ pub(crate) async fn open(paths: &CompanionPaths) -> Result<Runtime> {
         endpoint.close().await;
         return Err(CompanionError::NotPaired(paths.root.display().to_string()));
     };
-    let blobs = MemStore::new();
+    let blobs = open_blobs(&paths.blobs_dir()).await?;
     let router = spawn_router(&endpoint, &mesh, &blobs);
     Ok(Runtime {
         mesh,
@@ -115,5 +162,9 @@ pub(crate) async fn open(paths: &CompanionPaths) -> Result<Runtime> {
 /// Deletes the saved mesh membership in `paths`.
 pub(crate) async fn leave(paths: &CompanionPaths) -> Result<()> {
     Mesh::forget(&paths.mesh_dir()).await?;
+    let blobs = paths.blobs_dir();
+    if blobs.exists() {
+        let _ = fs::remove_dir_all(&blobs);
+    }
     Ok(())
 }

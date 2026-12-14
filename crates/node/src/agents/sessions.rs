@@ -39,6 +39,8 @@ pub(crate) struct Sessions {
     /// Serializes changes to a stored session against resuming it, one
     /// lock for each session by the agent's own id; see `store_of`.
     pub(super) store: Mutex<HashMap<SessionId, Weak<AsyncMutex<()>>>>,
+    /// Standalone sessions started by a paired companion, keyed by node session id.
+    companions: Mutex<HashMap<SessionId, EndpointId>>,
     /// Set once the node is stopping.
     pub(super) stopping: Arc<AtomicBool>,
 }
@@ -100,6 +102,12 @@ impl Sessions {
 
     /// Takes the sessions `ids` out.
     pub(super) fn remove(&self, ids: &[SessionId]) {
+        {
+            let mut companions = crate::lock(&self.companions);
+            for id in ids {
+                companions.remove(id);
+            }
+        }
         self.map.send_if_modified(|sessions| {
             if !ids.iter().any(|id| sessions.contains_key(id)) {
                 return false;
@@ -109,6 +117,16 @@ impl Sessions {
             ids.iter().for_each(|id| drop(sessions.remove(id)));
             true
         });
+    }
+
+    /// Records that `peer` (a paired companion) started the standalone session `id`.
+    pub(super) fn mark_companion(&self, id: &SessionId, peer: EndpointId) {
+        crate::lock(&self.companions).insert(id.clone(), peer);
+    }
+
+    /// Returns the companion peer that started `id`, if it was started by one.
+    pub(crate) fn companion_owner(&self, id: &SessionId) -> Option<EndpointId> {
+        crate::lock(&self.companions).get(id).copied()
     }
 
     /// Every named session but the reviewers, oldest first.

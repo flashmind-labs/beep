@@ -17,9 +17,9 @@ use std::{
 };
 use tokio::{
     sync::mpsc,
-    task::JoinHandle,
     time::{sleep, timeout},
 };
+use tokio_util::task::AbortOnDropHandle;
 
 /// Backoff before reopening a dropped per-node subscription while the node stays online.
 const RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -29,7 +29,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// Asynchronous stream of push events from the Beep mesh.
 pub struct EventStream {
     rx: mpsc::Receiver<CompanionEvent>,
-    task: JoinHandle<()>,
+    _task: AbortOnDropHandle<()>,
 }
 
 impl EventStream {
@@ -39,16 +39,10 @@ impl EventStream {
     }
 }
 
-impl Drop for EventStream {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
 pub(crate) fn subscribe(mesh: Mesh) -> EventStream {
     let (tx, rx) = mpsc::channel(256);
-    let task = tokio::spawn(run_events(mesh, tx));
-    EventStream { rx, task }
+    let task = AbortOnDropHandle::new(tokio::spawn(run_events(mesh, tx)));
+    EventStream { rx, _task: task }
 }
 
 /// Opens a `peer-subscriptions/1` stream watching `agents` on `peer`.
@@ -101,7 +95,7 @@ async fn run_events(mesh: Mesh, tx: mpsc::Sender<CompanionEvent>) {
     let mut updates = mesh.updates();
     let mut changes = mesh.changes();
     let mut known_machines = BTreeMap::<EndpointId, MachineInfo>::new();
-    let mut followers = HashMap::<EndpointId, JoinHandle<()>>::new();
+    let mut followers = HashMap::<EndpointId, AbortOnDropHandle<()>>::new();
 
     sync_machines(&mesh, &tx, &mut known_machines, &mut followers).await;
 
@@ -137,16 +131,14 @@ async fn run_events(mesh: Mesh, tx: mpsc::Sender<CompanionEvent>) {
         }
     }
 
-    for (_, handle) in followers {
-        handle.abort();
-    }
+    drop(followers);
 }
 
 async fn sync_machines(
     mesh: &Mesh,
     tx: &mpsc::Sender<CompanionEvent>,
     known: &mut BTreeMap<EndpointId, MachineInfo>,
-    followers: &mut HashMap<EndpointId, JoinHandle<()>>,
+    followers: &mut HashMap<EndpointId, AbortOnDropHandle<()>>,
 ) {
     let current = machines_of(mesh);
     let mut active_hosts = BTreeMap::<EndpointId, MachineInfo>::new();
@@ -170,19 +162,16 @@ async fn sync_machines(
         }
     }
 
-    followers.retain(|id, handle| {
-        if active_hosts.contains_key(id) {
-            true
-        } else {
-            handle.abort();
-            false
-        }
-    });
+    followers.retain(|id, _| active_hosts.contains_key(id));
 
     for (id, host) in active_hosts {
-        followers
-            .entry(id)
-            .or_insert_with(|| tokio::spawn(follow_node_sessions(mesh.clone(), host, tx.clone())));
+        followers.entry(id).or_insert_with(|| {
+            AbortOnDropHandle::new(tokio::spawn(follow_node_sessions(
+                mesh.clone(),
+                host,
+                tx.clone(),
+            )))
+        });
     }
 }
 

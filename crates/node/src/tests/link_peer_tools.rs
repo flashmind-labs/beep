@@ -445,3 +445,89 @@ async fn a_desktops_start_agent_is_refused_while_commands_are_off() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn a_companion_is_refused_controller_admin_and_team_tools() {
+    use beep_mesh::{JOIN_ALPN, Mesh, PEER_ALPN};
+    use iroh::{Endpoint, endpoint::presets, protocol::Router};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let desktop_ep = Endpoint::builder(presets::Minimal)
+        .transport_config(beep_mesh::transport_config())
+        .bind()
+        .await
+        .expect("desktop endpoint");
+    let desktop_mesh = Mesh::create(&dir.path().join("desktop"), desktop_ep.clone(), "desktop")
+        .await
+        .expect("desktop mesh");
+    let (peer_proto, join_proto) = desktop_mesh.protocols();
+    let desktop_router = Router::builder(desktop_ep.clone())
+        .accept(PEER_ALPN, peer_proto)
+        .accept(JOIN_ALPN, join_proto)
+        .spawn();
+
+    let ticket = desktop_mesh
+        .invite_companion(Duration::from_secs(300))
+        .await
+        .expect("companion ticket");
+    let comp_ep = Endpoint::builder(presets::Minimal)
+        .transport_config(beep_mesh::transport_config())
+        .bind()
+        .await
+        .expect("companion endpoint");
+    let comp_id = comp_ep.id();
+    let comp_mesh = Mesh::join(
+        &dir.path().join("companion"),
+        comp_ep.clone(),
+        &ticket,
+        "ext-companion",
+    )
+    .await
+    .expect("companion joins");
+
+    let comp_caller = Caller {
+        from: Some(comp_id),
+        desktop_here: true,
+        mesh: Some(desktop_mesh.clone()),
+        ..caller(Table::Peer(comp_id))
+    };
+
+    for tool in [
+        Tool::BeepSettings,
+        Tool::ImportKeys,
+        Tool::ImportPiSettings,
+        Tool::Projects,
+        Tool::TeamJoin,
+        Tool::TeamRoster,
+        Tool::TeamInvite,
+        Tool::TeamApp,
+        Tool::Team,
+        Tool::TeamAsk,
+        Tool::TeamDeliver,
+        Tool::TeamPickup,
+        Tool::AgentAdopt,
+        Tool::AgentParent,
+        Tool::AgentCount,
+        Tool::AgentNote,
+    ] {
+        let req = Request {
+            session: SessionId::from("companion"),
+            tool,
+            args: "{}".to_owned(),
+            approved: Default::default(),
+        };
+        let Reply::Done { text, failed } = answer(req, comp_caller.clone()).await else {
+            panic!("expected Reply::Done for {tool:?}");
+        };
+        assert!(
+            failed && text.contains("mesh-admin or team rights"),
+            "tool {tool:?} was not refused: failed={failed}, text={text}"
+        );
+    }
+
+    drop(desktop_router);
+    let _ = comp_mesh.close().await;
+    let _ = desktop_mesh.close().await;
+    comp_ep.close().await;
+    desktop_ep.close().await;
+}

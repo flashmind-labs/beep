@@ -1189,13 +1189,39 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
                 background: false,
             },
             account: None,
-            title: Some("Standalone task".into()),
+            title: None,
             worktree: None,
             standalone: true,
         })
         .unwrap(),
         approved: Default::default(),
     };
+
+    // Start a regular user session so we can check companion isolation against it.
+    let user_session = node
+        .agents
+        .starter
+        .start(
+            &node.agents.catalog.kinds()[0],
+            Some(&cwd),
+            Begin {
+                prompt: Some("user task".into()),
+                ..Begin::default()
+            },
+        )
+        .await
+        .expect("user session starts");
+    let mut user_live = user_session.live.clone();
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        watched::wait_for(&mut user_live, |live| {
+            live.agent_session.is_some() && live.info.turns == 1
+        }),
+    )
+    .await
+    .expect("user session settles")
+    .expect("user live open");
+    let user_link = user_session.link_name();
 
     // A non-companion peer cannot use standalone bypass (and mismatched parent fails).
     let non_companion = endpoint();
@@ -1205,7 +1231,32 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
             .is_err()
     );
 
-    // The paired companion starts a top-level standalone session (no parent link).
+    // Companion can inspect a visible user session, but CANNOT stop it.
+    let user_status_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::AgentStatus,
+        args: json!({ "id": user_link }).to_string(),
+        approved: Default::default(),
+    };
+    let Reply::Done { text, failed } = serve_peer(&node.agents, comp_id, &user_status_req)
+        .await
+        .expect("companion inspects user session")
+    else {
+        panic!("expected Reply::Done");
+    };
+    assert!(!failed, "{text}");
+    let user_stop_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::StopAgent,
+        args: json!({ "id": user_link }).to_string(),
+        approved: Default::default(),
+    };
+    let err = serve_peer(&node.agents, comp_id, &user_stop_req)
+        .await
+        .expect_err("companion cannot stop user session");
+    assert!(err.contains("only stop sessions they started"), "{err}");
+
+    // The paired companion starts a top-level standalone session (no parent link, null title).
     let Reply::Done { text, failed } = serve_peer(&node.agents, comp_id, &start_req)
         .await
         .expect("companion starts standalone")

@@ -32,8 +32,11 @@ struct Cli {
 enum Command {
     /// Pair with a Beep mesh using a one-use companion ticket from Beep Desktop.
     Join {
-        /// One-use companion ticket minted by Beep Desktop.
-        ticket: String,
+        /// One-use companion ticket minted by Beep Desktop, or `-` to read from stdin.
+        ticket: Option<String>,
+        /// Read the one-use companion ticket from stdin instead of passing it on the command line.
+        #[arg(long)]
+        ticket_stdin: bool,
         /// Display name shown in Settings -> Machines.
         #[arg(long, default_value = "companion")]
         name: String,
@@ -82,13 +85,11 @@ enum Command {
     },
     /// Show status of an agent session.
     AgentStatus { machine: String, session: String },
-    /// Send a follow-up message (or answer a pending question) to a session.
+    /// Send a follow-up message to a session.
     Send {
         machine: String,
         session: String,
         text: String,
-        #[arg(long)]
-        question: Option<u32>,
     },
     /// Stop an agent session or cancel its running turn.
     Stop {
@@ -159,8 +160,27 @@ async fn main() -> Result<()> {
     let dir = cli.dir.unwrap_or_else(CompanionPaths::default_dir);
 
     match cli.command {
-        Command::Join { ticket, name } => {
-            let companion = Companion::join(&dir, &ticket, &name).await?;
+        Command::Join {
+            ticket,
+            ticket_stdin,
+            name,
+        } => {
+            let ticket = match (ticket.as_deref(), ticket_stdin) {
+                (Some("-"), _) | (None, true) => {
+                    use std::io::Read;
+                    let mut buf = String::new();
+                    std::io::stdin()
+                        .read_to_string(&mut buf)
+                        .context("failed to read ticket from stdin")?;
+                    buf
+                }
+                (Some(raw), false) => raw.to_owned(),
+                (None, false) => anyhow::bail!("provide <ticket> or pass --ticket-stdin"),
+                (Some(_), true) => {
+                    anyhow::bail!("pass either <ticket> or --ticket-stdin, not both")
+                }
+            };
+            let companion = Companion::join(&dir, ticket.trim(), &name).await?;
             let me = companion.me();
             let machines = companion.machines();
             companion.close().await?;
@@ -332,11 +352,8 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                 machine,
                 session,
                 text,
-                question,
             } => {
-                let reply = companion
-                    .send_to_agent(&machine, &session, &text, question)
-                    .await?;
+                let reply = companion.send_to_agent(&machine, &session, &text).await?;
                 if json_out {
                     print_json(&serde_json::json!({ "reply": reply }))?;
                 } else {

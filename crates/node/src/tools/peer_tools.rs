@@ -75,6 +75,30 @@ async fn answer_import_keys(caller: &Caller, request: &Request) -> Reply {
 type Outcome = Result<String, String>;
 
 pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
+    if caller.is_companion()
+        && matches!(
+            request.tool,
+            Tool::BeepSettings
+                | Tool::ImportKeys
+                | Tool::ImportPiSettings
+                | Tool::Projects
+                | Tool::TeamJoin
+                | Tool::TeamRoster
+                | Tool::TeamInvite
+                | Tool::TeamApp
+                | Tool::Team
+                | Tool::TeamAsk
+                | Tool::TeamDeliver
+                | Tool::TeamPickup
+                | Tool::AgentAdopt
+                | Tool::AgentParent
+                | Tool::AgentCount
+                | Tool::AgentNote
+        )
+    {
+        return fail("Companions do not have mesh-admin or team rights.");
+    }
+
     if request.tool == Tool::HarnessInfo {
         return match &caller.agents {
             Some(agents) => super::harness::answer(agents, &request).await,
