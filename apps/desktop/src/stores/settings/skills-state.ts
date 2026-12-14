@@ -19,7 +19,7 @@ export interface SkillLibrary {
   global: Pick;
   /// By project (`org/repo`).
   projects: Record<string, Pick>;
-  /// By the name of an assistant chat's folder.
+  /// Legacy chat-folder skill picks preserved for wire compatibility.
   chats: Record<string, Pick>;
 }
 

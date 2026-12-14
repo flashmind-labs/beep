@@ -15,8 +15,8 @@ export function addTab(tab: MediaTab) {
 }
 
 /// Folds dock `d` or shows it, as the user asked. A right pane shown on a window too narrow for
-/// it beside the conversation stays shown once the window is wide, as when an assistant chat's
-/// list steps aside for it; one hidden there leaves the wide layout's choice as it was.
+/// it beside the conversation stays shown once the window is wide; one hidden there leaves the
+/// wide layout's choice as it was.
 export function setFolded(d: Dock, folded: boolean) {
   setHidden(d, folded);
   if (isRightDock(d) && !folded) {

@@ -37,7 +37,7 @@ import { dialogOpen } from "../../ui/parts.tsx";
 import { PaintedEmpty } from "../../ui/painted-art.tsx";
 import { LineCounts, RunningStatus } from "../project/split-view.tsx";
 import { sessions } from "../../stores/agents/sessions.ts";
-import { isAssistant } from "../../stores/agents/assistant-state.ts";
+import { isManagerChat } from "../../stores/agents/assistant-state.ts";
 import { inviteCard, useInvites } from "../project/teamjoin.tsx";
 import { RoutineMark } from "../../parts/session/routine-mark.tsx";
 
@@ -108,11 +108,11 @@ function needsCards(home: HomeView, openWindows: ReadonlySet<string>): BoardCard
   return cards;
 }
 
-/// Everything that runs but the assistant's chats, the latest first. A `grouped` card says where
+/// Everything that runs except project managers, the latest first. A `grouped` card says where
 /// it runs and what it does: its step, or the first line of its last reply.
-function runningCards(home: HomeView, assistants: ReadonlySet<string>, grouped: boolean, openWindows: ReadonlySet<string>, since = 0, now = Date.now()): BoardCard[] {
+function runningCards(home: HomeView, managers: ReadonlySet<string>, grouped: boolean, openWindows: ReadonlySet<string>, since = 0, now = Date.now()): BoardCard[] {
   const projects = home.projects || [];
-  return byRecent(visibleRunning(home.running).filter(row => !assistants.has(runningKey(row)) && runningActiveSince(row, since, now))).map(row => {
+  return byRecent(visibleRunning(home.running).filter(row => !managers.has(runningKey(row)) && runningActiveSince(row, since, now))).map(row => {
     const line = runningLineAt(row, projects), work = grouped ? workLine(row) : "";
     const title = line.title, sub = !grouped ? line.sub : work ? <>{row.machine_name} · {work}</> : row.machine_name;
     const status = runningStatus(row, home, !grouped), lane = laneOf(row.status), project = sessionProject(row, home);
@@ -126,7 +126,7 @@ function runningCards(home: HomeView, assistants: ReadonlySet<string>, grouped: 
 }
 
 /// Home's board: what waits on the user, then every session once, by its lane.
-function boardCards(home: HomeView, needs: BoardCard[], running: BoardCard[], assistants: ReadonlySet<string>, openWindows: ReadonlySet<string>): BoardCard[] {
+function boardCards(home: HomeView, needs: BoardCard[], running: BoardCard[], managers: ReadonlySet<string>, openWindows: ReadonlySet<string>): BoardCard[] {
   const projects = home.projects || [];
   const shown = new Set(needs.map(card => card.key));
   const cards = [...needs];
@@ -137,7 +137,7 @@ function boardCards(home: HomeView, needs: BoardCard[], running: BoardCard[], as
     cards.push(card);
   }
 
-  for (const session of endedToday(homeSessions().filter(s => sessionVisible(s) && !assistants.has(runningKey(s))), Date.now()).slice(0, DONE_SHOWN)) {
+  for (const session of endedToday(homeSessions().filter(s => sessionVisible(s) && !managers.has(runningKey(s))), Date.now()).slice(0, DONE_SHOWN)) {
     const key = runningKey(session);
     if (shown.has(key)) continue;
     const { title, sub } = runningLine(session, projects);
@@ -158,11 +158,11 @@ const QUEUED_LANES = LANES.filter(({ lane }) => lane !== "needs");
 /// Home: what waits on the user as a queue, answered in place, over the lanes
 /// of every other session, or over the open sessions for `review`.
 export function HomeOverview({ home, review }: { home: HomeView; review: boolean }) {
-  // The assistant's chats have their own page.
-  const assistants = new Set(sessions.filter(isAssistant).map(runningKey));
+  // Project managers sit in their project's own bar, not on the board.
+  const managers = new Set(sessions.filter(s => isManagerChat(s, home.projects || [])).map(runningKey));
   const openWindows = useOpenProjectWindows();
   const invites = useInvites();
-  const cards = boardCards(home, [...invites.map(inviteCard), ...needsCards(home, openWindows)], runningCards(home, assistants, false, openWindows), assistants, openWindows);
+  const cards = boardCards(home, [...invites.map(inviteCard), ...needsCards(home, openWindows)], runningCards(home, managers, false, openWindows), managers, openWindows);
   // The review is of the open sessions: the ended ones are in the lanes.
   const queue = cards.filter(card => card.lane === "needs"), lanes = cards.filter(card => card.lane !== "needs" && !(review && card.lane === "done"));
 
@@ -382,18 +382,18 @@ type Order = typeof ORDERS[number]["id"];
 const ORDER_KEY = "beep.home.order";
 const readOrder = (): Order => { try { return ORDERS.find(order => order.id === localStorage.getItem(ORDER_KEY))?.id ?? "latest"; } catch { return "latest"; } };
 
-/// Non-assistant open sessions active since `since` (milliseconds), for the Projects overview.
+/// Open sessions other than project managers active since `since` (milliseconds), for the Projects overview.
 export function openProjectSessions(home: HomeView, since = 0, now = Date.now()): RunningAgent[] {
-  const assistants = new Set(sessions.filter(isAssistant).map(runningKey));
-  return visibleRunning(home.running).filter(row => !assistants.has(runningKey(row)) && runningActiveSince(row, since, now));
+  const managers = new Set(sessions.filter(s => isManagerChat(s, home.projects || [])).map(runningKey));
+  return visibleRunning(home.running).filter(row => !managers.has(runningKey(row)) && runningActiveSince(row, since, now));
 }
 
 /// Every project with open sessions as Home lists them, for the Projects page; null when
 /// nothing is open.
 export function OpenProjects({ home, since = 0 }: { home: HomeView; since?: number }) {
   const openWindows = useOpenProjectWindows();
-  const assistants = new Set(sessions.filter(isAssistant).map(runningKey));
-  const cards = runningCards(home, assistants, true, openWindows, since);
+  const managers = new Set(sessions.filter(s => isManagerChat(s, home.projects || [])).map(runningKey));
+  const cards = runningCards(home, managers, true, openWindows, since);
   return cards.length ? <ByProject cards={cards} openWindows={openWindows}/> : null;
 }
 

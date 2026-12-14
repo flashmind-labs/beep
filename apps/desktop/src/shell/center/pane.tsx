@@ -35,8 +35,6 @@ function paneTitle(): ViewHead {
   return { title, sub };
 }
 
-export function initPaneView() {}
-
 /// Mounts or tears down the shared live pane when Timeline opens a session beside its column.
 export function setTimelinePane(on: boolean) {
   if (on) {

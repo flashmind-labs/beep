@@ -50,7 +50,7 @@ export interface AgentSession {
   reviewer?: boolean;
   /// The model it runs on, when its node says.
   model?: string | null;
-  /// The Home assistant.
+  /// A manager/assistant session on the wire.
   assistant: boolean;
   /// The first line of its last reply, as inline HTML.
   reply_html?: string | null;

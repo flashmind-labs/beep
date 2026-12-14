@@ -49,7 +49,7 @@ import { runningKey } from "../../stores/agents/running-state.ts";
 import { itemScroll, setHeroCard, trackpadSwipe, withMove } from "../../ui/motion.ts";
 import { pa, projectChanged } from "../../stores/project/barstate.ts";
 import { AG, type AgentRow } from "../../stores/agents/agents-state.ts";
-import { debugWithAgent, initPaneView, markCenterReady, readPending, showPending } from "./pane.tsx";
+import { debugWithAgent, markCenterReady, readPending, showPending } from "./pane.tsx";
 import { homeCached, refresh } from "../../parts/center/refresh.ts";
 import { openSettings, embedView, unembedView, closeSettings, openMachineSettings } from "../settings/sheet.ts";
 import { openProjectSkills } from "../../screens/project/project-skills.tsx";
@@ -74,7 +74,6 @@ document.addEventListener("animationstart", e => { if (e.animationName === "diag
 if (document.getElementsByClassName("language-mermaid").length) ensureDiagrams();
 
 startupStage("scripts run");
-initPaneView();
 followSkin();
 followHomeFrame();
 guardClicks();

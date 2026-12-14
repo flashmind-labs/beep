@@ -1,5 +1,5 @@
 //! The command center windows: the main one, hidden instead of closed, and
-//! one per project or assistant chat, labelled by what it shows. Entry
+//! one per project, labelled by what it shows. Entry
 //! points: `open`, `open_detached`, `hide_on_close`, `is_center`.
 
 use crate::store::window_label::{Alone, alone};

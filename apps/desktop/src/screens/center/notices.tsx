@@ -16,7 +16,6 @@ import { sessions } from "../../stores/agents/sessions.ts";
 
 interface NoticesProps {
   windowProps?(project: string): ProjectWindowProps;
-  chatOf(item: Note): string | null;
   items: Note[]; open: boolean; shown: Note | null; answering: ReadonlySet<string>; failed: ReadonlyMap<string, string>; keeping: ReadonlyMap<string, { hash: string; was: string }>;
   toggle(): void; back(): void; dismiss(ids: string[]): void; openItem(item: Note): void; answer(item: Note, allow: boolean): void; keep(item: Note, held: Held): void;
 }
@@ -62,11 +61,11 @@ function Row({ item: i, p }: { item: Note; p: NoticesProps }) {
     if (event.target instanceof Element && event.target.closest("button")) return;
     props?.clicks.onClickCapture(event);
   };
-  return <div {...props?.clicks} {...props?.menu} onClickCapture={openWindow} onAuxClick={openWindow} className={`nt-row${i.read ? "" : " unread"}${i.done ? " done" : ""}`} tabIndex={0} data-id={i.id} role="button" onClick={() => p.openItem(i)} onKeyDown={onRowKey(() => p.openItem(i))}><span className="nt-dot" />{agent ? <HarnessIcon agent={agent} className="dmag-ic" /> : <span />}<span className="nt-t">{otherWindow ? <em className="cc-win-t"><b>{i.title}</b><WindowMark /></em> : <b>{i.title}</b>}{i.html ? <span className="nt-md" dangerouslySetInnerHTML={{ __html: i.html }} /> : i.text && <span>{i.text.split("\n").join(", ")}</span>}<span>{subLine(i, formatAgo(i.at, "since"), p.chatOf(i))}{over && <i className="nt-done">{over}</i>}</span>{asks(i) && <span className="nt-acts"><Button look="primary" small disabled={p.answering.has(i.id)} onClick={e => { e.stopPropagation(); p.answer(i, true); }}>Allow</Button><Button small disabled={p.answering.has(i.id)} onClick={e => { e.stopPropagation(); p.answer(i, false); }}>Deny</Button>{why && <span className="nt-err">{why}</span>}</span>}</span><Button look="quiet" aria-label="Dismiss" title="Dismiss (X)" onClick={e => { e.stopPropagation(); p.dismiss([i.id]); }}><Icon name="close" /></Button></div>;
+  return <div {...props?.clicks} {...props?.menu} onClickCapture={openWindow} onAuxClick={openWindow} className={`nt-row${i.read ? "" : " unread"}${i.done ? " done" : ""}`} tabIndex={0} data-id={i.id} role="button" onClick={() => p.openItem(i)} onKeyDown={onRowKey(() => p.openItem(i))}><span className="nt-dot" />{agent ? <HarnessIcon agent={agent} className="dmag-ic" /> : <span />}<span className="nt-t">{otherWindow ? <em className="cc-win-t"><b>{i.title}</b><WindowMark /></em> : <b>{i.title}</b>}{i.html ? <span className="nt-md" dangerouslySetInnerHTML={{ __html: i.html }} /> : i.text && <span>{i.text.split("\n").join(", ")}</span>}<span>{subLine(i, formatAgo(i.at, "since"))}{over && <i className="nt-done">{over}</i>}</span>{asks(i) && <span className="nt-acts"><Button look="primary" small disabled={p.answering.has(i.id)} onClick={e => { e.stopPropagation(); p.answer(i, true); }}>Allow</Button><Button small disabled={p.answering.has(i.id)} onClick={e => { e.stopPropagation(); p.answer(i, false); }}>Deny</Button>{why && <span className="nt-err">{why}</span>}</span>}</span><Button look="quiet" aria-label="Dismiss" title="Dismiss (X)" onClick={e => { e.stopPropagation(); p.dismiss([i.id]); }}><Icon name="close" /></Button></div>;
 }
 function Skill({ item: i, p }: { item: Note; p: NoticesProps }) {
   const pending = p.keeping.get(i.id), why = p.failed.get(i.id);
-  return <div className="nt-pop"><div className="nt-h"><Button look="quiet" small onClick={p.back}>Notifications</Button><span>{subLine(i, formatAgo(i.at, "since"), p.chatOf(i))}</span><Button small onClick={() => p.dismiss([i.id])}>Dismiss</Button></div><div className="nt-list nt-note"><b>{i.title}</b>{copies(i).map((c, index) => <div className="nt-copy" key={index}><span><span>{c.machine}{c.folder && <i>{c.folder}</i>}</span>{c.held && <small>{copyLine(c)}</small>}</span><span className="nt-acts">{c.here && <Button look="quiet" small onClick={() => void invoke("skill_reveal", { folder: c.folder, name: skillName(i) }).catch(e => console.warn("showing a skill:", e))}>Show in Finder</Button>}{c.held && !i.done && <Button look={c.newest ? "primary" : "secondary"} small disabled={!!pending} onClick={() => { if (c.held) p.keep(i, c.held); }}>{pending?.hash === c.held.hash ? "Keeping" : "Keep this one"}</Button>}</span></div>)}{why && <span className="nt-err">{why}</span>}<p className="nt-hint">{i.held?.length ? "Keep one copy and it replaces the others on every machine and in every agent's folder." : "Beep changes neither copy. Make them the same, or delete one, and this row settles."}</p></div></div>;
+  return <div className="nt-pop"><div className="nt-h"><Button look="quiet" small onClick={p.back}>Notifications</Button><span>{subLine(i, formatAgo(i.at, "since"))}</span><Button small onClick={() => p.dismiss([i.id])}>Dismiss</Button></div><div className="nt-list nt-note"><b>{i.title}</b>{copies(i).map((c, index) => <div className="nt-copy" key={index}><span><span>{c.machine}{c.folder && <i>{c.folder}</i>}</span>{c.held && <small>{copyLine(c)}</small>}</span><span className="nt-acts">{c.here && <Button look="quiet" small onClick={() => void invoke("skill_reveal", { folder: c.folder, name: skillName(i) }).catch(e => console.warn("showing a skill:", e))}>Show in Finder</Button>}{c.held && !i.done && <Button look={c.newest ? "primary" : "secondary"} small disabled={!!pending} onClick={() => { if (c.held) p.keep(i, c.held); }}>{pending?.hash === c.held.hash ? "Keeping" : "Keep this one"}</Button>}</span></div>)}{why && <span className="nt-err">{why}</span>}<p className="nt-hint">{i.held?.length ? "Keep one copy and it replaces the others on every machine and in every agent's folder." : "Beep changes neither copy. Make them the same, or delete one, and this row settles."}</p></div></div>;
 }
 
 /// Opens the pane. Set by `mountNotices`.
@@ -135,7 +134,7 @@ export function mountNotices() {
     const action = focused ? [...focused.querySelectorAll("button")].indexOf(active as HTMLButtonElement) : -1;
     const shown = opened ? find(notes, opened) : null;
     placeWindowParts({ notices: <NoticesView
-      windowProps={projectWindowProps} chatOf={threadChat} items={notes} open={open} shown={shown} answering={answering} failed={failed} keeping={keeping} toggle={() => toggle(!open)} back={backToList}
+      windowProps={projectWindowProps} items={notes} open={open} shown={shown} answering={answering} failed={failed} keeping={keeping} toggle={() => toggle(!open)} back={backToList}
       dismiss={dismiss} openItem={openItem} answer={answer} keep={keepCopy}
     /> });
     if (focused && !focused.isConnected && open) {
@@ -269,9 +268,4 @@ export function mountNotices() {
   listen<Note[]>("notes", e => setNotes(e.payload));
   draw();
   void loadNotes();
-}
-
-/// The title of the chat whose thread `note` is about, null when there is none.
-function threadChat(_note: Note): string | null {
-  return null;
 }

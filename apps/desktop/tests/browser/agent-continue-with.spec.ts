@@ -4,7 +4,7 @@ import { openDesktop } from "./harness.ts";
 const base = { machine_id: "build-box", machine_name: "build-box", cwd: "/srv/project", external: false, doing: null, question: null, started_at: 1, last_activity: 1, assistant: false, persona: null };
 const earlier = { ...base, id: "early", agent: "claude", title: "Plan the work", status: "ended" };
 const later = { ...base, id: "late", agent: "codex", title: "Plan the work", status: "idle", continues: "early" };
-const host = { machine_id: "build-box", machine_name: "build-box", agents: ["claude", "codex"], workspace: null, home: null, capabilities: [], assistant: false, moves_chats: true, moves_agy: true };
+const host = { machine_id: "build-box", machine_name: "build-box", agents: ["claude", "codex"], workspace: null, home: null, capabilities: [], assistant: false, moves_agy: true };
 const view = (session: typeof earlier | typeof later) => ({
   session, model: null, plan: [], entries: [{ kind: "user", text: "Hello" }, { kind: "assistant", text: "Hi" }],
   earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1,

@@ -114,7 +114,7 @@ export interface SessionRow {
   last_activity: number;
   external: boolean;
   question: AgentQuestion | null;
-  /// The Home assistant.
+  /// A manager/assistant session on the wire.
   assistant: boolean;
   /// The custom agent it runs as.
   persona: Persona | null;

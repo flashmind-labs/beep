@@ -23,7 +23,7 @@ export interface StartComposerState {
   draft: string | null;
   /// The line under the field: an error, else the start's progress.
   error: string; progress: string; placeholder: string; invalid: boolean; dropping: boolean;
-  /// What it says: for a coding agent's task, or for the assistant.
+  /// What the composer says for a coding agent's task.
   words: ComposerWords;
   sendDisabled: boolean; sendTitle: string | null;
   /// A stash restore holds the send button until it is done.
