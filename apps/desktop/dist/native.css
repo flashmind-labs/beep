@@ -767,6 +767,7 @@ body:not(.mobile) .mrow.c1 { --lc: var(--warn) } body:not(.mobile) .mrow.c2 { --
 body:not(.mobile) .mw { color: var(--lc, var(--accent)); font-weight: 550 }
 body:not(.mobile) .mv { color: var(--muted) }
 body:not(.mobile) .mm { color: var(--fg) }
+body:not(.mobile) .mrow.failed :is(.mm, .mv) { color: var(--err) }
 body:not(.mobile) .mchip { all: unset; cursor: default; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 6px; border-radius: var(--radius-sm); background: var(--ctl-fill-hi); font: 11.5px var(--mono); color: var(--fg); transition: scale var(--dur-press) var(--ease-out) }
 body:not(.mobile) .mchip:active { scale: .97 }
 body:not(.mobile) .mchip:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px }

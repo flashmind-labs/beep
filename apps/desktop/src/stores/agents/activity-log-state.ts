@@ -66,7 +66,7 @@ export interface Line extends Marked {
   /// The line starts an agent.
   agent: boolean;
   bits: Bit[];
-  /// A red dot: the call failed.
+  /// The call failed: the line's text shows red.
   failed: boolean;
   time: number | null;
 }
