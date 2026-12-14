@@ -2,7 +2,8 @@
 use gdkx11::{X11Screen, X11Window, gdk};
 use gtk::prelude::*;
 use serde::{Deserialize, Serialize};
-use tauri::{Runtime, Window};
+use std::{cell::RefCell, rc::Rc};
+use tauri::{AppHandle, Runtime, Window};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Desktop {
@@ -20,9 +21,59 @@ pub(super) fn current<R: Runtime>(window: &Window<R>) -> Option<Desktop> {
     Some(Desktop { index, name })
 }
 
+pub(super) fn is_active<R: Runtime>(_: &AppHandle<R>, desk: &Desktop) -> bool {
+    let Some(screen) = x11_screen() else {
+        return true;
+    };
+    if !screen.supports_net_wm_hint(&gdk::Atom::intern("_NET_CURRENT_DESKTOP")) {
+        return true;
+    }
+
+    desk.is_destination_active(
+        screen.current_desktop(),
+        screen.number_of_desktops(),
+        &names(&screen),
+    )
+}
+
+pub(super) fn window_is_active<R: Runtime>(window: &Window<R>) -> bool {
+    let Some((native, screen)) = x11(window) else {
+        return true;
+    };
+    if !screen.supports_net_wm_hint(&gdk::Atom::intern("_NET_CURRENT_DESKTOP")) {
+        return true;
+    }
+
+    let desk = native.desktop();
+    desk == u32::MAX || desk == screen.current_desktop()
+}
+
 pub(super) fn place<R: Runtime>(window: &Window<R>, desk: &Desktop) {
     if let Some((native, screen)) = x11(window) {
         native.move_to_desktop(desk.destination(screen.number_of_desktops(), &names(&screen)));
+    }
+}
+
+pub(super) fn show_unfocused<R: Runtime>(window: &Window<R>, desk: Option<&Desktop>) {
+    let Ok(gtk_window) = window.gtk_window() else {
+        return;
+    };
+
+    gtk_window.set_accept_focus(false);
+    let signal_id = Rc::new(RefCell::new(None));
+    let signal_slot = Rc::clone(&signal_id);
+    let id = gtk_window.connect_draw(move |win, _| {
+        if let Some(id) = signal_slot.borrow_mut().take() {
+            win.set_accept_focus(true);
+            win.disconnect(id);
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    *signal_id.borrow_mut() = Some(id);
+
+    gtk_window.show_all();
+    if let Some(desk) = desk {
+        place(window, desk);
     }
 }
 
@@ -47,6 +98,21 @@ impl Desktop {
         }
         if self.index < count { self.index } else { 0 }
     }
+
+    fn is_destination_active(&self, current: u32, count: u32, names: &[String]) -> bool {
+        let dest = self.destination(count, names);
+        dest == u32::MAX || dest == current
+    }
+}
+
+fn x11_screen() -> Option<X11Screen> {
+    let screen = gdk::Display::default()?
+        .default_screen()
+        .downcast::<X11Screen>()
+        .ok()?;
+    screen
+        .supports_net_wm_hint(&gdk::Atom::intern("_NET_WM_DESKTOP"))
+        .then_some(screen)
 }
 
 fn x11<R: Runtime>(window: &Window<R>) -> Option<(X11Window, X11Screen)> {

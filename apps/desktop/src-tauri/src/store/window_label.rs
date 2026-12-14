@@ -45,6 +45,11 @@ pub(crate) fn alone(label: &str) -> bool {
     label.starts_with(PROJECT_PREFIX)
 }
 
+/// Whether `label` is a command center window: the main one or a project's.
+pub(crate) fn is_center(label: &str) -> bool {
+    label == LABEL || alone(label)
+}
+
 pub(crate) fn hex(text: &str) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut hex = String::with_capacity(text.len() * 2);

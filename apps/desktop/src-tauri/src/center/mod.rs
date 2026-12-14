@@ -17,6 +17,8 @@ use crate::{
 use beep_proto::{ApiError, ImportedProject};
 
 pub(crate) use targets::{Pending, open_on};
+#[cfg(desktop)]
+pub(crate) use window::open_at_launch;
 pub(crate) use window::{closed, hide_on_close, is_center, open};
 
 /// The projects the mesh holds, one row per machine of it that has one; none while the mesh is

@@ -1,8 +1,8 @@
-//! Detached windows to reopen, and the desktop to use next time even after
+//! Command center windows to reopen, and the desktop to use next time even after
 //! an explicit close. The window-state plugin owns each label's geometry.
 use super::{
     lock,
-    window_label::{Alone, alone},
+    window_label::{Alone, LABEL, is_center},
     write_part,
 };
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,27 @@ impl WindowSession {
             .collect()
     }
 
+    pub(crate) fn should_open_main(&self) -> bool {
+        let session = lock(&self.session);
+        match session.windows.get(LABEL) {
+            Some(saved) => {
+                saved.open
+                    || !session
+                        .windows
+                        .iter()
+                        .any(|(label, entry)| entry.open && Alone::of(label).is_some())
+            }
+            None => true,
+        }
+    }
+
+    fn saved_desktop(&self, label: &str) -> Option<desktop::Desktop> {
+        lock(&self.session)
+            .windows
+            .get(label)
+            .and_then(|saved| saved.desktop.clone())
+    }
+
     fn save(&self, session: &Session) {
         if let Err(error) = serde_json::to_vec(&session.windows)
             .map_err(anyhow::Error::from)
@@ -90,34 +111,57 @@ impl WindowSession {
     }
 }
 
+pub(crate) fn should_open_main<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<WindowSession>()
+        .is_none_or(|store| store.should_open_main())
+}
+
+pub(crate) fn opens_on_active_desktop<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
+    let Some(desk) = app
+        .try_state::<WindowSession>()
+        .and_then(|store| store.saved_desktop(label))
+    else {
+        return true;
+    };
+    desktop::is_active(app, &desk)
+}
+
 /// Runs on the window thread, where native desktop APIs can access the window.
-pub(crate) fn opened<R: Runtime>(window: &Window<R>) {
-    let store = window.state::<WindowSession>();
-    let desk = lock(&store.session)
-        .windows
-        .get(window.label())
-        .and_then(|s| s.desktop.as_ref())
-        .cloned();
-    if let Some(desk) = desk {
+/// Returns whether the window sits on an active desktop after placement.
+pub(crate) fn opened<R: Runtime>(window: &Window<R>) -> bool {
+    let Some(store) = window.try_state::<WindowSession>() else {
+        return true;
+    };
+    if let Some(desk) = store.saved_desktop(window.label()) {
         desktop::place(window, &desk);
-        store.record(window.label(), true, None);
-    } else {
+    }
+    store.record(window.label(), true, desktop::current(window));
+    desktop::window_is_active(window)
+}
+
+/// Shows a hidden window on its saved desktop without focusing it or switching desktops.
+pub(crate) fn show_hidden_unfocused<R: Runtime>(window: &Window<R>) {
+    let desk = window
+        .try_state::<WindowSession>()
+        .and_then(|store| store.saved_desktop(window.label()));
+    desktop::show_unfocused(window, desk.as_ref());
+    if let Some(store) = window.try_state::<WindowSession>() {
         store.record(window.label(), true, desktop::current(window));
     }
 }
 
 pub(crate) fn closing<R: Runtime>(window: &Window<R>) {
-    if alone(window.label()) {
-        window
-            .state::<WindowSession>()
-            .record(window.label(), false, desktop::current(window));
+    if is_center(window.label())
+        && let Some(store) = window.try_state::<WindowSession>()
+    {
+        store.record(window.label(), false, desktop::current(window));
     }
 }
 
 /// Coalesce geometry and focus changes. A system shutdown may stop the process
 /// without going through the tray or the updater.
 pub(crate) fn changed<R: Runtime>(window: &Window<R>) {
-    if !alone(window.label()) {
+    if !is_center(window.label()) {
         return;
     }
     let app = window.app_handle();
@@ -169,7 +213,7 @@ fn save_open<R: Runtime>(app: &AppHandle<R>, store: &WindowSession) {
     let windows = app.webview_windows();
     let desktops = windows
         .values()
-        .filter(|w| alone(w.label()))
+        .filter(|w| is_center(w.label()) && w.is_visible().unwrap_or(true))
         .filter_map(|w| desktop::current(&w.as_ref().window()).map(|d| (w.label(), d)))
         .collect::<Vec<_>>();
     {

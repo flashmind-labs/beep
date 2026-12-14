@@ -712,15 +712,23 @@ fn setup(
     #[cfg(mobile)]
     let as_login_item = false;
 
+    let dir = beep::identity::data_dir(&handle)?;
+    #[cfg(desktop)]
+    app.manage(store::window_session::WindowSession::load(
+        dir.join("windows.json"),
+    ));
     app.manage(center::window::OnScreen::default());
     // Opened by the user, not as a login item: show the window. It is made first, so its
     // page's process starts while the rest is set up; the page asks for nothing before then.
+    #[cfg(desktop)]
+    if !as_login_item && let Err(e) = center::open_at_launch(&handle) {
+        log::warn!("opening the window at launch: {e}");
+    }
+    #[cfg(mobile)]
     if !as_login_item && let Err(e) = center::open(&handle) {
         log::warn!("opening the window at launch: {e}");
     }
     platform::startup::stage("window built");
-
-    let dir = beep::identity::data_dir(&handle)?;
     #[cfg(target_os = "macos")]
     let existing_install = dir.join("identity.key").is_file();
     let identity = beep::identity::load_or_create(&dir.join("identity.key"))?;
@@ -786,10 +794,6 @@ fn setup(
         Err(e) => log::warn!("metrics unavailable: {e:#}"),
     }
     app.manage(prefs);
-    #[cfg(desktop)]
-    app.manage(store::window_session::WindowSession::load(
-        dir.join("windows.json"),
-    ));
     #[cfg(desktop)]
     app.manage(chat::mic_media::watch_status(
         &app.state::<chat::mic_media::SystemMic>(),

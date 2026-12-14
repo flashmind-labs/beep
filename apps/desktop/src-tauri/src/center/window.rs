@@ -19,7 +19,7 @@ use tauri::{
     utils::config::{BackgroundThrottlingPolicy, WindowEffectsConfig},
 };
 
-pub(crate) use crate::store::window_label::LABEL;
+pub(crate) use crate::store::window_label::{LABEL, is_center};
 /// The window never shrinks below this.
 #[cfg_attr(mobile, allow(dead_code))]
 const MIN_WIDTH: f64 = 1000.0;
@@ -110,7 +110,12 @@ fn build<R: Runtime>(
     title: &str,
     offset: f64,
     focus: bool,
+    restoring: bool,
 ) -> Result<()> {
+    #[cfg(desktop)]
+    let focus = focus && crate::store::window_session::opens_on_active_desktop(app, label);
+    #[cfg(mobile)]
+    let _ = restoring;
     join_dock(app);
     let mut builder = crate::navigation::guard(WebviewWindowBuilder::new(
         app,
@@ -134,7 +139,7 @@ fn build<R: Runtime>(
         }
     }
     #[cfg(desktop)]
-    if !focus {
+    if restoring {
         builder = builder.initialization_script("window.__BEEP_RESTORING_WINDOW__ = true;");
     }
     // The UI reads this to know it runs on a phone, before its scripts load.
@@ -192,26 +197,42 @@ fn build<R: Runtime>(
     #[cfg(desktop)]
     {
         let is_alone = alone(label);
+        let webview_window = window.clone();
         let window = window.as_ref().window();
         app.run_on_main_thread(move || {
-            if is_alone {
-                crate::store::window_session::opened(&window);
-            }
+            let on_active = crate::store::window_session::opened(&window);
             tell(
                 window.app_handle(),
                 window.label(),
                 on_screen(&window),
                 Tell::Always,
             );
+            if focus
+                && on_active
+                && let Err(e) = webview_window.set_focus()
+            {
+                log::warn!("focusing {}: {e}", window.label());
+            }
         })?;
         if is_alone {
             tell_windows(app, None);
         }
     }
+    #[cfg(mobile)]
     if focus {
         window.set_focus()?;
     }
     Ok(())
+}
+
+/// Opens the main window on launch unless it was left closed while detached
+/// windows stayed open.
+#[cfg(desktop)]
+pub fn open_at_launch(app: &AppHandle) -> Result<()> {
+    if !crate::store::window_session::should_open_main(app) {
+        return Ok(());
+    }
+    open(app)
 }
 
 /// Shows the window, opening it if needed. A window that was closed is
@@ -219,12 +240,32 @@ fn build<R: Runtime>(
 pub fn open<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
     bar::hide(app);
     let Some(window) = app.get_webview_window(LABEL) else {
-        return build(app, LABEL, "Beep", 0.0, true);
+        return build(app, LABEL, "Beep", 0.0, true, false);
     };
 
     if !window.is_visible()? {
         join_dock(app);
+        #[cfg(desktop)]
+        if !crate::store::window_session::opens_on_active_desktop(app, LABEL) {
+            let window = window.as_ref().window();
+            app.run_on_main_thread(move || {
+                crate::store::window_session::show_hidden_unfocused(&window);
+                tell(window.app_handle(), LABEL, on_screen(&window), Tell::Always);
+            })?;
+            if let Err(e) = app.emit_to(LABEL, REOPENED_EVENT, ()) {
+                log::warn!("telling the command center it reopened: {e}");
+            }
+            return Ok(());
+        }
+
         bring_up(&window)?;
+        #[cfg(desktop)]
+        {
+            let window = window.as_ref().window();
+            app.run_on_main_thread(move || {
+                crate::store::window_session::opened(&window);
+            })?;
+        }
         // WKWebView may still report a hidden window as visible, so the
         // page hears it from here.
         tell(app, LABEL, true, Tell::Always);
@@ -302,11 +343,6 @@ pub(crate) fn closed<R: Runtime>(app: &AppHandle<R>, label: &str) {
     }
 }
 
-/// Whether `label` is a command center window: the main one, a project's or a chat's.
-pub(crate) fn is_center(label: &str) -> bool {
-    label == LABEL || alone(label)
-}
-
 /// What opening a project or a chat in its own window does.
 #[derive(Debug, PartialEq, Eq)]
 enum Pick {
@@ -365,7 +401,7 @@ pub(super) fn open_detached<R: Runtime>(
             }
             None => {
                 prepare(&label);
-                if let Err(err) = build(app, &label, alone.title(), CASCADE, true) {
+                if let Err(err) = build(app, &label, alone.title(), CASCADE, true, false) {
                     cancel(&label);
                     return Err(err);
                 }
@@ -376,7 +412,7 @@ pub(super) fn open_detached<R: Runtime>(
             // The first step is already one in, off the main window.
             let steps = f64::from(cascade % 8 + 1);
             prepare(&label);
-            if let Err(err) = build(app, &label, alone.title(), CASCADE * steps, true) {
+            if let Err(err) = build(app, &label, alone.title(), CASCADE * steps, true, false) {
                 cancel(&label);
                 return Err(err);
             }
@@ -393,7 +429,7 @@ pub(crate) fn restore_detached(app: &AppHandle) {
     {
         let label = target.label();
         if app.get_webview_window(&label).is_none()
-            && let Err(error) = build(app, &label, target.title(), CASCADE, false)
+            && let Err(error) = build(app, &label, target.title(), CASCADE, false, true)
         {
             log::warn!("reopening a detached window: {error}");
         }
