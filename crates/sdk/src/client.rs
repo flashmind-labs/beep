@@ -32,7 +32,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -49,8 +49,8 @@ const LONG_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const DEVICE_INSTALL_TIMEOUT: Duration = Duration::from_secs(330);
 /// Pacing delay between touch phases so Android/iOS recognize taps and swipes.
 const TOUCH_PACE: Duration = Duration::from_millis(50);
-/// Settle window after finishing device inputs so the node completes `adb`/`idb` before `rx` closes.
-const DEVICE_INPUT_SETTLE: Duration = Duration::from_millis(500);
+/// Backoff before reconnecting a dropped `wait_for_session` subscription stream.
+const WAIT_RETRY_DELAY: Duration = Duration::from_secs(1);
 /// Budget for transcript text returned per page.
 const TRANSCRIPT_TEXT_BUDGET: usize = 64 * 1024;
 /// Default max side for device screenshots.
@@ -199,13 +199,21 @@ impl Companion {
         code_hosts_of(&self.inner.mesh)
     }
 
-    /// Resolves a machine by display name (case-insensitive) or endpoint id.
+    /// Resolves a machine by display name (case-insensitive), slugified name, or endpoint id.
     pub fn resolve_machine(&self, machine: &str) -> Result<MachineInfo> {
         let wanted = machine.trim();
+        let wanted_slug = slug_name(wanted);
         let hosts = self.code_hosts();
         hosts
             .iter()
             .find(|item| item.name.eq_ignore_ascii_case(wanted) || item.id.to_string() == wanted)
+            .or_else(|| {
+                (!wanted_slug.is_empty()).then(|| {
+                    hosts
+                        .iter()
+                        .find(|item| slug_name(&item.name) == wanted_slug)
+                })?
+            })
             .cloned()
             .ok_or_else(|| CompanionError::MachineNotFound(machine.to_owned()))
     }
@@ -292,13 +300,21 @@ impl Companion {
         machine: Option<&str>,
         project: Option<&str>,
     ) -> Result<Vec<SessionSummary>> {
+        let resolved_project = match project {
+            Some(wanted) => Some(self.resolve_project(wanted)?),
+            None => None,
+        };
         let targets = match machine {
             Some(name) => vec![self.resolve_online_machine(name).await?],
-            None => self
-                .code_hosts()
-                .into_iter()
-                .filter(|host| host.online)
-                .collect(),
+            None => {
+                if !self.has_online_host() && !self.code_hosts().is_empty() {
+                    let _ = self.wait_online(Duration::from_secs(5)).await;
+                }
+                self.code_hosts()
+                    .into_iter()
+                    .filter(|host| host.online)
+                    .collect()
+            }
         };
 
         let mut all = Vec::new();
@@ -313,15 +329,19 @@ impl Companion {
         for (host, result) in futures::future::join_all(reads).await {
             match result {
                 Ok(rows) => {
-                    let project_folder = project
-                        .and_then(|wanted| self.resolve_project_folder(wanted, host.id).ok());
+                    let project_folder = resolved_project.as_ref().and_then(|proj| {
+                        proj.checkouts
+                            .iter()
+                            .find(|checkout| checkout.machine_id == host.id)
+                            .map(|checkout| checkout.folder.as_str())
+                    });
                     for row in rows {
-                        if let Some(folder) = &project_folder
-                            && !Path::new(&row.cwd).starts_with(folder)
+                        if let Some(folder) = project_folder
+                            && !remote_path_within(&row.cwd, folder)
                         {
                             continue;
                         }
-                        if project.is_some() && project_folder.is_none() {
+                        if resolved_project.is_some() && project_folder.is_none() {
                             continue;
                         }
                         all.push(row);
@@ -481,7 +501,7 @@ impl Companion {
     /// Fetches status of an agent session on `machine`.
     pub async fn agent_status(&self, machine: &str, session: &str) -> Result<AgentView> {
         let target = self.resolve_online_machine(machine).await?;
-        let raw_id = strip_machine_suffix(session);
+        let raw_id = parse_session_id(session, &target)?;
         let text = self
             .call_tool(
                 target.id,
@@ -507,7 +527,7 @@ impl Companion {
             ));
         }
         let target = self.resolve_online_machine(machine).await?;
-        let raw_id = strip_machine_suffix(session);
+        let raw_id = parse_session_id(session, &target)?;
         let payload = json!({
             "id": raw_id,
             "text": text,
@@ -525,7 +545,7 @@ impl Companion {
         stop_all: bool,
     ) -> Result<String> {
         let target = self.resolve_online_machine(machine).await?;
-        let raw_id = strip_machine_suffix(session);
+        let raw_id = parse_session_id(session, &target)?;
         self.call_tool(
             target.id,
             Tool::StopAgent,
@@ -549,22 +569,35 @@ impl Companion {
     ) -> Result<SessionSummary> {
         let waiting = async {
             let target = self.resolve_online_machine(machine).await?;
+            let raw_id = parse_session_id(session, &target)?;
             // Fail fast on unknown session IDs and resolve the node's listing `key`
             // (since `start_agent` returns `id = link_name` while `agents` snapshots key by `key`).
             let current = self.agent_status(machine, session).await?;
-            let wanted_key =
+            let mut wanted_key =
                 (!current.key.is_empty()).then(|| SessionId::from(current.key.as_str()));
-            let wanted_raw = SessionId::from(strip_machine_suffix(session));
+            let wanted_raw = SessionId::from(raw_id);
 
             loop {
-                let (_tx, mut rx) = open_agents_watch(&self.inner.mesh, target.id, true).await?;
+                let (_tx, mut rx) = match open_agents_watch(&self.inner.mesh, target.id, true).await
+                {
+                    Ok(stream) => stream,
+                    Err(err @ CompanionError::NodeRefused(_)) => return Err(err),
+                    Err(err) => {
+                        tracing::debug!(machine = %target.name, "wait_for_session open failed: {err}");
+                        sleep(WAIT_RETRY_DELAY).await;
+                        continue;
+                    }
+                };
                 let mut held = HeldSessions::default();
 
                 loop {
                     let received = match timeout(READ_TIMEOUT, rx.recv::<SubsReply>()).await {
                         Ok(Ok(Some(reply))) => reply,
                         // Stream dropped (e.g., membership refresh) or heartbeat missed: reconnect.
-                        Ok(Ok(None)) | Ok(Err(_)) | Err(_) => break,
+                        Ok(Ok(None)) | Ok(Err(_)) | Err(_) => {
+                            sleep(WAIT_RETRY_DELAY).await;
+                            break;
+                        }
                     };
                     match received {
                         SubsReply::Watching { .. }
@@ -574,6 +607,7 @@ impl Companion {
                         SubsReply::Snapshot(snapshot) => {
                             let Some(snapshot) = held.hear(*snapshot) else {
                                 // Missed delta revision: reopen a fresh full snapshot stream.
+                                sleep(WAIT_RETRY_DELAY).await;
                                 break;
                             };
                             let rows = match snapshot.value {
@@ -598,9 +632,12 @@ impl Companion {
                                     ));
                                 }
                             } else {
-                                // Session vanished (deleted/evicted) or hasn't received an agent id yet.
-                                // Re-check status: fails fast if deleted, or returns if already settled.
+                                // Session vanished (deleted/evicted) or restarted under a new key.
+                                // Re-check status: fails fast if deleted, updates wanted_key, or returns if settled.
                                 let latest = self.agent_status(machine, session).await?;
+                                if !latest.key.is_empty() {
+                                    wanted_key = Some(SessionId::from(latest.key.as_str()));
+                                }
                                 if matches!(
                                     latest.state.as_str(),
                                     "idle" | "waiting_on_user" | "ended"
@@ -631,12 +668,6 @@ impl Companion {
         last: u32,
         before: Option<u64>,
     ) -> Result<TranscriptPage> {
-        let session_id = strip_machine_suffix(session);
-        if session_id.is_empty() || session_id.len() > 512 {
-            return Err(CompanionError::InvalidArgument(
-                "session must be between 1 and 512 bytes".into(),
-            ));
-        }
         if !(1..=50).contains(&last) {
             return Err(CompanionError::InvalidArgument(
                 "last must be between 1 and 50".into(),
@@ -644,6 +675,12 @@ impl Companion {
         }
 
         let target = self.resolve_online_machine(machine).await?;
+        let session_id = parse_session_id(session, &target)?;
+        if session_id.len() > 512 {
+            return Err(CompanionError::InvalidArgument(
+                "session must be between 1 and 512 bytes".into(),
+            ));
+        }
         let client = PeerClient::over(self.inner.mesh.clone(), target.id);
         let reply: SessionsReply = client
             .call_within(
@@ -701,6 +738,11 @@ impl Companion {
                 "command must not be empty".into(),
             ));
         }
+        if args.timeout_secs == Some(0) {
+            return Err(CompanionError::InvalidArgument(
+                "timeout_secs must be at least 1".into(),
+            ));
+        }
         let target = self.resolve_online_machine(&args.machine).await?;
         let call_limit = args
             .timeout_secs
@@ -747,16 +789,21 @@ impl Companion {
     /// Triggers a project sync scan on `machine` and waits for it to settle.
     pub async fn sync_project(&self, machine: &str, project: &str) -> Result<String> {
         let target = self.resolve_online_machine(machine).await?;
+        let canonical = self
+            .resolve_project(project)
+            .map(|item| item.name)
+            .unwrap_or_else(|_| project.trim().to_owned());
         self.call_tool(
             target.id,
             Tool::SyncProject,
-            json!({ "project": project.trim() }),
+            json!({ "project": canonical }),
             Duration::from_secs(120),
         )
         .await
     }
 
     /// Sends one or more local files to `machine` over iroh-blobs + `tools/1`.
+    /// `dest`, when provided, is a destination folder on `machine`.
     pub async fn send_files(
         &self,
         machine: &str,
@@ -769,10 +816,15 @@ impl Companion {
             ));
         }
 
-        let target = self.resolve_online_machine(machine).await?;
-        let from = self.inner.endpoint.addr();
-        let mut results = Vec::with_capacity(paths.len());
-
+        // Validate every file upfront so a bad later path never leaves partial uploads behind.
+        struct StagedFile {
+            original: PathBuf,
+            canonical: PathBuf,
+            name: String,
+            executable: bool,
+            identity: FileIdentity,
+        }
+        let mut staged = Vec::with_capacity(paths.len());
         for path in paths {
             let meta = tokio::fs::symlink_metadata(path).await?;
             if !meta.is_file() {
@@ -797,13 +849,35 @@ impl Companion {
                     ))
                 })?
                 .to_owned();
+            let identity = file_identity(&meta);
             let canonical = tokio::fs::canonicalize(path).await?;
+            let after_meta = tokio::fs::symlink_metadata(&canonical).await?;
+            if !after_meta.is_file() || file_identity(&after_meta) != identity {
+                return Err(CompanionError::InvalidArgument(format!(
+                    "{} changed while staging for transfer",
+                    path.display()
+                )));
+            }
+            staged.push(StagedFile {
+                original: path.clone(),
+                canonical,
+                name,
+                executable: is_executable(&meta),
+                identity,
+            });
+        }
+
+        let target = self.resolve_online_machine(machine).await?;
+        let from = self.inner.endpoint.addr();
+        let mut results = Vec::with_capacity(staged.len());
+
+        for item in staged {
             let tag = self
                 .inner
                 .blobs
                 .blobs()
                 .add_path_with_opts(AddPathOptions {
-                    path: canonical,
+                    path: item.canonical.clone(),
                     format: BlobFormat::Raw,
                     mode: ImportMode::TryReference,
                 })
@@ -811,6 +885,15 @@ impl Companion {
                 .await
                 .context("failed to stage blob for send_files")
                 .map_err(CompanionError::Other)?;
+            // Confirm the path was not swapped for a symlink or another file during hashing.
+            let check_meta = tokio::fs::symlink_metadata(&item.original).await?;
+            if !check_meta.is_file() || file_identity(&check_meta) != item.identity {
+                drop(tag);
+                return Err(CompanionError::InvalidArgument(format!(
+                    "{} changed while staging for transfer",
+                    item.original.display()
+                )));
+            }
             let blob_hash = tag.hash();
             let lease = self.inner.grants.grant(target.id, blob_hash);
             let hash = *blob_hash.as_bytes();
@@ -830,8 +913,8 @@ impl Companion {
                     hash,
                     kind: ContentKind::File,
                 },
-                name,
-                executable: is_executable(&meta),
+                name: item.name,
+                executable: item.executable,
                 dest: dest.map(str::to_owned),
             };
             let reply = self
@@ -1101,13 +1184,15 @@ impl Companion {
             .map_err(|_| CompanionError::Timeout("device input finish".into()))?
             .map_err(CompanionError::Other)?;
 
-        // Keep `rx` alive briefly so the node finishes running `adb`/`idb` before `STOP_SENDING`.
-        let settle_until = Instant::now() + DEVICE_INPUT_SETTLE;
-        while let Some(remaining) = settle_until.checked_duration_since(Instant::now()) {
+        // Wait for the node to close the stream after finishing all queued inputs
+        // (so slow `adb`/`idb` commands are never aborted mid-flight by `STOP_SENDING`).
+        let deadline = Instant::now() + FAST_TIMEOUT;
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
             match timeout(remaining, rx.recv::<DeviceWireReply>()).await {
                 Ok(Ok(Some(DeviceWireReply::Failed { reason }))) => {
                     return Err(CompanionError::NodeRefused(reason));
                 }
+                Ok(Ok(Some(DeviceWireReply::Ended { .. }))) => break,
                 Ok(Ok(Some(_))) => {}
                 Ok(Ok(None)) | Ok(Err(_)) | Err(_) => break,
             }
@@ -1145,10 +1230,9 @@ impl Companion {
             .ok_or_else(|| CompanionError::MachineOffline(target.name))
     }
 
-    fn resolve_project_folder(&self, project: &str, machine: EndpointId) -> Result<String> {
+    fn resolve_project(&self, project: &str) -> Result<ProjectInfo> {
         let wanted = project.trim();
-        let found = self
-            .projects()
+        self.projects()
             .into_iter()
             .find(|item| {
                 item.name.eq_ignore_ascii_case(wanted)
@@ -1157,9 +1241,11 @@ impl Companion {
                         .as_deref()
                         .is_some_and(|label| label.eq_ignore_ascii_case(wanted))
             })
-            .ok_or_else(|| {
-                CompanionError::InvalidArgument(format!("unknown project {project:?}"))
-            })?;
+            .ok_or_else(|| CompanionError::InvalidArgument(format!("unknown project {project:?}")))
+    }
+
+    fn resolve_project_folder(&self, project: &str, machine: EndpointId) -> Result<String> {
+        let found = self.resolve_project(project)?;
         found
             .checkouts
             .into_iter()
@@ -1204,9 +1290,112 @@ impl Companion {
     }
 }
 
+fn slug_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut prev_dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+fn parse_session_id<'a>(session: &'a str, target: &MachineInfo) -> Result<&'a str> {
+    let trimmed = session.trim();
+    let (id, suffix) = match trimmed.split_once('@') {
+        Some((id, machine)) => (id.trim(), Some(machine.trim())),
+        None => (trimmed, None),
+    };
+    if id.is_empty() {
+        return Err(CompanionError::InvalidArgument(
+            "session id must not be empty".into(),
+        ));
+    }
+    if let Some(suffix) = suffix
+        && !suffix.is_empty()
+    {
+        let matches = suffix.eq_ignore_ascii_case(&target.name)
+            || suffix == target.id.to_string()
+            || (!slug_name(suffix).is_empty() && slug_name(suffix) == slug_name(&target.name));
+        if !matches {
+            return Err(CompanionError::InvalidArgument(format!(
+                "session {session:?} targets {suffix:?}, not {}",
+                target.name
+            )));
+        }
+    }
+    Ok(id)
+}
+
 fn strip_machine_suffix(session: &str) -> &str {
     let trimmed = session.trim();
     trimmed.split_once('@').map_or(trimmed, |(id, _)| id.trim())
+}
+
+fn remote_path_within(cwd: &str, folder: &str) -> bool {
+    let norm = |value: &str| {
+        let mut s: String = value
+            .trim()
+            .chars()
+            .map(|c| if c == '\\' { '/' } else { c })
+            .collect();
+        while s.len() > 1 && s.ends_with('/') {
+            s.pop();
+        }
+        s
+    };
+    let cwd = norm(cwd);
+    let folder = norm(folder);
+    if folder.is_empty() {
+        return false;
+    }
+    let windows_like = folder.as_bytes().get(1) == Some(&b':');
+    let (cwd_cmp, folder_cmp) = if windows_like {
+        (cwd.to_ascii_lowercase(), folder.to_ascii_lowercase())
+    } else {
+        (cwd, folder)
+    };
+    if cwd_cmp == folder_cmp {
+        return true;
+    }
+    cwd_cmp
+        .strip_prefix(&folder_cmp)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(unix)]
+fn file_identity(meta: &fs::Metadata) -> FileIdentity {
+    use std::os::unix::fs::MetadataExt;
+    FileIdentity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    }
+}
+
+#[cfg(not(unix))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    len: u64,
+}
+
+#[cfg(not(unix))]
+fn file_identity(meta: &fs::Metadata) -> FileIdentity {
+    FileIdentity { len: meta.len() }
 }
 
 fn validate_unit_coord(name: &str, value: f32) -> Result<()> {

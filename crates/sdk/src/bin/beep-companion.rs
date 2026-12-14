@@ -138,6 +138,7 @@ enum Command {
         machine: String,
         #[arg(required = true)]
         paths: Vec<PathBuf>,
+        /// Destination folder on the target machine (defaults to the node's receive folder).
         #[arg(long)]
         dest: Option<String>,
     },
@@ -182,9 +183,10 @@ async fn main() -> Result<()> {
             };
             let companion = Companion::join(&dir, ticket.trim(), &name).await?;
             let me = companion.me();
-            // Wait briefly for initial PEER_ALPN state replication so Key::Observer(me)
-            // and projects are persisted before exiting.
-            let _ = tokio::time::timeout(CONNECT_WAIT, async {
+            // Share a single CONNECT_WAIT deadline for initial PEER_ALPN state replication
+            // so Key::Observer(me) and projects are persisted before exiting.
+            let deadline = tokio::time::Instant::now() + CONNECT_WAIT;
+            let _ = tokio::time::timeout_at(deadline, async {
                 let mut updates = companion.mesh().updates();
                 while !companion.mesh().is_companion(me) {
                     if updates.changed().await.is_err() {
@@ -193,7 +195,9 @@ async fn main() -> Result<()> {
                 }
             })
             .await;
-            let _ = companion.wait_online(CONNECT_WAIT).await;
+            if let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+                let _ = companion.wait_online(remaining).await;
+            }
             let machines = companion.machines();
             companion.close().await?;
             if cli.json {
@@ -222,24 +226,48 @@ async fn main() -> Result<()> {
         }
         Command::Mcp => {
             let companion = Companion::open(&dir).await?;
-            let result = mcp::serve_stdio(companion.clone()).await;
+            let result = tokio::select! {
+                res = mcp::serve_stdio(companion.clone()) => res,
+                _ = shutdown_signal() => Ok(()),
+            };
             let _ = companion.close().await;
             return result;
         }
         Command::Watch => {
+            use std::io::{ErrorKind, Write};
             let companion = Companion::open(&dir).await?;
             let mut events = companion.subscribe();
+            let mut out = std::io::stdout();
+            let mut write_err: Option<anyhow::Error> = None;
             loop {
                 tokio::select! {
-                    _ = tokio::signal::ctrl_c() => break,
+                    _ = shutdown_signal() => break,
                     event = events.next() => match event {
-                        Some(event) => println!("{}", serde_json::to_string(&event)?),
+                        Some(event) => {
+                            match serde_json::to_string(&event) {
+                                Ok(line) => {
+                                    if let Err(err) = writeln!(out, "{line}") {
+                                        if err.kind() != ErrorKind::BrokenPipe {
+                                            write_err = Some(err.into());
+                                        }
+                                        break;
+                                    }
+                                }
+                                Err(err) => {
+                                    write_err = Some(err.into());
+                                    break;
+                                }
+                            }
+                        }
                         None => break,
                     }
                 }
             }
             drop(events);
             let _ = companion.close().await;
+            if let Some(err) = write_err {
+                return Err(err);
+            }
             return Ok(());
         }
         other => run_one_shot(&dir, cli.json, other).await,
@@ -250,6 +278,7 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
     let companion = Companion::open(dir).await?;
     let _ = companion.wait_online(CONNECT_WAIT).await;
 
+    let mut exit_code: Option<i32> = None;
     let outcome: Result<()> = async {
         match command {
             Command::Status => {
@@ -348,10 +377,20 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                     })
                     .await?;
                 if let Some(secs) = wait {
-                    let settled = companion
-                        .wait_for_session(&machine, &view.id, Duration::from_secs(secs.max(1)))
-                        .await?;
-                    print_json(&settled)?;
+                    if secs == 0 {
+                        anyhow::bail!(
+                            "--wait must be at least 1 second (session {} started on {machine})",
+                            view.id
+                        );
+                    }
+                    companion
+                        .wait_for_session(&machine, &view.id, Duration::from_secs(secs))
+                        .await
+                        .with_context(|| {
+                            format!("session {} is still running on {machine}", view.id)
+                        })?;
+                    let final_view = companion.agent_status(&machine, &view.id).await?;
+                    print_json(&final_view)?;
                 } else {
                     print_json(&view)?;
                 }
@@ -418,7 +457,7 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                 let output = companion
                     .remote_run(RemoteRun {
                         machine,
-                        command,
+                        command: command.clone(),
                         cwd,
                         background,
                         timeout_secs: timeout,
@@ -428,6 +467,9 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                     print_json(&serde_json::json!({ "output": output }))?;
                 } else {
                     println!("{output}");
+                }
+                if !background {
+                    exit_code = remote_run_exit_code(&command, &output);
                 }
             }
             Command::RunStatus { machine, id } => {
@@ -481,7 +523,51 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
     .await;
 
     let _ = companion.close().await;
-    outcome
+    outcome?;
+    if let Some(code) = exit_code {
+        std::process::exit(code);
+    }
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(sig) = sigterm.as_mut() {
+                    let _ = sig.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Parses the status header returned by `peer_tools::status_text` (`"<command>: <state>"`)
+/// and returns a non-zero exit code when a foreground command did not complete cleanly.
+fn remote_run_exit_code(command: &str, output: &str) -> Option<i32> {
+    let prefix = format!("{command}: ");
+    let first_line = output.lines().next()?;
+    let state = first_line.strip_prefix(&prefix)?;
+    if state == "completed" {
+        return None;
+    }
+    if let Some(rest) = state.strip_prefix("failed (exit code ")
+        && let Some(num) = rest.strip_suffix(')')
+        && let Ok(code) = num.trim().parse::<i32>()
+    {
+        return Some(code.clamp(1, 255));
+    }
+    Some(1)
 }
 
 fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {

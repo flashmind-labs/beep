@@ -32,6 +32,7 @@ const DEFAULT_WAIT_SECS: u64 = 300;
 enum LineRead {
     Eof,
     Line(String),
+    InvalidUtf8,
     TooLong,
 }
 
@@ -50,7 +51,10 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
             } else if too_long {
                 Ok(LineRead::TooLong)
             } else {
-                Ok(LineRead::Line(String::from_utf8_lossy(&buf).into_owned()))
+                Ok(match String::from_utf8(buf) {
+                    Ok(line) => LineRead::Line(line),
+                    Err(_) => LineRead::InvalidUtf8,
+                })
             };
         }
 
@@ -66,7 +70,10 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
             return if too_long {
                 Ok(LineRead::TooLong)
             } else {
-                Ok(LineRead::Line(String::from_utf8_lossy(&buf).into_owned()))
+                Ok(match String::from_utf8(buf) {
+                    Ok(line) => LineRead::Line(line),
+                    Err(_) => LineRead::InvalidUtf8,
+                })
             };
         }
 
@@ -163,6 +170,10 @@ where
             read = read_bounded_line(&mut reader, MAX_LINE), if open => {
                 match read? {
                     LineRead::Eof => open = false,
+                    LineRead::InvalidUtf8 => {
+                        let msg = failure(Value::Null, -32700, "parse error: invalid UTF-8");
+                        write_line(&mut writer, &msg).await?;
+                    }
                     LineRead::TooLong => {
                         let msg = failure(Value::Null, -32600, "message exceeds 1 MiB limit");
                         write_line(&mut writer, &msg).await?;
@@ -297,10 +308,11 @@ async fn handle_message(companion: &Companion, message: Value) -> Option<Value> 
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return Some(failure(id, -32602, "missing tool name"));
             };
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let args = match params.get("arguments") {
+                None | Some(Value::Null) => json!({}),
+                Some(value @ Value::Object(_)) => value.clone(),
+                Some(_) => return Some(failure(id, -32602, "arguments must be an object")),
+            };
             success(id, call_tool(companion, name, args).await)
         }
         _ => failure(id, -32601, &format!("unknown method {method:?}")),
@@ -332,9 +344,23 @@ fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, Value> {
 
 async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
     match name {
-        "list_machines" => json_result(&companion.machines()),
+        "list_machines" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {}
+            if let Err(reply) = parse_args::<Args>(args) {
+                return reply;
+            }
+            if !companion.code_hosts().is_empty()
+                && !companion.code_hosts().iter().any(|host| host.online)
+            {
+                let _ = companion.wait_online(Duration::from_secs(5)).await;
+            }
+            json_result(&companion.machines())
+        }
         "machine_status" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
             }
@@ -349,6 +375,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "list_projects" => {
             #[derive(Deserialize, Default)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: Option<String>,
                 project: Option<String>,
@@ -357,6 +384,9 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
             };
+            if companion.projects().is_empty() && !companion.code_hosts().is_empty() {
+                let _ = companion.wait_online(Duration::from_secs(5)).await;
+            }
             let mut projects = companion.projects();
             if let Some(wanted) = args.project.as_deref() {
                 let wanted = wanted.trim();
@@ -384,6 +414,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "harness_info" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 harness: String,
@@ -399,6 +430,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "list_sessions" => {
             #[derive(Deserialize, Default)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: Option<String>,
                 project: Option<String>,
@@ -416,9 +448,31 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
             }
         }
         "start_agent" => {
-            let start: StartAgent = match parse_args(args) {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                machine: String,
+                harness: String,
+                prompt: String,
+                project: Option<String>,
+                cwd: Option<String>,
+                worktree: Option<String>,
+                model: Option<String>,
+                title: Option<String>,
+            }
+            let parsed: Args = match parse_args(args) {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
+            };
+            let start = StartAgent {
+                machine: parsed.machine,
+                harness: parsed.harness,
+                prompt: parsed.prompt,
+                project: parsed.project,
+                cwd: parsed.cwd,
+                worktree: parsed.worktree,
+                model: parsed.model,
+                title: parsed.title,
             };
             match companion.start_agent(start).await {
                 Ok(view) => json_result(&view),
@@ -427,6 +481,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "agent_status" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 session: String,
@@ -442,6 +497,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "send_to_agent" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 session: String,
@@ -462,6 +518,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "stop_agent" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 session: String,
@@ -489,6 +546,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "wait_for_session" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 session: String,
@@ -502,7 +560,13 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
             };
-            let wait = Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS).max(1));
+            if timeout_secs == Some(0) {
+                return text_result(
+                    "invalid arguments: timeout_secs must be at least 1".into(),
+                    true,
+                );
+            }
+            let wait = Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS));
             match companion.wait_for_session(&machine, &session, wait).await {
                 Ok(summary) => json_result(&summary),
                 Err(err) => err_result(err),
@@ -510,6 +574,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "read_session_transcript" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 session: String,
@@ -534,9 +599,26 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
             }
         }
         "remote_run" => {
-            let run: RemoteRun = match parse_args(args) {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                machine: String,
+                command: String,
+                cwd: Option<String>,
+                #[serde(default)]
+                background: bool,
+                timeout_secs: Option<u64>,
+            }
+            let parsed: Args = match parse_args(args) {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
+            };
+            let run = RemoteRun {
+                machine: parsed.machine,
+                command: parsed.command,
+                cwd: parsed.cwd,
+                background: parsed.background,
+                timeout_secs: parsed.timeout_secs,
             };
             match companion.remote_run(run).await {
                 Ok(output) => text_result(output, false),
@@ -545,6 +627,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "remote_run_status" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 id: String,
@@ -560,6 +643,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "remote_run_cancel" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 id: String,
@@ -575,6 +659,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "sync_project" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 project: String,
@@ -590,6 +675,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "send_files" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 paths: Vec<PathBuf>,
@@ -613,6 +699,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "device_list" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
             }
@@ -624,6 +711,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "device_boot" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 device: String,
@@ -645,6 +733,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "device_shutdown" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 device: String,
@@ -666,6 +755,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "device_screenshot" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 device: String,
@@ -693,6 +783,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "device_tap" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 device: String,
@@ -723,6 +814,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "device_swipe" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 device: String,
@@ -759,6 +851,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "device_type" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 device: String,
@@ -786,6 +879,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "device_press" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 device: String,
@@ -801,13 +895,23 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
             };
-            let key = match key.as_deref().map(parse_key).transpose() {
-                Ok(parsed) => parsed,
-                Err(msg) => return text_result(msg, true),
-            };
-            let button = match button.as_deref().map(parse_button).transpose() {
-                Ok(parsed) => parsed,
-                Err(msg) => return text_result(msg, true),
+            // Accept hardware button names passed under `key` (matching Beep's device_press tool)
+            // when `button` is omitted.
+            let (parsed_key, parsed_button) = match (key.as_deref(), button.as_deref()) {
+                (Some(raw), None) => match parse_key(raw) {
+                    Ok(parsed) => (Some(parsed), None),
+                    Err(key_err) => match parse_button(raw) {
+                        Ok(parsed) => (None, Some(parsed)),
+                        Err(_) => return text_result(key_err, true),
+                    },
+                },
+                (None, Some(raw)) => match parse_button(raw) {
+                    Ok(parsed) => (None, Some(parsed)),
+                    Err(err) => return text_result(err, true),
+                },
+                _ => {
+                    return text_result("give either key or button".into(), true);
+                }
             };
             device_reply(
                 companion
@@ -815,8 +919,8 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
                         &machine,
                         DeviceAction::Press {
                             id: DeviceId(device),
-                            key,
-                            button,
+                            key: parsed_key,
+                            button: parsed_button,
                         },
                     )
                     .await,
@@ -824,6 +928,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "device_logs" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 device: String,
@@ -854,6 +959,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "device_ui" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 device: String,
@@ -875,6 +981,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "device_install" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 device: String,
@@ -902,6 +1009,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "device_launch" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 device: String,
@@ -929,6 +1037,7 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
         }
         "device_reset" => {
             #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
                 device: String,
@@ -1225,7 +1334,7 @@ pub fn tool_catalog() -> Vec<Value> {
                 "properties": {
                     "machine": { "type": "string" },
                     "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
-                    "dest": { "type": "string" }
+                    "dest": { "type": "string", "description": "Optional destination folder on the target machine" }
                 },
                 "additionalProperties": false
             }),
@@ -1329,8 +1438,14 @@ pub fn tool_catalog() -> Vec<Value> {
                 "properties": {
                     "machine": { "type": "string" },
                     "device": { "type": "string" },
-                    "key": { "type": "string" },
-                    "button": { "type": "string" }
+                    "key": {
+                        "type": "string",
+                        "enum": ["return", "enter", "delete", "backspace", "tab", "escape", "esc", "left", "right", "up", "down", "home", "back", "app_switch", "recents", "power", "volume_up", "volume_down", "rotate"]
+                    },
+                    "button": {
+                        "type": "string",
+                        "enum": ["home", "back", "app_switch", "recents", "power", "volume_up", "volume_down", "rotate"]
+                    }
                 },
                 "additionalProperties": false
             }),

@@ -139,7 +139,9 @@ fn spawn_blob_gate(mesh: Mesh, grants: Arc<BlobGrants>) -> (EventSender, AbortOn
                 }
                 ProviderMessage::GetRequestReceived(msg) => {
                     let allowed = peers.get(&msg.connection_id).copied().is_some_and(|peer| {
-                        mesh.is_member(peer) && grants.allows(peer, msg.request.hash)
+                        mesh.is_member(peer)
+                            && msg.request.ranges.is_blob()
+                            && grants.allows(peer, msg.request.hash)
                     });
                     let reply = if allowed {
                         Ok(())

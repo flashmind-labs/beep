@@ -218,6 +218,42 @@ async fn companion_pairs_reads_mesh_runs_commands_and_cannot_mutate_mesh() {
         .expect("list_sessions");
     assert!(sessions.is_empty());
 
+    // Unknown project in list_sessions returns InvalidArgument instead of empty vec.
+    let bad_project = companion
+        .list_sessions(None, Some("does-not-exist"))
+        .await
+        .expect_err("unknown project rejected");
+    assert!(
+        bad_project.to_string().contains("unknown project"),
+        "{bad_project}"
+    );
+
+    // Mismatched @other-host suffix is rejected cleanly.
+    let bad_suffix = companion
+        .agent_status("build-box", "s1@other-host")
+        .await
+        .expect_err("mismatched suffix rejected");
+    assert!(
+        bad_suffix.to_string().contains("other-host"),
+        "{bad_suffix}"
+    );
+
+    // Zero timeout on remote_run is rejected cleanly.
+    let zero_timeout = companion
+        .remote_run(RemoteRun {
+            machine: "build-box".to_owned(),
+            command: "echo hi".to_owned(),
+            cwd: None,
+            background: false,
+            timeout_secs: Some(0),
+        })
+        .await
+        .expect_err("zero timeout rejected");
+    assert!(
+        zero_timeout.to_string().contains("at least 1"),
+        "{zero_timeout}"
+    );
+
     // wait_for_session fails fast on an unknown session id instead of timing out.
     let missing = companion
         .wait_for_session("build-box", "nonexistent-session", Duration::from_secs(30))
@@ -459,6 +495,47 @@ async fn companion_mcp_server_handles_initialize_list_and_tool_calls() {
 
     let batch = rpc(&mut client_tx, &mut lines, json!([])).await;
     assert_eq!(batch["error"]["code"], -32600);
+
+    // arguments: null is normalized to {}, while unknown arguments fail deny_unknown_fields.
+    let null_args = rpc(
+        &mut client_tx,
+        &mut lines,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": { "name": "list_machines", "arguments": null }
+        }),
+    )
+    .await;
+    assert_eq!(null_args["result"]["isError"], false);
+
+    let extra_args = rpc(
+        &mut client_tx,
+        &mut lines,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": { "name": "list_machines", "arguments": { "bogus": true } }
+        }),
+    )
+    .await;
+    assert_eq!(extra_args["result"]["isError"], true);
+
+    // Invalid UTF-8 bytes return JSON-RPC -32700 parse error instead of replacing with U+FFFD.
+    client_tx
+        .write_all(&[0xff, 0xfe, b'\n'])
+        .await
+        .expect("write invalid utf8");
+    client_tx.flush().await.expect("flush invalid utf8");
+    let utf8_line = timeout(LIMIT, lines.next_line())
+        .await
+        .expect("utf8 error in time")
+        .expect("read line")
+        .expect("non-eof line");
+    let utf8_json: Value = serde_json::from_str(&utf8_line).expect("valid error json");
+    assert_eq!(utf8_json["error"]["code"], -32700);
 
     drop(client_tx);
     server

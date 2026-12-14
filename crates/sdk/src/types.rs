@@ -336,17 +336,22 @@ impl CompanionPaths {
 }
 
 pub(crate) fn machines_of(mesh: &Mesh) -> Vec<MachineInfo> {
+    let me = mesh.me();
     mesh.inventory()
         .into_iter()
         .map(|device| {
-            let kind = Into::<&'static str>::into(&device).to_owned();
+            let kind_label = Into::<&'static str>::into(&device);
             let status = match device {
                 MeshDevice::Phone(status)
                 | MeshDevice::Companion(status)
                 | MeshDevice::Desktop(status)
                 | MeshDevice::Node(status) => status,
             };
-            let can_host = !mesh.is_observer(status.device.id);
+            let (kind, can_host) = if status.device.id == me {
+                ("companion".to_owned(), false)
+            } else {
+                (kind_label.to_owned(), !mesh.is_observer(status.device.id))
+            };
             MachineInfo {
                 id: status.device.id,
                 name: status.device.name,
@@ -422,8 +427,12 @@ fn project_folder(mesh: &Mesh, project: &str, machine: &EndpointId) -> Option<St
     mesh.get(&MeshKey::Sync(project.to_owned()))
         .and_then(|bytes| SyncSpec::from_bytes(&bytes).ok())
         .and_then(|mut spec| spec.folders.remove(machine))
+        .filter(|folder| !folder.trim().is_empty())
         .or_else(|| {
             let bytes = mesh.get(&MeshKey::Project(format!("{project}/{machine}")))?;
-            Place::from_bytes(&bytes).ok().map(|place| place.folder)
+            Place::from_bytes(&bytes)
+                .ok()
+                .map(|place| place.folder)
+                .filter(|folder| !folder.trim().is_empty())
         })
 }
