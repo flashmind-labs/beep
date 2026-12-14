@@ -2,6 +2,24 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.10] - 2026-12-14
+
+### Added
+
+- Node: a running session with no parent can be given to a project manager on another machine too. The node refuses a session that has a parent, runs agents of its own or has ended, and a manager with eight children or at the deepest level. A node from before it cannot take part, and says to update it (#1426).
+
+### Changed
+
+- Node: Removed built-in assistant conversation folders, assistant thread tool aliases, and assistant chat moves while keeping project managers and wire compatibility with older peers.
+- Node: moving a session and waiting on an agent on another machine no longer work with nodes older than 0.9.0. Update those nodes (#1436).
+
+### Fixed
+
+- Node: new sessions no longer fail to start the Beep MCP server when 64 sessions or subagent threads are open, and local sockets, peer streams and topic readers no longer drop connections at fixed counts (#1435).
+- Node: terminals and background `remote_run` jobs start even when 16 terminals or 32 jobs are already running (evicting only finished entries), `remote_run` no longer clamps `timeout_secs` to 30 minutes, `sync_project` and file transfers wait for a free slot instead of failing right away, and fixed count caps on `start_agent` children, queued prompts, routines, prompt images, session moves, `send_files` paths and queried folders are removed (#1435).
+- The flsh model list leaves out OpenRouter models that make images, video or audio, such as Gemini Nano Banana, and models that cannot call tools.
+- A session's card no longer names another repository after its agent edits a file there; it keeps the project the session runs in, and still follows the session into its own worktrees.
+
 ## [0.9.9] - 2026-12-09
 
 ### Added

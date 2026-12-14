@@ -7,6 +7,26 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.17] - 2026-12-14
+
+### Added
+
+- Desktop: menus with many items have a search field. Type to narrow the list, then press Enter to pick the first match.
+
+### Changed
+
+- Desktop: Removed the built-in Assistant page, sidebar entry, settings, and empty-Home composer; empty Home now offers adding or importing projects directly. Voice mode stays available using direct tools without assistant delegation. Project managers continue to work in projects.
+- Desktop: Home review groups idle sessions into Last hour, Today, Yesterday, Last week and Older. Click a group heading to fold or open it. Last week and Older start folded.
+- Desktop: machines running a Beep node older than 0.9.0 no longer show tool updates, live team cards or device changes. Update those nodes to see them again.
+
+### Fixed
+
+- Desktop: a project manager's activity log now shows one short line per outcome. Calls to Beep's own tools read as "Checked on 2 agents", "Messaged" or "Synced to build-box" with agent chips, without session ids or message bodies.
+- Desktop: rows no longer wrap or carry a "Step" button on single calls (click the row to open it), and the margin rail runs unbroken from row to row.
+- Desktop: port forwards no longer drop connections past 64 active streams, open windows no longer hit a 64-topic subscription cap, and project groups, renames, imports and prompt images are no longer capped by fixed item counts (#1435).
+- macOS: adding this Mac to your machines with a desktop ticket no longer fails with "the mesh is still in use".
+- Desktop: long menus, such as Continue with > Model, stay inside their box and scroll instead of running off the window.
+
 ## [0.11.16] - 2026-12-11
 
 ### Fixed
