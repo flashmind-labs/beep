@@ -7,6 +7,29 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.19] - 2026-12-15
+
+### Added
+
+- Desktop: Routine rows in session, project, and settings views now display the assigned subagent harness and model when set.
+
+### Changed
+
+- Desktop: the Add a machine -> Companion tab now shows `beep-companion` install commands for macOS, Linux, and Windows alongside the one-use join command.
+- Desktop: updated the Add a machine -> Companion description to reflect that paired companions can message and stop coding agent sessions.
+
+### Fixed
+
+- Desktop: cached past project sessions stay visible when a remote machine disconnects or times out, and reload automatically when the machine reconnects.
+- Desktop (macOS): voice dictation no longer resumes background media that was already paused before dictation started.
+- Desktop: the Device tab now attaches directly to a listed running device without blocking on background refreshes, keeps its fallback view across window hide and show, renders static Android video frames without hitting a 5-second timeout reset, and stops `adb track-devices` processes on exit.
+- Desktop: a long manager status line no longer pushes the project start screen past the window edge.
+- Desktop: fixed pane tabs no longer crush their labels or collide when the tab strip overflows, fading clipped edges and scrolling the selected tab into view.
+
+### Performance
+
+- Cut desktop memory, thread, open-file, and startup CPU usage across macOS, Windows, and Linux by opening Git repositories on demand, evicting idle project sync state to disk, capping concurrent startup scans and model probes, bounding Tokio thread pools, unloading idle local dictation weights, tightening backend snapshot and media caches, deferring palette indexing until opened, and trimming off-screen WebKit DOM, diff, and transcript caches.
+
 ## [0.11.18] - 2026-12-14
 
 ### Added

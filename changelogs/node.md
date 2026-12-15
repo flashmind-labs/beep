@@ -2,6 +2,25 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.12] - 2026-12-15
+
+### Added
+
+- Node: Agents can now pass optional `model` and `harness` arguments to `routine` (`action: "create"`) so scheduled subagent routines run on a chosen model or harness.
+
+### Changed
+
+- Nodes: paired companions can now send follow-up messages to and stop any visible coding agent session, not only sessions started by that companion.
+
+### Fixed
+
+- Node: Antigravity (`agy`) turns that end with a transient or unrecognized API error code (such as `NOT_FOUND (code 404)`) now retry automatically every 5 seconds for up to 30 seconds (at least 3 attempts), skipping throttling, quota, auth, and invalid-request errors.
+- Node: Android phone screen capture now delivers static screens cleanly without stalling on an unterminated frame and selects the active or Always-On display ID on foldable devices with multiple physical screens.
+
+### Performance
+
+- Cut `beep-node` memory, thread, open-file, and startup CPU usage by opening Git repositories on demand, evicting idle project sync state to disk, capping concurrent sync scans and model catalog probes, storing digest-only snapshot baselines, tightening transcript and image caches, bounding Tokio thread pools, and running `beep-node mcp` on a single-threaded runtime.
+
 ## [0.9.11] - 2026-12-14
 
 ### Added
