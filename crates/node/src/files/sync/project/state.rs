@@ -183,6 +183,7 @@ pub(super) struct StoredState {
     pub(super) summary: Summary,
     pub(super) loaded: Option<State>,
     pub(super) on_disk: bool,
+    pub(super) epoch: u64,
 }
 
 impl StoredState {
@@ -193,6 +194,7 @@ impl StoredState {
                 summary,
                 loaded: None,
                 on_disk: true,
+                epoch: 0,
             };
         }
 
@@ -200,6 +202,7 @@ impl StoredState {
             summary: Summary::default(),
             loaded: Some(state),
             on_disk,
+            epoch: 0,
         }
     }
 
@@ -207,6 +210,7 @@ impl StoredState {
         self.summary.have = Box::default();
         self.loaded = Some(state);
         self.on_disk = on_disk;
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     pub(super) fn is_loaded(&self) -> bool {
@@ -233,6 +237,7 @@ impl StoredState {
 
         self.summary = Summary::from_state(state);
         self.loaded = None;
+        self.epoch = self.epoch.wrapping_add(1);
         true
     }
 }

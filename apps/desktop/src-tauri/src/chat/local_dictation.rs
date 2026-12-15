@@ -292,10 +292,6 @@ impl LocalDictation {
         path: &Path,
     ) -> std::result::Result<(transcribe_cpp::Model, u64), String> {
         INIT_LOGGING.call_once(transcribe_cpp::init_logging);
-        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-        if let Some(handle) = lock(&self.unload_task).take() {
-            handle.abort();
-        }
 
         {
             let loaded = lock(&self.loaded);
@@ -303,6 +299,10 @@ impl LocalDictation {
                 && entry.id == id
                 && entry.path == path
             {
+                let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Some(handle) = lock(&self.unload_task).take() {
+                    handle.abort();
+                }
                 return Ok((entry.model.clone(), generation));
             }
         }
@@ -310,6 +310,10 @@ impl LocalDictation {
         let model = transcribe_cpp::Model::load(path)
             .map_err(|e| format!("Could not load {}: {e}", id.display_name()))?;
         let mut loaded = lock(&self.loaded);
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some(handle) = lock(&self.unload_task).take() {
+            handle.abort();
+        }
         *loaded = Some(LoadedModel {
             id,
             path: path.to_path_buf(),

@@ -225,18 +225,29 @@ impl Shared {
     /// Ensures the full `.state` is loaded off the async runtime before a
     /// scan, apply, or resolve runs.
     pub(super) async fn ensure_loaded(&self) {
-        if crate::lock(&self.state).is_loaded() {
-            return;
-        }
+        loop {
+            let expected = {
+                let guard = crate::lock(&self.state);
+                if guard.is_loaded() {
+                    return;
+                }
+                guard.epoch
+            };
 
-        let file = self.file.clone();
-        let Ok((saved, on_disk)) = spawn_blocking(move || read_saved(&file)).await else {
-            return;
-        };
-        let mut guard = crate::lock(&self.state);
+            let file = self.file.clone();
+            let Ok((saved, on_disk)) = spawn_blocking(move || read_saved(&file)).await else {
+                return;
+            };
+            let mut guard = crate::lock(&self.state);
 
-        if guard.loaded.is_none() {
-            guard.install(State::new(saved), on_disk);
+            if guard.is_loaded() {
+                return;
+            }
+
+            if guard.epoch == expected {
+                guard.install(State::new(saved), on_disk);
+                return;
+            }
         }
     }
 
@@ -257,7 +268,9 @@ impl Shared {
     }
 
     pub(super) fn mark_persisted(&self) {
-        crate::lock(&self.state).on_disk = true;
+        let mut guard = crate::lock(&self.state);
+        guard.on_disk = true;
+        guard.epoch = guard.epoch.wrapping_add(1);
     }
 
     pub(super) fn mark_unsaved(&self) {
