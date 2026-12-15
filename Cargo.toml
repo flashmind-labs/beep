@@ -6,6 +6,7 @@ members = [
     "crates/app",
     "crates/fleet",
     "crates/mesh",
+    "crates/mobile-ffi",
     "crates/node",
     "crates/plugins",
     "crates/projects",
@@ -20,6 +21,7 @@ default-members = [
     "crates/app",
     "crates/fleet",
     "crates/mesh",
+    "crates/mobile-ffi",
     "crates/node",
     "crates/plugins",
     "crates/projects",
@@ -49,10 +51,12 @@ beep-proto = { path = "crates/proto" }
 beep-report = { path = "crates/report" }
 
 agent-client-protocol = "5.5"
+alacritty_terminal = "0.26.0"
 ammonia = "4"
 anyhow = "1"
 arboard = "3.7"
 async-trait = "0.1"
+auto-launch = "0.6.1"
 axum = { version = "0.8", default-features = false }
 bao-tree = "0.17"
 base64 = "0.23"
@@ -75,12 +79,16 @@ flashmind-types = "0.3.5"
 flate2 = "1"
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 gdkx11 = "0.18"
+ghostty-vt = "0.9.0"
+glam = "0.34.3"
+global-hotkey = "0.8"
+gltf = "1.4.1"
 gtk = "0.18"
 gix = { version = "0.90", default-features = false }
 gix-revision = { version = "0.52", default-features = false, features = ["merge_base"] }
-gpui = "=0.3.0"
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11", "syntect"] }
 gpui-webview = { version = "1.0.0", default-features = false, features = ["gpui-pre"] }
+hayro = "0.10.0"
 hex = "0.4"
 humantime = "2"
 http-body-util = "0.1"
@@ -103,8 +111,11 @@ metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
 metrics-util = { version = "0.20", default-features = false }
 mime_guess = { version = "2", default-features = false }
+minisign-verify = "0.3.2"
+muda = "0.20"
 n0-error = "1.0.3"
 notify = "8"
+notify-rust = "4.19.0"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false }
 objc2-application-services = { version = "0.3", default-features = false }
@@ -123,6 +134,7 @@ qrcode = { version = "0.14", default-features = false }
 rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13.5", default-features = false }
+resvg = "0.49"
 rmp = "0.8"
 rmp-serde = "1"
 roxmltree = "0.21"
@@ -143,6 +155,8 @@ serde_json = "1"
 serde_yaml = "0.9"
 sha2 = "0.11"
 shlex = "2"
+single-instance = "0.3.3"
+stl_io = "0.11.1"
 strum = { version = "0.28", features = ["derive"] }
 subtle = "2"
 tar = { version = "0.4", default-features = false }
@@ -161,6 +175,7 @@ tauri-plugin-updater = "2"
 tauri-plugin-window-state = "2"
 tempfile = "3"
 thiserror = "2"
+tobj = "4.0.5"
 tokio = "1"
 tokio-io-timeout = "1.2.1"
 tokio-stream = "0.1"
@@ -176,10 +191,13 @@ tracing-appender = "0.2"
 tracing-log = { version = "0.2", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std"] }
 transcribe-cpp = "0.4.2"
+tray-icon = "0.25"
+uniffi = { version = "0.33.0", features = ["tokio"] }
 url = "2"
 uuid = "1"
 webpki-roots = "1"
 webview2-com = "0.39"
+wgpu = "31.0.1"
 which = "8"
 windows = "0.62"
 windows-core = "0.62"

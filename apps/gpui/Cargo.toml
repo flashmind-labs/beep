@@ -9,20 +9,47 @@ description = "Native GPUI desktop app for Beep"
 
 [features]
 default = []
+ghostty = ["dep:ghostty-vt"]
 test-support = ["gpui-kit/test-support"]
 
 [dependencies]
+alacritty_terminal.workspace = true
 anyhow.workspace = true
+auto-launch.workspace = true
 beep-app = { workspace = true, features = ["desktop"] }
-beep-proto = { workspace = true, features = ["https"] }
-gpui.workspace = true
+dirs.workspace = true
+ghostty-vt = { workspace = true, optional = true }
+glam.workspace = true
+global-hotkey.workspace = true
+gltf.workspace = true
 gpui-kit.workspace = true
 gpui-webview.workspace = true
-log.workspace = true
+hayro.workspace = true
+image = { workspace = true, features = ["png"] }
+minisign-verify.workspace = true
+muda.workspace = true
+open.workspace = true
+portable-pty.workspace = true
+qrcode = { workspace = true, features = ["svg"] }
+resvg.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+single-instance.workspace = true
+stl_io.workspace = true
+tobj.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, default-features = false, features = ["fmt", "env-filter"] }
+tray-icon.workspace = true
+wgpu.workspace = true
 wry.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+notify-rust.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ghostty-vt.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

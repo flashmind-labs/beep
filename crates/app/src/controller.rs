@@ -594,6 +594,40 @@ impl AppController {
         self.inner.cancel_prewarm();
     }
 
+    /// Mints a five-minute single-use phone/observer pairing ticket (`ShortTicket`) asynchronously.
+    pub fn mint_pairing_ticket(&self) -> tokio::sync::oneshot::Receiver<Result<String>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self.inner.offline_preview {
+            let preview_code = format!(
+                "BEEPJOIN3{}",
+                Uuid::new_v4().simple().to_string().to_ascii_uppercase()
+            );
+            let _ = tx.send(Ok(preview_code));
+            return rx;
+        }
+
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            let result = match inner.live_core() {
+                Some(core) => core
+                    .mesh
+                    .invite_observer(Duration::from_secs(300))
+                    .await
+                    .map(|ticket| {
+                        use iroh_tickets::Ticket as _;
+                        beep_mesh::ShortTicket::from(&ticket)
+                            .encode_string()
+                            .to_ascii_uppercase()
+                    })
+                    .context("minting mesh pairing ticket"),
+                None => Err(anyhow!("Mesh is still opening; try again in a moment.")),
+            };
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(handle.abort_handle());
+        rx
+    }
+
     pub fn read_file_text(&self, path: &Path) -> Result<String> {
         Ok(std::fs::read_to_string(path)?)
     }
@@ -777,7 +811,7 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
         None => (None, None, None),
     };
     #[cfg(not(feature = "desktop"))]
-    let (local_session, router) = (None, None);
+    let local_session = None;
 
     let machines = Arc::new(Machines::new(me, local_session));
 
@@ -816,14 +850,11 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
     }
 
     #[cfg(not(feature = "desktop"))]
-    let router = {
-        let _ = router;
-        Some(
-            beep_fleet::observe(&mesh, beep_mesh::router(&endpoint))
-                .await
-                .context("starting mobile mesh observer")?,
-        )
-    };
+    let router = Some(
+        beep_fleet::observe(&mesh, beep_mesh::router(&endpoint))
+            .await
+            .context("starting mobile mesh observer")?,
+    );
 
     machines.set_opened(MeshState::Open(mesh.clone()));
 

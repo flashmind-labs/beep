@@ -1,0 +1,462 @@
+//! Calm Machines screen: mesh peer rows with single-slot online/offline indicator,
+//! local machine label, mono running session counts, and decoupled Pairing QR slot.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use beep_app::state::MeshBanner;
+use beep_app::{MachineSummary, RowStatus};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::{
+    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
+};
+
+use crate::status::{STATUS_DOT_PX, STATUS_SLOT_PX, render_status_indicator};
+use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_LG, RADIUS_MD, RADIUS_SM};
+
+/// Fixed height of the Machines top page header.
+pub const MACHINES_HEADER_HEIGHT_PX: f32 = 40.0;
+
+/// Maximum width of the centered Machines content column.
+pub const MACHINES_MAX_WIDTH_PX: f32 = 820.0;
+
+/// Side length of the Pairing QR container slot.
+pub const PAIRING_QR_SLOT_PX: f32 = 148.0;
+
+/// Callback invoked when requesting or refreshing a one-use pairing ticket.
+pub type MachineActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Props required to render the Calm Machines view.
+pub struct MachinesViewProps<'a> {
+    pub machines: &'a [MachineSummary],
+    pub banner: Option<&'a MeshBanner>,
+    pub pairing_qr: Option<Arc<RenderImage>>,
+    pub pairing_ticket: Option<&'a str>,
+    pub on_request_pairing: Option<MachineActionCallback>,
+    pub palette: &'a BeepPalette,
+}
+
+/// Maps a machine's connectivity state to its single-slot `RowStatus`.
+pub fn machine_row_status(online: bool) -> RowStatus {
+    if online {
+        RowStatus::Unread
+    } else {
+        RowStatus::Idle
+    }
+}
+
+/// Formats non-zero running session counts in mono, returning `None` for zero
+/// so idle machines never show `(0)` clutter.
+pub fn format_running_sessions(running_sessions: usize) -> Option<String> {
+    match running_sessions {
+        0 => None,
+        1 => Some("1 running".to_owned()),
+        n => Some(format!("{n} running")),
+    }
+}
+
+/// Renders the single 14px machine connectivity indicator:
+/// `RowStatus::Unread` emerald dot when online, or a single 14px slot with a dim dot when offline.
+pub fn render_machine_indicator(online: bool, palette: &BeepPalette) -> AnyElement {
+    if online {
+        render_status_indicator(machine_row_status(true), palette)
+    } else {
+        div()
+            .w(px(STATUS_SLOT_PX))
+            .h(px(STATUS_SLOT_PX))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(STATUS_DOT_PX))
+                    .h(px(STATUS_DOT_PX))
+                    .rounded_full()
+                    .bg(palette.dim.opacity(0.65)),
+            )
+            .into_any_element()
+    }
+}
+
+/// Renders the Calm Machines screen.
+pub fn render_machines_view(props: MachinesViewProps<'_>) -> AnyElement {
+    let palette = *props.palette;
+    let online_count = props.machines.iter().filter(|m| m.online).count();
+
+    let header = render_header(online_count, props.banner, &palette);
+
+    let mut column = div()
+        .w_full()
+        .max_w(px(MACHINES_MAX_WIDTH_PX))
+        .mx_auto()
+        .px(px(24.0))
+        .py(px(22.0))
+        .flex()
+        .flex_col()
+        .gap(px(28.0));
+
+    if props.machines.is_empty() {
+        column = column.child(
+            div()
+                .w_full()
+                .py(px(16.0))
+                .font_family(FONT_SANS)
+                .text_size(px(13.5))
+                .text_color(palette.muted)
+                .child("No paired machines yet."),
+        );
+    } else {
+        column = column.child(render_machines_section(props.machines, &palette));
+    }
+
+    column = column.child(render_pairing_section(
+        props.pairing_qr,
+        props.pairing_ticket,
+        props.on_request_pairing,
+        &palette,
+    ));
+
+    let scroll = div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_y_scrollbar()
+        .id("machines-view-scroll")
+        .child(column);
+
+    div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .bg(palette.sheet)
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(scroll)
+        .into_any_element()
+}
+
+fn render_header(
+    online_count: usize,
+    banner: Option<&MeshBanner>,
+    palette: &BeepPalette,
+) -> AnyElement {
+    let mut left = div().flex().items_center().gap(px(8.0)).child(
+        div()
+            .font_family(FONT_SANS)
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(14.5))
+            .text_color(palette.fg)
+            .child("Machines"),
+    );
+
+    if online_count > 0 {
+        left = left.child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(12.0))
+                .text_color(palette.muted)
+                .child(SharedString::from(format!("{online_count} online"))),
+        );
+    }
+
+    let banner_note = match banner {
+        Some(MeshBanner::Opening) => Some(("Connecting to mesh...", palette.needs_you)),
+        Some(MeshBanner::Unpaired) => Some(("Unpaired", palette.needs_you)),
+        Some(MeshBanner::Failed(_)) => Some(("Mesh offline", palette.err)),
+        Some(MeshBanner::Ready { .. }) | None => None,
+    };
+
+    let mut header = div()
+        .h(px(MACHINES_HEADER_HEIGHT_PX))
+        .flex_shrink_0()
+        .w_full()
+        .px(px(20.0))
+        .bg(palette.sheet)
+        .border_b_1()
+        .border_color(palette.border)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(left);
+
+    if let Some((label, color)) = banner_note {
+        header = header.child(
+            div()
+                .font_family(FONT_SANS)
+                .text_size(px(12.5))
+                .text_color(color)
+                .child(label),
+        );
+    }
+
+    header.into_any_element()
+}
+
+fn render_machines_section(machines: &[MachineSummary], palette: &BeepPalette) -> AnyElement {
+    let heading = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .font_family(FONT_SANS)
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(13.5))
+                .text_color(palette.fg)
+                .child("Paired devices"),
+        )
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(12.0))
+                .text_color(palette.muted)
+                .child(SharedString::from(machines.len().to_string())),
+        );
+
+    let mut list = div()
+        .w_full()
+        .border_t_1()
+        .border_color(palette.border)
+        .flex()
+        .flex_col();
+
+    for machine in machines {
+        list = list.child(render_machine_row(machine, palette));
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(heading)
+        .child(list)
+        .into_any_element()
+}
+
+fn render_machine_row(machine: &MachineSummary, palette: &BeepPalette) -> AnyElement {
+    let mut name_row = div().flex().items_center().gap(px(8.0)).min_w_0().child(
+        div()
+            .truncate()
+            .font_family(FONT_SANS)
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(14.5))
+            .text_color(if machine.online {
+                palette.fg
+            } else {
+                palette.muted
+            })
+            .child(SharedString::from(machine.name.clone())),
+    );
+
+    if machine.is_local {
+        name_row = name_row.child(
+            div()
+                .flex_shrink_0()
+                .px(px(6.0))
+                .py(px(1.5))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(palette.border)
+                .font_family(FONT_SANS)
+                .text_size(px(11.0))
+                .text_color(palette.muted)
+                .child("Local"),
+        );
+    }
+
+    let state_label = if machine.online { "Online" } else { "Offline" };
+
+    let mut trailing = div().flex().items_center().gap(px(12.0)).flex_shrink_0();
+
+    if let Some(running) = format_running_sessions(machine.running_sessions) {
+        trailing = trailing.child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(12.0))
+                .text_color(palette.fg)
+                .child(SharedString::from(running)),
+        );
+    }
+
+    trailing = trailing.child(
+        div()
+            .font_family(FONT_SANS)
+            .text_size(px(12.5))
+            .text_color(if machine.online {
+                palette.muted
+            } else {
+                palette.dim
+            })
+            .child(state_label),
+    );
+
+    div()
+        .w_full()
+        .px(px(8.0))
+        .py(px(12.0))
+        .border_b_1()
+        .border_color(palette.border)
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(render_machine_indicator(machine.online, palette))
+        .child(div().flex_1().min_w_0().child(name_row))
+        .child(trailing)
+        .into_any_element()
+}
+
+fn render_pairing_section(
+    pairing_qr: Option<Arc<RenderImage>>,
+    pairing_ticket: Option<&str>,
+    on_request_pairing: Option<MachineActionCallback>,
+    palette: &BeepPalette,
+) -> AnyElement {
+    let palette = *palette;
+
+    let mut details = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .font_family(FONT_SANS)
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(14.5))
+                .text_color(palette.fg)
+                .child("Pair a phone or node"),
+        )
+        .child(
+            div()
+                .font_family(FONT_SANS)
+                .text_size(px(12.5))
+                .line_height(px(19.0))
+                .text_color(palette.muted)
+                .child(
+                    "Scan this one-use mesh ticket from Beep on iOS or Android. Tickets expire after five minutes.",
+                ),
+        );
+
+    if let Some(ticket) = pairing_ticket.filter(|t| !t.trim().is_empty()) {
+        details = details.child(
+            div()
+                .w_full()
+                .truncate()
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded(px(RADIUS_SM))
+                .bg(palette.elevated)
+                .border_1()
+                .border_color(palette.border)
+                .font_family(FONT_MONO)
+                .text_size(px(11.5))
+                .text_color(palette.muted)
+                .child(SharedString::from(ticket.to_owned())),
+        );
+    }
+
+    if let Some(on_request) = on_request_pairing {
+        let btn_label = if pairing_qr.is_some() {
+            "New pairing ticket"
+        } else {
+            "Show pairing QR"
+        };
+        details = details.child(
+            div().pt(px(4.0)).flex().child(
+                div()
+                    .id("machines-request-pairing-qr")
+                    .h(px(32.0))
+                    .px(px(12.0))
+                    .rounded(px(RADIUS_MD))
+                    .bg(palette.elevated)
+                    .border_1()
+                    .border_color(palette.border)
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        s.bg(palette.active_pill)
+                            .border_color(palette.border_strong)
+                    })
+                    .flex()
+                    .items_center()
+                    .font_family(FONT_SANS)
+                    .text_size(px(12.5))
+                    .text_color(palette.fg)
+                    .on_click(move |_, window, cx| on_request(window, cx))
+                    .child(btn_label),
+            ),
+        );
+    }
+
+    let qr_slot = match pairing_qr {
+        Some(texture) => div()
+            .w(px(PAIRING_QR_SLOT_PX))
+            .h(px(PAIRING_QR_SLOT_PX))
+            .flex_shrink_0()
+            .rounded(px(RADIUS_MD))
+            .bg(palette.elevated)
+            .border_1()
+            .border_color(palette.border)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(img(texture).w(px(132.0)).h(px(132.0)))
+            .into_any_element(),
+        None => div()
+            .w(px(PAIRING_QR_SLOT_PX))
+            .h(px(PAIRING_QR_SLOT_PX))
+            .flex_shrink_0()
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(palette.border)
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(12.0))
+            .child(
+                div()
+                    .text_center()
+                    .font_family(FONT_SANS)
+                    .text_size(px(12.0))
+                    .text_color(palette.dim)
+                    .child("QR slot"),
+            )
+            .into_any_element(),
+    };
+
+    div()
+        .w_full()
+        .rounded(px(RADIUS_LG))
+        .border_1()
+        .border_color(palette.border)
+        .p(px(18.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(20.0))
+        .child(details)
+        .child(qr_slot)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_running_sessions, machine_row_status};
+    use beep_app::RowStatus;
+
+    #[test]
+    fn maps_online_state_and_suppresses_zero_running_counts() {
+        assert_eq!(machine_row_status(true), RowStatus::Unread);
+        assert_eq!(machine_row_status(false), RowStatus::Idle);
+
+        assert_eq!(format_running_sessions(0), None);
+        assert_eq!(format_running_sessions(1).as_deref(), Some("1 running"));
+        assert_eq!(format_running_sessions(4).as_deref(), Some("4 running"));
+    }
+}

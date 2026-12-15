@@ -21,6 +21,7 @@ beep-proto = { workspace = true, features = ["https"] }
 chrono.workspace = true
 dirs.workspace = true
 iroh.workspace = true
+iroh-tickets.workspace = true
 log.workspace = true
 secrecy.workspace = true
 serde.workspace = true

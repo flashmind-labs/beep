@@ -13,11 +13,19 @@ gpui-run mode="shared":
 gpui-bench:
     cargo run -p beep-gpui -- --bench
 
-# Format, lint, and test the native GPUI desktop crates
+# Format, lint, and test the native GPUI desktop and mobile FFI crates
 gpui-check:
-    cargo fmt -p beep-app -p beep-gpui --check
-    cargo clippy -p beep-app -p beep-gpui --all-targets --no-deps -- -D warnings
-    cargo test -p beep-app
+    cargo fmt -p beep-app -p beep-gpui -p beep-mobile-ffi --check
+    cargo clippy -p beep-app -p beep-gpui -p beep-mobile-ffi --all-targets --no-deps -- -D warnings
+    cargo test -p beep-app -p beep-mobile-ffi
+
+# Build beep-mobile-ffi XCFramework and Swift 6 bindings for native iOS
+ios-native-ffi:
+    bash scripts/ios-ffi.sh
+
+# Build beep-mobile-ffi JNI libraries and Kotlin 2 bindings for native Android
+android-native-ffi:
+    bash scripts/android-ffi.sh
 
 # Build the server
 build-server:

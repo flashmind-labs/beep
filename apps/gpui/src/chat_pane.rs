@@ -11,7 +11,8 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use crate::markdown::render_chat_entry;
+use crate::markdown::{MarkdownLinkCallback, render_chat_entry_interactive};
+use crate::openui_view::OpenUiActionCallback;
 use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM};
 
 /// Fixed height of the chat pane top breadcrumb header.
@@ -29,10 +30,13 @@ pub type ChatAction = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Callbacks invoked by interactive controls inside the chat pane.
 pub struct ChatPaneHandlers {
     pub on_toggle_diff: ChatAction,
+    pub on_toggle_terminal: ChatAction,
     pub on_toggle_preview: ChatAction,
     pub on_toggle_todos: ChatAction,
     pub on_show_all_entries: ChatAction,
     pub on_dismiss_error: ChatAction,
+    pub on_openui_action: Option<OpenUiActionCallback>,
+    pub on_link_click: Option<MarkdownLinkCallback>,
 }
 
 /// Snapshot props needed to render the main chat pane.
@@ -41,6 +45,7 @@ pub struct ChatPaneProps<'a> {
     pub draft_project_name: Option<&'a str>,
     pub new_session_mode: bool,
     pub diff_open: bool,
+    pub terminal_open: bool,
     pub preview_open: bool,
     pub todos_expanded: bool,
     pub show_all_entries: bool,
@@ -105,6 +110,7 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
         props.draft_project_name,
         props.new_session_mode,
         props.diff_open,
+        props.terminal_open,
         props.preview_open,
         &palette,
         &props.handlers,
@@ -135,6 +141,8 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
         props.scroll_handle,
         &palette,
         Rc::clone(&props.handlers.on_show_all_entries),
+        props.handlers.on_openui_action.clone(),
+        props.handlers.on_link_click.clone(),
     );
     root = root.child(transcript);
 
@@ -171,11 +179,13 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
     root.child(bottom_stack).into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_header(
     detail: Option<&SessionDetail>,
     draft_project_name: Option<&str>,
     new_session_mode: bool,
     diff_open: bool,
+    terminal_open: bool,
     preview_open: bool,
     palette: &BeepPalette,
     handlers: &ChatPaneHandlers,
@@ -250,6 +260,7 @@ fn render_header(
     };
 
     let on_toggle_diff = Rc::clone(&handlers.on_toggle_diff);
+    let on_toggle_terminal = Rc::clone(&handlers.on_toggle_terminal);
     let on_toggle_preview = Rc::clone(&handlers.on_toggle_preview);
 
     let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
@@ -264,6 +275,15 @@ fn render_header(
             on_toggle_diff,
         ));
     }
+
+    right = right.child(render_header_toggle(
+        "chat-header-terminal-btn",
+        "Terminal".to_owned(),
+        terminal_open,
+        false,
+        &palette,
+        on_toggle_terminal,
+    ));
 
     right = right.child(render_header_toggle(
         "chat-header-preview-btn",
@@ -384,6 +404,7 @@ fn render_error_banner(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_transcript_area(
     detail: Option<&SessionDetail>,
     draft_project_name: Option<&str>,
@@ -392,6 +413,8 @@ fn render_transcript_area(
     scroll_handle: &ScrollHandle,
     palette: &BeepPalette,
     on_show_all_entries: ChatAction,
+    on_openui_action: Option<OpenUiActionCallback>,
+    on_link_click: Option<MarkdownLinkCallback>,
 ) -> AnyElement {
     let palette = *palette;
 
@@ -510,7 +533,12 @@ fn render_transcript_area(
     }
 
     for entry in visible_entries {
-        column = column.child(render_chat_entry(entry, &palette));
+        column = column.child(render_chat_entry_interactive(
+            entry,
+            &palette,
+            on_openui_action.clone(),
+            on_link_click.clone(),
+        ));
     }
 
     if matches!(open.load, TranscriptLoad::Loading) {

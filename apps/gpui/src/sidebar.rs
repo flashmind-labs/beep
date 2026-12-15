@@ -24,8 +24,43 @@ pub const SIDEBAR_WIDTH_PX: f32 = 252.0;
 /// Fixed height of every session row capsule.
 pub const SESSION_ROW_HEIGHT_PX: f32 = 34.0;
 
+/// Fixed height of each top-level Calm navigation row (`Home`, `Projects`, `Machines`, `Settings`).
+pub const NAV_ROW_HEIGHT_PX: f32 = 28.0;
+
 /// Fixed height of the bottom mesh/theme status bar.
 pub const STATUS_BAR_HEIGHT_PX: f32 = 28.0;
+
+/// Primary workspace screen displayed in the center column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MainScreen {
+    #[default]
+    Home,
+    Projects,
+    Session,
+    Machines,
+    Settings,
+}
+
+impl MainScreen {
+    /// Sidebar label for top-level Calm navigation rows.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Projects => "Projects",
+            Self::Session => "Session",
+            Self::Machines => "Machines",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+/// Top-level Calm navigation destinations rendered at the top of the sidebar.
+pub const TOP_NAV_SCREENS: [MainScreen; 4] = [
+    MainScreen::Home,
+    MainScreen::Projects,
+    MainScreen::Machines,
+    MainScreen::Settings,
+];
 
 /// A single session entry ordered for sidebar rendering, including subagent indentation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +80,9 @@ pub struct SidebarProjectGroup<'a> {
 /// Callback invoked by parameterless sidebar buttons.
 pub type SidebarAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Callback invoked when switching top-level screens from the sidebar.
+pub type NavigateAction = Rc<dyn Fn(MainScreen, &mut Window, &mut App)>;
+
 /// Callback invoked when a project header is selected.
 pub type ProjectSelectAction = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 
@@ -53,6 +91,7 @@ pub type SessionAction = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
 
 /// Callbacks invoked by interactive sidebar controls.
 pub struct SidebarHandlers {
+    pub on_navigate: NavigateAction,
     pub on_new_session: SidebarAction,
     pub on_select_project: ProjectSelectAction,
     pub on_select_session: SessionAction,
@@ -62,6 +101,7 @@ pub struct SidebarHandlers {
 
 /// Snapshot props needed to render the sidebar for the current frame.
 pub struct SidebarProps<'a> {
+    pub active_screen: MainScreen,
     pub search_input: &'a Entity<InputState>,
     pub search_query: &'a str,
     pub projects: &'a [ProjectSummary],
@@ -224,11 +264,20 @@ pub fn mesh_status_summary(
 pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
     let palette = *props.palette;
     let groups = build_sidebar_groups(props.projects, props.sessions, props.search_query);
+    let attention_count = props
+        .sessions
+        .iter()
+        .filter(|s| matches!(s.status, RowStatus::NeedsYou | RowStatus::Failed))
+        .count();
+    let draft_active = props.active_screen == MainScreen::Session && props.new_session_mode;
 
     let top_bar = render_top_bar(
+        props.active_screen,
+        attention_count,
         props.search_input,
-        props.new_session_mode,
+        draft_active,
         &palette,
+        Rc::clone(&props.handlers.on_navigate),
         Rc::clone(&props.handlers.on_new_session),
     );
 
@@ -259,6 +308,7 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
             list = list.child(render_project_group(
                 group_idx,
                 group,
+                props.active_screen,
                 props.selected_session,
                 props.selected_project,
                 props.new_session_mode,
@@ -300,9 +350,12 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
 }
 
 fn render_top_bar(
+    active_screen: MainScreen,
+    attention_count: usize,
     search_input: &Entity<InputState>,
     new_session_mode: bool,
     palette: &BeepPalette,
+    on_navigate: NavigateAction,
     on_new_session: SidebarAction,
 ) -> AnyElement {
     let palette = *palette;
@@ -354,6 +407,23 @@ fn render_top_bar(
         )
         .child(new_btn);
 
+    let mut nav_list = div().w_full().flex().flex_col().gap(px(2.0));
+    for screen in TOP_NAV_SCREENS {
+        let is_active = active_screen == screen;
+        let badge = if screen == MainScreen::Home && attention_count > 0 {
+            Some(attention_count)
+        } else {
+            None
+        };
+        nav_list = nav_list.child(render_nav_row(
+            screen,
+            is_active,
+            badge,
+            &palette,
+            Rc::clone(&on_navigate),
+        ));
+    }
+
     let search_row = div().w_full().child(
         Input::new(search_input)
             .cleanable(true)
@@ -374,14 +444,70 @@ fn render_top_bar(
         .flex_col()
         .gap(px(8.0))
         .child(header_row)
+        .child(nav_list)
         .child(search_row)
         .into_any_element()
+}
+
+fn render_nav_row(
+    screen: MainScreen,
+    is_active: bool,
+    attention_badge: Option<usize>,
+    palette: &BeepPalette,
+    on_navigate: NavigateAction,
+) -> AnyElement {
+    let palette = *palette;
+    let id = match screen {
+        MainScreen::Home => "sidebar-nav-home",
+        MainScreen::Projects => "sidebar-nav-projects",
+        MainScreen::Machines => "sidebar-nav-machines",
+        MainScreen::Settings => "sidebar-nav-settings",
+        MainScreen::Session => "sidebar-nav-session",
+    };
+
+    let mut row = div()
+        .id(id)
+        .w_full()
+        .h(px(NAV_ROW_HEIGHT_PX))
+        .px(px(8.0))
+        .rounded(px(RADIUS_MD))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .font_family(FONT_SANS)
+        .font_weight(BeepPalette::sidebar_item_weight())
+        .text_size(px(12.5))
+        .text_color(if is_active { palette.fg } else { palette.muted })
+        .on_click(move |_, window, cx| on_navigate(screen, window, cx))
+        .child(div().min_w_0().truncate().child(screen.label()));
+
+    if is_active {
+        row = row.bg(palette.active_pill);
+    } else {
+        row = row.hover(move |s| s.bg(palette.hover).text_color(palette.fg));
+    }
+
+    if let Some(count) = attention_badge {
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .font_family(FONT_MONO)
+                .text_size(px(11.0))
+                .text_color(palette.needs_you)
+                .child(SharedString::from(count.to_string())),
+        );
+    }
+
+    row.into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_project_group(
     group_idx: usize,
     group: SidebarProjectGroup<'_>,
+    active_screen: MainScreen,
     selected_session: Option<(&str, &str)>,
     selected_project: Option<&str>,
     new_session_mode: bool,
@@ -390,7 +516,9 @@ fn render_project_group(
     handlers: &SidebarHandlers,
 ) -> AnyElement {
     let palette = *palette;
-    let is_selected_project = new_session_mode && group.project_id == selected_project;
+    let is_selected_project = active_screen == MainScreen::Session
+        && new_session_mode
+        && group.project_id == selected_project;
     let project_id_owned = group.project_id.map(str::to_owned);
     let on_select_project = Rc::clone(&handlers.on_select_project);
 
@@ -426,7 +554,8 @@ fn render_project_group(
     let mut column = div().w_full().flex().flex_col().gap(px(2.0)).child(header);
 
     for item in group.sessions {
-        let is_active = !new_session_mode
+        let is_active = active_screen == MainScreen::Session
+            && !new_session_mode
             && selected_session == Some((item.row.machine_id.as_str(), item.row.id.as_str()));
         column = column.child(render_session_row(
             item.row,

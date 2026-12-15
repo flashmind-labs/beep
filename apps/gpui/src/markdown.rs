@@ -1,4 +1,8 @@
-//! Transcript message rendering with native GPUI Markdown and compact tool steps.
+//! Transcript message rendering with native GPUI Markdown, native OpenUI blocks,
+//! and compact collapsible tool steps.
+
+use std::rc::Rc;
+use std::sync::Arc;
 
 use beep_app::state::ToolStep;
 use beep_app::{ChatEntry, ChatEntryKind};
@@ -10,17 +14,174 @@ use gpui_kit::{
     Styled as _, Window, div, px, rems,
 };
 
+use crate::openui_view::{OpenUiActionCallback, OpenUiDoc, parse_openui_block, render_openui_doc};
 use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_LG, RADIUS_MD, RADIUS_SM};
+
+/// Optional callback invoked when a Markdown hyperlink is clicked inside an assistant turn.
+pub type MarkdownLinkCallback = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
+
+/// Contiguous segment of an assistant message: standard Markdown prose/code or a validated
+/// declarative [`OpenUiDoc`] parsed from a fenced ```` ```openui ```` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssistantMarkdownSegment {
+    Markdown(String),
+    OpenUi(OpenUiDoc),
+}
+
+enum ActiveFence<'a> {
+    Other {
+        ch: char,
+        len: usize,
+    },
+    OpenUi {
+        ch: char,
+        len: usize,
+        raw_lines: Vec<&'a str>,
+        body_lines: Vec<&'a str>,
+    },
+}
+
+/// Splits assistant Markdown around top-level ```` ```openui ```` fenced blocks.
+///
+/// Valid `openui` blocks produce [`AssistantMarkdownSegment::OpenUi`]; malformed or unclosed
+/// `openui` blocks fall back gracefully into [`AssistantMarkdownSegment::Markdown`] so
+/// `TextView::markdown` renders the raw code block without losing output.
+pub fn split_assistant_markdown(markdown: &str) -> Vec<AssistantMarkdownSegment> {
+    if markdown.trim().is_empty() {
+        return Vec::new();
+    }
+
+    let mut segments = Vec::new();
+    let mut prose_lines: Vec<&str> = Vec::new();
+    let mut active_fence: Option<ActiveFence<'_>> = None;
+
+    for line in markdown.lines() {
+        match active_fence.take() {
+            None => {
+                if let Some((ch, len, rest)) = parse_fence_line(line)
+                    && !(ch == '`' && rest.contains('`'))
+                {
+                    let lang = rest.split_whitespace().next().unwrap_or("");
+                    if lang.eq_ignore_ascii_case("openui") {
+                        active_fence = Some(ActiveFence::OpenUi {
+                            ch,
+                            len,
+                            raw_lines: vec![line],
+                            body_lines: Vec::new(),
+                        });
+                        continue;
+                    }
+                    prose_lines.push(line);
+                    active_fence = Some(ActiveFence::Other { ch, len });
+                    continue;
+                }
+                prose_lines.push(line);
+            }
+            Some(ActiveFence::Other { ch, len }) => {
+                prose_lines.push(line);
+                let closes = parse_fence_line(line)
+                    .is_some_and(|(c, l, rest)| c == ch && l >= len && rest.trim().is_empty());
+                if !closes {
+                    active_fence = Some(ActiveFence::Other { ch, len });
+                }
+            }
+            Some(ActiveFence::OpenUi {
+                ch,
+                len,
+                mut raw_lines,
+                mut body_lines,
+            }) => {
+                let closes = parse_fence_line(line)
+                    .is_some_and(|(c, l, rest)| c == ch && l >= len && rest.trim().is_empty());
+                if closes {
+                    raw_lines.push(line);
+                    let inner = body_lines.join("\n");
+                    match parse_openui_block(&inner) {
+                        Ok(doc) => {
+                            flush_prose_segment(&mut prose_lines, &mut segments);
+                            segments.push(AssistantMarkdownSegment::OpenUi(doc));
+                        }
+                        Err(_) => {
+                            prose_lines.extend(raw_lines);
+                        }
+                    }
+                } else {
+                    raw_lines.push(line);
+                    body_lines.push(line);
+                    active_fence = Some(ActiveFence::OpenUi {
+                        ch,
+                        len,
+                        raw_lines,
+                        body_lines,
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some(ActiveFence::OpenUi { raw_lines, .. }) = active_fence {
+        prose_lines.extend(raw_lines);
+    }
+    flush_prose_segment(&mut prose_lines, &mut segments);
+
+    segments
+}
+
+fn parse_fence_line(line: &str) -> Option<(char, usize, &str)> {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let first = trimmed.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&c| c == first).count();
+    if count < 3 {
+        return None;
+    }
+    Some((first, count, &trimmed[count..]))
+}
+
+fn flush_prose_segment(prose_lines: &mut Vec<&str>, segments: &mut Vec<AssistantMarkdownSegment>) {
+    if prose_lines.is_empty() {
+        return;
+    }
+    let joined = prose_lines.join("\n");
+    prose_lines.clear();
+    if !joined.trim().is_empty() {
+        segments.push(AssistantMarkdownSegment::Markdown(joined));
+    }
+}
 
 /// Renders a single transcript entry according to its kind.
 pub fn render_chat_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
+    render_chat_entry_interactive(entry, palette, None, None)
+}
+
+/// Renders a transcript entry with optional interactive callbacks for native OpenUI action buttons
+/// and Markdown hyperlinks.
+pub fn render_chat_entry_interactive(
+    entry: &ChatEntry,
+    palette: &BeepPalette,
+    on_openui_action: Option<OpenUiActionCallback>,
+    on_link_click: Option<MarkdownLinkCallback>,
+) -> AnyElement {
     match &entry.kind {
         ChatEntryKind::User => render_user_entry(entry, palette),
         ChatEntryKind::Assistant {
             agent,
             model,
             tools,
-        } => render_assistant_entry(entry, agent, model.as_deref(), tools, palette),
+        } => render_assistant_entry(
+            entry,
+            agent,
+            model.as_deref(),
+            tools,
+            palette,
+            on_openui_action,
+            on_link_click,
+        ),
         ChatEntryKind::SystemNote => render_system_note(entry, palette),
         ChatEntryKind::Error => render_error_entry(entry, palette),
     }
@@ -95,12 +256,15 @@ fn render_user_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_assistant_entry(
     entry: &ChatEntry,
     agent: &str,
     model: Option<&str>,
     tools: &[ToolStep],
     palette: &BeepPalette,
+    on_openui_action: Option<OpenUiActionCallback>,
+    on_link_click: Option<MarkdownLinkCallback>,
 ) -> AnyElement {
     let mut meta_left = div().flex().items_center().gap(px(6.0)).min_w_0().child(
         div()
@@ -152,17 +316,40 @@ fn render_assistant_entry(
         });
     }
 
-    if !entry.markdown.trim().is_empty() {
-        let md_id = ElementId::Name(SharedString::from(format!("chat-md-{}", entry.id)));
-        let view = TextView::markdown(md_id, entry.markdown.clone())
-            .selectable(true)
-            .style(beep_markdown_style(palette))
-            .w_full()
-            .font_family(FONT_SANS)
-            .text_size(px(14.5))
-            .line_height(px(22.0))
-            .text_color(palette.fg);
-        root = root.child(view);
+    let segments = split_assistant_markdown(&entry.markdown);
+    if !segments.is_empty() {
+        let openui_cb: OpenUiActionCallback = on_openui_action.unwrap_or_else(|| {
+            Rc::new(|_: crate::openui_view::OpenUiAction, _: &mut Window, _: &mut App| {})
+        });
+
+        for (seg_idx, segment) in segments.into_iter().enumerate() {
+            match segment {
+                AssistantMarkdownSegment::Markdown(md_text) => {
+                    let md_id = ElementId::Name(SharedString::from(format!(
+                        "chat-md-{}-{seg_idx}",
+                        entry.id
+                    )));
+                    let mut view = TextView::markdown(md_id, md_text)
+                        .selectable(true)
+                        .style(beep_markdown_style(palette))
+                        .w_full()
+                        .font_family(FONT_SANS)
+                        .text_size(px(14.5))
+                        .line_height(px(22.0))
+                        .text_color(palette.fg);
+
+                    if let Some(link_cb) = on_link_click.clone() {
+                        view = view.on_link_click(move |url, _event, window, cx| {
+                            link_cb(url.as_ref(), window, cx);
+                        });
+                    }
+                    root = root.child(view);
+                }
+                AssistantMarkdownSegment::OpenUi(doc) => {
+                    root = root.child(render_openui_doc(&doc, palette, Rc::clone(&openui_cb)));
+                }
+            }
+        }
     }
 
     root.into_any_element()
@@ -401,7 +588,7 @@ fn tool_group_summary(steps: &[ToolStep]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::tool_group_summary;
+    use super::{AssistantMarkdownSegment, split_assistant_markdown, tool_group_summary};
     use beep_app::state::ToolStep;
 
     #[test]
@@ -432,5 +619,33 @@ mod tests {
             failed: false,
         }];
         assert_eq!(tool_group_summary(&running), "1 steps: Search repo");
+    }
+
+    #[test]
+    fn splits_valid_openui_fences_and_falls_back_cleanly_on_invalid_blocks() {
+        let valid = "Build report:\n```openui\nroot = Callout(\"All checks green\", \"ok\")\n```\nReady to merge.";
+        let segments = split_assistant_markdown(valid);
+        assert_eq!(segments.len(), 3);
+        assert!(
+            matches!(&segments[0], AssistantMarkdownSegment::Markdown(s) if s == "Build report:")
+        );
+        assert!(matches!(&segments[1], AssistantMarkdownSegment::OpenUi(_)));
+        assert!(
+            matches!(&segments[2], AssistantMarkdownSegment::Markdown(s) if s == "Ready to merge.")
+        );
+
+        let malformed = "Intro\n```openui\n{{{not valid openui\n```\nOutro";
+        let fallback = split_assistant_markdown(malformed);
+        assert_eq!(fallback.len(), 1);
+        assert!(matches!(
+            &fallback[0],
+            AssistantMarkdownSegment::Markdown(s) if s.contains("```openui") && s.contains("Outro")
+        ));
+
+        let nested_in_four_backticks =
+            "````markdown\n```openui\nroot = Callout(\"Example\", \"ok\")\n```\n````";
+        let nested = split_assistant_markdown(nested_in_four_backticks);
+        assert_eq!(nested.len(), 1);
+        assert!(matches!(&nested[0], AssistantMarkdownSegment::Markdown(_)));
     }
 }
