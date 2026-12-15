@@ -8,6 +8,12 @@ export const INSTALL = "curl -fsSL https://releases.flashmind.com/beep/node/inst
 /// The same in PowerShell.
 export const INSTALL_WINDOWS = "irm https://releases.flashmind.com/beep/node/install.ps1 | iex";
 
+/// The command that puts beep-companion on a machine.
+export const INSTALL_COMPANION = "curl -fsSL https://releases.flashmind.com/beep/companion/install.sh | sh";
+
+/// The same in PowerShell.
+export const INSTALL_COMPANION_WINDOWS = "irm https://releases.flashmind.com/beep/companion/install.ps1 | iex";
+
 /// Where a new machine looks for projects unless told otherwise.
 export const HOME_SEARCH = "~/";
 

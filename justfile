@@ -62,7 +62,7 @@ server-release version:
     git push origin "server-v{{version}}"
 
 # Bump selected apps, commit together and publish main plus their release tags.
-# Examples: just patch desktop; just patch desktop beep-node android ios; just patch all.
+# Examples: just patch desktop; just patch desktop beep-node beep-companion android ios; just patch all.
 # Add --dry-run to fetch and check versions without creating a release.
 [positional-arguments]
 patch +apps:

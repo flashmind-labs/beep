@@ -76,6 +76,7 @@ class App:
 APPS = (
     App("desktop", "desktop", "apps/desktop/src-tauri/Cargo.toml", "beep-desktop"),
     App("beep-node", "node", "crates/node/Cargo.toml", "beep-node"),
+    App("beep-companion", "companion", "crates/sdk/Cargo.toml", "beep-sdk"),
     App("android", "android", "apps/desktop/src-tauri/tauri.android.conf.json"),
     App("ios", "ios", "apps/desktop/src-tauri/tauri.ios.conf.json"),
 )
@@ -107,14 +108,15 @@ def ancestor(root: Path, before: str, after: str) -> bool:
 
 
 def select(names: list[str]) -> list[App]:
-    names = ["beep-node" if name == "node" else name for name in names]
+    aliases = {"node": "beep-node", "companion": "beep-companion"}
+    names = [aliases.get(name, name) for name in names]
 
     if names == ["all"]:
         return list(APPS)
     if not names or len(set(names)) != len(names):
         raise ValueError("Select at least one app, with no duplicates")
     if set(names) - {app.name for app in APPS}:
-        raise ValueError("Apps: desktop, beep-node (or node), android, ios; use all for every app")
+        raise ValueError("Apps: desktop, beep-node (or node), beep-companion (or companion), android, ios; use all for every app")
 
     return [app for app in APPS if app.name in names]
 

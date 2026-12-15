@@ -194,7 +194,7 @@ can differ from the browser baseline.
 ## Changelog and releases
 
 - For every user-visible change, add one file per affected app under
-  `changelogs/unreleased/<app>/` (`desktop`, `node`, `android`, `ios` or
+  `changelogs/unreleased/<app>/` (`desktop`, `node`, `companion`, `android`, `ios` or
   `server`). Name it after the issue or branch. Use `### Added`, `### Changed`,
   `### Fixed`, `### Security` or `### Performance` with bullets from the
   user's point of view. Name the platform. Leave other entries and published
@@ -206,7 +206,7 @@ can differ from the browser baseline.
 - Freeze the pending notes before publishing. For a manual freeze, use
   `python3 scripts/changelog.py freeze <version> --path changelogs/<app>.md`.
   Release pages and the desktop updater feed use those notes.
-- Desktop and node tags trigger signed builds and uploads. `android-v*` and
+- Desktop, node and companion tags trigger builds and uploads. `android-v*` and
   `ios-v*` upload to Play and TestFlight. Phone versions live in
   `apps/desktop/src-tauri/tauri.android.conf.json` and
   `apps/desktop/src-tauri/tauri.ios.conf.json`. Keep 0.x Android releases

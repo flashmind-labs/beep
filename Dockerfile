@@ -20,10 +20,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo build --release --package beep-server --bin beep-server \
     && cp target/release/beep-server /usr/local/bin/
 
-# The static beep-node release binaries for Linux, cross-built with zig:
-# `docker build --target node-dist --output type=local,dest=<dir> .` writes
-# <dir>/<target>/beep-node. The node workflow runs it.
-FROM rust:1.99-slim-trixie AS node-dist-build
+# Shared Linux musl cross-builder (x86_64 and aarch64) with zig.
+FROM rust:1.99-slim-trixie AS linux-musl-builder
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3-pip \
     && rm -rf /var/lib/apt/lists/* \
@@ -31,6 +29,11 @@ RUN apt-get update \
     && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 WORKDIR /src
 COPY . .
+
+# The static beep-node release binaries for Linux, cross-built with zig:
+# `docker build --target node-dist --output type=local,dest=<dir> .` writes
+# <dir>/<target>/beep-node. The node workflow runs it.
+FROM linux-musl-builder AS node-dist-build
 ARG BEEP_SERVER_URL
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
@@ -41,10 +44,21 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
         && cp "target/$target/release/beep-node" "/dist/$target/" || exit 1; \
     done
 
-# The Windows build, cross-compiled with cargo-xwin against the MSVC CRT it
-# downloads. `--target node-dist-windows` writes
-# <dir>/x86_64-pc-windows-msvc/beep-node.exe.
-FROM rust:1.99-slim-trixie AS node-dist-windows-build
+# The static beep-companion release binaries for Linux, cross-built with zig:
+# `docker build --target companion-dist --output type=local,dest=<dir> .` writes
+# <dir>/<target>/beep-companion. The companion workflow runs it.
+FROM linux-musl-builder AS companion-dist-build
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do \
+        cargo zigbuild --release --locked --package beep-sdk --bin beep-companion --target "$target" \
+        && mkdir -p "/dist/$target" \
+        && cp "target/$target/release/beep-companion" "/dist/$target/" || exit 1; \
+    done
+
+# Shared Windows MSVC cross-builder with cargo-xwin.
+FROM rust:1.99-slim-trixie AS windows-msvc-builder
 RUN apt-get update \
     && apt-get install -y --no-install-recommends clang lld llvm python3-pip \
     && rm -rf /var/lib/apt/lists/* \
@@ -52,6 +66,11 @@ RUN apt-get update \
     && rustup target add x86_64-pc-windows-msvc
 WORKDIR /src
 COPY . .
+
+# The Windows beep-node build, cross-compiled with cargo-xwin against the MSVC CRT it
+# downloads. `--target node-dist-windows` writes
+# <dir>/x86_64-pc-windows-msvc/beep-node.exe.
+FROM windows-msvc-builder AS node-dist-windows-build
 ARG BEEP_SERVER_URL
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
@@ -61,11 +80,29 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && mkdir -p /dist/x86_64-pc-windows-msvc \
     && cp target/x86_64-pc-windows-msvc/release/beep-node.exe /dist/x86_64-pc-windows-msvc/
 
+# The Windows beep-companion build, cross-compiled with cargo-xwin.
+# `--target companion-dist-windows` writes
+# <dir>/x86_64-pc-windows-msvc/beep-companion.exe.
+FROM windows-msvc-builder AS companion-dist-windows-build
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    --mount=type=cache,target=/root/.cache/cargo-xwin,sharing=locked \
+    cargo xwin build --release --locked --package beep-sdk --bin beep-companion --target x86_64-pc-windows-msvc \
+    && mkdir -p /dist/x86_64-pc-windows-msvc \
+    && cp target/x86_64-pc-windows-msvc/release/beep-companion.exe /dist/x86_64-pc-windows-msvc/
+
 FROM scratch AS node-dist
 COPY --from=node-dist-build /dist /
 
 FROM scratch AS node-dist-windows
 COPY --from=node-dist-windows-build /dist /
+
+FROM scratch AS companion-dist
+COPY --from=companion-dist-build /dist /
+
+FROM scratch AS companion-dist-windows
+COPY --from=companion-dist-windows-build /dist /
 
 # The beep-node container image: the static binary, git, a shell, CA
 # certificates and curl (the node fetches gh and its tools with it), running as uid 1000 with its state in /data. Its files are
