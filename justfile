@@ -31,29 +31,21 @@ android-native-ffi:
 build-server:
     cargo build --package beep-server
 
-# Run the desktop app from source: an unsigned debug build with the installed
-# Beep's data and mesh, so quit Beep first. `just run apart` starts Beep Dev
-# instead, with its own data and an unpaired key, next to an installed Beep.
-# The window only loads tauri://localhost, so dev serves the built bundle
-# instead of a dev server; press Cmd+R after a frontend change.
+# Run the native GPUI desktop app from source (`just run apart` uses dev data, `just run preview` uses offline preview data)
 run mode="shared":
-    cd apps/desktop && npm install --silent && npm run build
-    cd apps/desktop/src-tauri && cargo tauri dev --runner ../../../scripts/cargo-plain.sh --no-dev-server {{ if mode == "apart" { "--config tauri.dev.conf.json" } else { "" } }}
+    cargo run -p beep-gpui -- {{ if mode == "apart" { "--apart" } else if mode == "preview" { "--preview" } else { "" } }}
 
-# Run the desktop as an optimized release build that keeps its symbols and
-# line numbers, so `sample` and Instruments name functions. Same modes as `run`.
+# Run the native GPUI desktop app as an optimized release build keeping symbols and line numbers for profiling
 run-release mode="shared":
-    cd apps/desktop && npm install --silent && npm run build
-    cd apps/desktop/src-tauri && CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo tauri dev --runner ../../../scripts/cargo-plain.sh --release --no-dev-server {{ if mode == "apart" { "--config tauri.dev.conf.json" } else { "" } }}
+    CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo run -p beep-gpui --release -- {{ if mode == "apart" { "--apart" } else if mode == "preview" { "--preview" } else { "" } }}
 
-# Build the desktop DMG.
+# Build the macOS desktop app bundle and DMG
 desktop-build:
-    cd apps/desktop && npm ci --silent
-    cd apps/desktop/src-tauri && PATH="/usr/bin:$PATH" cargo tauri build --bundles app
+    cargo build -p beep-gpui --release
+    bash scripts/bundle-macos-app.sh "${CARGO_TARGET_DIR:-target}/release/beep-gpui" "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Beep.app"
     bash scripts/package-macos-dmg.sh "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Beep.app" target/beep-macos.dmg
 
-# Build the desktop DMG signed with a Developer ID from the keychain, with
-# the native updater as the release workflow builds it.
+# Build the desktop DMG signed with a Developer ID from the keychain, with the native updater
 desktop-build-signed:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -65,10 +57,10 @@ desktop-build-signed:
 
     bash scripts/download-sparkle.sh
     bash scripts/sign-sparkle.sh
-    (cd apps/desktop && npm ci --silent)
-    (cd apps/desktop/src-tauri && PATH="/usr/bin:$PATH" cargo tauri build --bundles app --features sparkle --config tauri.sparkle.conf.json)
+    cargo build -p beep-gpui --release
 
     app="${CARGO_TARGET_DIR:-target}/release/bundle/macos/Beep.app"
+    bash scripts/bundle-macos-app.sh --sparkle "${CARGO_TARGET_DIR:-target}/release/beep-gpui" "$app"
     codesign --verify --deep --strict "$app"
     bash scripts/package-macos-dmg.sh "$app" target/beep-macos.dmg
 
@@ -118,95 +110,42 @@ deps base="origin/main":
     python3 scripts/depgraph diff "$dir" .
     python3 scripts/depgraph timers . --check --base "$dir"
 
-# Format, lint and test the desktop app
+# Format, lint and test the desktop and mobile core crates
 desktop-check:
-    cd apps/desktop && npm ci --silent && npm run build && npm run check
-    cd apps/desktop/src-tauri && cargo fmt -p beep-desktop --check && cargo clippy -p beep-desktop --all-targets -- -D warnings && cargo test -p beep-desktop
-    just desktop-smoke
+    cargo fmt -p beep-app -p beep-gpui -p beep-mobile-ffi --check
+    cargo clippy -p beep-app -p beep-gpui -p beep-mobile-ffi --all-targets --no-deps -- -D warnings
+    cargo test -p beep-app -p beep-mobile-ffi
 
-# Start the debug desktop app under a virtual display with scratch data and check setup finishes
+# Run the headless native GPUI desktop startup and rendering smoke check
 desktop-smoke:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if ! command -v xvfb-run >/dev/null; then
-        echo "desktop-smoke: xvfb-run not found, skipping"
-        exit 0
-    fi
-    cargo build -p beep-desktop
-    bin="${CARGO_TARGET_DIR:-target}/debug/beep-desktop"
-    mkdir -p "$HOME/.cache/tmp"
-    scratch=$(mktemp -d -p "$HOME/.cache/tmp" desktop-smoke.XXXX)
-    err="$scratch/stderr.log"
-    # The app logs to a file under the state folder, not to stderr.
-    logs="$scratch/state/beep/logs"
-    show() { cat "$logs"/* 2>/dev/null; }
-    pid=
-    runner=
-    cleanup() {
-        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            kill -TERM "$pid" 2>/dev/null || true
-            for _ in $(seq 10); do
-                kill -0 "$pid" 2>/dev/null || break
-                sleep 1
-            done
-            kill -KILL "$pid" 2>/dev/null || true
-        fi
-        wait "$runner" 2>/dev/null || true
-        rm -rf "$scratch"
-    }
-    trap cleanup EXIT
-    mkdir -p "$scratch/home" "$scratch/data" "$scratch/config" "$scratch/cache" "$scratch/state"
-    mkdir -m 700 "$scratch/run"
-    # Scratch dirs and a private session bus keep the run off the real data and desktop.
-    env \
-        HOME="$scratch/home" XDG_DATA_HOME="$scratch/data" XDG_CONFIG_HOME="$scratch/config" \
-        XDG_CACHE_HOME="$scratch/cache" XDG_STATE_HOME="$scratch/state" \
-        XDG_RUNTIME_DIR="$scratch/run" TMPDIR="$scratch" \
-        WEBKIT_DISABLE_COMPOSITING_MODE=1 \
-        xvfb-run -a dbus-run-session -- sh -c 'echo $$ > "$1"; exec "$2"' sh "$scratch/app.pid" "$bin" 2>"$err" &
-    runner=$!
-    until [ -s "$scratch/app.pid" ]; do
-        kill -0 "$runner" 2>/dev/null || break
-        sleep 1
-    done
-    pid=$(cat "$scratch/app.pid" 2>/dev/null || true)
-    for _ in $(seq 60); do
-        if show | grep -q 'startup: setup done'; then
-            echo "desktop-smoke: setup done"
-            exit 0
-        fi
-        if ! kill -0 "$runner" 2>/dev/null; then
-            echo "desktop-smoke: app exited before setup finished" >&2
-            { tail -n 20 "$err"; show | tail -n 40; } >&2
-            exit 1
-        fi
-        sleep 1
-    done
-    echo "desktop-smoke: timed out waiting for setup" >&2
-    { tail -n 20 "$err"; show | tail -n 40; } >&2
-    exit 1
+    cargo run -p beep-gpui -- --bench
 
-# Build the phone app (the desktop app built for iOS) for the simulator
+# Build beep-mobile-ffi, generate the Xcode project, and compile the native SwiftUI iOS app for simulator
 ios-build:
-    rustup component add llvm-tools
-    bash scripts/tauri-init.sh ios
-    cd apps/desktop && npm ci --silent && npm run tauri -- ios build -v --debug --target aarch64-sim
+    bash scripts/ios-ffi.sh
+    cd apps/ios && xcodegen generate
+    xcodebuild -project apps/ios/Beep.xcodeproj -scheme Beep -configuration Debug -sdk iphonesimulator -derivedDataPath target/ios-sim CODE_SIGNING_ALLOWED=NO build
 
-# Build, install and launch the phone app on the iPhone 17 simulator
-ios-sim-run:
-    bash scripts/tauri-ios.sh --sim "iPhone 17"
+# Build, install and launch the native iOS app on an iOS simulator
+ios-sim-run sim="iPhone 16":
+    just ios-build
+    xcrun simctl boot "{{sim}}" 2>/dev/null || true
+    xcrun simctl install "{{sim}}" target/ios-sim/Build/Products/Debug-iphonesimulator/Beep.app
+    xcrun simctl launch "{{sim}}" com.flashmind.beep
 
-# Build a release .ipa of the phone app, to install later with ios-install
+# Archive the native iOS app for device installation
 ios-ipa:
-    bash scripts/tauri-ios.sh --ipa
+    bash scripts/ios-ffi.sh
+    cd apps/ios && xcodegen generate
+    xcodebuild -project apps/ios/Beep.xcodeproj -scheme Beep -configuration Release -sdk iphoneos -archivePath target/ios/Beep.xcarchive archive
 
-# Install the last built .ipa on a connected iPhone and open it. Optional device name.
+# Install the last built iOS app archive on a connected iPhone and open it. Optional device name.
 [positional-arguments]
 ios-install device="":
     #!/usr/bin/env bash
     set -euo pipefail
-    ipa=$(ls -t apps/desktop/src-tauri/gen/apple/build/arm64/*.ipa 2>/dev/null | head -1)
-    [[ -n $ipa ]] || { echo "No .ipa yet: run just ios-ipa" >&2; exit 1; }
+    app="target/ios/Beep.xcarchive/Products/Applications/Beep.app"
+    [[ -d $app ]] || { echo "No iOS archive yet: run just ios-ipa" >&2; exit 1; }
     device="$1"
     if [[ -z $device ]]; then
         list=$(mktemp)
@@ -215,40 +154,25 @@ ios-install device="":
         rm -f "$list"
     fi
     [[ -n $device ]] || { echo "Connect and unlock an iPhone, or pass its name" >&2; exit 1; }
-    xcrun devicectl device install app --device "$device" "$ipa"
+    xcrun devicectl device install app --device "$device" "$app"
     xcrun devicectl device process launch --device "$device" com.flashmind.beep
 
-# Build, install and launch the phone app on a connected iPhone. Optional device name.
+# Build, install and launch the native iOS app on a connected iPhone. Optional device name.
 [positional-arguments]
 ios-run device="":
     just ios-ipa
     just ios-install "$1"
 
-# Build the phone app's release APK for arm64, signed with the SDK's debug key for adb installs
+# Build beep-mobile-ffi JNI libraries and assemble the native Jetpack Compose debug APK
 android-build:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    bash scripts/tauri-init.sh android
-    cd apps/desktop
-    npm ci --silent
-    # Disable rustc-wrapper (kache) so tauri/wry build scripts write TauriActivity.kt and proguard-tauri.pro.
-    CARGO_BUILD_RUSTC_WRAPPER="" npm run tauri -- android build --apk --target aarch64
-    # Tauri leaves release APKs unsigned; adb installs need a signature, so use the SDK's debug key.
-    store=~/.android/debug.keystore
-    [ -f "$store" ] || keytool -genkeypair -keystore "$store" -alias androiddebugkey -storepass android -keypass android \
-        -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug" > /dev/null
-    sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:?set ANDROID_HOME}}
-    apksigner=$(ls "$sdk"/build-tools/*/apksigner | sort -V | tail -1)
-    out=src-tauri/gen/android/app/build/outputs/apk
-    apk=$(find "$out" -name '*release-unsigned.apk' | head -1)
-    "$apksigner" sign --ks "$store" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
-        --out "$out/beep-android.apk" "$apk"
-    echo "adb install -r apps/desktop/$out/beep-android.apk"
+    bash scripts/android-ffi.sh
+    cd apps/android && ./gradlew assembleDebug
 
-# Build, install and launch the phone app on a connected Android device or emulator
+# Build, install and launch the native Android app on a connected Android device or emulator
 android-run:
-    bash scripts/tauri-init.sh android
-    cd apps/desktop && npm ci --silent && npm run tauri -- android run -v
+    just android-build
+    adb install -r apps/android/app/build/outputs/apk/debug/app-debug.apk
+    adb shell am start -n com.flashmind.beep/.MainActivity
 
 # Restart the server (kill old, start new)
 restart-server:

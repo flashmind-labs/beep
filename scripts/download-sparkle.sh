@@ -5,7 +5,7 @@ set -euo pipefail
 version=2.9.6
 sha256=52bf9e88cdd972fc0c81501377a880e90d47031bd8ca5462488f843e2609e192
 root="$(cd "$(dirname "$0")/.." && pwd)"
-destination="$root/apps/desktop/src-tauri/sparkle"
+destination="$root/target/sparkle"
 marker="$destination/sparkle-bin/.archive-sha256"
 
 if [[ -d "$destination/Sparkle.framework" && -x "$destination/sparkle-bin/sign_update" && -f "$marker" ]]; then

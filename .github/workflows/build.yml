@@ -1,16 +1,57 @@
 name: build
 
 on:
+  pull_request:
   push:
+    branches: ["main"]
     tags: ["server-v*"]
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
-  image:
+  check:
     runs-on: boat-large
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux GUI dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake g++ pkg-config libayatana-appindicator3-dev libdbus-1-dev \
+            libfontconfig1-dev libgtk-3-dev libssl-dev libvulkan-dev \
+            libwayland-dev libwebkit2gtk-4.1-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb1-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt,clippy
+
+      - name: Check scripts, timers, and changelogs
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts/tests
+          python3 scripts/changelog.py check
+          python3 scripts/depgraph timers . --check
+
+      - name: Check native desktop and mobile core crates
+        run: |
+          set -euo pipefail
+          cargo fmt -p beep-app -p beep-gpui -p beep-mobile-ffi --check
+          cargo clippy -p beep-app -p beep-gpui -p beep-mobile-ffi --all-targets --no-deps -- -D warnings
+          cargo test -p beep-app -p beep-mobile-ffi
+          cargo run -p beep-gpui -- --bench
+
+  image:
+    if: startsWith(github.ref, 'refs/tags/server-v')
+    needs: [check]
+    runs-on: boat-large
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4

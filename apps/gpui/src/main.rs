@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use beep_app::events::{FnSink, SharedSink};
-use beep_app::{AppController, AppEvent, AppPaths};
+use beep_app::state::StartSessionRequest;
+use beep_app::{AppController, AppEvent, AppPaths, ControllerHandle};
+use beep_gpui::bar_window::{QuickBar, QuickBarEvent, quick_bar_window_options};
 use beep_gpui::bench;
 use beep_gpui::platform::{
     APART_APP_ID, AUTOSTART_ARG, DEFAULT_APP_ID, HotkeyManager, SavedWindowBounds, TrayAction,
@@ -21,6 +23,14 @@ use gpui_kit::{
 use tokio::sync::mpsc;
 
 type LiveWindowSlot = Rc<RefCell<Option<(AnyWindowHandle, Entity<BeepWorkspace>)>>>;
+
+#[derive(Default)]
+struct QuickBarState {
+    handle: Option<AnyWindowHandle>,
+    opening: bool,
+}
+
+type QuickBarSlot = Rc<RefCell<QuickBarState>>;
 
 #[derive(Debug, Default)]
 struct CliFlags {
@@ -51,22 +61,23 @@ fn init_tracing() {
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
+fn activate_main_window(live_slot: &LiveWindowSlot, cx: &mut App) {
+    cx.activate(true);
+    if let Some((window_handle, _)) = live_slot.borrow().as_ref().cloned() {
+        let _ = window_handle.update(cx, |_, window, _| {
+            window.activate_window();
+        });
+    }
+}
+
 fn handle_tray_action(action: TrayAction, live_slot: &LiveWindowSlot, cx: &mut App) {
     match action {
         TrayAction::Open => {
-            cx.activate(true);
-            if let Some((window_handle, _)) = live_slot.borrow().as_ref().cloned() {
-                let _ = window_handle.update(cx, |_, window, _| {
-                    window.activate_window();
-                });
-            }
+            activate_main_window(live_slot, cx);
         }
         TrayAction::NewSession => {
-            cx.activate(true);
-            if let Some((window_handle, workspace)) = live_slot.borrow().as_ref().cloned() {
-                let _ = window_handle.update(cx, |_, window, _| {
-                    window.activate_window();
-                });
+            activate_main_window(live_slot, cx);
+            if let Some((_, workspace)) = live_slot.borrow().as_ref().cloned() {
                 workspace.update(cx, |ws, cx| {
                     ws.enter_new_session_mode(None, cx);
                 });
@@ -78,7 +89,144 @@ fn handle_tray_action(action: TrayAction, live_slot: &LiveWindowSlot, cx: &mut A
     }
 }
 
+fn handle_quick_bar_event(
+    event: QuickBarEvent,
+    bar_handle: AnyWindowHandle,
+    controller: &ControllerHandle,
+    live_slot: &LiveWindowSlot,
+    bar_slot: &QuickBarSlot,
+    cx: &mut App,
+) {
+    {
+        let mut state = bar_slot.borrow_mut();
+        if state.handle == Some(bar_handle) {
+            state.handle = None;
+        }
+        state.opening = false;
+    }
+
+    match event {
+        QuickBarEvent::OpenSession {
+            machine_id,
+            session_id,
+        } => {
+            activate_main_window(live_slot, cx);
+            if let Some((_, workspace)) = live_slot.borrow().as_ref().cloned() {
+                workspace.update(cx, |ws, cx| {
+                    ws.select_session(machine_id, session_id, cx);
+                });
+            } else {
+                controller.select_session(machine_id, session_id);
+            }
+        }
+        QuickBarEvent::StartPrompt(prompt) => {
+            activate_main_window(live_slot, cx);
+            if let Some((_, workspace)) = live_slot.borrow().as_ref().cloned() {
+                workspace.update(cx, |ws, cx| {
+                    ws.start_prompt_from_quick_bar(prompt, cx);
+                });
+            } else {
+                let project_id = controller.projects().into_iter().next().map(|p| p.id);
+                controller.start_session(StartSessionRequest {
+                    machine_id: String::new(),
+                    project_id,
+                    cwd: None,
+                    agent: "claude".to_owned(),
+                    model: None,
+                    prompt,
+                });
+            }
+        }
+        QuickBarEvent::OpenMainWindow => {
+            activate_main_window(live_slot, cx);
+        }
+        QuickBarEvent::Dismiss => {}
+    }
+
+    cx.spawn(async move |cx| {
+        cx.update(|cx| {
+            let _ = bar_handle.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+        });
+    })
+    .detach();
+}
+
+fn toggle_quick_bar(
+    controller: &ControllerHandle,
+    live_slot: &LiveWindowSlot,
+    bar_slot: &QuickBarSlot,
+    cx: &mut App,
+) {
+    let existing = bar_slot.borrow().handle;
+    if let Some(bar_handle) = existing {
+        if bar_handle
+            .update(cx, |_, window, _| {
+                window.remove_window();
+            })
+            .is_ok()
+        {
+            let mut state = bar_slot.borrow_mut();
+            state.handle = None;
+            state.opening = false;
+            return;
+        }
+        bar_slot.borrow_mut().handle = None;
+    }
+
+    if bar_slot.borrow().opening {
+        return;
+    }
+    bar_slot.borrow_mut().opening = true;
+
+    let sessions = controller.sessions();
+    let options = quick_bar_window_options(cx);
+    let controller_for_bar = controller.clone();
+    let live_for_bar = Rc::clone(live_slot);
+    let bar_slot_for_build = Rc::clone(bar_slot);
+
+    cx.activate(true);
+    let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
+        let bar_handle = window.window_handle();
+        {
+            let mut state = bar_slot_for_build.borrow_mut();
+            state.handle = Some(bar_handle);
+            state.opening = false;
+        }
+
+        let bar = cx.new(|cx| QuickBar::new(sessions, window, cx));
+        let bar_slot_for_events = Rc::clone(&bar_slot_for_build);
+        cx.subscribe(&bar, move |_bar, event: &QuickBarEvent, cx| {
+            handle_quick_bar_event(
+                event.clone(),
+                bar_handle,
+                &controller_for_bar,
+                &live_for_bar,
+                &bar_slot_for_events,
+                cx,
+            );
+        })
+        .detach();
+
+        bar
+    });
+
+    let bar_slot_for_done = Rc::clone(bar_slot);
+    cx.spawn(async move |_cx| {
+        if let Err(err) = open_task.await {
+            bar_slot_for_done.borrow_mut().opening = false;
+            tracing::warn!("failed to open Quick Bar window: {err:#}");
+        }
+    })
+    .detach();
+}
+
 fn main() -> Result<()> {
+    if let Some(status) = beep_app::mcp_command::run(std::env::args_os().skip(1)) {
+        std::process::exit(status);
+    }
+
     init_tracing();
     let flags = parse_cli_flags();
 
@@ -153,11 +301,12 @@ fn main() -> Result<()> {
             let rx = events_rx
                 .take()
                 .expect("application run closure executes once");
-            let controller = controller.clone();
+            let controller_for_workspace = controller.clone();
             let live_window: LiveWindowSlot = Rc::new(RefCell::new(None));
+            let quick_bar_window: QuickBarSlot = Rc::new(RefCell::new(QuickBarState::default()));
 
             let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| BeepWorkspace::new(controller, rx, window, cx))
+                cx.new(|cx| BeepWorkspace::new(controller_for_workspace, rx, window, cx))
             });
 
             {
@@ -196,13 +345,15 @@ fn main() -> Result<()> {
             match HotkeyManager::new(None) {
                 Ok((hotkey_manager, mut hotkey_rx)) => {
                     let live_slot = Rc::clone(&live_window);
+                    let bar_slot = Rc::clone(&quick_bar_window);
+                    let hotkey_controller = controller.clone();
                     cx.spawn(async move |cx| {
                         while let Some(event) = hotkey_rx.recv().await {
                             if !hotkey_manager.is_toggle_pressed(event) {
                                 continue;
                             }
                             cx.update(|cx| {
-                                handle_tray_action(TrayAction::Open, &live_slot, cx);
+                                toggle_quick_bar(&hotkey_controller, &live_slot, &bar_slot, cx);
                             });
                         }
                     })

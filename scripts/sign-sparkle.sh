@@ -3,7 +3,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-framework="$root/apps/desktop/src-tauri/sparkle/Sparkle.framework"
+framework="$root/target/sparkle/Sparkle.framework"
 version="$framework/Versions/B"
 identity="${APPLE_SIGNING_IDENTITY:-Developer ID Application}"
 

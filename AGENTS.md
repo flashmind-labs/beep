@@ -24,20 +24,21 @@ Check the implementation before changing behavior described here.
 
 | Work | Command |
 | --- | --- |
-| Run a separate macOS dev app | `just run apart` |
+| Run a separate dev desktop app | `just run apart` |
+| Run offline desktop preview | `just run preview` |
 | Run with the installed app's data and mesh | Quit Beep first, then `just run` |
-| Check the web frontend | `npm --prefix apps/desktop ci`, then `npm --prefix apps/desktop run check` |
-| Run browser tests | `npm --prefix apps/desktop run test:browser` |
-| Format, lint and test the desktop app | `just desktop-check` |
+| Format, lint and test desktop and mobile core | `just desktop-check` |
+| Run headless desktop benchmark | `just gpui-bench` |
 | Build the macOS DMG | `just desktop-build` |
+| Build native iOS or Android apps | `just ios-build` or `just android-build` |
 | Run on a phone or simulator | `just ios-run`, `just ios-sim-run` or `just android-run` |
 | Check pending release notes | `python3 scripts/changelog.py check` (Python 3.10+) |
 
-Cargo's default members exclude `beep-desktop`. Use `-p beep-desktop` for
-desktop Rust checks, and scope other Rust checks to the crates you touch.
-Keep shared dependency versions in the root `[workspace.dependencies]`.
-Generate the iOS and Android projects with `scripts/tauri-init.sh`. Never
-commit `apps/desktop/src-tauri/gen/`.
+Cargo's default members exclude `beep-gpui` because it links platform GUI
+libraries. Use `-p beep-gpui` for desktop GUI checks, and scope other Rust
+checks to the crates you touch. Keep shared dependency versions in the root
+`[workspace.dependencies]`. Build mobile UniFFI artifacts and bindings with
+`scripts/ios-ffi.sh` and `scripts/android-ffi.sh`.
 
 For Beep failures, inspect `beep_status` and `beep_logs`. The user approves
 submission through `beep_report`. Keep logs private and put only the report
@@ -55,8 +56,11 @@ reference in the issue. Use `just reports`, `just report <reference>` and
 | `crates/proto` | Wire types, framing and the lenient MessagePack reader |
 | `crates/plugins` | Plugin runtime and host API |
 | `crates/report`, `crates/server` | Report collection and redaction, and the report receiver |
-| `apps/desktop/src` | React UI in layers: `shell` (windows and routers), `screens`, `parts`, `stores` (tested logic in `*-state.ts`), `ui` |
-| `apps/desktop/src-tauri/src` | Tauri commands and mesh integration |
+| `crates/app` | Shared desktop and mobile controller (`AppController`), event pushes (`AppEvent`), transcripts, diffs, approvals, devices and voice state |
+| `crates/mobile-ffi` | UniFFI bindings (`BeepMobileCore`) and OpenUI parser for iOS and Android |
+| `apps/gpui` | Native GPUI Kit desktop app, `ghostty-vt` and `alacritty_terminal` terminal emulation, native viewers and platform integration |
+| `apps/ios` | Native Swift 6 and SwiftUI iOS 17+ app and Live Activity extension (`project.yml`) |
+| `apps/android` | Native Kotlin and Jetpack Compose Android app |
 
 ## Mesh and sync
 
@@ -65,12 +69,12 @@ reference in the issue. Use `just reports`, `just report <reference>` and
   paired, a phone can reach nodes while the desktop is offline.
 - A paired node is the user's machine: desktops answer its `tools/1` writes
   on its word, and "Let Beep use this computer" withholds only compute.
-- The phone builds from `apps/desktop` as an observer (`cfg(mobile)`). It has
+- The iOS (`apps/ios`) and Android (`apps/android`) apps connect through
+  `crates/mobile-ffi` and `crates/app` as mesh observers. A phone has
   controller permissions for shared projects, groups, pins, credentials and
   settings. It hosts no node, agents or terminals. Agent and forge
   credentials may be shared with nodes.
-- The app's Assistant runs on a compatible node, including a desktop's local
-  node. `beep-server` only receives problem reports. Nodes never connect to it.
+- `beep-server` only receives problem reports. Nodes never connect to it.
 - Desktop and node membership persists. A desktop removes temporary nodes
   after 24 hours offline. Other devices stay paired until removed.
 - The first Git sync copies the committed checkout and Git metadata.
@@ -112,19 +116,6 @@ reference in the issue. Use `just reports`, `just report <reference>` and
   it. Upward values are pushes the upper side follows. Run `just deps` before
   merging: it fails on a new import cycle (areas and files) or a new poll.
 
-### TypeScript and React
-
-- Use React components with keyed lists, event props and a single state owner
-  in hooks or a store. Replace manual DOM wiring when touching it. Simple
-  stateless, event-free formatting can stay outside React.
-- Use named types and exhaustive discriminated unions for identifiers,
-  navigation, requests and state. Make required fields required. Use `null`
-  or a named variant for missing values and handle `undefined` at library
-  and browser boundaries.
-- Validate external data. Never use `any`, non-null assertions or unchecked
-  casts. Use typed libraries for navigation, popovers and shortcuts.
-  `react-aria-components` is already available.
-
 ### Rust
 
 - Group small modules by responsibility. Keep `mod.rs` to declarations,
@@ -142,54 +133,28 @@ reference in the issue. Use `just reports`, `just report <reference>` and
 
 ## UI
 
-Change the real app directly. Update committed text snapshots in
-`apps/desktop/tests/browser/` and add a test for a screen that has none.
-Keep baseline PNGs local. Verify in the real app too, where WebKit layout
-can differ from the browser baseline.
+Change the native apps directly and keep shared controller logic in
+`crates/app`. Views subscribe to `AppEvent` pushes from `AppController` or
+`BeepMobileCore` instead of polling.
 
-- Reuse `apps/desktop/src/ui/kit.tsx` for controls, rows, spinners and empty
-  states. Use its `Button` and `Spinner` in feature code. Put controls shared
-  by two places there. Use `icons.tsx` and `format.ts` from the same folder.
-- In `apps/desktop/dist/`, put shared structure in `style.css`, `center.css`
-  or `sheets.css`. Scope desktop rules in `native.css` under
-  `body:not(.mobile)` and put phone rules in `mobile.css`. Give shared markup
-  an unscoped default and hide desktop-only elements by default. Extend
-  existing rules and group selectors with the same treatment.
-- Use skin tokens from `skins.css`. Set control height with `--ctl-h` and
-  fills with `--ctl-fill` and `--ctl-fill-hi`. Use `--mono` at 11 to 12px for
-  chrome and small capitals for section labels. Use `--body` for titles and
-  reading text. Keep corners nearly square and reserve the accent for the
-  primary action, current item or running state.
-- Give cards a faint fill and a lit top edge (`var(--lit)`). Separate rows
-  and cards with space. Keep rows to one line where possible, show details
-  below in mono and reveal secondary actions on hover or focus.
-- Use glass on floating layers. Put blur on a `::before` layer so it
-  leaves fixed descendants positioned correctly.
-- Use `apps/desktop/src/ui/painted-art.tsx` for paintings, including `DailyArt`
-  and `PaintedEmpty` for start and empty screens. Place paintings in empty
-  screens, above content or beside it. Keep subjects clear of headlines and
-  text clear of strokes. Keep sidebar and top haze still and clear of cards.
-  Other scenes paint once per launch, move while visible and stay finished
-  and still with Reduce Motion.
-- Limit motion to short navigation transitions, tactile feedback, spinners and
-  paintings. Use `--ease-out` (`cubic-bezier(0.23, 1, 0.32, 1)`) for entering
-  and exiting UI, `--ease-in-out` (`cubic-bezier(0.77, 0, 0.175, 1)`) only when
-  on-screen items move or morph positions, and `--dur-press` / `--dur-pop` /
-  `--dur-move` under 300ms. Never use `ease-in` on UI.
-- Never animate frequent or keyboard-triggered overlays (`⌘K` palette,
-  `Alt+Tab` switcher, `⌘/` shortcuts). Use `scale: .97` on `:active` buttons,
-  open popovers from `scale: .95` anchored to their trigger's
-  `transform-origin`, and keep modals centered.
-- Animate only `transform`, `scale` and `opacity`. Register parent resize CSS
-  properties with `@property { inherits: false }` and avoid per-frame React
-  state updates during drags. Make drag and swipe gestures interruptible,
-  ignore extra touch points, and accept flick velocity (`> 0.11` px/ms).
-- Wrap `:hover` and `[data-hovered]` rules in
-  `@media (hover: hover) and (pointer: fine)` while keeping `:focus-visible`
-  and expanded states unscoped. Under `prefers-reduced-motion: reduce`, cut
-  spatial travel and infinite loops while keeping opacity and color fades.
-  Pause animations in hidden windows (`:root[data-hidden]`). For empty states,
-  offer one next action and omit empty sections that have no action.
+- Desktop (`apps/gpui`): build views with `gpui-kit` components and theme
+  tokens in `apps/gpui/src/theme.rs`. Keep terminal emulation under
+  `apps/gpui/src/terminal/` (`ghostty-vt` on macOS and optional feature
+  builds, `alacritty_terminal` fallback) and mount `gpui-webview` only when
+  opening HTML artifact previews. Verify startup and layout paths with
+  `just desktop-check` and `just gpui-bench`.
+- iOS (`apps/ios`): use Swift 6 strict concurrency, `@Observable` state in
+  `Sources/Core/BeepStore.swift`, and tokens in `Sources/Theme/BeepTheme.swift`.
+  Keep `PreviewBeepBackend` compiling when `BeepCore.xcframework` is absent.
+- Android (`apps/android`): use Kotlin, Jetpack Compose Material 3, state
+  flows, and tokens in `theme/BeepTheme.kt`. Keep `PreviewBeepBackend` and
+  JVM unit tests (`cd apps/android && ./gradlew testDebugUnitTest`) green.
+- Visual system: follow the Calm + Diri neutral surface ladder in dark and
+  light modes. Use monospace type for metadata, paths, diffs and terminals,
+  and proportional body type for titles and prose. Reserve semantic accents
+  for primary actions, needs-you prompts, active work and errors.
+- Respect Reduce Motion, avoid animating frequent keyboard overlays (`Cmd+K`
+  palette), and offer a clear action on empty states.
 
 ## Changelog and releases
 
@@ -207,9 +172,10 @@ can differ from the browser baseline.
   `python3 scripts/changelog.py freeze <version> --path changelogs/<app>.md`.
   Release pages and the desktop updater feed use those notes.
 - Desktop, node and companion tags trigger builds and uploads. `android-v*` and
-  `ios-v*` upload to Play and TestFlight. Phone versions live in
-  `apps/desktop/src-tauri/tauri.android.conf.json` and
-  `apps/desktop/src-tauri/tauri.ios.conf.json`. Keep 0.x Android releases
+  `ios-v*` upload to Play and TestFlight. Desktop versions live in
+  `apps/gpui/Cargo.toml`, and phone versions live in
+  `apps/android/app/build.gradle.kts` (`versionName`) and
+  `apps/ios/project.yml` (`MARKETING_VERSION`). Keep 0.x Android releases
   off production.
 - Deploy production from the private ops repo. Ask before deploying,
   stopping or recreating the server. The on-prem bundle is retired.

@@ -35,7 +35,7 @@ class ProfileTests(unittest.TestCase):
             def coalition(self, pid):
                 return {2: 10, 3: 99, 4: 10}.get(pid)
 
-        rows = {1: (0, "beep-desktop"),
+        rows = {1: (0, "beep-gpui"),
                 2: (0, "/system/com.apple.WebKit.WebContent"),
                 3: (0, "/system/com.apple.WebKit.WebContent"),
                 4: (0, "/system/com.apple.WebKit.GPU"),
@@ -72,8 +72,8 @@ class ProfileTests(unittest.TestCase):
             path = pathlib.Path(directory) / "metrics.log"
             def snapshot(stamp, calls, seconds):
                 return (f'# snapshot unix_seconds={stamp}\n'
-                        f'beep_desktop_duration_seconds_count{{kind="command",name="agent_view",outcome="ok"}} {calls}\n'
-                        f'beep_desktop_duration_seconds_sum{{kind="command",name="agent_view",outcome="ok"}} {seconds}\n'
+                        f'beep_gpui_duration_seconds_count{{kind="command",name="agent_view",outcome="ok"}} {calls}\n'
+                        f'beep_gpui_duration_seconds_sum{{kind="command",name="agent_view",outcome="ok"}} {seconds}\n'
                         '# end snapshot\n')
             path.write_text(snapshot(100, 2, 0.1))
             before = profiler.metric_snapshot(path)

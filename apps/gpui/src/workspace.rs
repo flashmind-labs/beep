@@ -4,23 +4,36 @@
 //! Subscribes to `AppController` events through an async channel and only calls
 //! `cx.notify()` when state actually changes (0 fps while idle).
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use beep_app::state::SendPromptRequest;
-use beep_app::{AppEvent, ControllerHandle};
+use beep_app::diff::parse_unified_diff;
+use beep_app::state::{SendPromptRequest, StartSessionRequest};
+use beep_app::{AppEvent, ControllerHandle, DeviceAction, WorktreeDiff};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, RenderImage, ScrollHandle, Styled as _, Subscription,
-    Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, RenderImage, ScrollHandle, SharedString,
+    Styled as _, Subscription, Window, div, img, px,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use crate::artifact_router::{
+    ArtifactKind, classify_artifact_path, extract_artifact_links, strip_artifact_anchor,
+};
 use crate::chat_pane::{ChatPaneHandlers, ChatPaneProps, render_chat_pane};
 use crate::composer::{Composer, ComposerEvent, ComposerTarget};
+use crate::device_view::{
+    DeviceMirrorPane, DevicePaneEvent, DevicePaneItem, decode_frame_render_image,
+    fit_screenshot_dimensions,
+};
 use crate::diff_view::render_diff_pane;
+use crate::file_tree::{FileTreeEvent, FileTreePane};
 use crate::home_view::{HomeViewHandlers, HomeViewProps, render_home_view};
 use crate::machines_view::{MachinesViewProps, render_machines_view};
 use crate::openui_view::OpenUiAction;
@@ -35,15 +48,21 @@ pub use crate::sidebar::MainScreen;
 use crate::sidebar::{SidebarHandlers, SidebarProps, render_sidebar};
 use crate::svg_view::{SvgPreviewPane, qr_render_image};
 use crate::terminal::{TerminalPane, TerminalPaneEvent};
-use crate::theme::{BeepPalette, apply_beep_theme};
+use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, apply_beep_theme};
 use crate::viewer_3d::Viewer3dPane;
 use crate::webview::LazyHtmlPreview;
 
-/// Fixed width of the optional right dock (`Diff`, `Terminal`, or native/HTML previews).
+/// Fixed width of the optional right dock (`Diff`, `Files`, `Devices`, `Terminal`, or previews).
 pub const RIGHT_DOCK_WIDTH_PX: f32 = 440.0;
 
 /// Raster resolution (2x `132px` slot) used for crisp HiDPI mesh pairing QR codes.
 const PAIRING_QR_RASTER_PX: u32 = 264;
+
+/// Byte cap when loading local code or patch files into the native right-dock preview.
+const MAX_LOCAL_PREVIEW_BYTES: usize = 256 * 1024;
+
+/// Line cap when rendering local source code files in the native right-dock preview.
+const MAX_LOCAL_CODE_LINES: usize = 1_000;
 
 /// Active panel mounted in the optional right dock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -51,11 +70,40 @@ pub enum RightDockMode {
     #[default]
     Closed,
     Diff,
+    Files,
+    Devices,
     Terminal,
     HtmlPreview,
     PdfPreview,
     Model3dPreview,
     SvgPreview,
+    FilePreview,
+}
+
+impl RightDockMode {
+    /// True when the right dock is displaying any artifact or file preview surface.
+    pub const fn is_preview(self) -> bool {
+        matches!(
+            self,
+            Self::HtmlPreview
+                | Self::PdfPreview
+                | Self::Model3dPreview
+                | Self::SvgPreview
+                | Self::FilePreview
+        )
+    }
+}
+
+enum LocalFilePreview {
+    Code {
+        title: String,
+        lines: Vec<String>,
+        truncated: bool,
+    },
+    Image {
+        title: String,
+        image: Arc<RenderImage>,
+    },
 }
 
 /// Root 3-pane Beep workspace view.
@@ -67,11 +115,15 @@ pub struct BeepWorkspace {
     session_id: Option<String>,
     project_id: Option<String>,
     right_dock: RightDockMode,
+    file_tree: Entity<FileTreePane>,
+    device_pane: Entity<DeviceMirrorPane>,
     terminal: Entity<TerminalPane>,
     preview: Entity<LazyHtmlPreview>,
     pdf_preview: Entity<PdfPreviewPane>,
     model_3d_preview: Entity<Viewer3dPane>,
     svg_preview: Entity<SvgPreviewPane>,
+    custom_diff: Option<WorktreeDiff>,
+    file_preview: Option<LocalFilePreview>,
     palette_modal: Entity<CommandPalette>,
     composer: Entity<Composer>,
     search_input: Entity<InputState>,
@@ -149,6 +201,18 @@ impl BeepWorkspace {
             settings.launch_at_login = enabled;
         }
 
+        let initial_devices: Vec<DevicePaneItem> = controller
+            .devices()
+            .into_iter()
+            .map(DevicePaneItem::from)
+            .collect();
+
+        let file_tree = cx.new(|cx| FileTreePane::new(window, cx));
+        let device_pane = cx.new(|cx| {
+            let mut pane = DeviceMirrorPane::new();
+            pane.set_devices(initial_devices, cx);
+            pane
+        });
         let terminal = cx.new(|cx| TerminalPane::new_idle(initial_cwd, cx));
         let preview = cx.new(|_| LazyHtmlPreview::new());
         let pdf_preview = cx.new(|_| PdfPreviewPane::new());
@@ -194,6 +258,56 @@ impl BeepWorkspace {
                 PaletteEvent::Dismissed => {
                     this.focus_handle.focus(window, cx);
                     cx.notify();
+                }
+            },
+        ));
+
+        subscriptions.push(cx.subscribe_in(
+            &file_tree,
+            window,
+            |this, _tree, event: &FileTreeEvent, window, cx| match event {
+                FileTreeEvent::OpenFile(path) => {
+                    this.open_artifact_path(path, false, window, cx);
+                }
+                FileTreeEvent::Close => {
+                    if this.right_dock == RightDockMode::Files {
+                        this.right_dock = RightDockMode::Closed;
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+
+        subscriptions.push(cx.subscribe(
+            &device_pane,
+            |this, _pane, event: &DevicePaneEvent, cx| match event {
+                DevicePaneEvent::Refresh => {
+                    this.controller.refresh_devices();
+                }
+                DevicePaneEvent::Boot(device_id) => {
+                    this.dispatch_device_action(device_id, DeviceAction::Boot, cx);
+                }
+                DevicePaneEvent::Screenshot(device_id) => {
+                    this.dispatch_device_action(device_id, DeviceAction::Screenshot, cx);
+                }
+                DevicePaneEvent::Tap { device_id, nx, ny } => {
+                    this.dispatch_device_action(
+                        device_id,
+                        DeviceAction::Tap { x: *nx, y: *ny },
+                        cx,
+                    );
+                }
+                DevicePaneEvent::PressHome(device_id) => {
+                    this.dispatch_device_action(device_id, DeviceAction::PressHome, cx);
+                }
+                DevicePaneEvent::PressBack(device_id) => {
+                    this.dispatch_device_action(device_id, DeviceAction::PressBack, cx);
+                }
+                DevicePaneEvent::Close => {
+                    if this.right_dock == RightDockMode::Devices {
+                        this.right_dock = RightDockMode::Closed;
+                        cx.notify();
+                    }
                 }
             },
         ));
@@ -277,11 +391,15 @@ impl BeepWorkspace {
             session_id: initial_session,
             project_id: initial_project,
             right_dock: RightDockMode::Closed,
+            file_tree,
+            device_pane,
             terminal,
             preview,
             pdf_preview,
             model_3d_preview,
             svg_preview,
+            custom_diff: None,
+            file_preview: None,
             palette_modal,
             composer,
             search_input,
@@ -380,6 +498,14 @@ impl BeepWorkspace {
                 self.toggle_diff(cx);
                 self.focus_handle.focus(window, cx);
             }
+            PaletteCommand::ToggleFiles => {
+                self.toggle_files(cx);
+                self.focus_handle.focus(window, cx);
+            }
+            PaletteCommand::ToggleDevices => {
+                self.toggle_devices(cx);
+                self.focus_handle.focus(window, cx);
+            }
             PaletteCommand::SelectProject { project_id } => {
                 self.open_project_view(project_id, cx);
                 self.focus_handle.focus(window, cx);
@@ -420,8 +546,14 @@ impl BeepWorkspace {
         }
 
         if let Some(cwd) = session_cwd.filter(|p| p.exists()) {
-            self.terminal.update(cx, |term, _| term.set_cwd(Some(cwd)));
+            self.terminal
+                .update(cx, |term, _| term.set_cwd(Some(cwd.clone())));
+            if self.right_dock == RightDockMode::Files {
+                self.file_tree
+                    .update(cx, |pane, cx| pane.open_root(cwd, cx));
+            }
         }
+        self.custom_diff = None;
 
         self.controller
             .select_session(machine_id.clone(), session_id.clone());
@@ -455,6 +587,11 @@ impl BeepWorkspace {
         {
             self.terminal
                 .update(cx, |term, _| term.set_cwd(Some(dir.clone())));
+            if self.right_dock == RightDockMode::Files {
+                let root = dir.clone();
+                self.file_tree
+                    .update(cx, |pane, cx| pane.open_root(root, cx));
+            }
         }
         self.composer.update(cx, |composer, cx| {
             composer.set_target(
@@ -468,14 +605,99 @@ impl BeepWorkspace {
         cx.notify();
     }
 
+    /// Starts a new session directly from the floating Quick Bar prompt and switches to it.
+    pub fn start_prompt_from_quick_bar(&mut self, prompt: String, cx: &mut Context<Self>) {
+        let trimmed = prompt.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.project_id.is_none() {
+            self.project_id = self.controller.projects().into_iter().next().map(|p| p.id);
+        }
+
+        let project_id = self.project_id.clone();
+        let cwd = project_cwd(&self.controller, project_id.as_deref());
+        let (machine_id, agent, model) = self.composer.read(cx).new_session_defaults();
+
+        self.controller.start_session(StartSessionRequest {
+            machine_id,
+            project_id,
+            cwd,
+            agent,
+            model,
+            prompt: trimmed,
+        });
+
+        self.screen = MainScreen::Session;
+        self.new_session_mode = false;
+        self.sync_selection_from_controller(cx);
+        self.chat_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Answers the open session's pending approval or question card.
+    pub fn answer_active_question(
+        &mut self,
+        question_id: String,
+        answer: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.controller.open_session() else {
+            return;
+        };
+        self.controller
+            .answer_question(open.row.machine_id, open.row.id, question_id, answer);
+        self.chat_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
     /// Toggles the right Diff pane, dropping any open child webview first.
     pub fn toggle_diff(&mut self, cx: &mut Context<Self>) {
+        self.custom_diff = None;
         if self.right_dock == RightDockMode::Diff {
             self.switch_right_dock(RightDockMode::Closed, cx);
         } else {
             self.switch_right_dock(RightDockMode::Diff, cx);
             self.refresh_active_diff();
         }
+        cx.notify();
+    }
+
+    /// Toggles the project file explorer (`FileTreePane`) in the right dock.
+    pub fn toggle_files(&mut self, cx: &mut Context<Self>) {
+        if self.right_dock == RightDockMode::Files {
+            self.switch_right_dock(RightDockMode::Closed, cx);
+            cx.notify();
+            return;
+        }
+
+        let root = self.active_workspace_root();
+        self.switch_right_dock(RightDockMode::Files, cx);
+        self.file_tree
+            .update(cx, |pane, cx| pane.open_root(root, cx));
+        cx.notify();
+    }
+
+    /// Toggles the mobile simulator and emulator mirror (`DeviceMirrorPane`) in the right dock.
+    pub fn toggle_devices(&mut self, cx: &mut Context<Self>) {
+        if self.right_dock == RightDockMode::Devices {
+            self.switch_right_dock(RightDockMode::Closed, cx);
+            cx.notify();
+            return;
+        }
+
+        let items: Vec<DevicePaneItem> = self
+            .controller
+            .devices()
+            .into_iter()
+            .map(DevicePaneItem::from)
+            .collect();
+        self.switch_right_dock(RightDockMode::Devices, cx);
+        self.device_pane.update(cx, |pane, cx| {
+            pane.set_devices(items, cx);
+            pane.open(cx);
+        });
+        self.controller.refresh_devices();
         cx.notify();
     }
 
@@ -522,11 +744,16 @@ impl BeepWorkspace {
         cx.notify();
     }
 
-    /// Toggles the lazy HTML preview pane. Closing drops the native webview immediately.
+    /// Toggles the active preview pane. Closing drops any open native webview immediately.
     pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.right_dock == RightDockMode::HtmlPreview {
+        if self.right_dock.is_preview() {
             self.switch_right_dock(RightDockMode::Closed, cx);
             cx.notify();
+            return;
+        }
+
+        if let Some(artifact) = self.latest_existing_session_artifact() {
+            self.open_artifact_path(&artifact, false, window, cx);
             return;
         }
 
@@ -603,7 +830,7 @@ impl BeepWorkspace {
             return;
         }
 
-        let clean_rel = strip_line_anchor(trimmed);
+        let clean_rel = strip_artifact_anchor(trimmed);
         let candidate = Path::new(clean_rel);
         let resolved = if candidate.is_absolute() {
             candidate.to_path_buf()
@@ -613,42 +840,112 @@ impl BeepWorkspace {
             candidate.to_path_buf()
         };
 
-        let ext = resolved
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase);
+        self.open_artifact_path(&resolved, true, window, cx);
+    }
 
-        match ext.as_deref() {
-            Some("pdf") => {
-                self.open_pdf_preview(resolved, cx);
+    /// Classifies `path` with [`classify_artifact_path`] and opens it in the matching native
+    /// right-dock preview (`PdfPreview`, `Model3dPreview`, `SvgPreview`, `HtmlPreview`, `Diff`,
+    /// or zero-webview `FilePreview`).
+    pub fn open_artifact_path(
+        &mut self,
+        path: &Path,
+        fallback_external: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("File")
+            .to_owned();
+
+        match classify_artifact_path(path) {
+            ArtifactKind::Pdf => {
+                self.open_pdf_preview(path, cx);
             }
-            Some("glb" | "gltf" | "obj" | "stl") => {
-                self.open_model_3d_preview(resolved, cx);
+            ArtifactKind::Model3d => {
+                self.open_model_3d_preview(path, cx);
             }
-            Some("svg") => {
-                self.open_svg_preview(resolved, cx);
+            ArtifactKind::Svg => {
+                self.open_svg_preview(path, cx);
             }
-            Some("html" | "htm") => match std::fs::read_to_string(&resolved) {
+            ArtifactKind::Html => match std::fs::read_to_string(path) {
                 Ok(html) => {
-                    let title = resolved
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("Preview")
-                        .to_owned();
                     self.switch_right_dock(RightDockMode::HtmlPreview, cx);
                     self.preview
                         .update(cx, |preview, cx| preview.open_html(title, html, window, cx));
                     cx.notify();
                 }
                 Err(err) => {
-                    self.last_error = Some(format!("Failed to read {}: {err}", resolved.display()));
+                    self.last_error = Some(format!("Failed to read {}: {err}", path.display()));
                     cx.notify();
                 }
             },
-            _ => {
-                if let Err(err) = open_external(&resolved.to_string_lossy()) {
-                    self.last_error = Some(format!("{err}"));
+            ArtifactKind::Diff => match read_bounded_utf8(path, MAX_LOCAL_PREVIEW_BYTES) {
+                Ok((raw, _)) => {
+                    let parsed = parse_unified_diff(&raw, Some(title));
+                    self.custom_diff = (!parsed.files.is_empty()).then_some(parsed);
+                    self.switch_right_dock(RightDockMode::Diff, cx);
+                    if self.custom_diff.is_none() {
+                        self.refresh_active_diff();
+                    }
                     cx.notify();
+                }
+                Err(err) => {
+                    self.last_error = Some(format!("Failed to read {}: {err}", path.display()));
+                    cx.notify();
+                }
+            },
+            ArtifactKind::Image => match std::fs::read(path) {
+                Ok(bytes) => match decode_frame_render_image(&bytes) {
+                    Ok(image) => {
+                        self.file_preview = Some(LocalFilePreview::Image { title, image });
+                        self.switch_right_dock(RightDockMode::FilePreview, cx);
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        self.last_error =
+                            Some(format!("Failed to decode {}: {err}", path.display()));
+                        cx.notify();
+                    }
+                },
+                Err(err) => {
+                    self.last_error = Some(format!("Failed to read {}: {err}", path.display()));
+                    cx.notify();
+                }
+            },
+            ArtifactKind::CodeText => {
+                if !path.is_file() && fallback_external {
+                    if let Err(err) = open_external(&path.to_string_lossy()) {
+                        self.last_error = Some(format!("{err}"));
+                        cx.notify();
+                    }
+                    return;
+                }
+
+                match read_bounded_utf8(path, MAX_LOCAL_PREVIEW_BYTES) {
+                    Ok((raw, byte_truncated)) => {
+                        let mut lines: Vec<String> = Vec::new();
+                        let mut line_truncated = byte_truncated;
+                        for (idx, line) in raw.lines().enumerate() {
+                            if idx >= MAX_LOCAL_CODE_LINES {
+                                line_truncated = true;
+                                break;
+                            }
+                            lines.push(line.to_owned());
+                        }
+                        self.file_preview = Some(LocalFilePreview::Code {
+                            title,
+                            lines,
+                            truncated: line_truncated,
+                        });
+                        self.switch_right_dock(RightDockMode::FilePreview, cx);
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        self.last_error = Some(format!("Failed to read {}: {err}", path.display()));
+                        cx.notify();
+                    }
                 }
             }
         }
@@ -730,7 +1027,15 @@ impl BeepWorkspace {
         if self.right_dock == next {
             return;
         }
-        match self.right_dock {
+        let previous = self.right_dock;
+        self.right_dock = next;
+        match previous {
+            RightDockMode::Files => {
+                self.file_tree.update(cx, |pane, cx| pane.close(cx));
+            }
+            RightDockMode::Devices => {
+                self.device_pane.update(cx, |pane, cx| pane.close(cx));
+            }
             RightDockMode::HtmlPreview => {
                 self.preview.update(cx, |preview, cx| preview.close(cx));
             }
@@ -743,9 +1048,79 @@ impl BeepWorkspace {
             RightDockMode::SvgPreview => {
                 self.svg_preview.update(cx, |pane, cx| pane.close(cx));
             }
+            RightDockMode::FilePreview => {
+                self.file_preview = None;
+            }
             RightDockMode::Closed | RightDockMode::Diff | RightDockMode::Terminal => {}
         }
-        self.right_dock = next;
+    }
+
+    fn active_workspace_root(&self) -> PathBuf {
+        if let Some(dir) = self.active_session_cwd() {
+            return dir;
+        }
+        if !self.new_session_mode
+            && let Some(detail) = self.controller.open_session()
+            && let Some(cwd) = detail.row.cwd
+        {
+            return cwd;
+        }
+        if let Some(proj_path) = project_cwd(&self.controller, self.project_id.as_deref()) {
+            return proj_path;
+        }
+        self.controller.paths().root().to_path_buf()
+    }
+
+    fn latest_existing_session_artifact(&self) -> Option<PathBuf> {
+        let detail = self.controller.open_session()?;
+        let base = self.active_session_cwd();
+        for entry in detail.entries.iter().rev() {
+            for candidate in extract_artifact_links(&entry.markdown) {
+                let resolved = if candidate.is_absolute() {
+                    candidate
+                } else if let Some(ref root) = base {
+                    root.join(candidate)
+                } else {
+                    candidate
+                };
+                if resolved.is_file() {
+                    return Some(resolved);
+                }
+            }
+        }
+        None
+    }
+
+    fn dispatch_device_action(
+        &mut self,
+        device_id: &str,
+        action: DeviceAction,
+        cx: &mut Context<Self>,
+    ) {
+        let machine_id = self
+            .device_pane
+            .read(cx)
+            .devices()
+            .iter()
+            .find(|d| d.id == device_id)
+            .map(|d| d.machine_id.clone())
+            .or_else(|| {
+                self.controller
+                    .devices()
+                    .into_iter()
+                    .find(|d| d.id == device_id)
+                    .map(|d| d.machine_id)
+            });
+
+        let Some(machine_id) = machine_id else {
+            self.device_pane.update(cx, |pane, cx| {
+                pane.set_status_note(Some("Selected device is no longer available.".into()), cx);
+            });
+            return;
+        };
+
+        self.controller
+            .run_device_action(machine_id, device_id.to_owned(), action);
     }
 
     fn active_session_cwd(&self) -> Option<PathBuf> {
@@ -828,6 +1203,38 @@ impl BeepWorkspace {
                     {
                         should_scroll_bottom = true;
                     }
+                }
+                AppEvent::DevicesChanged => {
+                    let items: Vec<DevicePaneItem> = self
+                        .controller
+                        .devices()
+                        .into_iter()
+                        .map(DevicePaneItem::from)
+                        .collect();
+                    self.device_pane.update(cx, |pane, cx| {
+                        pane.set_devices(items, cx);
+                    });
+                }
+                AppEvent::DeviceFrameUpdated(frame) => {
+                    match decode_frame_render_image(&frame.png_bytes) {
+                        Ok(image) => {
+                            let device_id = frame.device_id.clone();
+                            self.device_pane.update(cx, |pane, cx| {
+                                pane.set_device_screenshot(&device_id, image, cx);
+                            });
+                        }
+                        Err(err) => {
+                            let note = format!("{err}");
+                            self.device_pane.update(cx, |pane, cx| {
+                                pane.set_status_note(Some(note), cx);
+                            });
+                        }
+                    }
+                }
+                AppEvent::VoiceChanged(voice) => {
+                    self.composer.update(cx, |composer, cx| {
+                        composer.sync_voice_state(voice, cx);
+                    });
                 }
                 AppEvent::Notice(message) => {
                     if self.settings.agent_notifications {
@@ -1000,6 +1407,22 @@ impl Render for BeepWorkspace {
                     });
                 }
             }),
+            on_toggle_files: Rc::new({
+                let workspace = workspace.clone();
+                move |_, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.toggle_files(cx);
+                    });
+                }
+            }),
+            on_toggle_devices: Rc::new({
+                let workspace = workspace.clone();
+                move |_, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.toggle_devices(cx);
+                    });
+                }
+            }),
             on_toggle_theme: Rc::new({
                 let workspace = workspace.clone();
                 move |_, cx| {
@@ -1024,6 +1447,8 @@ impl Render for BeepWorkspace {
             selected_project: self.project_id.as_deref(),
             new_session_mode: self.new_session_mode,
             diff_open: self.right_dock == RightDockMode::Diff,
+            files_open: self.right_dock == RightDockMode::Files,
+            devices_open: self.right_dock == RightDockMode::Devices,
             palette: &palette,
             handlers: sidebar_handlers,
         });
@@ -1105,6 +1530,18 @@ impl Render for BeepWorkspace {
                             let _ = workspace.update(cx, |this, cx| this.toggle_diff(cx));
                         }
                     }),
+                    on_toggle_files: Rc::new({
+                        let workspace = workspace.clone();
+                        move |_, cx| {
+                            let _ = workspace.update(cx, |this, cx| this.toggle_files(cx));
+                        }
+                    }),
+                    on_toggle_devices: Rc::new({
+                        let workspace = workspace.clone();
+                        move |_, cx| {
+                            let _ = workspace.update(cx, |this, cx| this.toggle_devices(cx));
+                        }
+                    }),
                     on_toggle_terminal: Rc::new({
                         let workspace = workspace.clone();
                         move |window, cx| {
@@ -1146,6 +1583,14 @@ impl Render for BeepWorkspace {
                             });
                         }
                     }),
+                    on_answer_question: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |question_id, option_id, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.answer_active_question(question_id, option_id, cx);
+                            });
+                        }
+                    })),
                     on_openui_action: Some(Rc::new({
                         let workspace = workspace.clone();
                         move |action, _, cx| {
@@ -1169,8 +1614,10 @@ impl Render for BeepWorkspace {
                     draft_project_name,
                     new_session_mode: self.new_session_mode,
                     diff_open: self.right_dock == RightDockMode::Diff,
+                    files_open: self.right_dock == RightDockMode::Files,
+                    devices_open: self.right_dock == RightDockMode::Devices,
                     terminal_open: self.right_dock == RightDockMode::Terminal,
-                    preview_open: self.right_dock == RightDockMode::HtmlPreview,
+                    preview_open: self.right_dock.is_preview(),
                     todos_expanded: self.todos_expanded,
                     show_all_entries: self.show_all_entries,
                     last_error: self.last_error.as_deref(),
@@ -1250,12 +1697,31 @@ impl Render for BeepWorkspace {
         match self.right_dock {
             RightDockMode::Closed => {}
             RightDockMode::Diff => {
+                let shown_diff = self.custom_diff.as_ref().or(open_diff.as_ref());
                 panes = panes.child(
                     div()
                         .w(px(RIGHT_DOCK_WIDTH_PX))
                         .flex_shrink_0()
                         .h_full()
-                        .child(render_diff_pane(open_diff.as_ref(), &palette)),
+                        .child(render_diff_pane(shown_diff, &palette)),
+                );
+            }
+            RightDockMode::Files => {
+                panes = panes.child(
+                    div()
+                        .w(px(RIGHT_DOCK_WIDTH_PX))
+                        .flex_shrink_0()
+                        .h_full()
+                        .child(self.file_tree.clone()),
+                );
+            }
+            RightDockMode::Devices => {
+                panes = panes.child(
+                    div()
+                        .w(px(RIGHT_DOCK_WIDTH_PX))
+                        .flex_shrink_0()
+                        .h_full()
+                        .child(self.device_pane.clone()),
                 );
             }
             RightDockMode::Terminal => {
@@ -1305,6 +1771,15 @@ impl Render for BeepWorkspace {
                         .child(self.svg_preview.clone()),
                 );
             }
+            RightDockMode::FilePreview => {
+                panes = panes.child(
+                    div()
+                        .w(px(RIGHT_DOCK_WIDTH_PX))
+                        .flex_shrink_0()
+                        .h_full()
+                        .child(self.render_local_file_preview(&palette, cx)),
+                );
+            }
         }
 
         div()
@@ -1320,6 +1795,188 @@ impl Render for BeepWorkspace {
     }
 }
 
+impl BeepWorkspace {
+    fn render_local_file_preview(
+        &self,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let title = match &self.file_preview {
+            Some(LocalFilePreview::Code { title, .. } | LocalFilePreview::Image { title, .. }) => {
+                title.clone()
+            }
+            None => "Preview".to_owned(),
+        };
+
+        let controls = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .flex_shrink_0()
+            .child(
+                Button::new("local-file-preview-files")
+                    .ghost()
+                    .xsmall()
+                    .label("Files")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_files(cx))),
+            )
+            .child(
+                Button::new("local-file-preview-close")
+                    .ghost()
+                    .xsmall()
+                    .label("Close")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.switch_right_dock(RightDockMode::Closed, cx);
+                        cx.notify();
+                    })),
+            );
+
+        let toolbar = div()
+            .h(px(36.0))
+            .flex_shrink_0()
+            .w_full()
+            .px(px(12.0))
+            .bg(palette.frame)
+            .border_b_1()
+            .border_color(palette.border)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(FONT_MONO)
+                    .text_size(px(12.0))
+                    .text_color(palette.fg)
+                    .child(SharedString::from(title)),
+            )
+            .child(controls);
+
+        let body = match &self.file_preview {
+            Some(LocalFilePreview::Image { image, .. }) => {
+                let sz = image.size(0);
+                let raw_w = i32::from(sz.width).max(1) as u32;
+                let raw_h = i32::from(sz.height).max(1) as u32;
+                let (fitted_w, fitted_h) =
+                    fit_screenshot_dimensions(raw_w, raw_h, RIGHT_DOCK_WIDTH_PX - 36.0, 560.0)
+                        .unwrap_or((240.0, 240.0));
+
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .p(px(16.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .p(px(4.0))
+                            .rounded(px(RADIUS_MD))
+                            .bg(palette.elevated)
+                            .border_1()
+                            .border_color(palette.border)
+                            .child(img(image.clone()).w(px(fitted_w)).h(px(fitted_h))),
+                    )
+                    .into_any_element()
+            }
+            Some(LocalFilePreview::Code {
+                lines, truncated, ..
+            }) => {
+                let mut code_list = div().w_full().py(px(8.0)).flex().flex_col();
+                for (idx, line) in lines.iter().enumerate() {
+                    code_list = code_list.child(
+                        div()
+                            .w_full()
+                            .px(px(10.0))
+                            .flex()
+                            .items_start()
+                            .gap(px(10.0))
+                            .font_family(FONT_MONO)
+                            .text_size(px(12.0))
+                            .line_height(px(18.0))
+                            .child(
+                                div()
+                                    .w(px(36.0))
+                                    .flex_shrink_0()
+                                    .text_right()
+                                    .text_color(palette.dim)
+                                    .child(SharedString::from((idx + 1).to_string())),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_color(palette.fg)
+                                    .child(SharedString::from(line.clone())),
+                            ),
+                    );
+                }
+                if *truncated {
+                    code_list = code_list.child(
+                        div()
+                            .px(px(12.0))
+                            .pt(px(8.0))
+                            .font_family(FONT_MONO)
+                            .text_size(px(11.0))
+                            .text_color(palette.muted)
+                            .child("Preview truncated."),
+                    );
+                }
+
+                div()
+                    .id("local-file-preview-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .child(code_list)
+                    .into_any_element()
+            }
+            None => div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(FONT_SANS)
+                .text_size(px(13.0))
+                .text_color(palette.muted)
+                .child("No file selected")
+                .into_any_element(),
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0()
+            .bg(palette.sheet)
+            .border_l_1()
+            .border_color(palette.border)
+            .child(toolbar)
+            .child(body)
+            .into_any_element()
+    }
+}
+
+fn read_bounded_utf8(path: &Path, max_bytes: usize) -> std::io::Result<(String, bool)> {
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::with_capacity(max_bytes.min(16 * 1024));
+    file.take((max_bytes + 1) as u64).read_to_end(&mut buf)?;
+    let truncated = buf.len() > max_bytes;
+    if truncated {
+        buf.truncate(max_bytes);
+    }
+    Ok((String::from_utf8_lossy(&buf).into_owned(), truncated))
+}
+
 fn project_cwd(controller: &ControllerHandle, project_id: Option<&str>) -> Option<PathBuf> {
     let pid = project_id?;
     controller
@@ -1327,17 +1984,6 @@ fn project_cwd(controller: &ControllerHandle, project_id: Option<&str>) -> Optio
         .into_iter()
         .find(|p| p.id == pid)
         .and_then(|p| p.local_path)
-}
-
-fn strip_line_anchor(raw: &str) -> &str {
-    let without_hash = raw.split('#').next().unwrap_or(raw);
-    if let Some((path, suffix)) = without_hash.rsplit_once(':')
-        && !path.is_empty()
-        && suffix.chars().all(|c| c.is_ascii_digit() || c == '-')
-    {
-        return path;
-    }
-    without_hash
 }
 
 fn escape_html(raw: &str) -> String {
@@ -1357,7 +2003,7 @@ fn escape_html(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MainScreen, RightDockMode, escape_html, strip_line_anchor};
+    use super::{MainScreen, RightDockMode, escape_html, strip_artifact_anchor};
 
     #[test]
     fn escapes_html_special_characters() {
@@ -1369,14 +2015,21 @@ mod tests {
 
     #[test]
     fn strips_line_and_fragment_anchors_from_file_links() {
-        assert_eq!(strip_line_anchor("docs/spec.pdf#page=2"), "docs/spec.pdf");
-        assert_eq!(strip_line_anchor("src/main.rs:42"), "src/main.rs");
-        assert_eq!(strip_line_anchor("models/part.stl"), "models/part.stl");
+        assert_eq!(
+            strip_artifact_anchor("docs/spec.pdf#page=2"),
+            "docs/spec.pdf"
+        );
+        assert_eq!(strip_artifact_anchor("src/main.rs:42"), "src/main.rs");
+        assert_eq!(strip_artifact_anchor("models/part.stl"), "models/part.stl");
     }
 
     #[test]
     fn navigation_and_dock_defaults_are_home_and_closed() {
         assert_eq!(MainScreen::default(), MainScreen::Home);
         assert_eq!(RightDockMode::default(), RightDockMode::Closed);
+        assert!(!RightDockMode::Files.is_preview());
+        assert!(!RightDockMode::Devices.is_preview());
+        assert!(RightDockMode::PdfPreview.is_preview());
+        assert!(RightDockMode::FilePreview.is_preview());
     }
 }

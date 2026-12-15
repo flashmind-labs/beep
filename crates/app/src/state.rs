@@ -1,5 +1,6 @@
 //! UI-ready domain state snapshots exposed by `AppController`.
 
+pub use crate::approvals::{PendingQuestion, QuestionOption};
 use crate::status::RowStatus;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -124,6 +125,7 @@ pub struct SessionDetail {
     pub todos: Vec<TodoItem>,
     pub load: TranscriptLoad,
     pub can_reply: bool,
+    pub pending_question: Option<PendingQuestion>,
 }
 
 /// Model option offered in the composer picker.

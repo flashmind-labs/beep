@@ -6,8 +6,9 @@ pub mod types;
 pub use types::{
     MobileAppEvent, MobileChatEntry, MobileChatEntryKind, MobileDiffFile, MobileDiffLine,
     MobileDiffLineKind, MobileError, MobileMachine, MobileMeshBanner, MobileModelChoice,
-    MobileProject, MobileRowStatus, MobileSessionDetail, MobileSessionRow, MobileTodoItem,
-    MobileTodoStatus, MobileToolStep, MobileTranscriptLoad, MobileWorktreeDiff,
+    MobilePendingQuestion, MobileProject, MobileQuestionOption, MobileRowStatus,
+    MobileSessionDetail, MobileSessionRow, MobileTodoItem, MobileTodoStatus, MobileToolStep,
+    MobileTranscriptLoad, MobileWorktreeDiff,
 };
 
 use beep_app::{
@@ -34,7 +35,9 @@ struct MobileListenerSink {
 
 impl UiSink for MobileListenerSink {
     fn emit(&self, event: AppEvent) {
-        self.listener.on_event(MobileAppEvent::from(event));
+        if let Some(mobile_event) = MobileAppEvent::from_app_event(event) {
+            self.listener.on_event(mobile_event);
+        }
     }
 }
 
@@ -188,6 +191,17 @@ impl BeepMobileCore {
             session_id,
             text,
         });
+    }
+
+    pub fn answer_question(
+        &self,
+        machine_id: String,
+        session_id: String,
+        question_id: String,
+        answer: String,
+    ) {
+        self.controller
+            .answer_question(machine_id, session_id, question_id, answer);
     }
 
     pub fn start_session(

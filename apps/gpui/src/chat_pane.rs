@@ -11,6 +11,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
+use crate::approval_card::{ApprovalAnswerCallback, ApprovalCardData, render_approval_card};
 use crate::markdown::{MarkdownLinkCallback, render_chat_entry_interactive};
 use crate::openui_view::OpenUiActionCallback;
 use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM};
@@ -30,11 +31,14 @@ pub type ChatAction = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Callbacks invoked by interactive controls inside the chat pane.
 pub struct ChatPaneHandlers {
     pub on_toggle_diff: ChatAction,
+    pub on_toggle_files: ChatAction,
+    pub on_toggle_devices: ChatAction,
     pub on_toggle_terminal: ChatAction,
     pub on_toggle_preview: ChatAction,
     pub on_toggle_todos: ChatAction,
     pub on_show_all_entries: ChatAction,
     pub on_dismiss_error: ChatAction,
+    pub on_answer_question: Option<ApprovalAnswerCallback>,
     pub on_openui_action: Option<OpenUiActionCallback>,
     pub on_link_click: Option<MarkdownLinkCallback>,
 }
@@ -45,6 +49,8 @@ pub struct ChatPaneProps<'a> {
     pub draft_project_name: Option<&'a str>,
     pub new_session_mode: bool,
     pub diff_open: bool,
+    pub files_open: bool,
+    pub devices_open: bool,
     pub terminal_open: bool,
     pub preview_open: bool,
     pub todos_expanded: bool,
@@ -110,6 +116,8 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
         props.draft_project_name,
         props.new_session_mode,
         props.diff_open,
+        props.files_open,
+        props.devices_open,
         props.terminal_open,
         props.preview_open,
         &palette,
@@ -141,6 +149,7 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
         props.scroll_handle,
         &palette,
         Rc::clone(&props.handlers.on_show_all_entries),
+        props.handlers.on_answer_question.clone(),
         props.handlers.on_openui_action.clone(),
         props.handlers.on_link_click.clone(),
     );
@@ -185,6 +194,8 @@ fn render_header(
     draft_project_name: Option<&str>,
     new_session_mode: bool,
     diff_open: bool,
+    files_open: bool,
+    devices_open: bool,
     terminal_open: bool,
     preview_open: bool,
     palette: &BeepPalette,
@@ -260,10 +271,12 @@ fn render_header(
     };
 
     let on_toggle_diff = Rc::clone(&handlers.on_toggle_diff);
+    let on_toggle_files = Rc::clone(&handlers.on_toggle_files);
+    let on_toggle_devices = Rc::clone(&handlers.on_toggle_devices);
     let on_toggle_terminal = Rc::clone(&handlers.on_toggle_terminal);
     let on_toggle_preview = Rc::clone(&handlers.on_toggle_preview);
 
-    let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+    let mut right = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
 
     if detail.is_some() || diff_open {
         right = right.child(render_header_toggle(
@@ -275,6 +288,24 @@ fn render_header(
             on_toggle_diff,
         ));
     }
+
+    right = right.child(render_header_toggle(
+        "chat-header-files-btn",
+        "Files".to_owned(),
+        files_open,
+        false,
+        &palette,
+        on_toggle_files,
+    ));
+
+    right = right.child(render_header_toggle(
+        "chat-header-devices-btn",
+        "Devices".to_owned(),
+        devices_open,
+        false,
+        &palette,
+        on_toggle_devices,
+    ));
 
     right = right.child(render_header_toggle(
         "chat-header-terminal-btn",
@@ -413,6 +444,7 @@ fn render_transcript_area(
     scroll_handle: &ScrollHandle,
     palette: &BeepPalette,
     on_show_all_entries: ChatAction,
+    on_answer_question: Option<ApprovalAnswerCallback>,
     on_openui_action: Option<OpenUiActionCallback>,
     on_link_click: Option<MarkdownLinkCallback>,
 ) -> AnyElement {
@@ -460,7 +492,7 @@ fn render_transcript_area(
             .into_any_element();
     };
 
-    if open.entries.is_empty() {
+    if open.entries.is_empty() && open.pending_question.is_none() {
         let (title, tone) = match &open.load {
             TranscriptLoad::Loading => ("Loading transcript...".to_owned(), palette.muted),
             TranscriptLoad::Failed(err) => {
@@ -539,6 +571,13 @@ fn render_transcript_area(
             on_openui_action.clone(),
             on_link_click.clone(),
         ));
+    }
+
+    if let Some(question) = &open.pending_question {
+        let card_data = ApprovalCardData::from(question);
+        let answer_cb: ApprovalAnswerCallback =
+            on_answer_question.unwrap_or_else(|| Rc::new(|_, _, _, _| {}));
+        column = column.child(render_approval_card(&card_data, &palette, answer_cb));
     }
 
     if matches!(open.load, TranscriptLoad::Loading) {

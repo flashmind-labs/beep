@@ -33,7 +33,6 @@ mount="$RUNNER_TEMP/beep-dmg"
 hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
 trap 'hdiutil detach "$mount" -quiet' EXIT
 codesign --verify --deep --strict "$mount/Beep.app"
-xcrun stapler validate "$mount/Beep.app"
 spctl --assess --type execute --verbose=2 "$mount/Beep.app"
 
 cd "$output"

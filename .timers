@@ -2,124 +2,6 @@
 # path | function | call#n | kind | reason
 # kinds: poll, retry, debounce, deadline, outside, ui, pace, compat
 
-apps/desktop/src-tauri/src/agents/follow.rs | agent_follow | sleep#1 | retry | waits 500 ms, then reopens the session stream after a full node
-apps/desktop/src-tauri/src/agents/follow.rs | wake | sleep#1 | deadline | dead-stream timer for the session follow, reset only by a frame from the node
-apps/desktop/src-tauri/src/agents/follow.rs | wake | sleep_until#1 | pace | flushes held session updates at the off-screen rate
-apps/desktop/src-tauri/src/agents/follow.rs | wake | sleep_until#2 | pace | writes the running session page at most every RUNNING_EVERY
-apps/desktop/src-tauri/src/agents/outbox.rs | reachable | sleep#1 | retry | waits RETRY after the machine is back online, then tries again
-apps/desktop/src-tauri/src/agents/starts.rs | pause | sleep#1 | retry | waits RETRY before trying the session start again
-apps/desktop/src-tauri/src/chat/local_dictation.rs | schedule_unload | sleep#1 | deadline | unloads idle local dictation weights after IDLE_UNLOAD
-apps/desktop/src-tauri/src/store/view_cache.rs | write_later | sleep#1 | debounce | writes the view cache once, 15 s after the first change
-apps/desktop/src-tauri/src/store/window_session.rs | changed | sleep#1 | debounce | saves the window session once, 1 s after a change burst
-apps/desktop/src-tauri/src/fleet/alerts.rs | again | sleep#1 | retry | waits RETRY after the machine is online, then follows again
-apps/desktop/src-tauri/src/fleet/events.rs | mesh_topics | sleep#1 | deadline | waits the grace of a paused window, then lets its outbox expire
-apps/desktop/src-tauri/src/views.rs | paced | sleep_until#1 | pace | spaces repeated change signals for a topic to a minimum gap
-apps/desktop/src-tauri/src/fleet/events/commands.rs | <top> | sleep#1 | deadline | dead-link timer for the command and event streams, reset on each message
-apps/desktop/src-tauri/src/fleet/events/commands.rs | retrying | sleep#1 | retry | waits RETRY before reconnecting the command stream
-apps/desktop/src-tauri/src/fleet/events/subscriptions.rs | connect | interval#1 | deadline | expires held queries that nobody watches after the linger time
-apps/desktop/src-tauri/src/fleet/node_actor.rs | run_lane | sleep#1 | retry | waits RETRY before running the failed job again
-apps/desktop/src-tauri/src/fleet/session_lists.rs | follow | sleep#1 | pace | waits REDRAW_GAP between list redraws while rows keep changing
-apps/desktop/src-tauri/src/fleet/session_mirror.rs | expire_scans | sleep#1 | deadline | rescans a machine when a waiting row's shown time runs out
-apps/desktop/src-tauri/src/fleet/session_mirror.rs | keep | sleep#1 | pace | saves session rows at most once per KEEP_EVERY
-apps/desktop/src-tauri/src/fleet/session_mirror.rs | list | sleep#1 | retry | asks again for a session list that did not answer, with growing pause
-apps/desktop/src-tauri/src/fleet/status.rs | follow_mesh | sleep_until#1 | retry | waits RETRY before following the machine status again
-apps/desktop/src-tauri/src/fleet/status.rs | settle_later | sleep#1 | deadline | after CONNECT_WAIT, counts unreached machines as offline
-apps/desktop/src-tauri/src/lib.rs | setup | sleep#1 | pace | sweeps the open-file and chat-file caches every SWEEP_EVERY
-apps/desktop/src-tauri/src/machines/desktop/mac.rs | post | sleep#1 | pace | gap between synthetic input events
-apps/desktop/src-tauri/src/machines/node_updates.rs | follow | interval_at#1 | outside | looks up the newest node release hourly; the release feed cannot push
-apps/desktop/src-tauri/src/machines/terminals.rs | batch_due | sleep_until#1 | pace | batches terminal output until the batch is due
-apps/desktop/src-tauri/src/notices/route.rs | show_unread | sleep_until#1 | deadline | shows a note after a grace period if no app read it
-apps/desktop/src-tauri/src/notices/watch.rs | follow | sleep_until#1 | pace | spaces slow machine reads to once per SLOW_GAP
-apps/desktop/src-tauri/src/palette/copies.rs | follow | sleep#1 | retry | waits RETRY when no mesh is ready, then looks again
-apps/desktop/src-tauri/src/palette/copies.rs | follow_machine | sleep#1 | retry | waits RETRY, then follows the machine's search index again
-apps/desktop/src-tauri/src/palette/lists.rs | follow_branches | sleep#1 | pace | waits READ_GAP between branch list reads
-apps/desktop/src-tauri/src/palette/lists.rs | follow_local | sleep#1 | pace | waits LOCAL_GAP so one read covers a burst of changes
-apps/desktop/src-tauri/src/platform/login_path.rs | login_path | sleep#1 | outside | waits for a login shell child to exit; no process event
-apps/desktop/src-tauri/src/platform/update.rs | follow | sleep#1 | pace | delays the first update check after launch
-apps/desktop/src-tauri/src/platform/update.rs | follow | sleep#2 | outside | checks the update feed periodically; the feed cannot push
-apps/desktop/src-tauri/src/projects/git_items.rs | wait_next_read | sleep#1 | outside | reads the git hosts every 60 s while followed or 15 min in the background
-apps/desktop/src-tauri/src/projects/live.rs | poll | interval#1 | outside | reads the project lists, runs and open run from the host every 120 s; the host cannot push
-apps/desktop/src-tauri/src/settings/skill_libraries.rs | follow | sleep#1 | outside | waits for the next skill library check against its remote
-apps/desktop/src-tauri/src/tray/follow.rs | follow_waiting | sleep#1 | pace | waits GAP between tray rebuilds before listening for changes
-apps/desktop/src/screens/addproject/folderbrowser.tsx | show | setTimeout#1 | debounce | waits for typing to settle, then lists the typed folder
-apps/desktop/src/screens/addproject/importproject.tsx | run | setTimeout#1 | debounce | waits 150 ms after typing, then asks for folder suggestions
-apps/desktop/src/screens/addproject/importproject.tsx | schedulePreview | setTimeout#1 | debounce | waits for repo text to settle, then loads the preview
-apps/desktop/src/parts/session/device.ts | failed | setTimeout#1 | deadline | gives the video stream 5 s to start before the fallback
-apps/desktop/src/parts/session/device.ts | feedVideo | setTimeout#1 | debounce | flushes a static H.264 frame with an access unit delimiter after 40 ms idle
-apps/desktop/src/parts/session/drag.ts | endDrag | setTimeout#1 | ui | clears the dragged flag after the drag's click
-apps/desktop/src/parts/session/files-menu.tsx | away | setTimeout#1 | ui | adds the outside-click listener after the opening click
-apps/desktop/src/parts/session/image-view.tsx | zoom | setTimeout#1 | ui | ends the zooming style 300 ms after the last zoom
-apps/desktop/src/parts/session/pane-input.ts | close | setTimeout#1 | deadline | fails an export if the preview sends nothing in 35 s
-apps/desktop/src/parts/session/read.ts | readSoon | setTimeout#1 | retry | reads a failed media tab again every RETRY_MS
-apps/desktop/src/parts/session/text-view.tsx | lookupDefinition | setTimeout#1 | ui | shows a busy note only if the lookup takes over 250 ms
-apps/desktop/src/stores/agentpane/worktree.ts | apply | setTimeout#1 | ui | defers a layout apply to the next tick after input
-apps/desktop/src/parts/session/activity-view.tsx | tickMinutes | setInterval#1 | ui | bumps relative-time labels each minute while shown
-apps/desktop/src/parts/session/agentnew.tsx | offer | setTimeout#1 | debounce | waits for typing to settle, then lists the typed folder
-apps/desktop/src/parts/session/attachments-view.tsx | agentAttachError | setTimeout#1 | ui | clears the attach error text after 5 s
-apps/desktop/src/parts/session/choice-extra-view.tsx | blur | setTimeout#1 | ui | leaves the field after blur unless focus returned
-apps/desktop/src/parts/session/images.tsx | fillLater | setTimeout#1 | retry | loads failed inline pictures again after their backoff
-apps/desktop/src/parts/session/inline-images.ts | fails | setTimeout#1 | retry | refills failed images when their retry time comes
-apps/desktop/src/parts/session/logwindow.tsx | mayPin | setTimeout#1 | ui | pins the log to its end after a scroll wait
-apps/desktop/src/parts/session/move.ts | probe | setTimeout#1 | deadline | gives a machine 3 s to say whether it takes the move
-apps/desktop/src/parts/session/move.ts | warn | setTimeout#1 | ui | clears the move error after 5 s
-apps/desktop/src/stores/agents/place.ts | changed | setTimeout#1 | debounce | redraws once after a burst of answers
-apps/desktop/src/stores/agents/agentfeed-native.ts | openWith | setTimeout#1 | retry | the feed schedules a follow reopen or idle drop after its delay
-apps/desktop/src/parts/session/session-follow.ts | still | setTimeout#1 | retry | reopens a lost session follow every RETRY_MS
-apps/desktop/src/parts/session/session-follow.ts | watchRead | setTimeout#1 | deadline | logs if nothing was read after the watch time
-apps/desktop/src/parts/session/sessionmenu.ts | start | setTimeout#1 | ui | starts the continued session once the opened view shows it
-apps/desktop/src/parts/session/turn-heading-view.tsx | tickClocks | setInterval#1 | ui | ticks the running turn clock each second while shown
-apps/desktop/src/parts/session/turnrows.ts | copyCode | setTimeout#1 | ui | restores the copy icon after the copied mark
-apps/desktop/src/parts/session/workdrop.ts | attachFiles | setTimeout#1 | ui | clears an attach error after its display time
-apps/desktop/src/parts/session/workdrop.ts | attachFiles | setTimeout#2 | ui | clears an attach error after its display time
-apps/desktop/src/parts/session/workdrop.ts | uploadFiles | setTimeout#1 | ui | clears an upload error after its display time
-apps/desktop/src/screens/center/lanes-view.tsx | settle | setTimeout#1 | debounce | treats a 100 ms scroll pause as scroll end
-apps/desktop/src/shell/center/mobile.tsx | longPress | setTimeout#1 | ui | opens the context menu after a 500 ms touch hold
-apps/desktop/src/shell/center/mobile.tsx | moved | setTimeout#1 | debounce | reports a network change once after online events settle
-apps/desktop/src/shell/center/palette-search.ts | requery | setTimeout#1 | debounce | coalesces indexing bursts into one search
-apps/desktop/src/shell/center/palette-search.ts | type | setTimeout#1 | debounce | waits for typing to settle, then searches
-apps/desktop/src/parts/center/refresh.ts | refresh | setTimeout#1 | retry | reloads Home after a failed read every RETRY_MS
-apps/desktop/src/parts/center/refresh.ts | refresh | setTimeout#2 | deadline | shows still connecting once the wait passes its limit
-apps/desktop/src/stores/center/state.ts | keepPages | setTimeout#1 | debounce | saves changed project pages once after edits settle
-apps/desktop/src/parts/session/compose.tsx | ComposeField | setTimeout#1 | debounce | saves the composer draft once typing settles
-apps/desktop/src/parts/session/diagrams.tsx | makeFrame | setTimeout#1 | deadline | fails a diagram frame that does not render in time
-apps/desktop/src/parts/session/diagrams.tsx | next | setTimeout#1 | deadline | fails a diagram render after 20 s
-apps/desktop/src/parts/session/dictation.tsx | onKeyDown | setTimeout#1 | ui | starts dictation after the key is held long enough
-apps/desktop/src/parts/session/dictation.tsx | tick | setInterval#1 | ui | updates the listening clock each second
-apps/desktop/src/parts/session/dictation.tsx | tick | setTimeout#1 | ui | updates the listening clock each second
-apps/desktop/src/parts/session/find.tsx | changed | setTimeout#1 | debounce | refreshes matches once after page mutations settle
-apps/desktop/src/parts/session/find.tsx | draw | setTimeout#1 | debounce | refreshes matches 100 ms after typing
-apps/desktop/src/parts/session/stash.tsx | note | setTimeout#1 | ui | removes the stash notice after 6 s
-apps/desktop/src/parts/session/viewer-overlay.tsx | notice | setTimeout#1 | ui | removes the viewer notice after 5 s
-apps/desktop/src/screens/machines/addmachine.tsx | <top> | setInterval#1 | ui | ticks the ticket countdown while the sheet shows
-apps/desktop/src/screens/machines/addmachine.tsx | openAddMachine | setInterval#1 | ui | ticks the ticket countdown while the sheet shows
-apps/desktop/src/screens/machines/machines.tsx | check | setTimeout#1 | deadline | gives a restart a time limit before reporting failure
-apps/desktop/src/parts/plugins/slot-view.tsx | keeps | setTimeout#1 | ui | sprite animation timing
-apps/desktop/src/parts/plugins/slot-view.tsx | show | setTimeout#1 | ui | drops a held plugin element after its keep time
-apps/desktop/src/screens/project/loads.tsx | prefetchOnHover | setTimeout#1 | debounce | prefetches a project once the pointer rests on it
-apps/desktop/src/screens/project/loads.tsx | prefetchRecentSoon | setTimeout#1 | debounce | prefetches recent projects once after things go idle
-apps/desktop/src/parts/project/runs.tsx | hovered | setTimeout#1 | debounce | reads run details once the pointer rests on a run
-apps/desktop/src/parts/review/diff-files.tsx | scroll | setTimeout#1 | pace | saves the scroll position at most every 250 ms
-apps/desktop/src/stores/review/diff-keys.ts | step | setTimeout#1 | ui | removes the hit highlight after 1.5 s
-apps/desktop/src/stores/review/diff-viewer.ts | say | setTimeout#1 | ui | clears the flash message after 2 s
-apps/desktop/src/screens/review/history.tsx | navigation | setTimeout#1 | debounce | searches history once after typing settles
-apps/desktop/src/screens/settings/overview-view.tsx | SettingRow | setTimeout#1 | ui | clears the pointed setting highlight after 1.6 s
-apps/desktop/src/stores/terminals/terminal-state.ts | tries | setTimeout#1 | retry | reattaches a dropped terminal stream after RETRY_MS
-apps/desktop/src/stores/terminals/terminal-state.ts | watchGap | setTimeout#1 | deadline | reports a missing stream gap lost after LOST_MS
-apps/desktop/src/parts/terminals/termview.ts | blinking | setInterval#1 | ui | blinks the cursor while focused
-apps/desktop/src/parts/terminals/termview.ts | draw | setTimeout#1 | ui | schedules the next cursor or text animation frame
-apps/desktop/src/parts/terminals/termview.ts | schedule | setTimeout#1 | ui | parses output on a timer while the window is hidden
-apps/desktop/src/ui/active.ts | finish | setTimeout#1 | deadline | stops waiting for a change of a listener set after ms
-apps/desktop/src/ui/active.ts | resume | setTimeout#1 | pace | runs a dirty ambient job when the window shows again
-apps/desktop/src/ui/active.ts | resume | setTimeout#2 | debounce | runs an ambient job once after a burst of requests
-apps/desktop/src/ui/clipboard.ts | copy | setTimeout#1 | ui | restores the button text after the copied mark
-apps/desktop/src/ui/kit.tsx | CopyButton | setTimeout#1 | ui | resets the copied mark after 1.2 s
-apps/desktop/src/ui/mesh-events.ts | retryLater | setTimeout#1 | retry | resubscribes topics every 5 s after a failure
-apps/desktop/src/ui/mesh-events.ts | schedule | setTimeout#1 | debounce | reads once after a burst of pushed updates
-apps/desktop/src/ui/motion.ts | main | setTimeout#1 | ui | settles a swipe transition after a rest time
-apps/desktop/src/ui/painted-art.tsx | run | setTimeout#1 | ui | wakes a painting or board horizon for its next beat while visible
-apps/desktop/src/ui/perf.ts | start | setTimeout#1 | pace | the recorder batches and sends its samples after a delay
-apps/desktop/src/ui/tauri.ts | recordTiming | setTimeout#1 | pace | sends collected timings in one batch every 5 s
-apps/desktop/src/ui/tauri.ts | trace | setTimeout#1 | deadline | fails a command that has not answered by its limit
 crates/fleet/src/alerts.rs | relinked | sleep#1 | retry | waits RETRY, then follows the machine's alerts again
 crates/fleet/src/session.rs | publish_usage | sleep#1 | debounce | coalesces bursts of pushed plan and spend updates before rebuilding the usage report
 crates/mesh/src/client.rs | snapshot_until | sleep#1 | retry | waits RETRY, then follows the read again after its subscription failed or ended
@@ -140,19 +22,13 @@ crates/node/src/agents/family/orphans.rs | orphaned | sleep_until#1 | deadline |
 crates/node/src/agents/family/peer.rs | retrying | sleep#1 | retry | pause before trying a failed peer call again
 crates/node/src/agents/family/views.rs | follow_machine | sleep#1 | retry | redials a child's machine after 5 s while it stays online
 crates/node/src/agents/follow.rs | follow | interval_at#1 | pace | sends a keep-alive frame every HEARTBEAT so a quiet session stream stays open
-crates/node/src/agents/follow.rs | follow | sleep_until#1 | deadline | marks an outside session stale when it stops counting as recent
 crates/node/src/agents/follow.rs | follow | sleep#1 | debounce | gathers changes for the coalesce gap before the session is read again
+crates/node/src/agents/follow.rs | follow | sleep_until#1 | deadline | marks an outside session stale when it stops counting as recent
 crates/node/src/agents/follow/sources.rs | observe_external | sleep_until#1 | deadline | waits until an external session stops counting as recent
 crates/node/src/agents/follow/sources.rs | watch_event_sources | sleep#1 | debounce | waits 400 ms for summary requests to settle
 crates/node/src/agents/installs.rs | install_adapters | sleep#1 | outside | hourly detection of installed adapters; woken early by events
 crates/node/src/agents/lsp/mod.rs | query_definition | sleep#1 | retry | repeats a language server definition call once
-crates/node/src/tools/children.rs | wait_for_settled | sleep#1 | deadline | bounds how long a wait on a child lasts
-crates/node/src/tools/devices.rs | drive | sleep#1 | pace | lets the screen settle before the screenshot
-crates/node/src/tools/devices.rs | view | sleep#1 | pace | pause after each input sent to a device
-crates/node/src/tools/devices.rs | view | sleep_until#1 | deadline | ends an idle device view
-crates/node/src/tools/machines.rs | show_sent | sleep#1 | pace | shows send progress at most once a second
-crates/node/src/tools/mod.rs | listen | sleep#1 | retry | waits 1 s after a failed accept and tries again, for as long as accepts fail
-crates/node/src/tools/peer_tools.rs | sync_project | sleep_until#1 | deadline | bounds the wait for a project sync to settle
+crates/node/src/agents/mod.rs | start_upkeep | interval#1 | outside | hourly check of harness releases
 crates/node/src/agents/moving/dial.rs | watch_target | sleep#1 | retry | follows a lost target again after 5 s
 crates/node/src/agents/moving/source.rs | target_outcome | sleep#1 | retry | asks the target for the outcome again after 500 ms
 crates/node/src/agents/moving/target.rs | checkouts | sleep#1 | retry | backoff before reading the source checkout again
@@ -161,7 +37,6 @@ crates/node/src/agents/moving/target.rs | from_source | sleep#1 | retry | backof
 crates/node/src/agents/processes/mod.rs | pace | sleep#1 | outside | reads the OS process table every 1 s or 60 s
 crates/node/src/agents/requests.rs | send_usage | sleep#1 | outside | reads plan usage through agent CLIs every 5 min
 crates/node/src/agents/requests.rs | warn_if_slow_after | sleep#1 | deadline | logs a request that got no answer in time
-crates/node/src/agents/mod.rs | start_upkeep | interval#1 | outside | hourly check of harness releases
 crates/node/src/agents/restart.rs | run_routines | sleep_until#1 | deadline | sleeps until the next due routine, rearmed when routines change; capped at 15 min because a suspended machine's monotonic clock does not advance
 crates/node/src/agents/search/schedule.rs | next_pass | sleep_until#1 | retry | next failed session read, or a notified change
 crates/node/src/agents/search/schedule.rs | next_pass | sleep_until#2 | pace | at most one search pass per minute
@@ -190,13 +65,8 @@ crates/node/src/link/commands.rs | serve | interval_at#1 | pace | heartbeat to k
 crates/node/src/link/diagnostics.rs | start | interval#1 | outside | writes a transport metrics snapshot every minute
 crates/node/src/link/events.rs | run | interval_at#1 | pace | heartbeat to keep the stream alive
 crates/node/src/link/events.rs | run | sleep_until#1 | pace | holds a dirty snapshot read until its not-before time
-crates/node/src/run/local_socket.rs | connect | sleep#1 | retry | retries a busy pipe every 10 ms
 crates/node/src/link/peers.rs | wait_for_node | sleep#1 | retry | retries connecting to the local node every 100 ms
 crates/node/src/link/sampler.rs | sampling | interval#1 | outside | samples disk, memory and traffic every minute
-crates/node/src/watchdog.rs | look | sleep#1 | outside | thread checks for a stalled runtime every 15 s
-crates/node/src/watchdog.rs | start | interval#1 | pace | runtime beat the watchdog thread checks
-crates/node/src/upkeep/ci/watcher.rs | run | interval#1 | outside | lists busy projects' forge runs every 60 s
-crates/node/src/upkeep/ci/watcher.rs | run | interval_at#1 | outside | checks GitHub projects every 45 s
 crates/node/src/machine/elect.rs | hear | sleep#1 | compat | asks a node before 0.8.28 for its reach and tries its stream again every 10 min; it does not push it; ends with those nodes
 crates/node/src/machine/elect.rs | hear | sleep#2 | retry | follows a dropped machine again after 5 s
 crates/node/src/machine/env/latest.rs | probe_while_followed | sleep_until#1 | outside | probes the machine again every REPROBE while followed, since its tools change outside Beep
@@ -207,13 +77,14 @@ crates/node/src/run/device/android.rs | next_video_geometry | sleep#1 | outside 
 crates/node/src/run/device/android.rs | wait_running | sleep#1 | outside | checks an emulator booting through adb every second
 crates/node/src/run/device/ios.rs | next_video_geometry | sleep#1 | outside | waits 500 ms then reads the screen size from idb
 crates/node/src/run/device/ios.rs | start | sleep#1 | outside | waits for the idb socket file every 100 ms
-crates/node/src/run/device/screen.rs | follow | sleep_until#1 | pace | spaces device frames by the frame gap
-crates/node/src/run/device/screen.rs | follow | sleep_until#2 | pace | spaces shown frames by the frame gap
 crates/node/src/run/device/mod.rs | following_list | sleep#1 | outside | rereads the device list while booting or simulators run
 crates/node/src/run/device/phone.rs | capture | sleep_until#1 | pace | spaces shown frames by the frame gap
 crates/node/src/run/device/phone.rs | capture | sleep_until#2 | pace | spaces phone screenshots by the frame gap
 crates/node/src/run/device/phone.rs | found | sleep#1 | outside | looks for the adb binary every 5 s until it exists
 crates/node/src/run/device/phone.rs | track_phones | sleep#1 | retry | follows adb again after it stopped, with backoff
+crates/node/src/run/device/screen.rs | follow | sleep_until#1 | pace | spaces device frames by the frame gap
+crates/node/src/run/device/screen.rs | follow | sleep_until#2 | pace | spaces shown frames by the frame gap
+crates/node/src/run/local_socket.rs | connect | sleep#1 | retry | retries a busy pipe every 10 ms
 crates/node/src/run/tasks.rs | follow | sleep_until#1 | deadline | ends a background task when its time limit passes
 crates/node/src/run/terminal/host.rs | listening | sleep#1 | outside | checks every 25 ms whether the terminal host listens
 crates/node/src/run/terminal/pty.rs | reap | sleep#1 | outside | fallback check for child exit every 25 ms
@@ -224,9 +95,17 @@ crates/node/src/team/link/board_io.rs | follow | sleep#1 | retry | dials a teamm
 crates/node/src/team/link/home_io.rs | follow | sleep#1 | deadline | drops an invite or card when it expires
 crates/node/src/team/link/home_io.rs | follow | sleep_until#1 | retry | offers what waits for a desktop again every 60 s
 crates/node/src/team/sightings.rs | follow | sleep#1 | retry | follows a dropped machine again after 5 s
-apps/desktop/src-tauri/src/agents/uploads.rs | blob | sleep#1 | retry | waits RETRY after the machine is back before asking it to fetch an upload again
-apps/desktop/src-tauri/src/agents/uploads.rs | fetch | sleep_until#1 | deadline | fails an upload whose node fetched nothing for UPLOAD_STALL; the grant's byte count resets it
-apps/desktop/src-tauri/src/agents/uploads.rs | progress | sleep#1 | pace | sends an upload's bytes to the window at most every PROGRESS_EVERY while they move
+crates/node/src/tools/children.rs | wait_for_settled | sleep#1 | deadline | bounds how long a wait on a child lasts
+crates/node/src/tools/devices.rs | drive | sleep#1 | pace | lets the screen settle before the screenshot
+crates/node/src/tools/devices.rs | view | sleep#1 | pace | pause after each input sent to a device
+crates/node/src/tools/devices.rs | view | sleep_until#1 | deadline | ends an idle device view
+crates/node/src/tools/machines.rs | show_sent | sleep#1 | pace | shows send progress at most once a second
+crates/node/src/tools/mod.rs | listen | sleep#1 | retry | waits 1 s after a failed accept and tries again, for as long as accepts fail
+crates/node/src/tools/peer_tools.rs | sync_project | sleep_until#1 | deadline | bounds the wait for a project sync to settle
+crates/node/src/upkeep/ci/watcher.rs | run | interval#1 | outside | lists busy projects' forge runs every 60 s
+crates/node/src/upkeep/ci/watcher.rs | run | interval_at#1 | outside | checks GitHub projects every 45 s
+crates/node/src/watchdog.rs | look | sleep#1 | outside | thread checks for a stalled runtime every 15 s
+crates/node/src/watchdog.rs | start | interval#1 | pace | runtime beat the watchdog thread checks
 crates/sdk/src/client.rs | send_device_inputs | sleep#1 | pace | paces touch phases so Android and iOS recognize taps and swipes
 crates/sdk/src/client.rs | wait_for_session | sleep#1 | retry | backs off before reconnecting after an open error in wait_for_session
 crates/sdk/src/client.rs | wait_for_session | sleep#2 | retry | backs off before reconnecting after a dropped stream in wait_for_session

@@ -29,9 +29,9 @@
   sync as files. Coding agent skills can sync too.
 - **One board.** Sessions, terminals, reviews, pull requests and issues from
   every machine in one place.
-- **Every platform.** A [Tauri](https://tauri.app) app for macOS, Windows and
-  Linux, the same app on iOS and Android, and `beep-node` for servers and
-  containers.
+- **Every platform.** A native GPUI desktop app for macOS, Windows and Linux,
+  native SwiftUI on iOS, native Jetpack Compose on Android, and `beep-node` for
+  servers and containers.
 
 <p align="center">
   <img src="imgs/agent-work-macos.png" alt="An agent session with its files, changes and running commands" width="860">
@@ -43,15 +43,14 @@ mesh, tickets and sync in detail.
 ## Build from source
 
 ```sh
-just run              # desktop app (quit Beep first)
-just desktop-build    # build it
-just desktop-check    # type checks and tests
+just run              # native GPUI desktop app (quit Beep first)
+just run apart        # separate dev app with isolated data
+just desktop-build    # build the macOS app bundle and DMG
+just desktop-check    # format, lint and tests for desktop and mobile core
 ```
 
-Normal builds include the complete app for their platform. Plugin TypeScript is
-compiled before installation, not inside the app.
-
-Add a machine from the desktop: it gives you a one-use ticket for `beep-node`.
+Normal builds include the complete native app for their platform. Add a machine
+from the desktop to mint a one-use ticket for `beep-node`.
 
 ## beep-node in Docker
 
@@ -73,26 +72,30 @@ docker run -d --restart unless-stopped --hostname build-box \
 
 ## Phones
 
-The phone app is the desktop app built for iOS and Android. It pairs with a
-desktop's phone code and joins the mesh as an observer.
+Native SwiftUI (`apps/ios`) and Jetpack Compose (`apps/android`) phone apps pair
+with a desktop's phone code and join the mesh as observers through
+`crates/mobile-ffi` (UniFFI).
 
 ```sh
-just ios-sim-run      # iPhone simulator
-just ios-run          # connected iPhone
-just android-run      # connected device or emulator
+just ios-build        # build iOS UniFFI framework and simulator app
+just ios-sim-run      # build and launch on an iPhone simulator
+just ios-run          # build and install on a connected iPhone
+just android-build    # build Android JNI libraries and debug APK
+just android-run      # install and launch on a connected device or emulator
 ```
 
-iOS needs Xcode and `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`.
-Android needs the SDK and NDK with `ANDROID_HOME` and `NDK_HOME` set, and
-`rustup target add aarch64-linux-android`.
+iOS needs Xcode, XcodeGen (`brew install xcodegen`) and
+`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`. Android needs
+JDK 17, the Android SDK and NDK with `ANDROID_HOME` and `NDK_HOME` set,
+`cargo-ndk`, and `rustup target add aarch64-linux-android x86_64-linux-android`.
 
 ## Windows
 
-Windows x64 needs the WebView2 runtime. With Rust's MSVC toolchain, Visual
-Studio C++ Build Tools and Node installed, `scripts/build-desktop-windows.ps1`
-builds the NSIS installer. On Linux, `scripts/build-desktop-windows.sh` builds
-a portable executable with cargo-xwin. Ctrl+Alt+Space opens the bar; desktop
-control is unavailable.
+Windows x64 uses Rust's MSVC toolchain and Visual Studio C++ Build Tools, plus
+the WebView2 runtime for HTML artifact previews. `scripts/build-desktop-windows.ps1`
+builds `beep-gpui.exe` natively. On Linux, `scripts/build-desktop-windows.sh`
+cross-builds `beep-gpui.exe` with `cargo-xwin`. Ctrl+Alt+Space opens the bar;
+desktop control is unavailable.
 
 ## Report server
 
@@ -110,22 +113,26 @@ Reports go to `[reports.r2]`, or to `[reports].folder` in development.
 ## Releases
 
 `just patch <apps>` and `just minor <apps>` bump `desktop`, `beep-node`,
-`android`, `ios` or `all`, freeze their changelogs, commit and push main with
-the tags. `just release [apps]` does a patch bump; `--dry-run` checks versions.
-Tags make CI build and publish each app. `just server-release <version>` tags
-the server.
+`beep-companion`, `android`, `ios` or `all`, freeze their changelogs, commit
+and push main with the tags. `just release [apps]` does a patch bump;
+`--dry-run` checks versions. Tags make CI build and publish each app.
+`just server-release <version>` tags the server.
 
 ## Layout
 
 ```text
-crates/proto/      wire types and framing
-crates/mesh/       signed membership, tickets and replicated state
-crates/fleet/      desktop projects, credentials and settings
-crates/projects/   project code shared by node and desktop
-crates/node/       beep-node: agents, files, sync and processes
-crates/report/     problem reports
-crates/server/     beep-server
-apps/desktop/      Tauri app for macOS, Windows, iOS and Android
-deploy/            container entrypoints and compose file
-scripts/           build helpers
+crates/proto/       wire types and framing
+crates/mesh/        signed membership, tickets and replicated state
+crates/fleet/       controller projects, credentials and settings
+crates/projects/    project code shared by node and desktop
+crates/node/        beep-node: agents, files, sync and processes
+crates/app/         shared desktop and mobile controller and event push state
+crates/mobile-ffi/  UniFFI bindings (BeepMobileCore) for iOS and Android
+crates/report/      problem reports
+crates/server/      beep-server
+apps/gpui/          native GPUI Kit desktop app for macOS, Windows and Linux
+apps/ios/           native SwiftUI iOS app
+apps/android/       native Jetpack Compose Android app
+deploy/             container entrypoints and compose file
+scripts/            build and release helpers
 ```

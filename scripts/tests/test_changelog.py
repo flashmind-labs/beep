@@ -92,7 +92,14 @@ class ReleaseNotes(unittest.TestCase):
                 path.write_text("# Changelog\n\n## [0.2.1]\n\n### Fixed\n\n- App: fixed.\n")
                 manifest = root / app.manifest
                 manifest.parent.mkdir(parents=True, exist_ok=True)
-                manifest.write_text('[package]\nversion = "0.2.1"\n' if app.package else '{"version": "0.2.1"}')
+                if app.package:
+                    manifest.write_text('[package]\nversion = "0.2.1"\n')
+                elif app.manifest.endswith(".gradle.kts"):
+                    manifest.write_text('android {\n    defaultConfig {\n        versionName = "0.2.1"\n    }\n}\n')
+                elif app.manifest.endswith((".yml", ".yaml")):
+                    manifest.write_text('settings:\n  base:\n    MARKETING_VERSION: "0.2.1"\n')
+                else:
+                    manifest.write_text('{"version": "0.2.1"}\n')
                 releases.append((app, release.Version(0, 3, 0)))
 
             with (patch.object(sys, "argv", ["release.py", "minor", "all", "--dry-run"]),

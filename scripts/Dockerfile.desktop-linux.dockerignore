@@ -5,12 +5,11 @@
 crates/*/target/
 !apps/
 apps/*
-!apps/desktop/
+!apps/gpui/
 !apps/diagrams/
 apps/diagrams/*
 !apps/diagrams/assets/
 !apps/diagrams/engine.js
-apps/desktop/node_modules/
 target/
 
 !plugins/

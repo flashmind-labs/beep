@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
-use beep_app::ControllerHandle;
 use beep_app::state::{ModelChoice, SendPromptRequest, StartSessionRequest};
+use beep_app::{ControllerHandle, VoiceState, VoiceStatus};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 
 use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_LG, RADIUS_SM};
+use crate::voice_view::{VoiceControls, VoiceControlsEvent};
 
 /// Destination for submitted composer prompts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +38,7 @@ pub enum ComposerEvent {
 pub struct Composer {
     controller: ControllerHandle,
     input: Entity<TextareaState>,
+    voice_controls: Entity<VoiceControls>,
     target: ComposerTarget,
     selected_model_idx: usize,
     selected_machine_id: Option<String>,
@@ -78,6 +80,39 @@ impl Composer {
             },
         );
 
+        let initial_voice = controller.voice_state();
+        let voice_controls = cx.new(|cx| {
+            let mut vc = VoiceControls::new();
+            vc.apply_voice_state(&initial_voice, cx);
+            vc
+        });
+
+        let voice_sub = cx.subscribe_in(
+            &voice_controls,
+            window,
+            |this, _vc, event: &VoiceControlsEvent, window, cx| match event {
+                VoiceControlsEvent::StartListening => {
+                    if !matches!(
+                        this.controller.voice_state().status,
+                        VoiceStatus::Listening | VoiceStatus::Transcribing
+                    ) {
+                        this.controller.toggle_dictation();
+                    }
+                }
+                VoiceControlsEvent::StopListening | VoiceControlsEvent::Cancel => {
+                    if matches!(
+                        this.controller.voice_state().status,
+                        VoiceStatus::Listening | VoiceStatus::Transcribing
+                    ) {
+                        this.controller.toggle_dictation();
+                    }
+                }
+                VoiceControlsEvent::InsertTranscript(text) => {
+                    this.insert_transcript_text(text, window, cx);
+                }
+            },
+        );
+
         let default_machine = controller
             .machines()
             .into_iter()
@@ -87,11 +122,12 @@ impl Composer {
         Self {
             controller,
             input,
+            voice_controls,
             target,
             selected_model_idx: 0,
             selected_machine_id: default_machine,
             prewarmed: false,
-            _subscriptions: vec![sub],
+            _subscriptions: vec![sub, voice_sub],
         }
     }
 
@@ -133,6 +169,38 @@ impl Composer {
         cx.notify();
     }
 
+    /// Synchronizes voice dictation controls with [`AppEvent::VoiceChanged`] updates.
+    pub fn sync_voice_state(&mut self, voice: &VoiceState, cx: &mut Context<Self>) {
+        self.voice_controls
+            .update(cx, |vc, cx| vc.apply_voice_state(voice, cx));
+        cx.notify();
+    }
+
+    /// Returns `(machine_id, agent, model)` currently selected in the composer for new sessions.
+    pub fn new_session_defaults(&self) -> (String, String, Option<String>) {
+        let (agent, model) = self.resolved_agent_and_model();
+        (self.resolved_machine_id(), agent, model)
+    }
+
+    fn insert_transcript_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.input.update(cx, |state, cx| {
+            let existing = state.value().to_string();
+            let piece = if !existing.is_empty() && !existing.ends_with(char::is_whitespace) {
+                format!(" {trimmed}")
+            } else {
+                trimmed.to_owned()
+            };
+            state.insert(piece, window, cx);
+            state.focus(window, cx);
+        });
+        let updated = self.input.read(cx).value().to_string();
+        self.handle_draft_change(&updated, cx);
+    }
+
     /// Sends the current prompt text to either the active session or a new session.
     pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.input.read(cx).value().to_string();
@@ -149,11 +217,24 @@ impl Composer {
                 machine_id,
                 session_id,
             } => {
-                self.controller.send_prompt(SendPromptRequest {
-                    machine_id,
-                    session_id,
-                    text: trimmed,
-                });
+                let pending_free_text_id = self
+                    .controller
+                    .open_session()
+                    .filter(|open| open.row.machine_id == machine_id && open.row.id == session_id)
+                    .and_then(|open| open.pending_question)
+                    .filter(|q| q.allow_free_text)
+                    .map(|q| q.id);
+
+                if let Some(question_id) = pending_free_text_id {
+                    self.controller
+                        .answer_question(machine_id, session_id, question_id, trimmed);
+                } else {
+                    self.controller.send_prompt(SendPromptRequest {
+                        machine_id,
+                        session_id,
+                        text: trimmed,
+                    });
+                }
             }
             ComposerTarget::NewDraft { project_id, cwd } => {
                 let (agent, model) = self.resolved_agent_and_model();
@@ -332,7 +413,8 @@ impl Render for Composer {
                     .gap(px(4.0))
                     .min_w_0()
                     .child(model_btn)
-                    .child(machine_btn),
+                    .child(machine_btn)
+                    .child(self.voice_controls.clone()),
             )
             .child(send_btn);
 

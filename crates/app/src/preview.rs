@@ -2,6 +2,8 @@
 //! Never touches the user's real mesh data directory or opens network sockets.
 
 use crate::{
+    approvals::{PendingQuestion, QuestionOption},
+    devices::{DeviceKind, DeviceSummary},
     diff::{WorktreeDiff, parse_unified_diff},
     state::{
         ChatEntry, ChatEntryKind, MachineSummary, MeshBanner, ModelChoice, ProjectSummary,
@@ -21,6 +23,8 @@ pub(crate) struct PreviewSeed {
     pub(crate) open_diff: Option<WorktreeDiff>,
     pub(crate) models: Vec<ModelChoice>,
     pub(crate) transcripts: HashMap<(String, String), (Vec<ChatEntry>, Vec<TodoItem>)>,
+    pub(crate) pending_questions: HashMap<(String, String), PendingQuestion>,
+    pub(crate) devices: Vec<DeviceSummary>,
 }
 
 pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
@@ -223,6 +227,55 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     );
     transcripts.insert((s2.machine_id.clone(), s2.id.clone()), (s2_entries, vec![]));
 
+    let mut pending_questions = HashMap::new();
+    pending_questions.insert(
+        (s2.machine_id.clone(), s2.id.clone()),
+        PendingQuestion {
+            id: "1".to_owned(),
+            text: "Run cargo test --workspace".to_owned(),
+            detail: Some("cargo test --workspace --no-fail-fast".to_owned()),
+            options: vec![
+                QuestionOption {
+                    id: "allow_once".to_owned(),
+                    label: "Allow once".to_owned(),
+                    description: Some("Run this command once".to_owned()),
+                },
+                QuestionOption {
+                    id: "allow_always".to_owned(),
+                    label: "Always allow".to_owned(),
+                    description: Some("Allow matching commands in this session".to_owned()),
+                },
+                QuestionOption {
+                    id: "reject_once".to_owned(),
+                    label: "Decline".to_owned(),
+                    description: Some("Skip command and reply to agent".to_owned()),
+                },
+            ],
+            allow_free_text: true,
+        },
+    );
+
+    let devices = vec![
+        DeviceSummary {
+            id: "sim-iphone-16-pro".to_owned(),
+            name: "iPhone 16 Pro".to_owned(),
+            machine_id: local_id.clone(),
+            machine_name: "local-box".to_owned(),
+            kind: DeviceKind::IosSimulator,
+            booted: true,
+            os_version: Some("iOS 18.2".to_owned()),
+        },
+        DeviceSummary {
+            id: "emu-pixel-9".to_owned(),
+            name: "Pixel 9".to_owned(),
+            machine_id: remote_id.clone(),
+            machine_name: "build-box".to_owned(),
+            kind: DeviceKind::AndroidEmulator,
+            booted: false,
+            os_version: Some("Android 16".to_owned()),
+        },
+    ];
+
     let sample_diff = parse_unified_diff(
         "\
 diff --git a/src/diff.rs b/src/diff.rs
@@ -245,6 +298,7 @@ index 1111111..2222222 100644
         todos: s1_todos,
         load: TranscriptLoad::Loaded,
         can_reply: true,
+        pending_question: None,
     });
 
     let models = vec![
@@ -277,5 +331,7 @@ index 1111111..2222222 100644
         open_diff: Some(sample_diff),
         models,
         transcripts,
+        pending_questions,
+        devices,
     }
 }

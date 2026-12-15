@@ -38,6 +38,8 @@ pub enum PaletteCommand {
     OpenSettings,
     ToggleTerminal,
     ToggleChanges,
+    ToggleFiles,
+    ToggleDevices,
     SelectProject {
         project_id: String,
     },
@@ -113,6 +115,18 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             Some("Show or hide the unified worktree diff dock"),
             Some("Cmd+D"),
             PaletteCommand::ToggleChanges,
+        ),
+        action_entry(
+            "Toggle Files",
+            Some("Show or hide the project file explorer dock"),
+            None,
+            PaletteCommand::ToggleFiles,
+        ),
+        action_entry(
+            "Toggle Devices",
+            Some("Show or hide the simulator and emulator mirror dock"),
+            None,
+            PaletteCommand::ToggleDevices,
         ),
         action_entry(
             "Toggle Terminal",
@@ -1021,6 +1035,8 @@ mod tests {
         assert!(commands.contains(&&PaletteCommand::OpenSettings));
         assert!(commands.contains(&&PaletteCommand::ToggleTerminal));
         assert!(commands.contains(&&PaletteCommand::ToggleChanges));
+        assert!(commands.contains(&&PaletteCommand::ToggleFiles));
+        assert!(commands.contains(&&PaletteCommand::ToggleDevices));
 
         // Active NeedsYou session follows built-in actions while idle sessions are omitted from empty query.
         assert!(ranked[builtin_count..].iter().any(|e| {

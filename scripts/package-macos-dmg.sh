@@ -10,13 +10,14 @@ fi
 app=$1
 dmg=$2
 [[ -d "$app/Contents" ]] || { echo "$app is not an app bundle" >&2; exit 1; }
-root=$(cd "$(dirname "$0")/../apps/desktop" && pwd)
+repo=$(cd "$(dirname "$0")/.." && pwd)
+installer="$repo/scripts/installer"
 staging=$(mktemp -d "${TMPDIR:-/tmp}/beep-dmg.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
 mkdir -p "$(dirname "$dmg")"
 rm -f "$dmg"
-xcrun swift "$root/installer/Background.swift" "$root" "$staging/background.tiff"
-uvx --from dmgbuild==1.6.7 dmgbuild -s "$root/installer/dmg.py" \
+xcrun swift "$installer/Background.swift" "$repo/apps/gpui" "$staging/background.tiff"
+uvx --from dmgbuild==1.6.7 dmgbuild -s "$installer/dmg.py" \
     -D app="$app" -D background="$staging/background.tiff" \
     -D icon="$app/Contents/Resources/icon.icns" \
     'Install Beep' "$dmg"

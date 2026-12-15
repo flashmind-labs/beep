@@ -1,6 +1,8 @@
 //! Push notifications from `AppController` to any native UI shell (GPUI, SwiftUI, Compose).
 
 use crate::state::MeshBanner;
+#[cfg(feature = "desktop")]
+use crate::{devices::DeviceScreenFrame, voice::VoiceState};
 use std::sync::Arc;
 
 /// High-level change events pushed to UI subscribers so views redraw only when state changes.
@@ -18,6 +20,12 @@ pub enum AppEvent {
         machine_id: String,
         session_id: String,
     },
+    #[cfg(feature = "desktop")]
+    DevicesChanged,
+    #[cfg(feature = "desktop")]
+    DeviceFrameUpdated(DeviceScreenFrame),
+    #[cfg(feature = "desktop")]
+    VoiceChanged(VoiceState),
     Notice(String),
     Error(String),
 }

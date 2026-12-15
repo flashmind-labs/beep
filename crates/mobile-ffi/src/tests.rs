@@ -84,6 +84,7 @@ fn offline_preview_populates_snapshots_and_delivers_startup_events() {
     let open = core.open_session().expect("initial open session");
     assert_eq!(open.load, MobileTranscriptLoad::Loaded);
     assert!(open.can_reply);
+    assert!(open.pending_question.is_none());
     assert_eq!(open.entries.len(), 2);
     assert_eq!(open.todos.len(), 2);
     assert!(matches!(
@@ -329,4 +330,85 @@ btn = Button(\"Ship build\", @ToAssistant(\"Run release checks.\"), \"primary\")
         core.parse_openui_json("not an openui block".to_owned())
             .is_none()
     );
+}
+
+#[test]
+fn answers_preview_pending_question_and_clears_needs_you_state() {
+    let dir = TempDir::new().expect("tempdir");
+    let (listener, events) = RecordingListener::pair();
+    let core =
+        BeepMobileCore::start_offline_preview(dir.path().to_string_lossy().into_owned(), listener)
+            .expect("offline preview core starts");
+
+    assert_eq!(core.projects()[0].needs_you_count, 1);
+
+    let target = core
+        .sessions()
+        .into_iter()
+        .find(|s| s.status == MobileRowStatus::NeedsYou)
+        .expect("preview seed includes a NeedsYou session");
+
+    core.select_session(target.machine_id.clone(), target.id.clone());
+
+    let detail = core.open_session().expect("NeedsYou session open");
+    let question = detail
+        .pending_question
+        .expect("NeedsYou session exposes pending_question");
+    assert_eq!(question.id, "1");
+    assert_eq!(question.text, "Run cargo test --workspace");
+    assert_eq!(
+        question.detail.as_deref(),
+        Some("cargo test --workspace --no-fail-fast")
+    );
+    assert!(question.allow_free_text);
+    assert_eq!(question.options.len(), 3);
+    assert_eq!(question.options[0].id, "allow_once");
+
+    // Blank answer emits MobileAppEvent::Error and leaves pending_question intact.
+    events.clear();
+    core.answer_question(
+        target.machine_id.clone(),
+        target.id.clone(),
+        question.id.clone(),
+        "   ".to_owned(),
+    );
+    assert!(
+        events
+            .snapshot()
+            .iter()
+            .any(|ev| matches!(ev, MobileAppEvent::Error { .. }))
+    );
+    assert!(
+        core.open_session()
+            .expect("still open")
+            .pending_question
+            .is_some()
+    );
+
+    events.clear();
+    core.answer_question(
+        target.machine_id.clone(),
+        target.id.clone(),
+        question.id,
+        question.options[0].id.clone(),
+    );
+
+    let updated = core.open_session().expect("session remains open");
+    assert!(updated.pending_question.is_none());
+    assert_eq!(updated.row.status, MobileRowStatus::Working);
+    assert_eq!(core.projects()[0].needs_you_count, 0);
+    assert_eq!(
+        updated
+            .entries
+            .last()
+            .map(|e| (&e.kind, e.markdown.as_str())),
+        Some((&MobileChatEntryKind::SystemNote, "Answered: allow_once"))
+    );
+
+    let answer_events = events.snapshot();
+    assert!(answer_events.contains(&MobileAppEvent::SessionsChanged));
+    assert!(answer_events.contains(&MobileAppEvent::TranscriptUpdated {
+        machine_id: target.machine_id,
+        session_id: target.id,
+    }));
 }

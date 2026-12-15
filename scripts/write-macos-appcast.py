@@ -121,7 +121,7 @@ def main() -> None:
 
 def sign(root: Path, key_path: Path, dmg: Path) -> str:
     result = subprocess.run(
-        [str(root / "apps/desktop/src-tauri/sparkle/sparkle-bin/sign_update"),
+        [str(root / "target/sparkle/sparkle-bin/sign_update"),
          "-f", str(key_path), str(dmg)],
         capture_output=True, text=True, check=True,
     ).stdout

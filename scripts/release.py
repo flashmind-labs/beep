@@ -49,8 +49,22 @@ class App:
 
     def version(self, root: Path) -> Version:
         path = root / self.manifest
-        data = tomllib.loads(path.read_text()) if self.package else json.loads(path.read_text())
-        return Version.parse(data["package"]["version"] if self.package else data["version"])
+        text = path.read_text()
+
+        if self.package:
+            return Version.parse(tomllib.loads(text)["package"]["version"])
+        if self.manifest.endswith(".gradle.kts"):
+            match = re.search(r'(?m)^\s*versionName\s*=\s*"([^"]+)"', text)
+            if not match:
+                raise ValueError(f"Cannot read versionName from {self.manifest}")
+            return Version.parse(match.group(1))
+        if self.manifest.endswith((".yml", ".yaml")):
+            match = re.search(r'(?m)^\s*MARKETING_VERSION:\s*"?([^"\s]+)"?', text)
+            if not match:
+                raise ValueError(f"Cannot read MARKETING_VERSION from {self.manifest}")
+            return Version.parse(match.group(1))
+
+        return Version.parse(json.loads(text)["version"])
 
     def write_version(self, root: Path, version: Version):
         path = root / self.manifest
@@ -65,6 +79,22 @@ class App:
             )
             if count != 1:
                 raise ValueError(f"Cannot update {self.manifest}")
+        elif self.manifest.endswith(".gradle.kts"):
+            self.version(root)
+            text, count = re.subn(
+                r'(?m)(^\s*versionName\s*=\s*)"[^"]+"',
+                lambda match: f'{match[1]}"{version}"', text, count=1,
+            )
+            if count != 1:
+                raise ValueError(f"Cannot update {self.manifest}")
+        elif self.manifest.endswith((".yml", ".yaml")):
+            self.version(root)
+            text, count = re.subn(
+                r'(?m)(^\s*MARKETING_VERSION:\s*)"?[^"\s]+"?',
+                lambda match: f'{match[1]}"{version}"', text, count=1,
+            )
+            if count != 1:
+                raise ValueError(f"Cannot update {self.manifest}")
         else:
             data = json.loads(text)
             data["version"] = str(version)
@@ -74,11 +104,11 @@ class App:
 
 
 APPS = (
-    App("desktop", "desktop", "apps/desktop/src-tauri/Cargo.toml", "beep-desktop"),
+    App("desktop", "desktop", "apps/gpui/Cargo.toml", "beep-gpui"),
     App("beep-node", "node", "crates/node/Cargo.toml", "beep-node"),
     App("beep-companion", "companion", "crates/sdk/Cargo.toml", "beep-sdk"),
-    App("android", "android", "apps/desktop/src-tauri/tauri.android.conf.json"),
-    App("ios", "ios", "apps/desktop/src-tauri/tauri.ios.conf.json"),
+    App("android", "android", "apps/android/app/build.gradle.kts"),
+    App("ios", "ios", "apps/ios/project.yml"),
 )
 
 

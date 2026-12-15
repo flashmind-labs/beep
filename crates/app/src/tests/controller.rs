@@ -1,5 +1,6 @@
 use super::*;
 use crate::events::FnSink;
+use crate::voice::VoiceStatus;
 use beep_proto::{AgentEntry, AgentEntryKind, AgentQuestion, AgentStatus, AgentToolCall};
 use std::{process::Command, sync::Mutex as StdMutex, time::SystemTime};
 use tempfile::TempDir;
@@ -331,4 +332,182 @@ async fn start_returns_immediately_with_opening_banner_and_emits_event() {
             .contains(&AppEvent::MeshStatusChanged(MeshBanner::Opening))
     );
     drop(ctrl);
+}
+
+#[tokio::test]
+async fn preview_needs_you_session_has_pending_question_and_answer_clears_it() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview starts");
+
+    let needs_you = ctrl
+        .sessions()
+        .into_iter()
+        .find(|s| s.status == RowStatus::NeedsYou)
+        .expect("seeded needs-you session");
+    let initial_project_needs = ctrl
+        .projects()
+        .into_iter()
+        .find(|p| Some(p.id.as_str()) == needs_you.project_id.as_deref())
+        .map(|p| p.needs_you_count)
+        .unwrap_or(0);
+    assert!(initial_project_needs >= 1);
+
+    ctrl.select_session(needs_you.machine_id.clone(), needs_you.id.clone());
+    let detail = ctrl.open_session().expect("selected session open");
+    let question = detail
+        .pending_question
+        .clone()
+        .expect("pending question populated on needs-you session");
+    assert!(!question.options.is_empty());
+    assert!(question.allow_free_text);
+
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    // Blank answer emits AppEvent::Error and keeps pending_question intact.
+    ctrl.answer_question(
+        needs_you.machine_id.clone(),
+        needs_you.id.clone(),
+        question.id.clone(),
+        "   ".to_owned(),
+    );
+    assert!(
+        ctrl.open_session()
+            .and_then(|s| s.pending_question)
+            .is_some()
+    );
+    assert!(
+        sink.snapshot()
+            .iter()
+            .any(|e| matches!(e, AppEvent::Error(_)))
+    );
+
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    ctrl.answer_question(
+        needs_you.machine_id.clone(),
+        needs_you.id.clone(),
+        question.id.clone(),
+        question.options[0].id.clone(),
+    );
+
+    let after = ctrl.open_session().expect("still open");
+    assert!(after.pending_question.is_none());
+    assert_eq!(after.row.status, RowStatus::Working);
+
+    let updated_project_needs = ctrl
+        .projects()
+        .into_iter()
+        .find(|p| Some(p.id.as_str()) == needs_you.project_id.as_deref())
+        .map(|p| p.needs_you_count)
+        .unwrap_or(0);
+    assert_eq!(updated_project_needs + 1, initial_project_needs);
+
+    let events = sink.snapshot();
+    assert!(events.contains(&AppEvent::SessionsChanged));
+    assert!(events.contains(&AppEvent::TranscriptUpdated {
+        machine_id: needs_you.machine_id,
+        session_id: needs_you.id,
+    }));
+}
+
+#[tokio::test]
+async fn devices_and_voice_actions_update_controller_state_and_emit_events() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview starts");
+
+    let initial_devices = ctrl.devices();
+    assert!(initial_devices.len() >= 2);
+    let unbooted = initial_devices
+        .iter()
+        .find(|d| !d.booted)
+        .expect("unbooted preview emulator")
+        .clone();
+
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    ctrl.refresh_devices();
+    ctrl.run_device_action(
+        unbooted.machine_id.clone(),
+        unbooted.id.clone(),
+        DeviceAction::Boot,
+    );
+    assert!(
+        ctrl.devices()
+            .iter()
+            .find(|d| d.id == unbooted.id)
+            .expect("device present")
+            .booted
+    );
+
+    ctrl.run_device_action(
+        unbooted.machine_id.clone(),
+        unbooted.id.clone(),
+        DeviceAction::Screenshot,
+    );
+    ctrl.run_device_action(
+        unbooted.machine_id.clone(),
+        unbooted.id.clone(),
+        DeviceAction::Tap { x: 0.5, y: 0.5 },
+    );
+    ctrl.run_device_action(
+        unbooted.machine_id.clone(),
+        unbooted.id.clone(),
+        DeviceAction::Shutdown,
+    );
+    assert!(
+        !ctrl
+            .devices()
+            .iter()
+            .find(|d| d.id == unbooted.id)
+            .expect("device present")
+            .booted
+    );
+
+    assert_eq!(ctrl.voice_state().status, VoiceStatus::Idle);
+    ctrl.toggle_dictation();
+    assert_eq!(ctrl.voice_state().status, VoiceStatus::Listening);
+    ctrl.toggle_dictation();
+    assert_eq!(ctrl.voice_state().status, VoiceStatus::Idle);
+
+    #[cfg(feature = "desktop")]
+    {
+        let events = sink.snapshot();
+        assert!(events.contains(&AppEvent::DevicesChanged));
+        assert!(
+            events.iter().any(
+                |e| matches!(e, AppEvent::DeviceFrameUpdated(f) if f.device_id == unbooted.id)
+            )
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AppEvent::VoiceChanged(v) if v.status == VoiceStatus::Listening
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AppEvent::VoiceChanged(v) if v.status == VoiceStatus::Idle
+        )));
+    }
 }

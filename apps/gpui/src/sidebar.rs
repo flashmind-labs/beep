@@ -96,6 +96,8 @@ pub struct SidebarHandlers {
     pub on_select_project: ProjectSelectAction,
     pub on_select_session: SessionAction,
     pub on_toggle_diff: SessionAction,
+    pub on_toggle_files: SidebarAction,
+    pub on_toggle_devices: SidebarAction,
     pub on_toggle_theme: SidebarAction,
 }
 
@@ -112,6 +114,8 @@ pub struct SidebarProps<'a> {
     pub selected_project: Option<&'a str>,
     pub new_session_mode: bool,
     pub diff_open: bool,
+    pub files_open: bool,
+    pub devices_open: bool,
     pub palette: &'a BeepPalette,
     pub handlers: SidebarHandlers,
 }
@@ -330,7 +334,11 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
     let status_bar = render_status_bar(
         props.banner,
         props.machines,
+        props.files_open,
+        props.devices_open,
         &palette,
+        Rc::clone(&props.handlers.on_toggle_files),
+        Rc::clone(&props.handlers.on_toggle_devices),
         Rc::clone(&props.handlers.on_toggle_theme),
     );
 
@@ -713,15 +721,47 @@ fn render_session_row(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_status_bar(
     banner: &MeshBanner,
     machines: &[MachineSummary],
+    files_open: bool,
+    devices_open: bool,
     palette: &BeepPalette,
+    on_toggle_files: SidebarAction,
+    on_toggle_devices: SidebarAction,
     on_toggle_theme: SidebarAction,
 ) -> AnyElement {
     let palette = *palette;
     let (status_label, dot_color) = mesh_status_summary(banner, machines, &palette);
     let theme_label = if palette.dark { "Light" } else { "Dark" };
+
+    let right_actions = div()
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .flex_shrink_0()
+        .child(render_footer_toggle(
+            "sidebar-files-toggle",
+            "Files",
+            files_open,
+            &palette,
+            on_toggle_files,
+        ))
+        .child(render_footer_toggle(
+            "sidebar-devices-toggle",
+            "Devices",
+            devices_open,
+            &palette,
+            on_toggle_devices,
+        ))
+        .child(render_footer_toggle(
+            "sidebar-theme-toggle",
+            theme_label,
+            false,
+            &palette,
+            on_toggle_theme,
+        ));
 
     div()
         .h(px(STATUS_BAR_HEIGHT_PX))
@@ -734,7 +774,7 @@ fn render_status_bar(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .child(
             div()
                 .flex()
@@ -759,23 +799,38 @@ fn render_status_bar(
                         .child(SharedString::from(status_label)),
                 ),
         )
-        .child(
-            div()
-                .id("sidebar-theme-toggle")
-                .flex_shrink_0()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(RADIUS_SM))
-                .cursor_pointer()
-                .hover(move |s| s.bg(palette.hover))
-                .font_family(FONT_SANS)
-                .font_weight(BeepPalette::sidebar_item_weight())
-                .text_size(px(11.0))
-                .text_color(palette.muted)
-                .on_click(move |_, window, cx| on_toggle_theme(window, cx))
-                .child(theme_label),
-        )
+        .child(right_actions)
         .into_any_element()
+}
+
+fn render_footer_toggle(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    palette: &BeepPalette,
+    on_click: SidebarAction,
+) -> AnyElement {
+    let palette = *palette;
+    let mut btn = div()
+        .id(id)
+        .flex_shrink_0()
+        .px(px(5.0))
+        .py(px(2.0))
+        .rounded(px(RADIUS_SM))
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
+        .font_family(FONT_SANS)
+        .font_weight(BeepPalette::sidebar_item_weight())
+        .text_size(px(11.0))
+        .text_color(if active { palette.fg } else { palette.muted })
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(label);
+
+    if active {
+        btn = btn.bg(palette.active_pill);
+    }
+
+    btn.into_any_element()
 }
 
 #[cfg(test)]

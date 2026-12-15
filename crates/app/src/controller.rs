@@ -1,6 +1,8 @@
 //! Tauri-free Beep application controller backed by `beep-mesh`, `beep-fleet`, and `beep-node`.
 
 use crate::{
+    approvals::PendingQuestion,
+    devices::{self, DeviceAction, DeviceKind, DeviceScreenFrame, DeviceSummary},
     diff::WorktreeDiff,
     events::{AppEvent, SharedSink},
     git_diff, identity,
@@ -13,6 +15,7 @@ use crate::{
     },
     status::{RowStatus, RowStatusFacts},
     transcript,
+    voice::{LocalVoiceModel, VoiceState},
 };
 use anyhow::{Context, Result, anyhow};
 use beep_fleet::{Machines, MeshState};
@@ -79,6 +82,10 @@ struct Snapshot {
     open_diff: Option<WorktreeDiff>,
     models: Vec<ModelChoice>,
     preview_transcripts: HashMap<(String, String), (Vec<ChatEntry>, Vec<TodoItem>)>,
+    pending_questions: HashMap<(String, String), PendingQuestion>,
+    devices: Vec<DeviceSummary>,
+    last_device_frames: HashMap<String, (u32, u32)>,
+    voice: VoiceState,
 }
 
 /// Live mesh/node handles held once background boot completes.
@@ -134,12 +141,14 @@ impl AppController {
         sink: SharedSink,
         runtime: tokio::runtime::Handle,
     ) -> Result<ControllerHandle> {
+        let voice = VoiceState::for_data_root(paths.root());
         let inner = Arc::new(Inner {
             paths,
             sink,
             runtime: runtime.clone(),
             snapshot: RwLock::new(Snapshot {
                 banner: MeshBanner::Opening,
+                voice,
                 ..Snapshot::default()
             }),
             core: RwLock::new(None),
@@ -185,6 +194,10 @@ impl AppController {
             open_diff: seed.open_diff,
             models: seed.models,
             preview_transcripts: seed.transcripts,
+            pending_questions: seed.pending_questions,
+            devices: seed.devices,
+            last_device_frames: HashMap::new(),
+            voice: VoiceState::for_data_root(paths.root()),
         };
 
         let inner = Arc::new(Inner {
@@ -202,6 +215,7 @@ impl AppController {
         inner.sink.emit(AppEvent::MachinesChanged);
         inner.sink.emit(AppEvent::ProjectsChanged);
         inner.sink.emit(AppEvent::SessionsChanged);
+        inner.emit_devices_changed();
         if let Some((machine_id, session_id)) = open_meta {
             inner.sink.emit(AppEvent::TranscriptUpdated {
                 machine_id: machine_id.clone(),
@@ -248,6 +262,233 @@ impl AppController {
         self.inner.read_snapshot().models.clone()
     }
 
+    pub fn devices(&self) -> Vec<DeviceSummary> {
+        self.inner.read_snapshot().devices.clone()
+    }
+
+    pub fn voice_state(&self) -> VoiceState {
+        self.inner.read_snapshot().voice.clone()
+    }
+
+    /// Toggles composer voice dictation without blocking the UI thread, emitting
+    /// `AppEvent::VoiceChanged`.
+    pub fn toggle_dictation(&self) {
+        let next = {
+            let mut snap = self.inner.write_snapshot();
+            if let Some(installed) = LocalVoiceModel::detect_installed(self.inner.paths.root()) {
+                snap.voice.model_label = installed.label().to_owned();
+            }
+            snap.voice.toggle();
+            snap.voice.clone()
+        };
+        self.inner.emit_voice_changed(next);
+    }
+
+    /// Refreshes simulators, emulators, and connected devices across online mesh nodes.
+    pub fn refresh_devices(&self) {
+        if self.inner.offline_preview {
+            self.inner.emit_devices_changed();
+            return;
+        }
+
+        let Some(core) = self.inner.live_core() else {
+            return;
+        };
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            refresh_devices_live(inner, core).await;
+        });
+        self.inner.track_task(handle.abort_handle());
+    }
+
+    /// Executes a power, screenshot, touch, or hardware button action on a device.
+    pub fn run_device_action(&self, machine_id: String, device_id: String, action: DeviceAction) {
+        let known_dims = {
+            let snap = self.inner.read_snapshot();
+            if action == DeviceAction::Shutdown
+                && snap.devices.iter().any(|d| {
+                    d.machine_id == machine_id
+                        && d.id == device_id
+                        && d.kind == DeviceKind::PhysicalDevice
+                })
+            {
+                drop(snap);
+                self.inner.sink.emit(AppEvent::Error(
+                    "Physical devices cannot be shut down remotely.".to_owned(),
+                ));
+                return;
+            }
+            snap.last_device_frames.get(&device_id).copied()
+        };
+
+        if matches!(
+            action,
+            DeviceAction::Tap { .. } | DeviceAction::Swipe { .. }
+        ) && let Err(err) = devices::inputs_for_action(action, known_dims)
+        {
+            self.inner.sink.emit(AppEvent::Error(format!("{err:#}")));
+            return;
+        }
+
+        match action {
+            DeviceAction::Boot | DeviceAction::Shutdown => {
+                let target_booted = action == DeviceAction::Boot;
+                let mut changed = false;
+                {
+                    let mut snap = self.inner.write_snapshot();
+                    for dev in &mut snap.devices {
+                        if dev.machine_id == machine_id
+                            && dev.id == device_id
+                            && dev.booted != target_booted
+                        {
+                            dev.booted = target_booted;
+                            changed = true;
+                        }
+                    }
+                }
+                if changed || self.inner.offline_preview {
+                    self.inner.emit_devices_changed();
+                }
+            }
+            DeviceAction::Screenshot
+            | DeviceAction::Tap { .. }
+            | DeviceAction::Swipe { .. }
+            | DeviceAction::PressHome
+            | DeviceAction::PressBack => {
+                if self.inner.offline_preview {
+                    let frame = DeviceScreenFrame {
+                        device_id: device_id.clone(),
+                        width: 360,
+                        height: 780,
+                        png_bytes: devices::sample_preview_png(),
+                    };
+                    {
+                        let mut snap = self.inner.write_snapshot();
+                        snap.last_device_frames.insert(device_id, (360, 780));
+                    }
+                    self.inner.emit_device_frame(frame);
+                    return;
+                }
+            }
+        }
+
+        if self.inner.offline_preview {
+            return;
+        }
+
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            run_device_action_live(inner, machine_id, device_id, action).await;
+        });
+        self.inner.track_task(handle.abort_handle());
+    }
+
+    /// Answers an open session approval or question, clearing `pending_question` optimistically
+    /// and forwarding `Request::Answer` to the hosting node when live.
+    pub fn answer_question(
+        &self,
+        machine_id: String,
+        session_id: String,
+        question_id: String,
+        answer: String,
+    ) {
+        let reply = answer.trim().to_owned();
+        if reply.is_empty() {
+            self.inner
+                .sink
+                .emit(AppEvent::Error("Answer cannot be empty.".to_owned()));
+            return;
+        }
+
+        let now_ms = transcript::now_epoch_ms();
+        let note = ChatEntry {
+            id: format!("answer-{}", Uuid::new_v4().simple()),
+            kind: ChatEntryKind::SystemNote,
+            markdown: format!("Answered: {reply}"),
+            timestamp_label: Some("just now".to_owned()),
+        };
+
+        let known_agent = {
+            let mut snap = self.inner.write_snapshot();
+            snap.pending_questions
+                .remove(&(machine_id.clone(), session_id.clone()));
+
+            let mut agent = None;
+            let mut cleared_project_id = None;
+
+            if let Some(row) = snap
+                .sessions
+                .iter_mut()
+                .find(|s| s.machine_id == machine_id && s.id == session_id)
+            {
+                if row.status == RowStatus::NeedsYou {
+                    cleared_project_id = row.project_id.clone();
+                }
+                row.status = RowStatus::from_facts(RowStatusFacts {
+                    working: true,
+                    ..Default::default()
+                });
+                row.updated_ms = now_ms;
+                row.updated_label = "just now".to_owned();
+                agent = Some(row.agent.clone());
+            }
+
+            if let Some(pid) = cleared_project_id
+                && let Some(proj) = snap.projects.iter_mut().find(|p| p.id == pid)
+            {
+                proj.needs_you_count = proj.needs_you_count.saturating_sub(1);
+            }
+
+            if let Some(open) = snap.open_session.as_mut()
+                && open.row.machine_id == machine_id
+                && open.row.id == session_id
+            {
+                if agent.is_none() {
+                    agent = Some(open.row.agent.clone());
+                }
+                open.pending_question = None;
+                open.row.status = RowStatus::Working;
+                open.row.updated_ms = now_ms;
+                open.row.updated_label = "just now".to_owned();
+                open.entries.push(note.clone());
+            }
+
+            if self.inner.offline_preview {
+                snap.preview_transcripts
+                    .entry((machine_id.clone(), session_id.clone()))
+                    .or_default()
+                    .0
+                    .push(note);
+            }
+
+            agent
+        };
+
+        self.inner.sink.emit(AppEvent::SessionsChanged);
+        self.inner.sink.emit(AppEvent::TranscriptUpdated {
+            machine_id: machine_id.clone(),
+            session_id: session_id.clone(),
+        });
+
+        if self.inner.offline_preview {
+            return;
+        }
+
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            answer_question_live(
+                inner,
+                machine_id,
+                session_id,
+                question_id,
+                reply,
+                known_agent,
+            )
+            .await;
+        });
+        self.inner.track_task(handle.abort_handle());
+    }
+
     /// Selects `(machine_id, session_id)` as the active open session, loading its transcript
     /// entries and worktree diff asynchronously.
     pub fn select_session(&self, machine_id: String, session_id: String) {
@@ -276,6 +517,10 @@ impl AppController {
                 Some((entries, todos)) => (entries.clone(), todos.clone(), TranscriptLoad::Loaded),
                 None => (Vec::new(), Vec::new(), TranscriptLoad::Loading),
             };
+            let pending_question = snap
+                .pending_questions
+                .get(&(machine_id.clone(), session_id.clone()))
+                .cloned();
 
             snap.open_session = Some(SessionDetail {
                 row: row.clone(),
@@ -283,6 +528,7 @@ impl AppController {
                 todos,
                 load,
                 can_reply: true,
+                pending_question,
             });
             (row, cwd, preview_data)
         };
@@ -500,6 +746,7 @@ impl AppController {
                     TranscriptLoad::Loading
                 },
                 can_reply: true,
+                pending_question: None,
             });
             if self.inner.offline_preview {
                 snap.preview_transcripts.insert(
@@ -677,6 +924,25 @@ impl Inner {
         if changed {
             self.sink.emit(AppEvent::MeshStatusChanged(banner));
         }
+    }
+
+    fn emit_devices_changed(&self) {
+        #[cfg(feature = "desktop")]
+        self.sink.emit(AppEvent::DevicesChanged);
+    }
+
+    fn emit_device_frame(&self, frame: DeviceScreenFrame) {
+        #[cfg(feature = "desktop")]
+        self.sink.emit(AppEvent::DeviceFrameUpdated(frame));
+        #[cfg(not(feature = "desktop"))]
+        let _ = frame;
+    }
+
+    fn emit_voice_changed(&self, state: VoiceState) {
+        #[cfg(feature = "desktop")]
+        self.sink.emit(AppEvent::VoiceChanged(state));
+        #[cfg(not(feature = "desktop"))]
+        let _ = state;
     }
 
     fn refresh_diff_for(self: &Arc<Self>, cwd: PathBuf, machine_id: String, session_id: String) {
@@ -892,6 +1158,13 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
     });
     inner.track_task(models_handle.abort_handle());
 
+    let devices_inner = Arc::clone(inner);
+    let devices_core = Arc::clone(&core);
+    let devices_handle = inner.runtime.spawn(async move {
+        refresh_devices_live(devices_inner, devices_core).await;
+    });
+    inner.track_task(devices_handle.abort_handle());
+
     let watch_inner = Arc::clone(inner);
     let watch_core = Arc::clone(&core);
     let watch_handle = inner.runtime.spawn(async move {
@@ -936,6 +1209,7 @@ async fn start_local_node(
         files::Folders,
         link::{self, Offers, peers::Peers},
         machine::provision::{self, Provision},
+        tools,
     };
 
     let node_dir = inner.paths.local_node_dir();
@@ -948,10 +1222,12 @@ async fn start_local_node(
         .await
         .context("agent detection panicked")?;
 
+    let mcp = tools::bind(&node_dir);
     let provision = Provision::new(&node_dir);
     let parts = Parts {
         kinds,
         node_dir: Some(node_dir.clone()),
+        launch: mcp.as_ref().map(tools::Socket::launch),
         skills_dir: provision::skills_dir(),
         search: Some(node_dir.join("search.sqlite")),
         ..Parts::default()
@@ -982,6 +1258,7 @@ async fn start_local_node(
         let _provision = bg_provision.start();
         let _upkeep = bg_offers.agents.start_upkeep();
         let _events = bg_offers.agents.events.forward_system();
+        let _mcp = mcp.map(|socket| tools::serve(socket, tools::Node::of(&bg_offers)));
         std::future::pending::<()>().await;
     });
     inner.track_task(bg_handle.abort_handle());
@@ -1089,6 +1366,7 @@ async fn watch_mesh(inner: Arc<Inner>, core: Arc<LiveCore>) {
                 if now_online != last_online {
                     last_online = now_online;
                     refresh_sessions(Arc::clone(&inner), Arc::clone(&core)).await;
+                    refresh_devices_live(Arc::clone(&inner), Arc::clone(&core)).await;
                 }
             }
             change = changes.recv() => match change {
@@ -1166,10 +1444,17 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
     }
 
     let now_ms = transcript::now_epoch_ms();
+    let mut fresh_questions: HashMap<(String, String), PendingQuestion> = HashMap::new();
     let mut rows: Vec<SessionRow> = collected
         .into_iter()
         .map(|(mut session, parent)| {
             beep_fleet::session_titles::apply(&core.mesh, &mut session);
+            if let Some(q) = session.question.as_ref() {
+                fresh_questions.insert(
+                    (session.machine_id.clone(), session.id.to_string()),
+                    PendingQuestion::from(q),
+                );
+            }
             transcript::session_row(&session, parent.as_ref(), &projects, &places, false, now_ms)
         })
         .collect();
@@ -1239,8 +1524,12 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
                 .find(|r| r.machine_id == open.row.machine_id && r.id == open.row.id)
         {
             open.row = fresh.clone();
+            open.pending_question = fresh_questions
+                .get(&(fresh.machine_id.clone(), fresh.id.clone()))
+                .cloned();
         }
 
+        snap.pending_questions = fresh_questions;
         snap.sessions = rows;
     }
 
@@ -1383,9 +1672,10 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
         .and_then(|res| res.ok())
         .and_then(|list| list.into_iter().find(|info| info.id == sid));
 
-    let (mut row, todos, model_for_entries) = match found_info {
+    let (mut row, todos, model_for_entries, pending_question) = match found_info {
         Some(info) => {
             let parent = info.parent.clone();
+            let pending_question = info.question.as_ref().map(PendingQuestion::from);
             let view = beep_view(&host, info);
             let failed = view.error.is_some();
             let mut ms = view.session;
@@ -1394,9 +1684,14 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
                 transcript::session_row(&ms, parent.as_ref(), &projects, &places, failed, now_ms);
             let todos = transcript::todo_items(view.plan);
             let model = view.model.or_else(|| row.model.clone());
-            (row, todos, model)
+            (row, todos, model, pending_question)
         }
-        None => (initial_row.clone(), Vec::new(), initial_row.model.clone()),
+        None => (
+            initial_row.clone(),
+            Vec::new(),
+            initial_row.model.clone(),
+            None,
+        ),
     };
 
     let (entries, load) = match page {
@@ -1431,6 +1726,16 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
 
     {
         let mut snap = inner.write_snapshot();
+        match &pending_question {
+            Some(q) => {
+                snap.pending_questions
+                    .insert((machine_id.clone(), session_id.clone()), q.clone());
+            }
+            None => {
+                snap.pending_questions
+                    .remove(&(machine_id.clone(), session_id.clone()));
+            }
+        }
         let still_selected = snap
             .open_session
             .as_ref()
@@ -1445,6 +1750,7 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
                 todos,
                 load,
                 can_reply: true,
+                pending_question,
             });
         }
         if let Some(existing) = snap
@@ -1700,6 +2006,183 @@ async fn start_session_live(
 async fn refresh_all_models(inner: Arc<Inner>, core: Arc<LiveCore>) {
     for agent in MODEL_AGENTS {
         let _ = fetch_models_for_agent(&inner, &core, agent).await;
+    }
+}
+
+async fn answer_question_live(
+    inner: Arc<Inner>,
+    machine_id: String,
+    session_id: String,
+    question_id: String,
+    reply: String,
+    known_agent: Option<String>,
+) {
+    let result: Result<()> = async {
+        let core = inner
+            .live_core()
+            .ok_or_else(|| anyhow!("Mesh is not open yet."))?;
+        let machine: EndpointId = machine_id
+            .parse()
+            .with_context(|| format!("invalid machine id {machine_id}"))?;
+        let client = core.machines.client(machine).await?;
+        let sid: SessionId = Into::<SessionId>::into(session_id.as_str());
+
+        let agent = match known_agent {
+            Some(agent) if !agent.is_empty() => agent,
+            _ => {
+                let listed = timeout(MACHINE_READ_LIMIT, sessions::list_all(&client))
+                    .await
+                    .context("timed out listing sessions")??;
+                listed
+                    .into_iter()
+                    .find(|info| info.id == sid)
+                    .map(|info| info.agent)
+                    .ok_or_else(|| anyhow!("Session {session_id} was not found on machine."))?
+            }
+        };
+
+        let mut opened = open_agent(
+            &client,
+            &agent,
+            Request::Attach {
+                session: sid.clone(),
+            },
+        )
+        .await
+        .map_err(|err| anyhow!("{err:#}"))?;
+
+        let question = match question_id.trim().parse::<u32>() {
+            Ok(id) => id,
+            Err(_) => opened
+                .info
+                .question
+                .as_ref()
+                .map(|q| q.id)
+                .ok_or_else(|| anyhow!("No active question on session {session_id}."))?,
+        };
+
+        order(&mut opened, Request::Answer { question, reply }, ORDER_WAIT).await?;
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            if let Some(core) = inner.live_core() {
+                refresh_sessions(Arc::clone(&inner), core).await;
+            }
+            let maybe_row = {
+                let snap = inner.read_snapshot();
+                snap.open_session
+                    .as_ref()
+                    .filter(|s| s.row.machine_id == machine_id && s.row.id == session_id)
+                    .map(|s| s.row.clone())
+            };
+            if let Some(row) = maybe_row {
+                load_live_session(inner, row).await;
+            }
+        }
+        Err(err) => {
+            inner.sink.emit(AppEvent::Error(format!(
+                "Could not answer question: {err:#}"
+            )));
+        }
+    }
+}
+
+async fn refresh_devices_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
+    let targets = online_code_hosts(&core);
+    let slots = Arc::new(Semaphore::new(LIST_CONCURRENCY));
+    let mut set = JoinSet::new();
+
+    for machine in targets {
+        let permit_pool = Arc::clone(&slots);
+        let core_ref = Arc::clone(&core);
+        set.spawn(async move {
+            let Ok(_permit) = permit_pool.acquire_owned().await else {
+                return Vec::new();
+            };
+            let Ok(client) = core_ref.machines.client(machine).await else {
+                return Vec::new();
+            };
+            let machine_id = machine.to_string();
+            let machine_name = core_ref.machines.name_of(machine);
+            devices::list_machine_devices(&client, &machine_id, &machine_name).await
+        });
+    }
+
+    let mut collected = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        if let Ok(items) = joined {
+            collected.extend(items);
+        }
+    }
+
+    let local_id = core.me.to_string();
+    collected.sort_by(|a, b| {
+        let a_local = a.machine_id == local_id;
+        let b_local = b.machine_id == local_id;
+        b_local
+            .cmp(&a_local)
+            .then_with(|| a.machine_name.cmp(&b.machine_name))
+            .then_with(|| b.booted.cmp(&a.booted))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    {
+        let mut snap = inner.write_snapshot();
+        snap.devices = collected;
+    }
+    inner.emit_devices_changed();
+}
+
+async fn run_device_action_live(
+    inner: Arc<Inner>,
+    machine_id: String,
+    device_id: String,
+    action: DeviceAction,
+) {
+    let outcome: Result<(Arc<LiveCore>, Option<DeviceScreenFrame>)> = async {
+        let core = inner
+            .live_core()
+            .ok_or_else(|| anyhow!("Mesh is not open yet."))?;
+        let machine: EndpointId = if machine_id.is_empty() || machine_id == "local" {
+            core.me
+        } else {
+            machine_id
+                .parse()
+                .with_context(|| format!("invalid machine id {machine_id}"))?
+        };
+        let client = core.machines.client(machine).await?;
+        let frame = devices::execute_live_action(&client, &device_id, action).await?;
+        Ok((core, frame))
+    }
+    .await;
+
+    match outcome {
+        Ok((core, maybe_frame)) => {
+            if let Some(frame) = maybe_frame {
+                {
+                    let mut snap = inner.write_snapshot();
+                    snap.last_device_frames
+                        .insert(frame.device_id.clone(), (frame.width, frame.height));
+                }
+                inner.emit_device_frame(frame);
+            }
+            if matches!(action, DeviceAction::Boot | DeviceAction::Shutdown) {
+                refresh_devices_live(inner, core).await;
+            }
+        }
+        Err(err) => {
+            inner
+                .sink
+                .emit(AppEvent::Error(format!("Device action failed: {err:#}")));
+            if matches!(action, DeviceAction::Boot | DeviceAction::Shutdown)
+                && let Some(core) = inner.live_core()
+            {
+                refresh_devices_live(inner, core).await;
+            }
+        }
     }
 }
 

@@ -2,7 +2,8 @@
 
 use beep_app::{
     AppEvent, ChatEntry, ChatEntryKind, DiffFile, DiffLine, DiffLineKind, MachineSummary,
-    ProjectSummary, RowStatus, SessionDetail, SessionRow, TranscriptLoad, WorktreeDiff,
+    PendingQuestion, ProjectSummary, QuestionOption, RowStatus, SessionDetail, SessionRow,
+    TranscriptLoad, WorktreeDiff,
     state::{MeshBanner, ModelChoice, TodoItem, TodoStatus, ToolStep},
 };
 use std::path::PathBuf;
@@ -316,6 +317,50 @@ impl From<TranscriptLoad> for MobileTranscriptLoad {
     }
 }
 
+/// One selectable choice presented for a [`MobilePendingQuestion`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MobileQuestionOption {
+    pub id: String,
+    pub label: String,
+    pub description: Option<String>,
+}
+
+impl From<QuestionOption> for MobileQuestionOption {
+    fn from(value: QuestionOption) -> Self {
+        Self {
+            id: value.id,
+            label: value.label,
+            description: value.description,
+        }
+    }
+}
+
+/// An open permission approval or clarifying question waiting for user input on a session.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MobilePendingQuestion {
+    pub id: String,
+    pub text: String,
+    pub detail: Option<String>,
+    pub options: Vec<MobileQuestionOption>,
+    pub allow_free_text: bool,
+}
+
+impl From<PendingQuestion> for MobilePendingQuestion {
+    fn from(value: PendingQuestion) -> Self {
+        Self {
+            id: value.id,
+            text: value.text,
+            detail: value.detail,
+            options: value
+                .options
+                .into_iter()
+                .map(MobileQuestionOption::from)
+                .collect(),
+            allow_free_text: value.allow_free_text,
+        }
+    }
+}
+
 /// Full active session view state.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct MobileSessionDetail {
@@ -324,6 +369,7 @@ pub struct MobileSessionDetail {
     pub todos: Vec<MobileTodoItem>,
     pub load: MobileTranscriptLoad,
     pub can_reply: bool,
+    pub pending_question: Option<MobilePendingQuestion>,
 }
 
 impl From<SessionDetail> for MobileSessionDetail {
@@ -338,6 +384,7 @@ impl From<SessionDetail> for MobileSessionDetail {
             todos: value.todos.into_iter().map(MobileTodoItem::from).collect(),
             load: MobileTranscriptLoad::from(value.load),
             can_reply: value.can_reply,
+            pending_question: value.pending_question.map(MobilePendingQuestion::from),
         }
     }
 }
@@ -465,31 +512,43 @@ pub enum MobileAppEvent {
     },
 }
 
-impl From<AppEvent> for MobileAppEvent {
-    fn from(value: AppEvent) -> Self {
+impl MobileAppEvent {
+    /// Converts a controller [`AppEvent`] into a mobile FFI notification, returning `None` for
+    /// desktop-only events when workspace feature unification enables `beep-app/desktop`.
+    pub fn from_app_event(value: AppEvent) -> Option<Self> {
         match value {
-            AppEvent::MeshStatusChanged(banner) => Self::MeshStatusChanged {
+            AppEvent::MeshStatusChanged(banner) => Some(Self::MeshStatusChanged {
                 banner: MobileMeshBanner::from(banner),
-            },
-            AppEvent::ProjectsChanged => Self::ProjectsChanged,
-            AppEvent::SessionsChanged => Self::SessionsChanged,
-            AppEvent::MachinesChanged => Self::MachinesChanged,
+            }),
+            AppEvent::ProjectsChanged => Some(Self::ProjectsChanged),
+            AppEvent::SessionsChanged => Some(Self::SessionsChanged),
+            AppEvent::MachinesChanged => Some(Self::MachinesChanged),
             AppEvent::TranscriptUpdated {
                 machine_id,
                 session_id,
-            } => Self::TranscriptUpdated {
+            } => Some(Self::TranscriptUpdated {
                 machine_id,
                 session_id,
-            },
+            }),
             AppEvent::DiffUpdated {
                 machine_id,
                 session_id,
-            } => Self::DiffUpdated {
+            } => Some(Self::DiffUpdated {
                 machine_id,
                 session_id,
-            },
-            AppEvent::Notice(message) => Self::Notice { message },
-            AppEvent::Error(message) => Self::Error { message },
+            }),
+            AppEvent::Notice(message) => Some(Self::Notice { message }),
+            AppEvent::Error(message) => Some(Self::Error { message }),
+            #[allow(unreachable_patterns)]
+            _ => None,
         }
+    }
+}
+
+impl TryFrom<AppEvent> for MobileAppEvent {
+    type Error = ();
+
+    fn try_from(value: AppEvent) -> Result<Self, ()> {
+        Self::from_app_event(value).ok_or(())
     }
 }

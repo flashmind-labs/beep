@@ -1,9 +1,14 @@
 //! Reusable visual system and GPUI workspace components for the native Beep desktop app.
 
+pub mod approval_card;
+pub mod artifact_router;
+pub mod bar_window;
 pub mod bench;
 pub mod chat_pane;
 pub mod composer;
+pub mod device_view;
 pub mod diff_view;
+pub mod file_tree;
 pub mod home_view;
 pub mod machines_view;
 pub mod markdown;
@@ -19,5 +24,6 @@ pub mod svg_view;
 pub mod terminal;
 pub mod theme;
 pub mod viewer_3d;
+pub mod voice_view;
 pub mod webview;
 pub mod workspace;

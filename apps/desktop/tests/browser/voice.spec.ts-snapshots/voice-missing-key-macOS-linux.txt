@@ -1,4 +1,0 @@
-- dialog "Voice":
-  - status: Add an OpenAI key in Settings.
-  - button "Open Keys"
-  - button "End"

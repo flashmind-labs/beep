@@ -18,7 +18,8 @@ def stage(platform: str, source: Path, output: Path) -> None:
     if platform not in {"linux", "windows"}:
         raise ValueError(f"Unsupported desktop platform: {platform}")
 
-    cargo = Path(__file__).resolve().parent.parent / "apps/desktop/src-tauri/Cargo.toml"
+    root = Path(__file__).resolve().parent.parent
+    cargo = root / "apps/gpui/Cargo.toml"
     version = tomllib.loads(cargo.read_text())["package"]["version"]
 
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
@@ -62,7 +63,7 @@ def stage(platform: str, source: Path, output: Path) -> None:
     key = "linux-x86_64" if platform == "linux" else "windows-x86_64"
     (manifest / "latest.json").write_text(json.dumps({
         "version": version,
-        "notes": notes((cargo.parents[3] / "changelogs/desktop.md").read_text(), version),
+        "notes": notes((root / "changelogs/desktop.md").read_text(), version),
         "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "platforms": {key: updater},
     }, indent=2) + "\n")
