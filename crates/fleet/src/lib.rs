@@ -46,7 +46,11 @@ pub use nearest::nearest_first;
 pub use notice_read::{Read, digest, mark_read, read_marks};
 pub use observer::{observe, phone_ticket};
 pub use peer::PeerShell;
-pub use projects::{ImportJob, RenameRepositoryTarget, RepositoryRename, RepositoryRenameResult};
+pub use projects::{
+    ImportJob, ProjectRemote, ProjectRemotes, PushOutcome, RemoteConflict, RemoteMachineOutcome,
+    RemoteOutcomeStatus, RemoteSource, RenameRepositoryTarget, RepositoryRename,
+    RepositoryRenameResult, SaveRemoteRequest, SaveRemoteResult,
+};
 pub use session::{Options, Session};
 pub use settings::PiImported;
 

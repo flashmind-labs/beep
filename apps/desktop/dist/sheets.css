@@ -319,3 +319,22 @@ button.rp-row[aria-current="true"] { background: color-mix(in srgb, var(--fg) 5%
 .pr-host-error { margin-top: 10px; color: var(--err); font-size: 12px; line-height: 18px }
 .pr-option .pr-host-saved { margin-left: auto; color: var(--ok); font-size: 12px }
 .project-rename-sheet { max-height: calc(100dvh - 120px); overflow-y: auto }
+.project-remotes-sheet { width: min(500px, calc(100vw - 32px)) }
+.rm-empty { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 18px }
+.rm-list { display: grid; gap: 8px }
+.rm-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface) }
+.rm-row.editing { border-color: var(--accent) }
+.rm-info { flex: 1; min-width: 0; display: grid; gap: 3px }
+.rm-name { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--fg) }
+.rm-url { font-family: var(--mono); font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere }
+.rm-conflict { font-family: var(--mono); font-size: 11px; color: var(--warn); overflow-wrap: anywhere }
+.rm-acts { flex: none; display: flex; gap: 4px }
+.rm-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px }
+.rm-editor-head .pr-label { margin-bottom: 0 }
+.rm-row-field + .rm-row-field { margin-top: 14px }
+.rm-push { margin-top: 16px }
+.rm-result { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); font-size: 12px; line-height: 18px; color: var(--fg); display: grid; gap: 4px }
+.rm-result.warn { border-color: var(--warn) }
+.rm-push-note.ok { color: var(--ok) }
+.rm-push-note.muted { color: var(--muted) }
+.rm-push-note.bad { color: var(--err) }

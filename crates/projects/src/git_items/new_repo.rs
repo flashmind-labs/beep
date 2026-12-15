@@ -91,13 +91,14 @@ pub struct NewRepo<'a> {
     pub owner: &'a str,
     pub name: &'a str,
     pub private: bool,
+    pub auto_init: bool,
 }
 
 #[derive(Debug, Serialize)]
 struct Body<'a> {
     name: &'a str,
     private: bool,
-    /// A first commit, so the clones have a branch to work from.
+    /// A first commit, so fresh clones have a branch; false when attaching an existing repo.
     auto_init: bool,
 }
 
@@ -130,7 +131,7 @@ pub async fn create(
     let body = Body {
         name: new.name,
         private: new.private,
-        auto_init: true,
+        auto_init: new.auto_init,
     };
     let reply = caller
         .send(Method::POST, &url, &body)
@@ -146,8 +147,12 @@ pub async fn create(
     }
 
     let headers = reply.headers().clone();
-    // Read only for GitHub's sentence; a reply that cannot be read counts as any other refusal.
+    // Read only for GitHub's sentence and diagnostics; a reply that cannot be read counts as any other refusal.
     let said = reply.text().await.unwrap_or_default();
+    if status.is_server_error() {
+        let preview: String = said.trim().chars().take(256).collect();
+        log::warn!("creating repository on {host} returned {status}: {preview}");
+    }
     Err(match status_error(host, status, &headers) {
         limited @ HostError::RateLimited(_) => CreateError::Host(limited),
         _ if status == StatusCode::CONFLICT => CreateError::NameTaken,

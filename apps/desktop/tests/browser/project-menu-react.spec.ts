@@ -16,7 +16,7 @@ test("the project menu groups sync toggles under a label with Remove last", asyn
   await expect(menu.getByRole("menuitem", { name: "Sync engine Syncthing" })).toBeVisible();
 
   const lines = await menu.locator('[role="menuitem"], [role="menuitemcheckbox"], [role="separator"], header').evaluateAll(nodes => nodes.map(node => node.getAttribute("role") === "separator" ? "-" : node.tagName === "HEADER" ? `# ${node.textContent}` : node.textContent));
-  expect(lines).toEqual(["Pin", "Open in New Window", "Rename", "-", "# Agents", "Skills", "Harnesses", "-", "# Sync on all machines", "Preserve edits before Git sync", "Sync ignored folders", "Choose ignored folders1", "Sync rules", "Sync engine Syncthing", "-", "Remove project"]);
+  expect(lines).toEqual(["Pin", "Open in New Window", "Rename", "Git remotes", "-", "# Agents", "Skills", "Harnesses", "-", "# Sync on all machines", "Preserve edits before Git sync", "Sync ignored folders", "Choose ignored folders1", "Sync rules", "Sync engine Syncthing", "-", "Remove project"]);
   await expect(menu.getByRole("menuitemcheckbox", { name: "Preserve edits before Git sync" })).toHaveAttribute("aria-checked", "false");
   await expect(menu.getByRole("menuitemcheckbox", { name: "Sync ignored folders" })).toHaveAttribute("aria-checked", "true");
   await expect(menu.getByRole("menuitem", { name: "Remove project" })).toHaveClass(/warn/);
@@ -70,6 +70,8 @@ test("the project menu moves by keyboard across its sections and a toggle asks b
   await page.keyboard.press("ArrowDown");
   await expect(menu.getByRole("menuitem", { name: "Rename", exact: true })).toBeFocused();
   await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitem", { name: "Git remotes", exact: true })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
   await expect(menu.getByRole("menuitem", { name: "Skills" })).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(menu.getByRole("menuitem", { name: "Harnesses" })).toBeFocused();
@@ -81,7 +83,7 @@ test("the project menu moves by keyboard across its sections and a toggle asks b
   await page.keyboard.press("ArrowUp");
   await expect(menu.getByRole("menuitem", { name: "Sync engine Syncthing" })).toBeFocused();
   await page.keyboard.press("Home");
-  for (let press = 0; press < 5; press++) await page.keyboard.press("ArrowDown");
+  for (let press = 0; press < 6; press++) await page.keyboard.press("ArrowDown");
   await expect(preserve).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
@@ -189,4 +191,63 @@ test("a long .gitignore shows eight folder chips until more is asked for", async
   await expect(chips).toHaveCount(9);
   await page.getByRole("button", { name: "Show 12 more" }).click();
   await expect(chips).toHaveCount(20);
+});
+
+test("Git remotes sheet adds a remote, moves origin and removes a remote", async ({ page }) => {
+  await openDesktop(page, false, {
+    project_remotes: {
+      url: "https://example.test/example/widget",
+      remotes: [{ name: "origin", url: "https://example.test/example/widget.git", conflicts: [], machines: ["build-box"] }],
+      offline: ["gpu-box"],
+    },
+    project_forges: [
+      { host: "github.com", github: true, owners: ["example"], error: null },
+      { host: "forge.example.test", github: false, owners: ["team"], error: null },
+    ],
+    save_project_remote: {
+      name: "origin",
+      url: "https://forge.example.test/team/widget.git",
+      web_url: "https://forge.example.test/team/widget",
+      pushed: { kind: "pushed", machine: "build-box", branch: "main" },
+      machines: [
+        { machine: "build-box", status: "updated", message: null },
+        { machine: "gpu-box", status: "pending_offline", message: null },
+      ],
+    },
+  });
+  const menu = await openMenu(page);
+  await menu.getByRole("menuitem", { name: "Git remotes", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Git remotes", exact: true });
+  await expect(dialog.getByText("https://example.test/example/widget.git")).toBeVisible();
+  await expect(dialog.getByText(/Offline: gpu-box/)).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Move", exact: true }).click();
+  await dialog.getByRole("button", { name: "Create repository", exact: true }).click();
+  await dialog.getByRole("button", { name: "forge.example.test", exact: true }).click();
+  await dialog.getByRole("button", { name: "Create & move origin", exact: true }).click();
+
+  await expect.poll(() =>
+    page.evaluate(() =>
+      window.__navigation.calls().filter(call => call.command === "save_project_remote").map(call => call.args),
+    ),
+  ).toEqual([
+    {
+      project: projectName,
+      request: {
+        name: "origin",
+        source: { kind: "create", host: "forge.example.test", owner: "team", repo: "widget", private: true },
+        push: true,
+      },
+    },
+  ]);
+  await expect(dialog.getByText("Updated on build-box.")).toBeVisible();
+  await expect(dialog.getByText("Queued for gpu-box when back online.")).toBeVisible();
+  await expect(dialog.getByText("Pushed main from build-box.")).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect.poll(() =>
+    page.evaluate(() =>
+      window.__navigation.calls().filter(call => call.command === "remove_project_remote").map(call => call.args),
+    ),
+  ).toEqual([{ project: projectName, name: "origin" }]);
 });

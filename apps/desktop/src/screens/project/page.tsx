@@ -1,6 +1,7 @@
 import { projectName } from "../../stores/project/projects-state.ts";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { renameProject } from "../../parts/project/rename.tsx";
+import { editProjectRemotes } from "../../parts/project/remotes.tsx";
 import { isMobile, onPhone } from "../../ui/platform.ts";
 // project/: the Projects page and one project's page (pull requests, issues,
 // runs, file sync, custom agents, the agent bar). Entry: this file's view.
@@ -166,6 +167,9 @@ export const projectsView: CenterView<"projects"> = {
       for (const f of isMobile() ? [] : forges) {
         tools.push(<Button key={`forge:${f.url}`} small title={f.url} onClick={() => openUrl(f.url)}>{f.label}</Button>);
       }
+      if (!isMobile() && p.imported && !p.url && forges.length === 0) {
+        tools.push(<Button key="connect-git" small onClick={() => editProjectRemotes(p, () => { whereDue.add(p.name); revalidate(p.name); })}>Add remote</Button>);
+      }
 
       const here = whereRows(p, whereOf(p.name) || null, MACHINES.mac?.id || null).find(r => r.mac && r.folder);
       const editors = editorsFor(here?.folder, () => projectLoaded.notify());
@@ -177,7 +181,10 @@ export const projectsView: CenterView<"projects"> = {
         const items: MenuItem[] = [{ label: on ? "Unpin" : "Pin", icon: "pin", on: () => setProjectOnTop(project.name, !on) }];
         if (isMobile()) items.push(...forges.map(f => ({ label: `Open on ${f.label}`, icon: "openWindow" as const, on: () => openUrl(f.url) })));
         if (!windowAlone && !onPhone()) items.push({ label: NEW_WINDOW, icon: "openWindow", on: () => openProjectWindow(project.name) });
-        if (project.imported) items.push({ label: "Rename", icon: "edit", on: () => renameProject(project) });
+        if (project.imported) {
+          items.push({ label: "Rename", icon: "edit", on: () => renameProject(project) });
+          items.push({ label: "Git remotes", icon: "branch", on: () => editProjectRemotes(project, () => { whereDue.add(project.name); revalidate(project.name); }) });
+        }
         items.push(
           { kind: "separator" },
           { kind: "section", label: "Agents", items: [

@@ -377,6 +377,84 @@ pub async fn run_clone(
     }
 }
 
+/// Marker printed by `push_current_branch_script`.
+const PUSH_MARK: &str = "BEEP_PUSH:";
+
+/// Result of running `push_current_branch_script` on one checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushScriptOutcome {
+    Pushed(String),
+    Empty,
+    Detached,
+    Failed(String),
+}
+
+/// Script that pushes the checkout's current branch to `remote` using the saved token when present.
+/// Secret: it holds the token.
+pub fn push_current_branch_script(
+    folder: &str,
+    remote: &str,
+    token: Option<&SecretString>,
+    github: bool,
+) -> SecretString {
+    let git = git_with_token(token, github);
+    SecretString::from(format!(
+        "d={folder}; r={remote}; \
+         test -e \"$d/.git\" || {{ printf '%s\\n' '{mark}FAIL:not a git repository'; exit 1; }}; \
+         git -C \"$d\" rev-parse --verify HEAD >/dev/null 2>&1 || {{ printf '%s\\n' '{mark}EMPTY'; exit 0; }}; \
+         b=$(git -C \"$d\" symbolic-ref --quiet --short HEAD 2>/dev/null) || {{ printf '%s\\n' '{mark}DETACHED'; exit 0; }}; \
+         if GIT_TERMINAL_PROMPT=0 {git} -C \"$d\" push -u -- \"$r\" \"$b\" 2>&1; then \
+           printf '%s%s\\n' '{mark}OK:' \"$b\"; \
+         else \
+           printf '%s\\n' '{mark}FAIL'; exit 1; \
+         fi",
+        folder = quote(folder),
+        remote = quote(remote),
+        mark = PUSH_MARK,
+    ))
+}
+
+/// Parses the output of `push_current_branch_script`.
+pub fn parse_push_outcome(
+    output: &str,
+    exit_code: Option<i32>,
+    timed_out: bool,
+) -> PushScriptOutcome {
+    if timed_out {
+        return PushScriptOutcome::Failed("git push did not finish in time.".to_owned());
+    }
+    for line in output.lines().rev() {
+        if let Some(rest) = line.strip_prefix(PUSH_MARK) {
+            if rest == "EMPTY" {
+                return PushScriptOutcome::Empty;
+            }
+            if rest == "DETACHED" {
+                return PushScriptOutcome::Detached;
+            }
+            if let Some(branch) = rest.strip_prefix("OK:") {
+                return PushScriptOutcome::Pushed(branch.trim().to_owned());
+            }
+            if let Some(reason) = rest.strip_prefix("FAIL:") {
+                return PushScriptOutcome::Failed(reason.trim().to_owned());
+            }
+            break;
+        }
+    }
+    if exit_code == Some(0) {
+        return PushScriptOutcome::Pushed(String::new());
+    }
+    let clean: Vec<&str> = output
+        .lines()
+        .filter(|line| !line.starts_with(PUSH_MARK))
+        .collect();
+    let tail = tail_bytes(&clean.join("\n"), 400).trim().to_owned();
+    PushScriptOutcome::Failed(if tail.is_empty() {
+        "git push failed.".to_owned()
+    } else {
+        tail
+    })
+}
+
 #[cfg(test)]
 #[path = "../tests/imports_clone.rs"]
 mod tests;

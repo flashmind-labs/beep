@@ -202,12 +202,32 @@ async fn forge_row(
     }
 }
 
-/// Creates the repository on its host with the owner's token.
+/// Creates an initialized repository on its host with the owner's token.
 pub async fn create_repository(
     hosts: &dyn Hosts,
     credentials: &[Opened],
     new: &NewRepository,
     name: &str,
+) -> Result<RepoRef, ImportError> {
+    create_repository_with_init(hosts, credentials, new, name, true).await
+}
+
+/// Creates an empty repository (no initial commit) on its host so existing history can be pushed.
+pub async fn create_empty_repository(
+    hosts: &dyn Hosts,
+    credentials: &[Opened],
+    new: &NewRepository,
+    name: &str,
+) -> Result<RepoRef, ImportError> {
+    create_repository_with_init(hosts, credentials, new, name, false).await
+}
+
+async fn create_repository_with_init(
+    hosts: &dyn Hosts,
+    credentials: &[Opened],
+    new: &NewRepository,
+    name: &str,
+    auto_init: bool,
 ) -> Result<RepoRef, ImportError> {
     let host = if new.host == GITHUB {
         Host::GitHub
@@ -234,6 +254,7 @@ pub async fn create_repository(
         owner: &new.owner,
         name,
         private: new.private,
+        auto_init,
     };
     let made = new_repo::create(&caller, &forge, &repository)
         .await

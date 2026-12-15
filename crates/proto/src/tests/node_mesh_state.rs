@@ -16,11 +16,17 @@ fn project_names_and_remote_renames_preserve_positional_compatibility() {
     let decoded = ProjectRecord::from_bytes(&rmp_serde::to_vec(&old).unwrap()).unwrap();
     assert_eq!(decoded.display_name, None);
     assert!(decoded.remote_renames.is_empty());
+    assert!(decoded.remote_changes.is_empty());
     let current = ProjectRecord {
         display_name: Some("New name".into()),
         remote_renames: vec![RemoteRename {
             from: old.url.clone(),
             to: "https://github.com/team/new".into(),
+        }],
+        remote_changes: vec![RemoteChange {
+            name: "origin".into(),
+            from: None,
+            to: Some("https://github.com/team/new.git".into()),
         }],
         ..decoded
     };

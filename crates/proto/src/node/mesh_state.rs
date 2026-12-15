@@ -282,6 +282,9 @@ pub struct ProjectRecord {
     /// every harness. Each node refuses a session of another harness there.
     #[serde(default)]
     pub harnesses: Option<Vec<AgentSlug>>,
+    /// Saved additions, moves and removals of Git remotes, replayed on machines that were offline.
+    #[serde(default)]
+    pub remote_changes: Vec<RemoteChange>,
 }
 
 impl ProjectRecord {
@@ -298,6 +301,14 @@ impl ProjectRecord {
 pub struct RemoteRename {
     pub from: String,
     pub to: String,
+}
+
+/// A saved change to a named Git remote (`from: None` adds, `to: None` removes, both replaces).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteChange {
+    pub name: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
 }
 
 /// `project/<org/repo>/<machine>`: one machine's checkout of a project.

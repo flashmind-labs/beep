@@ -7,7 +7,10 @@ use crate::{
     store::kept,
     store::view_cache::{View, ViewCache},
 };
-use beep_fleet::{RenameRepositoryTarget, RepositoryRename, RepositoryRenameResult};
+use beep_fleet::{
+    ProjectRemotes, RenameRepositoryTarget, RepositoryRename, RepositoryRenameResult,
+    SaveRemoteRequest, SaveRemoteResult,
+};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
@@ -70,4 +73,40 @@ pub async fn project_rename_repositories(
     project: String,
 ) -> Result<Vec<RenameRepositoryTarget>> {
     Ok(desk(&fleet).await?.rename_repositories(&project).await?)
+}
+
+/// Lists a project's Git remotes across its checkouts.
+#[tauri::command]
+pub async fn project_remotes(fleet: FleetState<'_>, project: String) -> Result<ProjectRemotes> {
+    Ok(desk(&fleet).await?.project_remotes(&project).await?)
+}
+
+/// Adds or replaces a named Git remote on every checkout of `project`.
+#[tauri::command]
+pub async fn save_project_remote(
+    fleet: FleetState<'_>,
+    project: String,
+    request: SaveRemoteRequest,
+) -> Result<SaveRemoteResult> {
+    let result = desk(&fleet)
+        .await?
+        .save_project_remote(&project, &request)
+        .await?;
+    fleet.forget();
+    Ok(result)
+}
+
+/// Removes a named Git remote from every checkout of `project`.
+#[tauri::command]
+pub async fn remove_project_remote(
+    fleet: FleetState<'_>,
+    project: String,
+    name: String,
+) -> Result<SaveRemoteResult> {
+    let result = desk(&fleet)
+        .await?
+        .remove_project_remote(&project, &name)
+        .await?;
+    fleet.forget();
+    Ok(result)
 }
