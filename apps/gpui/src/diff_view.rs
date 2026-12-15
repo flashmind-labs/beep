@@ -6,7 +6,7 @@ use gpui_kit::{
     AnyElement, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px,
 };
 
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Renders the Changes pane header, scrollable file sections, or an empty state.
 pub fn render_diff_pane(diff: Option<&WorktreeDiff>, palette: &BeepPalette) -> AnyElement {
@@ -59,7 +59,7 @@ fn render_header(
 ) -> AnyElement {
     let mut left = div().flex().items_center().gap(px(8.0)).min_w_0().child(
         div()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .text_size(px(12.5))
             .text_color(palette.fg)
             .child("Changes"),
@@ -76,7 +76,7 @@ fn render_header(
                 .bg(palette.elevated)
                 .border_1()
                 .border_color(palette.border)
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(branch_name.to_owned())),
@@ -110,7 +110,7 @@ fn render_stat_counts(additions: usize, deletions: usize, palette: &BeepPalette)
         .items_center()
         .gap(px(6.0))
         .flex_shrink_0()
-        .font_family(FONT_MONO)
+        .font_family(mono_font())
         .text_size(px(11.5))
         .child(
             div()
@@ -136,7 +136,7 @@ fn render_empty_state(palette: &BeepPalette) -> AnyElement {
         .p(px(24.0))
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(13.0))
                 .text_color(palette.muted)
                 .child("No uncommitted changes"),
@@ -160,7 +160,7 @@ fn render_file_section(file: &DiffFile, palette: &BeepPalette) -> AnyElement {
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(12.0))
                 .text_color(palette.fg)
                 .child(SharedString::from(file.path.clone())),
@@ -193,7 +193,7 @@ fn render_diff_line(line: &DiffLine, palette: &BeepPalette) -> AnyElement {
             .px(px(10.0))
             .py(px(3.0))
             .bg(palette.frame)
-            .font_family(FONT_MONO)
+            .font_family(mono_font())
             .text_size(px(11.5))
             .line_height(px(17.0))
             .text_color(palette.dim)
@@ -215,7 +215,7 @@ fn render_diff_line(line: &DiffLine, palette: &BeepPalette) -> AnyElement {
         .px(px(6.0))
         .flex()
         .items_start()
-        .font_family(FONT_MONO)
+        .font_family(mono_font())
         .text_size(px(12.0))
         .line_height(px(18.0));
 

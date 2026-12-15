@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::status::render_status_indicator;
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_LG, RADIUS_MD};
+use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, mono_font, sans_font};
 
 /// Fixed height of the Home top page header.
 pub const HOME_HEADER_HEIGHT_PX: f32 = 40.0;
@@ -148,7 +148,7 @@ fn render_header(palette: &BeepPalette, on_new_session: HomeNewSessionCallback) 
         .hover(move |s| s.bg(palette.fg.opacity(0.9)))
         .flex()
         .items_center()
-        .font_family(FONT_SANS)
+        .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(12.5))
         .text_color(palette.frame)
@@ -169,7 +169,7 @@ fn render_header(palette: &BeepPalette, on_new_session: HomeNewSessionCallback) 
         .gap(px(12.0))
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(14.5))
                 .text_color(palette.fg)
@@ -193,7 +193,7 @@ fn render_empty_state(palette: &BeepPalette, on_new_session: HomeNewSessionCallb
         .hover(move |s| s.bg(palette.fg.opacity(0.9)))
         .flex()
         .items_center()
-        .font_family(FONT_SANS)
+        .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(13.0))
         .text_color(palette.frame)
@@ -212,7 +212,7 @@ fn render_empty_state(palette: &BeepPalette, on_new_session: HomeNewSessionCallb
         .p(px(28.0))
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(15.0))
                 .text_color(palette.fg)
@@ -220,7 +220,7 @@ fn render_empty_state(palette: &BeepPalette, on_new_session: HomeNewSessionCallb
         )
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .text_color(palette.muted)
                 .child("Start a session to work on a project across your machines."),
@@ -308,7 +308,7 @@ fn render_active_columns(
 fn render_section_heading(title: &str, count: usize, palette: &BeepPalette) -> AnyElement {
     let mut head = div().w_full().flex().items_center().gap(px(8.0)).child(
         div()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .font_weight(FontWeight::NORMAL)
             .text_size(px(13.5))
             .text_color(palette.fg)
@@ -318,7 +318,7 @@ fn render_section_heading(title: &str, count: usize, palette: &BeepPalette) -> A
     if count > 0 {
         head = head.child(
             div()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(count.to_string())),
@@ -361,7 +361,7 @@ fn render_needs_you_card(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(14.5))
                 .text_color(palette.fg)
@@ -370,7 +370,7 @@ fn render_needs_you_card(
         .child(
             div()
                 .flex_shrink_0()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(row.updated_label.clone())),
@@ -401,7 +401,7 @@ fn render_needs_you_card(
 
     let mut meta_row = div().pl(px(22.0)).flex().items_center().gap(px(8.0)).child(
         div()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .text_size(px(12.5))
             .text_color(palette.muted)
             .child(SharedString::from(project_label.to_owned())),
@@ -412,7 +412,7 @@ fn render_needs_you_card(
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(branch.to_owned())),
@@ -425,7 +425,7 @@ fn render_needs_you_card(
         card = card.child(
             div()
                 .pl(px(22.0))
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(13.0))
                 .line_height(px(19.5))
                 .text_color(palette.fg.opacity(0.88))
@@ -448,7 +448,7 @@ fn render_needs_you_card(
         })
         .flex()
         .items_center()
-        .font_family(FONT_SANS)
+        .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(12.5))
         .text_color(palette.fg)
@@ -527,7 +527,7 @@ fn render_hairline_row(
             div()
                 .w_full()
                 .truncate()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(14.5))
                 .text_color(palette.fg)
@@ -539,7 +539,7 @@ fn render_hairline_row(
             div()
                 .w_full()
                 .truncate()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(secondary)),
@@ -566,7 +566,7 @@ fn render_hairline_row(
         .child(
             div()
                 .flex_shrink_0()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(row.updated_label.clone())),

@@ -30,7 +30,7 @@ From the repository root:
 
 This compiles `libbeep_mobile_ffi.so` for `arm64-v8a` and `x86_64` into `apps/android/app/src/main/jniLibs/` and generates `uniffi.beep_mobile_ffi` under `apps/android/app/src/main/java/`.
 
-Once generated, uncomment `UniFfiBeepBackend` in `app/src/main/java/com/flashmind/beep/core/BeepBackend.kt` and instantiate it in `MainActivity.kt` instead of `PreviewBeepBackend()`.
+`MainActivity` boots `UniFfiBeepBackend` automatically via `BeepBackendFactory.create(applicationContext)` when `libbeep_mobile_ffi.so` is bundled, and falls back to `PreviewBeepBackend` before `./scripts/android-ffi.sh` has run.
 
 ### 2. Assemble the debug APK
 

@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 
 use crate::status::render_status_indicator;
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_LG, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed width of the centered Command Palette dialog.
 pub const PALETTE_WIDTH_PX: f32 = 580.0;
@@ -726,7 +726,7 @@ impl Render for CommandPalette {
                 .w_full()
                 .px(px(16.0))
                 .py(px(22.0))
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(13.0))
                 .text_color(palette.muted)
                 .child("No matching commands, projects, or sessions")
@@ -767,7 +767,7 @@ impl Render for CommandPalette {
             )
             .child(
                 div()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.dim)
                     .child("Cmd+K"),
@@ -841,7 +841,7 @@ impl CommandPalette {
             .child(
                 div()
                     .truncate()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(14.0))
                     .text_color(palette.fg)
@@ -855,9 +855,9 @@ impl CommandPalette {
                     .min_w_0()
                     .truncate()
                     .font_family(if entry.subtitle_is_path {
-                        FONT_MONO
+                        mono_font()
                     } else {
-                        FONT_SANS
+                        sans_font()
                     })
                     .text_size(px(12.0))
                     .text_color(palette.muted)
@@ -869,7 +869,7 @@ impl CommandPalette {
             Some(shortcut) => render_key_hint(shortcut, &palette),
             None => div()
                 .flex_shrink_0()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child(kind_label)
@@ -912,7 +912,7 @@ fn render_key_hint(label: &str, palette: &BeepPalette) -> AnyElement {
         .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(palette.border)
-        .font_family(FONT_MONO)
+        .font_family(mono_font())
         .text_size(px(11.0))
         .text_color(palette.dim)
         .child(SharedString::from(label.to_owned()))
@@ -926,14 +926,14 @@ fn render_footer_pair(keys: &str, desc: &str, palette: &BeepPalette) -> AnyEleme
         .gap(px(5.0))
         .child(
             div()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(keys.to_owned())),
         )
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(desc.to_owned())),

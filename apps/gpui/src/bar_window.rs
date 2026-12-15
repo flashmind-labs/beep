@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use crate::palette_view::{score_text, step_selection_index};
 use crate::status::render_status_indicator;
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_LG, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed width of the floating Quick Bar window (`640px`).
 pub const QUICK_BAR_WIDTH_PX: f32 = 640.0;
@@ -502,7 +502,7 @@ impl QuickBar {
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(12.0))
                 .text_color(palette.fg)
                 .child("+")
@@ -534,7 +534,7 @@ impl QuickBar {
             .child(
                 div()
                     .truncate()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(13.5))
                     .text_color(palette.fg)
@@ -545,7 +545,7 @@ impl QuickBar {
             text_col = text_col.child(
                 div()
                     .truncate()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(11.5))
                     .text_color(palette.muted)
                     .child(SharedString::from(sub.to_owned())),
@@ -561,7 +561,7 @@ impl QuickBar {
 
         let trailing = div()
             .flex_shrink_0()
-            .font_family(FONT_MONO)
+            .font_family(mono_font())
             .text_size(px(11.0))
             .text_color(badge_color)
             .child(entry.badge);
@@ -671,7 +671,7 @@ impl Render for QuickBar {
             )
             .child(
                 div()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.dim)
                     .child(SharedString::from(count_label)),
@@ -708,7 +708,7 @@ fn render_key_chip(label: &str, palette: &BeepPalette) -> AnyElement {
         .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(palette.border)
-        .font_family(FONT_MONO)
+        .font_family(mono_font())
         .text_size(px(11.0))
         .text_color(palette.dim)
         .child(SharedString::from(label.to_owned()))
@@ -722,14 +722,14 @@ fn render_hint_pair(keys: &str, action: &str, palette: &BeepPalette) -> AnyEleme
         .gap(px(5.0))
         .child(
             div()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(keys.to_owned())),
         )
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(action.to_owned())),

@@ -13,7 +13,7 @@ use gpui_kit::{
     div, px,
 };
 
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Standard compact pill height matching composer footer controls (`26px`).
 pub const VOICE_CONTROL_HEIGHT_PX: f32 = 26.0;
@@ -213,14 +213,6 @@ pub fn render_voice_controls(props: VoiceControlsProps<'_>) -> AnyElement {
     let palette = *props.palette;
     let spec = voice_visual_spec(props.state, props.ready_transcript, &palette);
 
-    let mic_glyph_color = if !spec.mic_enabled {
-        palette.dim
-    } else if spec.mic_active {
-        palette.needs_you
-    } else {
-        palette.muted
-    };
-
     let mic_text_color = if !spec.mic_enabled {
         palette.dim
     } else if spec.mic_active {
@@ -241,10 +233,10 @@ pub fn render_voice_controls(props: VoiceControlsProps<'_>) -> AnyElement {
         .flex()
         .items_center()
         .gap(px(5.0))
-        .child(render_mic_glyph(mic_glyph_color))
+        .child(render_voice_button_indicator(props.state, &palette))
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.0))
                 .text_color(mic_text_color)
                 .child(spec.mic_label),
@@ -302,7 +294,7 @@ pub fn render_voice_controls(props: VoiceControlsProps<'_>) -> AnyElement {
                 .min_w_0()
                 .max_w(px(260.0))
                 .truncate()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.0))
                 .text_color(if spec.strip_is_error {
                     palette.err
@@ -320,7 +312,7 @@ pub fn render_voice_controls(props: VoiceControlsProps<'_>) -> AnyElement {
             strip = strip.child(
                 div()
                     .flex_shrink_0()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.dim)
                     .child(SharedString::from(elapsed.to_owned())),
@@ -341,7 +333,7 @@ pub fn render_voice_controls(props: VoiceControlsProps<'_>) -> AnyElement {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(11.5))
                     .text_color(palette.frame)
                     .on_click(move |_, window, cx| {
@@ -364,7 +356,7 @@ pub fn render_voice_controls(props: VoiceControlsProps<'_>) -> AnyElement {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(11.5))
                     .text_color(palette.muted)
                     .on_click(move |_, window, cx| {
@@ -380,26 +372,54 @@ pub fn render_voice_controls(props: VoiceControlsProps<'_>) -> AnyElement {
     root.into_any_element()
 }
 
-fn render_mic_glyph(color: Hsla) -> AnyElement {
-    div()
+fn render_voice_button_indicator(state: &VoiceUiState, palette: &BeepPalette) -> AnyElement {
+    let slot = div()
         .w(px(12.0))
-        .h(px(14.0))
+        .h(px(12.0))
         .flex_shrink_0()
         .flex()
-        .flex_col()
         .items_center()
-        .justify_center()
-        .gap(px(1.0))
-        .child(
-            div()
-                .w(px(5.0))
-                .h(px(8.0))
-                .rounded_full()
-                .border_1()
-                .border_color(color),
-        )
-        .child(div().w(px(7.0)).h(px(1.5)).rounded_full().bg(color))
-        .into_any_element()
+        .justify_center();
+
+    match state {
+        VoiceUiState::Listening => slot
+            .child(
+                div()
+                    .w(px(11.0))
+                    .h(px(11.0))
+                    .rounded_full()
+                    .bg(palette.ok.opacity(0.24))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(palette.ok)),
+            )
+            .into_any_element(),
+        VoiceUiState::Transcribing => slot
+            .child(
+                div()
+                    .w(px(7.0))
+                    .h(px(7.0))
+                    .rounded_full()
+                    .bg(palette.needs_you),
+            )
+            .into_any_element(),
+        VoiceUiState::Error(_) => slot
+            .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(palette.err))
+            .into_any_element(),
+        VoiceUiState::Unavailable(_) => slot
+            .child(
+                div()
+                    .w(px(7.0))
+                    .h(px(7.0))
+                    .rounded_full()
+                    .bg(palette.dim.opacity(0.45)),
+            )
+            .into_any_element(),
+        VoiceUiState::Idle => slot
+            .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(palette.dim))
+            .into_any_element(),
+    }
 }
 
 fn render_strip_indicator(indicator: VoiceStripIndicator) -> Option<AnyElement> {

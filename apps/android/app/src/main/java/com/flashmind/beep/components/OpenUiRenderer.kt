@@ -636,20 +636,20 @@ private fun evalNode(
     defs: Map<String, RawExpr>,
     visiting: MutableSet<String>,
 ): OpenUiNode? {
-    when (expr) {
+    return when (expr) {
         is RawExpr.Ident -> {
             if (!visiting.add(expr.name)) return null
             val target = defs[expr.name] ?: return null
             val node = evalNode(target, defs, visiting)
             visiting.remove(expr.name)
-            return node
+            node
         }
         is RawExpr.Call -> {
             val args = expr.args
             fun strArg(index: Int): String? = resolveString(args.getOrNull(index), defs)
             fun listArg(index: Int): List<RawExpr> = resolveList(args.getOrNull(index), defs)
 
-            return when (expr.name) {
+            when (expr.name) {
                 "Stack" -> {
                     val children = listArg(0).mapNotNull { evalNode(it, defs, visiting) }
                     val horizontal = strArg(1)?.equals("row", ignoreCase = true) == true

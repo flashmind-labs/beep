@@ -18,7 +18,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
 
 /// Default entry cap for project file scans so monorepos stay instant.
 pub const DEFAULT_MAX_FILE_ENTRIES: usize = 500;
@@ -715,7 +715,7 @@ impl FileTreePane {
 
         let mut left = div().flex().items_center().gap(px(8.0)).min_w_0().child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .text_color(palette.fg)
                 .child("Files"),
@@ -732,7 +732,7 @@ impl FileTreePane {
                     .bg(palette.elevated)
                     .border_1()
                     .border_color(palette.border)
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(folder_name.to_owned())),
@@ -753,7 +753,7 @@ impl FileTreePane {
             .child(
                 div()
                     .pr(px(4.0))
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.dim)
                     .child(SharedString::from(count_text)),
@@ -854,7 +854,7 @@ impl FileTreePane {
                 div()
                     .w(px(12.0))
                     .flex_shrink_0()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.dim)
                     .child(twistie),
@@ -864,7 +864,7 @@ impl FileTreePane {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(12.0))
                     .text_color(name_color)
@@ -878,7 +878,7 @@ impl FileTreePane {
                 .px(px(5.0))
                 .py(px(1.0))
                 .rounded(px(4.0))
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(10.0))
                 .text_color(if rich { palette.muted } else { palette.dim })
                 .child(badge);
@@ -924,7 +924,7 @@ fn render_empty_state(label: &'static str, palette: &BeepPalette) -> AnyElement 
         .p(px(24.0))
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(13.0))
                 .text_color(palette.muted)
                 .child(label),

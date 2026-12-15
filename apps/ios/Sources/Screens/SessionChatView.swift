@@ -52,7 +52,10 @@ public struct SessionChatView: View {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         sessionMetaHeader
 
-                        if case .loading = activeDetail?.load, entries.isEmpty {
+                        if case .loading = activeDetail?.load,
+                           entries.isEmpty,
+                           activeDetail?.pendingQuestion == nil
+                        {
                             HStack(spacing: 10) {
                                 StatusIndicator(state: .working)
                                 Text("Loading transcript...")
@@ -75,6 +78,16 @@ public struct SessionChatView: View {
                             )
                             .id(entry.id)
                         }
+
+                        if let question = activeDetail?.pendingQuestion {
+                            PendingQuestionCard(question: question) { answer in
+                                store.answerQuestion(
+                                    questionId: question.id,
+                                    answer: answer
+                                )
+                            }
+                            .id("pending-question-\(question.id)")
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
@@ -82,9 +95,20 @@ public struct SessionChatView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: entries.count) { _, _ in
-                    if let lastId = entries.last?.id {
+                    if let questionId = activeDetail?.pendingQuestion?.id {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo("pending-question-\(questionId)", anchor: .bottom)
+                        }
+                    } else if let lastId = entries.last?.id {
                         withAnimation(.easeOut(duration: 0.18)) {
                             proxy.scrollTo(lastId, anchor: .bottom)
+                        }
+                    }
+                }
+                .onChange(of: activeDetail?.pendingQuestion?.id) { _, questionId in
+                    if let questionId {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo("pending-question-\(questionId)", anchor: .bottom)
                         }
                     }
                 }
@@ -199,18 +223,32 @@ public struct SessionChatView: View {
         .background(BeepTheme.frame.opacity(0.95))
     }
 
+    private var canAcceptTextInput: Bool {
+        if let question = activeDetail?.pendingQuestion, question.allowFreeText {
+            return true
+        }
+        return activeDetail?.canReply ?? true
+    }
+
+    private var composerPlaceholder: String {
+        if let question = activeDetail?.pendingQuestion, question.allowFreeText {
+            return "Answer or reply to \(currentRow.agent)..."
+        }
+        return canAcceptTextInput ? "Reply to \(currentRow.agent)..." : "Session is read-only"
+    }
+
     private var floatingComposer: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .bottom, spacing: 10) {
                 TextField(
-                    (activeDetail?.canReply ?? true) ? "Reply to \(currentRow.agent)..." : "Session is read-only",
+                    composerPlaceholder,
                     text: $replyText,
                     axis: .vertical
                 )
                 .font(BeepTheme.Typography.body)
                 .foregroundStyle(BeepTheme.fg)
                 .lineLimit(1...6)
-                .disabled(!(activeDetail?.canReply ?? true))
+                .disabled(!canAcceptTextInput)
                 .focused($isComposerFocused)
 
                 Button {
@@ -233,7 +271,7 @@ public struct SessionChatView: View {
     }
 
     private var canSend: Bool {
-        (activeDetail?.canReply ?? true)
+        canAcceptTextInput
             && !replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -241,11 +279,176 @@ public struct SessionChatView: View {
         let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         replyText = ""
-        store.sendPrompt(
-            machineId: currentRow.machineId,
-            sessionId: currentRow.id,
-            text: trimmed
+
+        if let question = activeDetail?.pendingQuestion, question.allowFreeText {
+            store.answerQuestion(
+                questionId: question.id,
+                answer: trimmed
+            )
+        } else {
+            store.sendPrompt(
+                machineId: currentRow.machineId,
+                sessionId: currentRow.id,
+                text: trimmed
+            )
+        }
+    }
+}
+
+// MARK: - Calm Pending Question Approval Card
+
+private struct PendingQuestionCard: View {
+    let question: MobilePendingQuestion
+    let onAnswer: (String) -> Void
+
+    private var trimmedDetail: String? {
+        guard let detail = question.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !detail.isEmpty
+        else {
+            return nil
+        }
+        return detail
+    }
+
+    private var primaryIndex: Int {
+        if let idx = question.options.firstIndex(where: { option in
+            let normalized = option.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return normalized.hasPrefix("allow") || normalized.hasPrefix("approve")
+        }) {
+            return idx
+        }
+        return 0
+    }
+
+    private var usesInlineRow: Bool {
+        guard !question.options.isEmpty, question.options.count <= 3 else {
+            return false
+        }
+        let hasDescriptions = question.options.contains { option in
+            guard let desc = option.description?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                return false
+            }
+            return !desc.isEmpty
+        }
+        if hasDescriptions {
+            return false
+        }
+        let totalChars = question.options.reduce(0) { $0 + $1.label.count }
+        return totalChars <= 42
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                StatusIndicator(state: .needsYou)
+
+                Text("Needs you")
+                    .font(BeepTheme.Typography.caption)
+                    .foregroundStyle(BeepTheme.needsYou)
+
+                Spacer(minLength: 0)
+            }
+
+            Text(question.text)
+                .font(BeepTheme.Typography.headline)
+                .foregroundStyle(BeepTheme.fg)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let command = trimmedDetail {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(command)
+                        .font(BeepTheme.Typography.monoCode)
+                        .foregroundStyle(BeepTheme.fg)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 9)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .calmCard(fill: BeepTheme.sheet, radius: BeepTheme.radiusMd)
+            }
+
+            if !question.options.isEmpty {
+                if usesInlineRow {
+                    HStack(spacing: 8) {
+                        ForEach(Array(question.options.enumerated()), id: \.element.id) { index, option in
+                            inlineOptionButton(option: option, isPrimary: index == primaryIndex)
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(question.options.enumerated()), id: \.element.id) { index, option in
+                            stackedOptionButton(option: option, isPrimary: index == primaryIndex)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .calmCard(
+            fill: BeepTheme.elevated,
+            radius: BeepTheme.radiusLg,
+            borderColor: BeepTheme.needsYou.opacity(0.65)
         )
+    }
+
+    private func inlineOptionButton(option: MobileQuestionOption, isPrimary: Bool) -> some View {
+        Button {
+            onAnswer(option.id)
+        } label: {
+            Text(option.label)
+                .font(BeepTheme.Typography.control)
+                .foregroundStyle(isPrimary ? BeepTheme.frame : BeepTheme.fg)
+                .padding(.horizontal, 13)
+                .frame(height: BeepTheme.controlHeight)
+                .background(
+                    isPrimary ? BeepTheme.fg : BeepTheme.sheet,
+                    in: RoundedRectangle(cornerRadius: BeepTheme.radiusMd, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: BeepTheme.radiusMd, style: .continuous)
+                        .strokeBorder(
+                            isPrimary ? BeepTheme.fg : BeepTheme.hairlineStrong,
+                            lineWidth: 1
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func stackedOptionButton(option: MobileQuestionOption, isPrimary: Bool) -> some View {
+        Button {
+            onAnswer(option.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(option.label)
+                    .font(BeepTheme.Typography.control)
+                    .foregroundStyle(isPrimary ? BeepTheme.frame : BeepTheme.fg)
+
+                if let desc = option.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !desc.isEmpty
+                {
+                    Text(desc)
+                        .font(BeepTheme.Typography.caption)
+                        .foregroundStyle(isPrimary ? BeepTheme.frame.opacity(0.75) : BeepTheme.muted)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                isPrimary ? BeepTheme.fg : BeepTheme.sheet,
+                in: RoundedRectangle(cornerRadius: BeepTheme.radiusMd, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: BeepTheme.radiusMd, style: .continuous)
+                    .strokeBorder(
+                        isPrimary ? BeepTheme.fg : BeepTheme.hairlineStrong,
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
 

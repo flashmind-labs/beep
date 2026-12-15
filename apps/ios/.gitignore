@@ -1,0 +1,9 @@
+Beep.xcodeproj/
+build/
+DerivedData/
+Frameworks/
+Generated/
+Sources/Support/Info.plist
+Sources/LiveActivityExtension/Info.plist
+*.xcuserstate
+xcuserdata/

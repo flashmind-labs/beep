@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -63,6 +65,8 @@ import com.flashmind.beep.components.splitTranscriptSegments
 import com.flashmind.beep.core.BeepUiState
 import com.flashmind.beep.core.MobileChatEntry
 import com.flashmind.beep.core.MobileChatEntryKind
+import com.flashmind.beep.core.MobilePendingQuestion
+import com.flashmind.beep.core.MobileQuestionOption
 import com.flashmind.beep.core.MobileRowStatus
 import com.flashmind.beep.core.MobileTodoItem
 import com.flashmind.beep.core.MobileTodoStatus
@@ -71,6 +75,7 @@ import com.flashmind.beep.core.MobileTranscriptLoad
 import com.flashmind.beep.core.MobileWorktreeDiff
 import com.flashmind.beep.core.SessionArtifact
 import com.flashmind.beep.core.UiEvent
+import com.flashmind.beep.theme.BeepMonoCode
 import com.flashmind.beep.theme.BeepMonoSmall
 import com.flashmind.beep.theme.BeepRadii
 import com.flashmind.beep.theme.BeepTheme
@@ -113,9 +118,11 @@ fun SessionChatScreen(
     }
 
     val entries = detail?.entries.orEmpty()
-    LaunchedEffect(entries.size) {
-        if (entries.isNotEmpty()) {
-            listState.animateScrollToItem(entries.lastIndex)
+    val pendingQuestion = detail?.pendingQuestion
+    val transcriptItemCount = entries.size + if (pendingQuestion != null) 1 else 0
+    LaunchedEffect(entries.size, pendingQuestion?.id) {
+        if (transcriptItemCount > 0) {
+            listState.animateScrollToItem(transcriptItemCount - 1)
         }
     }
 
@@ -134,9 +141,30 @@ fun SessionChatScreen(
             )
     }
 
+    fun answerPendingQuestion(questionId: String, answer: String) {
+        val trimmed = answer.trim()
+        if (trimmed.isEmpty()) return
+        if (uiState.hapticsEnabled) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+        onEvent(
+            UiEvent.AnswerQuestion(
+                questionId = questionId,
+                answer = trimmed,
+                machineId = machineId,
+                sessionId = sessionId,
+            ),
+        )
+    }
+
     fun sendMessage(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
+        val activeQuestion = pendingQuestion?.takeIf { it.allowFreeText }
+        if (activeQuestion != null) {
+            answerPendingQuestion(activeQuestion.id, trimmed)
+            return
+        }
         if (uiState.hapticsEnabled) {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
@@ -168,23 +196,9 @@ fun SessionChatScreen(
 
         HorizontalDivider(color = colors.border, thickness = 1.dp)
 
-        when (val loadState = detail?.load ?: MobileTranscriptLoad.Loading) {
-            MobileTranscriptLoad.Loading, MobileTranscriptLoad.Idle -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Loading transcript...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.muted,
-                    )
-                }
-            }
-
-            is MobileTranscriptLoad.Failed -> {
+        val loadState = detail?.load ?: MobileTranscriptLoad.Loading
+        when {
+            loadState is MobileTranscriptLoad.Failed -> {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -200,7 +214,24 @@ fun SessionChatScreen(
                 }
             }
 
-            MobileTranscriptLoad.Loaded -> {
+            (loadState == MobileTranscriptLoad.Loading || loadState == MobileTranscriptLoad.Idle) &&
+                entries.isEmpty() &&
+                pendingQuestion == null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Loading transcript...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.muted,
+                    )
+                }
+            }
+
+            else -> {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -222,6 +253,18 @@ fun SessionChatScreen(
                             },
                         )
                     }
+
+                    if (pendingQuestion != null) {
+                        item(key = "pending-question-${pendingQuestion.id}") {
+                            CalmApprovalCard(
+                                question = pendingQuestion,
+                                onSelectOption = { option ->
+                                    val answer = option.id.trim().ifEmpty { option.label.trim() }
+                                    answerPendingQuestion(pendingQuestion.id, answer)
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -239,6 +282,11 @@ fun SessionChatScreen(
             onDraftChange = { draftText = it },
             agentLabel = detail?.row?.model ?: detail?.row?.agent ?: "claude",
             canReply = detail?.canReply ?: true,
+            placeholder = when {
+                !(detail?.canReply ?: true) -> "Session is read-only"
+                pendingQuestion?.allowFreeText == true -> "Answer question or type custom instructions..."
+                else -> "Reply to session..."
+            },
             onSend = {
                 val outgoing = draftText
                 draftText = ""
@@ -723,12 +771,189 @@ private fun CollapsibleTodoDock(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun CalmApprovalCard(
+    question: MobilePendingQuestion,
+    onSelectOption: (MobileQuestionOption) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BeepTheme.colors
+    val cardShape = RoundedCornerShape(BeepRadii.Md)
+    val titleText = question.text.trim().ifEmpty { "Approval needed" }
+    val commandDetail = question.detail?.trim()?.takeIf { it.isNotEmpty() }
+    val primaryIndex = remember(question.options) {
+        question.options.indexOfFirst { opt ->
+            val normalized = opt.id.trim().lowercase()
+            normalized.startsWith("allow") || normalized.startsWith("approve")
+        }.takeIf { it >= 0 } ?: 0
+    }
+    val useStackedOptions = remember(question.options) {
+        question.options.size > 4 ||
+            question.options.any { !it.description.isNullOrBlank() || it.label.trim().length > 28 } ||
+            question.options.sumOf { it.label.trim().length } > 64
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .clip(cardShape)
+            .background(colors.elevated)
+            .border(1.dp, colors.border, cardShape),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .background(colors.needsYou),
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Box(modifier = Modifier.padding(top = 3.dp)) {
+                    StatusIndicator(status = MobileRowStatus.NEEDS_YOU)
+                }
+                Text(
+                    text = titleText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.fg,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            if (commandDetail != null) {
+                val cmdShape = RoundedCornerShape(BeepRadii.Sm)
+                val scrollState = rememberScrollState()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(cmdShape)
+                        .background(colors.frame)
+                        .border(1.dp, colors.border, cmdShape)
+                        .horizontalScroll(scrollState)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        text = commandDetail,
+                        style = BeepMonoCode,
+                        color = colors.fg,
+                    )
+                }
+            }
+
+            if (question.options.isNotEmpty()) {
+                if (useStackedOptions) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        question.options.forEachIndexed { index, option ->
+                            val isPrimary = index == primaryIndex
+                            val btnShape = RoundedCornerShape(BeepRadii.Sm)
+                            val label = option.label.trim().ifEmpty { option.id.trim() }
+                            val desc = option.description?.trim()?.takeIf { it.isNotEmpty() }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(btnShape)
+                                    .background(if (isPrimary) colors.primaryFill else colors.sheet)
+                                    .border(
+                                        1.dp,
+                                        if (isPrimary) colors.primaryFill else colors.border,
+                                        btnShape,
+                                    )
+                                    .clickable { onSelectOption(option) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isPrimary) colors.primaryOnFill else colors.fg,
+                                )
+                                if (desc != null) {
+                                    Text(
+                                        text = desc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isPrimary) {
+                                            colors.primaryOnFill.copy(alpha = 0.78f)
+                                        } else {
+                                            colors.muted
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        question.options.forEachIndexed { index, option ->
+                            val isPrimary = index == primaryIndex
+                            val btnShape = RoundedCornerShape(BeepRadii.Sm)
+                            val label = option.label.trim().ifEmpty { option.id.trim() }
+
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 32.dp)
+                                    .clip(btnShape)
+                                    .background(if (isPrimary) colors.primaryFill else colors.sheet)
+                                    .border(
+                                        1.dp,
+                                        if (isPrimary) colors.primaryFill else colors.border,
+                                        btnShape,
+                                    )
+                                    .clickable { onSelectOption(option) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isPrimary) colors.primaryOnFill else colors.fg,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (question.allowFreeText) {
+                Text(
+                    text = if (question.options.isEmpty()) {
+                        "Type a reply in the composer below."
+                    } else {
+                        "Or type a custom reply in the composer below."
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.muted,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun FloatingSessionComposer(
     draft: String,
     onDraftChange: (String) -> Unit,
     agentLabel: String,
     canReply: Boolean,
+    placeholder: String = if (canReply) "Reply to session..." else "Session is read-only",
     onSend: () -> Unit,
 ) {
     val colors = BeepTheme.colors
@@ -747,7 +972,7 @@ private fun FloatingSessionComposer(
         Box(modifier = Modifier.fillMaxWidth()) {
             if (draft.isEmpty()) {
                 Text(
-                    text = if (canReply) "Reply to session..." else "Session is read-only",
+                    text = placeholder,
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.dim,
                 )

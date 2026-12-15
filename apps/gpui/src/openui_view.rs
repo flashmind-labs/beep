@@ -18,7 +18,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::status::render_status_indicator;
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_LG, RADIUS_MD};
+use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, mono_font, sans_font};
 
 const MAX_DSL_STATEMENTS: usize = 512;
 const MAX_DSL_DEPTH: usize = 16;
@@ -1375,7 +1375,7 @@ pub fn render_openui_doc(
     if let Some(title) = doc.title.as_deref().filter(|t| !t.trim().is_empty()) {
         root = root.child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(14.5))
                 .text_color(palette.fg)
@@ -1452,9 +1452,9 @@ fn render_node(
         OpenUiNode::Text { text, tone } => div()
             .w_full()
             .font_family(if *tone == OpenUiTone::Mono {
-                FONT_MONO
+                mono_font()
             } else {
-                FONT_SANS
+                sans_font()
             })
             .text_size(if *tone == OpenUiTone::Mono {
                 px(12.5)
@@ -1476,14 +1476,14 @@ fn render_node(
             .gap(px(12.0))
             .child(
                 div()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(12.5))
                     .text_color(palette.muted)
                     .child(SharedString::from(label.clone())),
             )
             .child(
                 div()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(12.5))
                     .text_color(tone_text_color(*tone, palette))
                     .child(SharedString::from(value.clone())),
@@ -1542,7 +1542,7 @@ fn render_heading(title: &str, subtitle: Option<&str>, palette: &BeepPalette) ->
         .gap(px(10.0))
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(13.5))
                 .text_color(palette.fg)
@@ -1552,7 +1552,7 @@ fn render_heading(title: &str, subtitle: Option<&str>, palette: &BeepPalette) ->
     if let Some(sub) = subtitle.filter(|s| !s.trim().is_empty()) {
         row = row.child(
             div()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(sub.to_owned())),
@@ -1600,7 +1600,7 @@ fn render_stat_grid(
                 .child(
                     div()
                         .truncate()
-                        .font_family(FONT_SANS)
+                        .font_family(sans_font())
                         .text_size(px(12.5))
                         .text_color(palette.muted)
                         .child(SharedString::from(stat.label.clone())),
@@ -1614,7 +1614,7 @@ fn render_stat_grid(
             cell = cell.child(label_line).child(
                 div()
                     .truncate()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(17.0))
                     .text_color(palette.fg)
                     .child(SharedString::from(stat.value.clone())),
@@ -1624,7 +1624,7 @@ fn render_stat_grid(
                 cell = cell.child(
                     div()
                         .truncate()
-                        .font_family(FONT_SANS)
+                        .font_family(sans_font())
                         .text_size(px(12.0))
                         .text_color(tone_detail_color(stat.tone, palette))
                         .child(SharedString::from(detail.to_owned())),
@@ -1671,7 +1671,7 @@ fn render_status_list(items: &[OpenUiStatusItem], palette: &BeepPalette) -> AnyE
             .child(
                 div()
                     .truncate()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(14.5))
                     .text_color(palette.fg)
@@ -1682,7 +1682,7 @@ fn render_status_list(items: &[OpenUiStatusItem], palette: &BeepPalette) -> AnyE
             text_col = text_col.child(
                 div()
                     .truncate()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(12.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(sub.to_owned())),
@@ -1705,7 +1705,7 @@ fn render_status_list(items: &[OpenUiStatusItem], palette: &BeepPalette) -> AnyE
             row = row.child(
                 div()
                     .flex_shrink_0()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.5))
                     .text_color(tone_detail_color(item.tone, palette))
                     .child(SharedString::from(badge.to_owned())),
@@ -1749,7 +1749,7 @@ fn render_table(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(12.5))
                     .text_color(palette.muted)
@@ -1782,9 +1782,9 @@ fn render_table(
                     .min_w_0()
                     .truncate()
                     .font_family(if is_numeric_or_code {
-                        FONT_MONO
+                        mono_font()
                     } else {
-                        FONT_SANS
+                        sans_font()
                     })
                     .text_size(if is_numeric_or_code {
                         px(12.5)
@@ -1839,7 +1839,7 @@ fn render_callout(
     if let Some(head) = title.filter(|t| !t.trim().is_empty()) {
         content = content.child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(13.5))
                 .text_color(palette.fg)
@@ -1849,7 +1849,7 @@ fn render_callout(
 
     content = content.child(
         div()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .text_size(px(13.5))
             .line_height(px(20.0))
             .text_color(if tone == OpenUiTone::Err {
@@ -1937,7 +1937,7 @@ fn render_action_row(
             .hover(move |s| s.bg(hover_bg))
             .flex()
             .items_center()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .font_weight(FontWeight::NORMAL)
             .text_size(px(12.5))
             .text_color(fg)

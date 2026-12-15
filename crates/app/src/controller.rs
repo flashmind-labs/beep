@@ -538,15 +538,15 @@ impl AppController {
             session_id: session_id.clone(),
         });
 
+        if preview_data.is_some() {
+            return;
+        }
+
         if let Some(ref dir) = cwd
             && dir.exists()
         {
             self.inner
                 .refresh_diff_for(dir.clone(), machine_id.clone(), session_id.clone());
-        }
-
-        if preview_data.is_some() {
-            return;
         }
 
         let inner = Arc::clone(&self.inner);
@@ -946,6 +946,9 @@ impl Inner {
     }
 
     fn refresh_diff_for(self: &Arc<Self>, cwd: PathBuf, machine_id: String, session_id: String) {
+        if self.offline_preview && !cwd.join(".git").exists() {
+            return;
+        }
         let inner = Arc::clone(self);
         let handle = self.runtime.spawn(async move {
             match git_diff::load_worktree_diff(&cwd).await {

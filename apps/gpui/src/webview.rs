@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use gpui_webview::WebView;
 
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS};
+use crate::theme::{BeepPalette, RADIUS_MD, mono_font, sans_font};
 
 /// Toolbar height above an open webview preview.
 pub const PREVIEW_TOOLBAR_HEIGHT_PX: f32 = 36.0;
@@ -57,6 +57,18 @@ impl LazyHtmlPreview {
     /// Current toolbar title.
     pub fn title(&self) -> &str {
         self.title.as_ref()
+    }
+
+    /// Opens the preview pane in its Calm empty state without allocating a child webview.
+    pub fn open_empty(&mut self, cx: &mut Context<Self>) {
+        if let Some(webview) = self.webview.take() {
+            webview.update(cx, |wv, _| wv.hide());
+        }
+        self.open = true;
+        self.title = SharedString::from("Preview");
+        self.subtitle = None;
+        self.error = None;
+        cx.notify();
     }
 
     /// Opens or navigates the lazy webview to `url`.
@@ -168,7 +180,7 @@ impl Render for LazyHtmlPreview {
         let mut left = div().flex().items_center().gap(px(8.0)).min_w_0().child(
             div()
                 .flex_shrink_0()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .text_color(palette.fg)
                 .child(self.title.clone()),
@@ -179,7 +191,7 @@ impl Render for LazyHtmlPreview {
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.5))
                     .text_color(palette.muted)
                     .child(subtitle.clone()),
@@ -209,11 +221,7 @@ impl Render for LazyHtmlPreview {
 
         let body = if let Some(webview) = &self.webview {
             div().flex_1().min_h_0().w_full().child(webview.clone())
-        } else {
-            let message = self
-                .error
-                .clone()
-                .unwrap_or_else(|| "Preview unavailable".to_owned());
+        } else if let Some(error) = &self.error {
             div()
                 .flex_1()
                 .min_h_0()
@@ -224,10 +232,67 @@ impl Render for LazyHtmlPreview {
                 .p(px(24.0))
                 .child(
                     div()
-                        .font_family(FONT_SANS)
-                        .text_size(px(13.0))
-                        .text_color(palette.muted)
-                        .child(SharedString::from(message)),
+                        .max_w(px(340.0))
+                        .p(px(16.0))
+                        .rounded(px(RADIUS_MD))
+                        .bg(palette.elevated)
+                        .border_1()
+                        .border_color(palette.border)
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .font_family(sans_font())
+                                .text_size(px(13.5))
+                                .text_color(palette.err)
+                                .child("Preview unavailable"),
+                        )
+                        .child(
+                            div()
+                                .font_family(mono_font())
+                                .text_size(px(11.5))
+                                .text_color(palette.muted)
+                                .child(SharedString::from(error.clone())),
+                        ),
+                )
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.0))
+                .child(
+                    div()
+                        .max_w(px(340.0))
+                        .p(px(16.0))
+                        .rounded(px(RADIUS_MD))
+                        .bg(palette.elevated)
+                        .border_1()
+                        .border_color(palette.border)
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .font_family(sans_font())
+                                .text_size(px(13.5))
+                                .text_color(palette.fg)
+                                .child("No preview loaded"),
+                        )
+                        .child(
+                            div()
+                                .font_family(sans_font())
+                                .text_size(px(12.5))
+                                .line_height(px(18.0))
+                                .text_color(palette.muted)
+                                .child(
+                                    "Click an HTML, PDF, SVG, or 3D file in the Files dock or chat to open it here.",
+                                ),
+                        ),
                 )
         };
 

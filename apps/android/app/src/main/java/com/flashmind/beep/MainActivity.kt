@@ -11,6 +11,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.flashmind.beep.core.BeepBackend
+import com.flashmind.beep.core.BeepBackendFactory
 import com.flashmind.beep.core.BeepUiState
 import com.flashmind.beep.core.BeepViewModel
 import com.flashmind.beep.core.EncryptedBeepPreferencesStore
@@ -27,9 +28,7 @@ class MainActivity : ComponentActivity() {
         val prefsStore = EncryptedBeepPreferencesStore(applicationContext)
 
         setContent {
-            // Once `scripts/android-ffi.sh` generates `uniffi.beep_mobile_ffi`, swap
-            // `PreviewBeepBackend()` for `UniFfiBeepBackend(filesDir.resolve("beep-mesh").absolutePath)`.
-            val backend: BeepBackend = remember { PreviewBeepBackend() }
+            val backend: BeepBackend = remember { BeepBackendFactory.create(applicationContext) }
             val viewModel: BeepViewModel = viewModel(
                 factory = BeepViewModel.Factory(
                     backend = backend,

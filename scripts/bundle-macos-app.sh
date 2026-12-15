@@ -57,6 +57,8 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Dictate prompts with your voice</string>
+	<key>NSQuitAlwaysKeepsWindows</key>
+	<false/>
 	<key>SUAutomaticallyUpdate</key>
 	<false/>
 	<key>SUEnableAutomaticChecks</key>

@@ -71,6 +71,10 @@ async fn offline_preview_seeds_snapshot_and_delivers_sink_events() {
     assert!(ctrl.open_session().is_some());
     assert!(ctrl.open_diff().is_some());
     assert!(!ctrl.models().is_empty());
+    assert!(dir.path().join("widget/src/diff.rs").is_file());
+    assert!(dir.path().join("widget/README.md").is_file());
+    assert!(dir.path().join("widget/diagram.svg").is_file());
+    assert!(dir.path().join("widget/cube.obj").is_file());
 
     let events = sink.snapshot();
     assert!(

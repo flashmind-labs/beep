@@ -12,7 +12,7 @@ use gpui_kit::{
     Subscription, Window, div, px,
 };
 
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_LG, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_SM, mono_font, sans_font};
 use crate::voice_view::{VoiceControls, VoiceControlsEvent};
 
 /// Destination for submitted composer prompts.
@@ -336,7 +336,7 @@ impl Render for Composer {
             .hover(move |s| s.bg(palette.active_pill))
             .flex()
             .items_center()
-            .font_family(FONT_MONO)
+            .font_family(mono_font())
             .text_size(px(11.5))
             .text_color(palette.muted)
             .on_click(cx.listener(|this, _, _, cx| this.cycle_model(cx)))
@@ -367,7 +367,7 @@ impl Render for Composer {
             )
             .child(
                 div()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.5))
                     .text_color(palette.muted)
                     .child(SharedString::from(machine_label)),
@@ -393,7 +393,7 @@ impl Render for Composer {
             })
             .flex()
             .items_center()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .text_size(px(12.5))
             .text_color(if has_text { palette.frame } else { palette.dim })
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
@@ -435,7 +435,7 @@ impl Render for Composer {
                     .appearance(false)
                     .bordered(false)
                     .w_full()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(14.0))
                     .text_color(palette.fg),
             )

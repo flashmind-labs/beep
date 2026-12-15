@@ -9,10 +9,14 @@ import beep_mobile_ffiFFI
 #if !canImport(beep_mobile_ffiFFI)
 
 /// Errors thrown when initializing `BeepMobileCore`.
-public enum MobileError: Error, Sendable, Equatable {
+public enum MobileError: Error, Sendable, Equatable, Hashable, LocalizedError {
     case InvalidDataDir(message: String)
     case RuntimeInit(message: String)
     case ControllerInit(message: String)
+
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
 }
 
 /// Single-slot row status indicator state (`NeedsYou > Working > Failed > Unread > Idle`).
@@ -214,6 +218,42 @@ public enum MobileTranscriptLoad: Sendable, Equatable, Hashable {
     case failed(reason: String)
 }
 
+/// One selectable choice presented for a `MobilePendingQuestion`.
+public struct MobileQuestionOption: Sendable, Equatable, Hashable {
+    public var id: String
+    public var label: String
+    public var description: String?
+
+    public init(id: String, label: String, description: String? = nil) {
+        self.id = id
+        self.label = label
+        self.description = description
+    }
+}
+
+/// Open permission approval or clarifying question waiting for user input on a session.
+public struct MobilePendingQuestion: Sendable, Equatable, Hashable {
+    public var id: String
+    public var text: String
+    public var detail: String?
+    public var options: [MobileQuestionOption]
+    public var allowFreeText: Bool
+
+    public init(
+        id: String,
+        text: String,
+        detail: String? = nil,
+        options: [MobileQuestionOption] = [],
+        allowFreeText: Bool = true
+    ) {
+        self.id = id
+        self.text = text
+        self.detail = detail
+        self.options = options
+        self.allowFreeText = allowFreeText
+    }
+}
+
 /// Full open session snapshot.
 public struct MobileSessionDetail: Sendable, Equatable, Hashable {
     public var row: MobileSessionRow
@@ -221,19 +261,22 @@ public struct MobileSessionDetail: Sendable, Equatable, Hashable {
     public var todos: [MobileTodoItem]
     public var load: MobileTranscriptLoad
     public var canReply: Bool
+    public var pendingQuestion: MobilePendingQuestion?
 
     public init(
         row: MobileSessionRow,
         entries: [MobileChatEntry],
         todos: [MobileTodoItem],
         load: MobileTranscriptLoad,
-        canReply: Bool
+        canReply: Bool,
+        pendingQuestion: MobilePendingQuestion? = nil
     ) {
         self.row = row
         self.entries = entries
         self.todos = todos
         self.load = load
         self.canReply = canReply
+        self.pendingQuestion = pendingQuestion
     }
 }
 
@@ -343,6 +386,8 @@ extension MobileMachine: Identifiable {}
 extension MobileProject: Identifiable {}
 extension MobileToolStep: Identifiable {}
 extension MobileChatEntry: Identifiable {}
+extension MobileQuestionOption: Identifiable {}
+extension MobilePendingQuestion: Identifiable {}
 
 extension MobileSessionRow {
     /// Composite key unique across paired machines.
@@ -422,6 +467,7 @@ public protocol BeepCoreBackend: AnyObject, Sendable {
     func models() -> [MobileModelChoice]
     func selectSession(machineId: String, sessionId: String)
     func sendPrompt(machineId: String, sessionId: String, text: String)
+    func answerQuestion(machineId: String, sessionId: String, questionId: String, answer: String)
     func startSession(
         machineId: String,
         projectId: String?,
@@ -492,6 +538,20 @@ public final class LiveBeepCoreBackend: BeepCoreBackend, @unchecked Sendable {
 
     public func sendPrompt(machineId: String, sessionId: String, text: String) {
         core.sendPrompt(machineId: machineId, sessionId: sessionId, text: text)
+    }
+
+    public func answerQuestion(
+        machineId: String,
+        sessionId: String,
+        questionId: String,
+        answer: String
+    ) {
+        core.answerQuestion(
+            machineId: machineId,
+            sessionId: sessionId,
+            questionId: questionId,
+            answer: answer
+        )
     }
 
     public func startSession(
@@ -567,6 +627,7 @@ public final class PreviewBeepBackend: BeepCoreBackend, @unchecked Sendable {
         var sessions: [MobileSessionRow]
         var openSessionKey: String?
         var transcripts: [String: ([MobileChatEntry], [MobileTodoItem])]
+        var pendingQuestions: [String: MobilePendingQuestion]
         var diffs: [String: MobileWorktreeDiff]
         var models: [MobileModelChoice]
         var counter: Int = 500
@@ -598,7 +659,7 @@ public final class PreviewBeepBackend: BeepCoreBackend, @unchecked Sendable {
     }
 
     public func openSession() -> MobileSessionDetail? {
-        withLock { s in
+        withLock { (s) -> MobileSessionDetail? in
             guard let key = s.openSessionKey,
                   let row = s.sessions.first(where: { $0.sessionKey == key })
             else {
@@ -610,13 +671,14 @@ public final class PreviewBeepBackend: BeepCoreBackend, @unchecked Sendable {
                 entries: pair.0,
                 todos: pair.1,
                 load: .loaded,
-                canReply: true
+                canReply: true,
+                pendingQuestion: s.pendingQuestions[key]
             )
         }
     }
 
     public func openDiff() -> MobileWorktreeDiff? {
-        withLock { s in
+        withLock { (s) -> MobileWorktreeDiff? in
             guard let key = s.openSessionKey else { return nil }
             return s.diffs[key]
         }
@@ -692,6 +754,7 @@ public final class PreviewBeepBackend: BeepCoreBackend, @unchecked Sendable {
             )
             pair.0.append(replyEntry)
             s.transcripts[key] = pair
+            s.pendingQuestions.removeValue(forKey: key)
 
             if let idx = s.sessions.firstIndex(where: { $0.sessionKey == key }) {
                 s.sessions[idx].status = .working
@@ -701,6 +764,66 @@ public final class PreviewBeepBackend: BeepCoreBackend, @unchecked Sendable {
             }
 
             Self.recomputeProjectCounts(&s)
+        }
+
+        listener?.onEvent(event: .sessionsChanged)
+        listener?.onEvent(event: .projectsChanged)
+        listener?.onEvent(
+            event: .transcriptUpdated(machineId: machineId, sessionId: sessionId)
+        )
+    }
+
+    public func answerQuestion(
+        machineId: String,
+        sessionId: String,
+        questionId: String,
+        answer: String
+    ) {
+        let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            listener?.onEvent(event: .error(message: "Answer cannot be empty."))
+            return
+        }
+
+        let key = "\(machineId):\(sessionId)"
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var mismatchError: String?
+
+        withLock { s in
+            if let active = s.pendingQuestions[key],
+               !questionId.isEmpty,
+               active.id != questionId
+            {
+                mismatchError = "Question is no longer active."
+                return
+            }
+
+            s.pendingQuestions.removeValue(forKey: key)
+            s.counter += 1
+            var pair = s.transcripts[key] ?? ([], [])
+            pair.0.append(
+                MobileChatEntry(
+                    id: "entry-\(s.counter)",
+                    kind: .systemNote,
+                    markdown: "Answered: \(trimmed)",
+                    timestampLabel: "just now"
+                )
+            )
+            s.transcripts[key] = pair
+
+            if let idx = s.sessions.firstIndex(where: { $0.sessionKey == key }) {
+                s.sessions[idx].status = .working
+                s.sessions[idx].doing = "Continuing after approval"
+                s.sessions[idx].updatedLabel = "just now"
+                s.sessions[idx].updatedMs = nowMs
+            }
+
+            Self.recomputeProjectCounts(&s)
+        }
+
+        if let mismatchError {
+            listener?.onEvent(event: .error(message: mismatchError))
+            return
         }
 
         listener?.onEvent(event: .sessionsChanged)
@@ -1249,6 +1372,31 @@ public final class PreviewBeepBackend: BeepCoreBackend, @unchecked Sendable {
         diffs[sNeedsYou.sessionKey] = sampleDiff
         diffs[sUnread.sessionKey] = sampleDiff
 
+        var pendingQuestions: [String: MobilePendingQuestion] = [:]
+        pendingQuestions[sNeedsYou.sessionKey] = MobilePendingQuestion(
+            id: "q-101",
+            text: "Drop legacy index idx_sessions_old on staging?",
+            detail: "DROP INDEX CONCURRENTLY IF EXISTS idx_sessions_old;",
+            options: [
+                MobileQuestionOption(
+                    id: "allow_once",
+                    label: "Allow once",
+                    description: "Drop the legacy index and continue integration tests"
+                ),
+                MobileQuestionOption(
+                    id: "keep_legacy",
+                    label: "Keep for one release",
+                    description: "Leave idx_sessions_old intact during staging verification"
+                ),
+                MobileQuestionOption(
+                    id: "reject_once",
+                    label: "Decline",
+                    description: "Stop before modifying staging schema"
+                )
+            ],
+            allowFreeText: true
+        )
+
         let models: [MobileModelChoice] = [
             MobileModelChoice(agent: "claude", modelId: "claude-sonnet-4-6", label: "Claude Sonnet 4.6"),
             MobileModelChoice(agent: "claude", modelId: "claude-opus-4-6", label: "Claude Opus 4.6"),
@@ -1263,6 +1411,7 @@ public final class PreviewBeepBackend: BeepCoreBackend, @unchecked Sendable {
             sessions: [sNeedsYou, sWorking, sWorkingMobile, sUnread, sIdle],
             openSessionKey: sWorking.sessionKey,
             transcripts: transcripts,
+            pendingQuestions: pendingQuestions,
             diffs: diffs,
             models: models
         )

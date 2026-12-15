@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use crate::status::{STATUS_DOT_PX, STATUS_SLOT_PX, render_status_indicator};
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_LG, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed height of the Machines top page header.
 pub const MACHINES_HEADER_HEIGHT_PX: f32 = 40.0;
@@ -102,7 +102,7 @@ pub fn render_machines_view(props: MachinesViewProps<'_>) -> AnyElement {
             div()
                 .w_full()
                 .py(px(16.0))
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(13.5))
                 .text_color(palette.muted)
                 .child("No paired machines yet."),
@@ -145,7 +145,7 @@ fn render_header(
 ) -> AnyElement {
     let mut left = div().flex().items_center().gap(px(8.0)).child(
         div()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .font_weight(FontWeight::NORMAL)
             .text_size(px(14.5))
             .text_color(palette.fg)
@@ -155,7 +155,7 @@ fn render_header(
     if online_count > 0 {
         left = left.child(
             div()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(format!("{online_count} online"))),
@@ -186,7 +186,7 @@ fn render_header(
     if let Some((label, color)) = banner_note {
         header = header.child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .text_color(color)
                 .child(label),
@@ -204,7 +204,7 @@ fn render_machines_section(machines: &[MachineSummary], palette: &BeepPalette) -
         .gap(px(8.0))
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(13.5))
                 .text_color(palette.fg)
@@ -212,7 +212,7 @@ fn render_machines_section(machines: &[MachineSummary], palette: &BeepPalette) -
         )
         .child(
             div()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(machines.len().to_string())),
@@ -243,7 +243,7 @@ fn render_machine_row(machine: &MachineSummary, palette: &BeepPalette) -> AnyEle
     let mut name_row = div().flex().items_center().gap(px(8.0)).min_w_0().child(
         div()
             .truncate()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .font_weight(FontWeight::NORMAL)
             .text_size(px(14.5))
             .text_color(if machine.online {
@@ -263,7 +263,7 @@ fn render_machine_row(machine: &MachineSummary, palette: &BeepPalette) -> AnyEle
                 .rounded(px(RADIUS_SM))
                 .border_1()
                 .border_color(palette.border)
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child("Local"),
@@ -277,7 +277,7 @@ fn render_machine_row(machine: &MachineSummary, palette: &BeepPalette) -> AnyEle
     if let Some(running) = format_running_sessions(machine.running_sessions) {
         trailing = trailing.child(
             div()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(12.0))
                 .text_color(palette.fg)
                 .child(SharedString::from(running)),
@@ -286,7 +286,7 @@ fn render_machine_row(machine: &MachineSummary, palette: &BeepPalette) -> AnyEle
 
     trailing = trailing.child(
         div()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .text_size(px(12.5))
             .text_color(if machine.online {
                 palette.muted
@@ -327,7 +327,7 @@ fn render_pairing_section(
         .gap(px(8.0))
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(14.5))
                 .text_color(palette.fg)
@@ -335,7 +335,7 @@ fn render_pairing_section(
         )
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .line_height(px(19.0))
                 .text_color(palette.muted)
@@ -355,7 +355,7 @@ fn render_pairing_section(
                 .bg(palette.elevated)
                 .border_1()
                 .border_color(palette.border)
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(ticket.to_owned())),
@@ -385,7 +385,7 @@ fn render_pairing_section(
                     })
                     .flex()
                     .items_center()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(12.5))
                     .text_color(palette.fg)
                     .on_click(move |_, window, cx| on_request(window, cx))
@@ -422,7 +422,7 @@ fn render_pairing_section(
             .child(
                 div()
                     .text_center()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(12.0))
                     .text_color(palette.dim)
                     .child("QR slot"),

@@ -250,7 +250,52 @@ public final class BeepStore {
         refreshSessionsAndOpenDetail()
     }
 
+    public func answerQuestion(questionId: String, answer: String) {
+        guard let row = openSession?.row else { return }
+        answerQuestion(
+            machineId: row.machineId,
+            sessionId: row.id,
+            questionId: questionId,
+            answer: answer
+        )
+    }
+
+    public func answerQuestion(
+        machineId: String,
+        sessionId: String,
+        questionId: String,
+        answer: String
+    ) {
+        let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        BeepHaptics.mediumImpact()
+        deferredTimestamps.removeValue(forKey: "\(machineId):\(sessionId)")
+        backend?.answerQuestion(
+            machineId: machineId,
+            sessionId: sessionId,
+            questionId: questionId,
+            answer: trimmed
+        )
+        refreshSessionsAndOpenDetail()
+    }
+
     public func answerNeedsYou(_ row: MobileSessionRow, answer: String) {
+        if openSession?.row.sessionKey == row.sessionKey,
+           let question = openSession?.pendingQuestion
+        {
+            let resolved = question.options.first(where: {
+                $0.label.caseInsensitiveCompare(answer) == .orderedSame || $0.id == answer
+            })?.id ?? answer
+            answerQuestion(
+                machineId: row.machineId,
+                sessionId: row.id,
+                questionId: question.id,
+                answer: resolved
+            )
+            return
+        }
+
         BeepHaptics.mediumImpact()
         sendPrompt(machineId: row.machineId, sessionId: row.id, text: answer)
     }

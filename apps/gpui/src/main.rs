@@ -235,20 +235,24 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let app_id = if flags.apart {
-        APART_APP_ID
+    let _single_instance = if flags.preview {
+        None
     } else {
-        DEFAULT_APP_ID
-    };
-    let _single_instance = match acquire_single_instance(app_id) {
-        Ok(Some(guard)) => Some(guard),
-        Ok(None) => {
-            tracing::info!("another Beep instance ({app_id}) is already running; exiting");
-            return Ok(());
-        }
-        Err(err) => {
-            tracing::warn!("single-instance lock unavailable for {app_id}: {err:#}");
-            None
+        let app_id = if flags.apart {
+            APART_APP_ID
+        } else {
+            DEFAULT_APP_ID
+        };
+        match acquire_single_instance(app_id) {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) => {
+                tracing::info!("another Beep instance ({app_id}) is already running; exiting");
+                return Ok(());
+            }
+            Err(err) => {
+                tracing::warn!("single-instance lock unavailable for {app_id}: {err:#}");
+                None
+            }
         }
     };
 

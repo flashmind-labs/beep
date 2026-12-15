@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 
 use crate::status::render_status_indicator;
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed height of the Projects top page header.
 pub const PROJECTS_HEADER_HEIGHT_PX: f32 = 40.0;
@@ -182,7 +182,7 @@ pub fn render_project_monogram(name: &str, palette: &BeepPalette) -> AnyElement 
         .flex()
         .items_center()
         .justify_center()
-        .font_family(FONT_SANS)
+        .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
         .text_color(palette.muted)
@@ -209,7 +209,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 .hover(move |s| s.bg(palette.hover))
                 .flex()
                 .items_center()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .text_color(palette.muted)
                 .on_click(move |_, window, cx| on_back(window, cx))
@@ -217,7 +217,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
         );
         left = left.child(
             div()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child("/"),
@@ -234,7 +234,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 .child(
                     div()
                         .truncate()
-                        .font_family(FONT_SANS)
+                        .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(14.5))
                         .text_color(palette.fg)
@@ -243,7 +243,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 .children(project.local_path.as_ref().map(|path| {
                     div()
                         .truncate()
-                        .font_family(FONT_MONO)
+                        .font_family(mono_font())
                         .text_size(px(11.5))
                         .text_color(palette.dim)
                         .child(SharedString::from(path.display().to_string()))
@@ -264,7 +264,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 ))
                 .child(
                     div()
-                        .font_family(FONT_MONO)
+                        .font_family(mono_font())
                         .text_size(px(11.5))
                         .text_color(if project.needs_you_count > 0 {
                             palette.needs_you
@@ -289,7 +289,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 .hover(move |s| s.bg(palette.fg.opacity(0.9)))
                 .flex()
                 .items_center()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.5))
                 .text_color(palette.frame)
@@ -345,7 +345,7 @@ pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
             .p(px(28.0))
             .child(
                 div()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(13.5))
                     .text_color(palette.muted)
                     .child("No projects shared in this mesh yet."),
@@ -412,7 +412,7 @@ fn render_overview_header(
 
     let mut title_row = div().flex().items_center().gap(px(8.0)).child(
         div()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .font_weight(FontWeight::NORMAL)
             .text_size(px(14.5))
             .text_color(palette.fg)
@@ -422,7 +422,7 @@ fn render_overview_header(
     if total_projects > 0 {
         title_row = title_row.child(
             div()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(total_projects.to_string())),
@@ -457,7 +457,7 @@ fn render_overview_header(
                 .hover(move |s| s.bg(palette.active_pill))
                 .flex()
                 .items_center()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.5))
                 .text_color(palette.fg)
@@ -483,7 +483,7 @@ fn render_project_section(
         .gap(px(8.0))
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(13.5))
                 .text_color(palette.fg)
@@ -491,7 +491,7 @@ fn render_project_section(
         )
         .child(
             div()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(projects.len().to_string())),
@@ -537,7 +537,7 @@ fn render_project_row(
     let mut title_line = div().flex().items_center().gap(px(8.0)).min_w_0().child(
         div()
             .truncate()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .font_weight(FontWeight::NORMAL)
             .text_size(px(14.5))
             .text_color(palette.fg)
@@ -548,7 +548,7 @@ fn render_project_row(
         title_line = title_line.child(
             div()
                 .flex_shrink_0()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.0))
                 .text_color(palette.dim)
                 .child(SharedString::from(group.to_owned())),
@@ -568,7 +568,7 @@ fn render_project_row(
             div()
                 .w_full()
                 .truncate()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(path.display().to_string())),
@@ -596,7 +596,7 @@ fn render_project_row(
         row = row.child(
             div()
                 .flex_shrink_0()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(12.0))
                 .text_color(if project.needs_you_count > 0 {
                     palette.needs_you
@@ -644,7 +644,7 @@ fn render_single_project_screen(
             .p(px(28.0))
             .child(
                 div()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(14.5))
                     .text_color(palette.fg)
                     .child("No sessions in this project"),
@@ -664,7 +664,7 @@ fn render_single_project_screen(
                     .hover(move |s| s.bg(palette.fg.opacity(0.9)))
                     .flex()
                     .items_center()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(12.5))
                     .text_color(palette.frame)
                     .on_click(move |_, window, cx| on_new(Some(pid.clone()), window, cx))
@@ -713,7 +713,7 @@ fn render_single_project_screen(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family(FONT_SANS)
+                        .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(14.5))
                         .text_color(palette.fg)
@@ -725,7 +725,7 @@ fn render_single_project_screen(
                     div()
                         .max_w(px(280.0))
                         .truncate()
-                        .font_family(FONT_SANS)
+                        .font_family(sans_font())
                         .text_size(px(12.5))
                         .text_color(palette.muted)
                         .child(SharedString::from(doing.to_owned())),
@@ -735,7 +735,7 @@ fn render_single_project_screen(
             item = item.child(
                 div()
                     .flex_shrink_0()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.5))
                     .text_color(palette.dim)
                     .child(SharedString::from(row.updated_label.clone())),
@@ -760,14 +760,14 @@ fn render_single_project_screen(
                     .gap(px(8.0))
                     .child(
                         div()
-                            .font_family(FONT_SANS)
+                            .font_family(sans_font())
                             .text_size(px(13.5))
                             .text_color(palette.fg)
                             .child("Sessions"),
                     )
                     .child(
                         div()
-                            .font_family(FONT_MONO)
+                            .font_family(mono_font())
                             .text_size(px(12.0))
                             .text_color(palette.muted)
                             .child(SharedString::from(project_sessions.len().to_string())),

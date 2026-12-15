@@ -62,6 +62,12 @@ data class BeepUiState(
 sealed interface UiEvent {
     data class SelectSession(val machineId: String, val sessionId: String) : UiEvent
     data class SendPrompt(val machineId: String, val sessionId: String, val text: String) : UiEvent
+    data class AnswerQuestion(
+        val questionId: String,
+        val answer: String,
+        val machineId: String? = null,
+        val sessionId: String? = null,
+    ) : UiEvent
     data class SnoozeSession(val row: MobileSessionRow) : UiEvent
     data class StartSession(
         val prompt: String,
@@ -111,6 +117,23 @@ class BeepViewModel(
                         text = event.text,
                     ),
                 )
+                refreshSnapshots()
+            }
+
+            is UiEvent.AnswerQuestion -> {
+                if (event.machineId != null && event.sessionId != null) {
+                    answerQuestion(
+                        machineId = event.machineId,
+                        sessionId = event.sessionId,
+                        questionId = event.questionId,
+                        answer = event.answer,
+                    )
+                } else {
+                    answerQuestion(
+                        questionId = event.questionId,
+                        answer = event.answer,
+                    )
+                }
             }
 
             is UiEvent.SnoozeSession -> {
@@ -190,6 +213,31 @@ class BeepViewModel(
                 _uiState.update { it.copy(noticeMessage = null, errorMessage = null) }
             }
         }
+    }
+
+    fun answerQuestion(questionId: String, answer: String) {
+        val openRow = _uiState.value.openSession?.row ?: backend.openSession()?.row ?: return
+        answerQuestion(
+            machineId = openRow.machineId,
+            sessionId = openRow.id,
+            questionId = questionId,
+            answer = answer,
+        )
+    }
+
+    fun answerQuestion(
+        machineId: String,
+        sessionId: String,
+        questionId: String,
+        answer: String,
+    ) {
+        backend.answerQuestion(
+            machineId = machineId,
+            sessionId = sessionId,
+            questionId = questionId,
+            answer = answer,
+        )
+        refreshSnapshots()
     }
 
     private fun createInitialState(): BeepUiState {

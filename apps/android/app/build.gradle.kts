@@ -50,6 +50,15 @@ android {
         buildConfig = true
     }
 
+    sourceSets {
+        getByName("main") {
+            val generatedUniFfi = file("src/main/java/uniffi/beep_mobile_ffi/beep_mobile_ffi.kt")
+            if (!generatedUniFfi.exists()) {
+                java.srcDir("src/uniffiStub/java")
+            }
+        }
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -107,6 +116,7 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    testImplementation("net.java.dev.jna:jna:5.15.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

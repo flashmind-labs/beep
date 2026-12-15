@@ -18,7 +18,7 @@ use gpui_kit::{
 use qrcode::QrCode;
 use qrcode::render::svg;
 
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed Calm + Diri toolbar height for the SVG preview pane.
 pub const SVG_TOOLBAR_HEIGHT_PX: f32 = 36.0;
@@ -41,27 +41,87 @@ const MIN_BASE_DISPLAY_DIM: f32 = 160.0;
 /// Default 100% bounding box ceiling for large diagrams.
 const DEFAULT_BASE_MAX_DIM: f32 = 960.0;
 
-static SHARED_FONT_DB: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+struct SvgFontEnv {
+    db: Arc<resvg::usvg::fontdb::Database>,
+    sans_family: String,
+}
 
-fn shared_svg_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
-    SHARED_FONT_DB
-        .get_or_init(|| {
-            let mut db = resvg::usvg::fontdb::Database::new();
-            db.load_system_fonts();
-            db.set_sans_serif_family(FONT_SANS);
-            db.set_monospace_family(FONT_MONO);
-            Arc::new(db)
-        })
-        .clone()
+static SHARED_FONT_ENV: OnceLock<SvgFontEnv> = OnceLock::new();
+
+fn pick_fontdb_family(db: &resvg::usvg::fontdb::Database, candidates: &[&str]) -> Option<String> {
+    for &name in candidates {
+        if name.is_empty() || name.starts_with('.') {
+            continue;
+        }
+        let query = resvg::usvg::fontdb::Query {
+            families: &[resvg::usvg::fontdb::Family::Name(name)],
+            ..resvg::usvg::fontdb::Query::default()
+        };
+        if db.query(&query).is_some() {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+fn shared_svg_font_env() -> &'static SvgFontEnv {
+    SHARED_FONT_ENV.get_or_init(|| {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_system_fonts();
+
+        let resolved_sans = sans_font();
+        let resolved_mono = mono_font();
+        let sans_family = pick_fontdb_family(
+            &db,
+            &[
+                resolved_sans.as_ref(),
+                FONT_SANS,
+                "SF Pro Text",
+                "Helvetica Neue",
+                "Helvetica",
+                "Segoe UI",
+                "Noto Sans",
+                "DejaVu Sans",
+                "Liberation Sans",
+                "Arial",
+            ],
+        )
+        .unwrap_or_else(|| FONT_SANS.to_owned());
+        let mono_family = pick_fontdb_family(
+            &db,
+            &[
+                resolved_mono.as_ref(),
+                FONT_MONO,
+                "SF Mono",
+                "Menlo",
+                "Monaco",
+                "Cascadia Mono",
+                "Consolas",
+                "JetBrains Mono",
+                "DejaVu Sans Mono",
+                "Liberation Mono",
+                "Courier New",
+            ],
+        )
+        .unwrap_or_else(|| FONT_MONO.to_owned());
+
+        db.set_sans_serif_family(&sans_family);
+        db.set_monospace_family(&mono_family);
+        SvgFontEnv {
+            db: Arc::new(db),
+            sans_family,
+        }
+    })
 }
 
 fn parse_svg_tree(svg_bytes: &[u8], resources_dir: Option<&Path>) -> Result<resvg::usvg::Tree> {
     ensure!(!svg_bytes.is_empty(), "SVG data is empty");
 
+    let env = shared_svg_font_env();
     let options = resvg::usvg::Options {
         resources_dir: resources_dir.map(Path::to_path_buf),
-        font_family: FONT_SANS.to_owned(),
-        fontdb: shared_svg_fontdb(),
+        font_family: env.sans_family.clone(),
+        fontdb: env.db.clone(),
         ..resvg::usvg::Options::default()
     };
 
@@ -446,7 +506,7 @@ impl Render for SvgPreviewPane {
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .text_color(palette.fg)
                 .child(self.title.clone()),
@@ -463,7 +523,7 @@ impl Render for SvgPreviewPane {
                     .bg(palette.elevated)
                     .border_1()
                     .border_color(palette.border)
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(dims_label)),
@@ -607,14 +667,14 @@ fn render_svg_error(message: &str, palette: &BeepPalette) -> gpui_kit::AnyElemen
                 .gap(px(6.0))
                 .child(
                     div()
-                        .font_family(FONT_SANS)
+                        .font_family(sans_font())
                         .text_size(px(13.0))
                         .text_color(palette.err)
                         .child("Unable to render SVG"),
                 )
                 .child(
                     div()
-                        .font_family(FONT_MONO)
+                        .font_family(mono_font())
                         .text_size(px(11.5))
                         .text_color(palette.muted)
                         .child(SharedString::from(message.to_owned())),

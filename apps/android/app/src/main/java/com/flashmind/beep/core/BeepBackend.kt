@@ -204,6 +204,29 @@ sealed interface MobileTranscriptLoad {
 }
 
 /**
+ * Selectable choice presented for a [MobilePendingQuestion] (`crates/app/src/approvals.rs::QuestionOption`).
+ */
+@Immutable
+data class MobileQuestionOption(
+    val id: String,
+    val label: String,
+    val description: String? = null,
+)
+
+/**
+ * Open permission approval or clarifying question waiting for user input on a session
+ * (`crates/app/src/approvals.rs::PendingQuestion`).
+ */
+@Immutable
+data class MobilePendingQuestion(
+    val id: String,
+    val text: String,
+    val detail: String? = null,
+    val options: List<MobileQuestionOption> = emptyList(),
+    val allowFreeText: Boolean = true,
+)
+
+/**
  * Full open session view state (`crates/app/src/state.rs::SessionDetail`).
  */
 @Immutable
@@ -213,6 +236,7 @@ data class MobileSessionDetail(
     val todos: List<MobileTodoItem>,
     val load: MobileTranscriptLoad,
     val canReply: Boolean,
+    val pendingQuestion: MobilePendingQuestion? = null,
 )
 
 /**
@@ -323,8 +347,10 @@ interface BeepBackend : AutoCloseable {
     fun models(): List<MobileModelChoice>
     fun selectSession(machineId: String, sessionId: String)
     fun sendPrompt(request: MobileSendPromptRequest)
+    fun answerQuestion(machineId: String, sessionId: String, questionId: String, answer: String)
     fun startSession(request: MobileStartSessionRequest)
     fun pairMachine(ticket: String)
+    fun parseOpenUiJson(raw: String): String? = null
     fun observeEvents(): Flow<MobileAppEvent>
     override fun close() {}
 }
@@ -749,6 +775,8 @@ class PreviewBeepBackend : BeepBackend {
 
     private val transcripts = mutableMapOf<Pair<String, String>, Pair<MutableList<MobileChatEntry>, MutableList<MobileTodoItem>>>()
 
+    private val pendingQuestions = mutableMapOf<Pair<String, String>, MobilePendingQuestion>()
+
     private val diffs = mutableMapOf<Pair<String, String>, MobileWorktreeDiff>()
 
     private var activeSessionKey: Pair<String, String> = "build-box" to "sess-101"
@@ -886,6 +914,30 @@ class PreviewBeepBackend : BeepBackend {
         transcripts["build-box" to "sess-101"] = s101Entries to s101Todos
         transcripts["build-box" to "sess-102"] = s102Entries to s102Todos
 
+        pendingQuestions["build-box" to "sess-102"] = MobilePendingQuestion(
+            id = "1",
+            text = "Apply 0014_calm_index.sql against staging replica or dry-run locally first?",
+            detail = "psql \$STAGING_READ_REPLICA -v ON_ERROR_STOP=1 -f migrations/0014_calm_index.sql",
+            options = listOf(
+                MobileQuestionOption(
+                    id = "allow_dry_run",
+                    label = "Dry-run locally first",
+                    description = "Run migration against clean local schema",
+                ),
+                MobileQuestionOption(
+                    id = "allow_staging",
+                    label = "Apply to staging replica",
+                    description = "Execute CONCURRENTLY index build on staging",
+                ),
+                MobileQuestionOption(
+                    id = "reject_once",
+                    label = "Decline",
+                    description = "Skip command and reply to agent",
+                ),
+            ),
+            allowFreeText = true,
+        )
+
         val diffSample = parseUnifiedDiff(
             raw = """
                 diff --git a/crates/app/src/diff.rs b/crates/app/src/diff.rs
@@ -952,6 +1004,7 @@ class PreviewBeepBackend : BeepBackend {
             todos = todos.toList(),
             load = MobileTranscriptLoad.Loaded,
             canReply = true,
+            pendingQuestion = pendingQuestions[activeSessionKey],
         )
     }
 
@@ -998,6 +1051,7 @@ class PreviewBeepBackend : BeepBackend {
 
         synchronized(lock) {
             val key = request.machineId to request.sessionId
+            pendingQuestions.remove(key)
             val (entries, todos) = transcripts.getOrPut(key) {
                 mutableListOf<MobileChatEntry>() to mutableListOf()
             }
@@ -1053,6 +1107,49 @@ class PreviewBeepBackend : BeepBackend {
         events.tryEmit(MobileAppEvent.ProjectsChanged)
         events.tryEmit(MobileAppEvent.SessionsChanged)
         events.tryEmit(MobileAppEvent.TranscriptUpdated(request.machineId, request.sessionId))
+    }
+
+    override fun answerQuestion(
+        machineId: String,
+        sessionId: String,
+        questionId: String,
+        answer: String,
+    ) {
+        val reply = answer.trim()
+        if (reply.isEmpty()) {
+            events.tryEmit(MobileAppEvent.Error("Answer cannot be empty."))
+            return
+        }
+
+        synchronized(lock) {
+            val key = machineId to sessionId
+            pendingQuestions.remove(key)
+            val (entries, _) = transcripts.getOrPut(key) {
+                mutableListOf<MobileChatEntry>() to mutableListOf()
+            }
+            nextCounter += 1
+            entries += MobileChatEntry(
+                id = "answer-$nextCounter",
+                kind = MobileChatEntryKind.SystemNote,
+                markdown = "Answered: $reply",
+                timestampLabel = "just now",
+            )
+            val idx = sessionList.indexOfFirst { it.machineId == machineId && it.id == sessionId }
+            if (idx >= 0) {
+                sessionList[idx] = sessionList[idx].copy(
+                    status = MobileRowStatus.WORKING,
+                    updatedLabel = "just now",
+                    updatedMs = System.currentTimeMillis(),
+                    questionText = null,
+                    quickOptions = emptyList(),
+                )
+            }
+            recomputeProjectCountsLocked()
+        }
+
+        events.tryEmit(MobileAppEvent.ProjectsChanged)
+        events.tryEmit(MobileAppEvent.SessionsChanged)
+        events.tryEmit(MobileAppEvent.TranscriptUpdated(machineId, sessionId))
     }
 
     override fun startSession(request: MobileStartSessionRequest) {
@@ -1176,66 +1273,321 @@ class PreviewBeepBackend : BeepBackend {
     }
 }
 
-/*
- * Drop-in UniFFI adapter once `scripts/android-ffi.sh` generates `uniffi.beep_mobile_ffi`
- * and places `libbeep_mobile_ffi.so` under `app/src/main/jniLibs/<abi>/`.
+/**
+ * Production UniFFI backend delegating to `uniffi.beep_mobile_ffi.BeepMobileCore`.
  *
- * Usage in MainActivity:
- *   val dataDir = filesDir.resolve("beep-mesh").apply { mkdirs() }.absolutePath
- *   val backend: BeepBackend = UniFfiBeepBackend(dataDir)
- *
- * class UniFfiBeepBackend(
- *     dataDir: String,
- *     offlinePreview: Boolean = false,
- * ) : BeepBackend {
- *     private val events = MutableSharedFlow<MobileAppEvent>(extraBufferCapacity = 64)
- *
- *     private val listener = uniffi.beep_mobile_ffi.MobileUiListener { ffiEvent ->
- *         events.tryEmit(ffiEvent.toDomain())
- *     }
- *
- *     private val core = if (offlinePreview) {
- *         uniffi.beep_mobile_ffi.BeepMobileCore.startOfflinePreview(dataDir, listener)
- *     } else {
- *         uniffi.beep_mobile_ffi.BeepMobileCore.start(dataDir, listener)
- *     }
- *
- *     override fun meshBanner(): MobileMeshBanner = core.meshBanner().toDomain()
- *     override fun machines(): List<MobileMachine> = core.machines().map { it.toDomain() }
- *     override fun projects(): List<MobileProject> = core.projects().map { it.toDomain() }
- *     override fun sessions(): List<MobileSessionRow> = core.sessions().map { it.toDomain() }
- *     override fun openSession(): MobileSessionDetail? = core.openSession()?.toDomain()
- *     override fun openDiff(): MobileWorktreeDiff? = core.openDiff()?.toDomain()
- *     override fun models(): List<MobileModelChoice> = core.models().map { it.toDomain() }
- *
- *     override fun selectSession(machineId: String, sessionId: String) {
- *         core.selectSession(machineId, sessionId)
- *     }
- *
- *     override fun sendPrompt(request: MobileSendPromptRequest) {
- *         core.sendPrompt(request.machineId, request.sessionId, request.text)
- *     }
- *
- *     override fun startSession(request: MobileStartSessionRequest) {
- *         core.startSession(
- *             machineId = request.machineId,
- *             projectId = request.projectId,
- *             agent = request.agent,
- *             model = request.model,
- *             prompt = request.prompt,
- *         )
- *     }
- *
- *     override fun pairMachine(ticket: String) {
- *         events.tryEmit(MobileAppEvent.Notice("Ticket received (${ticket.take(12)}...)"))
- *     }
- *
- *     fun parseOpenUiJson(raw: String): String? = core.parseOpenuiJson(raw)
- *
- *     override fun observeEvents(): Flow<MobileAppEvent> = events.asSharedFlow()
- *
- *     override fun close() {
- *         core.close()
- *     }
- * }
+ * Compiles against the generated `app/src/main/java/uniffi/beep_mobile_ffi/beep_mobile_ffi.kt`
+ * after running `scripts/android-ffi.sh`, and against `app/src/uniffiStub/java` before generation.
  */
+class UniFfiBeepBackend private constructor(
+    private val state: Holder,
+) : BeepBackend {
+
+    private class Holder(
+        val events: MutableSharedFlow<MobileAppEvent>,
+        @Suppress("unused")
+        val listener: uniffi.beep_mobile_ffi.MobileUiListener,
+        val core: uniffi.beep_mobile_ffi.BeepMobileCoreInterface,
+    )
+
+    constructor(
+        dataDir: String,
+        offlinePreview: Boolean = false,
+    ) : this(
+        createHolder { listener ->
+            if (offlinePreview) {
+                uniffi.beep_mobile_ffi.BeepMobileCore.startOfflinePreview(dataDir, listener)
+            } else {
+                uniffi.beep_mobile_ffi.BeepMobileCore.start(dataDir, listener)
+            }
+        },
+    )
+
+    internal constructor(
+        coreFactory: (uniffi.beep_mobile_ffi.MobileUiListener) -> uniffi.beep_mobile_ffi.BeepMobileCoreInterface,
+    ) : this(createHolder(coreFactory))
+
+    override fun meshBanner(): MobileMeshBanner = state.core.meshBanner().toDomain()
+
+    override fun machines(): List<MobileMachine> = state.core.machines().map { it.toDomain() }
+
+    override fun projects(): List<MobileProject> = state.core.projects().map { it.toDomain() }
+
+    override fun sessions(): List<MobileSessionRow> = state.core.sessions().map { it.toDomain() }
+
+    override fun openSession(): MobileSessionDetail? = state.core.openSession()?.toDomain()
+
+    override fun openDiff(): MobileWorktreeDiff? = state.core.openDiff()?.toDomain()
+
+    override fun models(): List<MobileModelChoice> = state.core.models().map { it.toDomain() }
+
+    override fun selectSession(machineId: String, sessionId: String) {
+        state.core.selectSession(machineId, sessionId)
+    }
+
+    override fun sendPrompt(request: MobileSendPromptRequest) {
+        state.core.sendPrompt(request.machineId, request.sessionId, request.text)
+    }
+
+    override fun answerQuestion(
+        machineId: String,
+        sessionId: String,
+        questionId: String,
+        answer: String,
+    ) {
+        state.core.answerQuestion(machineId, sessionId, questionId, answer)
+    }
+
+    override fun startSession(request: MobileStartSessionRequest) {
+        state.core.startSession(
+            machineId = request.machineId,
+            projectId = request.projectId,
+            agent = request.agent,
+            model = request.model,
+            prompt = request.prompt,
+        )
+    }
+
+    override fun pairMachine(ticket: String) {
+        val cleaned = ticket.trim()
+        if (cleaned.isEmpty()) {
+            state.events.tryEmit(MobileAppEvent.Error("Scanned QR code did not contain a pairing ticket"))
+            return
+        }
+        state.events.tryEmit(MobileAppEvent.Notice("Ticket received (${cleaned.take(12)}...)"))
+    }
+
+    override fun parseOpenUiJson(raw: String): String? = state.core.parseOpenuiJson(raw)
+
+    override fun observeEvents(): Flow<MobileAppEvent> = state.events.asSharedFlow()
+
+    override fun close() {
+        (state.core as? AutoCloseable)?.close()
+    }
+
+    private companion object {
+        fun createHolder(
+            coreFactory: (uniffi.beep_mobile_ffi.MobileUiListener) -> uniffi.beep_mobile_ffi.BeepMobileCoreInterface,
+        ): Holder {
+            val events = MutableSharedFlow<MobileAppEvent>(extraBufferCapacity = 64)
+            val listener = object : uniffi.beep_mobile_ffi.MobileUiListener {
+                override fun onEvent(event: uniffi.beep_mobile_ffi.MobileAppEvent) {
+                    events.tryEmit(event.toDomain())
+                }
+            }
+            val core = coreFactory(listener)
+            return Holder(
+                events = events,
+                listener = listener,
+                core = core,
+            )
+        }
+    }
+}
+
+object BeepBackendFactory {
+    /**
+     * Boots [UniFfiBeepBackend] when `libbeep_mobile_ffi.so` is packaged, falling back to
+     * [PreviewBeepBackend] in local debug builds before `scripts/android-ffi.sh` has run.
+     */
+    fun create(context: Context, offlinePreview: Boolean = false): BeepBackend {
+        val dataDir = context.applicationContext.filesDir
+            .resolve("beep-mesh")
+            .apply { mkdirs() }
+            .absolutePath
+        return try {
+            UniFfiBeepBackend(dataDir = dataDir, offlinePreview = offlinePreview)
+        } catch (_: UnsatisfiedLinkError) {
+            PreviewBeepBackend()
+        } catch (_: uniffi.beep_mobile_ffi.MobileException) {
+            PreviewBeepBackend()
+        }
+    }
+}
+
+private fun UInt.toSaturatedInt(): Int =
+    if (this > Int.MAX_VALUE.toUInt()) Int.MAX_VALUE else this.toInt()
+
+internal fun uniffi.beep_mobile_ffi.MobileRowStatus.toDomain(): MobileRowStatus = when (this) {
+    uniffi.beep_mobile_ffi.MobileRowStatus.NEEDS_YOU -> MobileRowStatus.NEEDS_YOU
+    uniffi.beep_mobile_ffi.MobileRowStatus.WORKING -> MobileRowStatus.WORKING
+    uniffi.beep_mobile_ffi.MobileRowStatus.FAILED -> MobileRowStatus.FAILED
+    uniffi.beep_mobile_ffi.MobileRowStatus.UNREAD -> MobileRowStatus.UNREAD
+    uniffi.beep_mobile_ffi.MobileRowStatus.IDLE -> MobileRowStatus.IDLE
+}
+
+internal fun uniffi.beep_mobile_ffi.MobileMeshBanner.toDomain(): MobileMeshBanner = when (this) {
+    uniffi.beep_mobile_ffi.MobileMeshBanner.Opening -> MobileMeshBanner.Opening
+    is uniffi.beep_mobile_ffi.MobileMeshBanner.Ready -> MobileMeshBanner.Ready(
+        machineName = machineName,
+        onlineMachines = onlineMachines.toSaturatedInt(),
+    )
+    uniffi.beep_mobile_ffi.MobileMeshBanner.Unpaired -> MobileMeshBanner.Unpaired
+    is uniffi.beep_mobile_ffi.MobileMeshBanner.Failed -> MobileMeshBanner.Failed(reason = reason)
+}
+
+internal fun uniffi.beep_mobile_ffi.MobileMachine.toDomain(): MobileMachine = MobileMachine(
+    id = id,
+    name = name,
+    online = online,
+    isLocal = isLocal,
+    runningSessions = runningSessions.toSaturatedInt(),
+)
+
+internal fun uniffi.beep_mobile_ffi.MobileProject.toDomain(): MobileProject = MobileProject(
+    id = id,
+    name = name,
+    localPath = localPath,
+    group = group,
+    activeCount = activeCount.toSaturatedInt(),
+    needsYouCount = needsYouCount.toSaturatedInt(),
+)
+
+internal fun uniffi.beep_mobile_ffi.MobileSessionRow.toDomain(): MobileSessionRow = MobileSessionRow(
+    id = id,
+    machineId = machineId,
+    machineName = machineName,
+    projectId = projectId,
+    projectName = projectName,
+    parentId = parentId,
+    title = title,
+    agent = agent,
+    model = model,
+    status = status.toDomain(),
+    doing = doing,
+    updatedLabel = updatedLabel,
+    updatedMs = updatedMs,
+    changedFiles = changedFiles.toSaturatedInt(),
+    cwd = cwd,
+    branch = branch,
+)
+
+internal fun uniffi.beep_mobile_ffi.MobileToolStep.toDomain(): MobileToolStep = MobileToolStep(
+    id = id,
+    label = label,
+    detail = detail,
+    running = running,
+    failed = failed,
+)
+
+internal fun uniffi.beep_mobile_ffi.MobileTodoStatus.toDomain(): MobileTodoStatus = when (this) {
+    uniffi.beep_mobile_ffi.MobileTodoStatus.PENDING -> MobileTodoStatus.PENDING
+    uniffi.beep_mobile_ffi.MobileTodoStatus.IN_PROGRESS -> MobileTodoStatus.IN_PROGRESS
+    uniffi.beep_mobile_ffi.MobileTodoStatus.COMPLETED -> MobileTodoStatus.COMPLETED
+}
+
+internal fun uniffi.beep_mobile_ffi.MobileTodoItem.toDomain(): MobileTodoItem = MobileTodoItem(
+    text = text,
+    status = status.toDomain(),
+)
+
+internal fun uniffi.beep_mobile_ffi.MobileChatEntryKind.toDomain(): MobileChatEntryKind = when (this) {
+    uniffi.beep_mobile_ffi.MobileChatEntryKind.User -> MobileChatEntryKind.User
+    is uniffi.beep_mobile_ffi.MobileChatEntryKind.Assistant -> MobileChatEntryKind.Assistant(
+        agent = agent,
+        model = model,
+        tools = tools.map { it.toDomain() },
+    )
+    uniffi.beep_mobile_ffi.MobileChatEntryKind.SystemNote -> MobileChatEntryKind.SystemNote
+    uniffi.beep_mobile_ffi.MobileChatEntryKind.Error -> MobileChatEntryKind.Error
+}
+
+internal fun uniffi.beep_mobile_ffi.MobileChatEntry.toDomain(): MobileChatEntry = MobileChatEntry(
+    id = id,
+    kind = kind.toDomain(),
+    markdown = markdown,
+    timestampLabel = timestampLabel,
+)
+
+internal fun uniffi.beep_mobile_ffi.MobileTranscriptLoad.toDomain(): MobileTranscriptLoad = when (this) {
+    uniffi.beep_mobile_ffi.MobileTranscriptLoad.Idle -> MobileTranscriptLoad.Idle
+    uniffi.beep_mobile_ffi.MobileTranscriptLoad.Loading -> MobileTranscriptLoad.Loading
+    uniffi.beep_mobile_ffi.MobileTranscriptLoad.Loaded -> MobileTranscriptLoad.Loaded
+    is uniffi.beep_mobile_ffi.MobileTranscriptLoad.Failed -> MobileTranscriptLoad.Failed(reason = reason)
+}
+
+internal fun uniffi.beep_mobile_ffi.MobileQuestionOption.toDomain(): MobileQuestionOption =
+    MobileQuestionOption(
+        id = id,
+        label = label,
+        description = description,
+    )
+
+internal fun uniffi.beep_mobile_ffi.MobilePendingQuestion.toDomain(): MobilePendingQuestion =
+    MobilePendingQuestion(
+        id = id,
+        text = text,
+        detail = detail,
+        options = options.map { it.toDomain() },
+        allowFreeText = allowFreeText,
+    )
+
+internal fun uniffi.beep_mobile_ffi.MobileSessionDetail.toDomain(): MobileSessionDetail {
+    val mappedQuestion = pendingQuestion?.toDomain()
+    val mappedRow = row.toDomain().let { domainRow ->
+        if (mappedQuestion != null && domainRow.questionText == null) {
+            domainRow.copy(
+                questionText = mappedQuestion.text,
+                quickOptions = mappedQuestion.options.map { it.label },
+            )
+        } else {
+            domainRow
+        }
+    }
+    return MobileSessionDetail(
+        row = mappedRow,
+        entries = entries.map { it.toDomain() },
+        todos = todos.map { it.toDomain() },
+        load = load.toDomain(),
+        canReply = canReply,
+        pendingQuestion = mappedQuestion,
+    )
+}
+
+internal fun uniffi.beep_mobile_ffi.MobileDiffLineKind.toDomain(): MobileDiffLineKind = when (this) {
+    uniffi.beep_mobile_ffi.MobileDiffLineKind.CONTEXT -> MobileDiffLineKind.CONTEXT
+    uniffi.beep_mobile_ffi.MobileDiffLineKind.ADDED -> MobileDiffLineKind.ADDED
+    uniffi.beep_mobile_ffi.MobileDiffLineKind.REMOVED -> MobileDiffLineKind.REMOVED
+    uniffi.beep_mobile_ffi.MobileDiffLineKind.HUNK_HEADER -> MobileDiffLineKind.HUNK_HEADER
+}
+
+internal fun uniffi.beep_mobile_ffi.MobileDiffLine.toDomain(): MobileDiffLine = MobileDiffLine(
+    kind = kind.toDomain(),
+    oldLine = oldLine?.toSaturatedInt(),
+    newLine = newLine?.toSaturatedInt(),
+    text = text,
+)
+
+internal fun uniffi.beep_mobile_ffi.MobileDiffFile.toDomain(): MobileDiffFile = MobileDiffFile(
+    path = path,
+    additions = additions.toSaturatedInt(),
+    deletions = deletions.toSaturatedInt(),
+    lines = lines.map { it.toDomain() },
+)
+
+internal fun uniffi.beep_mobile_ffi.MobileWorktreeDiff.toDomain(): MobileWorktreeDiff = MobileWorktreeDiff(
+    branch = branch,
+    files = files.map { it.toDomain() },
+    totalAdditions = totalAdditions.toSaturatedInt(),
+    totalDeletions = totalDeletions.toSaturatedInt(),
+)
+
+internal fun uniffi.beep_mobile_ffi.MobileModelChoice.toDomain(): MobileModelChoice = MobileModelChoice(
+    agent = agent,
+    modelId = modelId,
+    label = label,
+)
+
+internal fun uniffi.beep_mobile_ffi.MobileAppEvent.toDomain(): MobileAppEvent = when (this) {
+    is uniffi.beep_mobile_ffi.MobileAppEvent.MeshStatusChanged ->
+        MobileAppEvent.MeshStatusChanged(banner = banner.toDomain())
+    uniffi.beep_mobile_ffi.MobileAppEvent.ProjectsChanged -> MobileAppEvent.ProjectsChanged
+    uniffi.beep_mobile_ffi.MobileAppEvent.SessionsChanged -> MobileAppEvent.SessionsChanged
+    uniffi.beep_mobile_ffi.MobileAppEvent.MachinesChanged -> MobileAppEvent.MachinesChanged
+    is uniffi.beep_mobile_ffi.MobileAppEvent.TranscriptUpdated ->
+        MobileAppEvent.TranscriptUpdated(machineId = machineId, sessionId = sessionId)
+    is uniffi.beep_mobile_ffi.MobileAppEvent.DiffUpdated ->
+        MobileAppEvent.DiffUpdated(machineId = machineId, sessionId = sessionId)
+    is uniffi.beep_mobile_ffi.MobileAppEvent.Notice -> MobileAppEvent.Notice(message = message)
+    is uniffi.beep_mobile_ffi.MobileAppEvent.Error -> MobileAppEvent.Error(message = message)
+}

@@ -21,7 +21,7 @@ use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed Calm + Diri toolbar height for the PDF preview pane.
 pub const PDF_TOOLBAR_HEIGHT_PX: f32 = 36.0;
@@ -636,7 +636,7 @@ impl Render for PdfPreviewPane {
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .text_color(palette.fg)
                 .child(self.title.clone()),
@@ -653,7 +653,7 @@ impl Render for PdfPreviewPane {
                     .bg(palette.elevated)
                     .border_1()
                     .border_color(palette.border)
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(page_label)),
@@ -786,7 +786,7 @@ impl Render for PdfPreviewPane {
                 .p(px(24.0))
                 .child(
                     div()
-                        .font_family(FONT_SANS)
+                        .font_family(sans_font())
                         .text_size(px(13.0))
                         .text_color(palette.muted)
                         .child(SharedString::from(status_text)),
@@ -830,14 +830,14 @@ fn render_pdf_error(message: &str, palette: &BeepPalette) -> gpui_kit::AnyElemen
                 .gap(px(6.0))
                 .child(
                     div()
-                        .font_family(FONT_SANS)
+                        .font_family(sans_font())
                         .text_size(px(13.0))
                         .text_color(palette.err)
                         .child("Unable to load PDF"),
                 )
                 .child(
                     div()
-                        .font_family(FONT_MONO)
+                        .font_family(mono_font())
                         .text_size(px(11.5))
                         .text_color(palette.muted)
                         .child(SharedString::from(message.to_owned())),

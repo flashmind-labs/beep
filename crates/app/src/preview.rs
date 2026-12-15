@@ -36,6 +36,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
 
     let widget_cwd = root.join("widget");
     let docs_cwd = root.join("docs");
+    seed_preview_workspace_files(&widget_cwd, &docs_cwd);
 
     let machines = vec![
         MachineSummary {
@@ -334,4 +335,92 @@ index 1111111..2222222 100644
         pending_questions,
         devices,
     }
+}
+
+fn seed_preview_workspace_files(widget_cwd: &std::path::Path, docs_cwd: &std::path::Path) {
+    let widget_src = widget_cwd.join("src");
+    let _ = std::fs::create_dir_all(&widget_src);
+    let _ = std::fs::create_dir_all(docs_cwd);
+
+    let _ = std::fs::write(
+        widget_src.join("diff.rs"),
+        "\
+/// Parses unified diff hunks and tracks old and new line counters.
+pub fn parse_unified_diff(raw: &str, branch: Option<String>) -> usize {
+    let _ = branch;
+    let mut old_ln: u32 = 0;
+    let mut new_ln: u32 = 0;
+    for line in raw.lines() {
+        if line.starts_with('+') && !line.starts_with(\"+++\") {
+            new_ln = new_ln.saturating_add(1);
+        } else if line.starts_with('-') && !line.starts_with(\"---\") {
+            old_ln = old_ln.saturating_add(1);
+        }
+    }
+    (old_ln + new_ln) as usize
+}
+",
+    );
+
+    let _ = std::fs::write(
+        widget_cwd.join("README.md"),
+        "\
+# acme/widget
+
+Sample preview workspace for Beep GPUI.
+
+- `src/diff.rs`: unified diff line counter
+- `diagram.svg`: vector architecture preview
+- `cube.obj`: 8-vertex unit cube 3D mesh
+",
+    );
+
+    let _ = std::fs::write(
+        widget_cwd.join("diagram.svg"),
+        "\
+<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"360\" height=\"180\" viewBox=\"0 0 360 180\">
+  <rect width=\"360\" height=\"180\" rx=\"12\" fill=\"#171717\"/>
+  <rect x=\"24\" y=\"56\" width=\"92\" height=\"68\" rx=\"8\" fill=\"#1F1F1F\" stroke=\"#363636\" stroke-width=\"1.5\"/>
+  <circle cx=\"42\" cy=\"74\" r=\"4\" fill=\"#4CB782\"/>
+  <rect x=\"54\" y=\"71\" width=\"46\" height=\"6\" rx=\"3\" fill=\"#E7E7E7\"/>
+  <rect x=\"38\" y=\"92\" width=\"64\" height=\"5\" rx=\"2.5\" fill=\"#8E8E93\"/>
+  <line x1=\"116\" y1=\"90\" x2=\"144\" y2=\"90\" stroke=\"#636366\" stroke-width=\"1.5\"/>
+  <rect x=\"144\" y=\"56\" width=\"92\" height=\"68\" rx=\"8\" fill=\"#1F1F1F\" stroke=\"#363636\" stroke-width=\"1.5\"/>
+  <circle cx=\"162\" cy=\"74\" r=\"4\" fill=\"#F59E0B\"/>
+  <rect x=\"174\" y=\"71\" width=\"46\" height=\"6\" rx=\"3\" fill=\"#E7E7E7\"/>
+  <rect x=\"158\" y=\"92\" width=\"64\" height=\"5\" rx=\"2.5\" fill=\"#8E8E93\"/>
+  <line x1=\"236\" y1=\"90\" x2=\"264\" y2=\"90\" stroke=\"#636366\" stroke-width=\"1.5\"/>
+  <rect x=\"264\" y=\"56\" width=\"72\" height=\"68\" rx=\"8\" fill=\"#262626\" stroke=\"#4CB782\" stroke-width=\"1.5\"/>
+  <rect x=\"280\" y=\"74\" width=\"40\" height=\"6\" rx=\"3\" fill=\"#E7E7E7\"/>
+  <rect x=\"280\" y=\"92\" width=\"28\" height=\"5\" rx=\"2.5\" fill=\"#4CB782\"/>
+</svg>
+",
+    );
+
+    let _ = std::fs::write(
+        widget_cwd.join("cube.obj"),
+        "\
+# 8-vertex unit cube
+v -0.5 -0.5  0.5
+v  0.5 -0.5  0.5
+v  0.5  0.5  0.5
+v -0.5  0.5  0.5
+v -0.5 -0.5 -0.5
+v  0.5 -0.5 -0.5
+v  0.5  0.5 -0.5
+v -0.5  0.5 -0.5
+vn  0.0  0.0  1.0
+vn  0.0  0.0 -1.0
+vn  1.0  0.0  0.0
+vn -1.0  0.0  0.0
+vn  0.0  1.0  0.0
+vn  0.0 -1.0  0.0
+f 1//1 2//1 3//1 4//1
+f 6//2 5//2 8//2 7//2
+f 2//3 6//3 7//3 3//3
+f 5//4 1//4 4//4 8//4
+f 4//5 3//5 7//5 8//5
+f 5//6 6//6 2//6 1//6
+",
+    );
 }

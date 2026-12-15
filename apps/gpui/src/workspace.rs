@@ -48,7 +48,7 @@ pub use crate::sidebar::MainScreen;
 use crate::sidebar::{SidebarHandlers, SidebarProps, render_sidebar};
 use crate::svg_view::{SvgPreviewPane, qr_render_image};
 use crate::terminal::{TerminalPane, TerminalPaneEvent};
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, apply_beep_theme};
+use crate::theme::{BeepPalette, RADIUS_MD, apply_beep_theme, mono_font, sans_font};
 use crate::viewer_3d::Viewer3dPane;
 use crate::webview::LazyHtmlPreview;
 
@@ -758,9 +758,8 @@ impl BeepWorkspace {
         }
 
         self.switch_right_dock(RightDockMode::HtmlPreview, cx);
-        let (title, html) = self.build_preview_document();
         self.preview.update(cx, |preview, cx| {
-            preview.open_html(title, html, window, cx);
+            preview.open_empty(cx);
         });
         cx.notify();
     }
@@ -1305,42 +1304,6 @@ impl BeepWorkspace {
             self.controller.select_session(first.machine_id, first.id);
         }
     }
-
-    fn build_preview_document(&self) -> (String, String) {
-        let (bg, fg, muted, border) = if self.dark {
-            ("#171717", "#E7E7E7", "#8E8E93", "#262626")
-        } else {
-            ("#FAFAFA", "#18181B", "#636366", "#E4E4E7")
-        };
-
-        let (title, body_text) = match self.controller.open_session() {
-            Some(detail) => {
-                let latest = detail
-                    .entries
-                    .last()
-                    .map(|e| e.markdown.clone())
-                    .unwrap_or_else(|| "No transcript output yet.".to_owned());
-                (detail.row.title, latest)
-            }
-            None => (
-                "Preview".to_owned(),
-                "Open a session to preview rendered HTML artifacts.".to_owned(),
-            ),
-        };
-
-        let escaped_title = escape_html(&title);
-        let escaped_body = escape_html(&body_text);
-        let html = format!(
-            "<!doctype html><html><head><meta charset='utf-8'><style>\
-            body{{margin:0;padding:24px;background:{bg};color:{fg};\
-            font-family:-apple-system,BlinkMacSystemFont,'Inter',sans-serif;line-height:1.6;}}\
-            h1{{font-size:15px;font-weight:500;margin:0 0 12px 0;padding-bottom:10px;\
-            border-bottom:1px solid {border};}}\
-            pre{{white-space:pre-wrap;font-size:13px;color:{muted};margin:0;}}\
-            </style></head><body><h1>{escaped_title}</h1><pre>{escaped_body}</pre></body></html>"
-        );
-        (title, html)
-    }
 }
 
 impl Render for BeepWorkspace {
@@ -1848,7 +1811,7 @@ impl BeepWorkspace {
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(12.0))
                     .text_color(palette.fg)
                     .child(SharedString::from(title)),
@@ -1895,7 +1858,7 @@ impl BeepWorkspace {
                             .flex()
                             .items_start()
                             .gap(px(10.0))
-                            .font_family(FONT_MONO)
+                            .font_family(mono_font())
                             .text_size(px(12.0))
                             .line_height(px(18.0))
                             .child(
@@ -1922,7 +1885,7 @@ impl BeepWorkspace {
                         div()
                             .px(px(12.0))
                             .pt(px(8.0))
-                            .font_family(FONT_MONO)
+                            .font_family(mono_font())
                             .text_size(px(11.0))
                             .text_color(palette.muted)
                             .child("Preview truncated."),
@@ -1945,10 +1908,36 @@ impl BeepWorkspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family(FONT_SANS)
-                .text_size(px(13.0))
-                .text_color(palette.muted)
-                .child("No file selected")
+                .p(px(24.0))
+                .child(
+                    div()
+                        .max_w(px(340.0))
+                        .p(px(16.0))
+                        .rounded(px(RADIUS_MD))
+                        .bg(palette.elevated)
+                        .border_1()
+                        .border_color(palette.border)
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .font_family(sans_font())
+                                .text_size(px(13.5))
+                                .text_color(palette.fg)
+                                .child("No preview loaded"),
+                        )
+                        .child(
+                            div()
+                                .font_family(sans_font())
+                                .text_size(px(12.5))
+                                .line_height(px(18.0))
+                                .text_color(palette.muted)
+                                .child(
+                                    "Click an HTML, PDF, SVG, or 3D file in the Files dock or chat to open it here.",
+                                ),
+                        ),
+                )
                 .into_any_element(),
         };
 
@@ -1986,32 +1975,9 @@ fn project_cwd(controller: &ControllerHandle, project_id: Option<&str>) -> Optio
         .and_then(|p| p.local_path)
 }
 
-fn escape_html(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{MainScreen, RightDockMode, escape_html, strip_artifact_anchor};
-
-    #[test]
-    fn escapes_html_special_characters() {
-        assert_eq!(
-            escape_html("<script>\"a\" & 'b'</script>"),
-            "&lt;script&gt;&quot;a&quot; &amp; &#39;b&#39;&lt;/script&gt;"
-        );
-    }
+    use super::{MainScreen, RightDockMode, strip_artifact_anchor};
 
     #[test]
     fn strips_line_and_fragment_anchors_from_file_links() {

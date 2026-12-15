@@ -9,6 +9,7 @@ options:
 
 settings:
   base:
+    ARCHS: arm64
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
@@ -27,11 +28,9 @@ targets:
       - path: Sources
         excludes:
           - "LiveActivityExtension/**"
+          - "Support/**"
       - path: Generated
         optional: true
-      - path: Frameworks/BeepCore.xcframework
-        optional: true
-        buildPhase: frameworks
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.flashmind.beep
@@ -42,9 +41,7 @@ targets:
         SWIFT_INCLUDE_PATHS:
           - "$(inherited)"
           - "$(PROJECT_DIR)/Frameworks"
-        OTHER_LDFLAGS:
-          - "$(inherited)"
-          - "-lresolv"
+          - "$(PROJECT_DIR)/Generated"
     info:
       path: Sources/Support/Info.plist
       properties:
@@ -53,6 +50,7 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSRequiresIPhoneOS: true
+        UIRequiresFullScreen: true
         NSCameraUsageDescription: "Scan a pairing QR code from Beep desktop to join your mesh."
         NSLocalNetworkUsageDescription: "Connect directly to your paired Beep machines on the local network."
         NSBonjourServices:
@@ -70,6 +68,9 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
     dependencies:
+      - framework: Frameworks/BeepCore.xcframework
+        embed: false
+        implicit: false
       - target: BeepLiveActivityExtension
         embed: true
       - sdk: SystemConfiguration.framework
@@ -89,6 +90,8 @@ targets:
       - path: Sources/Components/StatusIndicator.swift
       - path: Sources/Components/AgentLiveActivity.swift
       - path: Sources/LiveActivityExtension
+        excludes:
+          - "Info.plist"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.flashmind.beep.live-activity

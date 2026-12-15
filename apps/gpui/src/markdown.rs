@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 
 use crate::openui_view::{OpenUiActionCallback, OpenUiDoc, parse_openui_block, render_openui_doc};
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_LG, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Optional callback invoked when a Markdown hyperlink is clicked inside an assistant turn.
 pub type MarkdownLinkCallback = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
@@ -220,7 +220,7 @@ fn render_user_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
         .bg(palette.elevated)
         .px(px(14.0))
         .py(px(10.0))
-        .font_family(FONT_SANS)
+        .font_family(sans_font())
         .text_size(px(14.5))
         .line_height(px(21.5))
         .text_color(palette.fg)
@@ -241,7 +241,7 @@ fn render_user_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
         column = column.child(
             div()
                 .pr(px(4.0))
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.dim)
                 .child(SharedString::from(ts.clone())),
@@ -268,7 +268,7 @@ fn render_assistant_entry(
 ) -> AnyElement {
     let mut meta_left = div().flex().items_center().gap(px(6.0)).min_w_0().child(
         div()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .text_size(px(12.0))
             .text_color(palette.muted)
             .child(SharedString::from(agent.to_owned())),
@@ -279,7 +279,7 @@ fn render_assistant_entry(
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(model_name.to_owned())),
@@ -298,7 +298,7 @@ fn render_assistant_entry(
         header = header.child(
             div()
                 .flex_shrink_0()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.dim)
                 .child(SharedString::from(ts.clone())),
@@ -333,7 +333,7 @@ fn render_assistant_entry(
                         .selectable(true)
                         .style(beep_markdown_style(palette))
                         .w_full()
-                        .font_family(FONT_SANS)
+                        .font_family(sans_font())
                         .text_size(px(14.5))
                         .line_height(px(22.0))
                         .text_color(palette.fg);
@@ -367,7 +367,7 @@ fn render_system_note(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
             div()
                 .flex_1()
                 .min_w_0()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(entry.markdown.clone())),
@@ -377,7 +377,7 @@ fn render_system_note(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
         row = row.child(
             div()
                 .flex_shrink_0()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.dim)
                 .child(SharedString::from(ts.clone())),
@@ -412,7 +412,7 @@ fn render_error_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
             div()
                 .flex_1()
                 .min_w_0()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(13.0))
                 .line_height(px(19.0))
                 .text_color(palette.err)
@@ -473,7 +473,7 @@ impl RenderOnce for ToolStepsBlock {
                 div()
                     .w(px(10.0))
                     .flex_shrink_0()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(10.5))
                     .text_color(palette.dim)
                     .child(indicator),
@@ -490,7 +490,7 @@ impl RenderOnce for ToolStepsBlock {
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(12.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(summary)),
@@ -546,7 +546,7 @@ fn render_tool_step_row(step: &ToolStep, palette: &BeepPalette) -> AnyElement {
         .child(
             div()
                 .flex_shrink_0()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.0))
                 .text_color(if step.failed {
                     palette.err
@@ -562,7 +562,7 @@ fn render_tool_step_row(step: &ToolStep, palette: &BeepPalette) -> AnyElement {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(detail.to_owned())),

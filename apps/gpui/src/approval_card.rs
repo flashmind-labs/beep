@@ -15,7 +15,7 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 
 use crate::status::render_status_indicator;
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Maximum number of short, description-free options arranged on a single inline row.
 pub const MAX_INLINE_OPTIONS: usize = 4;
@@ -245,7 +245,7 @@ pub fn render_approval_card(
             div()
                 .flex_1()
                 .min_w_0()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(13.5))
                 .line_height(px(20.0))
@@ -276,7 +276,7 @@ pub fn render_approval_card(
                 .py(px(7.0))
                 .rounded(px(RADIUS_SM))
                 .bg(palette.frame)
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(12.0))
                 .line_height(px(18.0))
                 .text_color(palette.fg)
@@ -303,7 +303,7 @@ pub fn render_approval_card(
         };
         body = body.child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(hint),
@@ -395,7 +395,7 @@ fn render_inline_button(
         .hover(move |s| s.bg(hover_bg))
         .flex()
         .items_center()
-        .font_family(FONT_SANS)
+        .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(12.5))
         .text_color(fg)
@@ -431,7 +431,7 @@ fn render_stacked_button(
 
     let mut content = div().w_full().flex().flex_col().gap(px(2.0)).child(
         div()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .font_weight(FontWeight::NORMAL)
             .text_size(px(12.5))
             .text_color(fg)
@@ -441,7 +441,7 @@ fn render_stacked_button(
     if let Some(desc) = &opt.description {
         content = content.child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(11.5))
                 .line_height(px(16.0))
                 .text_color(desc_color)

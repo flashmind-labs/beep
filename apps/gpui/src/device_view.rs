@@ -19,7 +19,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
 };
 
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed Calm + Diri toolbar height for the device mirror pane (`36px`).
 pub const DEVICE_TOOLBAR_HEIGHT_PX: f32 = 36.0;
@@ -505,7 +505,7 @@ impl Render for DeviceMirrorPane {
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(12.0))
                     .text_color(if has_device {
                         palette.fg
@@ -749,14 +749,14 @@ impl DeviceMirrorPane {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .font_family(FONT_SANS)
+                            .font_family(sans_font())
                             .text_size(px(13.5))
                             .text_color(palette.fg)
                             .child(SharedString::from(title.to_owned())),
                     )
                     .child(
                         div()
-                            .font_family(FONT_SANS)
+                            .font_family(sans_font())
                             .text_size(px(12.0))
                             .line_height(px(17.5))
                             .text_color(palette.muted)
@@ -788,7 +788,7 @@ fn render_device_subbar(
     if let Some((nx, ny)) = last_tap {
         right = right.child(
             div()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(10.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(format!("tap {nx:.2},{ny:.2}"))),
@@ -818,7 +818,7 @@ fn render_device_subbar(
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(summary)),

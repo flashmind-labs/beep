@@ -27,7 +27,7 @@ use gpui_kit::{
 };
 use wgpu::util::DeviceExt as _;
 
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed Calm + Diri toolbar height for the 3D mesh viewer pane.
 pub const VIEWER_3D_TOOLBAR_HEIGHT_PX: f32 = 36.0;
@@ -1887,7 +1887,7 @@ impl Render for Viewer3dPane {
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .text_color(palette.fg)
                 .child(self.title.clone()),
@@ -1904,7 +1904,7 @@ impl Render for Viewer3dPane {
                     .bg(palette.elevated)
                     .border_1()
                     .border_color(palette.border)
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(stats)),
@@ -2108,7 +2108,7 @@ impl Render for Viewer3dPane {
                 .p(px(24.0))
                 .child(
                     div()
-                        .font_family(FONT_SANS)
+                        .font_family(sans_font())
                         .text_size(px(13.0))
                         .text_color(palette.muted)
                         .child("No 3D mesh open"),
@@ -2152,14 +2152,14 @@ fn render_3d_error(message: &str, palette: &BeepPalette) -> gpui_kit::AnyElement
                 .gap(px(6.0))
                 .child(
                     div()
-                        .font_family(FONT_SANS)
+                        .font_family(sans_font())
                         .text_size(px(13.0))
                         .text_color(palette.err)
                         .child("Unable to load 3D mesh"),
                 )
                 .child(
                     div()
-                        .font_family(FONT_MONO)
+                        .font_family(mono_font())
                         .text_size(px(11.5))
                         .text_color(palette.muted)
                         .child(SharedString::from(message.to_owned())),

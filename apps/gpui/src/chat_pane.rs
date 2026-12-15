@@ -14,7 +14,7 @@ use gpui_kit::{
 use crate::approval_card::{ApprovalAnswerCallback, ApprovalCardData, render_approval_card};
 use crate::markdown::{MarkdownLinkCallback, render_chat_entry_interactive};
 use crate::openui_view::OpenUiActionCallback;
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed height of the chat pane top breadcrumb header.
 pub const CHAT_HEADER_HEIGHT_PX: f32 = 40.0;
@@ -221,7 +221,7 @@ fn render_header(
             .child(
                 div()
                     .flex_shrink_0()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(12.5))
                     .text_color(palette.muted)
                     .child(SharedString::from(project.to_owned())),
@@ -229,7 +229,7 @@ fn render_header(
             .child(
                 div()
                     .flex_shrink_0()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.dim)
                     .child(">"),
@@ -240,7 +240,7 @@ fn render_header(
         div()
             .min_w_0()
             .truncate()
-            .font_family(FONT_SANS)
+            .font_family(sans_font())
             .text_size(px(13.0))
             .text_color(palette.fg)
             .child(SharedString::from(title_label.to_owned())),
@@ -257,7 +257,7 @@ fn render_header(
                 .bg(palette.elevated)
                 .border_1()
                 .border_color(palette.border)
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(branch_name.to_owned())),
@@ -360,7 +360,7 @@ fn render_header_toggle(
         .cursor_pointer()
         .flex()
         .items_center()
-        .font_family(FONT_SANS)
+        .font_family(sans_font())
         .text_size(px(12.0))
         .text_color(if active {
             palette.fg
@@ -412,7 +412,7 @@ fn render_error_banner(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .text_color(palette.err)
                 .child(SharedString::from(error_text.to_owned())),
@@ -426,7 +426,7 @@ fn render_error_banner(
                 .rounded(px(RADIUS_SM))
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.hover))
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(11.5))
                 .text_color(palette.err)
                 .on_click(move |_, window, cx| on_dismiss(window, cx))
@@ -477,14 +477,14 @@ fn render_transcript_area(
             .p(px(24.0))
             .child(
                 div()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(15.0))
                     .text_color(palette.fg)
                     .child(SharedString::from(heading)),
             )
             .child(
                 div()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(13.0))
                     .text_color(palette.muted)
                     .child(subtitle),
@@ -514,7 +514,7 @@ fn render_transcript_area(
             .p(px(24.0))
             .child(
                 div()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(13.0))
                     .text_color(tone)
                     .child(SharedString::from(title)),
@@ -553,7 +553,7 @@ fn render_transcript_area(
                     .border_color(palette.border)
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.active_pill))
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(12.0))
                     .text_color(palette.muted)
                     .on_click(move |_, window, cx| on_show_all_entries(window, cx))
@@ -583,7 +583,7 @@ fn render_transcript_area(
     if matches!(open.load, TranscriptLoad::Loading) {
         column = column.child(
             div()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child("Syncing latest updates..."),
@@ -633,7 +633,7 @@ fn render_todo_dock(
             div()
                 .w(px(10.0))
                 .flex_shrink_0()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(10.5))
                 .text_color(palette.dim)
                 .child(chevron),
@@ -641,7 +641,7 @@ fn render_todo_dock(
         .child(
             div()
                 .flex_shrink_0()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(count_text)),
@@ -649,7 +649,7 @@ fn render_todo_dock(
         .child(
             div()
                 .flex_shrink_0()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child("·"),
@@ -659,7 +659,7 @@ fn render_todo_dock(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .text_color(palette.fg)
                 .child(SharedString::from(summary.active_text.clone())),
@@ -703,7 +703,7 @@ fn render_todo_dock(
                     .child(
                         div()
                             .flex_shrink_0()
-                            .font_family(FONT_MONO)
+                            .font_family(mono_font())
                             .text_size(px(11.0))
                             .text_color(mark_color)
                             .child(mark),
@@ -713,7 +713,7 @@ fn render_todo_dock(
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_family(FONT_SANS)
+                            .font_family(sans_font())
                             .text_size(px(12.5))
                             .text_color(text_color)
                             .child(SharedString::from(item.text.clone())),

@@ -10,7 +10,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed height of the Settings top page header.
 pub const SETTINGS_HEADER_HEIGHT_PX: f32 = 40.0;
@@ -21,8 +21,8 @@ pub const SETTINGS_MAX_WIDTH_PX: f32 = 760.0;
 /// Default GPUI backend identifier displayed in Phase 1.
 pub const DEFAULT_GPUI_BACKEND: &str = "gpui-pre (0.3.0)";
 
-/// Default Phase 1 plugin UI policy displayed in Settings.
-pub const DEFAULT_PLUGIN_UI_POLICY: &str = "OpenUI only (disabled in Phase 1)";
+/// Default plugin UI policy displayed in Settings.
+pub const DEFAULT_PLUGIN_UI_POLICY: &str = "OpenUI declarative trees";
 
 /// Snapshot state rendered by the Calm Settings view.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,7 +113,7 @@ pub fn render_settings_view(props: SettingsViewProps<'_>) -> AnyElement {
         .items_center()
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(14.5))
                 .text_color(palette.fg)
@@ -222,7 +222,7 @@ fn render_section(title: &str, list: AnyElement, palette: &BeepPalette) -> AnyEl
         .gap(px(10.0))
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(13.5))
                 .text_color(palette.fg)
@@ -255,7 +255,7 @@ fn render_theme_row(
         .hover(move |s| if dark_theme { s } else { s.bg(palette.hover) })
         .flex()
         .items_center()
-        .font_family(FONT_SANS)
+        .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(12.5))
         .text_color(if dark_theme {
@@ -284,7 +284,7 @@ fn render_theme_row(
         .hover(move |s| if !dark_theme { s } else { s.bg(palette.hover) })
         .flex()
         .items_center()
-        .font_family(FONT_SANS)
+        .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(12.5))
         .text_color(if !dark_theme {
@@ -358,7 +358,7 @@ fn render_switch_row(
         }))
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.5))
                 .text_color(if enabled { palette.fg } else { palette.muted })
@@ -380,7 +380,7 @@ fn render_data_folder_row(
         div()
             .max_w(px(340.0))
             .truncate()
-            .font_family(FONT_MONO)
+            .font_family(mono_font())
             .text_size(px(12.0))
             .text_color(palette.muted)
             .child(SharedString::from(display_path)),
@@ -401,7 +401,7 @@ fn render_data_folder_row(
                 .hover(move |s| s.bg(palette.active_pill))
                 .flex()
                 .items_center()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.0))
                 .text_color(palette.fg)
                 .on_click(move |_, window, cx| open_cb(folder.clone(), window, cx))
@@ -425,7 +425,7 @@ fn render_static_value_row(
     palette: &BeepPalette,
 ) -> AnyElement {
     let right = div()
-        .font_family(if mono { FONT_MONO } else { FONT_SANS })
+        .font_family(if mono { mono_font() } else { sans_font() })
         .text_size(px(12.5))
         .text_color(palette.muted)
         .child(SharedString::from(value.to_owned()));
@@ -457,7 +457,7 @@ fn render_row_shell(
                 .gap(px(3.0))
                 .child(
                     div()
-                        .font_family(FONT_SANS)
+                        .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(14.5))
                         .text_color(palette.fg)
@@ -465,7 +465,7 @@ fn render_row_shell(
                 )
                 .child(
                     div()
-                        .font_family(FONT_SANS)
+                        .font_family(sans_font())
                         .text_size(px(12.5))
                         .text_color(palette.muted)
                         .child(SharedString::from(description.to_owned())),
@@ -487,6 +487,7 @@ mod tests {
         assert!(!state.launch_at_login);
         assert!(state.agent_notifications);
         assert_eq!(state.gpui_backend, DEFAULT_GPUI_BACKEND);
+        assert_eq!(DEFAULT_PLUGIN_UI_POLICY, "OpenUI declarative trees");
         assert_eq!(state.plugin_ui_policy, DEFAULT_PLUGIN_UI_POLICY);
 
         let light = SettingsState::new(false, PathBuf::from("/srv/project/data"));

@@ -6,15 +6,50 @@
 //!   not heavier type).
 //! - Monospace (`IBM Plex Mono`) strictly for code, file paths, diffs, and counts.
 
+use std::sync::OnceLock;
+
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, FontWeight, Global, Hsla, Pixels, SharedString, px, rgb};
 
-/// Primary sans-serif font for navigation chrome and reading prose.
+/// Preferred sans-serif font for navigation chrome and reading prose when installed.
 pub const FONT_SANS: &str = "Inter";
 
-/// Monospace font reserved for code blocks, paths, diffs, and numeric counts.
+/// Preferred monospace font reserved for code blocks, paths, diffs, and numeric counts.
 pub const FONT_MONO: &str = "IBM Plex Mono";
+
+#[cfg(target_os = "macos")]
+const DEFAULT_SANS_FONT: &str = ".AppleSystemUIFont";
+#[cfg(target_os = "windows")]
+const DEFAULT_SANS_FONT: &str = "Segoe UI";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const DEFAULT_SANS_FONT: &str = "DejaVu Sans";
+
+#[cfg(target_os = "macos")]
+const DEFAULT_MONO_FONT: &str = "Menlo";
+#[cfg(target_os = "windows")]
+const DEFAULT_MONO_FONT: &str = "Consolas";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const DEFAULT_MONO_FONT: &str = "DejaVu Sans Mono";
+
+static RESOLVED_SANS_FONT: OnceLock<SharedString> = OnceLock::new();
+static RESOLVED_MONO_FONT: OnceLock<SharedString> = OnceLock::new();
+
+/// Returns the resolved installed sans-serif font family, or the OS default before theme init.
+pub fn sans_font() -> SharedString {
+    RESOLVED_SANS_FONT
+        .get()
+        .cloned()
+        .unwrap_or_else(|| SharedString::from(DEFAULT_SANS_FONT))
+}
+
+/// Returns the resolved installed monospace font family, or the OS default before theme init.
+pub fn mono_font() -> SharedString {
+    RESOLVED_MONO_FONT
+        .get()
+        .cloned()
+        .unwrap_or_else(|| SharedString::from(DEFAULT_MONO_FONT))
+}
 
 /// Small control corner radius (buttons, compact chips, tool rows).
 pub const RADIUS_SM: f32 = 6.0;
@@ -134,17 +169,23 @@ impl BeepPalette {
     }
 }
 
-/// Picks the preferred font when installed, else a clean OS fallback so GPUI never logs missing-font warnings.
-fn resolve_installed_font(preferred: &str, fallbacks: &[&str], installed: &[String]) -> String {
+/// Picks `preferred` when installed, else the first installed entry in `fallbacks`,
+/// else `default_fallback` so GPUI never logs missing-font warnings.
+pub fn resolve_font_family(
+    preferred: &str,
+    fallbacks: &[&str],
+    default_fallback: &str,
+    installed: &[String],
+) -> SharedString {
     if installed.iter().any(|name| name == preferred) {
-        return preferred.to_owned();
+        return SharedString::from(preferred.to_owned());
     }
     for candidate in fallbacks {
         if installed.iter().any(|name| name == candidate) {
-            return (*candidate).to_owned();
+            return SharedString::from((*candidate).to_owned());
         }
     }
-    fallbacks.first().copied().unwrap_or(preferred).to_owned()
+    SharedString::from(default_fallback.to_owned())
 }
 
 /// Applies the Calm + Diri neutral palette, fonts, and radii to `gpui_kit::component::Theme`.
@@ -156,32 +197,47 @@ pub fn apply_beep_theme(dark: bool, cx: &mut App) {
         ThemeMode::Light
     };
 
-    let installed = cx.text_system().all_font_names();
-    #[cfg(target_os = "macos")]
-    let sans_fallbacks: &[&str] = &[".SystemUIFont", "SF Pro Text", "Helvetica Neue"];
-    #[cfg(target_os = "windows")]
-    let sans_fallbacks: &[&str] = &["Segoe UI", "Arial"];
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let sans_fallbacks: &[&str] = &["Noto Sans", "DejaVu Sans", "Liberation Sans"];
+    if RESOLVED_SANS_FONT.get().is_none() || RESOLVED_MONO_FONT.get().is_none() {
+        let installed = cx.text_system().all_font_names();
+        #[cfg(target_os = "macos")]
+        let sans_fallbacks: &[&str] = &["SF Pro Text"];
+        #[cfg(target_os = "windows")]
+        let sans_fallbacks: &[&str] = &["Segoe UI", "Arial"];
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let sans_fallbacks: &[&str] = &["Noto Sans", "DejaVu Sans", "Liberation Sans"];
 
-    #[cfg(target_os = "macos")]
-    let mono_fallbacks: &[&str] = &["SF Mono", "Menlo", "Monaco"];
-    #[cfg(target_os = "windows")]
-    let mono_fallbacks: &[&str] = &["Cascadia Mono", "Consolas"];
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let mono_fallbacks: &[&str] = &["JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono"];
+        #[cfg(target_os = "macos")]
+        let mono_fallbacks: &[&str] = &["SF Mono", "Menlo", "Monaco"];
+        #[cfg(target_os = "windows")]
+        let mono_fallbacks: &[&str] = &["Cascadia Mono", "Consolas"];
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let mono_fallbacks: &[&str] = &["JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono"];
 
-    let sans_family = resolve_installed_font(FONT_SANS, sans_fallbacks, &installed);
-    let mono_family = resolve_installed_font(FONT_MONO, mono_fallbacks, &installed);
+        let _ = RESOLVED_SANS_FONT.set(resolve_font_family(
+            FONT_SANS,
+            sans_fallbacks,
+            DEFAULT_SANS_FONT,
+            &installed,
+        ));
+        let _ = RESOLVED_MONO_FONT.set(resolve_font_family(
+            FONT_MONO,
+            mono_fallbacks,
+            DEFAULT_MONO_FONT,
+            &installed,
+        ));
+    }
+
+    let sans_family = sans_font();
+    let mono_family = mono_font();
 
     // Switch mode first so `Theme::change` loads base mode defaults before our
     // neutral palette overrides are applied in a separate `Theme::update`.
     Theme::change(mode, None, cx);
 
     Theme::update(cx, |theme| {
-        theme.font_family = SharedString::from(sans_family);
+        theme.font_family = sans_family;
         theme.font_size = px(14.0);
-        theme.mono_font_family = SharedString::from(mono_family);
+        theme.mono_font_family = mono_family;
         theme.mono_font_size = px(12.5);
         theme.radius = px(RADIUS_SM);
         theme.radius_lg = px(RADIUS_LG);
@@ -291,8 +347,11 @@ pub fn apply_beep_theme(dark: bool, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_LG, RADIUS_MD, RADIUS_SM};
-    use gpui_kit::{FontWeight, Hsla, rgb};
+    use super::{
+        BeepPalette, DEFAULT_MONO_FONT, DEFAULT_SANS_FONT, FONT_MONO, FONT_SANS, RADIUS_LG,
+        RADIUS_MD, RADIUS_SM, mono_font, resolve_font_family, sans_font,
+    };
+    use gpui_kit::{FontWeight, Hsla, SharedString, rgb};
 
     #[test]
     fn dark_ladder_is_pure_achromatic_and_monotonic() {
@@ -345,6 +404,35 @@ mod tests {
         assert_eq!(BeepPalette::sidebar_item_weight(), FontWeight::NORMAL);
         assert_eq!(FONT_SANS, "Inter");
         assert_eq!(FONT_MONO, "IBM Plex Mono");
+        assert!(!sans_font().is_empty());
+        assert!(!mono_font().is_empty());
         assert_eq!((RADIUS_SM, RADIUS_MD, RADIUS_LG), (6.0, 8.0, 12.0));
+    }
+
+    #[test]
+    fn resolves_installed_and_fallback_font_families() {
+        let installed = vec!["Menlo".to_owned(), "Helvetica Neue".to_owned()];
+        assert_eq!(
+            resolve_font_family(
+                "IBM Plex Mono",
+                &["SF Mono", "Menlo"],
+                DEFAULT_MONO_FONT,
+                &installed,
+            ),
+            SharedString::from("Menlo")
+        );
+        assert_eq!(
+            resolve_font_family("Inter", &["SF Pro Text"], DEFAULT_SANS_FONT, &installed),
+            SharedString::from(DEFAULT_SANS_FONT)
+        );
+        assert_eq!(
+            resolve_font_family(
+                "Inter",
+                &["SF Pro Text"],
+                DEFAULT_SANS_FONT,
+                &["Inter".to_owned()],
+            ),
+            SharedString::from("Inter")
+        );
     }
 }

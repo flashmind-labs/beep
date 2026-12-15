@@ -12,7 +12,7 @@ use gpui_kit::*;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::mpsc::unbounded_channel;
 
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
 
 use super::alacritty::AlacrittyVtEngine;
 use super::engine::{
@@ -608,7 +608,7 @@ impl TerminalPane {
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_family(FONT_SANS)
+                    .font_family(sans_font())
                     .text_size(px(12.5))
                     .text_color(palette.fg)
                     .child(SharedString::from(title)),
@@ -622,7 +622,7 @@ impl TerminalPane {
                     .bg(palette.elevated)
                     .border_1()
                     .border_color(palette.border)
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(backend),
@@ -630,7 +630,7 @@ impl TerminalPane {
             .child(
                 div()
                     .flex_shrink_0()
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.dim)
                     .child(SharedString::from(dims)),
@@ -649,7 +649,7 @@ impl TerminalPane {
                     .bg(palette.active_pill)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.fg)
                     .on_click(cx.listener(|this, _, _, cx| this.scroll_to_bottom(cx)))
@@ -714,7 +714,7 @@ impl TerminalPane {
                 .p(px(20.0))
                 .child(
                     div()
-                        .font_family(FONT_MONO)
+                        .font_family(mono_font())
                         .text_size(px(12.0))
                         .text_color(palette.err)
                         .child(SharedString::from(error.clone())),
@@ -730,7 +730,7 @@ impl TerminalPane {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .font_family(FONT_MONO)
+            .font_family(mono_font())
             .text_size(px(TERMINAL_FONT_SIZE_PX))
             .line_height(px(TERMINAL_LINE_HEIGHT_PX))
             .text_color(palette.fg);
@@ -747,7 +747,7 @@ impl TerminalPane {
             grid_rows = grid_rows.child(
                 div()
                     .pt(px(4.0))
-                    .font_family(FONT_MONO)
+                    .font_family(mono_font())
                     .text_size(px(11.5))
                     .text_color(palette.muted)
                     .child(SharedString::from(format!(

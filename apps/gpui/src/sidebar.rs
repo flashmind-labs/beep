@@ -16,10 +16,10 @@ use gpui_kit::{
 };
 
 use crate::status::render_status_indicator;
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed width of the left navigation sidebar.
-pub const SIDEBAR_WIDTH_PX: f32 = 252.0;
+pub const SIDEBAR_WIDTH_PX: f32 = 268.0;
 
 /// Fixed height of every session row capsule.
 pub const SESSION_ROW_HEIGHT_PX: f32 = 34.0;
@@ -264,7 +264,7 @@ pub fn mesh_status_summary(
     }
 }
 
-/// Renders the complete 252px left sidebar.
+/// Renders the complete 268px left sidebar.
 pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
     let palette = *props.palette;
     let groups = build_sidebar_groups(props.projects, props.sessions, props.search_query);
@@ -298,7 +298,7 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
             div()
                 .px(px(8.0))
                 .py(px(16.0))
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .text_size(px(12.5))
                 .text_color(palette.dim)
                 .child(if props.search_query.trim().is_empty() {
@@ -388,7 +388,7 @@ fn render_top_bar(
         .hover(move |s| s.bg(palette.active_pill))
         .flex()
         .items_center()
-        .font_family(FONT_SANS)
+        .font_family(sans_font())
         .font_weight(BeepPalette::sidebar_item_weight())
         .text_size(px(12.0))
         .text_color(palette.fg)
@@ -407,7 +407,7 @@ fn render_top_bar(
         .gap(px(8.0))
         .child(
             div()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(BeepPalette::sidebar_item_weight())
                 .text_size(px(13.0))
                 .text_color(palette.fg)
@@ -416,16 +416,15 @@ fn render_top_bar(
         .child(new_btn);
 
     let mut nav_list = div().w_full().flex().flex_col().gap(px(2.0));
-    for screen in TOP_NAV_SCREENS {
-        let is_active = active_screen == screen;
-        let badge = if screen == MainScreen::Home && attention_count > 0 {
+    for target in TOP_NAV_SCREENS {
+        let badge = if target == MainScreen::Home && attention_count > 0 {
             Some(attention_count)
         } else {
             None
         };
         nav_list = nav_list.child(render_nav_row(
-            screen,
-            is_active,
+            active_screen,
+            target,
             badge,
             &palette,
             Rc::clone(&on_navigate),
@@ -458,14 +457,16 @@ fn render_top_bar(
 }
 
 fn render_nav_row(
-    screen: MainScreen,
-    is_active: bool,
+    active_screen: MainScreen,
+    target: MainScreen,
     attention_badge: Option<usize>,
     palette: &BeepPalette,
     on_navigate: NavigateAction,
 ) -> AnyElement {
     let palette = *palette;
-    let id = match screen {
+    let is_active = active_screen == target;
+    let text_color = if is_active { palette.fg } else { palette.muted };
+    let id = match target {
         MainScreen::Home => "sidebar-nav-home",
         MainScreen::Projects => "sidebar-nav-projects",
         MainScreen::Machines => "sidebar-nav-machines",
@@ -484,24 +485,30 @@ fn render_nav_row(
         .items_center()
         .justify_between()
         .gap(px(6.0))
-        .font_family(FONT_SANS)
+        .font_family(sans_font())
         .font_weight(BeepPalette::sidebar_item_weight())
         .text_size(px(12.5))
-        .text_color(if is_active { palette.fg } else { palette.muted })
-        .on_click(move |_, window, cx| on_navigate(screen, window, cx))
-        .child(div().min_w_0().truncate().child(screen.label()));
+        .text_color(text_color)
+        .on_click(move |_, window, cx| on_navigate(target, window, cx))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(text_color)
+                .child(target.label()),
+        );
 
     if is_active {
         row = row.bg(palette.active_pill);
     } else {
-        row = row.hover(move |s| s.bg(palette.hover).text_color(palette.fg));
+        row = row.hover(move |s| s.bg(palette.hover));
     }
 
     if let Some(count) = attention_badge {
         row = row.child(
             div()
                 .flex_shrink_0()
-                .font_family(FONT_MONO)
+                .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.needs_you)
                 .child(SharedString::from(count.to_string())),
@@ -548,7 +555,7 @@ fn render_project_group(
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(BeepPalette::sidebar_item_weight())
                 .text_size(px(12.0))
                 .text_color(if is_selected_project {
@@ -613,7 +620,7 @@ fn render_session_row(
         .flex()
         .items_center()
         .gap(px(7.0))
-        .font_family(FONT_SANS)
+        .font_family(sans_font())
         .font_weight(BeepPalette::sidebar_item_weight())
         .on_click(move |_, window, cx| {
             on_select(machine_id.clone(), session_id.clone(), window, cx);
@@ -624,7 +631,7 @@ fn render_session_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_family(FONT_SANS)
+                .font_family(sans_font())
                 .font_weight(BeepPalette::sidebar_item_weight())
                 .text_size(px(13.0))
                 .text_color(title_color)
@@ -666,7 +673,7 @@ fn render_session_row(
             })
             .cursor_pointer()
             .hover(move |s| s.bg(palette.border_strong))
-            .font_family(FONT_MONO)
+            .font_family(mono_font())
             .font_weight(BeepPalette::sidebar_item_weight())
             .text_size(px(10.0))
             .text_color(if chip_active {
@@ -683,25 +690,27 @@ fn render_session_row(
         capsule = capsule.child(chip);
     }
 
-    let trailing = if row.status == RowStatus::NeedsYou {
-        div()
-            .flex_shrink_0()
-            .font_family(FONT_SANS)
-            .font_weight(BeepPalette::sidebar_item_weight())
-            .text_size(px(11.0))
-            .text_color(palette.needs_you)
-            .child("Needs you")
-    } else {
-        div()
-            .flex_shrink_0()
-            .font_family(FONT_MONO)
-            .font_weight(BeepPalette::sidebar_item_weight())
-            .text_size(px(10.5))
-            .text_color(palette.dim)
-            .child(SharedString::from(row.updated_label.clone()))
-    };
-
-    capsule = capsule.child(trailing);
+    if row.status == RowStatus::NeedsYou {
+        capsule = capsule.child(
+            div()
+                .flex_shrink_0()
+                .font_family(sans_font())
+                .font_weight(BeepPalette::sidebar_item_weight())
+                .text_size(px(11.0))
+                .text_color(palette.needs_you)
+                .child("Needs you"),
+        );
+    } else if let Some(timestamp) = session_row_trailing_timestamp(row) {
+        capsule = capsule.child(
+            div()
+                .flex_shrink_0()
+                .font_family(mono_font())
+                .font_weight(BeepPalette::sidebar_item_weight())
+                .text_size(px(10.5))
+                .text_color(palette.dim)
+                .child(SharedString::from(timestamp.to_owned())),
+        );
+    }
 
     if is_subagent {
         div()
@@ -793,7 +802,7 @@ fn render_status_bar(
                     div()
                         .min_w_0()
                         .truncate()
-                        .font_family(FONT_MONO)
+                        .font_family(mono_font())
                         .text_size(px(11.0))
                         .text_color(palette.muted)
                         .child(SharedString::from(status_label)),
@@ -818,8 +827,8 @@ fn render_footer_toggle(
         .py(px(2.0))
         .rounded(px(RADIUS_SM))
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
-        .font_family(FONT_SANS)
+        .hover(move |s| s.bg(palette.hover))
+        .font_family(sans_font())
         .font_weight(BeepPalette::sidebar_item_weight())
         .text_size(px(11.0))
         .text_color(if active { palette.fg } else { palette.muted })
@@ -833,9 +842,21 @@ fn render_footer_toggle(
     btn.into_any_element()
 }
 
+/// Returns the relative timestamp to display on a session row, omitting it when a
+/// `Needs you` or `Changes` badge is already shown so titles stay readable.
+pub fn session_row_trailing_timestamp(row: &SessionRow) -> Option<&str> {
+    if row.status == RowStatus::NeedsYou || row.changed_files > 0 {
+        return None;
+    }
+    let trimmed = row.updated_label.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{build_sidebar_groups, mesh_status_summary};
+    use super::{
+        SIDEBAR_WIDTH_PX, build_sidebar_groups, mesh_status_summary, session_row_trailing_timestamp,
+    };
     use crate::theme::BeepPalette;
     use beep_app::state::MeshBanner;
     use beep_app::{MachineSummary, ProjectSummary, RowStatus, SessionRow};
@@ -920,5 +941,20 @@ mod tests {
         );
         assert_eq!(label, "Mesh · 2 online");
         assert_eq!(color, palette.ok);
+    }
+
+    #[test]
+    fn hides_timestamp_when_changes_or_needs_you_badge_is_present() {
+        assert_eq!(SIDEBAR_WIDTH_PX, 268.0);
+
+        let mut row = sample_row("s1", Some("p1"), None);
+        assert_eq!(session_row_trailing_timestamp(&row), Some("2m"));
+
+        row.changed_files = 1;
+        assert_eq!(session_row_trailing_timestamp(&row), None);
+
+        row.changed_files = 0;
+        row.status = RowStatus::NeedsYou;
+        assert_eq!(session_row_trailing_timestamp(&row), None);
     }
 }
