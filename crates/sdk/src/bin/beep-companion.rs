@@ -1,10 +1,16 @@
 //! Standalone Beep companion CLI and stdio MCP server binary.
 
 use anyhow::{Context, Result};
-use beep_sdk::{Companion, CompanionPaths, DeviceAction, RemoteRun, StartAgent, mcp};
+use beep_sdk::{
+    Companion, CompanionEvent, CompanionPaths, DeviceAction, EventFilter, RemoteRun, StartAgent,
+    mcp::{self, LogLevel, McpOptions},
+};
 use clap::{Parser, Subcommand};
-use std::{path::PathBuf, time::Duration};
+use std::{fs, path::PathBuf, str::FromStr, time::Duration};
 use tracing_subscriber::EnvFilter;
+
+/// Embedded Agent Skill for external assistants driving `beep-companion`.
+const COMPANION_SKILL: &str = include_str!("../../skills/beep-companion/SKILL.md");
 
 /// How long one-shot CLI commands wait for an online peer after opening the mesh.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
@@ -46,7 +52,14 @@ enum Command {
     /// Forget the saved mesh membership locally.
     Leave,
     /// Run a stdio JSON-RPC MCP server connected to the Beep mesh.
-    Mcp,
+    Mcp {
+        /// Push live mesh and session events over MCP `notifications/message` after initialize.
+        #[arg(long)]
+        notify: bool,
+        /// Minimum MCP log severity for pushed notifications (implies `--notify`; default: notice).
+        #[arg(long)]
+        notify_level: Option<String>,
+    },
     /// List machines in the mesh.
     Machines,
     /// Fetch live hardware/tool status for one machine.
@@ -145,7 +158,38 @@ enum Command {
     /// List Android emulators/phones and iOS simulators on a machine.
     Devices { machine: String },
     /// Stream live JSONL mesh, project, session, and alert events until interrupted.
-    Watch,
+    Watch {
+        /// Filter events to one machine (name or endpoint id).
+        #[arg(long)]
+        machine: Option<String>,
+        /// Filter events to one session id.
+        #[arg(long)]
+        session: Option<String>,
+        /// Filter to one or more event types (repeatable, e.g. --event session_settled --event alert_waiting).
+        #[arg(long = "event")]
+        events: Vec<String>,
+    },
+    /// Wait via push updates for the next matching mesh or session event, then print it as JSON.
+    WaitEvent {
+        /// Filter events to one machine (name or endpoint id).
+        #[arg(long)]
+        machine: Option<String>,
+        /// Filter events to one session id.
+        #[arg(long)]
+        session: Option<String>,
+        /// Event types to wait for (repeatable, e.g. --event session_settled --event alert_waiting).
+        #[arg(long = "event")]
+        events: Vec<String>,
+        /// Maximum seconds to wait before timing out.
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+    },
+    /// Print or install the beep-companion Agent Skill (SKILL.md).
+    Skill {
+        /// Install SKILL.md into `<dir>/beep-companion/SKILL.md` (defaults to `~/.agents/skills`).
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        install: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -224,18 +268,73 @@ async fn main() -> Result<()> {
             }
             return Ok(());
         }
-        Command::Mcp => {
+        Command::Skill { install } => {
+            if let Some(target_dir) = install {
+                let base = if target_dir.trim().is_empty() {
+                    dirs::home_dir()
+                        .context("could not determine home directory")?
+                        .join(".agents")
+                        .join("skills")
+                } else {
+                    PathBuf::from(target_dir)
+                };
+                let dest = base.join("beep-companion").join("SKILL.md");
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent)
+                        .with_context(|| format!("failed to create {}", parent.display()))?;
+                }
+                fs::write(&dest, COMPANION_SKILL)
+                    .with_context(|| format!("failed to write {}", dest.display()))?;
+                if cli.json {
+                    print_json(&serde_json::json!({ "installed": dest }))?;
+                } else {
+                    println!("Installed beep-companion skill to {}", dest.display());
+                }
+            } else if cli.json {
+                print_json(
+                    &serde_json::json!({ "name": "beep-companion", "skill": COMPANION_SKILL }),
+                )?;
+            } else {
+                print!("{COMPANION_SKILL}");
+            }
+            return Ok(());
+        }
+        Command::Mcp {
+            notify,
+            notify_level,
+        } => {
+            let level = match (notify, notify_level.as_deref()) {
+                (_, Some(raw)) => Some(LogLevel::from_str(raw).map_err(anyhow::Error::msg)?),
+                (true, None) => Some(LogLevel::Notice),
+                (false, None) => None,
+            };
             let companion = Companion::open(&dir).await?;
             let result = tokio::select! {
-                res = mcp::serve_stdio(companion.clone()) => res,
+                res = mcp::serve_stdio_with_options(
+                    companion.clone(),
+                    McpOptions { notify_level: level },
+                ) => res,
                 _ = shutdown_signal() => Ok(()),
             };
             let _ = companion.close().await;
             return result;
         }
-        Command::Watch => {
+        Command::Watch {
+            machine,
+            session,
+            events: event_names,
+        } => {
             use std::io::{ErrorKind, Write};
+            let validated =
+                EventFilter::validate_events((!event_names.is_empty()).then_some(event_names))
+                    .map_err(anyhow::Error::msg)?;
             let companion = Companion::open(&dir).await?;
+            if machine.is_some() || session.is_some() {
+                let _ = companion.wait_online(CONNECT_WAIT).await;
+            }
+            let filter = companion
+                .resolve_event_filter(machine.as_deref(), session.as_deref(), validated)
+                .await?;
             let mut events = companion.subscribe();
             let mut out = std::io::stdout();
             let mut write_err: Option<anyhow::Error> = None;
@@ -244,6 +343,9 @@ async fn main() -> Result<()> {
                     _ = shutdown_signal() => break,
                     event = events.next() => match event {
                         Some(event) => {
+                            if !filter.matches(&event) {
+                                continue;
+                            }
                             match serde_json::to_string(&event) {
                                 Ok(line) => {
                                     if let Err(err) = writeln!(out, "{line}") {
@@ -267,6 +369,53 @@ async fn main() -> Result<()> {
             let _ = companion.close().await;
             if let Some(err) = write_err {
                 return Err(err);
+            }
+            return Ok(());
+        }
+        Command::WaitEvent {
+            machine,
+            session,
+            events: event_names,
+            timeout: timeout_secs,
+        } => {
+            if timeout_secs == 0 {
+                anyhow::bail!("--timeout must be at least 1 second");
+            }
+            let explicit_events = !event_names.is_empty();
+            let validated = EventFilter::validate_events(explicit_events.then_some(event_names))
+                .map_err(anyhow::Error::msg)?;
+            let companion = Companion::open(&dir).await?;
+            if machine.is_some() || session.is_some() {
+                let _ = companion.wait_online(CONNECT_WAIT).await;
+            }
+            let filter = companion
+                .resolve_event_filter(machine.as_deref(), session.as_deref(), validated)
+                .await?;
+            let mut events = companion.subscribe();
+            let outcome: Result<Option<CompanionEvent>> = tokio::select! {
+                _ = shutdown_signal() => Ok(None),
+                found = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+                    while let Some(event) = events.next().await {
+                        if !explicit_events
+                            && matches!(event, CompanionEvent::SessionsSnapshot { .. })
+                        {
+                            continue;
+                        }
+                        if filter.matches(&event) {
+                            return Some(event);
+                        }
+                    }
+                    None
+                }) => match found {
+                    Ok(Some(event)) => Ok(Some(event)),
+                    Ok(None) => anyhow::bail!("event stream closed before a matching event arrived"),
+                    Err(_) => anyhow::bail!("timed out after {timeout_secs}s waiting for event"),
+                },
+            };
+            drop(events);
+            let _ = companion.close().await;
+            if let Some(event) = outcome? {
+                print_json(&event)?;
             }
             return Ok(());
         }
@@ -516,7 +665,12 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                 let result = companion.device(&machine, DeviceAction::List).await?;
                 print_json(&result)?;
             }
-            Command::Join { .. } | Command::Leave | Command::Mcp | Command::Watch => unreachable!(),
+            Command::Join { .. }
+            | Command::Leave
+            | Command::Mcp { .. }
+            | Command::Watch { .. }
+            | Command::WaitEvent { .. }
+            | Command::Skill { .. } => unreachable!(),
         }
         Ok(())
     }

@@ -2,19 +2,26 @@
 
 use crate::client::Companion;
 use crate::error::CompanionError;
-use crate::types::{DeviceAction, DeviceResult, RemoteRun, StartAgent};
+use crate::types::{
+    CompanionEvent, DeviceAction, DeviceResult, EVENT_NAMES, EventFilter, RecordedEvent, RemoteRun,
+    StartAgent,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use beep_proto::node::device::{Button, DeviceId, Key};
 use futures::{StreamExt, stream::FuturesUnordered};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
-    time::Duration,
+    str::FromStr,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{broadcast, watch};
 use tokio::task::AbortHandle;
+use tokio_util::task::AbortOnDropHandle;
 
 /// Server name advertised in MCP `initialize`.
 pub const SERVER_NAME: &str = "beep-companion";
@@ -26,8 +33,284 @@ const MAX_RUNNING: usize = 8;
 const MAX_PENDING: usize = 64;
 /// Maximum line length accepted from stdin (1 MiB).
 const MAX_LINE: usize = 1024 * 1024;
-/// Default wait timeout for `wait_for_session` in seconds.
+/// Default wait timeout for `wait_for_session` and `wait_for_event` in seconds.
 const DEFAULT_WAIT_SECS: u64 = 300;
+/// Maximum number of recent push events retained in memory per MCP server.
+const MAX_EVENT_HISTORY: usize = 256;
+/// Default number of events returned by `read_events`.
+const DEFAULT_EVENTS_LIMIT: usize = 50;
+
+const RESOURCE_EVENTS: &str = "beep://events";
+const RESOURCE_MACHINES: &str = "beep://machines";
+const RESOURCE_PROJECTS: &str = "beep://projects";
+
+/// MCP logging severity levels (RFC 5424), ordered from least to most severe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    Debug,
+    Info,
+    Notice,
+    Warning,
+    Error,
+    Critical,
+    Alert,
+    Emergency,
+}
+
+impl LogLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Notice => "notice",
+            Self::Warning => "warning",
+            Self::Error => "error",
+            Self::Critical => "critical",
+            Self::Alert => "alert",
+            Self::Emergency => "emergency",
+        }
+    }
+
+    fn for_event(event: &CompanionEvent) -> Self {
+        match event {
+            CompanionEvent::AlertWaiting { .. } => Self::Warning,
+            CompanionEvent::SessionSettled { .. }
+            | CompanionEvent::MachineChanged { .. }
+            | CompanionEvent::MachineRemoved { .. } => Self::Notice,
+            CompanionEvent::SessionChanged { .. }
+            | CompanionEvent::SessionRemoved { .. }
+            | CompanionEvent::ProjectsChanged { .. }
+            | CompanionEvent::SessionsSnapshot { .. } => Self::Info,
+        }
+    }
+}
+
+impl FromStr for LogLevel {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "debug" => Ok(Self::Debug),
+            "info" => Ok(Self::Info),
+            "notice" => Ok(Self::Notice),
+            "warning" => Ok(Self::Warning),
+            "error" => Ok(Self::Error),
+            "critical" => Ok(Self::Critical),
+            "alert" => Ok(Self::Alert),
+            "emergency" => Ok(Self::Emergency),
+            other => Err(format!("unknown MCP log level {other:?}")),
+        }
+    }
+}
+
+/// Configuration for [`serve_stdio_with_options`] and [`serve_with_options`].
+#[derive(Debug, Clone, Default)]
+pub struct McpOptions {
+    /// Minimum severity to push automatically via `notifications/message` once `initialize`
+    /// completes. Leave `None` to stay silent until the client calls `logging/setLevel`.
+    pub notify_level: Option<LogLevel>,
+}
+
+struct EventState {
+    next_seq: u64,
+    history: VecDeque<RecordedEvent>,
+}
+
+struct EventHub {
+    state: Mutex<EventState>,
+    seq_tx: watch::Sender<u64>,
+    live_tx: broadcast::Sender<RecordedEvent>,
+    _pump: AbortOnDropHandle<()>,
+}
+
+impl EventHub {
+    fn start(companion: &Companion) -> Arc<Self> {
+        let (seq_tx, _) = watch::channel(0u64);
+        let (live_tx, _) = broadcast::channel(MAX_EVENT_HISTORY);
+        let state = Mutex::new(EventState {
+            next_seq: 1,
+            history: VecDeque::with_capacity(MAX_EVENT_HISTORY),
+        });
+
+        let mut stream = companion.subscribe();
+        Arc::new_cyclic(|weak: &std::sync::Weak<Self>| {
+            let weak = weak.clone();
+            let pump = AbortOnDropHandle::new(tokio::spawn(async move {
+                while let Some(event) = stream.next().await {
+                    let Some(hub) = weak.upgrade() else {
+                        break;
+                    };
+                    hub.record(event);
+                }
+            }));
+            Self {
+                state,
+                seq_tx,
+                live_tx,
+                _pump: pump,
+            }
+        })
+    }
+
+    fn record(&self, event: CompanionEvent) {
+        let ts_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let recorded = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let seq = state.next_seq;
+            state.next_seq = state.next_seq.saturating_add(1);
+            let recorded = RecordedEvent { seq, ts_ms, event };
+            if state.history.len() >= MAX_EVENT_HISTORY {
+                state.history.pop_front();
+            }
+            state.history.push_back(recorded.clone());
+            recorded
+        };
+        let _ = self.seq_tx.send(recorded.seq);
+        let _ = self.live_tx.send(recorded);
+    }
+
+    fn cursor(&self) -> u64 {
+        beep_proto::watched::read_sent(&self.seq_tx, |seq| *seq)
+    }
+
+    fn subscribe_live(&self) -> broadcast::Receiver<RecordedEvent> {
+        self.live_tx.subscribe()
+    }
+
+    fn read(
+        &self,
+        since: u64,
+        filter: &EventFilter,
+        limit: usize,
+    ) -> (u64, bool, Vec<RecordedEvent>) {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let latest = state.next_seq.saturating_sub(1);
+        let dropped = state
+            .history
+            .front()
+            .is_some_and(|first| since > 0 && first.seq > since.saturating_add(1));
+
+        let mut events = Vec::new();
+        let mut truncated = false;
+        for item in &state.history {
+            if item.seq <= since {
+                continue;
+            }
+            if filter.matches(&item.event) {
+                if events.len() >= limit {
+                    truncated = true;
+                    break;
+                }
+                events.push(item.clone());
+            }
+        }
+        let cursor = if truncated {
+            events.last().map(|item| item.seq).unwrap_or(latest)
+        } else {
+            latest
+        };
+        (cursor, dropped, events)
+    }
+
+    async fn wait(
+        &self,
+        since: Option<u64>,
+        filter: &EventFilter,
+        limit: usize,
+        wait: Duration,
+    ) -> (u64, bool, Vec<RecordedEvent>) {
+        let start_cursor = since.unwrap_or_else(|| self.cursor());
+        let mut seq_rx = self.seq_tx.subscribe();
+
+        let (cursor, _, events) = self.read(start_cursor, filter, limit);
+        if !events.is_empty() {
+            return (cursor, false, events);
+        }
+
+        match tokio::time::timeout(wait, async {
+            loop {
+                if seq_rx.changed().await.is_err() {
+                    return None;
+                }
+                let (cursor, _, events) = self.read(start_cursor, filter, limit);
+                if !events.is_empty() {
+                    return Some((cursor, false, events));
+                }
+            }
+        })
+        .await
+        {
+            Ok(Some(found)) => found,
+            Ok(None) | Err(_) => (self.cursor(), true, Vec::new()),
+        }
+    }
+}
+
+struct ClientState {
+    log_level: Option<LogLevel>,
+    notify_after_init: Option<LogLevel>,
+    subscribed_uris: HashSet<String>,
+}
+
+impl ClientState {
+    fn new(options: &McpOptions) -> Self {
+        Self {
+            log_level: None,
+            notify_after_init: options.notify_level,
+            subscribed_uris: HashSet::new(),
+        }
+    }
+
+    fn mark_initialized(&mut self) {
+        if self.log_level.is_none() {
+            self.log_level = self.notify_after_init;
+        }
+    }
+
+    fn notifications_for(&self, recorded: &RecordedEvent) -> Vec<Value> {
+        let mut out = Vec::new();
+        let level = LogLevel::for_event(&recorded.event);
+        if self.log_level.is_some_and(|min| level >= min) {
+            out.push(json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/message",
+                "params": {
+                    "level": level.as_str(),
+                    "logger": SERVER_NAME,
+                    "data": recorded,
+                }
+            }));
+        }
+        if self.subscribed_uris.contains(RESOURCE_EVENTS) {
+            out.push(resource_updated(RESOURCE_EVENTS));
+        }
+        if self.subscribed_uris.contains(RESOURCE_MACHINES)
+            && matches!(
+                recorded.event,
+                CompanionEvent::MachineChanged { .. } | CompanionEvent::MachineRemoved { .. }
+            )
+        {
+            out.push(resource_updated(RESOURCE_MACHINES));
+        }
+        if self.subscribed_uris.contains(RESOURCE_PROJECTS)
+            && matches!(recorded.event, CompanionEvent::ProjectsChanged { .. })
+        {
+            out.push(resource_updated(RESOURCE_PROJECTS));
+        }
+        out
+    }
+}
+
+fn resource_updated(uri: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/resources/updated",
+        "params": { "uri": uri }
+    })
+}
 
 enum LineRead {
     Eof,
@@ -96,9 +379,17 @@ fn id_key(id: &Value) -> String {
 
 /// Serves MCP JSON-RPC over process stdin/stdout until EOF.
 pub async fn serve_stdio(companion: Companion) -> anyhow::Result<()> {
+    serve_stdio_with_options(companion, McpOptions::default()).await
+}
+
+/// Serves MCP JSON-RPC over process stdin/stdout with custom [`McpOptions`].
+pub async fn serve_stdio_with_options(
+    companion: Companion,
+    options: McpOptions,
+) -> anyhow::Result<()> {
     let stdin = BufReader::new(tokio::io::stdin());
     let stdout = tokio::io::stdout();
-    serve(companion, stdin, stdout).await
+    serve_with_options(companion, stdin, stdout, options).await
 }
 
 struct InflightGuard(HashMap<String, Vec<AbortHandle>>);
@@ -145,11 +436,28 @@ fn valid_id(id: &Value) -> bool {
 }
 
 /// Serves MCP JSON-RPC over any async reader/writer pair (also used by tests).
-pub async fn serve<R, W>(companion: Companion, mut reader: R, mut writer: W) -> anyhow::Result<()>
+pub async fn serve<R, W>(companion: Companion, reader: R, writer: W) -> anyhow::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    serve_with_options(companion, reader, writer, McpOptions::default()).await
+}
+
+/// Serves MCP JSON-RPC over any async reader/writer pair with custom [`McpOptions`].
+pub async fn serve_with_options<R, W>(
+    companion: Companion,
+    mut reader: R,
+    mut writer: W,
+    options: McpOptions,
+) -> anyhow::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let hub = EventHub::start(&companion);
+    let mut live_rx = hub.subscribe_live();
+    let client_state = Arc::new(Mutex::new(ClientState::new(&options)));
     let mut running = FuturesUnordered::new();
     let mut inflight = InflightGuard::new();
     let mut pending = VecDeque::<(String, Value)>::new();
@@ -160,10 +468,14 @@ where
             && let Some((key, message)) = pending.pop_front()
         {
             let client = companion.clone();
+            let hub = hub.clone();
+            let state = client_state.clone();
             let id_value = message.get("id").cloned().unwrap_or(Value::Null);
-            let handle = tokio::spawn(async move { handle_message(&client, message).await });
+            let is_init = message.get("method").and_then(Value::as_str) == Some("initialize");
+            let handle =
+                tokio::spawn(async move { handle_message(&client, &hub, &state, message).await });
             inflight.insert(key.clone(), handle.abort_handle());
-            running.push(async move { (key, id_value, handle.await) });
+            running.push(async move { (key, id_value, is_init, handle.await) });
         }
 
         tokio::select! {
@@ -244,10 +556,18 @@ where
                     }
                 }
             }
-            Some((key, id_value, done)) = running.next() => {
+            Some((key, id_value, is_init, done)) = running.next() => {
                 inflight.finish(&key);
                 match done {
-                    Ok(Some(reply)) => write_line(&mut writer, &reply).await?,
+                    Ok(Some(reply)) => {
+                        write_line(&mut writer, &reply).await?;
+                        if is_init && reply.get("result").is_some() {
+                            client_state
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .mark_initialized();
+                        }
+                    }
                     Ok(None) => {}
                     Err(err) if err.is_cancelled() => {}
                     Err(err) => {
@@ -256,6 +576,19 @@ where
                     }
                 }
             }
+            live = live_rx.recv(), if open => match live {
+                Ok(recorded) => {
+                    let notes = client_state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .notifications_for(&recorded);
+                    for note in notes {
+                        write_line(&mut writer, &note).await?;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => {}
+            },
             else => return Ok(()),
         }
     }
@@ -277,7 +610,12 @@ fn failure(id: Value, code: i32, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-async fn handle_message(companion: &Companion, message: Value) -> Option<Value> {
+async fn handle_message(
+    companion: &Companion,
+    hub: &EventHub,
+    client_state: &Mutex<ClientState>,
+    message: Value,
+) -> Option<Value> {
     let method = message.get("method")?.as_str()?.to_owned();
     let id = message.get("id")?.clone();
     let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -293,16 +631,66 @@ async fn handle_message(companion: &Companion, message: Value) -> Option<Value> 
                 id,
                 json!({
                     "protocolVersion": version,
-                    "capabilities": { "tools": {} },
+                    "capabilities": {
+                        "tools": {},
+                        "logging": {},
+                        "resources": { "subscribe": true }
+                    },
                     "serverInfo": {
                         "name": SERVER_NAME,
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": "Beep mesh companion. Use list_machines and list_projects first, then start or inspect coding agent sessions, run commands, sync projects, send files, or drive mobile simulators across your paired Beep machines.",
+                    "instructions": "Beep mesh companion. Use list_machines, list_projects, and list_sessions to inspect your mesh; start, message, or stop coding agents, read transcripts, run shell commands, sync projects, send files, or drive mobile simulators. Use wait_for_event and read_events (or logging/setLevel and resources/subscribe on beep://events) to react to session_settled, alert_waiting, and machine changes across all machines.",
                 }),
             )
         }
         "ping" => success(id, json!({})),
+        "logging/setLevel" => {
+            let Some(raw) = params.get("level").and_then(Value::as_str) else {
+                return Some(failure(id, -32602, "missing logging level"));
+            };
+            let level = match LogLevel::from_str(raw) {
+                Ok(level) => level,
+                Err(err) => return Some(failure(id, -32602, &err)),
+            };
+            client_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .log_level = Some(level);
+            success(id, json!({}))
+        }
+        "resources/list" => success(id, json!({ "resources": resource_catalog() })),
+        "resources/read" => {
+            let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                return Some(failure(id, -32602, "missing resource uri"));
+            };
+            read_resource(companion, hub, id, uri)
+        }
+        "resources/subscribe" => {
+            let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                return Some(failure(id, -32602, "missing resource uri"));
+            };
+            if !is_known_resource(uri) {
+                return Some(failure(id, -32002, &format!("unknown resource {uri:?}")));
+            }
+            client_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .subscribed_uris
+                .insert(uri.to_owned());
+            success(id, json!({}))
+        }
+        "resources/unsubscribe" => {
+            let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                return Some(failure(id, -32602, "missing resource uri"));
+            };
+            client_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .subscribed_uris
+                .remove(uri);
+            success(id, json!({}))
+        }
         "tools/list" => success(id, json!({ "tools": tool_catalog() })),
         "tools/call" => {
             let Some(name) = params.get("name").and_then(Value::as_str) else {
@@ -313,10 +701,78 @@ async fn handle_message(companion: &Companion, message: Value) -> Option<Value> 
                 Some(value @ Value::Object(_)) => value.clone(),
                 Some(_) => return Some(failure(id, -32602, "arguments must be an object")),
             };
-            success(id, call_tool(companion, name, args).await)
+            success(id, call_tool(companion, hub, name, args).await)
         }
         _ => failure(id, -32601, &format!("unknown method {method:?}")),
     })
+}
+
+fn is_known_resource(uri: &str) -> bool {
+    matches!(uri, RESOURCE_EVENTS | RESOURCE_MACHINES | RESOURCE_PROJECTS)
+}
+
+fn resource_catalog() -> Vec<Value> {
+    vec![
+        json!({
+            "uri": RESOURCE_EVENTS,
+            "name": "Mesh Events",
+            "description": "Recent push events across paired Beep machines (machines, projects, sessions, settled turns, and questions).",
+            "mimeType": "application/json",
+        }),
+        json!({
+            "uri": RESOURCE_MACHINES,
+            "name": "Mesh Machines",
+            "description": "All devices paired in the Beep mesh with online status and hosting capability.",
+            "mimeType": "application/json",
+        }),
+        json!({
+            "uri": RESOURCE_PROJECTS,
+            "name": "Mesh Projects",
+            "description": "Projects registered in the Beep mesh and their checkouts per machine.",
+            "mimeType": "application/json",
+        }),
+    ]
+}
+
+fn read_resource(companion: &Companion, hub: &EventHub, id: Value, uri: &str) -> Value {
+    let body = match uri {
+        RESOURCE_EVENTS => {
+            let (cursor, dropped, events) = hub.read(0, &EventFilter::default(), MAX_EVENT_HISTORY);
+            serde_json::to_string_pretty(&json!({
+                "cursor": cursor,
+                "dropped": dropped,
+                "events": events,
+            }))
+        }
+        RESOURCE_MACHINES => serde_json::to_string_pretty(&companion.machines()),
+        RESOURCE_PROJECTS => serde_json::to_string_pretty(&companion.projects()),
+        _ => return failure(id, -32002, &format!("unknown resource {uri:?}")),
+    };
+    match body {
+        Ok(text) => success(
+            id,
+            json!({
+                "contents": [{
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": text,
+                }]
+            }),
+        ),
+        Err(err) => failure(id, -32603, &format!("serialization error: {err}")),
+    }
+}
+
+async fn resolve_event_filter(
+    companion: &Companion,
+    machine: Option<String>,
+    session: Option<String>,
+    events: Option<Vec<String>>,
+) -> Result<EventFilter, Value> {
+    companion
+        .resolve_event_filter(machine.as_deref(), session.as_deref(), events)
+        .await
+        .map_err(err_result)
 }
 
 fn text_result(text: String, is_error: bool) -> Value {
@@ -342,7 +798,7 @@ fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, Value> {
         .map_err(|err| text_result(format!("invalid arguments: {err}"), true))
 }
 
-async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
+async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Value) -> Value {
     match name {
         "list_machines" => {
             #[derive(Deserialize)]
@@ -571,6 +1027,91 @@ async fn call_tool(companion: &Companion, name: &str, args: Value) -> Value {
                 Ok(summary) => json_result(&summary),
                 Err(err) => err_result(err),
             }
+        }
+        "read_events" => {
+            #[derive(Deserialize, Default)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                since: Option<u64>,
+                machine: Option<String>,
+                session: Option<String>,
+                events: Option<Vec<String>>,
+                limit: Option<usize>,
+            }
+            let Args {
+                since,
+                machine,
+                session,
+                events,
+                limit,
+            } = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            let limit = match limit {
+                Some(0) => {
+                    return text_result("invalid arguments: limit must be at least 1".into(), true);
+                }
+                Some(n) => n.min(MAX_EVENT_HISTORY),
+                None => DEFAULT_EVENTS_LIMIT,
+            };
+            let filter = match resolve_event_filter(companion, machine, session, events).await {
+                Ok(filter) => filter,
+                Err(reply) => return reply,
+            };
+            let (cursor, dropped, items) = hub.read(since.unwrap_or(0), &filter, limit);
+            json_result(&json!({
+                "cursor": cursor,
+                "dropped": dropped,
+                "events": items,
+            }))
+        }
+        "wait_for_event" => {
+            #[derive(Deserialize, Default)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                since: Option<u64>,
+                machine: Option<String>,
+                session: Option<String>,
+                events: Option<Vec<String>>,
+                limit: Option<usize>,
+                timeout_secs: Option<u64>,
+            }
+            let Args {
+                since,
+                machine,
+                session,
+                events,
+                limit,
+                timeout_secs,
+            } = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            if timeout_secs == Some(0) {
+                return text_result(
+                    "invalid arguments: timeout_secs must be at least 1".into(),
+                    true,
+                );
+            }
+            let limit = match limit {
+                Some(0) => {
+                    return text_result("invalid arguments: limit must be at least 1".into(), true);
+                }
+                Some(n) => n.min(MAX_EVENT_HISTORY),
+                None => DEFAULT_EVENTS_LIMIT,
+            };
+            let filter = match resolve_event_filter(companion, machine, session, events).await {
+                Ok(filter) => filter,
+                Err(reply) => return reply,
+            };
+            let wait = Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS));
+            let (cursor, timed_out, items) = hub.wait(since, &filter, limit, wait).await;
+            json_result(&json!({
+                "cursor": cursor,
+                "timed_out": timed_out,
+                "events": items,
+            }))
         }
         "read_session_transcript" => {
             #[derive(Deserialize)]
@@ -1228,7 +1769,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "stop_agent",
-            "Stop a coding agent session started by this companion, or cancel its current turn.",
+            "Stop a coding agent session on a machine, or cancel its current turn.",
             json!({
                 "type": "object",
                 "required": ["machine", "session"],
@@ -1250,6 +1791,45 @@ pub fn tool_catalog() -> Vec<Value> {
                 "properties": {
                     "machine": { "type": "string" },
                     "session": { "type": "string" },
+                    "timeout_secs": { "type": "integer", "minimum": 1 }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "read_events",
+            "Read buffered push events from the Beep mesh (non-blocking) and return the latest event cursor.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "since": { "type": "integer", "minimum": 0, "description": "Return events with seq greater than this cursor" },
+                    "machine": { "type": "string", "description": "Optional machine name or endpoint id filter" },
+                    "session": { "type": "string", "description": "Optional session id filter" },
+                    "events": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": EVENT_NAMES },
+                        "description": "Optional list of event types to include"
+                    },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_EVENT_HISTORY }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "wait_for_event",
+            "Wait via push updates across one or all machines until a matching mesh or session event arrives (e.g. session_settled or alert_waiting).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "since": { "type": "integer", "minimum": 0, "description": "Cursor from a previous read_events or wait_for_event call; omit to wait from now" },
+                    "machine": { "type": "string", "description": "Optional machine name or endpoint id filter" },
+                    "session": { "type": "string", "description": "Optional session id filter" },
+                    "events": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": EVENT_NAMES },
+                        "description": "Optional list of event types to wait for (e.g. [\"session_settled\", \"alert_waiting\"])"
+                    },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_EVENT_HISTORY },
                     "timeout_secs": { "type": "integer", "minimum": 1 }
                 },
                 "additionalProperties": false

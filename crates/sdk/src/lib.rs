@@ -16,7 +16,7 @@ pub use client::Companion;
 pub use error::{CompanionError, Result};
 pub use events::EventStream;
 pub use types::{
-    AgentView, CompanionEvent, CompanionPaths, DeviceAction, DeviceResult, MachineDetail,
-    MachineInfo, ProjectCheckout, ProjectInfo, RemoteRun, SessionSummary, StartAgent,
-    TranscriptEntry, TranscriptPage,
+    AgentView, CompanionEvent, CompanionPaths, DeviceAction, DeviceResult, EVENT_NAMES,
+    EventFilter, MachineDetail, MachineInfo, ProjectCheckout, ProjectInfo, RecordedEvent,
+    RemoteRun, SessionSummary, StartAgent, TranscriptEntry, TranscriptPage,
 };

@@ -1231,7 +1231,7 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
             .is_err()
     );
 
-    // Companion can inspect a visible user session, but CANNOT stop it.
+    // Companion can inspect, message, and stop a visible user-started session.
     let user_status_req = Request {
         session: SessionId::from("companion"),
         tool: Tool::AgentStatus,
@@ -1245,28 +1245,44 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
         panic!("expected Reply::Done");
     };
     assert!(!failed, "{text}");
+
+    let user_send_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::SendToAgent,
+        args: json!({ "id": user_link, "text": "check status" }).to_string(),
+        approved: Default::default(),
+    };
+    let Reply::Done { text, failed } = serve_peer(&node.agents, comp_id, &user_send_req)
+        .await
+        .expect("companion messages user session")
+    else {
+        panic!("expected Reply::Done");
+    };
+    assert!(!failed, "{text}");
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        watched::wait_for(&mut user_live, |live| {
+            live.info.turns == 2 && live.info.state.status == Status::Idle
+        }),
+    )
+    .await
+    .expect("user session finishes companion turn")
+    .expect("user live open");
+
     let user_stop_req = Request {
         session: SessionId::from("companion"),
         tool: Tool::StopAgent,
         args: json!({ "id": user_link }).to_string(),
         approved: Default::default(),
     };
-    let err = serve_peer(&node.agents, comp_id, &user_stop_req)
+    let Reply::Done { text, failed } = serve_peer(&node.agents, comp_id, &user_stop_req)
         .await
-        .expect_err("companion cannot stop user session");
-    assert!(err.contains("only stop sessions they started"), "{err}");
-
-    // Companion cannot message a user-started session either.
-    let user_send_req = Request {
-        session: SessionId::from("companion"),
-        tool: Tool::SendToAgent,
-        args: json!({ "id": user_link, "text": "spoofed" }).to_string(),
-        approved: Default::default(),
+        .expect("companion stops user session")
+    else {
+        panic!("expected Reply::Done");
     };
-    let err = serve_peer(&node.agents, comp_id, &user_send_req)
-        .await
-        .expect_err("companion cannot message user session");
-    assert!(err.contains("only message sessions they started"), "{err}");
+    assert!(!failed, "{text}");
+    assert_eq!(user_session.info().state.status, Status::Ended);
 
     // Companion cannot bypass standalone with standalone: false or empty prompt.
     let non_standalone = Request {

@@ -544,3 +544,301 @@ async fn companion_mcp_server_handles_initialize_list_and_tool_calls() {
         .expect("mcp server clean exit");
     companion.close().await.expect("close companion");
 }
+
+#[tokio::test]
+async fn companion_mcp_events_notifications_and_resources() {
+    use beep_sdk::{EventFilter, RecordedEvent, SessionId, SessionStatus, SessionSummary};
+
+    // RecordedEvent flattens CompanionEvent::SessionSettled cleanly and EventFilter matches it.
+    let sample_id = SecretKey::generate().public();
+    let settled = CompanionEvent::SessionSettled {
+        session: SessionSummary {
+            machine_id: sample_id,
+            machine_name: "gpu-box".into(),
+            id: SessionId::from("s-42"),
+            agent: "codex".into(),
+            title: "Build".into(),
+            cwd: "/srv/project".into(),
+            status: SessionStatus::Idle,
+            subagents: 0,
+            doing: None,
+            error: None,
+            question: None,
+            model: None,
+            started_at: 1,
+            last_activity: 2,
+        },
+    };
+    let recorded = RecordedEvent {
+        seq: 7,
+        ts_ms: 12345,
+        event: settled.clone(),
+    };
+    let encoded = serde_json::to_value(&recorded).expect("serialize RecordedEvent");
+    assert_eq!(encoded["seq"], 7);
+    assert_eq!(encoded["event"], "session_settled");
+    assert_eq!(encoded["session"]["id"], "s-42");
+
+    let filter = EventFilter {
+        machine_id: Some(sample_id),
+        machine_name: Some("gpu-box".into()),
+        session_ids: vec!["s-42".into()],
+        events: EventFilter::validate_events(Some(vec!["session_settled".into()])).unwrap(),
+    };
+    assert!(filter.matches(&settled));
+    assert!(EventFilter::validate_events(Some(vec!["bogus_event".into()])).is_err());
+
+    let harness = start_mesh_and_node().await;
+    let ticket = harness
+        .desktop_mesh
+        .invite_companion(Duration::from_secs(300))
+        .await
+        .expect("companion ticket");
+    let comp_dir = TempDir::new().expect("companion dir");
+    let companion = Companion::join(comp_dir.path(), &ticket.encode_string(), "mcp-events")
+        .await
+        .expect("companion joins");
+
+    wait_until(companion.mesh(), |mesh| {
+        mesh.code_hosts()
+            .iter()
+            .any(|host| host.device.id == harness.node_id && host.online)
+    })
+    .await;
+
+    let (mut client_tx, server_rx) = tokio::io::duplex(64 * 1024);
+    let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn({
+        let companion = companion.clone();
+        async move { mcp::serve(companion, BufReader::new(server_rx), server_tx).await }
+    });
+    let mut lines = BufReader::new(client_rx).lines();
+
+    async fn send_json(tx: &mut tokio::io::DuplexStream, req: Value) {
+        let mut bytes = serde_json::to_vec(&req).expect("serialize request");
+        bytes.push(b'\n');
+        tx.write_all(&bytes).await.expect("write request");
+        tx.flush().await.expect("flush request");
+    }
+
+    async fn next_json(lines: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>) -> Value {
+        let line = timeout(LIMIT, lines.next_line())
+            .await
+            .expect("mcp line in time")
+            .expect("read line")
+            .expect("non-eof line");
+        serde_json::from_str(&line).expect("valid json-rpc")
+    }
+
+    async fn call_id(
+        tx: &mut tokio::io::DuplexStream,
+        lines: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+        id: u64,
+        req: Value,
+    ) -> (Value, Vec<Value>) {
+        send_json(tx, req).await;
+        let mut notes = Vec::new();
+        loop {
+            let msg = next_json(lines).await;
+            if msg.get("id") == Some(&json!(id)) {
+                return (msg, notes);
+            }
+            notes.push(msg);
+        }
+    }
+
+    // Initialize advertises logging and subscribable resources.
+    let (init, notes) = call_id(
+        &mut client_tx,
+        &mut lines,
+        1,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        }),
+    )
+    .await;
+    assert!(notes.is_empty());
+    assert!(init["result"]["capabilities"]["logging"].is_object());
+    assert_eq!(
+        init["result"]["capabilities"]["resources"]["subscribe"],
+        true
+    );
+
+    // List and read resources.
+    let (res_list, _) = call_id(
+        &mut client_tx,
+        &mut lines,
+        2,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/list" }),
+    )
+    .await;
+    let uris: Vec<&str> = res_list["result"]["resources"]
+        .as_array()
+        .expect("resources array")
+        .iter()
+        .filter_map(|item| item["uri"].as_str())
+        .collect();
+    assert!(uris.contains(&"beep://events"));
+    assert!(uris.contains(&"beep://machines"));
+    assert!(uris.contains(&"beep://projects"));
+
+    let (read_machines, _) = call_id(
+        &mut client_tx,
+        &mut lines,
+        3,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "resources/read",
+            "params": { "uri": "beep://machines" }
+        }),
+    )
+    .await;
+    let machines_text = read_machines["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("machines text");
+    assert!(machines_text.contains("build-box"));
+
+    // Enable MCP logging notifications and subscribe to beep://events and beep://projects.
+    let (set_lvl, _) = call_id(
+        &mut client_tx,
+        &mut lines,
+        4,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "logging/setLevel",
+            "params": { "level": "info" }
+        }),
+    )
+    .await;
+    assert!(set_lvl["result"].is_object());
+
+    let (sub_ev, _) = call_id(
+        &mut client_tx,
+        &mut lines,
+        5,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "resources/subscribe",
+            "params": { "uri": "beep://events" }
+        }),
+    )
+    .await;
+    assert!(sub_ev["result"].is_object());
+
+    let (sub_proj, _) = call_id(
+        &mut client_tx,
+        &mut lines,
+        6,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "resources/subscribe",
+            "params": { "uri": "beep://projects" }
+        }),
+    )
+    .await;
+    assert!(sub_proj["result"].is_object());
+
+    // Capture current event cursor via read_events, then start wait_for_event for projects_changed.
+    let (read_ev, _) = call_id(
+        &mut client_tx,
+        &mut lines,
+        7,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": "read_events", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(read_ev["result"]["isError"], false);
+    let read_body: Value =
+        serde_json::from_str(read_ev["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let cursor = read_body["cursor"].as_u64().expect("cursor u64");
+
+    // Send wait_for_event before triggering a project update on the desktop mesh.
+    send_json(
+        &mut client_tx,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "wait_for_event",
+                "arguments": {
+                    "since": cursor,
+                    "events": ["projects_changed"],
+                    "timeout_secs": 20
+                }
+            }
+        }),
+    )
+    .await;
+
+    let project = ProjectRecord {
+        url: "https://example.test/org/live".to_owned(),
+        display_name: Some("Live".to_owned()),
+        harnesses: None,
+        ..ProjectRecord::default()
+    };
+    harness
+        .desktop_mesh
+        .set(
+            Key::Project("org/live".to_owned()),
+            Some(project.to_bytes().expect("encode project")),
+        )
+        .await
+        .expect("save project");
+
+    // Expect wait_for_event reply plus pushed notifications/message and resources/updated notices.
+    let mut saw_wait_reply = false;
+    let mut saw_log_note = false;
+    let mut saw_events_uri = false;
+    let mut saw_projects_uri = false;
+    timeout(LIMIT, async {
+        while !(saw_wait_reply && saw_log_note && saw_events_uri && saw_projects_uri) {
+            let msg = next_json(&mut lines).await;
+            if msg.get("id") == Some(&json!(8)) {
+                assert_eq!(msg["result"]["isError"], false);
+                let body: Value =
+                    serde_json::from_str(msg["result"]["content"][0]["text"].as_str().unwrap())
+                        .unwrap();
+                assert_eq!(body["timed_out"], false);
+                assert!(
+                    body["events"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|ev| ev["event"] == "projects_changed")
+                );
+                saw_wait_reply = true;
+            } else if msg.get("method") == Some(&json!("notifications/message"))
+                && msg["params"]["data"]["event"] == "projects_changed"
+            {
+                saw_log_note = true;
+            } else if msg.get("method") == Some(&json!("notifications/resources/updated")) {
+                match msg["params"]["uri"].as_str() {
+                    Some("beep://events") => saw_events_uri = true,
+                    Some("beep://projects") => saw_projects_uri = true,
+                    _ => {}
+                }
+            }
+        }
+    })
+    .await
+    .expect("received wait_for_event reply and push notifications");
+
+    drop(client_tx);
+    server
+        .await
+        .expect("mcp server task joined")
+        .expect("mcp server clean exit");
+    companion.close().await.expect("close companion");
+}

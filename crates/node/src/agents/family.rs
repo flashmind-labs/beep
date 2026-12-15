@@ -123,9 +123,9 @@ impl Family {
         child.order(Command::Steer(text.into())).await
     }
 
-    /// Hands `text`, from the paired companion that started `session`, tagged as a
-    /// peer message so Beep tags are neutralized and permission/form prompts are
-    /// never answered by companions.
+    /// Hands `text`, from a paired companion, tagged as a peer message so Beep
+    /// tags are neutralized and permission/form prompts are never answered by
+    /// companions.
     pub(crate) async fn tell_companion(
         session: &Session,
         peer: iroh::EndpointId,

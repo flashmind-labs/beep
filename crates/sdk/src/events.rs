@@ -408,6 +408,19 @@ async fn follow_once(
             {
                 return Ok(());
             }
+
+            let became_settled = matches!(session.status, Status::Idle | Status::Ended)
+                && prior.is_none_or(|old| matches!(old.status, Status::Starting | Status::Working));
+            if became_settled
+                && tx
+                    .send(CompanionEvent::SessionSettled {
+                        session: session.clone(),
+                    })
+                    .await
+                    .is_err()
+            {
+                return Ok(());
+            }
         }
 
         for id in previous.keys() {

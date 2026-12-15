@@ -270,6 +270,18 @@ impl DeviceResult {
     }
 }
 
+/// Known `CompanionEvent` wire tag names accepted by event filters.
+pub const EVENT_NAMES: &[&str] = &[
+    "machine_changed",
+    "machine_removed",
+    "projects_changed",
+    "sessions_snapshot",
+    "session_changed",
+    "session_settled",
+    "session_removed",
+    "alert_waiting",
+];
+
 /// Push events emitted by [`crate::Companion::subscribe`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -291,6 +303,9 @@ pub enum CompanionEvent {
     SessionChanged {
         session: SessionSummary,
     },
+    SessionSettled {
+        session: SessionSummary,
+    },
     SessionRemoved {
         machine_id: EndpointId,
         session_id: SessionId,
@@ -298,6 +313,131 @@ pub enum CompanionEvent {
     AlertWaiting {
         session: SessionSummary,
     },
+}
+
+impl CompanionEvent {
+    /// Returns the wire tag name matching `#[serde(tag = "event", rename_all = "snake_case")]`.
+    pub fn event_name(&self) -> &'static str {
+        match self {
+            Self::MachineChanged { .. } => "machine_changed",
+            Self::MachineRemoved { .. } => "machine_removed",
+            Self::ProjectsChanged { .. } => "projects_changed",
+            Self::SessionsSnapshot { .. } => "sessions_snapshot",
+            Self::SessionChanged { .. } => "session_changed",
+            Self::SessionSettled { .. } => "session_settled",
+            Self::SessionRemoved { .. } => "session_removed",
+            Self::AlertWaiting { .. } => "alert_waiting",
+        }
+    }
+
+    /// Returns the `(machine_id, machine_name)` associated with this event, if any.
+    pub fn machine_ref(&self) -> (Option<EndpointId>, Option<&str>) {
+        match self {
+            Self::MachineChanged { machine } => (Some(machine.id), Some(machine.name.as_str())),
+            Self::MachineRemoved { machine_id } => (Some(*machine_id), None),
+            Self::ProjectsChanged { .. } => (None, None),
+            Self::SessionsSnapshot {
+                machine_id,
+                machine_name,
+                ..
+            } => (Some(*machine_id), Some(machine_name.as_str())),
+            Self::SessionChanged { session }
+            | Self::SessionSettled { session }
+            | Self::AlertWaiting { session } => (
+                Some(session.machine_id),
+                Some(session.machine_name.as_str()),
+            ),
+            Self::SessionRemoved { machine_id, .. } => (Some(*machine_id), None),
+        }
+    }
+}
+
+/// Sequenced event stored by the MCP event log and returned by `read_events` / `wait_for_event`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordedEvent {
+    pub seq: u64,
+    pub ts_ms: u64,
+    #[serde(flatten)]
+    pub event: CompanionEvent,
+}
+
+/// Filter criteria for selecting companion events.
+#[derive(Debug, Clone, Default)]
+pub struct EventFilter {
+    pub machine_id: Option<EndpointId>,
+    pub machine_name: Option<String>,
+    pub session_ids: Vec<String>,
+    pub events: Option<Vec<String>>,
+}
+
+impl EventFilter {
+    /// Validates and normalizes a list of event tag names.
+    pub fn validate_events(raw: Option<Vec<String>>) -> Result<Option<Vec<String>>, String> {
+        let Some(names) = raw else {
+            return Ok(None);
+        };
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let mut normalized = Vec::with_capacity(names.len());
+        for name in names {
+            let trimmed = name.trim().to_ascii_lowercase();
+            if !EVENT_NAMES.contains(&trimmed.as_str()) {
+                return Err(format!(
+                    "unknown event type {name:?} (expected one of: {})",
+                    EVENT_NAMES.join(", ")
+                ));
+            }
+            if !normalized.contains(&trimmed) {
+                normalized.push(trimmed);
+            }
+        }
+        Ok(Some(normalized))
+    }
+
+    /// Returns whether `event` matches every active predicate in this filter.
+    pub fn matches(&self, event: &CompanionEvent) -> bool {
+        if let Some(allowed) = &self.events
+            && !allowed.iter().any(|name| name == event.event_name())
+        {
+            return false;
+        }
+
+        if self.machine_id.is_some() || self.machine_name.is_some() {
+            let (ev_id, ev_name) = event.machine_ref();
+            let id_match = self
+                .machine_id
+                .is_some_and(|wanted| ev_id.is_some_and(|got| got == wanted));
+            let name_match = self
+                .machine_name
+                .as_deref()
+                .is_some_and(|wanted| ev_name.is_some_and(|got| got.eq_ignore_ascii_case(wanted)));
+            if !id_match && !name_match {
+                return false;
+            }
+        }
+
+        if !self.session_ids.is_empty() {
+            let matches_id = |id: &str| self.session_ids.iter().any(|wanted| wanted == id);
+            let matched = match event {
+                CompanionEvent::SessionChanged { session }
+                | CompanionEvent::SessionSettled { session }
+                | CompanionEvent::AlertWaiting { session } => matches_id(session.id.as_ref()),
+                CompanionEvent::SessionRemoved { session_id, .. } => {
+                    matches_id(session_id.as_ref())
+                }
+                CompanionEvent::SessionsSnapshot { sessions, .. } => sessions
+                    .iter()
+                    .any(|session| matches_id(session.id.as_ref())),
+                _ => false,
+            };
+            if !matched {
+                return false;
+            }
+        }
+
+        true
+    }
 }
 
 /// Paths for a companion's persistent identity and mesh state.

@@ -811,9 +811,6 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
             if is_companion {
                 let session = find_companion_session(agents, peer, &call.id)
                     .ok_or_else(|| format!("There is no session {} here.", call.id))?;
-                if agents.sessions.companion_owner(&session.id) != Some(peer) {
-                    return Err("Companions can only message sessions they started.".to_owned());
-                }
                 let name = agents
                     .links
                     .mesh()
@@ -832,14 +829,8 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
         Tool::AgentStatus | Tool::StopAgent => {
             let call: PeerCall = parse(&request.args)?;
             let child = if is_companion {
-                let session = find_companion_session(agents, peer, &call.id)
-                    .ok_or_else(|| format!("There is no session {} here.", call.id))?;
-                if request.tool == Tool::StopAgent
-                    && agents.sessions.companion_owner(&session.id) != Some(peer)
-                {
-                    return Err("Companions can only stop sessions they started.".to_owned());
-                }
-                session
+                find_companion_session(agents, peer, &call.id)
+                    .ok_or_else(|| format!("There is no session {} here.", call.id))?
             } else {
                 agents.sessions.child_of(&who, &call.id)?
             };

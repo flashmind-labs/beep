@@ -4,9 +4,9 @@ use crate::error::{CompanionError, Result};
 use crate::events::{EventStream, READ_TIMEOUT, open_agents_watch};
 use crate::identity::{self, BlobGrants, Runtime};
 use crate::types::{
-    AgentView, CompanionPaths, DeviceAction, DeviceResult, MachineDetail, MachineInfo, ProjectInfo,
-    RemoteRun, SessionSummary, StartAgent, TranscriptEntry, TranscriptPage, code_hosts_of,
-    machines_of, projects_of,
+    AgentView, CompanionPaths, DeviceAction, DeviceResult, EventFilter, MachineDetail, MachineInfo,
+    ProjectInfo, RemoteRun, SessionSummary, StartAgent, TranscriptEntry, TranscriptPage,
+    code_hosts_of, machines_of, projects_of,
 };
 use anyhow::Context;
 use beep_mesh::{DEADLINE as MESH_DEADLINE, Mesh, PeerClient};
@@ -1128,6 +1128,73 @@ impl Companion {
     /// Subscribes to live push events for machines, projects, sessions, and waiting alerts.
     pub fn subscribe(&self) -> EventStream {
         crate::events::subscribe(self.inner.mesh.clone(), self.inner.cancel.clone())
+    }
+
+    /// Resolves optional machine, session, and event-name filters into an [`EventFilter`].
+    pub async fn resolve_event_filter(
+        &self,
+        machine: Option<&str>,
+        session: Option<&str>,
+        events: Option<Vec<String>>,
+    ) -> Result<EventFilter> {
+        let events =
+            EventFilter::validate_events(events).map_err(CompanionError::InvalidArgument)?;
+
+        let (raw_session, inferred_machine) = match session.map(str::trim) {
+            Some("") => {
+                return Err(CompanionError::InvalidArgument(
+                    "session cannot be empty".into(),
+                ));
+            }
+            Some(raw) => match raw.rsplit_once('@') {
+                Some((id, host)) if !id.is_empty() && !host.is_empty() => {
+                    (Some(id.to_owned()), Some(host.to_owned()))
+                }
+                _ => (Some(raw.to_owned()), None),
+            },
+            None => (None, None),
+        };
+
+        let machine_arg = machine
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or(inferred_machine);
+
+        let (machine_id, machine_name, online_machine) = if let Some(ref wanted) = machine_arg {
+            match self.resolve_machine(wanted) {
+                Ok(host) => (
+                    Some(host.id),
+                    Some(host.name.clone()),
+                    host.online.then_some(host.name),
+                ),
+                Err(err) => match wanted.parse::<EndpointId>() {
+                    Ok(id) => (Some(id), None, None),
+                    Err(_) => return Err(err),
+                },
+            }
+        } else {
+            (None, None, None)
+        };
+
+        let mut session_ids = Vec::new();
+        if let Some(raw) = raw_session {
+            session_ids.push(raw.clone());
+            if let Some(host_name) = online_machine.as_deref()
+                && let Ok(view) = self.agent_status(host_name, &raw).await
+                && !view.key.is_empty()
+                && !session_ids.iter().any(|existing| existing == &view.key)
+            {
+                session_ids.push(view.key);
+            }
+        }
+
+        Ok(EventFilter {
+            machine_id,
+            machine_name,
+            session_ids,
+            events,
+        })
     }
 
     async fn device_call(
