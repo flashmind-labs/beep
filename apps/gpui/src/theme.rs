@@ -134,6 +134,19 @@ impl BeepPalette {
     }
 }
 
+/// Picks the preferred font when installed, else a clean OS fallback so GPUI never logs missing-font warnings.
+fn resolve_installed_font(preferred: &str, fallbacks: &[&str], installed: &[String]) -> String {
+    if installed.iter().any(|name| name == preferred) {
+        return preferred.to_owned();
+    }
+    for candidate in fallbacks {
+        if installed.iter().any(|name| name == candidate) {
+            return (*candidate).to_owned();
+        }
+    }
+    fallbacks.first().copied().unwrap_or(preferred).to_owned()
+}
+
 /// Applies the Calm + Diri neutral palette, fonts, and radii to `gpui_kit::component::Theme`.
 pub fn apply_beep_theme(dark: bool, cx: &mut App) {
     let palette = BeepPalette::for_mode(dark);
@@ -143,14 +156,32 @@ pub fn apply_beep_theme(dark: bool, cx: &mut App) {
         ThemeMode::Light
     };
 
+    let installed = cx.text_system().all_font_names();
+    #[cfg(target_os = "macos")]
+    let sans_fallbacks: &[&str] = &[".SystemUIFont", "SF Pro Text", "Helvetica Neue"];
+    #[cfg(target_os = "windows")]
+    let sans_fallbacks: &[&str] = &["Segoe UI", "Arial"];
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let sans_fallbacks: &[&str] = &["Noto Sans", "DejaVu Sans", "Liberation Sans"];
+
+    #[cfg(target_os = "macos")]
+    let mono_fallbacks: &[&str] = &["SF Mono", "Menlo", "Monaco"];
+    #[cfg(target_os = "windows")]
+    let mono_fallbacks: &[&str] = &["Cascadia Mono", "Consolas"];
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mono_fallbacks: &[&str] = &["JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono"];
+
+    let sans_family = resolve_installed_font(FONT_SANS, sans_fallbacks, &installed);
+    let mono_family = resolve_installed_font(FONT_MONO, mono_fallbacks, &installed);
+
     // Switch mode first so `Theme::change` loads base mode defaults before our
     // neutral palette overrides are applied in a separate `Theme::update`.
     Theme::change(mode, None, cx);
 
     Theme::update(cx, |theme| {
-        theme.font_family = SharedString::from(FONT_SANS);
+        theme.font_family = SharedString::from(sans_family);
         theme.font_size = px(14.0);
-        theme.mono_font_family = SharedString::from(FONT_MONO);
+        theme.mono_font_family = SharedString::from(mono_family);
         theme.mono_font_size = px(12.5);
         theme.radius = px(RADIUS_SM);
         theme.radius_lg = px(RADIUS_LG);

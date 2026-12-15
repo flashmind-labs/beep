@@ -9,6 +9,7 @@ description = "Native GPUI desktop app for Beep"
 
 [features]
 default = []
+driver = ["gpui-kit/driver"]
 ghostty = ["dep:ghostty-vt"]
 test-support = ["gpui-kit/test-support"]
 

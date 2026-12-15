@@ -7,7 +7,7 @@ server_config := ".dev/android-server.toml"
 
 # Run the native GPUI desktop app (`just gpui-run apart` uses dev data dir, `just gpui-run preview` uses offline preview data)
 gpui-run mode="shared":
-    cargo run -p beep-gpui -- {{ if mode == "apart" { "--apart" } else if mode == "preview" { "--preview" } else { "" } }}
+    cargo run -p beep-gpui -- {{ if os() == "macos" { "-ApplePersistenceIgnoreState YES -NSQuitAlwaysKeepsWindows NO" } else { "" } }} {{ if mode == "apart" { "--apart" } else if mode == "preview" { "--preview" } else { "" } }}
 
 # Run the native GPUI headless benchmark
 gpui-bench:
@@ -33,11 +33,11 @@ build-server:
 
 # Run the native GPUI desktop app from source (`just run apart` uses dev data, `just run preview` uses offline preview data)
 run mode="shared":
-    cargo run -p beep-gpui -- {{ if mode == "apart" { "--apart" } else if mode == "preview" { "--preview" } else { "" } }}
+    cargo run -p beep-gpui -- {{ if os() == "macos" { "-ApplePersistenceIgnoreState YES -NSQuitAlwaysKeepsWindows NO" } else { "" } }} {{ if mode == "apart" { "--apart" } else if mode == "preview" { "--preview" } else { "" } }}
 
 # Run the native GPUI desktop app as an optimized release build keeping symbols and line numbers for profiling
 run-release mode="shared":
-    CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo run -p beep-gpui --release -- {{ if mode == "apart" { "--apart" } else if mode == "preview" { "--preview" } else { "" } }}
+    CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo run -p beep-gpui --release -- {{ if os() == "macos" { "-ApplePersistenceIgnoreState YES -NSQuitAlwaysKeepsWindows NO" } else { "" } }} {{ if mode == "apart" { "--apart" } else if mode == "preview" { "--preview" } else { "" } }}
 
 # Build the macOS desktop app bundle and DMG
 desktop-build:
