@@ -560,6 +560,7 @@ async fn companion_mcp_events_notifications_and_resources() {
             title: "Build".into(),
             cwd: "/srv/project".into(),
             status: SessionStatus::Idle,
+            turns: 1,
             subagents: 0,
             doing: None,
             error: None,
@@ -811,6 +812,7 @@ async fn companion_mcp_events_notifications_and_resources() {
                     serde_json::from_str(msg["result"]["content"][0]["text"].as_str().unwrap())
                         .unwrap();
                 assert_eq!(body["timed_out"], false);
+                assert_eq!(body["dropped"], false);
                 assert!(
                     body["events"]
                         .as_array()
@@ -834,6 +836,24 @@ async fn companion_mcp_events_notifications_and_resources() {
     })
     .await
     .expect("received wait_for_event reply and push notifications");
+
+    // resolve_event_filter validates empty machine, rejects mismatched @host, and resolves non-host devices.
+    assert!(
+        companion
+            .resolve_event_filter(Some("   "), None, None)
+            .await
+            .is_err()
+    );
+    let mismatch = companion
+        .resolve_event_filter(Some("build-box"), Some("s1@other-host"), None)
+        .await
+        .expect_err("mismatched @host rejected");
+    assert!(mismatch.to_string().contains("other-host"), "{mismatch}");
+    let self_filter = companion
+        .resolve_event_filter(Some("mcp-events"), None, None)
+        .await
+        .expect("non-host companion resolves by name");
+    assert_eq!(self_filter.machine_id, Some(companion.me()));
 
     drop(client_tx);
     server

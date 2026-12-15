@@ -409,9 +409,7 @@ async fn follow_once(
                 return Ok(());
             }
 
-            let became_settled = matches!(session.status, Status::Idle | Status::Ended)
-                && prior.is_none_or(|old| matches!(old.status, Status::Starting | Status::Working));
-            if became_settled
+            if is_session_settled(prior, session)
                 && tx
                     .send(CompanionEvent::SessionSettled {
                         session: session.clone(),
@@ -440,3 +438,17 @@ async fn follow_once(
         *previous = next;
     }
 }
+
+fn is_session_settled(prior: Option<&SessionSummary>, session: &SessionSummary) -> bool {
+    matches!(session.status, Status::Idle | Status::Ended)
+        && prior.is_none_or(|old| {
+            matches!(
+                old.status,
+                Status::Starting | Status::Working | Status::Asking
+            ) || (old.status == Status::Idle && session.turns > old.turns)
+        })
+}
+
+#[cfg(test)]
+#[path = "tests/events.rs"]
+mod tests;

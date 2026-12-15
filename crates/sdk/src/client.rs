@@ -201,21 +201,7 @@ impl Companion {
 
     /// Resolves a machine by display name (case-insensitive), slugified name, or endpoint id.
     pub fn resolve_machine(&self, machine: &str) -> Result<MachineInfo> {
-        let wanted = machine.trim();
-        let wanted_slug = slug_name(wanted);
-        let hosts = self.code_hosts();
-        hosts
-            .iter()
-            .find(|item| item.name.eq_ignore_ascii_case(wanted) || item.id.to_string() == wanted)
-            .or_else(|| {
-                (!wanted_slug.is_empty()).then(|| {
-                    hosts
-                        .iter()
-                        .find(|item| slug_name(&item.name) == wanted_slug)
-                })?
-            })
-            .cloned()
-            .ok_or_else(|| CompanionError::MachineNotFound(machine.to_owned()))
+        resolve_in(&self.code_hosts(), machine)
     }
 
     /// Projects registered in the mesh with their per-machine checkout folders.
@@ -536,7 +522,7 @@ impl Companion {
             .await
     }
 
-    /// Stops a session started by this companion (or only its current turn when `turn_only` is true).
+    /// Stops a visible coding agent session on `machine` (or only its current turn when `turn_only` is true).
     pub async fn stop_agent(
         &self,
         machine: &str,
@@ -1140,52 +1126,107 @@ impl Companion {
         let events =
             EventFilter::validate_events(events).map_err(CompanionError::InvalidArgument)?;
 
-        let (raw_session, inferred_machine) = match session.map(str::trim) {
-            Some("") => {
-                return Err(CompanionError::InvalidArgument(
-                    "session cannot be empty".into(),
-                ));
-            }
-            Some(raw) => match raw.rsplit_once('@') {
-                Some((id, host)) if !id.is_empty() && !host.is_empty() => {
-                    (Some(id.to_owned()), Some(host.to_owned()))
+        let explicit_machine = match machine {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(CompanionError::InvalidArgument(
+                        "machine must not be empty".into(),
+                    ));
                 }
-                _ => (Some(raw.to_owned()), None),
-            },
-            None => (None, None),
+                Some(trimmed)
+            }
+            None => None,
         };
 
-        let machine_arg = machine
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or(inferred_machine);
+        let (raw_session, session_raw, session_host) = match session {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                let (id, suffix) = match trimmed.split_once('@') {
+                    Some((id, host)) => (id.trim(), Some(host.trim()).filter(|s| !s.is_empty())),
+                    None => (trimmed, None),
+                };
+                if id.is_empty() {
+                    return Err(CompanionError::InvalidArgument(
+                        "session id must not be empty".into(),
+                    ));
+                }
+                (Some(id.to_owned()), Some(raw), suffix)
+            }
+            None => (None, None, None),
+        };
 
-        let (machine_id, machine_name, online_machine) = if let Some(ref wanted) = machine_arg {
-            match self.resolve_machine(wanted) {
-                Ok(host) => (
-                    Some(host.id),
-                    Some(host.name.clone()),
-                    host.online.then_some(host.name),
-                ),
+        let all_machines = self.machines();
+        let (machine_id, machine_name, online_machine) = match explicit_machine {
+            Some(wanted) => match resolve_in(&all_machines, wanted) {
+                Ok(device) => {
+                    if let Some(raw) = session_raw {
+                        parse_session_id(raw, &device)?;
+                    }
+                    (
+                        Some(device.id),
+                        Some(device.name.clone()),
+                        (device.online && device.can_host).then_some(device.name),
+                    )
+                }
                 Err(err) => match wanted.parse::<EndpointId>() {
-                    Ok(id) => (Some(id), None, None),
+                    Ok(id) => {
+                        if let Some(host) = session_host
+                            && host != id.to_string()
+                        {
+                            return Err(CompanionError::InvalidArgument(format!(
+                                "session {:?} targets {host:?}, not {id}",
+                                session_raw.unwrap_or_default()
+                            )));
+                        }
+                        (Some(id), None, None)
+                    }
                     Err(_) => return Err(err),
                 },
-            }
-        } else {
-            (None, None, None)
+            },
+            None => match session_host {
+                Some(host) => match resolve_in(&all_machines, host) {
+                    Ok(device) => (
+                        Some(device.id),
+                        Some(device.name.clone()),
+                        (device.online && device.can_host).then_some(device.name),
+                    ),
+                    Err(err) => match host.parse::<EndpointId>() {
+                        Ok(id) => (Some(id), None, None),
+                        Err(_) => return Err(err),
+                    },
+                },
+                None => (None, None, None),
+            },
         };
 
         let mut session_ids = Vec::new();
         if let Some(raw) = raw_session {
             session_ids.push(raw.clone());
-            if let Some(host_name) = online_machine.as_deref()
-                && let Ok(view) = self.agent_status(host_name, &raw).await
-                && !view.key.is_empty()
-                && !session_ids.iter().any(|existing| existing == &view.key)
-            {
-                session_ids.push(view.key);
+            if let Some(host_name) = online_machine.as_deref() {
+                if let Ok(view) = self.agent_status(host_name, &raw).await
+                    && !view.key.is_empty()
+                    && !session_ids.iter().any(|existing| existing == &view.key)
+                {
+                    session_ids.push(view.key);
+                }
+            } else if machine_id.is_none() {
+                let online_hosts: Vec<String> = all_machines
+                    .into_iter()
+                    .filter(|m| m.online && m.can_host)
+                    .map(|m| m.name)
+                    .collect();
+                let queries = online_hosts
+                    .iter()
+                    .map(|host| self.agent_status(host, &raw));
+                for outcome in futures::future::join_all(queries).await {
+                    if let Ok(view) = outcome
+                        && !view.key.is_empty()
+                        && !session_ids.iter().any(|existing| existing == &view.key)
+                    {
+                        session_ids.push(view.key);
+                    }
+                }
             }
         }
 
@@ -1375,6 +1416,23 @@ fn slug_name(name: &str) -> String {
     out
 }
 
+fn resolve_in(devices: &[MachineInfo], machine: &str) -> Result<MachineInfo> {
+    let wanted = machine.trim();
+    let wanted_slug = slug_name(wanted);
+    devices
+        .iter()
+        .find(|item| item.name.eq_ignore_ascii_case(wanted) || item.id.to_string() == wanted)
+        .or_else(|| {
+            (!wanted_slug.is_empty()).then(|| {
+                devices
+                    .iter()
+                    .find(|item| slug_name(&item.name) == wanted_slug)
+            })?
+        })
+        .cloned()
+        .ok_or_else(|| CompanionError::MachineNotFound(machine.to_owned()))
+}
+
 fn parse_session_id<'a>(session: &'a str, target: &MachineInfo) -> Result<&'a str> {
     let trimmed = session.trim();
     let (id, suffix) = match trimmed.split_once('@') {
@@ -1498,6 +1556,7 @@ fn summary_from_view(
         title: view.title.unwrap_or_default(),
         cwd: String::new(),
         status,
+        turns: u32::try_from(view.turns).unwrap_or(u32::MAX),
         subagents: 0,
         doing: None,
         error: view.error,

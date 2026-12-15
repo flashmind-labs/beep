@@ -182,37 +182,55 @@ impl EventHub {
 
     fn read(
         &self,
-        since: u64,
+        since: Option<u64>,
         filter: &EventFilter,
         limit: usize,
     ) -> (u64, bool, Vec<RecordedEvent>) {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let latest = state.next_seq.saturating_sub(1);
-        let dropped = state
-            .history
-            .front()
-            .is_some_and(|first| since > 0 && first.seq > since.saturating_add(1));
 
-        let mut events = Vec::new();
-        let mut truncated = false;
-        for item in &state.history {
-            if item.seq <= since {
-                continue;
+        match since {
+            None => {
+                let dropped = state.history.front().is_some_and(|first| first.seq > 1);
+                let mut events: Vec<RecordedEvent> = state
+                    .history
+                    .iter()
+                    .rev()
+                    .filter(|item| filter.matches(&item.event))
+                    .take(limit)
+                    .cloned()
+                    .collect();
+                events.reverse();
+                (latest, dropped, events)
             }
-            if filter.matches(&item.event) {
-                if events.len() >= limit {
-                    truncated = true;
-                    break;
+            Some(since) => {
+                let dropped = state
+                    .history
+                    .front()
+                    .is_some_and(|first| first.seq > since.saturating_add(1));
+
+                let mut events = Vec::new();
+                let mut truncated = false;
+                for item in &state.history {
+                    if item.seq <= since {
+                        continue;
+                    }
+                    if filter.matches(&item.event) {
+                        if events.len() >= limit {
+                            truncated = true;
+                            break;
+                        }
+                        events.push(item.clone());
+                    }
                 }
-                events.push(item.clone());
+                let cursor = if truncated {
+                    events.last().map(|item| item.seq).unwrap_or(latest)
+                } else {
+                    latest
+                };
+                (cursor, dropped, events)
             }
         }
-        let cursor = if truncated {
-            events.last().map(|item| item.seq).unwrap_or(latest)
-        } else {
-            latest
-        };
-        (cursor, dropped, events)
     }
 
     async fn wait(
@@ -221,13 +239,13 @@ impl EventHub {
         filter: &EventFilter,
         limit: usize,
         wait: Duration,
-    ) -> (u64, bool, Vec<RecordedEvent>) {
+    ) -> (u64, bool, bool, Vec<RecordedEvent>) {
         let start_cursor = since.unwrap_or_else(|| self.cursor());
         let mut seq_rx = self.seq_tx.subscribe();
 
-        let (cursor, _, events) = self.read(start_cursor, filter, limit);
+        let (cursor, dropped, events) = self.read(Some(start_cursor), filter, limit);
         if !events.is_empty() {
-            return (cursor, false, events);
+            return (cursor, dropped, false, events);
         }
 
         match tokio::time::timeout(wait, async {
@@ -235,21 +253,25 @@ impl EventHub {
                 if seq_rx.changed().await.is_err() {
                     return None;
                 }
-                let (cursor, _, events) = self.read(start_cursor, filter, limit);
+                let (cursor, dropped, events) = self.read(Some(start_cursor), filter, limit);
                 if !events.is_empty() {
-                    return Some((cursor, false, events));
+                    return Some((cursor, dropped, false, events));
                 }
             }
         })
         .await
         {
             Ok(Some(found)) => found,
-            Ok(None) | Err(_) => (self.cursor(), true, Vec::new()),
+            Ok(None) | Err(_) => {
+                let (cursor, dropped, _) = self.read(Some(start_cursor), filter, 1);
+                (cursor, dropped, true, Vec::new())
+            }
         }
     }
 }
 
 struct ClientState {
+    initialized: bool,
     log_level: Option<LogLevel>,
     notify_after_init: Option<LogLevel>,
     subscribed_uris: HashSet<String>,
@@ -258,6 +280,7 @@ struct ClientState {
 impl ClientState {
     fn new(options: &McpOptions) -> Self {
         Self {
+            initialized: false,
             log_level: None,
             notify_after_init: options.notify_level,
             subscribed_uris: HashSet::new(),
@@ -265,12 +288,16 @@ impl ClientState {
     }
 
     fn mark_initialized(&mut self) {
+        self.initialized = true;
         if self.log_level.is_none() {
             self.log_level = self.notify_after_init;
         }
     }
 
     fn notifications_for(&self, recorded: &RecordedEvent) -> Vec<Value> {
+        if !self.initialized {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let level = LogLevel::for_event(&recorded.event);
         if self.log_level.is_some_and(|min| level >= min) {
@@ -301,6 +328,15 @@ impl ClientState {
             out.push(resource_updated(RESOURCE_PROJECTS));
         }
         out
+    }
+
+    fn lag_notifications(&self) -> Vec<Value> {
+        if !self.initialized {
+            return Vec::new();
+        }
+        let mut uris: Vec<&str> = self.subscribed_uris.iter().map(String::as_str).collect();
+        uris.sort_unstable();
+        uris.into_iter().map(resource_updated).collect()
     }
 }
 
@@ -586,7 +622,15 @@ where
                         write_line(&mut writer, &note).await?;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let notes = client_state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .lag_notifications();
+                    for note in notes {
+                        write_line(&mut writer, &note).await?;
+                    }
+                }
                 Err(broadcast::error::RecvError::Closed) => {}
             },
             else => return Ok(()),
@@ -737,7 +781,8 @@ fn resource_catalog() -> Vec<Value> {
 fn read_resource(companion: &Companion, hub: &EventHub, id: Value, uri: &str) -> Value {
     let body = match uri {
         RESOURCE_EVENTS => {
-            let (cursor, dropped, events) = hub.read(0, &EventFilter::default(), MAX_EVENT_HISTORY);
+            let (cursor, dropped, events) =
+                hub.read(Some(0), &EventFilter::default(), MAX_EVENT_HISTORY);
             serde_json::to_string_pretty(&json!({
                 "cursor": cursor,
                 "dropped": dropped,
@@ -1059,7 +1104,7 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
                 Ok(filter) => filter,
                 Err(reply) => return reply,
             };
-            let (cursor, dropped, items) = hub.read(since.unwrap_or(0), &filter, limit);
+            let (cursor, dropped, items) = hub.read(since, &filter, limit);
             json_result(&json!({
                 "cursor": cursor,
                 "dropped": dropped,
@@ -1106,9 +1151,10 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
                 Err(reply) => return reply,
             };
             let wait = Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS));
-            let (cursor, timed_out, items) = hub.wait(since, &filter, limit, wait).await;
+            let (cursor, dropped, timed_out, items) = hub.wait(since, &filter, limit, wait).await;
             json_result(&json!({
                 "cursor": cursor,
+                "dropped": dropped,
                 "timed_out": timed_out,
                 "events": items,
             }))
@@ -2107,3 +2153,7 @@ fn tool(name: &str, description: &str, input_schema: Value) -> Value {
         "inputSchema": input_schema,
     })
 }
+
+#[cfg(test)]
+#[path = "tests/mcp.rs"]
+mod tests;

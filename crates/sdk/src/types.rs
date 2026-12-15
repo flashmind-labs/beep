@@ -61,6 +61,8 @@ pub struct SessionSummary {
     pub cwd: String,
     pub status: Status,
     #[serde(default)]
+    pub turns: u32,
+    #[serde(default)]
     pub subagents: u32,
     pub doing: Option<String>,
     pub error: Option<String>,
@@ -90,6 +92,7 @@ impl SessionSummary {
             title: info.title.unwrap_or_default(),
             cwd: info.cwd,
             status,
+            turns: info.turns,
             subagents,
             doing,
             error: info.state.error,

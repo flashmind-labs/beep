@@ -384,18 +384,36 @@ async fn main() -> Result<()> {
             let explicit_events = !event_names.is_empty();
             let validated = EventFilter::validate_events(explicit_events.then_some(event_names))
                 .map_err(anyhow::Error::msg)?;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
             let companion = Companion::open(&dir).await?;
-            if machine.is_some() || session.is_some() {
-                let _ = companion.wait_online(CONNECT_WAIT).await;
+            if (machine.is_some() || session.is_some())
+                && let Some(remaining) =
+                    deadline.checked_duration_since(tokio::time::Instant::now())
+            {
+                let _ = companion.wait_online(CONNECT_WAIT.min(remaining)).await;
             }
             let filter = companion
                 .resolve_event_filter(machine.as_deref(), session.as_deref(), validated)
                 .await?;
+            let mut baseline_machines: std::collections::HashMap<_, _> = companion
+                .machines()
+                .into_iter()
+                .map(|m| (m.id, m))
+                .collect();
             let mut events = companion.subscribe();
             let outcome: Result<Option<CompanionEvent>> = tokio::select! {
                 _ = shutdown_signal() => Ok(None),
-                found = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+                found = tokio::time::timeout_at(deadline, async {
                     while let Some(event) = events.next().await {
+                        if let CompanionEvent::MachineChanged { ref machine } = event
+                            && baseline_machines.get(&machine.id) == Some(machine)
+                        {
+                            baseline_machines.remove(&machine.id);
+                            continue;
+                        }
+                        if let CompanionEvent::MachineChanged { ref machine } = event {
+                            baseline_machines.remove(&machine.id);
+                        }
                         if !explicit_events
                             && matches!(event, CompanionEvent::SessionsSnapshot { .. })
                         {
