@@ -75,7 +75,8 @@ fn a_list_holds_until_every_machine_answered_and_keeps_rows_on_failure() {
         .answered(theirs, Some(vec![session("theirs")]), now, keep)
         .sent;
     assert_eq!(sent.len(), 1);
-    assert_eq!(ids(&sent[0].1), ["mine", "theirs"]);
+    assert_eq!(ids(&sent[0].1.rows), ["mine", "theirs"]);
+    assert!(sent[0].1.unanswered.is_empty());
 
     // A read asks this Mac again, not the fresh machine, and gets the whole list.
     let (rows, moved) = lists.want(list, "main", vec![local.clone(), remote.clone()], now, keep);
@@ -94,10 +95,11 @@ fn a_list_holds_until_every_machine_answered_and_keeps_rows_on_failure() {
 
     let sent = lists.forget(other, &"theirs".into(), keep).sent;
     assert_eq!(sent.len(), 1);
-    assert_eq!(ids(&sent[0].1), ["mine"]);
+    assert_eq!(ids(&sent[0].1.rows), ["mine"]);
 }
 
-/// A machine whose read failed does not hold the list back, and is asked again at the next want.
+/// A machine whose read failed does not hold the list back, names itself in `unanswered` so the
+/// window keeps its cached rows, and is asked again at the next want or reconnect.
 #[test]
 fn a_failed_answer_is_asked_again_while_the_other_machine_stays_fresh() {
     let me = machine(1);
@@ -125,14 +127,61 @@ fn a_failed_answer_is_asked_again_while_the_other_machine_stays_fresh() {
             .is_empty()
     );
 
-    // The remote machine did not answer: the list still draws with this Mac's rows.
+    // The remote machine did not answer: the list draws with this Mac's rows and marks it unanswered.
     let sent = lists.answered(theirs, None, now, keep).sent;
     assert_eq!(sent.len(), 1);
-    assert_eq!(ids(&sent[0].1), ["mine"]);
+    assert_eq!(ids(&sent[0].1.rows), ["mine"]);
+    assert_eq!(sent[0].1.unanswered, [other.to_string()]);
 
-    // Within `FRESH`, the failed machine is asked again, as this Mac always is.
-    let (_, moved) = lists.want(list, "main", vec![local.clone(), remote.clone()], now, keep);
+    // Within `FRESH`, `want` returns `None` while `other` is unanswered and asks it again.
+    let (rows, moved) = lists.want(
+        list.clone(),
+        "main",
+        vec![local.clone(), remote.clone()],
+        now,
+        keep,
+    );
+    assert!(rows.is_none());
     assert_eq!(keys(&moved.fetch), [local, remote]);
+    let (mine_again, theirs_again) = (moved.fetch[0].clone(), moved.fetch[1].clone());
+    lists.answered(mine_again, Some(vec![session("mine")]), now, keep);
+
+    // Even an empty real answer clears `unanswered` and sends the settled list.
+    let sent = lists
+        .answered(theirs_again, Some(Vec::new()), now, keep)
+        .sent;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(ids(&sent[0].1.rows), ["mine"]);
+    assert!(sent[0].1.unanswered.is_empty());
+}
+
+/// Coming back online asks listed machines waiting on a failed or stale read, not fresh ones.
+#[test]
+fn coming_online_asks_only_machines_waiting_on_a_failed_or_stale_answer() {
+    let me = machine(1);
+    let offline = machine(2);
+    let healthy = machine(3);
+    let remote_off = (offline, vec!["/srv/project".to_owned()]);
+    let remote_ok = (healthy, vec!["/srv/project".to_owned()]);
+    let list = ListId::Project("project".into());
+    let keep = |_: &[MachineFolders], rows: Vec<MachineSession>| rows;
+    let mut lists = Lists::new(me);
+    let now = Instant::now();
+
+    let (_, moved) = lists.want(
+        list,
+        "main",
+        vec![remote_off.clone(), remote_ok.clone()],
+        now,
+        keep,
+    );
+    let (ask_off, ask_ok) = (moved.fetch[0].clone(), moved.fetch[1].clone());
+    lists.answered(ask_off, None, now, keep);
+    lists.answered(ask_ok, Some(vec![session("ok")]), now, keep);
+
+    assert!(lists.online(&HashSet::from([me, healthy])).fetch.is_empty());
+    let moved = lists.online(&HashSet::from([me, offline, healthy]));
+    assert_eq!(keys(&moved.fetch), [remote_off]);
 }
 
 /// An answer asked before a session was deleted is dropped and the machine asked again.
@@ -155,12 +204,12 @@ fn an_answer_from_before_a_delete_is_asked_again() {
             keep,
         )
         .sent;
-    assert_eq!(ids(&sent[0].1), ["kept", "gone"]);
+    assert_eq!(ids(&sent[0].1.rows), ["kept", "gone"]);
 
     let moved = lists.stale(other);
     let before = moved.fetch[0].clone();
     assert_eq!(
-        ids(&lists.forget(other, &"gone".into(), keep).sent[0].1),
+        ids(&lists.forget(other, &"gone".into(), keep).sent[0].1.rows),
         ["kept"]
     );
 
@@ -333,10 +382,10 @@ fn a_machine_that_pushes_its_history_is_not_read_on_each_ask() {
             keep,
         )
         .sent;
-    assert_eq!(ids(&sent[0].1), ["old"]);
+    assert_eq!(ids(&sent[0].1.rows), ["old"]);
 
     let sent = lists.fed(remote.clone(), vec![session("new")], keep).sent;
-    assert_eq!(ids(&sent[0].1), ["new"]);
+    assert_eq!(ids(&sent[0].1.rows), ["new"]);
 
     // Long past `FRESH`, a read of the list asks nobody.
     let later = long_ago + FRESH * 4;

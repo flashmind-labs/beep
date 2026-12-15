@@ -125,6 +125,8 @@ export interface SessionRow {
 export interface SessionList {
   list: { project: string } | "home";
   sessions: SessionRow[];
+  /// Machines with a checkout whose history could not be read on this pass.
+  unanswered?: string[];
 }
 
 /// Whether `cwd` is `folder` or inside it.
@@ -250,9 +252,37 @@ export function projectPastSessions(sessions: readonly SessionRow[] | null | und
 }
 
 /// A project's session list after a read: `got`, else (`got` null, the read
-/// failed) the list shown before, else none.
-export function nextSessions<T>(before: T[] | undefined, got: T[] | null) {
-  const list = got ?? before ?? [];
+/// failed) the list shown before, else none. Machines in `unanswered` keep
+/// their rows from `before` beside any live rows `got` carries.
+export function nextSessions<T extends {
+  machine_id: string;
+  id: string;
+  last_activity: number;
+  agent?: string;
+  status?: string;
+  doing?: string | null;
+  question?: unknown;
+}>(before: readonly T[] | undefined, got: readonly T[] | null, unanswered?: readonly string[]) {
+  let list: T[];
+
+  if (got === null) {
+    list = before ? [...before] : [];
+  } else if (!unanswered?.length || !before?.length) {
+    list = [...got];
+  } else {
+    const missing = new Set(unanswered);
+    const key = (row: T) => `${row.machine_id}\n${row.agent ?? ""}\n${row.id}`;
+    const seen = new Set(got.map(key));
+    const kept = before
+      .filter(row => missing.has(row.machine_id) && !seen.has(key(row)))
+      .map(row => row.status !== undefined && row.status !== "ended"
+        ? { ...row, status: "ended", ...(row.doing !== undefined ? { doing: null } : {}), ...(row.question !== undefined ? { question: null } : {}) }
+        : row);
+    list = kept.length
+      ? [...got, ...kept].sort((a, b) => (b.last_activity || 0) - (a.last_activity || 0))
+      : [...got];
+  }
+
   return { list, changed: before === undefined || JSON.stringify(before) !== JSON.stringify(list) };
 }
 

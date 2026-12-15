@@ -58,6 +58,8 @@ pub(crate) type MachineFolders = (EndpointId, Vec<String>);
 struct Update {
     list: ListId,
     sessions: Vec<SessionRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unanswered: Vec<String>,
 }
 
 /// The handle the commands and session changes use.
@@ -107,11 +109,25 @@ enum Ask {
     /// The push of a machine's history in a list's folders ended or cannot serve the list: it
     /// is read again, in pages, when asked for.
     Unfed(MachineFolders),
+    /// The machines of the mesh online now: any listed one waiting on a failed or stale read is
+    /// asked again.
+    Online(HashSet<EndpointId>),
 }
 
 impl SessionLists {
     pub(crate) fn start(app: AppHandle, fleet: Arc<Fleet>) -> Self {
         let (asks, queue) = mpsc::unbounded_channel();
+        let online_fleet = fleet.clone();
+        let online_asks = asks.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut changes = online_fleet.changes();
+            while changes.changed().await {
+                let online: HashSet<EndpointId> = online_fleet.online().into_iter().collect();
+                if online_asks.send(Ask::Online(online)).is_err() {
+                    return;
+                }
+            }
+        });
         tauri::async_runtime::spawn(serve(app, fleet, asks.clone(), queue));
         Self { asks }
     }
@@ -244,6 +260,7 @@ async fn serve(
                 seen = mirrored.clone();
                 lists.redraw(&changed, shown)
             }
+            Ask::Online(online) => lists.online(&online),
         };
 
         let listed = lists.keys();
@@ -260,7 +277,7 @@ async fn serve(
             tauri::async_runtime::spawn(ask_machine(fleet.clone(), asks.clone(), asked));
         }
 
-        for (list, rows) in moved.sent {
+        for (list, sent) in moved.sent {
             let holders: Vec<&str> = lists
                 .holders(&list)
                 .into_iter()
@@ -274,10 +291,18 @@ async fn serve(
                 ListId::Home => "home".to_owned(),
                 ListId::Project(name) => format!("project:{name}"),
             };
-            let sessions = session_rows(rows);
-            if let Err(e) =
-                emit_to_holders(&app, holders, SESSION_LIST, key, Update { list, sessions })
-            {
+            let sessions = session_rows(sent.rows);
+            if let Err(e) = emit_to_holders(
+                &app,
+                holders,
+                SESSION_LIST,
+                key,
+                Update {
+                    list,
+                    sessions,
+                    unanswered: sent.unanswered,
+                },
+            ) {
                 log::warn!("could not send a session list: {e}");
             }
         }
@@ -324,7 +349,11 @@ async fn feed(fleet: Arc<Fleet>, asks: mpsc::UnboundedSender<Ask>, key: MachineF
                     }
                     _ => break 'follow,
                 },
-                Some(_) => break 'follow,
+                Some(Ok(_)) => break 'follow,
+                Some(Err(_)) => match asks.send(Ask::Unfed(key.clone())) {
+                    Ok(()) => {}
+                    Err(_) => return,
+                },
                 None => {}
             }
 
@@ -342,14 +371,19 @@ async fn feed(fleet: Arc<Fleet>, asks: mpsc::UnboundedSender<Ask>, key: MachineF
     let _ = asks.send(Ask::Unfed(key));
 }
 
-/// One machine's sessions in its folders; `None` when it failed or did not answer in time.
+/// One machine's sessions in its folders; `None` when it is offline, failed or did not answer
+/// in time.
 async fn ask_machine(fleet: Arc<Fleet>, asks: mpsc::UnboundedSender<Ask>, asked: Asked) {
     let (machine, folders) = asked.key.clone();
-    let read = async {
-        let client = fleet.client(machine).await.ok()?;
-        listing::project_history_rows(&client, &fleet.host_of(machine), folders).await
+    let rows = if machine == fleet.id() || fleet.online().contains(&machine) {
+        let read = async {
+            let client = fleet.client(machine).await.ok()?;
+            listing::project_history_rows(&client, &fleet.host_of(machine), folders).await
+        };
+        timeout(ANSWER_LIMIT, read).await.ok().flatten()
+    } else {
+        None
     };
-    let rows = timeout(ANSWER_LIMIT, read).await.ok().flatten();
     let _ = asks.send(Ask::Answered { asked, rows });
 }
 
@@ -533,6 +567,8 @@ pub(crate) struct Lists {
 struct Answer {
     /// `None` until the machine answered or failed once.
     rows: Option<Vec<MachineSession>>,
+    /// Whether `rows` holds an answer from the machine rather than a failed first read.
+    answered: bool,
     at: Option<Instant>,
     asking: bool,
     /// Its node pushes the history, so it is not read again when a window asks.
@@ -541,10 +577,17 @@ struct Answer {
     generation: u64,
 }
 
+/// A list's rows and the machines among its keys that have not answered yet.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SentList {
+    pub(crate) rows: Vec<MachineSession>,
+    pub(crate) unanswered: Vec<String>,
+}
+
 struct Listed {
     keys: Vec<MachineFolders>,
-    /// The rows last sent, so a list is not sent twice.
-    sent: Option<Vec<MachineSession>>,
+    /// What was last sent, so the same list and unanswered set are not sent twice.
+    sent: Option<SentList>,
     /// The windows showing it, by label.
     holders: HashSet<String>,
 }
@@ -559,7 +602,7 @@ pub(crate) struct Asked {
 /// What a change leads to: the lists to send and the machines to ask.
 #[derive(Default)]
 pub(crate) struct Moved {
-    pub(crate) sent: Vec<(ListId, Vec<MachineSession>)>,
+    pub(crate) sent: Vec<(ListId, SentList)>,
     pub(crate) fetch: Vec<Asked>,
 }
 
@@ -595,7 +638,11 @@ impl Lists {
             }
         }
 
-        let rows = self.merged(&keys).map(|rows| finish(&keys, rows));
+        let unanswered = self.unanswered(&keys);
+        let rows = unanswered
+            .is_empty()
+            .then(|| self.merged(&keys).map(|rows| finish(&keys, rows)))
+            .flatten();
         let mut holders = self
             .lists
             .remove(&list)
@@ -605,7 +652,10 @@ impl Lists {
         self.lists.insert(
             list,
             Listed {
-                sent: rows.clone(),
+                sent: rows.clone().map(|rows| SentList {
+                    rows,
+                    unanswered: Vec::new(),
+                }),
                 keys,
                 holders,
             },
@@ -647,6 +697,7 @@ impl Lists {
 
         match rows {
             Some(rows) => {
+                answer.answered = true;
                 answer.at = Some(now);
                 answer.rows = Some(rows);
             }
@@ -683,6 +734,7 @@ impl Lists {
 
         let answer = self.answers.entry(key.clone()).or_default();
         answer.fed = true;
+        answer.answered = true;
         answer.generation += 1;
         answer.at = Some(Instant::now());
         answer.rows = Some(rows);
@@ -751,6 +803,25 @@ impl Lists {
     /// Asks `machine` again for its lists; what it said stays until it answers.
     pub(crate) fn stale(&mut self, machine: EndpointId) -> Moved {
         self.stale_where(machine, |_| true)
+    }
+
+    /// Asks the machines in `online` whose listed answers failed or went stale while offline.
+    pub(crate) fn online(&mut self, online: &HashSet<EndpointId>) -> Moved {
+        let listed: Vec<MachineFolders> = self
+            .keys()
+            .into_iter()
+            .filter(|(machine, _)| machine != &self.me && online.contains(machine))
+            .collect();
+        let mut moved = Moved::default();
+
+        for key in listed {
+            let answer = self.answers.entry(key.clone()).or_default();
+            if !answer.fed && answer.at.is_none() {
+                moved.fetch.extend(ask(&key, answer));
+            }
+        }
+
+        moved
     }
 
     /// Asks `machine` again for the lists whose answer holds `session`, which has the old
@@ -838,12 +909,13 @@ impl Lists {
         self.lists.values().any(|listed| listed.keys.contains(key))
     }
 
-    /// The lists `touched` names whose rows differ from what was sent, now sent.
+    /// The lists `touched` names whose rows or unanswered machines differ from what was sent,
+    /// now sent.
     fn changed(
         &mut self,
         touched: impl Fn(&[MachineFolders]) -> bool,
         finish: Finish<'_>,
-    ) -> Vec<(ListId, Vec<MachineSession>)> {
+    ) -> Vec<(ListId, SentList)> {
         let ids: Vec<ListId> = self
             .lists
             .iter()
@@ -862,16 +934,26 @@ impl Lists {
             else {
                 continue;
             };
+            let unanswered = self.unanswered(&listed.keys);
+            let next = SentList { rows, unanswered };
             let Some(listed) = self.lists.get_mut(&id) else {
                 continue;
             };
-            if listed.sent.as_ref() != Some(&rows) {
-                listed.sent = Some(rows.clone());
-                sent.push((id, rows));
+            if listed.sent.as_ref() != Some(&next) {
+                listed.sent = Some(next.clone());
+                sent.push((id, next));
             }
         }
 
         sent
+    }
+
+    /// The machines among `keys` whose history has not answered yet.
+    fn unanswered(&self, keys: &[MachineFolders]) -> Vec<String> {
+        keys.iter()
+            .filter(|key| !self.answers.get(*key).is_some_and(|answer| answer.answered))
+            .map(|(machine, _)| machine.to_string())
+            .collect()
     }
 
     /// Every machine's rows among `keys`, once each has answered.

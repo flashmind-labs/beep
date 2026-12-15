@@ -16,6 +16,20 @@ use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
 use tauri::{AppHandle, Manager, State, Window};
 
+/// Where `project` has a checkout recorded in the mesh, nearest first.
+fn recorded_places(fleet: &Fleet, project: &str) -> Result<Vec<direct::Place>> {
+    let mesh = fleet
+        .mesh()
+        .filter(|mesh| beep_fleet::has_project(mesh, project))
+        .ok_or_else(|| DesktopError::BadRequest("The project is not in the mesh.".into()))?;
+    let mut recorded: Vec<direct::Place> = beep_fleet::places(&mesh, project)
+        .into_iter()
+        .map(|(machine, folder)| direct::Place { machine, folder })
+        .collect();
+    beep_fleet::nearest_first(&mesh, &mut recorded, |place| place.machine);
+    Ok(recorded)
+}
+
 /// The sessions coding agents ran in `project`'s folders, newest first. `None` until every
 /// machine with a checkout answered once; the list then comes as a `session-list` event.
 #[tauri::command]
@@ -25,7 +39,7 @@ pub async fn project_sessions(
     window: Window,
     project: String,
 ) -> Result<Option<Vec<SessionRow>>> {
-    let places = super::branches::placed(&fleet, &project)?;
+    let places = recorded_places(&fleet, &project)?;
     Ok(lists
         .want(ListId::Project(project), window.label(), places)
         .await)
@@ -38,8 +52,8 @@ pub fn project_sessions_forget(lists: State<'_, SessionLists>, window: Window, p
     lists.drop_list(ListId::Project(project), window.label());
 }
 
-/// The sessions coding agents ran in every project of the mesh on the
-/// machines online, newest first: Home's Done today. `None` as for `project_sessions`.
+/// The sessions coding agents ran in every project of the mesh, newest first: Home's Done
+/// today. `None` as for `project_sessions`.
 #[tauri::command]
 pub async fn projects_sessions(
     lists: State<'_, SessionLists>,
@@ -49,11 +63,9 @@ pub async fn projects_sessions(
     let Some(mesh) = fleet.mesh() else {
         return Ok(Some(Vec::new()));
     };
-    let online = fleet.online();
     let places: Vec<direct::Place> = beep_fleet::project_names(&mesh)
         .iter()
         .flat_map(|project| beep_fleet::places(&mesh, project))
-        .filter(|(machine, _)| online.contains(machine))
         .map(|(machine, folder)| direct::Place { machine, folder })
         .collect();
 

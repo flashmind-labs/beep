@@ -139,6 +139,28 @@ test("a project's sessions redraw only when a read brings a different list", () 
   assert.deepEqual(nextSessions(shown, newer), { list: newer, changed: true });
   assert.deepEqual(nextSessions(shown, null), { list: shown, changed: false }, "a failed read keeps the list");
   assert.deepEqual(nextSessions(undefined, null), { list: [], changed: true });
+
+  type Row = { machine_id: string; agent: string; id: string; status: string; doing: string | null; question: { id: number } | null; last_activity: number };
+  const cached: Row[] = [
+    { machine_id: "m1", agent: "agy", id: "local-1", status: "ended", doing: null, question: null, last_activity: 10 },
+    { machine_id: "m2", agent: "claude", id: "live-1", status: "idle", doing: "Building", question: { id: 1 }, last_activity: 30 },
+    { machine_id: "m2", agent: "codex", id: "stale-live", status: "working", doing: "Running", question: { id: 2 }, last_activity: 25 },
+    { machine_id: "m2", agent: "codex", id: "past-1", status: "ended", doing: null, question: null, last_activity: 20 },
+  ];
+  const partial: Row[] = [
+    { machine_id: "m2", agent: "claude", id: "live-1", status: "idle", doing: "Building", question: null, last_activity: 35 },
+    { machine_id: "m1", agent: "agy", id: "local-2", status: "ended", doing: null, question: null, last_activity: 15 },
+  ];
+  assert.deepEqual(nextSessions(cached, partial, ["m2"]), {
+    list: [
+      partial[0],
+      { machine_id: "m2", agent: "codex", id: "stale-live", status: "ended", doing: null, question: null, last_activity: 25 },
+      cached[3],
+      partial[1],
+    ],
+    changed: true,
+  });
+  assert.deepEqual(nextSessions(cached, partial, []), { list: partial, changed: true });
 });
 
 test("a page whose machines are not read yet lists the imported folders", () => {

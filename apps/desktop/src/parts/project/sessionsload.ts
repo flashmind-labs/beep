@@ -13,8 +13,6 @@ import { railProject, shell } from "../center/window-shell.tsx";
 
 /// Whether the sessions of each project changed since they were read.
 export const sessionChanges = new Changes();
-// The lists themselves come as `session-list` events; a reconnect says they may be out of step.
-listen("reconnected", () => sessionChanges.changed());
 
 /// Project `name`'s running sessions in the order the rail lists them, newest started first,
 /// which activity never reorders, then its past ones.
@@ -58,6 +56,16 @@ const sessionPushes = new Map<string, number>();
 const held = new Set<string>();
 /// The forgets sent and not yet done, so a read after one cannot overtake it.
 const forgetting = new Map<string, Promise<unknown>>();
+
+// The lists themselves come as `session-list` events; a reconnect asks open lists again and
+// marks the rest due when next shown.
+listen("reconnected", () => {
+  sessionChanges.changed();
+  for (const name of held) {
+    sessionsDue.add(name);
+    void loadSessions(name);
+  }
+});
 
 /// Lets native drop the list of every project that neither the page nor the rail shows. It sends
 /// no more pushes for it, so the project reads again when shown. An open page is never let go,
@@ -111,8 +119,10 @@ async function readSessions(name: string) {
 
 listen<SessionList>("session-list", ({ payload }) => {
   if (payload.list === "home") return;
-  sessionPushes.set(payload.list.project, (sessionPushes.get(payload.list.project) ?? 0) + 1);
-  showSessions(payload.list.project, payload.sessions, true);
+  const name = payload.list.project;
+  sessionPushes.set(name, (sessionPushes.get(name) ?? 0) + 1);
+  const next = nextSessions(peekSessions(name), payload.sessions, payload.unanswered);
+  showSessions(name, next.list, !payload.unanswered?.length);
 });
 
 /// Project `name`'s sessions are `list` now; `read` when the machines gave it, so it is kept.

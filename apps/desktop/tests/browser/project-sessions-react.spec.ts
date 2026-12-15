@@ -171,3 +171,32 @@ test("a project's session list is let go only after the read that is out has end
   await page.evaluate(() => window.__navigation.release("project_sessions"));
   await expect.poll(() => calls("project_sessions_forget")).toBeGreaterThan(0);
 });
+
+test("cached past sessions from an unanswered machine stay visible until reconnect reloads them", async ({ page }) => {
+  const localRow = { machine_id: "local-mac", machine_name: "local-mac", id: "local-1", agent: "agy", title: "Local past session", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100, external: false, question: null };
+  const remoteRow = { machine_id: "build-box", machine_name: "build-box", id: "remote-1", agent: "claude", title: "Remote past session", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 200, external: false, question: null };
+  await openDesktop(page, false, { project_sessions: [remoteRow, localRow] });
+  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
+  await expect(page.getByText("Remote past session", { exact: true })).toBeVisible();
+  await expect(page.getByText("Local past session", { exact: true })).toBeVisible();
+
+  await page.evaluate(({ project, local }) => {
+    window.__navigation.emit("session-list", {
+      list: { project },
+      sessions: [{ ...local, id: "local-2", title: "Newer local session", last_activity: 300 }, local],
+      unanswered: ["build-box"],
+    });
+  }, { project: projectName, local: localRow });
+  await expect(page.getByText("Newer local session", { exact: true })).toBeVisible();
+  await expect(page.getByText("Remote past session", { exact: true })).toBeVisible();
+
+  const reads = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "project_sessions").length);
+  const before = await reads();
+  const recovered = { ...remoteRow, id: "remote-2", title: "Recovered remote session", last_activity: 400 };
+  await page.evaluate(rows => {
+    window.__navigation.respond("project_sessions", rows);
+    window.__navigation.emit("reconnected", null);
+  }, [recovered, remoteRow, localRow]);
+  await expect.poll(reads).toBeGreaterThan(before);
+  await expect(page.getByText("Recovered remote session", { exact: true })).toBeVisible();
+});
