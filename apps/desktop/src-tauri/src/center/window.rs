@@ -12,11 +12,13 @@ use serde::Deserialize;
 #[cfg(target_os = "macos")]
 use std::collections::HashMap;
 #[cfg(desktop)]
+use tauri::utils::config::WindowEffectsConfig;
+#[cfg(desktop)]
 use tauri::window::{Effect, EffectState, EffectsBuilder};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Runtime, Webview, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
-    utils::config::{BackgroundThrottlingPolicy, WindowEffectsConfig},
+    utils::config::BackgroundThrottlingPolicy,
 };
 
 pub(crate) use crate::store::window_label::{LABEL, is_center};

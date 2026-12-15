@@ -62,6 +62,7 @@ async fn on_machines(fleet: &Arc<Fleet>, query: &str) -> Vec<Found> {
     use beep_mesh::machine::sessions::{Reading, Sessions};
     use beep_proto::node::agent::{SessionsReply, SessionsRequest};
     use futures::{StreamExt, stream::FuturesUnordered};
+    use std::time::Duration;
 
     const WAIT: Duration = Duration::from_millis(1500);
     let mut asks: FuturesUnordered<_> = fleet

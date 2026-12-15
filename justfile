@@ -209,7 +209,8 @@ android-build:
     bash scripts/tauri-init.sh android
     cd apps/desktop
     npm ci --silent
-    npm run tauri -- android build --apk --target aarch64
+    # Disable rustc-wrapper (kache) so tauri/wry build scripts write TauriActivity.kt and proguard-tauri.pro.
+    CARGO_BUILD_RUSTC_WRAPPER="" npm run tauri -- android build --apk --target aarch64
     # Tauri leaves release APKs unsigned; adb installs need a signature, so use the SDK's debug key.
     store=~/.android/debug.keystore
     [ -f "$store" ] || keytool -genkeypair -keystore "$store" -alias androiddebugkey -storepass android -keypass android \

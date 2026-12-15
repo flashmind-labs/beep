@@ -46,6 +46,7 @@ pulldown-cmark = { workspace = true, features = ["html"] }
 pulldown-latex = { workspace = true }
 qrcode = { workspace = true, features = ["svg"] }
 regex.workspace = true
+reqwest = { workspace = true, features = ["json"] }
 rusqlite.workspace = true
 rust_decimal.workspace = true
 secrecy.workspace = true
@@ -86,7 +87,6 @@ dirs.workspace = true
 flashmind-llm.workspace = true
 hex.workspace = true
 image = { workspace = true, features = ["png"] }
-reqwest.workspace = true
 sha2.workspace = true
 # macos-private-api is repeated here because the Tauri CLI checks this entry.
 tauri = { workspace = true, default-features = false, features = ["macos-private-api", "common-controls-v6", "x11", "dbus"] }

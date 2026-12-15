@@ -1,11 +1,9 @@
 //! The bar's window: showing it on the screen under the mouse, sizing it to
 //! the page, and handing focus back when it hides.
 
-use crate::{
-    beep::state::Prefs,
-    error::Result,
-    store::on_screen::{OnScreen, flush_held},
-};
+#[cfg(desktop)]
+use crate::store::on_screen::flush_held;
+use crate::{beep::state::Prefs, error::Result, store::on_screen::OnScreen};
 #[cfg(desktop)]
 use std::sync::{
     Mutex,

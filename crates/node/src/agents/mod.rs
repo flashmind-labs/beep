@@ -66,6 +66,7 @@ pub(crate) mod follow;
 mod found_sessions;
 #[cfg(feature = "host")]
 mod harnesses;
+#[cfg(feature = "host")]
 pub(crate) use harnesses::AgentVersion;
 #[cfg(feature = "host")]
 mod image_files;
