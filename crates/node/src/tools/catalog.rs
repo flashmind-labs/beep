@@ -303,18 +303,19 @@ fn beep() -> Vec<Value> {
             session. Never hand-edit flsh or pi config for these; see the beep_settings skill." },
         spec! { "routine", Act("Schedule a routine"), ["action"], {
             "action": Enum(&["create", "list", "cancel"]),
-            "prompt": Desc("What this chat is told when the routine runs; create only"),
-            "every": Desc("Interval such as 5h, 90m or 2d; create only, exclusive with cron"),
-            "cron": Desc("5-field cron in the machine's local time, such as 0 9 * * mon; create only"),
+            "prompt": Desc("Prompt sent on each run"),
+            "every": Desc("Interval such as 5h, 90m or 2d"),
+            "cron": Desc("5-field local cron, such as 0 9 * * mon"),
             "at": Desc("Local time such as 2026-12-05 14:30; runs once"),
             "once": Bool,
-            "subagent": Raw(json!({ "type": "boolean", "description": "Run in a subagent of this chat that reports back when done; default true. false runs it in this chat" })),
-            "id": Desc("The routine to cancel"),
-        }, "Schedule a prompt for this chat: create runs it every interval, at cron times or \
-            once (at, or once with every or cron), on this machine while the chat lives here (it \
-            reopens the chat if needed and does not follow a move); list and cancel manage them. \
-            Routines survive restarts; a run missed while the machine was off happens once at \
-            start." },
+            "subagent": Raw(json!({ "type": "boolean", "description": "Run in a subagent that reports back; default true, false runs in this chat" })),
+            "harness": Desc("Subagent harness; yours when omitted"),
+            "model": Desc("Subagent model from harness_info; yours on same harness"),
+            "id": Desc("Routine to cancel"),
+        }, "Schedule a prompt for this chat on this machine while it lives here (reopens if \
+            needed, does not follow a move). create takes prompt and one of every, cron or at \
+            (once runs once); list and cancel manage them. Survives restarts; a missed run fires \
+            once at start." },
         spec! { "team_join", OpenAct("Join a team"), ["ticket"], {
             "ticket": Desc("The beepteam1 invite code"),
             "machine": Machine,

@@ -386,7 +386,7 @@ impl Catalog {
     }
 
     /// The agent called `name`, or why this node cannot start it.
-    pub(super) fn kind_or_refusal(&self, name: &str) -> Result<AgentKind, String> {
+    pub(crate) fn kind_or_refusal(&self, name: &str) -> Result<AgentKind, String> {
         let kinds = self.kinds();
 
         kinds

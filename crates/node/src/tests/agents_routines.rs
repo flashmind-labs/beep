@@ -40,6 +40,8 @@ fn routine(session: &Session, schedule: Schedule, due_at: u64) -> Routine {
         subagent: false,
         child: None,
         retrying: false,
+        harness: None,
+        model: None,
     }
 }
 
@@ -236,6 +238,8 @@ async fn routines_survive_a_restart_and_a_missed_run_fires_once() {
         subagent: false,
         child: None,
         retrying: false,
+        harness: None,
+        model: None,
     };
 
     // Two hours missed, one hour ahead, and one cancelled.
@@ -324,6 +328,8 @@ fn a_once_routine_is_dropped_when_it_runs() {
             subagent: false,
             child: None,
             retrying: false,
+            harness: None,
+            model: None,
         })
         .unwrap();
     drop(routines);
@@ -402,6 +408,8 @@ fn every_routine_is_listed_soonest_first_and_keeps_its_folder() {
         subagent: false,
         child: None,
         retrying: false,
+        harness: None,
+        model: None,
     };
     routines.create(new("late", "one", 300)).unwrap();
     routines.create(new("soon", "two", 100)).unwrap();
@@ -429,6 +437,8 @@ fn old_routines_load_in_chat_and_a_child_is_kept() {
 
     assert!(!old.subagent);
     assert_eq!(old.child, None);
+    assert_eq!(old.harness, None);
+    assert_eq!(old.model, None);
 
     routines.set_child(&old.id, SessionId::new("child-1"));
     drop(routines);
@@ -466,4 +476,145 @@ fn a_failed_subagent_run_retries_once_then_keeps_its_period() {
 
     assert!(!second.retrying);
     assert_eq!(second.due_at, at + 3600);
+}
+
+#[tokio::test]
+async fn a_subagent_routine_runs_on_its_assigned_model_and_harness() {
+    const MODEL_ADAPTER: &str = r#"
+read -r line; log "$1"
+reply '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}'
+while read -r line; do
+  log "$1"
+  case "$line" in
+    *'"session/new"'*) reply '{"sessionId":"s-'$$'","models":{"availableModels":[{"modelId":"fast"},{"modelId":"deep"}],"currentModelId":"fast"}}' ;;
+    *'"session/load"'*) reply '{"models":{"availableModels":[{"modelId":"fast"},{"modelId":"deep"}],"currentModelId":"fast"}}' ;;
+    *'"session/set_model"'*) reply '{}' ;;
+    *'"session/prompt"'*) reply '{"stopReason":"end_turn"}' ;;
+    *'"method"'*'"id"'*|*'"id"'*'"method"'*) reply '{}' ;;
+  esac
+done
+"#;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let top_log = dir.path().join("top.log");
+    let kid_log = dir.path().join("kid.log");
+    let top = crate::agents::tests::script("top", MODEL_ADAPTER, &top_log);
+    let kid = crate::agents::tests::script("kid", MODEL_ADAPTER, &kid_log);
+    let agents = Agents::new(Parts {
+        kinds: vec![top.clone(), kid],
+        node_dir: Some(dir.path().to_path_buf()),
+        ..Parts::default()
+    });
+    let parent = agents
+        .starter
+        .start(
+            &top,
+            Some(&dir.path().to_string_lossy()),
+            Begin {
+                prompt: Some("hello".into()),
+                model: Some(ModelId::new("deep")),
+                ..Begin::default()
+            },
+        )
+        .await
+        .expect("the parent starts");
+    until(&parent, |live| {
+        live.info.turns == 1 && live.info.model == Some(ModelId::new("deep"))
+    })
+    .await;
+
+    let now = Local::now();
+    let past = u64::try_from(now.timestamp()).unwrap() - 10;
+
+    // Same harness, explicit model: runs on `fast`, not parent's `deep`, including after reopen.
+    let same_harness = Routine {
+        id: RoutineId::new("r11111"),
+        subagent: true,
+        model: Some(ModelId::new("fast")),
+        ..routine(&parent, Schedule::Every(Duration::from_secs(3600)), past)
+    };
+    agents.routines.create(same_harness).expect("it is kept");
+    for (run, turns) in [(1, 2), (2, 3)] {
+        let due = agents
+            .routines
+            .of(&parent.link_name())
+            .into_iter()
+            .find(|r| r.id == RoutineId::new("r11111"))
+            .unwrap();
+        agents.starter.fire(due, now, &|_| false).await;
+        let child_id = agents
+            .routines
+            .of(&parent.link_name())
+            .into_iter()
+            .find(|r| r.id == RoutineId::new("r11111"))
+            .unwrap()
+            .child
+            .expect("the child is kept");
+        let child = agents.sessions.get(&child_id).expect("the child runs here");
+        until(&child, |live| live.status() == Status::Ended).await;
+        assert_eq!(
+            child.info().model,
+            Some(ModelId::new("fast")),
+            "run {run} should keep the assigned model"
+        );
+        until(&parent, |live| live.info.turns == turns).await;
+    }
+
+    // Different harness, omitted model: uses `kid`'s default (`fast`), not parent's `deep`.
+    let other_harness = Routine {
+        id: RoutineId::new("r22222"),
+        subagent: true,
+        harness: Some("kid".to_owned()),
+        model: None,
+        ..routine(&parent, Schedule::Every(Duration::from_secs(3600)), past)
+    };
+    agents
+        .routines
+        .create(other_harness.clone())
+        .expect("it is kept");
+    agents.starter.fire(other_harness, now, &|_| false).await;
+    let kid_id = agents
+        .routines
+        .of(&parent.link_name())
+        .into_iter()
+        .find(|r| r.id == RoutineId::new("r22222"))
+        .unwrap()
+        .child
+        .expect("the kid child is kept");
+    let kid_child = agents.sessions.get(&kid_id).expect("the kid runs here");
+    until(&kid_child, |live| live.status() == Status::Ended).await;
+    assert_eq!(kid_child.agent, "kid");
+    assert_eq!(kid_child.info().model, Some(ModelId::new("fast")));
+    until(&parent, |live| live.info.turns == 4).await;
+
+    // Different harness with explicit model: runs `kid` on `deep`.
+    let other_model = Routine {
+        id: RoutineId::new("r33333"),
+        subagent: true,
+        harness: Some("kid".to_owned()),
+        model: Some(ModelId::new("deep")),
+        ..routine(&parent, Schedule::Every(Duration::from_secs(3600)), past)
+    };
+    agents
+        .routines
+        .create(other_model.clone())
+        .expect("it is kept");
+    agents.starter.fire(other_model, now, &|_| false).await;
+    let deep_id = agents
+        .routines
+        .of(&parent.link_name())
+        .into_iter()
+        .find(|r| r.id == RoutineId::new("r33333"))
+        .unwrap()
+        .child
+        .expect("the deep kid child is kept");
+    let deep_child = agents
+        .sessions
+        .get(&deep_id)
+        .expect("the deep kid runs here");
+    until(&deep_child, |live| live.status() == Status::Ended).await;
+    assert_eq!(deep_child.agent, "kid");
+    assert_eq!(deep_child.info().model, Some(ModelId::new("deep")));
+    until(&parent, |live| live.info.turns == 5).await;
+
+    agents.shutdown().await;
 }

@@ -6,7 +6,7 @@
 use crate::{fs::note, lock};
 use beep_proto::node::agent::RoutineView;
 use beep_proto::node::events::Topic;
-use beep_proto::{RoutineId, SessionId};
+use beep_proto::{ModelId, RoutineId, SessionId};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use croner::{
     Cron,
@@ -160,6 +160,16 @@ impl fmt::Display for Schedule {
     }
 }
 
+/// Where a routine runs: in the chat itself or in a child session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Target {
+    InChat,
+    Subagent {
+        harness: Option<String>,
+        model: Option<ModelId>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Routine {
     pub id: RoutineId,
@@ -183,6 +193,12 @@ pub(crate) struct Routine {
     /// Whether the last subagent run failed and one retry is scheduled.
     #[serde(default)]
     pub retrying: bool,
+    /// The harness a subagent routine runs on, when different from `agent`.
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// The model a subagent routine runs on, when set.
+    #[serde(default)]
+    pub model: Option<ModelId>,
 }
 
 impl Routine {
@@ -193,10 +209,14 @@ impl Routine {
         cwd: String,
         prompt: String,
         schedule: Schedule,
-        subagent: bool,
+        target: Target,
         now: DateTime<Local>,
     ) -> Self {
         let id = uuid::Uuid::new_v4().simple().to_string();
+        let (subagent, harness, model) = match target {
+            Target::InChat => (false, None, None),
+            Target::Subagent { harness, model } => (true, harness, model),
+        };
 
         Self {
             id: RoutineId::new(&id[..6]),
@@ -210,7 +230,14 @@ impl Routine {
             subagent,
             child: None,
             retrying: false,
+            harness,
+            model,
         }
+    }
+
+    /// The harness a subagent routine runs on: its own when set, else its chat's.
+    pub(crate) fn child_harness(&self) -> &str {
+        self.harness.as_deref().unwrap_or(&self.agent)
     }
 
     /// The next run as the local day and time, such as `Mon 09:00`.
@@ -234,6 +261,8 @@ impl From<Routine> for RoutineView {
             agent: routine.agent,
             cwd: routine.cwd,
             subagent: routine.subagent,
+            model: routine.model,
+            harness: routine.harness,
         }
     }
 }

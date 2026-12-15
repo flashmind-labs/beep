@@ -66,7 +66,7 @@ pub(crate) async fn send_session(
 
     // A message to a session that ended opens it again first.
     let session = if message {
-        agents.starter.open_for_message(agent, id).await?
+        agents.starter.open_for_message(agent, id, None).await?
     } else {
         agents
             .sessions

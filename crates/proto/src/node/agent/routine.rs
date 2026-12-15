@@ -1,7 +1,7 @@
 //! Routines: prompts a session sends itself on a schedule, kept by the
 //! node that runs it.
 
-use crate::{RoutineId, SessionId};
+use crate::{ModelId, RoutineId, SessionId};
 use serde::{Deserialize, Serialize};
 
 /// One routine of a session, as `SessionsRequest::Routines` lists it.
@@ -24,4 +24,10 @@ pub struct RoutineView {
     /// Whether it runs in a subagent of the session.
     #[serde(default)]
     pub subagent: bool,
+    /// The model the routine's subagent runs on, when set.
+    #[serde(default)]
+    pub model: Option<ModelId>,
+    /// The harness the routine's subagent runs on, when different from the session's.
+    #[serde(default)]
+    pub harness: Option<String>,
 }

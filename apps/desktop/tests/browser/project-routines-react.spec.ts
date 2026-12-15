@@ -75,3 +75,14 @@ test("a routine row takes a machine's new name when the list changes", async ({ 
   await page.evaluate(data => window.__navigation.notify("machines", [data]), listed({ id: "build-box", name: "Renamed box" }));
   await expect(page.locator(".cc-routines .cc-line")).toContainText("Renamed box");
 });
+
+test("a project routine row shows a subagent routine's harness and model", async ({ page }) => {
+  await openDesktop(page);
+  await page.evaluate(name => window.__navigation.open({ projects: { project: name } }), projectName);
+  await page.locator(".pj-strip button").filter({ hasText: "running" }).click();
+  await page.locator('.pj-list .pj-li[title="Routines"]').click();
+  const soon = Math.floor(Date.now() / 1000) + 3600;
+  const row = { ...routine("a1b2c3", "every 5h", "check CI", soon), subagent: true, harness: "claude", model: "model-small" };
+  await page.evaluate(data => window.__navigation.publish("routine-list.*", null, data, "build-box"), push([row]));
+  await expect(page.locator(".cc-routines .cc-line")).toContainText("every 5h · subagent (claude / model-small) · build-box · next ");
+});

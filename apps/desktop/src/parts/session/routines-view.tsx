@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { Button, EmptyPanel, LineRow } from "../../ui/kit.tsx";
 import { HarnessIcon } from "../../ui/icons.tsx";
 import { go } from "../center/nav.ts";
-import { nextLabel, type RoutineRow } from "../../stores/agentpane/routines-state.ts";
+import { nextLabel, subagentLabel, type RoutineRow } from "../../stores/agentpane/routines-state.ts";
 import type { SessionRow } from "../../stores/project/projects-state.ts";
 import { useRoutineCancel, useRoutineList, useRoutines } from "./routines.ts";
 
@@ -11,7 +11,7 @@ export function RoutinesLine({ machine, session }: { machine: string; session: s
   const { list, cancelling, cancel, error } = useRoutines(machine, session);
 
   return <>{list.map(routine => <div className="ag-tasks ag-routines" key={routine.id}>
-    <span title={routine.prompt}>{`${routine.schedule}${routine.subagent ? " · subagent" : ""} · ${routine.prompt} · next ${nextLabel(routine.next)}`}</span>
+    <span title={routine.prompt}>{`${routine.schedule}${subagentLabel(routine)} · ${routine.prompt} · next ${nextLabel(routine.next)}`}</span>
     <Button look="plain" small disabled={cancelling.has(routine.id)} onClick={() => cancel(routine.id)}>Cancel</Button>
   </div>)}{error && <div className="ag-tasks ag-routines" role="alert"><span>{error}</span></div>}</>;
 }
@@ -47,7 +47,7 @@ export function RoutinesList({ rows }: { rows: readonly RoutineRow[] }) {
     return <LineRow key={`${row.machine_id}:${routine.id}`}
       lead={<HarnessIcon agent={routine.agent || chat.agent} />}
       title={row.chat?.title || "Untitled chat"}
-      sub={<>{`${routine.schedule}${routine.subagent ? " · subagent" : ""} · ${row.machine_name} · next ${nextLabel(routine.next)}`}<span className="cc-rp" title={routine.prompt}>{routine.prompt}</span></>}
+      sub={<>{`${routine.schedule}${subagentLabel(routine)} · ${row.machine_name} · next ${nextLabel(routine.next)}`}<span className="cc-rp" title={routine.prompt}>{routine.prompt}</span></>}
       right={<Button look="quiet" small disabled={cancelling.has(routine.id)} onClick={event => { event.stopPropagation(); cancel(row.machine_id, routine.session, routine.id); }}>Cancel</Button>}
       onOpen={() => go("pane", { agent: { kind: "agent", ...chat } })} />;
   })}{error && <EmptyPanel text={error} error />}</>;

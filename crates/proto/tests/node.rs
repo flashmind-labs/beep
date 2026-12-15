@@ -765,6 +765,56 @@ mod agent {
         );
     }
 
+    #[test]
+    fn routine_view_model_and_harness_interoperate_with_older_peers() {
+        use beep_proto::node::agent::RoutineView;
+        use serde::{Deserialize, Serialize};
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Before {
+            id: beep_proto::RoutineId,
+            session: beep_proto::SessionId,
+            prompt: String,
+            schedule: String,
+            next: u64,
+            created_at: u64,
+            agent: String,
+            cwd: String,
+            subagent: bool,
+        }
+
+        let before = Before {
+            id: "a1b2c3".into(),
+            session: "chat-1".into(),
+            prompt: "check CI".into(),
+            schedule: "every 1h".into(),
+            next: 100,
+            created_at: 50,
+            agent: "claude".into(),
+            cwd: "/srv/project".into(),
+            subagent: true,
+        };
+        let bytes = rmp_serde::to_vec(&before).unwrap();
+        let read: RoutineView = beep_proto::lenient::from_slice(&bytes).unwrap();
+        assert_eq!(read.model, None);
+        assert_eq!(read.harness, None);
+
+        let full = RoutineView {
+            model: Some("model-fast".into()),
+            harness: Some("codex".into()),
+            ..read
+        };
+        let bytes = rmp_serde::to_vec(&full).unwrap();
+        assert_eq!(
+            beep_proto::lenient::from_slice::<Before>(&bytes).unwrap(),
+            before
+        );
+        assert_eq!(
+            beep_proto::lenient::from_slice::<RoutineView>(&bytes).unwrap(),
+            full
+        );
+    }
+
     mod checkout {
         use beep_proto::node::agent::*;
 

@@ -30,3 +30,19 @@ test("a session lists its routines above the field and cancels one", async ({ pa
   await page.evaluate(data => window.__navigation.publish("routines.notice-one", null, data, "build-box"), push([]));
   await expect(page.locator(".ag-routines")).toHaveCount(1);
 });
+
+test("a subagent routine shows its assigned harness and model", async ({ page }) => {
+  await openDesktop(page, true);
+  await page.evaluate(value => window.__navigation.open({ agent: value }), agent);
+  const soon = Math.floor(Date.now() / 1000) + 3600;
+  const rows = [
+    { ...routine("a1b2c3", "every 5h", "check CI", soon), subagent: true, model: "model-fast" },
+    { ...routine("d4e5f6", "every 1d", "daily brief", soon + 60), subagent: true, harness: "claude", model: "model-small" },
+  ];
+  await page.evaluate(data => window.__navigation.publish("routines.notice-one", null, data, "build-box"), push(rows));
+
+  const lines = page.locator(".ag-routines");
+  await expect(lines).toHaveCount(2);
+  await expect(lines.first()).toContainText("every 5h · subagent (model-fast) · check CI · next ");
+  await expect(lines.nth(1)).toContainText("every 1d · subagent (claude / model-small) · daily brief · next ");
+});

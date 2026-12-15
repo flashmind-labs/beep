@@ -15,9 +15,9 @@ use super::{
 };
 use crate::{logs::found::Agent, tags};
 use anyhow::{Context, Result};
-use beep_proto::SessionId;
 use beep_proto::node::agent::{ParentLink, SessionInfo, Status};
 use beep_proto::watched;
+use beep_proto::{ModelId, SessionId};
 use chrono::{DateTime, Local};
 use std::{
     collections::BTreeMap,
@@ -588,7 +588,7 @@ impl Starter {
 
     async fn send_routine(&self, routine: &Routine) -> Result<(), String> {
         let session = self
-            .open_for_message(&routine.agent, &routine.session)
+            .open_for_message(&routine.agent, &routine.session, None)
             .await?;
         self.family
             .order_by_user(
@@ -605,10 +605,11 @@ impl Starter {
     /// closes at once.
     async fn send_routine_to_child(&self, routine: &Routine) -> Result<(), String> {
         let parent = self
-            .open_for_message(&routine.agent, &routine.session)
+            .open_for_message(&routine.agent, &routine.session, None)
             .await?;
         let who = self.family.who_of(&parent);
         let text = routine_text(routine);
+        let harness = routine.child_harness();
 
         // New input to the chat: an earlier stop must not drop the report.
         parent.clear_stop().await;
@@ -616,7 +617,10 @@ impl Starter {
         if let Some(id) = &routine.child {
             // No prompt on resume: it would mark a user turn. A child that
             // cannot come back is replaced.
-            match self.open_for_message(&parent.agent, id).await {
+            match self
+                .open_for_message(harness, id, routine.model.clone())
+                .await
+            {
                 Ok(child) => {
                     let linked = child
                         .info()
@@ -646,13 +650,19 @@ impl Starter {
         };
         let title = format!("Routine {}", routine.id);
         let cwd = parent.info().cwd;
+        let same_harness = harness == parent.agent;
+        let model = routine
+            .model
+            .clone()
+            .or_else(|| same_harness.then(|| parent.info().model).flatten());
+        let account = same_harness.then(|| parent.account.clone()).flatten();
         let start = ChildStart {
-            harness: parent.agent.clone(),
+            harness: harness.to_owned(),
             prompt: text,
             cwd: Some(cwd),
-            model: parent.info().model,
+            model,
             review: None,
-            account: parent.account.clone(),
+            account,
             title: Some(title),
             persona: None,
             checkout: None,
@@ -671,6 +681,7 @@ impl Starter {
         &self,
         agent: &str,
         id: &SessionId,
+        model: Option<ModelId>,
     ) -> Result<Arc<Session>, String> {
         let found = self
             .sessions
@@ -685,7 +696,7 @@ impl Starter {
 
         let kind = self.catalog.kind_or_refusal(agent)?;
 
-        self.resume(&kind, id, None, None)
+        self.resume(&kind, id, None, model)
             .await
             .map_err(|e| format!("{e:#}"))
     }

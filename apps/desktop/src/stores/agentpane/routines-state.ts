@@ -4,14 +4,31 @@ import { projectOf } from "../agents/running-state.ts";
 import type { SessionRow } from "../project/projects-state.ts";
 
 /// A routine of a session, as its node pushes it. `next` is Unix seconds. A node from before
-/// the list leaves `agent` and `cwd` empty.
-export interface RoutineView { id: string; session: string; prompt: string; schedule: string; next: number; created_at: number; agent: string; cwd: string; subagent: boolean }
+/// the list leaves `agent` and `cwd` empty, and older nodes omit `model` and `harness`.
+export interface RoutineView {
+  id: string;
+  session: string;
+  prompt: string;
+  schedule: string;
+  next: number;
+  created_at: number;
+  agent: string;
+  cwd: string;
+  subagent: boolean;
+  model: string | null;
+  harness: string | null;
+}
+
+function isOptionalString(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || typeof value === "string";
+}
 
 function isRoutine(value: unknown): value is RoutineView {
   return isRecord(value) && typeof value.id === "string" && typeof value.session === "string" && typeof value.prompt === "string"
     && typeof value.schedule === "string" && typeof value.next === "number" && typeof value.created_at === "number"
     && (value.agent === undefined || typeof value.agent === "string") && (value.cwd === undefined || typeof value.cwd === "string")
-    && (value.subagent === undefined || typeof value.subagent === "boolean");
+    && (value.subagent === undefined || typeof value.subagent === "boolean")
+    && isOptionalString(value.model) && isOptionalString(value.harness);
 }
 
 /// Reads a `routines.<session>` push: the unit `"Missing"` for no state, else
@@ -23,7 +40,23 @@ export function parseRoutines(data: unknown): RoutineView[] | null {
 
   if (!Array.isArray(listed) || !listed.every(isRoutine)) return null;
 
-  return listed.map(routine => ({ ...routine, agent: routine.agent ?? "", cwd: routine.cwd ?? "", subagent: routine.subagent ?? false }));
+  return listed.map(routine => ({
+    ...routine,
+    agent: routine.agent ?? "",
+    cwd: routine.cwd ?? "",
+    subagent: routine.subagent ?? false,
+    model: routine.model ?? null,
+    harness: routine.harness ?? null,
+  }));
+}
+
+/// How a subagent routine's target reads inline: empty for in-chat, `" · subagent"`, or
+/// `" · subagent (harness / model)"` when either override is set.
+export function subagentLabel(routine: Pick<RoutineView, "subagent" | "harness" | "model">): string {
+  if (!routine.subagent) return "";
+  const target = [routine.harness, routine.model].filter((part): part is string => Boolean(part)).join(" / ");
+
+  return target ? ` · subagent (${target})` : " · subagent";
 }
 
 /// One routine of the all-routines list, with the chat it belongs to when it is known.
