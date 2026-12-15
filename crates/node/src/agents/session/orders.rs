@@ -68,6 +68,8 @@ impl Actor {
                 if stop {
                     // As a stop does: what waited behind the turn goes.
                     self.cancel(cx, false)?;
+                } else if self.pending_retry.take().is_some() {
+                    self.turn_done(cx, StopReason::EndTurn, None, false);
                 }
 
                 Ok(Ok(()))
@@ -225,7 +227,9 @@ impl Actor {
         self.backlog.push(prompt, steer);
         self.show_queued();
 
-        if self.can_prompt() {
+        if self.pending_retry.take().is_some() {
+            self.turn_done(cx, StopReason::EndTurn, None, false);
+        } else if self.can_prompt() {
             self.next_prompt(cx);
         } else if steer && self.offers.steering != acp::Steering::None {
             self.steer_now(cx)?;
@@ -247,8 +251,8 @@ impl Actor {
         }
         self.show_queued();
 
-        // A prompt waiting for the session to resume is dropped.
-        if self.resend.take().is_some() {
+        // A prompt waiting for the session to resume or retry is dropped.
+        if self.resend.take().is_some() || self.pending_retry.take().is_some() {
             self.turn_done(cx, StopReason::Cancelled, None, by_user);
         }
 

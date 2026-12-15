@@ -20,6 +20,8 @@ pub(in crate::agents) const NODE_STOPPED: &str =
     "beep-node restarted; send a message to resume the session";
 /// What a resumed session is told when the node restarted while it worked.
 pub(in crate::agents) const CONTINUE: &str = "The node restarted while you were working. Continue the interrupted task, checking what already completed before repeating any actions. If you were waiting for an answer, ask again.";
+/// What a session is told when the node retries a turn after a transient error.
+pub(in crate::agents) const RETRY_CONTINUE: &str = "The previous model request failed with a transient error. Continue the task from the last user message without repeating actions that already completed.";
 /// The most tool calls followed at once, to know when none runs.
 pub(super) const MAX_RUNNING_TOOLS: usize = 256;
 

@@ -518,6 +518,34 @@ impl Live {
         }
     }
 
+    /// The index the next pushed transcript entry will get.
+    pub(crate) fn next_entry(&self) -> u64 {
+        self.dropped + self.transcript.len() as u64
+    }
+
+    /// The newest entry's text when it arrived at or after `from` and is an
+    /// agent message.
+    pub(crate) fn last_turn_agent_text(&self, from: u64) -> Option<&str> {
+        let last_index = self.next_entry().checked_sub(1)?;
+        if last_index < from {
+            return None;
+        }
+        let last = self.transcript.back()?;
+        (last.kind == EntryKind::Agent).then_some(last.text.as_str())
+    }
+
+    /// Prepares the transcript for a retry attempt of the running turn without
+    /// adding a duplicate user message or starting a new timeline turn.
+    pub(crate) fn prepare_retry(&mut self) {
+        self.end_thought(Instant::now());
+        self.active_at = Some(Instant::now());
+        self.in_message = false;
+        let state = &mut self.info.state;
+        state.status = Status::Working;
+        state.summary = "Thinking".into();
+        state.error = None;
+    }
+
     /// A prompt went to the agent.
     pub(crate) fn prompted(&mut self, text: &str) {
         // Until the agent names the session, its first prompt does.

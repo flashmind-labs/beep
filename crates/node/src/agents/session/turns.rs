@@ -2,7 +2,8 @@
 
 use super::{
     actor::{
-        Actor, HeldEnd, Opening, Reply, Resend, Stopping, Turn, lost_server_tools, stop_reason,
+        Actor, HeldEnd, Opening, PendingRetry, Reply, Resend, Retry, RetrySend, Stopping, Turn,
+        lost_server_tools, stop_reason,
     },
     tokens::turn_tokens,
     types::MAX_RUNNING_TOOLS,
@@ -11,7 +12,7 @@ use crate::agents::{
     acp::{self, Prompt},
     compaction::{COMPACT_PROMPT, COMPACTED_ENTRY, TurnEnd, summary_note},
     image_files,
-    live::{TurnFiles, TurnMade, TurnWorktrees},
+    live::{Live, TurnFiles, TurnMade, TurnWorktrees},
     made_files, worktrees,
 };
 use agent_client_protocol::{
@@ -32,6 +33,12 @@ use tokio::task::spawn_blocking;
 /// How long a turn's end waits for running subagents that send nothing
 /// before it alerts anyway: a Codex subagent may never say it ended.
 pub(super) const SUBAGENTS_QUIET: Duration = Duration::from_secs(30 * 60);
+/// Fixed pause before retrying a turn that hit a transient agent error.
+pub(super) const RETRY_DELAY: Duration = Duration::from_secs(5);
+/// How long from the first retryable error a turn keeps retrying.
+pub(super) const RETRY_WINDOW: Duration = Duration::from_secs(30);
+/// Minimum retry attempts before `RETRY_WINDOW` stops further tries.
+pub(super) const MIN_RETRIES: u32 = 3;
 
 impl Actor {
     /// Marks the running turn as stopping for the user, at once, and gives
@@ -229,8 +236,24 @@ impl Actor {
             return Ok(());
         };
         self.running.clear();
+        let can_retry =
+            self.agent == "agy" && turn.stopping.is_none() && !turn.by_user && !self.moving;
         let (stop, error) = match result {
-            Ok(done) => (stop_reason(&done), None),
+            Ok(done) => {
+                let stop = stop_reason(&done);
+                if can_retry
+                    && stop == StopReason::EndTurn
+                    && let Some(reason) = watched::read_sent(&self.live, |live| {
+                        live.last_turn_agent_text(turn.output_from)
+                            .and_then(retryable_agy_notice)
+                            .map(str::to_owned)
+                    })
+                    && self.schedule_retry(&turn, RetrySend::Continue, &reason)
+                {
+                    return Ok(());
+                }
+                (stop, None)
+            }
             Err(e) if lost_server_tools(&e) => {
                 log::warn!("the turn ended with server tool calls that never ran: {e}");
                 (StopReason::EndTurn, None)
@@ -247,10 +270,128 @@ impl Actor {
                     )),
                 )
             }
-            Err(e) => (StopReason::Failed, Some(e.to_string())),
+            Err(e) => {
+                if can_retry && retryable_acp_error(&e) {
+                    let no_output = watched::read_sent(&self.live, |live| {
+                        live.next_entry() == turn.output_from
+                    });
+                    let send = if no_output {
+                        turn.sent
+                            .take()
+                            .map_or(RetrySend::Continue, RetrySend::Resend)
+                    } else {
+                        RetrySend::Continue
+                    };
+                    if self.schedule_retry(&turn, send, &e.to_string()) {
+                        return Ok(());
+                    }
+                }
+                (StopReason::Failed, Some(e.to_string()))
+            }
         };
         self.turn_done(cx, stop, error, turn.by_user);
         Ok(())
+    }
+
+    /// Schedules a retry after `retry_delay` while still within `MIN_RETRIES`
+    /// or `retry_window`. Returns `false` when retries are exhausted or the
+    /// session cannot retry now.
+    fn schedule_retry(&mut self, turn: &Turn, send: RetrySend, reason: &str) -> bool {
+        if self.acp_session.is_none() || !self.asked.is_empty() {
+            return false;
+        }
+
+        let now = tokio::time::Instant::now();
+        let retry = turn.retry.unwrap_or(Retry {
+            started: now,
+            attempts: 0,
+        });
+        let elapsed = now.saturating_duration_since(retry.started);
+
+        if retry.attempts >= MIN_RETRIES
+            && elapsed.saturating_add(self.retry_delay) > self.retry_window
+        {
+            log::warn!(
+                "giving up retrying {} turn after {} attempts ({:.1} s): {reason}",
+                self.agent,
+                retry.attempts,
+                elapsed.as_secs_f32()
+            );
+            return false;
+        }
+
+        let attempts = retry.attempts + 1;
+        let wait_secs = self.retry_delay.as_secs().max(1);
+        log::warn!(
+            "retrying {} turn (attempt {attempts}) in {wait_secs} s after error: {reason}",
+            self.agent
+        );
+        self.pending_retry = Some(PendingRetry {
+            retry: Retry {
+                started: retry.started,
+                attempts,
+            },
+            due: now + self.retry_delay,
+            by_user: turn.by_user,
+            send,
+        });
+        self.live.send_modify(|live| {
+            live.end_thought(Instant::now());
+            let state = &mut live.info.state;
+            state.status = Status::Working;
+            state.summary = format!("Retrying in {wait_secs} s (attempt {attempts})");
+            state.error = None;
+        });
+        true
+    }
+
+    /// Sends the scheduled transient-error retry once its delay elapses.
+    pub(super) fn retry_due(&mut self, cx: &ConnectionTo<Agent>) {
+        let Some(pending) = self.pending_retry.take() else {
+            return;
+        };
+
+        if self.moving || !self.ready_for_prompts || self.turn.is_some() || !self.asked.is_empty() {
+            self.turn_done(cx, StopReason::EndTurn, None, pending.by_user);
+            return;
+        }
+
+        let Some(session) = self.acp_session.clone() else {
+            self.turn_done(cx, StopReason::EndTurn, None, pending.by_user);
+            return;
+        };
+
+        let (prompt, brief, sent) = match pending.send {
+            RetrySend::Continue => (
+                Prompt::from(crate::tags::context(super::types::RETRY_CONTINUE)),
+                None,
+                None,
+            ),
+            RetrySend::Resend(resend) => {
+                let prompt = resend.prompt.clone();
+                let brief = resend.brief.clone();
+                (prompt, brief, Some(resend))
+            }
+        };
+        let mut output_from = 0;
+        self.live.send_modify(|live| {
+            live.prepare_retry();
+            output_from = live.next_entry();
+        });
+        self.sent += 1;
+        let request = self.sent;
+        self.turn = Some(Turn {
+            by_user: pending.by_user,
+            sent,
+            retry: Some(pending.retry),
+            output_from,
+            ..Turn::new(request)
+        });
+        self.send(
+            cx,
+            acp::prompt(&session, &prompt, brief.as_deref()),
+            move |result| Reply::Prompt { request, result },
+        );
     }
 
     /// Whether `e`, the answer to the prompt that began `turn`, says the
@@ -318,9 +459,13 @@ impl Actor {
     /// is already shown, as a turn that is not sent again.
     fn send_again(&mut self, cx: &ConnectionTo<Agent>, session: &SessionId, sent: Resend) {
         self.note("The agent lost the session; Beep resumed it and sent the message again");
+        let output_from = watched::read_sent(&self.live, Live::next_entry);
         self.sent += 1;
         let request = self.sent;
-        self.turn = Some(Turn::new(request));
+        self.turn = Some(Turn {
+            output_from,
+            ..Turn::new(request)
+        });
         self.send(
             cx,
             acp::prompt(session, &sent.prompt, sent.brief.as_deref()),
@@ -722,6 +867,7 @@ impl Actor {
         self.ready_for_prompts
             && self.acp_session.is_some()
             && self.turn.is_none()
+            && self.pending_retry.is_none()
             && !self.compactor.running()
             && !self.backlog.is_steering()
             && self.asked.is_empty()
@@ -799,15 +945,20 @@ impl Actor {
         self.held_end = None;
         let queued = self.backlog.waiting();
         let messages = self.backlog.messages();
+        let mut output_from = 0;
         self.live.send_modify(|live| {
             for picture in prompt.pictures() {
                 live.keep(picture);
             }
 
             live.prompted(&prompt.shown());
+            output_from = live.next_entry();
             live.info.state.queued = queued;
             live.info.state.queued_messages = messages;
         });
+        if let Some(turn) = &mut self.turn {
+            turn.output_from = output_from;
+        }
     }
 }
 
@@ -815,4 +966,198 @@ fn waiting_for_answer(error: &agent_client_protocol::Error) -> bool {
     error
         .message
         .contains("waiting for a permission or question answer")
+}
+
+/// Returns the error body when an Antigravity `⚠` agent message ends with a
+/// coded upstream error that is not throttling, auth, invalid input or
+/// cancellation.
+pub(super) fn retryable_agy_notice(text: &str) -> Option<&str> {
+    let line = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let rest = line.strip_prefix('\u{26a0}')?;
+    let body = rest.strip_prefix('\u{fe0f}').unwrap_or(rest).trim_start();
+    if body.is_empty() || !is_retryable_error_body(body) {
+        return None;
+    }
+
+    Some(body)
+}
+
+/// Whether an ACP `session/prompt` error carries a coded upstream error that
+/// should be retried (excluding protocol, auth, throttling and invalid-input
+/// errors).
+pub(super) fn retryable_acp_error(error: &agent_client_protocol::Error) -> bool {
+    use agent_client_protocol::ErrorCode;
+
+    if matches!(
+        error.code,
+        ErrorCode::PARSE_ERROR
+            | ErrorCode::INVALID_REQUEST
+            | ErrorCode::METHOD_NOT_FOUND
+            | ErrorCode::INVALID_PARAMS
+            | ErrorCode::AUTH_REQUIRED
+            | ErrorCode::RESOURCE_NOT_FOUND
+    ) {
+        return false;
+    }
+
+    let detail = match &error.data {
+        Some(Value::String(data)) if !data.is_empty() => format!("{} {data}", error.message),
+        Some(data) if !data.is_null() => format!("{} {data}", error.message),
+        _ => error.message.clone(),
+    };
+
+    is_retryable_error_body(&detail)
+}
+
+fn is_retryable_error_body(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    let code = extract_error_code(&lower);
+
+    if code.is_none() && !has_status_token(body) {
+        return false;
+    }
+
+    !is_non_retryable(&lower, code)
+}
+
+/// Extracts an HTTP/gRPC error code from phrases like `(code 404)`, `HTTP 503`,
+/// `HTTP/1.1 502`, or `status: 500`. Ignores `0` and `2xx` success codes.
+fn extract_error_code(lower: &str) -> Option<u16> {
+    let bytes = lower.as_bytes();
+
+    for keyword in ["code", "http", "status"] {
+        let mut offset = 0;
+
+        while let Some(pos) = lower[offset..].find(keyword) {
+            let start = offset + pos;
+            let after = start + keyword.len();
+            offset = after;
+
+            if start > 0 && bytes[start - 1].is_ascii_alphanumeric() {
+                continue;
+            }
+
+            let mut tail = &lower[after..];
+            if keyword == "http"
+                && let Some(after_slash) = tail.strip_prefix('/')
+            {
+                let version_len = after_slash
+                    .bytes()
+                    .take_while(|b| b.is_ascii_digit() || *b == b'.')
+                    .count();
+                if version_len == 0 {
+                    continue;
+                }
+                tail = &after_slash[version_len..];
+            }
+
+            let digits_tail = tail.trim_start_matches([' ', ':', '=']);
+            if digits_tail.len() == tail.len() {
+                continue;
+            }
+
+            let digit_len = digits_tail.bytes().take_while(u8::is_ascii_digit).count();
+            if digit_len == 0 {
+                continue;
+            }
+
+            let rest = &digits_tail[digit_len..];
+            if rest
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'.')
+            {
+                continue;
+            }
+
+            let Ok(code) = digits_tail[..digit_len].parse::<u16>() else {
+                continue;
+            };
+
+            if code > 0 && !(200..300).contains(&code) {
+                return Some(code);
+            }
+        }
+    }
+
+    None
+}
+
+/// Whether `body` starts with an uppercase API status token such as
+/// `NOT_FOUND:` or `INTERNAL (`.
+fn has_status_token(body: &str) -> bool {
+    let token_len = body
+        .bytes()
+        .take_while(|b| b.is_ascii_uppercase() || *b == b'_')
+        .count();
+    let token = &body[..token_len];
+    let rest = body[token_len..].trim_start();
+    let followed = rest.starts_with(':') || rest.starts_with('(');
+    let looks_like_status = token.len() >= 4
+        && (token.contains('_')
+            || matches!(token, "INTERNAL" | "UNAVAILABLE" | "UNKNOWN" | "ABORTED"));
+
+    followed && looks_like_status
+}
+
+/// Errors that retrying will not help or that represent throttling/limits.
+fn is_non_retryable(lower: &str, code: Option<u16>) -> bool {
+    if let Some(code) = code
+        && matches!(
+            code,
+            // gRPC non-retryable codes: cancelled, invalid argument, permission
+            // denied, resource exhausted, failed precondition, out of range,
+            // unimplemented, unauthenticated.
+            1 | 3 | 7 | 8 | 9 | 11 | 12 | 16
+            // HTTP non-retryable codes: bad request, auth/billing/permission,
+            // payload too large, unprocessable, rate limit, client closed,
+            // not implemented.
+            | 400 | 401 | 402 | 403 | 413 | 422 | 429 | 499 | 501
+        )
+    {
+        return true;
+    }
+
+    const SKIP: &[&str] = &[
+        // Throttling, quota, rate limits, capacity.
+        "resource_exhausted",
+        "too_many_requests",
+        "too many requests",
+        "rate limit",
+        "rate_limit",
+        "ratelimit",
+        "quota",
+        "throttl",
+        "overloaded",
+        "capacity",
+        "limit reached",
+        "resets in",
+        // Auth, permission, billing.
+        "unauthenticated",
+        "permission_denied",
+        "permission denied",
+        "unauthorized",
+        "forbidden",
+        "not logged in",
+        "billing",
+        "payment",
+        // Invalid request, context limits, cancellation, unimplemented.
+        "invalid_argument",
+        "invalid argument",
+        "failed_precondition",
+        "out_of_range",
+        "unimplemented",
+        "cancelled",
+        "canceled",
+        "context length",
+        "token limit",
+        "prompt is too long",
+        "payload too large",
+    ];
+
+    SKIP.iter().any(|needle| lower.contains(needle))
 }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::agents::compaction::{Policy, Route};
+use crate::agents::session::turns;
 use futures::{SinkExt, sink, stream};
 use serde_json::json;
 
@@ -36,6 +37,9 @@ fn actor() -> Actor {
         kept_title: false,
         turn: None,
         held_end: None,
+        pending_retry: None,
+        retry_delay: turns::RETRY_DELAY,
+        retry_window: turns::RETRY_WINDOW,
         stop_within: Duration::from_secs(1),
         running: HashSet::new(),
         brief: None,
@@ -755,6 +759,242 @@ async fn a_lost_session_without_resume_fails_with_a_hint() {
         let (stop, error) = last_turn(&actor);
         assert_eq!(stop, Some(StopReason::Failed));
         assert!(error.unwrap().contains("reopen it to continue"));
+    })
+    .await;
+}
+
+#[test]
+fn agy_error_classifier_retries_unknown_and_transient_codes_only() {
+    use turns::{retryable_acp_error, retryable_agy_notice};
+
+    for retryable in [
+        "\n\u{26a0} NOT_FOUND (code 404): Requested entity was not found.\n",
+        "\u{26a0}\u{fe0f} INTERNAL (code 500): Internal error encountered.",
+        "\u{26a0} UNAVAILABLE (code 503): Service unavailable.",
+        "\u{26a0} HTTP/1.1 502 Bad Gateway",
+        "\u{26a0} MYSTERY_STATUS (code 525): Unexpected upstream failure.",
+        "\u{26a0} NOT_FOUND: entity missing",
+        "Earlier line\n\u{26a0} DEADLINE_EXCEEDED (code 504): timed out",
+    ] {
+        assert!(
+            retryable_agy_notice(retryable).is_some(),
+            "expected retryable: {retryable:?}"
+        );
+    }
+
+    for skipped in [
+        "\u{26a0} RESOURCE_EXHAUSTED (code 429): Quota exceeded",
+        "\u{26a0} Model quota exhausted; resets in 2h",
+        "\u{26a0} UNAVAILABLE (code 503): Server overloaded, try again later",
+        "\u{26a0} UNAUTHENTICATED (code 401): Invalid credentials",
+        "\u{26a0} PERMISSION_DENIED (code 403): Access denied",
+        "\u{26a0} PAYMENT_REQUIRED (code 402): Billing issue",
+        "\u{26a0} INVALID_ARGUMENT (code 400): Request invalid",
+        "\u{26a0} CANCELLED (code 499): Request cancelled",
+        "\u{26a0} Be careful editing this file",
+        "\u{26a0} Note: exit code 0",
+        "Done! All tests pass.",
+    ] {
+        assert!(
+            retryable_agy_notice(skipped).is_none(),
+            "expected non-retryable: {skipped:?}"
+        );
+    }
+
+    let transient_rpc = agent_client_protocol::Error::internal_error()
+        .data("NOT_FOUND (code 404): Requested entity was not found.");
+    assert!(retryable_acp_error(&transient_rpc));
+
+    let throttled_rpc = agent_client_protocol::Error::internal_error()
+        .data("RESOURCE_EXHAUSTED (code 429): Too many requests");
+    assert!(!retryable_acp_error(&throttled_rpc));
+
+    let invalid_params = agent_client_protocol::Error::invalid_params().data("code 404");
+    assert!(!retryable_acp_error(&invalid_params));
+}
+
+fn agy_notice(actor: &mut Actor, text: &str) {
+    actor.live.send_modify(|live| {
+        live.apply(&SessionUpdate::AgentMessageChunk(
+            agent_client_protocol::v1::schema::ContentChunk::new(ContentBlock::Text(
+                agent_client_protocol::v1::schema::TextContent::new(text),
+            )),
+        ));
+    });
+}
+
+fn end_turn() -> PromptResponse {
+    PromptResponse::new(agent_client_protocol::v1::schema::StopReason::EndTurn)
+}
+
+#[tokio::test]
+async fn agy_retries_transient_error_notice_and_finishes_on_success() {
+    with_actor(async |mut actor, cx| {
+        actor.agent = "agy".into();
+        actor
+            .backlog
+            .push(Prompt::from("review it".to_owned()), false);
+        actor.next_prompt(&cx);
+        let first = actor.sent;
+
+        agy_notice(
+            &mut actor,
+            "\n\u{26a0} NOT_FOUND (code 404): Requested entity was not found.\n",
+        );
+        actor.prompt_replied(&cx, first, Ok(end_turn())).unwrap();
+
+        assert!(actor.pending_retry.is_some());
+        assert!(!actor.can_prompt());
+        assert_eq!(
+            watched::read_sent(&actor.live, Live::status),
+            Status::Working
+        );
+        assert_eq!(watched::read_sent(&actor.live, |live| live.info.turns), 0);
+
+        actor.retry_due(&cx);
+        assert!(actor.pending_retry.is_none());
+        let retry_request = actor.sent;
+        assert_eq!(retry_request, first + 1);
+
+        agy_notice(&mut actor, "Review complete.");
+        actor
+            .prompt_replied(&cx, retry_request, Ok(end_turn()))
+            .unwrap();
+
+        assert!(actor.pending_retry.is_none());
+        assert!(actor.turn.is_none());
+        assert_eq!(watched::read_sent(&actor.live, Live::status), Status::Idle);
+        assert_eq!(watched::read_sent(&actor.live, |live| live.info.turns), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agy_retries_at_least_three_times_then_gives_up_after_window() {
+    with_actor(async |mut actor, cx| {
+        actor.agent = "agy".into();
+        actor.retry_delay = Duration::from_millis(1);
+        actor.retry_window = Duration::ZERO;
+        actor
+            .backlog
+            .push(Prompt::from("review it".to_owned()), false);
+        actor.next_prompt(&cx);
+
+        for attempt in 1..=turns::MIN_RETRIES {
+            let request = actor.sent;
+            agy_notice(
+                &mut actor,
+                "\n\u{26a0} NOT_FOUND (code 404): Requested entity was not found.\n",
+            );
+            actor.prompt_replied(&cx, request, Ok(end_turn())).unwrap();
+
+            let pending = actor
+                .pending_retry
+                .as_ref()
+                .expect("should keep retrying until MIN_RETRIES");
+            assert_eq!(pending.retry.attempts, attempt);
+            actor.retry_due(&cx);
+        }
+
+        let last = actor.sent;
+        agy_notice(
+            &mut actor,
+            "\n\u{26a0} NOT_FOUND (code 404): Requested entity was not found.\n",
+        );
+        actor.prompt_replied(&cx, last, Ok(end_turn())).unwrap();
+
+        assert!(actor.pending_retry.is_none());
+        assert!(actor.turn.is_none());
+        assert_eq!(watched::read_sent(&actor.live, Live::status), Status::Idle);
+        assert_eq!(watched::read_sent(&actor.live, |live| live.info.turns), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agy_does_not_retry_throttling_or_retrigger_on_empty_retry() {
+    with_actor(async |mut actor, cx| {
+        actor.agent = "agy".into();
+        actor
+            .backlog
+            .push(Prompt::from("review it".to_owned()), false);
+        actor.next_prompt(&cx);
+        let first = actor.sent;
+
+        agy_notice(
+            &mut actor,
+            "\n\u{26a0} RESOURCE_EXHAUSTED (code 429): Quota exceeded\n",
+        );
+        actor.prompt_replied(&cx, first, Ok(end_turn())).unwrap();
+
+        assert!(actor.pending_retry.is_none());
+        assert_eq!(watched::read_sent(&actor.live, Live::status), Status::Idle);
+
+        // Next turn hits a retryable 404, but the retry finishes without new chunks.
+        actor
+            .backlog
+            .push(Prompt::from("try again".to_owned()), false);
+        actor.next_prompt(&cx);
+        let second = actor.sent;
+        agy_notice(
+            &mut actor,
+            "\n\u{26a0} NOT_FOUND (code 404): Requested entity was not found.\n",
+        );
+        actor.prompt_replied(&cx, second, Ok(end_turn())).unwrap();
+        assert!(actor.pending_retry.is_some());
+
+        actor.retry_due(&cx);
+        let retry_request = actor.sent;
+        actor
+            .prompt_replied(&cx, retry_request, Ok(end_turn()))
+            .unwrap();
+
+        assert!(actor.pending_retry.is_none());
+        assert_eq!(watched::read_sent(&actor.live, Live::status), Status::Idle);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cancel_and_new_prompt_each_clear_a_pending_retry() {
+    with_actor(async |mut actor, cx| {
+        actor.agent = "agy".into();
+        actor.backlog.push(Prompt::from("first".to_owned()), false);
+        actor.next_prompt(&cx);
+        let first = actor.sent;
+        agy_notice(
+            &mut actor,
+            "\n\u{26a0} NOT_FOUND (code 404): Requested entity was not found.\n",
+        );
+        actor.prompt_replied(&cx, first, Ok(end_turn())).unwrap();
+        assert!(actor.pending_retry.is_some());
+
+        actor
+            .command(&cx, Command::Cancel { by_user: true })
+            .unwrap()
+            .unwrap();
+        assert!(actor.pending_retry.is_none());
+        assert_eq!(last_turn(&actor).0, Some(StopReason::Cancelled));
+        assert!(actor.can_prompt());
+
+        // Sending a new prompt while waiting to retry drops the retry and runs immediately.
+        actor.backlog.push(Prompt::from("second".to_owned()), false);
+        actor.next_prompt(&cx);
+        let second = actor.sent;
+        agy_notice(
+            &mut actor,
+            "\n\u{26a0} NOT_FOUND (code 404): Requested entity was not found.\n",
+        );
+        actor.prompt_replied(&cx, second, Ok(end_turn())).unwrap();
+        assert!(actor.pending_retry.is_some());
+
+        actor
+            .command(&cx, Command::Prompt(Prompt::from("override".to_owned())))
+            .unwrap()
+            .unwrap();
+        assert!(actor.pending_retry.is_none());
+        assert!(actor.turn.is_some());
+        assert_eq!(actor.sent, second + 1);
     })
     .await;
 }

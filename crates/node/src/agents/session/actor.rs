@@ -236,6 +236,32 @@ pub(super) struct HeldEnd {
     pub(super) due: tokio::time::Instant,
 }
 
+/// Retry state carried across transient error retries of a single turn.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Retry {
+    /// When the first retryable error for this turn occurred.
+    pub(super) started: tokio::time::Instant,
+    /// Retry attempts already started for this turn.
+    pub(super) attempts: u32,
+}
+
+/// How a scheduled retry continues the failed turn.
+pub(super) enum RetrySend {
+    /// The agent already recorded the prompt (as `agy` does before an API
+    /// error notice), so send a hidden continuation context block.
+    Continue,
+    /// The prompt call itself failed before producing output; resend it.
+    Resend(Resend),
+}
+
+/// A transient error retry waiting for its delay before sending.
+pub(super) struct PendingRetry {
+    pub(super) retry: Retry,
+    pub(super) due: tokio::time::Instant,
+    pub(super) by_user: bool,
+    pub(super) send: RetrySend,
+}
+
 pub(super) struct Actor {
     pub(super) live: watch::Sender<Live>,
     /// How its tail lines up with the history the agent keeps on disk, once
@@ -292,6 +318,12 @@ pub(super) struct Actor {
     pub(super) turn: Option<Turn>,
     /// The end of the last turn, held while its subagents run.
     pub(super) held_end: Option<HeldEnd>,
+    /// A transient error retry waiting for its delay.
+    pub(super) pending_retry: Option<PendingRetry>,
+    /// Pause before each transient error retry.
+    pub(super) retry_delay: Duration,
+    /// How long from the first retryable error to keep retrying a turn.
+    pub(super) retry_window: Duration,
     /// How long the agent has to end its turn after Stop.
     pub(super) stop_within: Duration,
     /// The tool calls of the running turn that have not finished.
@@ -335,6 +367,10 @@ pub(super) struct Turn {
     /// What went to the agent, until the turn is resent after the agent
     /// lost the session; `None` for a turn that was or cannot be.
     pub(super) sent: Option<Resend>,
+    /// Retry state carried by this turn once it is retrying.
+    pub(super) retry: Option<Retry>,
+    /// Transcript index where this attempt's output starts.
+    pub(super) output_from: u64,
 }
 
 impl Turn {
@@ -348,6 +384,8 @@ impl Turn {
             steer_after: false,
             by_user: false,
             sent: None,
+            retry: None,
+            output_from: 0,
         }
     }
 }
@@ -520,7 +558,14 @@ impl Actor {
                 );
                 // A prompt the agent never got goes again as it was.
                 let again = self.resend.take().map(|sent| sent.prompt).or_else(|| {
-                    interrupted.then(|| Prompt::from(crate::tags::context(super::types::CONTINUE)))
+                    match self.pending_retry.take().map(|pending| pending.send) {
+                        Some(RetrySend::Resend(sent)) => Some(sent.prompt),
+                        Some(RetrySend::Continue) => Some(Prompt::from(crate::tags::context(
+                            super::types::RETRY_CONTINUE,
+                        ))),
+                        None => interrupted
+                            .then(|| Prompt::from(crate::tags::context(super::types::CONTINUE))),
+                    }
                 });
                 again.into_iter().chain(self.backlog.drain()).collect()
             }
@@ -741,6 +786,11 @@ impl Actor {
                 () = tokio::time::sleep_until(
                     self.held_end.as_ref().map_or_else(tokio::time::Instant::now, |held| held.due)
                 ), if self.held_end.is_some() => self.subagents_quiet(),
+                () = tokio::time::sleep_until(
+                    self.pending_retry
+                        .as_ref()
+                        .map_or_else(tokio::time::Instant::now, |pending| pending.due)
+                ), if self.pending_retry.is_some() => self.retry_due(cx),
                 order = orders.recv() => {
                     let Some((Order { command, done }, _timing)) = order else {
                         return Ok(End::Closed { by_user: false });
