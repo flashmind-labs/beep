@@ -330,7 +330,9 @@ async fn main() -> Result<()> {
                     .map_err(anyhow::Error::msg)?;
             let companion = Companion::open(&dir).await?;
             if machine.is_some() || session.is_some() {
-                let _ = companion.wait_online(CONNECT_WAIT).await;
+                let deadline = tokio::time::Instant::now() + CONNECT_WAIT;
+                wait_for_target_host(&companion, machine.as_deref(), session.as_deref(), deadline)
+                    .await;
             }
             let filter = companion
                 .resolve_event_filter(machine.as_deref(), session.as_deref(), validated)
@@ -386,33 +388,32 @@ async fn main() -> Result<()> {
                 .map_err(anyhow::Error::msg)?;
             let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
             let companion = Companion::open(&dir).await?;
-            if (machine.is_some() || session.is_some())
-                && let Some(remaining) =
-                    deadline.checked_duration_since(tokio::time::Instant::now())
-            {
-                let _ = companion.wait_online(CONNECT_WAIT.min(remaining)).await;
-            }
-            let filter = companion
-                .resolve_event_filter(machine.as_deref(), session.as_deref(), validated)
-                .await?;
-            let mut baseline_machines: std::collections::HashMap<_, _> = companion
-                .machines()
-                .into_iter()
-                .map(|m| (m.id, m))
-                .collect();
-            let mut events = companion.subscribe();
             let outcome: Result<Option<CompanionEvent>> = tokio::select! {
                 _ = shutdown_signal() => Ok(None),
                 found = tokio::time::timeout_at(deadline, async {
+                    wait_for_target_host(
+                        &companion,
+                        machine.as_deref(),
+                        session.as_deref(),
+                        deadline,
+                    )
+                    .await;
+                    let filter = companion
+                        .resolve_event_filter(machine.as_deref(), session.as_deref(), validated)
+                        .await?;
+                    let mut baseline_machines: std::collections::HashMap<_, _> = companion
+                        .machines()
+                        .into_iter()
+                        .map(|m| (m.id, m))
+                        .collect();
+                    let mut events = companion.subscribe();
                     while let Some(event) = events.next().await {
-                        if let CompanionEvent::MachineChanged { ref machine } = event
-                            && baseline_machines.get(&machine.id) == Some(machine)
-                        {
-                            baseline_machines.remove(&machine.id);
-                            continue;
-                        }
                         if let CompanionEvent::MachineChanged { ref machine } = event {
+                            let same = baseline_machines.get(&machine.id) == Some(machine);
                             baseline_machines.remove(&machine.id);
+                            if same {
+                                continue;
+                            }
                         }
                         if !explicit_events
                             && matches!(event, CompanionEvent::SessionsSnapshot { .. })
@@ -420,17 +421,15 @@ async fn main() -> Result<()> {
                             continue;
                         }
                         if filter.matches(&event) {
-                            return Some(event);
+                            return Ok(Some(event));
                         }
                     }
-                    None
+                    anyhow::bail!("event stream closed before a matching event arrived")
                 }) => match found {
-                    Ok(Some(event)) => Ok(Some(event)),
-                    Ok(None) => anyhow::bail!("event stream closed before a matching event arrived"),
+                    Ok(res) => res,
                     Err(_) => anyhow::bail!("timed out after {timeout_secs}s waiting for event"),
                 },
             };
-            drop(events);
             let _ = companion.close().await;
             if let Some(event) = outcome? {
                 print_json(&event)?;
@@ -748,4 +747,35 @@ fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
         serde_json::to_string_pretty(value).context("failed to encode JSON output")?
     );
     Ok(())
+}
+
+async fn wait_for_target_host(
+    companion: &Companion,
+    machine: Option<&str>,
+    session: Option<&str>,
+    deadline: tokio::time::Instant,
+) {
+    let connect_deadline = (tokio::time::Instant::now() + CONNECT_WAIT).min(deadline);
+    if let Some(remaining) = connect_deadline.checked_duration_since(tokio::time::Instant::now()) {
+        let _ = companion.wait_online(remaining).await;
+    }
+
+    let wanted = machine
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            session
+                .and_then(|s| s.trim().split_once('@'))
+                .map(|(_, host)| host.trim())
+                .filter(|s| !s.is_empty())
+        });
+
+    if let Some(target) = wanted
+        && let Ok(host) = companion.resolve_machine(target)
+        && !host.online
+        && let Some(remaining) =
+            connect_deadline.checked_duration_since(tokio::time::Instant::now())
+    {
+        let _ = companion.wait_machine_online(host.id, remaining).await;
+    }
 }

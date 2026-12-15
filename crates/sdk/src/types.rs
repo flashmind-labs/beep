@@ -406,16 +406,14 @@ impl EventFilter {
             return false;
         }
 
-        if self.machine_id.is_some() || self.machine_name.is_some() {
-            let (ev_id, ev_name) = event.machine_ref();
-            let id_match = self
-                .machine_id
-                .is_some_and(|wanted| ev_id.is_some_and(|got| got == wanted));
-            let name_match = self
-                .machine_name
-                .as_deref()
-                .is_some_and(|wanted| ev_name.is_some_and(|got| got.eq_ignore_ascii_case(wanted)));
-            if !id_match && !name_match {
+        if let Some(wanted) = self.machine_id {
+            let (ev_id, _) = event.machine_ref();
+            if ev_id != Some(wanted) {
+                return false;
+            }
+        } else if let Some(wanted) = self.machine_name.as_deref() {
+            let (_, ev_name) = event.machine_ref();
+            if !ev_name.is_some_and(|got| got.eq_ignore_ascii_case(wanted)) {
                 return false;
             }
         }

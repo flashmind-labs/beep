@@ -263,8 +263,8 @@ impl EventHub {
         {
             Ok(Some(found)) => found,
             Ok(None) | Err(_) => {
-                let (cursor, dropped, _) = self.read(Some(start_cursor), filter, 1);
-                (cursor, dropped, true, Vec::new())
+                let (cursor, dropped, events) = self.read(Some(start_cursor), filter, limit);
+                (cursor, dropped, events.is_empty(), events)
             }
         }
     }
@@ -355,57 +355,71 @@ enum LineRead {
     TooLong,
 }
 
-async fn read_bounded_line<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
+/// Cancellation-safe bounded line reader that retains partial line bytes across
+/// `tokio::select!` cancellations until `\n` or EOF.
+struct BoundedLineReader<R> {
+    reader: R,
     limit: usize,
-) -> std::io::Result<LineRead> {
-    let mut buf = Vec::new();
-    let mut too_long = false;
+    buf: Vec<u8>,
+    too_long: bool,
+}
 
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            return if buf.is_empty() && !too_long {
-                Ok(LineRead::Eof)
-            } else if too_long {
-                Ok(LineRead::TooLong)
-            } else {
-                Ok(match String::from_utf8(buf) {
-                    Ok(line) => LineRead::Line(line),
-                    Err(_) => LineRead::InvalidUtf8,
-                })
-            };
+impl<R: AsyncBufRead + Unpin> BoundedLineReader<R> {
+    fn new(reader: R, limit: usize) -> Self {
+        Self {
+            reader,
+            limit,
+            buf: Vec::new(),
+            too_long: false,
         }
+    }
 
-        if let Some(pos) = available.iter().position(|&byte| byte == b'\n') {
-            if !too_long {
-                if buf.len() + pos <= limit {
-                    buf.extend_from_slice(&available[..pos]);
+    fn finish_line(&mut self, eof: bool) -> LineRead {
+        let too_long = std::mem::take(&mut self.too_long);
+        let buf = std::mem::take(&mut self.buf);
+        if eof && buf.is_empty() && !too_long {
+            LineRead::Eof
+        } else if too_long {
+            LineRead::TooLong
+        } else {
+            match String::from_utf8(buf) {
+                Ok(line) => LineRead::Line(line),
+                Err(_) => LineRead::InvalidUtf8,
+            }
+        }
+    }
+
+    async fn next_line(&mut self) -> std::io::Result<LineRead> {
+        loop {
+            let available = self.reader.fill_buf().await?;
+            if available.is_empty() {
+                return Ok(self.finish_line(true));
+            }
+
+            if let Some(pos) = available.iter().position(|&byte| byte == b'\n') {
+                if !self.too_long {
+                    if self.buf.len() + pos <= self.limit {
+                        self.buf.extend_from_slice(&available[..pos]);
+                    } else {
+                        self.buf.clear();
+                        self.too_long = true;
+                    }
+                }
+                self.reader.consume(pos + 1);
+                return Ok(self.finish_line(false));
+            }
+
+            let len = available.len();
+            if !self.too_long {
+                if self.buf.len() + len <= self.limit {
+                    self.buf.extend_from_slice(available);
                 } else {
-                    too_long = true;
+                    self.buf.clear();
+                    self.too_long = true;
                 }
             }
-            reader.consume(pos + 1);
-            return if too_long {
-                Ok(LineRead::TooLong)
-            } else {
-                Ok(match String::from_utf8(buf) {
-                    Ok(line) => LineRead::Line(line),
-                    Err(_) => LineRead::InvalidUtf8,
-                })
-            };
+            self.reader.consume(len);
         }
-
-        let len = available.len();
-        if !too_long {
-            if buf.len() + len <= limit {
-                buf.extend_from_slice(available);
-            } else {
-                buf.clear();
-                too_long = true;
-            }
-        }
-        reader.consume(len);
     }
 }
 
@@ -483,7 +497,7 @@ where
 /// Serves MCP JSON-RPC over any async reader/writer pair with custom [`McpOptions`].
 pub async fn serve_with_options<R, W>(
     companion: Companion,
-    mut reader: R,
+    reader: R,
     mut writer: W,
     options: McpOptions,
 ) -> anyhow::Result<()>
@@ -494,6 +508,7 @@ where
     let hub = EventHub::start(&companion);
     let mut live_rx = hub.subscribe_live();
     let client_state = Arc::new(Mutex::new(ClientState::new(&options)));
+    let mut line_reader = BoundedLineReader::new(reader, MAX_LINE);
     let mut running = FuturesUnordered::new();
     let mut inflight = InflightGuard::new();
     let mut pending = VecDeque::<(String, Value)>::new();
@@ -515,7 +530,7 @@ where
         }
 
         tokio::select! {
-            read = read_bounded_line(&mut reader, MAX_LINE), if open => {
+            read = line_reader.next_line(), if open => {
                 match read? {
                     LineRead::Eof => open = false,
                     LineRead::InvalidUtf8 => {

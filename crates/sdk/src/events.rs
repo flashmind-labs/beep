@@ -440,13 +440,16 @@ async fn follow_once(
 }
 
 fn is_session_settled(prior: Option<&SessionSummary>, session: &SessionSummary) -> bool {
-    matches!(session.status, Status::Idle | Status::Ended)
-        && prior.is_none_or(|old| {
+    match session.status {
+        Status::Ended => prior.is_none_or(|old| old.status != Status::Ended),
+        Status::Idle => prior.is_none_or(|old| {
             matches!(
                 old.status,
                 Status::Starting | Status::Working | Status::Asking
             ) || (old.status == Status::Idle && session.turns > old.turns)
-        })
+        }),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

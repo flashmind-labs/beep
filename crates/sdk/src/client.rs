@@ -157,6 +157,25 @@ impl Companion {
         timeout(wait, wait_loop).await.unwrap_or(false)
     }
 
+    /// Waits until a specific machine is online, or returns when `wait` elapses.
+    pub async fn wait_machine_online(&self, id: EndpointId, wait: Duration) -> bool {
+        let is_online = || self.machines().into_iter().any(|m| m.id == id && m.online);
+        if is_online() {
+            return true;
+        }
+
+        let mut updates = self.inner.mesh.updates();
+        let wait_loop = async {
+            while !is_online() {
+                if updates.changed().await.is_err() {
+                    return false;
+                }
+            }
+            true
+        };
+        timeout(wait, wait_loop).await.unwrap_or(false)
+    }
+
     fn has_online_host(&self) -> bool {
         let me = self.inner.mesh.me();
         self.inner
@@ -1165,8 +1184,8 @@ impl Companion {
                     }
                     (
                         Some(device.id),
-                        Some(device.name.clone()),
-                        (device.online && device.can_host).then_some(device.name),
+                        Some(device.name),
+                        (device.online && device.can_host).then(|| device.id.to_string()),
                     )
                 }
                 Err(err) => match wanted.parse::<EndpointId>() {
@@ -1188,8 +1207,8 @@ impl Companion {
                 Some(host) => match resolve_in(&all_machines, host) {
                     Ok(device) => (
                         Some(device.id),
-                        Some(device.name.clone()),
-                        (device.online && device.can_host).then_some(device.name),
+                        Some(device.name),
+                        (device.online && device.can_host).then(|| device.id.to_string()),
                     ),
                     Err(err) => match host.parse::<EndpointId>() {
                         Ok(id) => (Some(id), None, None),
@@ -1203,8 +1222,8 @@ impl Companion {
         let mut session_ids = Vec::new();
         if let Some(raw) = raw_session {
             session_ids.push(raw.clone());
-            if let Some(host_name) = online_machine.as_deref() {
-                if let Ok(view) = self.agent_status(host_name, &raw).await
+            if let Some(host_id) = online_machine.as_deref() {
+                if let Ok(view) = self.agent_status(host_id, &raw).await
                     && !view.key.is_empty()
                     && !session_ids.iter().any(|existing| existing == &view.key)
                 {
@@ -1214,7 +1233,7 @@ impl Companion {
                 let online_hosts: Vec<String> = all_machines
                     .into_iter()
                     .filter(|m| m.online && m.can_host)
-                    .map(|m| m.name)
+                    .map(|m| m.id.to_string())
                     .collect();
                 let queries = online_hosts
                     .iter()

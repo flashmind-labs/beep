@@ -1,12 +1,14 @@
 use super::{
-    ClientState, EventHub, EventState, LogLevel, MAX_EVENT_HISTORY, McpOptions, RESOURCE_EVENTS,
-    RESOURCE_PROJECTS,
+    BoundedLineReader, ClientState, EventHub, EventState, LineRead, LogLevel, MAX_EVENT_HISTORY,
+    McpOptions, RESOURCE_EVENTS, RESOURCE_PROJECTS,
 };
-use crate::types::{CompanionEvent, EventFilter, RecordedEvent};
+use crate::types::{CompanionEvent, EventFilter, MachineInfo, RecordedEvent};
+use iroh::SecretKey;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
 };
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, watch};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -109,4 +111,84 @@ fn client_state_blocks_notifications_until_initialized_and_emits_lag_updates() {
     assert_eq!(lag.len(), 2);
     assert_eq!(lag[0]["params"]["uri"], RESOURCE_EVENTS);
     assert_eq!(lag[1]["params"]["uri"], RESOURCE_PROJECTS);
+}
+
+#[tokio::test]
+async fn bounded_line_reader_is_cancellation_safe_across_select_interrupts() {
+    let (mut writer, reader) = tokio::io::duplex(256);
+    let mut lines = BoundedLineReader::new(BufReader::with_capacity(16, reader), 128);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(4);
+
+    // Write the first chunk without a newline, then interrupt next_line via select!.
+    writer.write_all(b"{\"jsonrpc\":\"2.0\",").await.unwrap();
+    writer.flush().await.unwrap();
+    tx.send(()).await.unwrap();
+
+    tokio::select! {
+        biased;
+        _ = lines.next_line() => panic!("partial line should not finish before newline"),
+        _ = rx.recv() => {}
+    }
+
+    // Write the rest of the line and confirm prefix bytes were preserved.
+    writer.write_all(b"\"method\":\"ping\"}\n").await.unwrap();
+    writer.flush().await.unwrap();
+    match lines.next_line().await.unwrap() {
+        LineRead::Line(line) => assert_eq!(line, "{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}"),
+        other => panic!(
+            "expected complete line, got {:?}",
+            std::mem::discriminant(&other)
+        ),
+    }
+
+    // Same check for an oversized line (> 128 bytes) interrupted mid-read.
+    writer.write_all(&[b'a'; 80]).await.unwrap();
+    writer.flush().await.unwrap();
+    tx.send(()).await.unwrap();
+    tokio::select! {
+        biased;
+        _ = lines.next_line() => panic!("partial oversized line should not finish before newline"),
+        _ = rx.recv() => {}
+    }
+    writer.write_all(&[b'b'; 80]).await.unwrap();
+    writer.write_all(b"\n").await.unwrap();
+    writer.flush().await.unwrap();
+    assert!(matches!(
+        lines.next_line().await.unwrap(),
+        LineRead::TooLong
+    ));
+}
+
+#[test]
+fn event_filter_with_machine_id_does_not_overmatch_duplicate_display_name() {
+    let id_one = SecretKey::generate().public();
+    let id_two = SecretKey::generate().public();
+    let filter = EventFilter {
+        machine_id: Some(id_two),
+        machine_name: Some("shared-name".into()),
+        session_ids: Vec::new(),
+        events: None,
+    };
+
+    let from_one = CompanionEvent::MachineChanged {
+        machine: MachineInfo {
+            id: id_one,
+            name: "shared-name".into(),
+            kind: "node".into(),
+            online: true,
+            can_host: true,
+        },
+    };
+    let from_two = CompanionEvent::MachineChanged {
+        machine: MachineInfo {
+            id: id_two,
+            name: "shared-name".into(),
+            kind: "node".into(),
+            online: true,
+            can_host: true,
+        },
+    };
+
+    assert!(!filter.matches(&from_one));
+    assert!(filter.matches(&from_two));
 }

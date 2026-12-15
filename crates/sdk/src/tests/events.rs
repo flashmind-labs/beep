@@ -50,6 +50,10 @@ fn settled_fires_on_working_asking_and_fast_idle_turn_transitions() {
         Some(&summary(Status::Idle, 1)),
         &summary(Status::Idle, 2)
     ));
+    assert!(is_session_settled(
+        Some(&summary(Status::Idle, 1)),
+        &summary(Status::Ended, 1)
+    ));
     assert!(is_session_settled(None, &summary(Status::Idle, 1)));
 
     assert!(!is_session_settled(
