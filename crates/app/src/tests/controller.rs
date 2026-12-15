@@ -1,0 +1,334 @@
+use super::*;
+use crate::events::FnSink;
+use beep_proto::{AgentEntry, AgentEntryKind, AgentQuestion, AgentStatus, AgentToolCall};
+use std::{process::Command, sync::Mutex as StdMutex, time::SystemTime};
+use tempfile::TempDir;
+use tokio::sync::Notify;
+
+#[derive(Default)]
+struct RecordingSink {
+    events: StdMutex<Vec<AppEvent>>,
+    notify: Notify,
+}
+
+impl RecordingSink {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn snapshot(&self) -> Vec<AppEvent> {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    async fn wait_for(&self, pred: impl Fn(&AppEvent) -> bool) -> AppEvent {
+        loop {
+            let notified = self.notify.notified();
+            if let Some(found) = self
+                .events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .find(|ev| pred(ev))
+                .cloned()
+            {
+                return found;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl crate::events::UiSink for RecordingSink {
+    fn emit(&self, event: AppEvent) {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event);
+        self.notify.notify_waiters();
+    }
+}
+
+#[tokio::test]
+async fn offline_preview_seeds_snapshot_and_delivers_sink_events() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview starts");
+
+    assert!(matches!(ctrl.banner(), MeshBanner::Ready { .. }));
+    assert!(!ctrl.machines().is_empty());
+    assert!(!ctrl.projects().is_empty());
+    assert!(ctrl.sessions().len() >= 3);
+    assert!(ctrl.open_session().is_some());
+    assert!(ctrl.open_diff().is_some());
+    assert!(!ctrl.models().is_empty());
+
+    let events = sink.snapshot();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AppEvent::MeshStatusChanged(MeshBanner::Ready { .. })))
+    );
+    assert!(events.contains(&AppEvent::MachinesChanged));
+    assert!(events.contains(&AppEvent::ProjectsChanged));
+    assert!(events.contains(&AppEvent::SessionsChanged));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AppEvent::TranscriptUpdated { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AppEvent::DiffUpdated { .. }))
+    );
+}
+
+#[tokio::test]
+async fn offline_select_send_and_start_update_snapshot_and_emit_events() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview starts");
+
+    // Select second preview session and verify transcript switches cleanly.
+    let target = ctrl.sessions()[1].clone();
+    ctrl.select_session(target.machine_id.clone(), target.id.clone());
+    let opened = ctrl.open_session().expect("session opened");
+    assert_eq!(opened.row.id, target.id);
+    assert_eq!(opened.load, TranscriptLoad::Loaded);
+    assert!(!opened.entries.is_empty());
+
+    // Send a prompt optimistically and verify it appends to transcript.
+    let before_len = opened.entries.len();
+    ctrl.send_prompt(SendPromptRequest {
+        machine_id: target.machine_id.clone(),
+        session_id: target.id.clone(),
+        text: "Run clippy and report warnings.".to_owned(),
+    });
+    let updated = ctrl.open_session().expect("session still open");
+    assert_eq!(updated.entries.len(), before_len + 1);
+    assert_eq!(
+        updated.entries.last().expect("last").kind,
+        ChatEntryKind::User
+    );
+    assert_eq!(updated.row.status, RowStatus::Working);
+
+    // Empty prompt emits AppEvent::Error without mutating entries.
+    ctrl.send_prompt(SendPromptRequest {
+        machine_id: target.machine_id.clone(),
+        session_id: target.id.clone(),
+        text: "   ".to_owned(),
+    });
+    assert!(
+        sink.snapshot()
+            .iter()
+            .any(|e| matches!(e, AppEvent::Error(_)))
+    );
+
+    // Start a new session and verify it becomes the active session.
+    let before_count = ctrl.sessions().len();
+    ctrl.start_session(StartSessionRequest {
+        machine_id: target.machine_id,
+        project_id: ctrl.projects().first().map(|p| p.id.clone()),
+        cwd: None,
+        agent: "claude".to_owned(),
+        model: Some("claude-sonnet-4-6".to_owned()),
+        prompt: "Refactor sidebar list state".to_owned(),
+    });
+    assert_eq!(ctrl.sessions().len(), before_count + 1);
+    let started = ctrl.open_session().expect("started session is open");
+    assert_eq!(started.row.title, "Refactor sidebar list state");
+    assert_eq!(started.entries.len(), 1);
+}
+
+#[tokio::test]
+async fn refresh_diff_parses_real_temp_git_repo_and_emits_diff_updated() {
+    let dir = TempDir::new().expect("temp dir");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).expect("create repo dir");
+
+    let run_git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .expect("spawn git");
+        assert!(status.success(), "git {args:?} failed");
+    };
+
+    run_git(&["init", "-b", "feat/native-diff"]);
+    let file = repo.join("hello.rs");
+    std::fs::write(&file, "fn main() {\n    println!(\"old\");\n}\n").expect("write initial");
+    run_git(&["add", "hello.rs"]);
+    run_git(&["commit", "-m", "initial"]);
+
+    // Modify file in working tree so `git diff HEAD` sees 1 deletion and 2 additions.
+    std::fs::write(
+        &file,
+        "fn main() {\n    println!(\"new\");\n    println!(\"more\");\n}\n",
+    )
+    .expect("write modified");
+
+    let app_dir = TempDir::new().expect("app dir");
+    let paths = AppPaths::new(app_dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview");
+
+    // Clear startup events so we wait specifically for the refresh_diff event.
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    ctrl.refresh_diff(repo.clone());
+
+    let event = timeout(
+        Duration::from_secs(5),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. })),
+    )
+    .await
+    .expect("DiffUpdated delivered in time");
+    assert!(matches!(event, AppEvent::DiffUpdated { .. }));
+
+    let diff = ctrl.open_diff().expect("open_diff populated");
+    assert_eq!(diff.branch.as_deref(), Some("feat/native-diff"));
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].path, "hello.rs");
+    assert_eq!(diff.total_additions, 2);
+    assert_eq!(diff.total_deletions, 1);
+}
+
+#[tokio::test]
+async fn transcript_conversion_folds_tools_and_maps_row_status() {
+    let entries = vec![
+        AgentEntry {
+            kind: AgentEntryKind::User {},
+            text: "Fix build error".to_owned(),
+            tool: None,
+            sent_at: Some(1_700_000_000),
+        },
+        AgentEntry {
+            kind: AgentEntryKind::Tool {},
+            text: "Read Cargo.toml [completed]\npackage = \"beep-app\"".to_owned(),
+            tool: Some(AgentToolCall {
+                name: Some("Read Cargo.toml".to_owned()),
+                input: Some("Cargo.toml".to_owned()),
+                ..Default::default()
+            }),
+            sent_at: None,
+        },
+        AgentEntry {
+            kind: AgentEntryKind::Agent {},
+            text: "Updated the dependency feature list.".to_owned(),
+            tool: None,
+            sent_at: Some(1_700_000_010),
+        },
+        AgentEntry {
+            kind: AgentEntryKind::Tool {},
+            text: "cargo check [failed]\nmissing symbol".to_owned(),
+            tool: None,
+            sent_at: None,
+        },
+    ];
+
+    let chat = transcript::chat_entries(entries, "claude", Some("claude-sonnet-4-6"));
+    assert_eq!(chat.len(), 2);
+    assert_eq!(chat[0].kind, ChatEntryKind::User);
+    match &chat[1].kind {
+        ChatEntryKind::Assistant {
+            agent,
+            model,
+            tools,
+        } => {
+            assert_eq!(agent, "claude");
+            assert_eq!(model.as_deref(), Some("claude-sonnet-4-6"));
+            assert_eq!(tools.len(), 2);
+            assert_eq!(tools[0].label, "Read Cargo.toml");
+            assert!(!tools[0].failed);
+            assert_eq!(tools[1].label, "cargo check");
+            assert!(tools[1].failed);
+        }
+        other => panic!("expected Assistant entry, got {other:?}"),
+    }
+
+    let ms = MachineSession {
+        machine_id: "m1".to_owned(),
+        machine_name: "local-box".to_owned(),
+        id: Into::<SessionId>::into("s1"),
+        agent: "claude".to_owned(),
+        title: Some("Ask permission".to_owned()),
+        cwd: "/srv/project".to_owned(),
+        status: AgentStatus::Working {},
+        doing: Some("Running tests".to_owned()),
+        started_at: SystemTime::now(),
+        last_activity: SystemTime::now(),
+        external: false,
+        question: Some(AgentQuestion {
+            id: 1,
+            text: "Allow command?".to_owned(),
+            detail: None,
+            options: Vec::new(),
+        }),
+        subagents: 0,
+        model: None,
+        assistant: false,
+        reply: None,
+        changes: None,
+        account: None,
+        persona: None,
+        place: None,
+        continues: None,
+    };
+
+    let row = transcript::session_row(&ms, None, &[], &[], false, transcript::now_epoch_ms());
+    assert_eq!(row.status, RowStatus::NeedsYou);
+}
+
+#[tokio::test]
+async fn start_returns_immediately_with_opening_banner_and_emits_event() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let received = Arc::new(StdMutex::new(Vec::new()));
+    let sink_events = Arc::clone(&received);
+    let sink: SharedSink = Arc::new(FnSink(move |event| {
+        sink_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event);
+    }));
+
+    let ctrl =
+        AppController::start(paths, sink, tokio::runtime::Handle::current()).expect("starts");
+
+    // Must return immediately with Opening emitted synchronously on frame 1.
+    assert!(
+        received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&AppEvent::MeshStatusChanged(MeshBanner::Opening))
+    );
+    drop(ctrl);
+}

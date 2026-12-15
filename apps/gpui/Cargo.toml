@@ -1,0 +1,28 @@
+[package]
+name = "beep-gpui"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Native GPUI desktop app for Beep"
+
+[features]
+default = []
+test-support = ["gpui-kit/test-support"]
+
+[dependencies]
+anyhow.workspace = true
+beep-app = { workspace = true, features = ["desktop"] }
+beep-proto = { workspace = true, features = ["https"] }
+gpui.workspace = true
+gpui-kit.workspace = true
+gpui-webview.workspace = true
+log.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, default-features = false, features = ["fmt", "env-filter"] }
+wry.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

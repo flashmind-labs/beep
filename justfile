@@ -5,6 +5,20 @@ export CARGO_TERM_COLOR := "never"
 
 server_config := ".dev/android-server.toml"
 
+# Run the native GPUI desktop app (`just gpui-run apart` uses dev data dir, `just gpui-run preview` uses offline preview data)
+gpui-run mode="shared":
+    cargo run -p beep-gpui -- {{ if mode == "apart" { "--apart" } else if mode == "preview" { "--preview" } else { "" } }}
+
+# Run the native GPUI headless benchmark
+gpui-bench:
+    cargo run -p beep-gpui -- --bench
+
+# Format, lint, and test the native GPUI desktop crates
+gpui-check:
+    cargo fmt -p beep-app -p beep-gpui --check
+    cargo clippy -p beep-app -p beep-gpui --all-targets --no-deps -- -D warnings
+    cargo test -p beep-app
+
 # Build the server
 build-server:
     cargo build --package beep-server

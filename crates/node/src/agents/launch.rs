@@ -317,11 +317,19 @@ impl Cli {
     ) -> Result<(Process, ChildStdin, ChildStdout)> {
         let spawned = spawn(process, name, self.lines.clone())?;
 
-        if let (Some(pid), Some(id)) = (self.pid.take(), spawned.0.id()) {
-            let _ = pid.send(id);
+        if let Some(id) = spawned.0.id() {
+            self.adopt_pid(id);
         }
 
         Ok(spawned)
+    }
+
+    /// Tells the session the pid of a CLI that was already started, such as
+    /// one adopted from draft pre-warming.
+    pub(super) fn adopt_pid(&mut self, id: u32) {
+        if let Some(pid) = self.pid.take() {
+            let _ = pid.send(id);
+        }
     }
 }
 

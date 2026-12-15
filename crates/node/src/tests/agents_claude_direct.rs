@@ -1,8 +1,22 @@
-use super::{ask, cli, updates};
+use super::{
+    ask, cli,
+    prewarm::{PREWARM_TTL, PrewarmKey, PrewarmSlot},
+    updates,
+};
 use agent_client_protocol::v1::schema::{
     CreateElicitationResponse, ElicitationAction, SessionId, SessionUpdate, StopReason,
 };
 use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    ffi::OsStr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::process::Command;
 
 fn questions() -> Value {
     json!({"questions": [
@@ -171,4 +185,225 @@ fn a_session_meta_switches_off_tools_in_one_flag() {
         .is_empty()
     );
     assert!(cli::disallowed_tools(None).is_empty());
+}
+
+fn command_envs(cmd: &Command) -> HashMap<String, Option<String>> {
+    cmd.as_std()
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|v| v.to_string_lossy().into_owned()),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn default_claude_env_injects_missing_vars_and_preserves_explicit_overrides() {
+    assert_eq!(
+        cli::claude_default_env(),
+        &[
+            ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+            ("DISABLE_AUTOUPDATER", "1"),
+        ]
+    );
+
+    // Neither set on Command nor in process env -> both injected.
+    let mut cmd = Command::new("claude");
+    let added = cli::apply_claude_env_defaults_with(&mut cmd, |_| false);
+    assert_eq!(
+        added,
+        vec![
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+            "DISABLE_AUTOUPDATER",
+        ]
+    );
+    let envs = command_envs(&cmd);
+    assert_eq!(
+        envs.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"),
+        Some(&Some("1".to_owned()))
+    );
+    assert_eq!(envs.get("DISABLE_AUTOUPDATER"), Some(&Some("1".to_owned())));
+
+    // Explicit Command override and explicit removal win.
+    let mut overridden = Command::new("claude");
+    overridden.env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "0");
+    overridden.env_remove("DISABLE_AUTOUPDATER");
+    let added = cli::apply_claude_env_defaults_with(&mut overridden, |_| false);
+    assert!(added.is_empty());
+    let envs = command_envs(&overridden);
+    assert_eq!(
+        envs.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"),
+        Some(&Some("0".to_owned()))
+    );
+    assert_eq!(envs.get("DISABLE_AUTOUPDATER"), Some(&None));
+
+    // Variable already set in process environment is left untouched so the
+    // spawned process inherits the user's override.
+    let mut inherited = Command::new("claude");
+    let added =
+        cli::apply_claude_env_defaults_with(&mut inherited, |key| key == "DISABLE_AUTOUPDATER");
+    assert_eq!(added, vec!["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]);
+    let has_updater = inherited
+        .as_std()
+        .get_envs()
+        .any(|(k, _)| k == OsStr::new("DISABLE_AUTOUPDATER"));
+    assert!(!has_updater);
+}
+
+struct TrackedHandle {
+    id: u64,
+    dropped: Arc<AtomicBool>,
+}
+
+impl TrackedHandle {
+    fn new(id: u64) -> (Self, Arc<AtomicBool>) {
+        let dropped = Arc::new(AtomicBool::new(false));
+        (
+            Self {
+                id,
+                dropped: Arc::clone(&dropped),
+            },
+            dropped,
+        )
+    }
+}
+
+impl Drop for TrackedHandle {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn prewarm_slot_arm_take_match_and_mismatch_miss() {
+    tokio::time::pause();
+
+    let slot = PrewarmSlot::<TrackedHandle>::new();
+    let key_a = PrewarmKey::new("/srv/project-a");
+    let key_b = PrewarmKey::new("/srv/project-b");
+    let (handle, dropped) = TrackedHandle::new(42);
+
+    slot.arm(key_a.clone(), async move { Ok(handle) });
+    tokio::task::yield_now().await;
+
+    assert!(slot.is_ready());
+    assert!(slot.take(&key_b).is_none());
+    assert!(!dropped.load(Ordering::SeqCst));
+    assert!(slot.is_ready());
+
+    let taken = slot.take(&key_a).expect("matching key takes warm handle");
+    assert_eq!(taken.id, 42);
+    assert!(!slot.is_armed());
+    assert!(!dropped.load(Ordering::SeqCst));
+
+    // Advancing past the TTL after taking must not drop the taken handle.
+    tokio::time::advance(PREWARM_TTL + Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert!(!dropped.load(Ordering::SeqCst));
+
+    drop(taken);
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn prewarm_slot_replacement_cancels_and_drops_old_entry() {
+    tokio::time::pause();
+
+    let slot = PrewarmSlot::<TrackedHandle>::new();
+    let key_a = PrewarmKey::new("/srv/project-a");
+    let key_b = PrewarmKey::new("/srv/project-b");
+
+    let (first, first_dropped) = TrackedHandle::new(1);
+    slot.arm(key_a.clone(), async move { Ok(first) });
+    tokio::task::yield_now().await;
+    assert!(slot.is_ready());
+
+    let (second, second_dropped) = TrackedHandle::new(2);
+    slot.arm(key_b.clone(), async move { Ok(second) });
+    assert!(
+        first_dropped.load(Ordering::SeqCst),
+        "replacing an armed entry drops the prior handle immediately"
+    );
+
+    tokio::task::yield_now().await;
+    assert!(slot.take(&key_a).is_none());
+    let taken = slot.take(&key_b).expect("replacement handle is ready");
+    assert_eq!(taken.id, 2);
+    assert!(!second_dropped.load(Ordering::SeqCst));
+    drop(taken);
+
+    // Replacing a still-warming task aborts it and drops its state.
+    let pending_dropped = Arc::new(AtomicBool::new(false));
+    let pending_guard = TrackedHandle {
+        id: 3,
+        dropped: Arc::clone(&pending_dropped),
+    };
+    slot.arm(key_a.clone(), async move {
+        let _guard = pending_guard;
+        std::future::pending::<anyhow::Result<TrackedHandle>>().await
+    });
+    tokio::task::yield_now().await;
+    assert!(slot.is_armed());
+    assert!(!slot.is_ready());
+
+    let (third, _) = TrackedHandle::new(4);
+    slot.arm(key_b.clone(), async move { Ok(third) });
+    tokio::task::yield_now().await;
+    assert!(
+        pending_dropped.load(Ordering::SeqCst),
+        "replacing a warming entry aborts the in-flight spawn task"
+    );
+}
+
+#[tokio::test]
+async fn prewarm_slot_cancel_drops_immediately() {
+    tokio::time::pause();
+
+    let slot = PrewarmSlot::<TrackedHandle>::new();
+    let key = PrewarmKey::new("/srv/project");
+    let (handle, dropped) = TrackedHandle::new(7);
+
+    slot.arm(key.clone(), async move { Ok(handle) });
+    tokio::task::yield_now().await;
+    assert!(slot.is_ready());
+
+    slot.cancel();
+    assert!(dropped.load(Ordering::SeqCst));
+    assert!(!slot.is_armed());
+    assert!(slot.take(&key).is_none());
+}
+
+#[tokio::test]
+async fn prewarm_slot_ttl_expiry_drops_unused_entry() {
+    tokio::time::pause();
+
+    let slot = PrewarmSlot::<TrackedHandle>::new();
+    let key = PrewarmKey::new("/srv/project");
+    let (handle, dropped) = TrackedHandle::new(9);
+
+    slot.arm(key.clone(), async move { Ok(handle) });
+    tokio::task::yield_now().await;
+    assert!(slot.is_ready());
+
+    tokio::time::advance(PREWARM_TTL - Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !dropped.load(Ordering::SeqCst),
+        "entry stays alive before the 15 s TTL"
+    );
+    assert!(slot.is_ready());
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!slot.is_ready());
+    // Tokio's timer wheel has 1 ms granularity, so advance past the tick.
+    tokio::time::advance(Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "unused entry is dropped once the 15 s TTL elapses"
+    );
+    assert!(!slot.is_armed());
+    assert!(slot.take(&key).is_none());
 }

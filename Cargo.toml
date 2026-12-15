@@ -2,6 +2,8 @@
 resolver = "3"
 members = [
     "apps/desktop/src-tauri",
+    "apps/gpui",
+    "crates/app",
     "crates/fleet",
     "crates/mesh",
     "crates/node",
@@ -12,9 +14,10 @@ members = [
     "crates/sdk",
     "crates/server",
 ]
-# A bare `cargo build`, `clippy` or `test` leaves the Tauri app out: it needs
-# the platform's web view libraries. Name it with `-p beep-desktop`.
+# A bare `cargo build`, `clippy` or `test` leaves desktop GUI apps out: they need
+# platform GUI/webview libraries. Name them with `-p beep-desktop` or `-p beep-gpui`.
 default-members = [
+    "crates/app",
     "crates/fleet",
     "crates/mesh",
     "crates/node",
@@ -35,6 +38,7 @@ publish = false
 # One version for every crate. Entries carry the features all users share;
 # a crate adds its own with `features = [...]`.
 [workspace.dependencies]
+beep-app = { path = "crates/app", default-features = false }
 beep-fleet = { path = "crates/fleet" }
 beep-mesh = { path = "crates/mesh" }
 # The phone leaves out the host; a node and the desktop turn it on.
@@ -74,6 +78,9 @@ gdkx11 = "0.18"
 gtk = "0.18"
 gix = { version = "0.90", default-features = false }
 gix-revision = { version = "0.52", default-features = false, features = ["merge_base"] }
+gpui = "=0.3.0"
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11", "syntect"] }
+gpui-webview = { version = "1.0.0", default-features = false, features = ["gpui-pre"] }
 hex = "0.4"
 humantime = "2"
 http-body-util = "0.1"
@@ -178,6 +185,7 @@ windows = "0.62"
 windows-core = "0.62"
 winreg = "0.56"
 windows-sys = "0.61"
+wry = "0.57.3"
 yawc = { version = "0.5", default-features = false }
 zbus = "6"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
@@ -218,4 +226,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.zlib-rs]
+opt-level = 3
+
+[profile.dev.package.gpui]
 opt-level = 3

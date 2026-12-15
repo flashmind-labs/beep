@@ -4,6 +4,7 @@
 use super::{
     ask,
     cli::{Cli, Launch, disallowed_tools},
+    prewarm::{self, PrewarmKey},
     updates,
 };
 use crate::agents::{
@@ -222,19 +223,16 @@ impl Bridge {
             }
             "session/new" | "session/load" | "session/resume" => {
                 let mut req = parse_start(&message, responder)?;
-                let id = req
-                    .session_id
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
                 if let Start::Load(_, replay) = &mut req.start {
+                    let id = req.session_id.as_deref().unwrap_or_default().to_owned();
                     let transcript = self.transcript(&req.cwd, &id);
-                    let (session, in_wsl) = (id.clone(), self.wsl.is_some());
-                    *replay =
-                        spawn_blocking(move || replayed(transcript, &session, in_wsl)).await?;
+                    let in_wsl = self.wsl.is_some();
+                    *replay = spawn_blocking(move || replayed(transcript, &id, in_wsl)).await?;
                 }
 
                 self.start(
-                    &id,
+                    req.session_id.as_deref(),
                     &req.cwd,
                     &req.mcp_servers,
                     req.system_prompt.as_ref(),
@@ -354,10 +352,12 @@ impl Bridge {
     }
 
     /// Starts the CLI on session `id` in `cwd`, new or resumed as `start`
-    /// says; `start` is answered once it initialized.
+    /// says; `start` is answered once it initialized. For a new session,
+    /// adopts a ready matching entry from the draft pre-warm slot when one
+    /// is available.
     fn start(
         &mut self,
-        id: &str,
+        id: Option<&str>,
         cwd: &Path,
         mcp: &[McpServer],
         system: Option<&SystemPrompt>,
@@ -368,20 +368,61 @@ impl Bridge {
             return Ok(());
         };
 
-        let launch = Launch {
-            cwd,
-            session: id,
-            resume: !start.is_new(),
-            wsl: self.wsl.as_ref(),
-            mcp: mcp_config(mcp, self.wsl.is_some()),
-            system: acp::bridge::system_text(system),
-            asks: self.asks,
-            disallowed: disallowed_tools(meta),
+        let mcp = mcp_config(mcp, self.wsl.is_some());
+        let system = acp::bridge::system_text(system);
+        let disallowed = disallowed_tools(meta);
+
+        let warm = if start.is_new() && id.is_none() {
+            let key = PrewarmKey {
+                cwd: cwd.to_path_buf(),
+                wsl: self.wsl.clone(),
+                program: self.cli.program(),
+                extra_args: self.cli.args(),
+                mcp: mcp.clone(),
+                system: system.clone(),
+                asks: self.asks,
+                disallowed: disallowed.clone(),
+            };
+            prewarm::draft_slot()
+                .take(&key)
+                .filter(|warm| !warm.cli.pipe.frames.is_closed())
+        } else {
+            None
         };
-        let mut cli = Cli::start(&mut self.cli, &launch)?;
-        let request = cli.control(json!({"subtype": "initialize"}));
+
+        let adopted = warm.is_some();
+        let (id, mut cli, initialized) = match warm {
+            Some(warm) => {
+                if let Some(pid) = warm.pid {
+                    self.cli.adopt_pid(pid);
+                }
+
+                (warm.session_id, warm.cli, warm.initialized)
+            }
+            None => {
+                let id = id
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                let launch = Launch {
+                    cwd,
+                    session: &id,
+                    resume: !start.is_new(),
+                    wsl: self.wsl.as_ref(),
+                    mcp,
+                    system,
+                    asks: self.asks,
+                    disallowed,
+                };
+                let cli = Cli::start(&mut self.cli, &launch)?;
+                (id, cli, None)
+            }
+        };
+
+        let request = initialized
+            .is_none()
+            .then(|| cli.control(json!({"subtype": "initialize"})));
         let session = self.session.insert(Session {
-            id: SessionId::new(id.to_owned()),
+            id: SessionId::new(id.clone()),
             cli,
             mode: "default".to_owned(),
             before_plan: "default".to_owned(),
@@ -393,8 +434,24 @@ impl Bridge {
             streamed: HashSet::new(),
             message: None,
         });
-        session.controls.insert(request, Control::Initialize(start));
-        log::info!("Claude Code started on session {id} in {}", cwd.display());
+
+        match (initialized, request) {
+            (Some(initialized), _) => finish_initialize(&self.cx, session, start, &initialized)?,
+            (None, Some(request)) => {
+                session.controls.insert(request, Control::Initialize(start));
+            }
+            (None, None) => unreachable!("initialize request is always sent when not prewarmed"),
+        }
+
+        if adopted {
+            log::info!(
+                "Claude Code adopted pre-warmed session {id} in {}",
+                cwd.display()
+            );
+        } else {
+            log::info!("Claude Code started on session {id} in {}", cwd.display());
+        }
+
         Ok(())
     }
 
@@ -609,31 +666,7 @@ fn controlled(
                     anyhow::bail!("Claude Code did not initialize: {error}");
                 }
             };
-            session.models = models(initialized);
-            session.model = session
-                .models
-                .iter()
-                .map(|model| model.value.to_string())
-                .find(|model| model == "default")
-                .or_else(|| session.models.first().map(|model| model.value.to_string()))
-                .unwrap_or_default();
-            start.respond(
-                cx,
-                &session.id,
-                modes(&session.mode),
-                config_options(session),
-                [],
-            )?;
-
-            let commands = commands(initialized);
-
-            if !commands.is_empty() {
-                notify(
-                    cx,
-                    &session.id,
-                    SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(commands)),
-                )?;
-            }
+            finish_initialize(cx, session, start, initialized)?;
         }
         Control::Mode { mode, responder } => match answer {
             Ok(_) => {
@@ -654,6 +687,41 @@ fn controlled(
                 log::warn!("Claude Code did not stop: {error}");
             }
         }
+    }
+
+    Ok(())
+}
+
+fn finish_initialize(
+    cx: &ConnectionTo<Client>,
+    session: &mut Session,
+    start: Start,
+    initialized: &Value,
+) -> Result<()> {
+    session.models = models(initialized);
+    session.model = session
+        .models
+        .iter()
+        .map(|model| model.value.to_string())
+        .find(|model| model == "default")
+        .or_else(|| session.models.first().map(|model| model.value.to_string()))
+        .unwrap_or_default();
+    start.respond(
+        cx,
+        &session.id,
+        modes(&session.mode),
+        config_options(session),
+        [],
+    )?;
+
+    let commands = commands(initialized);
+
+    if !commands.is_empty() {
+        notify(
+            cx,
+            &session.id,
+            SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(commands)),
+        )?;
     }
 
     Ok(())

@@ -6,9 +6,14 @@
 mod ask;
 mod bridge;
 mod cli;
+pub(in crate::agents) mod prewarm;
 mod updates;
 
 pub(in crate::agents) use bridge::serve;
+#[allow(unused_imports)]
+pub(in crate::agents) use prewarm::{
+    PREWARM_TTL, PrewarmKey, PrewarmSlot, PrewarmedCli, arm_draft, cancel_draft, draft_slot,
+};
 
 #[cfg(test)]
 #[path = "../../tests/agents_claude_direct.rs"]

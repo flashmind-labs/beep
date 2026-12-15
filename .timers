@@ -130,6 +130,7 @@ crates/mesh/src/mesh/owner.rs | dial | sleep#2 | retry | waits RETRY before dial
 crates/mesh/src/mesh/owner.rs | own | sleep#1 | deadline | grace before closing a removed member's connection
 crates/mesh/src/mesh/owner.rs | watch_sleep | sleep#1 | outside | compares wall and monotonic clocks to detect wake from sleep
 crates/node/src/agents/checkouts.rs | supervise | interval#1 | deadline | drops checkouts nobody read since the last sweep
+crates/node/src/agents/claude_direct/prewarm.rs | drive_prewarm | sleep_until#1 | deadline | drops an unused pre-warmed Claude Code CLI after PREWARM_TTL
 crates/node/src/agents/family/notes.rs | tell_until_heard | sleep#1 | retry | sends an unanswered note to the parent again after 5 s
 crates/node/src/agents/family/orphans.rs | ask_every | sleep#1 | compat | asks a parent's machine every 60 s if it lives, only nodes before 0.8.28 that do not push their list; ends with them
 crates/node/src/agents/family/orphans.rs | asks | sleep#1 | retry | asks again after 5 s when the parent's node did not answer, until it does or the parent is gone

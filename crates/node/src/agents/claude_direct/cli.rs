@@ -2,11 +2,56 @@
 //! its stdin and the frames read from its stdout.
 
 use crate::agents::{launch, pipe::Pipe};
-use crate::machine::wsl::DistroName;
+use crate::machine::wsl::{self, DistroName};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::{io::Write, path::Path};
+use std::{ffi::OsStr, io::Write, path::Path};
 use tempfile::NamedTempFile;
+use tokio::process::Command;
+
+/// Default environment variables set on spawned Claude Code CLI processes to
+/// avoid non-essential background traffic and auto-updater checks on startup
+/// when not already configured by the user or host environment.
+const CLAUDE_DEFAULT_ENV: &[(&str, &str)] = &[
+    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    ("DISABLE_AUTOUPDATER", "1"),
+];
+
+/// Default environment variables applied when spawning Claude Code.
+pub(super) fn claude_default_env() -> &'static [(&'static str, &'static str)] {
+    CLAUDE_DEFAULT_ENV
+}
+
+/// Sets [`CLAUDE_DEFAULT_ENV`] on `command` for any variable not already
+/// configured on `command` or present in the current process environment.
+/// Returns the variable names that were added.
+pub(super) fn apply_claude_env_defaults(command: &mut Command) -> Vec<&'static str> {
+    apply_claude_env_defaults_with(command, |key| std::env::var_os(key).is_some())
+}
+
+/// Sets [`CLAUDE_DEFAULT_ENV`] on `command` for any variable not already
+/// configured on `command` and for which `in_process_env(key)` is false.
+/// Returns the variable names that were added.
+pub(super) fn apply_claude_env_defaults_with(
+    command: &mut Command,
+    in_process_env: impl Fn(&str) -> bool,
+) -> Vec<&'static str> {
+    let mut added = Vec::new();
+
+    for &(key, value) in claude_default_env() {
+        let configured_on_cmd = command
+            .as_std()
+            .get_envs()
+            .any(|(var, _)| var == OsStr::new(key));
+
+        if !configured_on_cmd && !in_process_env(key) {
+            command.env(key, value);
+            added.push(key);
+        }
+    }
+
+    added
+}
 
 /// What a CLI starts with.
 pub(super) struct Launch<'a> {
@@ -149,7 +194,21 @@ impl Cli {
             })?,
             None => launch.args(cli.args(), &files, |path| Ok(path.display().to_string()))?,
         };
-        let process = cli.command(launch.wsl, launch.cwd, &args)?;
+        let mut process = cli.command(launch.wsl, launch.cwd, &args)?;
+        let added = apply_claude_env_defaults(&mut process);
+
+        if launch.wsl.is_some() && !added.is_empty() {
+            let existing = process
+                .as_std()
+                .get_envs()
+                .find(|(var, _)| *var == OsStr::new("WSLENV"))
+                .and_then(|(_, val)| val)
+                .map(|val| val.to_string_lossy().into_owned());
+            process.env(
+                "WSLENV",
+                wsl::joined_wslenv(existing.as_deref(), added.iter().copied()),
+            );
+        }
 
         Ok(Self {
             pipe: Pipe::start(cli, process, "Claude Code", launch.wsl.is_some())?,
