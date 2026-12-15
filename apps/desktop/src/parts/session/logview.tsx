@@ -791,8 +791,17 @@ export function trimLogView(keepSession: string | null) {
   for (const key of [...keptRowsBySession.keys()]) {
     if (key !== keepSession) keptRowsBySession.delete(key);
   }
-  if (openPlans.size > 64) openPlans.clear();
-  if (openSteps.size > 128) openSteps.clear();
+  if (openPlans.size > 64) {
+    for (const key of [...openPlans]) {
+      if (key !== keepSession) openPlans.delete(key);
+    }
+  }
+  if (openSteps.size > 128) {
+    const prefix = keepSession ? `${keepSession}\n` : null;
+    for (const key of [...openSteps]) {
+      if (!prefix || !key.startsWith(prefix)) openSteps.delete(key);
+    }
+  }
 }
 
 function toggleSignature(m: TurnMemory) {

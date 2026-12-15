@@ -679,6 +679,7 @@ pub fn run() {
                 _ => {}
             }
         });
+    owned_runtime.shutdown_timeout(std::time::Duration::from_secs(5));
 }
 
 /// Counts each command a window runs, by name, for the desktop's metrics.

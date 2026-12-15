@@ -2,7 +2,7 @@
 
 use super::{
     list::merge_peer,
-    state::{Cursor, GitCopy, Saved, State, StoredState, Summary, read_saved},
+    state::{Cursor, GitCopy, Saved, State, StoredState, read_saved},
 };
 use crate::files::place::Folder;
 use crate::files::sync::{
@@ -271,13 +271,17 @@ impl Shared {
 
         match guard.loaded.as_ref() {
             Some(state) => {
-                let summary = Summary::from_state(state);
-                (
-                    summary.git_only,
-                    summary.files,
-                    summary.bytes,
-                    summary.conflicts,
-                )
+                let git_only = state.saved.git_only;
+                let files = state.saved.seen.len() as u64;
+                let bytes = state.saved.seen.values().map(|seen| seen.stat.size).sum();
+                let conflicts = state
+                    .saved
+                    .map
+                    .entries()
+                    .filter(|entry| !git_only && entry.file.is_some() && is_conflict(&entry.path))
+                    .map(|entry| entry.path.clone())
+                    .collect();
+                (git_only, files, bytes, conflicts)
             }
             None => (
                 guard.summary.git_only,
@@ -626,8 +630,9 @@ impl Shared {
         let own = self.head().await?;
         self.observe_head(peer, checkout, branch);
         let copies_git = self.copies_git();
-        let mut state = self.lock();
         if copies_git {
+            self.ensure_loaded().await;
+            let mut state = self.lock();
             if let Some(GitCopy::Pending { peer: donor }) = &mut state.saved.git_copy {
                 if donor
                     .as_ref()
@@ -641,15 +646,14 @@ impl Shared {
                     state.unsaved = true;
                 }
             }
+
+            if checkout.present && !state.saved.git_only {
+                state.saved.git_only = true;
+                state.unsaved = true;
+            }
         } else if own.differs(checkout) && !self.branch_aware(peer) {
             bail!("Git commits differ; push and pull through Git before syncing files");
         }
-
-        if copies_git && checkout.present && !state.saved.git_only {
-            state.saved.git_only = true;
-            state.unsaved = true;
-        }
-        drop(state);
         self.merged.notify_one();
         Ok(())
     }

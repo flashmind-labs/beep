@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { showWindowParts } from "../../parts/center/window-root.tsx";
+import { removeWindowPart, showWindowParts } from "../../parts/center/window-root.tsx";
 import { retainedHost } from "../project/page-view.tsx";
 import { HistoryFacts } from "./history-facts.tsx";
 import { HistoryDetail } from "./history-detail.tsx";
@@ -135,6 +135,8 @@ export function makeGitHistory(deps: HistoryDeps) {
       clearTimeout(old.timer);
       old.view?.dispose();
       old.view = null;
+      removeWindowPart(`git-history:${oldName}:navigation`);
+      removeWindowPart(`git-history:${oldName}:detail`);
       projects.delete(oldName);
     }
     renderTree(p);
@@ -142,6 +144,7 @@ export function makeGitHistory(deps: HistoryDeps) {
   }
 
   function renderHistory(p: ProjectHistory, slot: string, host: HTMLElement, content: ReactNode) {
+    if (projects.get(p.name) !== p) return;
     showWindowParts([{ part: `git-history:${p.name}:${slot}`, host, content }]);
   }
 

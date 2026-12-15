@@ -1375,10 +1375,7 @@ struct Parsed {
     id: FileId,
     /// The `CHECKED` bytes before `end`.
     check: Vec<u8>,
-    /// How many of the digest's entries `bytes` counts.
-    counted: usize,
-    /// The bytes of the entries counted: an estimate, as an entry changes in
-    /// place when its tool call ends.
+    /// The bytes of the entries counted.
     bytes: usize,
 }
 
@@ -1398,7 +1395,6 @@ impl Parsed {
                 size_of::<Entry>() + entry.text.len() + tool
             })
             .sum();
-        self.counted = self.digest.entries.len();
 
         self.bytes
     }
@@ -1534,7 +1530,6 @@ fn refresh(path: &Path, parsed: &mut Option<Parsed>) -> io::Result<()> {
         modified,
         id,
         check: bytes_before(&mut file, end)?,
-        counted: 0,
         bytes: 0,
     });
     Ok(())

@@ -85,7 +85,7 @@ pub(super) struct Pending {
 }
 
 pub(super) type SnapshotKey = (String, Topic, Option<u64>);
-pub(crate) const MAX_NODE_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_NODE_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 
 struct CountBytes(usize);
@@ -212,7 +212,7 @@ impl Latest {
             && let Some(earlier) = self.entries.get(&key)
         {
             join_changed(&earlier.update, &mut update);
-            bytes = bytes.max(serde_json::to_vec(&update).map_or(usize::MAX, |bytes| bytes.len()));
+            bytes = bytes.max(json_size(&update));
         }
 
         self.remove(&key);

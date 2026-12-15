@@ -321,8 +321,10 @@ onShownChange(shown => {
   if (!shown) {
     clearTimeout(AG.timer);
     feed.leave();
-    trimKeptLogs(AG.open ? sessionKey({ machine_id: AG.open.machine_id, id: AG.open.session }) : null);
-    trimLogView(AG.open?.session ?? null);
+    const keep = S.view === "agent" ? AG.open : null;
+    if (!keep) transcripts.pin(null);
+    trimKeptLogs(keep ? sessionKey({ machine_id: keep.machine_id, id: keep.session }) : null);
+    trimLogView(keep?.session ?? null);
     transcripts.trimToPinned();
   } else if (S.view === "agent") {
     flushDraw();

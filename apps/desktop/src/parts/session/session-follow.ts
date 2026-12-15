@@ -27,7 +27,7 @@ import { drawAgentHeading } from "./session-head.tsx";
 import { stopPending } from "../../stores/agents/agentqueue.ts";
 import { continueAfterTurn } from "./continue-here.ts";
 
-import { paneShown, visibilitySnapshot } from "../../ui/active.ts";
+import { onShownChange, paneShown, visibilitySnapshot } from "../../ui/active.ts";
 import { onPhone } from "../../ui/platform.ts";
 import { publishTurn } from "../../stores/plugins/plugins-state.ts";
 
@@ -98,8 +98,7 @@ export const feed = new AgentFeed<OpenAgent, FeedUpdate>({
 transcripts.onEviction({
   held: key => feed.holding(key),
   followed: key => feed.has(key),
-  evicted: (key, page) => {
-    tried.delete(key);
+  evicted: (_key, page) => {
     dropFollow(openOf(page.session));
     forgetLog(page.session);
   },
@@ -167,6 +166,10 @@ function warmSessions(all: readonly AgentRow[]) {
 sessionsRead.add(() => warmSessions(sessions));
 // A link that dropped closed the readers off screen: the next list warms them again.
 listen("reconnected", () => tried.clear());
+onShownChange(shown => {
+  if (!shown) tried.clear();
+  else warmSessions(sessions);
+}, true);
 
 /// The steers the live page lists. It must still be followed for its queue to be current.
 export function heldSteers(o: OpenAgent): string[] {

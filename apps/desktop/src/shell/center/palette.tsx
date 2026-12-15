@@ -201,16 +201,21 @@ const EMPTY_INDEX: Index = { actions: [], settings: [], code: [], projects: [], 
 /// opens and cleared when it closes so idle windows hold no duplicate index.
 let index: Index = EMPTY_INDEX;
 let indexStale = true;
+let indexVersion = 0;
 
 function readIndex() {
   indexStale = false;
+  const version = ++indexVersion;
   invoke<Index>("center_palette_index")
     .then(read => {
-      if (!open) { indexStale = true; return; }
+      if (!open || version !== indexVersion) return;
       index = read;
       searching?.refresh();
     })
-    .catch(e => { indexStale = true; console.warn("reading the palette's index:", e); });
+    .catch(e => {
+      if (version === indexVersion) indexStale = true;
+      console.warn("reading the palette's index:", e);
+    });
 }
 
 export function initPalette(window_: PaletteDeps) {
@@ -218,7 +223,7 @@ export function initPalette(window_: PaletteDeps) {
   // The app sends each new index as JSON text; only parse it while the palette is open.
   listen<string>("palette-changed", ({ payload }) => {
     if (!open) { indexStale = true; return; }
-    try { index = JSON.parse(payload) as Index; indexStale = false; } catch (e) { console.warn("the palette's index:", e); return; }
+    try { index = JSON.parse(payload) as Index; indexStale = false; indexVersion++; } catch (e) { console.warn("the palette's index:", e); return; }
     searching?.refresh();
   });
   listen("palette-text-changed", () => { if (open) searching?.requery(); });
@@ -272,6 +277,7 @@ function close() {
   open = false;
   index = EMPTY_INDEX;
   indexStale = true;
+  indexVersion++;
   const to = back;
   back = null;
   // The sidebar is redrawn now and then, so its Search row may be a new element.

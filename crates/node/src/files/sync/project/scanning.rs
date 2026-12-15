@@ -78,11 +78,13 @@ impl Task {
     }
 
     async fn scan_inner(&mut self, paths: Option<BTreeSet<PathBuf>>, reason: Reason) {
-        let Ok(_scan) = std::sync::Arc::clone(&self.parts.scans)
-            .acquire_owned()
-            .await
-        else {
-            return;
+        let _scan = tokio::select! {
+            biased;
+            () = self.shared.stop.cancelled() => return,
+            permit = std::sync::Arc::clone(&self.parts.scans).acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return,
+            },
         };
         self.shared.ensure_loaded().await;
         let started = Instant::now();

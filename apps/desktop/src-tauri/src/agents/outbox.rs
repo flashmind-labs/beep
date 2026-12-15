@@ -314,7 +314,7 @@ const MAX_HEARD: usize = 64;
 const MAX_HEARD_WINDOW: u64 = 1000;
 
 /// The most `sent` rows kept for sessions no window follows.
-const MAX_DELIVERED: usize = 64;
+const MAX_DELIVERED: usize = 16;
 
 /// What the last push of a followed session showed: its entry count, queued steers,
 /// and the user/question entries seen from `start` on.
@@ -1183,7 +1183,7 @@ impl Held {
     }
 
     fn hand_over(&mut self, id: u64, keys: Vec<String>, keep: bool) -> Option<Changed> {
-        let mut message = self.remove(id)?;
+        let message = self.remove(id)?;
         let key = message.key();
         let row = Row {
             keys,
@@ -1192,10 +1192,6 @@ impl Held {
         // A resume with no words, or one a session push already listed while the send RPC
         // was in flight, needs no `sent` row behind it.
         if keep && !message.bare() && !message.settled {
-            let empty: Arc<str> = Arc::from("");
-            for image in message.images.iter_mut().chain(&mut message.files) {
-                image.data = Arc::clone(&empty);
-            }
             self.delivered.push(message);
         }
 

@@ -290,9 +290,9 @@ impl LocalDictation {
         &self,
         id: LocalModelId,
         path: &Path,
-    ) -> std::result::Result<transcribe_cpp::Model, String> {
+    ) -> std::result::Result<(transcribe_cpp::Model, u64), String> {
         INIT_LOGGING.call_once(transcribe_cpp::init_logging);
-        self.generation.fetch_add(1, Ordering::Relaxed);
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         if let Some(handle) = lock(&self.unload_task).take() {
             handle.abort();
         }
@@ -303,7 +303,7 @@ impl LocalDictation {
                 && entry.id == id
                 && entry.path == path
             {
-                return Ok(entry.model.clone());
+                return Ok((entry.model.clone(), generation));
             }
         }
 
@@ -315,11 +315,13 @@ impl LocalDictation {
             path: path.to_path_buf(),
             model: model.clone(),
         });
-        Ok(model)
+        Ok((model, generation))
     }
 
-    fn schedule_unload(self: &Arc<Self>) {
-        let expected = self.generation.load(Ordering::Relaxed);
+    fn schedule_unload(self: &Arc<Self>, expected: u64) {
+        if self.generation.load(Ordering::Relaxed) != expected {
+            return;
+        }
         let state = Arc::clone(self);
         let handle = tokio::spawn(async move {
             tokio::time::sleep(IDLE_UNLOAD).await;
@@ -697,7 +699,7 @@ pub(crate) async fn run_local(
     let mut worker_stats = stats.clone();
     let worker_local = Arc::clone(&local);
     let worker = tokio::task::spawn_blocking(move || {
-        let outcome = stream_blocking(
+        let (outcome, generation) = stream_blocking(
             &worker_local,
             model_id,
             &model_path,
@@ -707,17 +709,19 @@ pub(crate) async fn run_local(
                 let _ = event_tx.send(event);
             },
         );
-        (outcome, worker_stats)
+        (outcome, generation, worker_stats)
     });
 
     while let Some(event) = event_rx.recv().await {
         emit(event);
     }
 
-    let (outcome, final_stats) = worker
+    let (outcome, generation, final_stats) = worker
         .await
         .map_err(|e| format!("Local dictation stopped unexpectedly: {e}"))?;
-    local.schedule_unload();
+    if let Some(generation) = generation {
+        local.schedule_unload(generation);
+    }
     *stats = final_stats;
     outcome
 }
@@ -729,8 +733,22 @@ fn stream_blocking(
     audio: &mut mpsc::Receiver<AudioCommand>,
     stats: &mut AudioStats,
     mut emit: impl FnMut(DictationEvent),
+) -> (std::result::Result<bool, String>, Option<u64>) {
+    let (model, generation) = match local.load_or_cached(model_id, model_path) {
+        Ok(loaded) => loaded,
+        Err(error) => return (Err(error), None),
+    };
+    let outcome = stream_with_model(model, model_id, audio, stats, &mut emit);
+    (outcome, Some(generation))
+}
+
+fn stream_with_model(
+    model: transcribe_cpp::Model,
+    model_id: LocalModelId,
+    audio: &mut mpsc::Receiver<AudioCommand>,
+    stats: &mut AudioStats,
+    emit: &mut impl FnMut(DictationEvent),
 ) -> std::result::Result<bool, String> {
-    let model = local.load_or_cached(model_id, model_path)?;
     let mut session = model
         .session()
         .map_err(|e| format!("Could not start {}: {e}", model_id.display_name()))?;

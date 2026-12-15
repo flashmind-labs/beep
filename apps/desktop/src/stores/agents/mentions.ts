@@ -104,6 +104,7 @@ export function mentionsOf(session: { machine_id: string; agent: string; id: str
     for (const image of old.images) {
       if (image.url.startsWith("blob:")) URL.revokeObjectURL(image.url);
     }
+    for (const file of old.files.values()) releaseFile(file);
     conversations.delete(oldKey);
   }
   return state;

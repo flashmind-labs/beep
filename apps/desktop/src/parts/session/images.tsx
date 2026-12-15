@@ -114,27 +114,33 @@ function cacheLimit(cache: typeof agentImages) {
 /// machine the first time and kept in `cache`. Only one the machine no longer
 /// has stays gone; anything else tries again.
 function loadOnce(cache: typeof agentImages, command: string, o: OpenAgent, key: string) {
+  const limit = cacheLimit(cache);
   let got = cache.get(key);
 
-  if (got === undefined) {
-    const limit = cacheLimit(cache);
-    got = invoke<string>(command, { machineId: o.machine_id, session: o.session, key }).then(url => {
-      setBounded(cache, key, url, limit);
-      if (cache === agentThumbs) failedThumbs.delete(key);
-      return url;
-    }, e => {
+  if (got !== undefined) {
+    setBounded(cache, key, got, limit);
+    return Promise.resolve(got);
+  }
+
+  const pending = invoke<string>(command, { machineId: o.machine_id, session: o.session, key }).then(url => {
+    if (cache.get(key) === pending) setBounded(cache, key, url, limit);
+    if (cache === agentThumbs) failedThumbs.delete(key);
+    return url;
+  }, e => {
+    if (cache.get(key) === pending) {
       if (String(e) === GONE) setBounded(cache, key, null, limit);
       else cache.delete(key);
+    }
 
-      if (cache === agentThumbs && String(e) !== GONE) {
-        const fails = (failedThumbs.get(key)?.fails ?? 0) + 1;
-        failedThumbs.set(key, { fails, until: Date.now() + retryIn(fails) });
-      }
+    if (cache === agentThumbs && String(e) !== GONE) {
+      const fails = (failedThumbs.get(key)?.fails ?? 0) + 1;
+      failedThumbs.set(key, { fails, until: Date.now() + retryIn(fails) });
+    }
 
-      return null;
-    });
-    setBounded(cache, key, got, limit);
-  }
+    return null;
+  });
+  setBounded(cache, key, pending, limit);
+  got = pending;
 
   return Promise.resolve(got);
 }
