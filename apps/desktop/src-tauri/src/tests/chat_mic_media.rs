@@ -496,3 +496,160 @@ async fn unavailable_microphone_refuses_lease_without_pausing_music() {
     assert_eq!(backend.pause_calls.load(Ordering::SeqCst), 1);
     assert!(!coord.leave(lease).await);
 }
+
+#[tokio::test]
+async fn overlapping_silent_lease_does_not_recheck_system_media() {
+    let backend = Arc::new(FakeBackend::new(
+        bt_stereo(48_000),
+        None,
+        Duration::from_secs(1),
+    ));
+    let coord = Coordinator::new(Arc::clone(&backend));
+
+    let first = coord.enter("center".into(), false).await.unwrap();
+    assert_eq!(backend.pause_calls.load(Ordering::SeqCst), 1);
+
+    let second = coord.enter("other".into(), false).await.unwrap();
+    assert_eq!(
+        backend.pause_calls.load(Ordering::SeqCst),
+        1,
+        "overlapping silent lease must not call pause_if_playing while the first mic is open"
+    );
+
+    assert!(!coord.leave(first).await);
+    assert!(!coord.leave(second).await);
+    assert!(backend.resumed().is_empty());
+}
+
+#[test]
+fn mac_playback_filter_ignores_paused_chromium_helpers_system_daemons_and_active_mics() {
+    let self_pid = 9000;
+    let proc = |object_id, pid, ppid, bundle_id: &str, out, inp, assertion| MacAudioProc {
+        object_id,
+        pid,
+        ppid,
+        bundle_id: bundle_id.into(),
+        running_output: out,
+        running_input: inp,
+        has_audio_assertion: assertion,
+    };
+
+    // Paused Chromium helper still keeping its CoreAudio stream alive without "Playing audio".
+    let paused_chrome = proc(
+        10,
+        1001,
+        700,
+        "com.google.Chrome.helper",
+        true,
+        false,
+        false,
+    );
+    assert!(!mac_is_playing_media(&paused_chrome, self_pid));
+
+    // Paused Electron helper (e.g., notification sound or idle WebAudio) without "Playing audio".
+    let idle_electron = proc(
+        11,
+        1002,
+        701,
+        "com.example.App.helper.renderer",
+        true,
+        false,
+        false,
+    );
+    assert!(!mac_is_playing_media(&idle_electron, self_pid));
+
+    // Actively playing Chromium helper with parent's "Playing audio" assertion.
+    let playing_chrome = proc(10, 1001, 700, "com.google.Chrome.helper", true, false, true);
+    assert!(mac_is_playing_media(&playing_chrome, self_pid));
+
+    // Native audio players (not Chromium helpers) rely on running_output directly.
+    let playing_music = proc(12, 2001, 1, "com.apple.Music", true, false, false);
+    let paused_music = proc(12, 2001, 1, "com.apple.Music", false, false, false);
+    assert!(mac_is_playing_media(&playing_music, self_pid));
+    assert!(!mac_is_playing_media(&paused_music, self_pid));
+
+    // System sound daemons (with or without com.apple. prefix), self/children, and mic-active calls are ignored.
+    assert!(!mac_is_playing_media(
+        &proc(13, 3001, 1, "systemsoundserverd", true, false, false),
+        self_pid,
+    ));
+    assert!(!mac_is_playing_media(
+        &proc(
+            14,
+            3002,
+            1,
+            "com.apple.systemsoundserverd",
+            true,
+            false,
+            false
+        ),
+        self_pid,
+    ));
+    assert!(!mac_is_playing_media(
+        &proc(15, 3003, 1, "com.apple.PowerChime", true, false, false),
+        self_pid,
+    ));
+    assert!(!mac_is_playing_media(
+        &proc(
+            16,
+            self_pid,
+            1,
+            "com.flashmind.beep.desktop",
+            true,
+            false,
+            true
+        ),
+        self_pid,
+    ));
+    assert!(!mac_is_playing_media(
+        &proc(
+            17,
+            9001,
+            self_pid,
+            "com.apple.WebKit.GPU",
+            true,
+            false,
+            true
+        ),
+        self_pid,
+    ));
+    assert!(!mac_is_playing_media(
+        &proc(18, 4001, 1, "us.zoom.xos", true, true, true),
+        self_pid,
+    ));
+
+    // Target collection and resume checks.
+    let targets = mac_playing_targets(&[paused_chrome.clone(), playing_music.clone()], self_pid);
+    assert_eq!(
+        targets,
+        vec![MacPausedTarget {
+            object_id: 12,
+            pid: 2001,
+        }]
+    );
+    assert!(mac_should_resume_targets(
+        &targets,
+        &[paused_music],
+        self_pid
+    ));
+    assert!(!mac_should_resume_targets(
+        &targets,
+        &[playing_music],
+        self_pid
+    ));
+    assert!(!mac_should_resume_targets(&targets, &[], self_pid));
+
+    // Chromium target resumes even if CoreAudio keep-alive is still warm once "Playing audio" drops,
+    // and does not resume if the user already unpaused it.
+    let chrome_targets = mac_playing_targets(std::slice::from_ref(&playing_chrome), self_pid);
+    assert!(mac_should_resume_targets(
+        &chrome_targets,
+        &[paused_chrome],
+        self_pid,
+    ));
+    assert!(!mac_should_resume_targets(
+        &chrome_targets,
+        &[playing_chrome],
+        self_pid,
+    ));
+}

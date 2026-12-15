@@ -5,15 +5,14 @@
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 #import <IOKit/IOMessage.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <dispatch/dispatch.h>
 #import <dlfcn.h>
-#import <errno.h>
-#import <signal.h>
+#import <libproc.h>
 #import <stdbool.h>
 #import <stdint.h>
 #import <stdlib.h>
 #import <string.h>
-#import <unistd.h>
 
 #ifndef kAudioHardwarePropertyProcessObjectList
 #define kAudioHardwarePropertyProcessObjectList 'prs#'
@@ -56,6 +55,16 @@ typedef struct {
     int8_t clamshell_closed;
     bool built_in;
 } BeepMacInputState;
+
+typedef struct {
+    uint32_t object_id;
+    int32_t pid;
+    int32_t ppid;
+    char bundle_id[256];
+    bool running_output;
+    bool running_input;
+    bool has_audio_assertion;
+} BeepMacAudioProc;
 
 static bool send_media_remote(uint32_t command) {
     typedef Boolean (*SendCommandFn)(uint32_t, CFDictionaryRef);
@@ -378,31 +387,68 @@ bool beep_macos_device_present(const char *uid) {
     return found;
 }
 
-static bool is_system_sound_daemon(AudioObjectID proc) {
-    CFStringRef bundle = NULL;
-    UInt32 size = sizeof(bundle);
-    AudioObjectPropertyAddress addr = {
-        kAudioProcessPropertyBundleID,
-        kAudioObjectPropertyScopeGlobal,
-        kAudioObjectPropertyElementMain
-    };
-    if (AudioObjectGetPropertyData(proc, &addr, 0, NULL, &size, &bundle) != noErr || !bundle) {
-        return false;
+static pid_t parent_pid(pid_t pid) {
+    if (pid <= 0) return 0;
+    struct proc_bsdshortinfo info;
+    if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, (int)sizeof(info)) != (int)sizeof(info)) {
+        return 0;
     }
-    bool match = CFStringCompare(bundle, CFSTR("com.apple.systemsoundserverd"), 0) == kCFCompareEqualTo;
-    CFRelease(bundle);
-    return match;
+    return (pid_t)info.pbsi_ppid;
 }
 
-bool beep_macos_pause_media(uint32_t *out_procs, size_t cap, size_t *out_len) {
+// Returns the set of PIDs currently holding a "Playing audio" power assertion.
+// Chromium and Electron browsers acquire this assertion on the main browser process
+// while audible playback is active and release it when paused, even though their
+// CoreAudio helper stream stays open for ~10 seconds after pause.
+static NSSet<NSNumber *> *copy_playing_audio_pids(void) {
+    CFDictionaryRef raw = NULL;
+    if (IOPMCopyAssertionsByProcess(&raw) != kIOReturnSuccess || !raw) {
+        return nil;
+    }
+    NSDictionary *by_proc = (__bridge_transfer NSDictionary *)raw;
+    NSMutableSet<NSNumber *> *pids = [NSMutableSet set];
+    for (NSNumber *pid in by_proc) {
+        NSArray *assertions = by_proc[pid];
+        if (![assertions isKindOfClass:[NSArray class]]) continue;
+        for (NSDictionary *entry in assertions) {
+            if (![entry isKindOfClass:[NSDictionary class]]) continue;
+            NSString *name = entry[@"AssertName"];
+            if (![name isKindOfClass:[NSString class]] ||
+                ![name isEqualToString:@"Playing audio"]) {
+                continue;
+            }
+            [pids addObject:pid];
+            NSNumber *on_behalf = entry[@"AssertionOnBehalfOfPID"];
+            if ([on_behalf isKindOfClass:[NSNumber class]]) {
+                [pids addObject:on_behalf];
+            }
+        }
+    }
+    return pids;
+}
+
+bool beep_macos_audio_processes(BeepMacAudioProc *out, size_t cap, size_t *out_len) {
     if (out_len) *out_len = 0;
     size_t count = 0;
     AudioObjectID *procs = copy_process_list(&count);
-    if (procs) {
-        pid_t self_pid = getpid();
-        size_t written = 0;
+    if (!procs) {
+        return false;
+    }
+    if (out_len) *out_len = count;
+    if (!out || cap == 0 || count == 0) {
+        free(procs);
+        return true;
+    }
+
+    @autoreleasepool {
+        NSSet<NSNumber *> *playing_pids = copy_playing_audio_pids();
         AudioObjectPropertyAddress out_addr = {
             kAudioProcessPropertyIsRunningOutput,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain
+        };
+        AudioObjectPropertyAddress in_addr = {
+            kAudioProcessPropertyIsRunningInput,
             kAudioObjectPropertyScopeGlobal,
             kAudioObjectPropertyElementMain
         };
@@ -411,32 +457,48 @@ bool beep_macos_pause_media(uint32_t *out_procs, size_t cap, size_t *out_len) {
             kAudioObjectPropertyScopeGlobal,
             kAudioObjectPropertyElementMain
         };
-        for (size_t i = 0; i < count; i++) {
-            UInt32 running = 0;
-            UInt32 size = sizeof(running);
-            if (AudioObjectGetPropertyData(procs[i], &out_addr, 0, NULL, &size, &running) != noErr ||
-                running == 0) {
-                continue;
-            }
+
+        size_t limit = count < cap ? count : cap;
+        for (size_t i = 0; i < limit; i++) {
+            BeepMacAudioProc *dst = &out[i];
+            memset(dst, 0, sizeof(*dst));
+            dst->object_id = procs[i];
+
             pid_t pid = 0;
-            size = sizeof(pid);
+            UInt32 size = sizeof(pid);
             if (AudioObjectGetPropertyData(procs[i], &pid_addr, 0, NULL, &size, &pid) == noErr &&
-                pid == self_pid) {
-                continue;
+                pid > 0) {
+                dst->pid = (int32_t)pid;
+                dst->ppid = (int32_t)parent_pid(pid);
             }
-            if (is_system_sound_daemon(procs[i])) continue;
-            if (out_procs && written < cap) {
-                out_procs[written] = procs[i];
+
+            UInt32 running_out = 0;
+            size = sizeof(running_out);
+            if (AudioObjectGetPropertyData(procs[i], &out_addr, 0, NULL, &size, &running_out) == noErr) {
+                dst->running_output = running_out != 0;
             }
-            written++;
+
+            UInt32 running_in = 0;
+            size = sizeof(running_in);
+            if (AudioObjectGetPropertyData(procs[i], &in_addr, 0, NULL, &size, &running_in) == noErr) {
+                dst->running_input = running_in != 0;
+            }
+
+            copy_string_prop(procs[i], kAudioProcessPropertyBundleID, dst->bundle_id, sizeof(dst->bundle_id));
+
+            if (playing_pids && dst->pid > 0) {
+                dst->has_audio_assertion =
+                    [playing_pids containsObject:@(dst->pid)] ||
+                    (dst->ppid > 1 && [playing_pids containsObject:@(dst->ppid)]);
+            }
         }
-        free(procs);
-        if (written == 0) return false;
-        if (out_len) *out_len = written < cap ? written : cap;
-        // kMRPause = 1
-        return send_media_remote(1);
     }
 
+    free(procs);
+    return true;
+}
+
+bool beep_macos_default_output_running(void) {
     AudioObjectID dev = default_device(kAudioHardwarePropertyDefaultOutputDevice);
     if (dev == kAudioObjectUnknown) return false;
     UInt32 running = 0;
@@ -446,47 +508,13 @@ bool beep_macos_pause_media(uint32_t *out_procs, size_t cap, size_t *out_len) {
         kAudioObjectPropertyScopeGlobal,
         kAudioObjectPropertyElementMain
     };
-    if (AudioObjectGetPropertyData(dev, &addr, 0, NULL, &size, &running) != noErr || running == 0) {
-        return false;
-    }
-    return send_media_remote(1);
+    return AudioObjectGetPropertyData(dev, &addr, 0, NULL, &size, &running) == noErr &&
+           running != 0;
 }
 
-bool beep_macos_resume_media(const uint32_t *procs, size_t len) {
-    if (procs && len > 0) {
-        bool any_paused_target = false;
-        AudioObjectPropertyAddress pid_addr = {
-            kAudioProcessPropertyPID,
-            kAudioObjectPropertyScopeGlobal,
-            kAudioObjectPropertyElementMain
-        };
-        AudioObjectPropertyAddress out_addr = {
-            kAudioProcessPropertyIsRunningOutput,
-            kAudioObjectPropertyScopeGlobal,
-            kAudioObjectPropertyElementMain
-        };
-        for (size_t i = 0; i < len; i++) {
-            pid_t pid = 0;
-            UInt32 size = sizeof(pid);
-            if (AudioObjectGetPropertyData(procs[i], &pid_addr, 0, NULL, &size, &pid) != noErr ||
-                pid <= 0) {
-                continue;
-            }
-            if (kill(pid, 0) != 0 && errno != EPERM) {
-                continue;
-            }
-            UInt32 running = 0;
-            size = sizeof(running);
-            if (AudioObjectGetPropertyData(procs[i], &out_addr, 0, NULL, &size, &running) == noErr &&
-                running == 0) {
-                any_paused_target = true;
-                break;
-            }
-        }
-        if (!any_paused_target) return false;
-    }
-    // kMRPlay = 0
-    return send_media_remote(0);
+bool beep_macos_send_media_command(bool play) {
+    // kMRPlay = 0, kMRPause = 1
+    return send_media_remote(play ? 0 : 1);
 }
 
 typedef struct {

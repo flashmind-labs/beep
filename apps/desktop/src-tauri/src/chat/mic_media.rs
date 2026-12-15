@@ -309,7 +309,7 @@ impl<B: MediaBackend> Coordinator<B> {
         let id = Uuid::new_v4();
         let mut inner = self.inner.lock().await;
 
-        if inner.active.is_some() {
+        if inner.active.is_some() || (!inner.leases.is_empty() && !page_paused) {
             let status = self.status().await;
             if status != MicStatus::Available {
                 return Err(status);
@@ -617,11 +617,111 @@ pub(crate) fn parse_pactl_input_state(default_source: &str, sources_short: &str)
     }
 }
 
+// ----- macOS playback detection policy -----
+
+#[cfg(any(test, target_os = "macos"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MacAudioProc {
+    pub object_id: u32,
+    pub pid: i32,
+    pub ppid: i32,
+    pub bundle_id: String,
+    pub running_output: bool,
+    pub running_input: bool,
+    pub has_audio_assertion: bool,
+}
+
+#[cfg(any(test, target_os = "macos"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MacPausedTarget {
+    pub object_id: u32,
+    pub pid: i32,
+}
+
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn mac_is_system_audio_daemon(bundle_id: &str) -> bool {
+    matches!(
+        bundle_id,
+        "systemsoundserverd"
+            | "com.apple.systemsoundserverd"
+            | "com.apple.PowerChime"
+            | "com.apple.CoreSpeech"
+            | "com.apple.corespeechd_system"
+            | "com.apple.assistantd"
+            | "com.apple.SiriNCService"
+            | "com.apple.SiriSetup.SiriSetupSettingsIntents"
+            | "com.apple.universalaccessd"
+            | "com.apple.accessibility.heard"
+            | "com.apple.cloudpaird"
+            | "com.apple.avconferenced"
+            | "com.apple.TelephonyUtilities"
+            | "com.apple.mediaremoted"
+            | "com.apple.audiomxd"
+            | "com.apple.controlcenter"
+            | "com.apple.cmio.ContinuityCaptureAgent"
+    )
+}
+
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn mac_is_chromium_helper(bundle_id: &str, ppid: i32) -> bool {
+    if ppid <= 1 {
+        return false;
+    }
+    let lower = bundle_id.to_ascii_lowercase();
+    lower.ends_with(".helper") || lower.contains(".helper.")
+}
+
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn mac_is_playing_media(proc: &MacAudioProc, self_pid: i32) -> bool {
+    if !proc.running_output || proc.running_input {
+        return false;
+    }
+    if proc.pid <= 0 || proc.pid == self_pid || proc.ppid == self_pid {
+        return false;
+    }
+    if mac_is_system_audio_daemon(&proc.bundle_id) {
+        return false;
+    }
+    if mac_is_chromium_helper(&proc.bundle_id, proc.ppid) && !proc.has_audio_assertion {
+        return false;
+    }
+    true
+}
+
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn mac_playing_targets(procs: &[MacAudioProc], self_pid: i32) -> Vec<MacPausedTarget> {
+    procs
+        .iter()
+        .filter(|proc| mac_is_playing_media(proc, self_pid))
+        .map(|proc| MacPausedTarget {
+            object_id: proc.object_id,
+            pid: proc.pid,
+        })
+        .collect()
+}
+
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn mac_should_resume_targets(
+    paused: &[MacPausedTarget],
+    current: &[MacAudioProc],
+    self_pid: i32,
+) -> bool {
+    paused.iter().any(|target| {
+        current
+            .iter()
+            .find(|proc| proc.object_id == target.object_id && proc.pid == target.pid)
+            .is_some_and(|proc| !mac_is_playing_media(proc, self_pid))
+    })
+}
+
 // ----- macOS backend -----
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{InputState, MediaBackend, OutputKind, OutputState, OutputWatch};
+    use super::{
+        InputState, MacAudioProc, MacPausedTarget, MediaBackend, OutputKind, OutputState,
+        OutputWatch, mac_playing_targets, mac_should_resume_targets,
+    };
     use async_trait::async_trait;
     use std::{
         ffi::{CStr, CString, c_char, c_void},
@@ -630,7 +730,7 @@ mod platform {
     };
     use tokio::sync::Notify;
 
-    const MAX_TRACKED_PROCS: usize = 32;
+    const INITIAL_PROC_CAP: usize = 128;
 
     #[repr(C)]
     struct BeepMacOutputState {
@@ -650,17 +750,95 @@ mod platform {
         built_in: bool,
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct BeepMacAudioProc {
+        object_id: u32,
+        pid: i32,
+        ppid: i32,
+        bundle_id: [c_char; 256],
+        running_output: bool,
+        running_input: bool,
+        has_audio_assertion: bool,
+    }
+
+    impl Default for BeepMacAudioProc {
+        fn default() -> Self {
+            Self {
+                object_id: 0,
+                pid: 0,
+                ppid: 0,
+                bundle_id: [0; 256],
+                running_output: false,
+                running_input: false,
+                has_audio_assertion: false,
+            }
+        }
+    }
+
     unsafe extern "C" {
         fn beep_macos_output_state(out: *mut BeepMacOutputState) -> bool;
         fn beep_macos_input_state(out: *mut BeepMacInputState) -> bool;
         fn beep_macos_device_present(uid: *const c_char) -> bool;
-        fn beep_macos_pause_media(out_procs: *mut u32, cap: usize, out_len: *mut usize) -> bool;
-        fn beep_macos_resume_media(procs: *const u32, len: usize) -> bool;
+        fn beep_macos_audio_processes(
+            out: *mut BeepMacAudioProc,
+            cap: usize,
+            out_len: *mut usize,
+        ) -> bool;
+        fn beep_macos_default_output_running() -> bool;
+        fn beep_macos_send_media_command(play: bool) -> bool;
         fn beep_macos_watch_start(
             callback: extern "C" fn(*mut c_void),
             ctx: *mut c_void,
         ) -> *mut c_void;
         fn beep_macos_watch_stop(watcher: *mut c_void);
+    }
+
+    fn read_audio_processes() -> Option<Vec<MacAudioProc>> {
+        let mut buf = vec![BeepMacAudioProc::default(); INITIAL_PROC_CAP];
+        let mut total = 0usize;
+        // SAFETY: `buf` has `buf.len()` writable `BeepMacAudioProc` entries and `total` is valid.
+        if !unsafe { beep_macos_audio_processes(buf.as_mut_ptr(), buf.len(), &mut total) } {
+            return None;
+        }
+        if total > buf.len() {
+            buf.resize(total, BeepMacAudioProc::default());
+            // SAFETY: `buf` was resized to `total` writable entries and `total` is valid.
+            if !unsafe { beep_macos_audio_processes(buf.as_mut_ptr(), buf.len(), &mut total) } {
+                return None;
+            }
+        }
+
+        let count = total.min(buf.len());
+        Some(
+            buf[..count]
+                .iter()
+                .map(|raw| {
+                    // SAFETY: `beep_macos_audio_processes` zero-initializes and NUL-terminates `bundle_id`.
+                    let bundle_id = unsafe { CStr::from_ptr(raw.bundle_id.as_ptr()) }
+                        .to_string_lossy()
+                        .into_owned();
+                    MacAudioProc {
+                        object_id: raw.object_id,
+                        pid: raw.pid,
+                        ppid: raw.ppid,
+                        bundle_id,
+                        running_output: raw.running_output,
+                        running_input: raw.running_input,
+                        has_audio_assertion: raw.has_audio_assertion,
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    fn current_pid() -> i32 {
+        i32::try_from(std::process::id()).unwrap_or(0)
+    }
+
+    pub(crate) enum MacPaused {
+        Targets(Vec<MacPausedTarget>),
+        Fallback,
     }
 
     extern "C" fn notify_coreaudio_change(ctx: *mut c_void) {
@@ -709,7 +887,7 @@ mod platform {
 
     #[async_trait]
     impl MediaBackend for SystemBackend {
-        type Paused = Vec<u32>;
+        type Paused = MacPaused;
 
         async fn output_state(&self) -> Option<OutputState> {
             tokio::task::spawn_blocking(|| {
@@ -809,13 +987,24 @@ mod platform {
 
         async fn pause_if_playing(&self) -> Option<Self::Paused> {
             tokio::task::spawn_blocking(|| {
-                let mut procs = [0u32; MAX_TRACKED_PROCS];
-                let mut len = 0usize;
-                // SAFETY: `procs` holds `MAX_TRACKED_PROCS` writable `u32` slots and `len` is valid.
-                let paused = unsafe {
-                    beep_macos_pause_media(procs.as_mut_ptr(), MAX_TRACKED_PROCS, &mut len)
-                };
-                paused.then(|| procs[..len.min(MAX_TRACKED_PROCS)].to_vec())
+                let self_pid = current_pid();
+                if let Some(procs) = read_audio_processes() {
+                    let targets = mac_playing_targets(&procs, self_pid);
+                    if targets.is_empty() {
+                        return None;
+                    }
+                    // SAFETY: FFI call takes a plain bool and dispatches a MediaRemote command.
+                    let sent = unsafe { beep_macos_send_media_command(false) };
+                    return sent.then_some(MacPaused::Targets(targets));
+                }
+
+                // SAFETY: FFI calls take no pointers.
+                let running = unsafe { beep_macos_default_output_running() };
+                if !running {
+                    return None;
+                }
+                let sent = unsafe { beep_macos_send_media_command(false) };
+                sent.then_some(MacPaused::Fallback)
             })
             .await
             .ok()
@@ -824,8 +1013,16 @@ mod platform {
 
         async fn resume(&self, paused: Self::Paused) {
             let _ = tokio::task::spawn_blocking(move || {
-                // SAFETY: `paused` buffer is valid for `paused.len()` elements during this call.
-                unsafe { beep_macos_resume_media(paused.as_ptr(), paused.len()) };
+                let should_resume = match paused {
+                    MacPaused::Targets(targets) => read_audio_processes().is_some_and(|procs| {
+                        mac_should_resume_targets(&targets, &procs, current_pid())
+                    }),
+                    MacPaused::Fallback => true,
+                };
+                if should_resume {
+                    // SAFETY: FFI call takes a plain bool and dispatches a MediaRemote command.
+                    unsafe { beep_macos_send_media_command(true) };
+                }
             })
             .await;
         }
