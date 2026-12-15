@@ -16,7 +16,7 @@ import { dividerDrag, dividerKey, resetDivider } from "./pane-input.ts";
 import { P, type MediaTab } from "../../stores/agentpane/pane-state.ts";
 import { closeTab, touchTab } from "./pane-tabs.ts";
 import { ghostRef, tabDown } from "./drag.ts";
-import { PaneTab, PaneTabs, PhonePaneTabs, type PaneTabActions } from "./tabs-view.tsx";
+import { PaneTab, PaneTabs, PaneTabStrip, PhonePaneTabs, type PaneTabActions } from "./tabs-view.tsx";
 import { WorktreeMenu } from "./worktree-view.tsx";
 import { FilesView } from "./files-tree.tsx";
 import { ArtifactsView } from "./artifacts-list.tsx";
@@ -161,7 +161,7 @@ export function PaneDock({ dock }: { dock: Dock }) {
       }}
       onPointerDownCapture={event => { const pane = event.currentTarget; if (!pane.contains(document.activeElement)) pane.focus({ preventScroll: true }); }}>
       <div className="agpane-content"><div className={`agphead${stripOver ? " strip-over" : ""}`} data-strip-dock={dock}>
-        <div className="agtabs" role="tablist">{model && <PaneTabs tabs={model.tabs} selected={on} dragging={dragging} actions={ACTIONS[dock]} />}</div>
+        {model ? <PaneTabStrip tabs={model.tabs} selected={on} dragging={dragging} actions={ACTIONS[dock]} /> : <div className="agtabs" role="tablist" />}
         <span className="agwtw" hidden={!model?.worktrees}>{model?.worktrees && <WorktreeMenu {...model.worktrees} />}</span>
         <button className="agpbtn agaddterm" data-pact="term" title="New terminal in this folder (⌃`)" onClick={() => newTerminal(dock)}>+ Terminal</button>
         {canSplit && <button className="agpbtn" data-pact="split" title="Split active tab down" onClick={splitActiveDown}><span style={{ display: "contents" }}>{SPLIT_DOWN}</span></button>}

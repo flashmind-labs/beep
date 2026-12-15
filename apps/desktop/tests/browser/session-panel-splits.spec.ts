@@ -147,3 +147,59 @@ test("header split/merge buttons, fixed-tab context menu, Escape cancel, and tab
   await rightPane.locator('[data-pact="split"]').click();
   await expect(rightBottomPane).toBeVisible();
 });
+
+test("crowded pane tab strip keeps tab labels intact, fades overflow, and scrolls the selected tab into view", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 960 });
+  const sub = { kind: "tool", sent_at: 110, text: "Check tabs [completed]\n[steps] 2\n[agent] general-purpose\n[session] subagent:codex:110\n[model] claude-sonnet-5-5\nDone" };
+  const art = { kind: "tool", sent_at: 120, text: "Artifact: /srv/project/report.html" };
+  const reply = { kind: "agent", text: "Done checking tabs." };
+  await openDesktop(page, false, {
+    agent_view: { session: { ...session, question: null }, plan: [], entries: [sub, art, reply], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null },
+  });
+  await page.evaluate(agent => window.__navigation.open({ agent }), session);
+  await expect(page.getByText("Done checking tabs.")).toBeVisible();
+  await page.evaluate(id => window.__navigation.processes([{ pid: 41, command: "npm run dev", started_at: 1, ports: [5173], left_group: false, parent: 0, pages: [5173] }], id), session.id);
+
+  const rightPane = page.locator("#agpane-right");
+  const strip = rightPane.locator(".agtabs");
+  const tabs = strip.locator(".agtab");
+  await expect(tabs).toHaveCount(5);
+
+  // Force the strip to overflow horizontally to reproduce a crowded header.
+  await rightPane.evaluate(el => { (el.parentElement as HTMLElement).style.flexBasis = "320px"; });
+
+  await expect(strip).toHaveAttribute("data-fade", "right");
+
+  const metrics = await strip.evaluate(el => {
+    const items = [...el.querySelectorAll<HTMLElement>(".agtab")];
+    return items.map((tab, i) => {
+      const box = tab.getBoundingClientRect();
+      const span = tab.querySelector<HTMLElement>("span")!;
+      const key = tab.querySelector<HTMLElement>(".agtab-key")!;
+      const next = items[i + 1]?.getBoundingClientRect() ?? null;
+      return {
+        id: tab.dataset.mtab,
+        clippedLabel: span.scrollWidth > span.clientWidth + 1,
+        keyOverflowsTab: key.getBoundingClientRect().right > box.right + 1,
+        overlapsNext: next ? box.right > next.left + 1 : false,
+      };
+    });
+  });
+
+  for (const item of metrics) {
+    expect(item.clippedLabel, `${item.id} label clipped`).toBe(false);
+    expect(item.keyOverflowsTab, `${item.id} shortcut overflowed`).toBe(false);
+    expect(item.overlapsNext, `${item.id} overlapped next tab`).toBe(false);
+  }
+
+  // Selecting the last tab via shortcut scrolls it into view and fades the left edge.
+  await page.keyboard.press("Meta+6");
+  await expect(strip.locator('[data-mtab="subagents"]')).toHaveAttribute("aria-selected", "true");
+  await expect(strip).toHaveAttribute("data-fade", "left");
+  const visible = await strip.evaluate(el => {
+    const area = el.getBoundingClientRect();
+    const active = el.querySelector<HTMLElement>('[data-mtab="subagents"]')!.getBoundingClientRect();
+    return active.left >= area.left && active.right <= area.right + 1;
+  });
+  expect(visible).toBe(true);
+});
