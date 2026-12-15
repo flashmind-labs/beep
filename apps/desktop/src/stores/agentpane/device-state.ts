@@ -57,6 +57,22 @@ export type DeviceInput =
 export type VideoRotation = 0 | 1 | 2 | 3;
 export type DeviceMedia = { kind: "jpeg" } | { kind: "h264"; width: number; height: number; rotation: VideoRotation };
 
+/// H.264 Access Unit Delimiter (ITU-T H.264 7.3.2.4) that closes a trailing Annex-B frame.
+export const H264_AUD = new Uint8Array([0, 0, 0, 1, 9, 0xf0]);
+
+export function isH264Aud(data: Uint8Array): boolean {
+  return data.byteLength === H264_AUD.byteLength && endsWithH264Aud(data);
+}
+
+export function endsWithH264Aud(data: Uint8Array): boolean {
+  if (data.byteLength < H264_AUD.byteLength) return false;
+  const start = data.byteLength - H264_AUD.byteLength;
+  for (let i = 0; i < H264_AUD.byteLength; i++) {
+    if (data[start + i] !== H264_AUD[i]) return false;
+  }
+  return true;
+}
+
 /// What the screen shows.
 export type ScreenState =
   | { kind: "off" }

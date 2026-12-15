@@ -41,7 +41,7 @@ use tokio::{select, sync::watch, time::sleep};
 use tokio_util::task::AbortOnDropHandle;
 
 pub use beep_proto::node::device::PROTOCOL;
-pub use phone::track_phones;
+pub use phone::{kill_all, track_phones};
 
 use screen::{CHANGED, Live, Screen};
 

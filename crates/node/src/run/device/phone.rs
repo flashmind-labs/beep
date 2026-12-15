@@ -54,6 +54,16 @@ static RELEASES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex:
 /// Whether `follow_adb` keeps `PHONES` current, so a list need not ask adb.
 static TRACKING: AtomicBool = AtomicBool::new(false);
 
+/// The running `adb track-devices` group, so `kill_tasks` can end it on host exit.
+static TRACKER: LazyLock<Mutex<Option<process::Group>>> = LazyLock::new(Mutex::default);
+
+/// Ends `adb track-devices` if one is running.
+pub fn kill_all() {
+    if let Some(group) = lock(&TRACKER).take() {
+        group.kill();
+    }
+}
+
 /// The phones adb reaches and the user allowed: as `track_phones` last saw
 /// them while it follows adb, else as adb says now.
 pub(super) async fn list() -> Vec<Device> {
@@ -129,6 +139,7 @@ async fn found(find: impl Fn() -> Option<PathBuf>) -> PathBuf {
 /// on every change, until it stops.
 async fn follow_adb(adb: &Path) -> Result<()> {
     let mut command = process::command(adb);
+    process::own_group(&mut command);
     command
         .arg("track-devices")
         .stdin(Stdio::null())
@@ -137,8 +148,14 @@ async fn follow_adb(adb: &Path) -> Result<()> {
         .kill_on_drop(true);
     let started = command.spawn();
     process::launched(adb, &started);
-    let mut child = started.context("could not run adb")?;
-    let mut out = child.stdout.take().context("adb gave no output")?;
+    let child = started.context("could not run adb")?;
+    let mut leader = process::GroupLeader::new(child);
+    *lock(&TRACKER) = leader.group();
+    let mut out = leader
+        .child_mut()
+        .stdout
+        .take()
+        .context("adb gave no output")?;
     let mut read = [0; 4096];
 
     let result = async {
@@ -158,6 +175,7 @@ async fn follow_adb(adb: &Path) -> Result<()> {
     }
     .await;
     TRACKING.store(false, Ordering::Release);
+    *lock(&TRACKER) = None;
 
     result
 }
@@ -321,7 +339,8 @@ async fn capture(
     screen.send_replace(Screen::Ended(reason));
 }
 
-/// The screen that is on, by the physical id `screencap -d` takes, from
+/// The screen that is on (or in Always-On `DOZE` when none is `ON`), by the
+/// physical id `screencap -d` and `screenrecord --display-id` take, from
 /// `dumpsys display`; `None` for a phone with one screen, which needs none.
 pub(super) fn lit_screen(dumped: &str) -> Option<String> {
     let mut screens = Vec::new();
@@ -333,7 +352,7 @@ pub(super) fn lit_screen(dumped: &str) -> Option<String> {
         } else if let Some(state) = line.strip_prefix("mState=")
             && let Some(id) = id.take()
         {
-            screens.push((id, state == "ON"));
+            screens.push((id, state));
         }
     }
 
@@ -342,8 +361,13 @@ pub(super) fn lit_screen(dumped: &str) -> Option<String> {
     }
 
     screens
-        .into_iter()
-        .find_map(|(id, on)| on.then(|| id.to_owned()))
+        .iter()
+        .find_map(|(id, state)| (*state == "ON").then(|| (*id).to_owned()))
+        .or_else(|| {
+            screens.iter().find_map(|(id, state)| {
+                matches!(*state, "DOZE" | "DOZE_SUSPEND" | "VR").then(|| (*id).to_owned())
+            })
+        })
 }
 
 /// A PNG screenshot as a frame no longer than `max_side`, with the

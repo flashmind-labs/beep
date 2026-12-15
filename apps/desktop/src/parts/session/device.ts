@@ -17,11 +17,15 @@ import { sessionKey } from "./running.ts";
 import { paneRoot } from "../../stores/agentpane/worktree.ts";
 import {
   type DeviceMedia, type VideoRotation, type DeviceFollow, type DeviceHost, type KeptDevice, type DeviceInput, type Device, type DeviceMachine, type DevicePick, type DevicePlatform, type DeviceTarget, type ScreenState,
-  nextPick, deviceError, readAnnounced, followedDevice, keptPick, pickedDevice, queueInput, readHosts, readKeptDevice, readMachines, readPlatforms, readScreenMessage, showsDeviceTab, targetPick,
+  H264_AUD, endsWithH264Aud, isH264Aud, nextPick, deviceError, readAnnounced, followedDevice, keptPick, pickedDevice, pickValue, queueInput, readHosts, readKeptDevice, readMachines, readPlatforms, readScreenMessage, showsDeviceTab, targetPick,
 } from "../../stores/agentpane/device-state.ts";
 
 /// How long a change waits for others before the list is read.
 const DEVICES_WAIT_MS = 300;
+/// How long reading a session's remembered device on its host may hold a refresh.
+const KEPT_WAIT_MS = 1_500;
+/// Pause without more H.264 bytes after which a static frame is flushed into JMuxer.
+const VIDEO_FLUSH_MS = 40;
 /// How long a platform check that could not reach its machine waits to go again.
 const PLATFORMS_RETRY_MS = 60_000;
 
@@ -178,6 +182,7 @@ function shownChanged() {
   // device is read again: another device may have changed it.
   if (deviceModel.getState().screen.kind === "ended") set({ screen: { kind: "off" } });
   kept = null;
+  follow();
   void readDevices();
 }
 
@@ -209,7 +214,7 @@ async function readKept(): Promise<DevicePick | null> {
   if (kept?.session === key) return kept.device.kind === "kept" ? kept.device.pick : null;
 
   try {
-    const device = readKeptDevice(await invoke("agent_device", { machineId: session.machine_id, agent: session.agent, session: session.id }));
+    const device = readKeptDevice(await invoke("agent_device", { machineId: session.machine_id, agent: session.agent, session: session.id }, KEPT_WAIT_MS));
     if (!device || sessionKey(paneSession()) !== key) return null;
     kept = { session: key, device };
     return device.kind === "kept" ? device.pick : null;
@@ -251,7 +256,7 @@ async function readDevices() {
 
   try {
     const value = await reads.run(Promise.all([listMachines(), readKept()]));
-    if (value === STALE) return;
+    if (value === STALE) { follow(); return; }
     const [machines, stored] = value;
     const at = paneCheckout(), platforms = sessionPlatforms(), session = sessionKey(paneSession());
     const last = session === pickedFor ? deviceModel.getState().pick : null;
@@ -292,7 +297,10 @@ export async function power(on: boolean) {
   const device = pickedDevice(machines, pick);
   if (!pick || !device) return;
   set({ busy: true, error: "" });
-  if (!on) detach();
+  if (!on) {
+    noVideo.delete(pickValue(pick));
+    detach();
+  }
 
   try {
     await invoke(on ? "device_boot" : "device_shutdown", { machineId: pick.machine, id: device.id });
@@ -324,6 +332,8 @@ export function setPainter(paint: Painter | null, side: () => number) {
 /// The attached device and the name of its view.
 interface LiveStream { view: string; pick: DevicePick; video: boolean }
 let live: LiveStream | null = null;
+/// Devices whose H.264 stream fell back to JPEG, kept across hide and show until shut down.
+const noVideo = new Set<string>();
 
 /// Attaches to the device shown when it is on and the view shows; detaches
 /// from one that no longer is.
@@ -333,7 +343,7 @@ function follow() {
   const want = visible() && pick && device?.state === "On" ? pick : null;
   if (live && (!want || !samePick(live.pick, want))) detach();
   if (!want || live || screen.kind === "ended") return;
-  attach(want, device?.id ?? want.device);
+  attach(want, device?.id ?? want.device, !noVideo.has(pickValue(want)));
 }
 
 function attach(pick: DevicePick, id: string, preferVideo = true) {
@@ -416,7 +426,13 @@ async function paint(mine: LiveStream, jpeg: Uint8Array<ArrayBuffer>) {
 // H.264 stays encoded across the mesh. JMuxer packages it for the browser's
 // native video decoder without encoding or decoding pixels itself.
 let videoElement: HTMLVideoElement | null = null;
-let video: { token: object; muxer: JMuxer | null; wait: ReturnType<typeof setTimeout> | null } | null = null;
+let video: {
+  token: object;
+  muxer: JMuxer | null;
+  frameMs: number;
+  wait: ReturnType<typeof setTimeout> | null;
+  flush: ReturnType<typeof setTimeout> | null;
+} | null = null;
 
 export function setVideoElement(element: HTMLVideoElement | null) {
   if (!element) stopVideo();
@@ -437,13 +453,18 @@ function clearVideoWait() {
   if (video?.wait != null) { clearTimeout(video.wait); video.wait = null; }
 }
 
+function clearVideoFlush() {
+  if (video?.flush != null) { clearTimeout(video.flush); video.flush = null; }
+}
+
 async function startVideo(mine: LiveStream, fps: number) {
   try {
     const { default: Muxer } = await import("jmuxer");
     if (live !== mine || !videoElement) return;
     stopVideo();
     const token = {};
-    video = { token, muxer: null, wait: null };
+    const frameMs = Math.max(1, Math.round(1000 / fps));
+    video = { token, muxer: null, frameMs, wait: null, flush: null };
     const failed = () => { if (video?.token === token) fallbackVideo(mine); };
     const options: JMuxer.Options & { onUnsupportedCodec: () => void } = {
       node: videoElement, mode: "video", fps, readFpsFromTrack: true,
@@ -466,11 +487,25 @@ async function startVideo(mine: LiveStream, fps: number) {
 }
 
 function feedVideo(mine: LiveStream, data: Uint8Array<ArrayBuffer>, rotation: VideoRotation) {
-  if (!video?.muxer || live !== mine) return;
+  const current = video;
+  if (!current?.muxer || live !== mine) return;
+  clearVideoFlush();
   try {
     const media = deviceModel.getState().media;
     if (media.kind === "h264" && media.rotation !== rotation) set({ media: { ...media, rotation } });
-    video.muxer.feed({ video: data });
+    if (isH264Aud(data)) {
+      current.muxer.feed({ video: data, duration: current.frameMs });
+    } else {
+      current.muxer.feed({ video: data });
+      if (!endsWithH264Aud(data)) {
+        const token = current.token;
+        current.flush = setTimeout(() => {
+          if (video?.token !== token || !video.muxer || live !== mine) return;
+          video.flush = null;
+          try { video.muxer.feed({ video: H264_AUD, duration: video.frameMs }); } catch { fallbackVideo(mine); }
+        }, VIDEO_FLUSH_MS);
+      }
+    }
     acknowledge(mine);
   } catch {
     fallbackVideo(mine);
@@ -494,6 +529,7 @@ export function videoFailed() {
 
 function stopVideo() {
   clearVideoWait();
+  clearVideoFlush();
   const old = video?.muxer ?? null;
   video = null;
   if (deviceModel.getState().media.kind !== "jpeg") set({ media: { kind: "jpeg" } });
@@ -502,6 +538,7 @@ function stopVideo() {
 
 function fallbackVideo(mine: LiveStream) {
   if (live !== mine || !mine.video) return;
+  noVideo.add(pickValue(mine.pick));
   detach();
   if (visible()) attach(mine.pick, mine.pick.device, false);
 }

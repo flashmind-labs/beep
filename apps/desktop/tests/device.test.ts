@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  type DeviceInput, type DeviceMachine, buttonsFor, defaultPick, fitRect, rotatedSize, keyInput, missingLine, pickValue, queueInput,
+  type DeviceInput, type DeviceMachine, H264_AUD, buttonsFor, defaultPick, endsWithH264Aud, fitRect, isH264Aud, rotatedSize, keyInput, missingLine, pickValue, queueInput,
   keptPick, nextPick, readAnnounced, readKeptDevice, readMachines, readPickValue, readPlatforms, readScreenMessage, touchPoint, commandName, deviceCall, followedDevice, targetPick,
 } from "../src/stores/agentpane/device-state.ts";
 
@@ -201,4 +201,34 @@ test("a node's pushed devices read as its list, and a node that could not read t
   assert.equal(readAnnounced({ error: "no state has been published for this topic" }), "error");
   assert.equal(readAnnounced({ Terminals: [] }), null);
   assert.equal(readAnnounced(null), null);
+});
+
+test("H.264 access unit delimiters are recognized standalone and at chunk tails", async () => {
+  assert.equal(isH264Aud(H264_AUD), true);
+  assert.equal(endsWithH264Aud(H264_AUD), true);
+  const appended = new Uint8Array([0, 0, 0, 1, 0x65, 0x88, ...H264_AUD]);
+  assert.equal(isH264Aud(appended), false);
+  assert.equal(endsWithH264Aud(appended), true);
+  assert.equal(endsWithH264Aud(new Uint8Array([0, 0, 0, 1, 0x65])), false);
+
+  const { default: JMuxer } = await import("jmuxer");
+  const singleFrame = new Uint8Array([
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28, 0xac, 0xb4, 0x06, 0xe0, 0x20, 0x3d, 0xf3, 0x50,
+    0x10, 0x10, 0x10, 0x6d, 0x0a, 0x13, 0x50, 0x00, 0x00, 0x00, 0x01, 0x68, 0xee, 0x06, 0xf2, 0xc0,
+    0x00, 0x00, 0x00, 0x01, 0x65, 0xb8, 0x41, 0x1f, 0x00, 0x11, 0x22, 0x33,
+  ]);
+  const emitted: number[] = [];
+  const options: JMuxer.Options & { onData: (data: Uint8Array) => void } = {
+    node: "",
+    mode: "video",
+    fps: 60,
+    flushingTime: 0,
+    onData: data => emitted.push(data.byteLength),
+  };
+  const muxer = new JMuxer(options);
+  muxer.feed({ video: singleFrame });
+  assert.deepEqual(emitted, []);
+  muxer.feed({ video: H264_AUD, duration: 17 });
+  assert.equal(emitted.length, 2);
+  muxer.destroy();
 });

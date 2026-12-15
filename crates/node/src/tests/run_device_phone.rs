@@ -97,6 +97,8 @@ fn a_foldable_shows_the_screen_that_is_on() {
         mState=ON\n\
       mState=AUTO_BRIGHTNESS_ENABLED\n";
     assert_eq!(lit_screen(dumped).as_deref(), Some("222"));
+    let dozing = "    mPhysicalDisplayId=111\n    mState=OFF\n    mPhysicalDisplayId=222\n    mState=DOZE\n  mState=AUTO_BRIGHTNESS_OFF_DUE_TO_DISPLAY_STATE\n";
+    assert_eq!(lit_screen(dozing).as_deref(), Some("222"));
     assert_eq!(
         lit_screen("    mPhysicalDisplayId=111\n    mState=ON\n"),
         None

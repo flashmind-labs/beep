@@ -44,6 +44,7 @@ apps/desktop/src/screens/addproject/folderbrowser.tsx | show | setTimeout#1 | de
 apps/desktop/src/screens/addproject/importproject.tsx | run | setTimeout#1 | debounce | waits 150 ms after typing, then asks for folder suggestions
 apps/desktop/src/screens/addproject/importproject.tsx | schedulePreview | setTimeout#1 | debounce | waits for repo text to settle, then loads the preview
 apps/desktop/src/parts/session/device.ts | failed | setTimeout#1 | deadline | gives the video stream 5 s to start before the fallback
+apps/desktop/src/parts/session/device.ts | feedVideo | setTimeout#1 | debounce | flushes a static H.264 frame with an access unit delimiter after 40 ms idle
 apps/desktop/src/parts/session/drag.ts | endDrag | setTimeout#1 | ui | clears the dragged flag after the drag's click
 apps/desktop/src/parts/session/files-menu.tsx | away | setTimeout#1 | ui | adds the outside-click listener after the opening click
 apps/desktop/src/parts/session/image-view.tsx | zoom | setTimeout#1 | ui | ends the zooming style 300 ms after the last zoom

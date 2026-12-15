@@ -66,7 +66,23 @@ mOverrideDisplayInfo=DisplayInfo{"External Screen", displayId 2, real 1920 x 108
         VideoGeometry {
             width: 2400,
             height: 1080,
-            turn: Turn::Left
+            turn: Turn::Left,
+            display_id: None,
+        }
+    );
+    let foldable = r#"mPhysicalDisplayId=111
+mState=OFF
+mPhysicalDisplayId=222
+mState=DOZE
+mOverrideDisplayInfo=DisplayInfo{"Inner", displayId 0, uniqueId "local:111", real 1968 x 2184, rotation 0, state OFF}
+mOverrideDisplayInfo=DisplayInfo{"Cover", displayId 1, uniqueId "local:222", real 1080 x 2520, rotation 0, state DOZE}"#;
+    assert_eq!(
+        video_geometry(foldable).expect("foldable geometry"),
+        VideoGeometry {
+            width: 1080,
+            height: 2520,
+            turn: Turn::Upright,
+            display_id: Some("222".to_owned()),
         }
     );
     assert_eq!(video_size(2400, 1080, 800).expect("scaled"), (800, 360));

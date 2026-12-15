@@ -432,6 +432,13 @@ async fn controls(id: &DeviceId) -> Result<Controls> {
     })
 }
 
+/// H.264 Access Unit Delimiter (ITU-T H.264 7.3.2.4) sent when `screenrecord`
+/// pauses after a frame, so Annex-B parsers flush the trailing NAL without
+/// waiting for the next screen change.
+const H264_AUD: &[u8] = &[0x00, 0x00, 0x00, 0x01, 0x09, 0xf0];
+/// Pause after which an unfinished Annex-B access unit is delimited.
+const FRAME_IDLE: Duration = Duration::from_millis(20);
+
 async fn record(
     adb: &Path,
     id: &DeviceId,
@@ -451,20 +458,24 @@ async fn record(
         }
         let (width, height) = video_size(current.width, current.height, max_side)?;
         let dimensions = format!("{width}x{height}");
+        let mut args = vec![
+            "-s",
+            &id.0,
+            "exec-out",
+            "screenrecord",
+            "--output-format=h264",
+            "--bit-rate",
+            "8000000",
+            "--size",
+            &dimensions,
+        ];
+        if let Some(display) = current.display_id.as_deref() {
+            args.extend(["--display-id", display]);
+        }
+        args.push("-");
         let mut command = process::command(adb);
         command
-            .args([
-                "-s",
-                &id.0,
-                "exec-out",
-                "screenrecord",
-                "--output-format=h264",
-                "--bit-rate",
-                "8000000",
-                "--size",
-                &dimensions,
-                "-",
-            ])
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -475,27 +486,42 @@ async fn record(
         let mut output = child.stdout.take().context("Android video has no output")?;
         let mut bytes = vec![0; beep_proto::node::device_video::MAX_CHUNK];
         let mut started = false;
+        let mut flushed = true;
         let checking = next_video_geometry(adb, id);
         tokio::pin!(checking);
         loop {
-            tokio::select! {
-                read = output.read(&mut bytes) => {
-                    let count = read.context("could not read Android video")?;
-                    if count == 0 {
-                        let status = child.wait().await?;
-                        if !status.success() || !started {
-                            bail!("Android video capture stopped ({status})");
-                        }
-                        // screenrecord's duration limit starts a fresh encoder, never
-                        // a delta stream without its configuration and first keyframe.
-                        break;
-                    }
-                    if !started {
-                        packets.send(Reply::Started { fps: beep_proto::node::device_video::FPS }).await?;
-                        started = true;
-                    }
-                    packets.send(Reply::Data { data: bytes[..count].to_vec(), rotation: Rotation::Upright }).await?;
+            let next_read = async {
+                if started && !flushed {
+                    timeout(FRAME_IDLE, output.read(&mut bytes)).await
+                } else {
+                    Ok(output.read(&mut bytes).await)
                 }
+            };
+            tokio::select! {
+                read = next_read => match read {
+                    Ok(read) => {
+                        let count = read.context("could not read Android video")?;
+                        if count == 0 {
+                            let status = child.wait().await?;
+                            if !status.success() || !started {
+                                bail!("Android video capture stopped ({status})");
+                            }
+                            // screenrecord's duration limit starts a fresh encoder, never
+                            // a delta stream without its configuration and first keyframe.
+                            break;
+                        }
+                        if !started {
+                            packets.send(Reply::Started { fps: beep_proto::node::device_video::FPS }).await?;
+                            started = true;
+                        }
+                        flushed = bytes[..count].ends_with(H264_AUD);
+                        packets.send(Reply::Data { data: bytes[..count].to_vec(), rotation: Rotation::Upright }).await?;
+                    }
+                    Err(_) => {
+                        flushed = true;
+                        packets.send(Reply::Data { data: H264_AUD.to_vec(), rotation: Rotation::Upright }).await?;
+                    }
+                },
                 next = &mut checking => {
                     let next = next?;
                     if next != current {
@@ -524,23 +550,31 @@ async fn read_video_geometry(adb: &Path, id: &DeviceId) -> Result<VideoGeometry>
     video_geometry(&String::from_utf8_lossy(&printed))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct VideoGeometry {
     width: u32,
     height: u32,
     turn: Turn,
+    display_id: Option<String>,
 }
 
 fn video_geometry(printed: &str) -> Result<VideoGeometry> {
     let pattern = regex::Regex::new(r"real (\d+) x (\d+).*?rotation ([0-3])")?;
-    let line = printed
-        .lines()
-        .find(|line| line.contains("mOverrideDisplayInfo=") && line.contains("displayId 0"))
-        .or_else(|| {
-            printed
-                .lines()
-                .find(|line| line.contains("DisplayInfo{") && line.contains("displayId 0"))
-        })
+    let display_id = phones::lit_screen(printed);
+    let find_display = |needle: &str| {
+        printed
+            .lines()
+            .find(|line| line.contains("mOverrideDisplayInfo=") && line.contains(needle))
+            .or_else(|| {
+                printed
+                    .lines()
+                    .find(|line| line.contains("DisplayInfo{") && line.contains(needle))
+            })
+    };
+    let line = display_id
+        .as_deref()
+        .and_then(find_display)
+        .or_else(|| find_display("displayId 0"))
         .context("Android gave no default display geometry")?;
     let info = pattern
         .captures(line)
@@ -567,6 +601,7 @@ fn video_geometry(printed: &str) -> Result<VideoGeometry> {
         width,
         height,
         turn,
+        display_id,
     })
 }
 
