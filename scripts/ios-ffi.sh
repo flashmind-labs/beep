@@ -11,6 +11,9 @@ GEN_DIR="$ROOT_DIR/apps/ios/Generated"
 FRAMEWORKS_DIR="$ROOT_DIR/apps/ios/Frameworks"
 XCFRAMEWORK="$FRAMEWORKS_DIR/BeepCore.xcframework"
 
+# Match apps/ios/project.yml (iOS 17+) so clang/zstd/ring and rustc link cleanly.
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.0}"
+
 if command -v rustup >/dev/null 2>&1; then
     installed="$(rustup target list --installed)"
     for triple in aarch64-apple-ios aarch64-apple-ios-sim; do
