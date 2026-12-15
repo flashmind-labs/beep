@@ -207,7 +207,15 @@ pub(crate) async fn progress_views(
                 if progress.answer == "known"
                     && matches!(progress.phase, "done" | "failed" | "cancelled")
                 {
-                    lock(&ENDED).insert(key, progress.clone());
+                    let mut ended = lock(&ENDED);
+                    const MAX_ENDED: usize = 64;
+                    if ended.len() >= MAX_ENDED {
+                        ended.retain(|(_, at), _| now.saturating_sub(*at) < RECENT_MS);
+                        if ended.len() >= MAX_ENDED {
+                            ended.clear();
+                        }
+                    }
+                    ended.insert(key, progress.clone());
                 }
 
                 View::new("session_move_progress", args, progress)

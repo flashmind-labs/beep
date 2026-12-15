@@ -342,9 +342,41 @@ fn start_logging(log_file: Option<&Path>) -> Result<()> {
 /// The daily log files kept.
 const LOG_FILES: usize = 7;
 
+/// Async workers for the node daemon: capped so high-core hosts do not keep
+/// dozens of per-thread allocator arenas warm.
+const MAX_NODE_WORKERS: usize = 8;
+/// Blocking pool threads for the node daemon (Tokio's default is 512).
+const MAX_NODE_BLOCKING: usize = 32;
+/// Idle blocking threads exit quickly so their stacks and allocator caches
+/// return to the OS.
+const BLOCKING_KEEP_ALIVE: Duration = Duration::from_secs(5);
+
+fn build_runtime(daemon: bool) -> Result<tokio::runtime::Runtime> {
+    if daemon {
+        let workers = std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(4)
+            .clamp(2, MAX_NODE_WORKERS);
+        Ok(Builder::new_multi_thread()
+            .worker_threads(workers)
+            .max_blocking_threads(MAX_NODE_BLOCKING)
+            .thread_keep_alive(BLOCKING_KEEP_ALIVE)
+            .enable_all()
+            .build()?)
+    } else {
+        Ok(Builder::new_current_thread()
+            .max_blocking_threads(8)
+            .thread_keep_alive(BLOCKING_KEEP_ALIVE)
+            .enable_all()
+            .build()?)
+    }
+}
+
 fn main() -> Result<()> {
-    let runtime = Builder::new_multi_thread().enable_all().build()?;
-    let done = runtime.block_on(run());
+    let cli =
+        Cli::from_arg_matches(&cli::help::command().get_matches()).unwrap_or_else(|e| e.exit());
+    let runtime = build_runtime(matches!(cli.command, Command::Run))?;
+    let done = runtime.block_on(run(cli));
     // Dropped as is, the runtime would wait for every blocking task still
     // running, however long.
     runtime.shutdown_timeout(EXIT_LIMIT);
@@ -363,9 +395,7 @@ fn reexec() {
     }
 }
 
-async fn run() -> Result<()> {
-    let cli =
-        Cli::from_arg_matches(&cli::help::command().get_matches()).unwrap_or_else(|e| e.exit());
+async fn run(cli: Cli) -> Result<()> {
     start_logging(cli.log_file.as_deref())?;
     #[cfg(unix)]
     beep_node::machine::raise_open_files();

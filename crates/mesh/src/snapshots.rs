@@ -27,6 +27,8 @@ pub type Hold = Box<dyn Send + Sync>;
 /// again on each change; a read again within this reuses it.
 pub const LINGER: Duration = Duration::from_secs(30);
 
+pub(crate) const KEPT_UNUSED_QUERIES: usize = 24;
+
 struct Entry {
     query: Query,
     stream: Topic,
@@ -383,8 +385,6 @@ impl Snapshots {
                 return Some(Ok(entry.current.subscribe()));
             }
         }
-
-        const KEPT_UNUSED_QUERIES: usize = 128;
 
         while machine.entries.len() >= KEPT_UNUSED_QUERIES
             && let Some(oldest) = machine

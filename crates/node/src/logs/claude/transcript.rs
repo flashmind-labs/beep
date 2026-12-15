@@ -1326,7 +1326,7 @@ const CHECKED: u64 = 256;
 /// The most the parsed transcripts take together, by their entries' bytes.
 /// Past it the least recently read ones are dropped and parsed again when next
 /// asked for.
-const CACHE_BYTES: usize = 64 * 1024 * 1024;
+const CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Parsed transcripts by path, at most `cap`. Each is kept while its file
 /// only grows: an append parses just the new lines, carrying the tool,
@@ -1383,15 +1383,11 @@ struct Parsed {
 }
 
 impl Parsed {
-    /// Counts the entries added since the last count.
+    /// Recounts entry bytes, including tool entries updated in place when results arrive.
     fn measure(&mut self) -> usize {
-        let entries = &self.digest.entries;
-
-        if entries.len() < self.counted {
-            (self.counted, self.bytes) = (0, 0);
-        }
-
-        self.bytes += entries[self.counted..]
+        self.bytes = self
+            .digest
+            .entries
             .iter()
             .map(|entry| {
                 let tool = entry.tool.as_ref().map_or(0, |tool| {
@@ -1401,8 +1397,8 @@ impl Parsed {
 
                 size_of::<Entry>() + entry.text.len() + tool
             })
-            .sum::<usize>();
-        self.counted = entries.len();
+            .sum();
+        self.counted = self.digest.entries.len();
 
         self.bytes
     }

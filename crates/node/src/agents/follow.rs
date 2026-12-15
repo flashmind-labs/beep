@@ -41,7 +41,7 @@ const INITIAL_ENTRIES: usize = 1000;
 const RETAINED_BYTES: usize = 4 * 1024 * 1024;
 /// The most all readers' cached windows take together. Past it the least
 /// recently updated windows drop their cache and re-encode on their next update.
-const CACHED_BYTES: usize = 64 * 1024 * 1024;
+const CACHED_BYTES: usize = 8 * 1024 * 1024;
 
 static WINDOWS: LazyLock<Mutex<Windows>> = LazyLock::new(Mutex::default);
 

@@ -428,8 +428,9 @@ fn retained_snapshots_bound_each_node_and_all_nodes_and_remove_oversized_replace
         query: Some(2),
         ..first.clone()
     };
-    latest.insert(first.clone(), 10 * 1024 * 1024);
-    latest.insert(second.clone(), 10 * 1024 * 1024);
+    let chunk = (MAX_NODE_SNAPSHOT_BYTES * 5) / 8;
+    latest.insert(first.clone(), chunk);
+    latest.insert(second.clone(), chunk);
     assert_eq!(latest.values().count(), 1);
     assert_eq!(latest.values().next().unwrap().query, Some(2));
     latest.insert(second, MAX_NODE_SNAPSHOT_BYTES + 1);
@@ -438,12 +439,12 @@ fn retained_snapshots_bound_each_node_and_all_nodes_and_remove_oversized_replace
     for _ in 0..10 {
         latest.insert(
             update(iroh::SecretKey::generate().public(), 1, "files"),
-            10 * 1024 * 1024,
+            chunk,
         );
     }
 
     assert!(latest.bytes <= MAX_SNAPSHOT_BYTES);
-    assert_eq!(latest.values().count(), 6);
+    assert_eq!(latest.values().count(), MAX_SNAPSHOT_BYTES / chunk);
 }
 
 #[test]

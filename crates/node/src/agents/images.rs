@@ -19,11 +19,11 @@ use std::{
 /// The most subagent transcripts searched for a session's picture.
 const MAX_SUBAGENT_FILES: usize = 64;
 /// The most pictures and bytes kept for one session...
-const SESSION_IMAGES: usize = 16;
-const SESSION_BYTES: usize = 32 * 1024 * 1024;
+const SESSION_IMAGES: usize = 8;
+const SESSION_BYTES: usize = 8 * 1024 * 1024;
 /// ...and for all of them.
-const MAX_IMAGES: usize = 64;
-const MAX_BYTES: usize = 128 * 1024 * 1024;
+const MAX_IMAGES: usize = 32;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
 /// The pictures kept, oldest first, bounded per session and overall. One
 /// evicted, or lost when the node restarted, is found again in the agent's
 /// own session file (`find_in_file`), through `files`.

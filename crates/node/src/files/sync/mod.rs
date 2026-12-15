@@ -54,7 +54,7 @@ mod syncthing;
 mod watch;
 
 use actor::{Entry, FAILED, Phase, Projects, Running, STOPPING, Source, halt};
-pub(crate) use parts::Parts;
+pub(crate) use parts::{MAX_CONCURRENT_SCANS, Parts};
 use peer::SyncPool;
 pub(crate) use peer::{ALPN, serve::PeerHandler};
 use project::Shared;

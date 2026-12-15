@@ -5,7 +5,6 @@ use super::{
     shared::Shared,
 };
 use crate::files::sync::{
-    map::is_conflict,
     parts::Parts,
     peer::{self, SyncPool},
     progress::Meter,
@@ -194,6 +193,9 @@ pub(in crate::files::sync) async fn run(
     let mut full = false;
     let mut deletes = DeleteTimer::default();
     deletes.scanned(!task.held.is_empty(), Instant::now());
+    if deletes.due.is_none() && task.pending == 0 {
+        shared.evict_state();
+    }
     let mut last_scan = Instant::now();
     let mut retry = RETRY;
 
@@ -207,6 +209,7 @@ pub(in crate::files::sync) async fn run(
             deletes = DeleteTimer::default();
             task.publish_status(None);
             task.save(true).await;
+            shared.evict_state();
             tokio::select! {
                 () = shared.stop.cancelled() => break,
                 changed = paused.changed() => if changed.is_err() {
@@ -231,7 +234,7 @@ pub(in crate::files::sync) async fn run(
         let mut apply = false;
         let mut forced = false;
         // A change waiting to be saved is saved once `SAVE_EVERY` passed.
-        let unsaved = shared.lock().unsaved;
+        let unsaved = shared.unsaved();
         tokio::select! {
             () = shared.stop.cancelled() => break,
             Some(()) = woken.recv() => {
@@ -370,6 +373,9 @@ pub(in crate::files::sync) async fn run(
         }
 
         task.save(false).await;
+        if settle.due.is_none() && deletes.due.is_none() && task.pending == 0 && !shared.unsaved() {
+            shared.evict_state();
+        }
 
         if forced {
             shared.rescans.send_modify(|count| *count += 1);
@@ -458,13 +464,7 @@ impl Task {
     /// Keeps what the folder holds in the store, for peers to fetch, under
     /// one tag for the project.
     pub(super) async fn protect(&mut self) -> Result<()> {
-        let mut hashes: Vec<Hash> = self
-            .shared
-            .lock()
-            .have
-            .keys()
-            .map(|hash| Hash::from_bytes(*hash))
-            .collect();
+        let mut hashes = self.shared.have_hashes();
         hashes.sort();
         let list: HashSeq = hashes.into_iter().collect();
         let bytes = list.into_inner();
@@ -498,7 +498,7 @@ impl Task {
             return true;
         }
 
-        let Some(snapshot) = self.shared.lock().snapshot() else {
+        let Some(snapshot) = self.shared.snapshot_for_save() else {
             return true;
         };
         self.saved_at = Instant::now();
@@ -515,9 +515,11 @@ impl Task {
         if let Err(e) = written {
             log::warn!("could not save {}: {e:#}", self.shared.name);
             // Tried again on the next pass.
-            self.shared.lock().unsaved = true;
+            self.shared.mark_unsaved();
             return false;
         }
+
+        self.shared.mark_persisted();
 
         self.shared.saved_seq.send_if_modified(|saved| {
             if *saved == seq {
@@ -549,19 +551,7 @@ impl Task {
     /// Publishes how the project stands; progress shows only while a round
     /// runs, and `show` sets it then.
     pub(super) fn publish_status(&self, state: Option<SyncState>) {
-        let git_only = self.shared.lock().saved.git_only;
-        let (files, bytes, conflicts) = {
-            let locked = self.shared.lock();
-            let bytes = locked.saved.seen.values().map(|seen| seen.stat.size).sum();
-            let conflicts = locked
-                .saved
-                .map
-                .entries()
-                .filter(|entry| !git_only && entry.file.is_some() && is_conflict(&entry.path))
-                .map(|entry| entry.path.clone())
-                .collect();
-            (locked.saved.seen.len() as u64, bytes, conflicts)
-        };
+        let (git_only, files, bytes, conflicts) = self.shared.status_counts();
         let paused = self.shared.is_paused();
         let state = state.unwrap_or(if paused {
             SyncState::Paused

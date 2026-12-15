@@ -379,9 +379,10 @@ impl Transfers {
     ) -> Result<(Self, Served)> {
         let collect = Arc::new(Notify::new());
         let mut options = Options::new(dir);
-        // Small files are referenced where they lie, as large ones are,
-        // instead of copied into the database, which redb caches in memory.
+        // Neither small files nor outboards are inlined into `blobs.db`, which
+        // redb otherwise caches up to 1 GiB in memory.
         options.inline.max_data_inlined = 0;
+        options.inline.max_outboard_inlined = 0;
         options.gc = Some(GcConfig {
             // The collector checks this often, but waits in `add_protected`
             // for a transfer to end, so it runs right after each one.
@@ -401,6 +402,7 @@ impl Transfers {
             store_dir: dir.to_owned(),
             journal,
             room,
+            scans: Arc::new(Semaphore::new(sync::MAX_CONCURRENT_SCANS)),
         };
         let syncs = Syncs::start(
             parts.clone(),

@@ -59,12 +59,13 @@ async fn session_process_topics_read_children_and_follow_process_changes() {
         containers: vec![],
     }));
     let result = children.clone();
+    let (bytes, digest) = measure_and_hash(&result).unwrap();
     let generation = snapshots.generation;
     snapshots.reads.spawn(async move {
         Completed {
             generation,
             key,
-            result: Ok((result, 128)),
+            result: Ok((result, bytes, digest)),
         }
     });
     let Some(Reply::Snapshot(changed)) = stepped_snapshot(&mut snapshots).await else {
@@ -173,7 +174,7 @@ async fn recovery_after_a_read_error_resends_identical_state() {
         key.clone(),
         Projection {
             source: Projected::Plugin,
-            previous: Some(value.clone()),
+            previous: Some(Previous::Full(value.clone())),
             bytes: 1,
             dirty: false,
             running: true,
@@ -201,11 +202,12 @@ async fn recovery_after_a_read_error_resends_identical_state() {
     assert_eq!(entry.bytes, 0);
     assert!(!entry.running);
     let restored = value.clone();
+    let (bytes, digest) = measure_and_hash(&restored).unwrap();
     snapshots.reads.spawn(async move {
         Completed {
             generation: 0,
             key,
-            result: Ok((restored, 1)),
+            result: Ok((restored, bytes, digest)),
         }
     });
     let Some(Reply::Snapshot(snapshot)) = snapshots.next().await.unwrap().map(|(_, reply)| reply)
@@ -406,6 +408,7 @@ async fn a_failing_git_read_backs_off_until_it_succeeds() {
     }
 
     let value = Value::Plugin(vec![1]);
+    let (bytes, digest) = measure_and_hash(&value).unwrap();
     let generation = snapshots.generation;
     let completed = key.clone();
     snapshots.entries.get_mut(&key).unwrap().running = true;
@@ -413,7 +416,7 @@ async fn a_failing_git_read_backs_off_until_it_succeeds() {
         Completed {
             generation,
             key: completed,
-            result: Ok((value, 1)),
+            result: Ok((value, bytes, digest)),
         }
     });
     assert!(matches!(
@@ -648,14 +651,14 @@ fn list(sessions: Vec<SessionInfo>) -> Value {
 async fn heard(snapshots: &mut Snapshots, value: Value) -> Option<Reply> {
     let key = (Topic::new("agents"), None);
     let value = shown(&key, value);
-    let bytes = rmp_serde::to_vec(&value).unwrap().len();
+    let (bytes, digest) = measure_and_hash(&value).unwrap();
     let generation = snapshots.generation;
     snapshots.entries.get_mut(&key).unwrap().running = true;
     snapshots.reads.spawn(async move {
         Completed {
             generation,
             key,
-            result: Ok((value, bytes)),
+            result: Ok((value, bytes, digest)),
         }
     });
 
@@ -806,7 +809,7 @@ async fn a_minute_of_running_sessions_sends_far_fewer_agents_bytes() {
         for tick in 1..=60 {
             let value = list(sessions_at(tick));
             let value = if slim { shown(&key, value) } else { value };
-            let bytes = rmp_serde::to_vec(&value).unwrap().len();
+            let (bytes, digest) = measure_and_hash(&value).unwrap();
             let generation = snapshots.generation;
             let completed = key.clone();
             snapshots.entries.get_mut(&key).unwrap().running = true;
@@ -814,7 +817,7 @@ async fn a_minute_of_running_sessions_sends_far_fewer_agents_bytes() {
                 Completed {
                     generation,
                     key: completed,
-                    result: Ok((value, bytes)),
+                    result: Ok((value, bytes, digest)),
                 }
             });
 
@@ -923,14 +926,14 @@ async fn external_query_sends_deltas_only_when_follower_opts_in() {
     let step = |snapshots: &mut Snapshots, sessions: Vec<ExternalSession>| {
         let key = (Topic::new("agents"), Some(5));
         let value = Value::Sessions(Box::new(SessionsReply::External { sessions }));
-        let bytes = rmp_serde::to_vec(&value).unwrap().len();
+        let (bytes, digest) = measure_and_hash(&value).unwrap();
         let generation = snapshots.generation;
         snapshots.entries.get_mut(&key).unwrap().running = true;
         snapshots.reads.spawn(async move {
             Completed {
                 generation,
                 key,
-                result: Ok((value, bytes)),
+                result: Ok((value, bytes, digest)),
             }
         });
     };

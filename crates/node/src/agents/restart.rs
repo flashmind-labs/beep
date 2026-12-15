@@ -211,9 +211,16 @@ impl Reopen {
             if keep == Keep::Open && live.status() == Status::Ended && !stopped {
                 return None;
             }
-            // Keep dates even for adapters that replay their history.
+            // Keep dates even for adapters that replay their history, but cap
+            // disk-backed adapters to a short tail so reopen.json stays small.
+            const REOPEN_HISTORY_TAIL: usize = 40;
             let transcript = if keep == Keep::Open {
-                live.transcript_before(usize::MAX, None).0
+                let limit = if super::live::keeps_history(&session.agent) {
+                    REOPEN_HISTORY_TAIL
+                } else {
+                    usize::MAX
+                };
+                live.transcript_before(limit, None).0
             } else {
                 Vec::new()
             };

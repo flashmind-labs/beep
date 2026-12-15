@@ -1416,7 +1416,7 @@ pub(crate) async fn harness_views(fleet: &std::sync::Arc<Fleet>) -> Vec<super::v
 }
 
 /// How long the models of an agent on a machine hold before they are read again.
-const MODELS_FRESH: Duration = Duration::from_secs(300);
+const MODELS_FRESH: Duration = Duration::from_secs(60 * 60);
 
 /// `agent_models` for each harness each machine offers, for the machines and accounts views to
 /// push: the models change only when a harness or an account does. One that the machine has not

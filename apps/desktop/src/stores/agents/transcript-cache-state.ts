@@ -167,6 +167,25 @@ export class TranscriptCache<T extends Run> {
     return page;
   }
 
+  /// Drops every cached page except the pinned or held ones, such as when a
+  /// window hides on another Space; disk-backed `kept_transcripts` reloads them
+  /// when the window returns.
+  trimToPinned() {
+    const keep = (key: string) => key === this.pinned || !!this.eviction.held?.(key);
+    let dropped = false;
+
+    for (const [key, held] of [...this.sessions]) {
+      if (keep(key)) continue;
+      this.sessions.delete(key);
+      this.sizes.delete(key);
+      this.extras.delete(key);
+      this.eviction.evicted?.(key, held.page);
+      dropped = true;
+    }
+
+    if (dropped) this.changed();
+  }
+
   /// Drops the oldest pages past the limits: unfollowed ones first, never the
   /// session on screen or one held beside it.
   private evict() {
@@ -228,7 +247,7 @@ export class TranscriptCache<T extends Run> {
 export const transcriptKey = (session: OpenAgent) =>
   conversationKey({ machine_id: session.machine_id, agent: session.agent, id: session.session });
 
-export const TRANSCRIPT_CACHE_CHARS = 32 * 1024 * 1024;
+export const TRANSCRIPT_CACHE_CHARS = 4 * 1024 * 1024;
 
-// Room for the open session, those followed off screen and a few recent.
-export const transcripts = new TranscriptCache<AgentPage>(BACKGROUND_FOLLOWS + 4, TRANSCRIPT_CACHE_CHARS);
+// Room for the open session, those followed off screen and a couple recent.
+export const transcripts = new TranscriptCache<AgentPage>(BACKGROUND_FOLLOWS + 2, TRANSCRIPT_CACHE_CHARS);

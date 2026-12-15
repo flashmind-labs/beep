@@ -7,7 +7,7 @@ export type Activity = "running" | "asking" | "idle";
 /// How long a session off screen stays followed once it is idle.
 export const IDLE_FOLLOW_MS = 5 * 60_000;
 /// How many sessions off screen stay followed at once.
-export const BACKGROUND_FOLLOWS = 8;
+export const BACKGROUND_FOLLOWS = 3;
 
 interface Reader<K> {
   key: K;

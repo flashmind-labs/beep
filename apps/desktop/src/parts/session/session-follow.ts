@@ -98,7 +98,8 @@ export const feed = new AgentFeed<OpenAgent, FeedUpdate>({
 transcripts.onEviction({
   held: key => feed.holding(key),
   followed: key => feed.has(key),
-  evicted: (_key, page) => {
+  evicted: (key, page) => {
+    tried.delete(key);
     dropFollow(openOf(page.session));
     forgetLog(page.session);
   },

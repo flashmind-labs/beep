@@ -147,7 +147,7 @@ function HiddenPartSpan({ name, id, className, spanRef }: { name: ShellPart; id:
 function SideAside() {
   const sidebar = useStore(shell, s => s.parts.sidebar);
   const inert = useStore(shell, s => !!s.side.rail && !s.side.railHidden && !s.side.over);
-  return <aside className="cc-side" id="side" ref={refs.side} inert={inert}><HazeArt />{sidebar}</aside>;
+  return <aside className="cc-side" id="side" ref={refs.side} inert={inert}>{sidebar && <HazeArt />}{sidebar}</aside>;
 }
 
 function RailAside() {

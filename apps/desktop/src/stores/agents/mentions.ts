@@ -86,10 +86,26 @@ export function removeAttached(i: number) { return AG.att.splice(i, 1)[0]; }
 export function setAttachError(text: string) { AG.attError = text; }
 export function rememberMentionImages() { current.images = AG.att; }
 
+const MAX_CONVERSATION_MENTIONS = 16;
+
 export function mentionsOf(session: { machine_id: string; agent: string; id: string }) {
   const key = conversationKey(session);
   let state = conversations.get(key);
-  if (!state) { state = freshMentions(); conversations.set(key, state); }
+  if (state) {
+    conversations.delete(key);
+    conversations.set(key, state);
+    return state;
+  }
+  state = freshMentions();
+  conversations.set(key, state);
+  for (const [oldKey, old] of conversations) {
+    if (conversations.size <= MAX_CONVERSATION_MENTIONS) break;
+    if (old === current || oldKey === key || old.reading > 0 || old.pending.size > 0) continue;
+    for (const image of old.images) {
+      if (image.url.startsWith("blob:")) URL.revokeObjectURL(image.url);
+    }
+    conversations.delete(oldKey);
+  }
   return state;
 }
 

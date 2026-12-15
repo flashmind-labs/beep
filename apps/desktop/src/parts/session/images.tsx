@@ -3,7 +3,7 @@ import type { Attached } from "../../stores/agents/agentqueue.ts";
 import { AGENT_IMAGE_BYTES, AGENT_IMAGES_BYTES, fileBase64, picPreview } from "../../stores/chat/pics.ts";
 import { GONE } from "./media.tsx";
 import { MN } from "../../stores/agents/mentions.ts";
-import { type OpenAgent, AG, AGENT_MAX_IMAGES, agentPics, AGENT_PICS_KEPT, agentImages, agentThumbs } from "../../stores/agents/agents-state.ts";
+import { type OpenAgent, AG, AGENT_MAX_IMAGES, agentPics, AGENT_PICS_KEPT, agentImages, AGENT_IMAGES_KEPT, agentThumbs, AGENT_THUMBS_KEPT } from "../../stores/agents/agents-state.ts";
 import { gonePic, retryIn } from "./pic-state.ts";
 import { invoke } from "../../ui/tauri.ts";
 import { fillInlineImages } from "./inline-images.ts";
@@ -96,6 +96,20 @@ async function fullOf({ original, url }: Attached) {
 /// crosses the network, and asking all the time starves the session's reads.
 const failedThumbs = new Map<string, { fails: number; until: number }>();
 
+function setBounded<V>(cache: Map<string, V>, key: string, value: V, limit: number) {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > limit) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+function cacheLimit(cache: typeof agentImages) {
+  return cache === agentThumbs ? AGENT_THUMBS_KEPT : AGENT_IMAGES_KEPT;
+}
+
 /// The picture `key` of session `o` as `command` gives it, read from its
 /// machine the first time and kept in `cache`. Only one the machine no longer
 /// has stays gone; anything else tries again.
@@ -103,12 +117,13 @@ function loadOnce(cache: typeof agentImages, command: string, o: OpenAgent, key:
   let got = cache.get(key);
 
   if (got === undefined) {
+    const limit = cacheLimit(cache);
     got = invoke<string>(command, { machineId: o.machine_id, session: o.session, key }).then(url => {
-      cache.set(key, url);
+      setBounded(cache, key, url, limit);
       if (cache === agentThumbs) failedThumbs.delete(key);
       return url;
     }, e => {
-      if (String(e) === GONE) cache.set(key, null);
+      if (String(e) === GONE) setBounded(cache, key, null, limit);
       else cache.delete(key);
 
       if (cache === agentThumbs && String(e) !== GONE) {
@@ -118,7 +133,7 @@ function loadOnce(cache: typeof agentImages, command: string, o: OpenAgent, key:
 
       return null;
     });
-    cache.set(key, got);
+    setBounded(cache, key, got, limit);
   }
 
   return Promise.resolve(got);
@@ -189,7 +204,7 @@ function fillLater(b: HTMLElement, ms: number) {
 export function keepSentImages(o: OpenAgent, names: readonly string[], keys: readonly string[]) {
   keys.forEach((key, i) => {
     const url = agentPics.get(`${o.session}\n${names[i]}`);
-    if (url) agentImages.set(key, url);
+    if (url) setBounded(agentImages, key, url, AGENT_IMAGES_KEPT);
   });
 }
 

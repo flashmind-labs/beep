@@ -82,7 +82,9 @@ export function stashAnchor(project: string) {
 
 export function bindPromptStash(field: HTMLTextAreaElement, binding: StashBinding) {
   field.dataset.promptStash = "";
+  const alreadyBound = bindings.has(field);
   bindings.set(field, binding);
+  if (alreadyBound) return;
   fields.add(new WeakRef(field));
   field.addEventListener("keydown", e => {
     if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing || !["s", "p"].includes(e.key.toLowerCase())) return;

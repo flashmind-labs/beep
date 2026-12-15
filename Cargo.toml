@@ -94,6 +94,7 @@ log = "0.4"
 mac-notification-sys = "0.6"
 metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
+metrics-util = { version = "0.20", default-features = false }
 mime_guess = { version = "2", default-features = false }
 n0-error = "1.0.3"
 notify = "8"

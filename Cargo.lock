@@ -775,6 +775,7 @@ dependencies = [
  "log",
  "metrics",
  "metrics-exporter-prometheus",
+ "metrics-util",
  "notify",
  "portable-pty",
  "prost",

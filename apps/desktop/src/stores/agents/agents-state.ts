@@ -327,9 +327,11 @@ export const AGENT_PICS_KEPT = 60;
 /// The pictures of `[image: image-<key>]` lines, read from the session's
 /// machine, by key, as data URLs: `null` for one the machine no longer has.
 export const agentImages = new Map<string, Promise<string | null> | string | null>();
+export const AGENT_IMAGES_KEPT = 30;
 /// The same pictures made small, which only the log draws: never saved or
 /// shown in a viewer.
 export const agentThumbs = new Map<string, Promise<string | null> | string | null>();
+export const AGENT_THUMBS_KEPT = 60;
 export { AGENT_ACTIVE };
 export const AGENT_LAST = 60;
 /// How long the page waits on a read of the session, and on a prompt or a

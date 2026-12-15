@@ -297,7 +297,13 @@ function toolData(en: AgentEntry, at: number, pictures: string): ToolActivity | 
   const parts = rowParts(en.text, live, open);
   const inspected = !beep && isCommandCall(en.tool) && (!!en.tool?.name || parts.kind === "command");
   const key = `${AG.open?.machine_id ?? ""}\n${AG.open?.session ?? ""}\n${at}`;
-  if (live && !toolStarts.has(key)) toolStarts.set(key, Date.now());
+  if (live && !toolStarts.has(key)) {
+    if (toolStarts.size >= 200) {
+      const oldest = toolStarts.keys().next().value;
+      if (oldest !== undefined) toolStarts.delete(oldest);
+    }
+    toolStarts.set(key, Date.now());
+  }
   const since = live && !waiting ? toolStarts.get(key) ?? null : null;
   if (!live) toolStarts.delete(key);
   // A command may be cut at any width, so it always opens.
@@ -352,7 +358,13 @@ function subOf(at: number) {
   // Timed from when this window saw it working, if it did.
   const key = subKey(at), now = Date.now();
   let seen = subTimes.get(key);
-  if (!seen) subTimes.set(key, seen = { start: now, live: working });
+  if (!seen) {
+    if (subTimes.size >= 200) {
+      const oldest = subTimes.keys().next().value;
+      if (oldest !== undefined) subTimes.delete(oldest);
+    }
+    subTimes.set(key, seen = { start: now, live: working });
+  }
   if (!working && seen.live && seen.end == null) seen.end = now;
   const ms = !seen.live ? null : working ? now - seen.start : (seen.end ?? now) - seen.start;
   const [name, ...prompt] = title.split("\n");
@@ -656,10 +668,22 @@ interface TurnMemory {
 }
 
 const turnMemory = new Map<string, TurnMemory>();
+const KEPT_TURN_MEMORY = 16;
 
 export function turnsOf(session: string) {
   let m = turnMemory.get(session);
-  if (!m) turnMemory.set(session, m = { known: new Map(), starts: new Map(), ends: new Map(), running: null, opened: new Set(), thoughts: new Set(), runs: new Set(), made: new Set() });
+  if (m) {
+    turnMemory.delete(session);
+    turnMemory.set(session, m);
+    return m;
+  }
+  m = { known: new Map(), starts: new Map(), ends: new Map(), running: null, opened: new Set(), thoughts: new Set(), runs: new Set(), made: new Set() };
+  turnMemory.set(session, m);
+  while (turnMemory.size > KEPT_TURN_MEMORY) {
+    const oldest = turnMemory.keys().next().value;
+    if (oldest === undefined) break;
+    turnMemory.delete(oldest);
+  }
   return m;
 }
 
@@ -759,8 +783,17 @@ interface KeptRows {
   scope: { session: string; status: string; subagents: number; earlier: number; sessions: typeof sessions; toggles: string; manager: boolean; base: string | null; log: ActivityLog | null };
   turns: Map<number, { entries: AgentEntry[]; texts: string[]; rows: readonly TranscriptRow[] }>;
 }
-const KEPT_ROWS = 12;
+const KEPT_ROWS = 2;
 const keptRowsBySession = new Map<string, KeptRows>();
+
+/// Drops cached transcript rows for sessions other than `keepSession` when a window hides.
+export function trimLogView(keepSession: string | null) {
+  for (const key of [...keptRowsBySession.keys()]) {
+    if (key !== keepSession) keptRowsBySession.delete(key);
+  }
+  if (openPlans.size > 64) openPlans.clear();
+  if (openSteps.size > 128) openSteps.clear();
+}
 
 function toggleSignature(m: TurnMemory) {
   if (!m.opened.size && !m.thoughts.size && !m.runs.size && !m.made.size && !AG.steps.size && !AG.opened.size && !AG.all.size) return "";

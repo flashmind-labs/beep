@@ -85,8 +85,26 @@ pub(super) struct Pending {
 }
 
 pub(super) type SnapshotKey = (String, Topic, Option<u64>);
-pub(crate) const MAX_NODE_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
-pub(crate) const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_NODE_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
+
+struct CountBytes(usize);
+
+impl std::io::Write for CountBytes {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn json_size<T: serde::Serialize>(value: &T) -> usize {
+    let mut sink = CountBytes(0);
+    serde_json::to_writer(&mut sink, value).map_or(usize::MAX, |()| sink.0)
+}
 
 pub(super) struct CachedSnapshot {
     update: Update,
@@ -806,7 +824,6 @@ impl WindowOutbox {
     /// windows within their grace period are sent it once they show.
     pub(crate) fn dispatch(&self, mut update: Update) {
         let controller = &self.controller;
-        let bytes = serde_json::to_vec(&update).map_or(usize::MAX, |bytes| bytes.len());
         let destinations: Vec<_> = {
             let mut registry = lock(&self.registry);
 
@@ -817,6 +834,7 @@ impl WindowOutbox {
                 return;
             }
 
+            let bytes = json_size(&update);
             registry.latest.stamp(&mut update);
             let removed = registry.latest.insert(update.clone(), bytes);
             registry.note_lost(&removed, controller);

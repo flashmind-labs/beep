@@ -34,6 +34,8 @@ function disposeViewer() {
   viewer.open = false;
   if (V.file?.read.kind === "media") URL.revokeObjectURL(V.file.read.url);
   V.file = null;
+  V.pics = [];
+  V.at = 0;
   overlays.remove(["viewer"]);
 }
 

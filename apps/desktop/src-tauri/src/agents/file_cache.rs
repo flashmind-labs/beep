@@ -314,6 +314,8 @@ impl FileCache {
             .get_or_try_init(|| async {
                 fs::create_dir_all(&self.dir)?;
                 let mut options = Options::new(&self.dir);
+                options.inline.max_data_inlined = 0;
+                options.inline.max_outboard_inlined = 0;
                 options.gc = Some(GcConfig {
                     interval: GC_EVERY,
                     add_protected: None,

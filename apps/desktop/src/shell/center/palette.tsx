@@ -196,25 +196,32 @@ let hits: Hit[] = [], sel = 0, drawnQuery = "";
 /// The project whose sessions are listed in place of the search's hits.
 let inside: Hit | null = null;
 let searching: PaletteSearch<Entry<AgentRow>> | null = null, back: HTMLElement | null = null;
-/// What the palette finds, as of the app's last word. Empty until the first
-/// read answers.
-let index: Index = { actions: [], settings: [], code: [], projects: [], sessions: [], machines: [] };
+const EMPTY_INDEX: Index = { actions: [], settings: [], code: [], projects: [], sessions: [], machines: [] };
+/// What the palette finds, as of the app's last word. Loaded when the palette
+/// opens and cleared when it closes so idle windows hold no duplicate index.
+let index: Index = EMPTY_INDEX;
+let indexStale = true;
 
 function readIndex() {
+  indexStale = false;
   invoke<Index>("center_palette_index")
-    .then(read => { index = read; searching?.refresh(); })
-    .catch(e => console.warn("reading the palette's index:", e));
+    .then(read => {
+      if (!open) { indexStale = true; return; }
+      index = read;
+      searching?.refresh();
+    })
+    .catch(e => { indexStale = true; console.warn("reading the palette's index:", e); });
 }
 
 export function initPalette(window_: PaletteDeps) {
   deps = window_;
-  readIndex();
-  // The app sends each new index as JSON text; this window takes it as it comes.
+  // The app sends each new index as JSON text; only parse it while the palette is open.
   listen<string>("palette-changed", ({ payload }) => {
-    try { index = JSON.parse(payload) as Index; } catch (e) { console.warn("the palette's index:", e); return; }
+    if (!open) { indexStale = true; return; }
+    try { index = JSON.parse(payload) as Index; indexStale = false; } catch (e) { console.warn("the palette's index:", e); return; }
     searching?.refresh();
   });
-  listen("palette-text-changed", () => searching?.requery());
+  listen("palette-text-changed", () => { if (open) searching?.requery(); });
   window_.followScope?.(() => { if (open) searching?.refresh(); });
 }
 
@@ -222,6 +229,7 @@ export function openPalette() {
   if (!deps) return;
   if (open) return field.current?.focus();
   open = true;
+  if (indexStale) readIndex();
   back = document.activeElement as HTMLElement | null;
   hits = [];
   sel = 0;
@@ -262,6 +270,8 @@ function close() {
   searching = null;
   placeWindowParts({ palette: null });
   open = false;
+  index = EMPTY_INDEX;
+  indexStale = true;
   const to = back;
   back = null;
   // The sidebar is redrawn now and then, so its Search row may be a new element.

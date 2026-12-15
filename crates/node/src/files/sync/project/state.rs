@@ -2,7 +2,7 @@
 
 use crate::files::sync::{
     disk::Stat,
-    map::{Map, Replica, Version},
+    map::{Map, Replica, Version, is_conflict},
     root::RootId,
 };
 use serde::{Deserialize, Serialize};
@@ -126,20 +126,131 @@ impl State {
     }
 }
 
-pub(super) fn read_saved(file: &Path) -> Saved {
+/// Compact project state kept in memory while the full `.state` (`map` and
+/// `seen`) is evicted to disk between active scans and merges.
+#[derive(Default)]
+pub(super) struct Summary {
+    pub(super) seq: u64,
+    pub(super) last_change: u64,
+    pub(super) git_only: bool,
+    pub(super) git_copy: Option<GitCopy>,
+    pub(super) checkout: Option<crate::files::sync::gitdir::Checkout>,
+    pub(super) cursors: BTreeMap<String, Cursor>,
+    pub(super) files: u64,
+    pub(super) bytes: u64,
+    pub(super) conflicts: Vec<String>,
+    /// Sorted unique hashes currently held on disk; searched with binary search
+    /// so idle projects pay zero hash-table overhead.
+    pub(super) have: Box<[[u8; 32]]>,
+}
+
+impl Summary {
+    pub(super) fn from_state(state: &State) -> Self {
+        let git_only = state.saved.git_only;
+        let bytes = state.saved.seen.values().map(|seen| seen.stat.size).sum();
+        let conflicts = state
+            .saved
+            .map
+            .entries()
+            .filter(|entry| !git_only && entry.file.is_some() && is_conflict(&entry.path))
+            .map(|entry| entry.path.clone())
+            .collect();
+        let mut have: Vec<[u8; 32]> = state.have.keys().copied().collect();
+        have.sort_unstable();
+        Self {
+            seq: state.saved.map.seq(),
+            last_change: state.saved.map.last_change(),
+            git_only,
+            git_copy: state.saved.git_copy.clone(),
+            checkout: state.saved.checkout,
+            cursors: state.saved.cursors.clone(),
+            files: state.saved.seen.len() as u64,
+            bytes,
+            conflicts,
+            have: have.into_boxed_slice(),
+        }
+    }
+
+    pub(super) fn has(&self, hash: &[u8; 32]) -> bool {
+        self.have.binary_search(hash).is_ok()
+    }
+}
+
+/// Project state backed by disk: `loaded` holds the full `State` while a scan,
+/// merge, or apply is active, and is dropped once saved and idle so `summary`
+/// answers read-only queries without keeping `map` and `seen` in RAM.
+pub(super) struct StoredState {
+    pub(super) summary: Summary,
+    pub(super) loaded: Option<State>,
+    pub(super) on_disk: bool,
+}
+
+impl StoredState {
+    pub(super) fn new(state: State, on_disk: bool) -> Self {
+        if on_disk && !state.unsaved {
+            let summary = Summary::from_state(&state);
+            return Self {
+                summary,
+                loaded: None,
+                on_disk: true,
+            };
+        }
+
+        Self {
+            summary: Summary::default(),
+            loaded: Some(state),
+            on_disk,
+        }
+    }
+
+    pub(super) fn install(&mut self, state: State, on_disk: bool) {
+        self.summary.have = Box::default();
+        self.loaded = Some(state);
+        self.on_disk = on_disk;
+    }
+
+    pub(super) fn is_loaded(&self) -> bool {
+        self.loaded.is_some()
+    }
+
+    pub(super) fn unsaved(&self) -> bool {
+        self.loaded.as_ref().is_some_and(|state| state.unsaved)
+    }
+
+    /// Drops `map` and `seen` from memory once the state on disk is current.
+    pub(super) fn evict(&mut self) -> bool {
+        if !self.on_disk {
+            return false;
+        }
+
+        let Some(state) = self.loaded.as_ref() else {
+            return false;
+        };
+
+        if state.unsaved {
+            return false;
+        }
+
+        self.summary = Summary::from_state(state);
+        self.loaded = None;
+        true
+    }
+}
+
+pub(super) fn read_saved(file: &Path) -> (Saved, bool) {
     let bytes = match fs::read(file) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Saved::default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Saved::default(), false),
         Err(e) => {
             log::warn!("starting over: could not read {}: {e}", file.display());
-            return Saved::default();
+            return (Saved::default(), false);
         }
     };
 
     match beep_proto::lenient::from_slice::<Saved>(&bytes) {
         Ok(mut saved) => {
             saved.map = saved.map.loaded();
-            saved
+            (saved, true)
         }
         Err(e) => {
             // Kept aside, not lost, and a fresh replica starts.
@@ -154,7 +265,7 @@ pub(super) fn read_saved(file: &Path) -> Saved {
                 log::warn!("could not keep {}: {e}", file.display());
             }
 
-            Saved::default()
+            (Saved::default(), false)
         }
     }
 }

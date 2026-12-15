@@ -128,9 +128,60 @@ impl Projected {
 }
 
 #[derive(Clone)]
+enum Previous {
+    Full(Value),
+    Digest([u8; 32]),
+}
+
+struct MeasureHash {
+    bytes: usize,
+    hasher: blake3::Hasher,
+}
+
+impl std::io::Write for MeasureHash {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.bytes = self.bytes.saturating_add(buf.len());
+        self.hasher.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct CountBytes(usize);
+
+impl std::io::Write for CountBytes {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn measure_and_hash(value: &Value) -> Result<(usize, [u8; 32])> {
+    let mut sink = MeasureHash {
+        bytes: 0,
+        hasher: blake3::Hasher::new(),
+    };
+    rmp_serde::encode::write(&mut sink, value)?;
+    Ok((sink.bytes, *sink.hasher.finalize().as_bytes()))
+}
+
+fn measure_encoded(value: &Value) -> Result<usize> {
+    let mut sink = CountBytes(0);
+    rmp_serde::encode::write(&mut sink, value)?;
+    Ok(sink.0)
+}
+
+#[derive(Clone)]
 struct Projection {
     source: Projected,
-    previous: Option<Value>,
+    previous: Option<Previous>,
     bytes: usize,
     dirty: bool,
     running: bool,
@@ -181,7 +232,7 @@ type Key = (Topic, Option<u64>);
 struct Completed {
     generation: u64,
     key: Key,
-    result: Result<(Value, usize)>,
+    result: Result<(Value, usize, [u8; 32])>,
 }
 
 pub(super) struct Snapshots {
@@ -669,19 +720,19 @@ impl Snapshots {
                 let result = match result {
                     Ok(value) => tokio::task::spawn_blocking(move || {
                         let value = shown(&listed, value);
-                        let bytes = rmp_serde::to_vec(&value)?.len();
+                        let (bytes, digest) = measure_and_hash(&value)?;
                         anyhow::ensure!(
                             bytes <= MAX_VALUE_BYTES,
                             "snapshot is too large; request a smaller projection"
                         );
-                        Ok((value, bytes))
+                        Ok((value, bytes, digest))
                     })
                     .await
                     .context("snapshot encoding stopped")
                     .and_then(|result| result),
                     Err(error) => Err(error),
                 };
-                tracing::debug!(%stream, generation, query = key.1, topic = key.0.name(), success = result.is_ok(), bytes = result.as_ref().map(|(_, bytes)| *bytes).unwrap_or(0), elapsed_ms = started.elapsed().as_millis() as u64, "subscription snapshot read completed");
+                tracing::debug!(%stream, generation, query = key.1, topic = key.0.name(), success = result.is_ok(), bytes = result.as_ref().map(|(_, bytes, _)| *bytes).unwrap_or(0), elapsed_ms = started.elapsed().as_millis() as u64, "subscription snapshot read completed");
                 Completed {
                     generation,
                     key,
@@ -728,8 +779,14 @@ impl Snapshots {
         entry.running = false;
         let touched = std::mem::take(&mut entry.reading);
         let reply = match result {
-            Ok((value, bytes)) => {
-                if entry.previous.as_ref() == Some(&value) {
+            Ok((value, bytes, digest)) => {
+                let unchanged = match &entry.previous {
+                    Some(Previous::Full(before)) => before == &value,
+                    Some(Previous::Digest(before)) => before == &digest,
+                    None => false,
+                };
+
+                if unchanged {
                     entry.idle = entry.idle.saturating_add(1);
                     // Folder listeners use the revision to recheck open files. An
                     // edit can leave every entry in the listing unchanged.
@@ -744,7 +801,15 @@ impl Snapshots {
                     entry.idle = 0;
                 }
 
-                if retained.saturating_sub(entry.bytes).saturating_add(bytes) > MAX_RETAINED_BYTES {
+                let keeps_full = (self.deltas && lists_sessions(&key))
+                    || (self.query_deltas && lists_external(&key));
+                let retained_bytes = if keeps_full { bytes } else { digest.len() };
+
+                if retained
+                    .saturating_sub(entry.bytes)
+                    .saturating_add(retained_bytes)
+                    > MAX_RETAINED_BYTES
+                {
                     entry.previous = None;
                     entry.bytes = 0;
                     entry.sent = 0;
@@ -757,21 +822,25 @@ impl Snapshots {
                 }
 
                 let after = entry.sent;
-                let delta = entry
-                    .previous
-                    .as_ref()
-                    .filter(|_| after != 0)
-                    .and_then(|before| {
-                        delta_of(
-                            before,
-                            &value,
-                            after,
-                            self.deltas && lists_sessions(&key),
-                            self.query_deltas && lists_external(&key),
-                        )
-                    });
-                entry.bytes = bytes;
-                entry.previous = Some(value.clone());
+                let delta =
+                    entry.previous.as_ref().filter(|_| after != 0).and_then(
+                        |before| match before {
+                            Previous::Full(before) => delta_of(
+                                before,
+                                &value,
+                                after,
+                                self.deltas && lists_sessions(&key),
+                                self.query_deltas && lists_external(&key),
+                            ),
+                            Previous::Digest(_) => None,
+                        },
+                    );
+                entry.bytes = retained_bytes;
+                entry.previous = Some(if keeps_full {
+                    Previous::Full(value.clone())
+                } else {
+                    Previous::Digest(digest)
+                });
                 self.revision = self
                     .revision
                     .checked_add(1)
@@ -779,9 +848,7 @@ impl Snapshots {
                 entry.sent = self.revision;
                 let value = named(delta.unwrap_or(value), touched);
                 let sent = match &value {
-                    Value::SessionsDelta(_) | Value::ExternalDelta(_) => {
-                        rmp_serde::to_vec(&value)?.len()
-                    }
+                    Value::SessionsDelta(_) | Value::ExternalDelta(_) => measure_encoded(&value)?,
                     _ => bytes,
                 };
                 let topic = key.0.name().to_owned();

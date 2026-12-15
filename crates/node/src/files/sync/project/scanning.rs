@@ -62,7 +62,7 @@ impl Task {
         let checkout = self.shared.head().await.ok();
         let vouched = matches!(self.mode, Mode::Watching)
             && checkout.is_some()
-            && self.shared.lock().saved.checkout == checkout;
+            && self.shared.cached_checkout() == checkout;
 
         if changes.full || touched || !vouched {
             self.scan(Reason::Request).await;
@@ -78,6 +78,13 @@ impl Task {
     }
 
     async fn scan_inner(&mut self, paths: Option<BTreeSet<PathBuf>>, reason: Reason) {
+        let Ok(_scan) = std::sync::Arc::clone(&self.parts.scans)
+            .acquire_owned()
+            .await
+        else {
+            return;
+        };
+        self.shared.ensure_loaded().await;
         let started = Instant::now();
         metrics::counter!("beep_sync_scan_total", "reason" => Into::<&'static str>::into(reason))
             .increment(1);
@@ -202,9 +209,6 @@ impl Task {
         let repo_gone = repo.is_none();
         let refs = repo.unwrap_or_default();
         let git_only = self.shared.lock().saved.git_only;
-        let seen = paths
-            .as_ref()
-            .map(|_| self.shared.lock().saved.seen.clone());
         let previous_dirs = self.dirs.clone();
         let (mut walked, protected) = {
             let (root, rules) = (root.clone(), self.shared.rules.clone());
@@ -247,24 +251,27 @@ impl Task {
             .await??
         };
         metrics::counter!("beep_sync_inspected_files_total").increment(walked.files.len() as u64);
-        if let (Some(paths), Some(seen)) = (&paths, seen) {
+        if let Some(paths) = &paths {
             // Cached metadata supplies unchanged entries. Only event paths touched the disk.
             let refreshed: HashSet<_> = walked.files.iter().map(|file| file.path.clone()).collect();
-            for (path, prior) in seen {
-                if refreshed.contains(&path)
-                    || gitdir::is_ref(&path)
-                    || paths
-                        .iter()
-                        .any(|changed| Path::new(&path).starts_with(changed))
-                    || protected && path.starts_with(".git/objects/")
-                {
-                    continue;
+            {
+                let state = self.shared.lock();
+                for (path, prior) in &state.saved.seen {
+                    if refreshed.contains(path)
+                        || gitdir::is_ref(path)
+                        || paths
+                            .iter()
+                            .any(|changed| Path::new(path).starts_with(changed))
+                        || protected && path.starts_with(".git/objects/")
+                    {
+                        continue;
+                    }
+                    walked.files.push(Found {
+                        abs: root.join(path),
+                        path: path.clone(),
+                        stat: prior.stat,
+                    });
                 }
-                walked.files.push(Found {
-                    abs: root.join(&path),
-                    path,
-                    stat: prior.stat,
-                });
             }
             walked.dirs.extend(
                 previous_dirs
@@ -574,6 +581,7 @@ impl Task {
             })
             .await?
         };
+        self.shared.ensure_loaded().await;
         let (before, seq) = {
             let mut state = self.shared.lock();
             let before = state.saved.map.seq();

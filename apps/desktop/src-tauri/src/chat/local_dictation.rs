@@ -237,11 +237,16 @@ struct LoadedModel {
     model: transcribe_cpp::Model,
 }
 
+/// How long local dictation weights stay cached after a dictation session ends.
+const IDLE_UNLOAD: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Shared state for local dictation downloads and cached model weights.
 #[derive(Default)]
 pub struct LocalDictation {
     downloads: Mutex<HashMap<LocalModelId, Arc<ActiveDownload>>>,
     loaded: Mutex<Option<LoadedModel>>,
+    generation: AtomicU64,
+    unload_task: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
 impl LocalDictation {
@@ -287,6 +292,10 @@ impl LocalDictation {
         path: &Path,
     ) -> std::result::Result<transcribe_cpp::Model, String> {
         INIT_LOGGING.call_once(transcribe_cpp::init_logging);
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        if let Some(handle) = lock(&self.unload_task).take() {
+            handle.abort();
+        }
 
         {
             let loaded = lock(&self.loaded);
@@ -307,6 +316,23 @@ impl LocalDictation {
             model: model.clone(),
         });
         Ok(model)
+    }
+
+    fn schedule_unload(self: &Arc<Self>) {
+        let expected = self.generation.load(Ordering::Relaxed);
+        let state = Arc::clone(self);
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(IDLE_UNLOAD).await;
+            if state.generation.load(Ordering::Relaxed) == expected {
+                let dropped = lock(&state.loaded).take();
+                drop(dropped);
+            }
+        })
+        .abort_handle();
+
+        if let Some(previous) = lock(&self.unload_task).replace(handle) {
+            previous.abort();
+        }
     }
 }
 
@@ -669,9 +695,10 @@ pub(crate) async fn run_local(
 ) -> std::result::Result<bool, String> {
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
     let mut worker_stats = stats.clone();
+    let worker_local = Arc::clone(&local);
     let worker = tokio::task::spawn_blocking(move || {
         let outcome = stream_blocking(
-            &local,
+            &worker_local,
             model_id,
             &model_path,
             &mut audio,
@@ -690,6 +717,7 @@ pub(crate) async fn run_local(
     let (outcome, final_stats) = worker
         .await
         .map_err(|e| format!("Local dictation stopped unexpectedly: {e}"))?;
+    local.schedule_unload();
     *stats = final_stats;
     outcome
 }

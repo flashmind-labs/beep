@@ -5,7 +5,7 @@ use anyhow::Result;
 use iroh::Endpoint;
 use iroh_blobs::store::fs::FsStore;
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tokio::task::spawn_blocking;
+use tokio::{sync::Semaphore, task::spawn_blocking};
 
 /// How long a transfer may wait for its next data before it gives up. A
 /// connection can stay open on a path that no longer carries data (a NAT
@@ -15,6 +15,9 @@ use tokio::task::spawn_blocking;
 pub(crate) const STALL: Duration = Duration::from_secs(30);
 /// What every disk keeps free beyond a transfer or sync fetch.
 const SPACE_MARGIN: u64 = 64 << 20;
+/// Maximum number of project scans running concurrently so startup with dozens
+/// of synced repositories does not spike CPU, disk I/O, or peak memory.
+pub(crate) const MAX_CONCURRENT_SCANS: usize = 2;
 
 /// What sync shares with transfers.
 #[derive(Clone)]
@@ -24,6 +27,7 @@ pub(crate) struct Parts {
     pub(crate) store_dir: PathBuf,
     pub(crate) journal: Journal,
     pub(crate) room: Arc<Room>,
+    pub(crate) scans: Arc<Semaphore>,
 }
 
 impl Parts {

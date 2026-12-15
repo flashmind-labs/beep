@@ -4,6 +4,7 @@ use beep_proto::logging::RollingFile;
 use iroh::Endpoint;
 use iroh_metrics::{MetricsSource, Registry};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
+use metrics_util::MetricKindMask;
 use std::{
     io::Write,
     path::Path,
@@ -71,7 +72,9 @@ fn resident_bytes() -> Option<u64> {
 /// 200 ms on Apple silicon, so an app with a window to open calls this on a
 /// thread of its own.
 pub fn install() -> anyhow::Result<PrometheusHandle> {
-    Ok(PrometheusBuilder::new().install_recorder()?)
+    Ok(PrometheusBuilder::new()
+        .idle_timeout(MetricKindMask::ALL, Some(Duration::from_secs(10 * 60)))
+        .install_recorder()?)
 }
 
 /// Records one snapshot of `handle`'s metrics and the endpoint's per minute,

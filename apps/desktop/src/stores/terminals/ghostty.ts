@@ -50,7 +50,7 @@ export interface TerminalLimits {
   scrollback: number;
 }
 
-export const DESKTOP_LIMITS: TerminalLimits = { images: 64_000_000, scrollback: 10_000_000 };
+export const DESKTOP_LIMITS: TerminalLimits = { images: 16_000_000, scrollback: 2_000_000 };
 /// A phone's webview allows much less memory.
 export const PHONE_LIMITS: TerminalLimits = { images: 16_000_000, scrollback: 2_000_000 };
 /// The most codepoints read for one cell; a longer grapheme is cut.

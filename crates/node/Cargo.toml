@@ -45,6 +45,7 @@ host = [
     "dep:jsonschema",
     "dep:metrics",
     "dep:metrics-exporter-prometheus",
+    "dep:metrics-util",
     "dep:log",
     "dep:notify",
     "dep:portable-pty",
@@ -140,6 +141,7 @@ iroh-metrics = { workspace = true, optional = true }
 jsonschema = { workspace = true, optional = true }
 metrics = { workspace = true, optional = true }
 metrics-exporter-prometheus = { workspace = true, optional = true }
+metrics-util = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
 notify = { workspace = true, optional = true }
 # Interactive terminals: a pseudo-terminal on Unix, ConPTY on Windows.

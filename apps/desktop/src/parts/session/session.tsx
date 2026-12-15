@@ -6,7 +6,7 @@ import { state } from "../../stores/center/state.ts";
 import { clearTransientComposerUi, disposeQueue } from "./composer-ui.tsx";
 import { SessionField, SessionHead } from "./session-frame.tsx";
 import { agentMessage, sessionBody, showSessionFrame } from "../../stores/agents/session-frame-state.ts";
-import { followsOnly, isOpen, keepLog, frameStale, keptLogs, openSession, resumeFollow, openState, sessionPicks, setNote, turnRuns } from "./open-state.ts";
+import { followsOnly, isOpen, keepLog, frameStale, keptLogs, openSession, resumeFollow, openState, sessionPicks, setNote, trimKeptLogs, turnRuns } from "./open-state.ts";
 import { bindSessionStash } from "./stash.ts";
 import { transcriptKey, transcripts } from "../../stores/agents/transcript-cache-state.ts";
 import { agentDrop } from "./attach.tsx";
@@ -32,7 +32,7 @@ import { sessions, sessionsRead } from "../../stores/agents/sessions.ts";
 import { closeSession, shownStatus } from "../../stores/agents/closing.ts";
 import { sessionOffers } from "../../stores/agents/sessionmenu-state.ts";
 import { closeAsking } from "./sessionmenu.ts";
-import { drawAgentBody, syncJump, scrolledLog } from "./logview.tsx";
+import { drawAgentBody, syncJump, scrolledLog, trimLogView } from "./logview.tsx";
 import { drawModelPill } from "./modelpill.tsx";
 
 
@@ -318,8 +318,13 @@ void window.__TAURI__.webviewWindow.getCurrentWebviewWindow().listen("center-reo
 onShownChange(shown => {
   if (AG.open && S.view === "agent") traceSession("visibility-changed", AG.open, { shown });
 
-  if (!shown) { clearTimeout(AG.timer); feed.leave(); }
-  else if (S.view === "agent") {
+  if (!shown) {
+    clearTimeout(AG.timer);
+    feed.leave();
+    trimKeptLogs(AG.open ? sessionKey({ machine_id: AG.open.machine_id, id: AG.open.session }) : null);
+    trimLogView(AG.open?.session ?? null);
+    transcripts.trimToPinned();
+  } else if (S.view === "agent") {
     flushDraw();
     restoreAgentScroll();
     pollAgent();

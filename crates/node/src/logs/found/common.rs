@@ -144,7 +144,11 @@ impl Memos {
         }
 
         let found = find()?;
-        crate::lock(&self.parents).insert(id.clone(), found.clone());
+        let mut parents = crate::lock(&self.parents);
+        if parents.len() >= MAX_FILES * 4 {
+            parents.clear();
+        }
+        parents.insert(id.clone(), found.clone());
         Some(found)
     }
 }

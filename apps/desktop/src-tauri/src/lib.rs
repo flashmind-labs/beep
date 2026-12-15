@@ -50,6 +50,28 @@ const WINDOW_GEOMETRY: StateFlags = StateFlags::POSITION
 #[cfg(desktop)]
 const LOGIN_ARG: &str = "--login";
 
+/// Builds Tauri's Tokio runtime with bounded worker and blocking pools so
+/// bursts of sync or git work do not leave dozens of threads and malloc arenas
+/// resident.
+fn build_runtime() -> tokio::runtime::Runtime {
+    #[cfg(desktop)]
+    let (max_workers, max_blocking) = (4usize, 16usize);
+    #[cfg(mobile)]
+    let (max_workers, max_blocking) = (2usize, 8usize);
+
+    let workers = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(max_workers)
+        .clamp(2, max_workers);
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .max_blocking_threads(max_blocking)
+        .thread_keep_alive(std::time::Duration::from_secs(5))
+        .enable_all()
+        .build()
+        .expect("desktop Tokio runtime")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // An agent running the app as its Beep MCP server: no window, no log.
@@ -64,6 +86,12 @@ pub fn run() {
     if let Some(refresh) = unsafe { platform::login_path::adopt(&context.config().identifier) } {
         std::thread::spawn(move || refresh.run());
     }
+
+    // Bound Tokio's worker and blocking pools before Tauri initializes its
+    // default runtime (which defaults to `num_cpus` workers and 512 blocking
+    // threads, inflating stacks and per-thread malloc arenas).
+    let owned_runtime = build_runtime();
+    tauri::async_runtime::set(owned_runtime.handle().clone());
 
     // The main thread builds the app and runs setup, callbacks and sync commands:
     // it stays inside the runtime so anything they build can spawn.

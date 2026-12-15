@@ -185,6 +185,26 @@ impl Spend {
                 }
             }
 
+            if all.len() > MAX_REPORTS {
+                let mut keys: Vec<_> = all
+                    .iter()
+                    .map(|(key, report)| {
+                        let newest = report
+                            .hours
+                            .iter()
+                            .map(|hour| hour.hour)
+                            .max()
+                            .unwrap_or(report.since);
+                        (newest, key.clone())
+                    })
+                    .collect();
+                keys.sort_by_key(|(newest, _)| *newest);
+                for (_, key) in keys.into_iter().take(all.len() - MAX_REPORTS) {
+                    all.remove(&key);
+                }
+                changed = true;
+            }
+
             changed
         });
     }

@@ -95,7 +95,7 @@ const MAX_ENTRY: usize = 12 * 1024;
 const RUNNING: Duration = Duration::from_secs(2 * 60);
 /// How many subagent files' reads are kept. A session with many subagents
 /// otherwise reads each one's tail again on every page and update.
-const RUNS_KEPT: usize = 2 * MAX_AGENTS;
+const RUNS_KEPT: usize = 256;
 
 /// Each subagent file's run, kept while the file is unchanged.
 static RUNS: LazyLock<Memo<Arc<Run>>> = LazyLock::new(|| Memo::new(RUNS_KEPT));
@@ -125,9 +125,8 @@ struct Found {
 /// A subagent's own lines: the calls it made and its last text.
 #[derive(Debug, Default)]
 struct Run {
+    total_steps: usize,
     steps: Vec<Step>,
-    /// Each call's step, by its id.
-    calls: HashMap<String, usize>,
     result: Option<String>,
     model: Option<String>,
 }
@@ -318,6 +317,7 @@ fn read(path: &Path) -> Arc<Run> {
 
 fn read_run(path: &Path) -> Run {
     let mut run = Run::default();
+    let mut calls = HashMap::new();
     let tail = match read_tail(path, MAX_READ) {
         Ok(tail) => tail,
         Err(e) => {
@@ -328,15 +328,25 @@ fn read_run(path: &Path) -> Run {
 
     for line in tail.text.lines() {
         if let Ok(value) = serde_json::from_str::<Value>(line.trim()) {
-            run.line(&value);
+            run.line(&value, &mut calls);
         }
+    }
+
+    run.total_steps = run.steps.len();
+    if run.steps.len() > MAX_STEPS {
+        let drop_count = run.steps.len() - MAX_STEPS;
+        run.steps.drain(..drop_count);
+    }
+    run.steps.shrink_to_fit();
+    if let Some(result) = run.result.take() {
+        run.result = Some(cut(&result, MAX_ENTRY));
     }
 
     run
 }
 
 impl Run {
-    fn line(&mut self, value: &Value) {
+    fn line(&mut self, value: &Value, calls: &mut HashMap<String, usize>) {
         let Value::Array(blocks) = &value["message"]["content"] else {
             return;
         };
@@ -360,7 +370,7 @@ impl Run {
                         }
                         Some("tool_use") => {
                             if let Some(id) = block["id"].as_str() {
-                                self.calls.insert(id.to_owned(), self.steps.len());
+                                calls.insert(id.to_owned(), self.steps.len());
                             }
                             self.steps.push(Step {
                                 status: Status::InProgress,
@@ -374,8 +384,7 @@ impl Run {
             Some("user") => {
                 for block in blocks.iter().filter(|block| block["type"] == "tool_result") {
                     let id = block["tool_use_id"].as_str().unwrap_or("");
-                    let Some(step) = self.calls.get(id).and_then(|&at| self.steps.get_mut(at))
-                    else {
+                    let Some(step) = calls.get(id).and_then(|&at| self.steps.get_mut(at)) else {
                         continue;
                     };
                     step.status = if block["is_error"].as_bool() == Some(true) {
@@ -448,7 +457,7 @@ fn text(spawn: &Spawn, agent: &Found, run: &Run, session: Option<&str>) -> Strin
         .filter(|name| !name.is_empty());
     crate::logs::subagent::push_steps(
         &mut text,
-        run.steps.len(),
+        run.total_steps,
         steps,
         name,
         session,

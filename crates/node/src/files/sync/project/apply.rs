@@ -196,7 +196,7 @@ impl Task {
         }
         // A Git checkout exchanges commits, never live working-tree files.
         if !copies_git && self.shared.head().await.is_ok_and(|head| head.present)
-            || !copies_git && self.shared.lock().saved.git_only
+            || !copies_git && self.shared.is_git_only()
         {
             self.pending = 0;
             self.waiting.clear();
@@ -204,6 +204,7 @@ impl Task {
             return true;
         }
 
+        self.shared.ensure_loaded().await;
         let (work, checkout) = {
             let state = self.shared.lock();
             let rules = read_lock(&self.shared.rules);

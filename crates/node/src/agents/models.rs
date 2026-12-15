@@ -37,7 +37,9 @@ mod context;
 mod names;
 
 /// How long an agent's list is kept.
-const KEEP: Duration = Duration::from_secs(5 * 60);
+const KEEP: Duration = Duration::from_secs(60 * 60);
+/// How many agents may probe their model catalogs at once on a machine.
+const MAX_CONCURRENT_PROBES: usize = 2;
 /// How long an agent has to start and make a session; npx may first
 /// download its adapter.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -47,13 +49,24 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_LIST_OUTPUT: u64 = 1024 * 1024;
 
 /// The lists found lately, by agent.
-#[derive(Default)]
 pub(super) struct ModelCache {
     found: Mutex<HashMap<String, Found>>,
     /// Held while an agent is asked, so a second request for the same agent
     /// waits for the first one's list. Each agent has its own: a slow probe
     /// of one does not hold back the others.
     finding: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    /// Caps concurrent CLI model probes so startup does not spawn every adapter at once.
+    probes: tokio::sync::Semaphore,
+}
+
+impl Default for ModelCache {
+    fn default() -> Self {
+        Self {
+            found: Mutex::default(),
+            finding: Mutex::default(),
+            probes: tokio::sync::Semaphore::new(MAX_CONCURRENT_PROBES),
+        }
+    }
 }
 
 struct Found {
@@ -83,6 +96,7 @@ impl ModelCache {
             return list;
         }
 
+        let _probe = self.probes.acquire().await;
         let list = find.await;
         self.keep(agent, list.clone(), Instant::now());
         list

@@ -869,6 +869,17 @@ impl<O: Outside> Actor<O> {
             removed
         });
         self.reads.retain(|machine, _| members.contains(machine));
+        self.relisting
+            .retain(|machine, _| members.contains(machine));
+        self.scanning.retain(|machine, _| members.contains(machine));
+        self.holding.retain(|machine| members.contains(machine));
+        self.expiries.retain(|machine, handle| {
+            let keep = members.contains(machine);
+            if !keep {
+                handle.abort();
+            }
+            keep
+        });
     }
 
     /// Marks the listings and scans of `machine_id` that run now, which an
@@ -919,6 +930,9 @@ impl<O: Outside> Actor<O> {
 
     /// Scans `machine` again from a push of what a scan reads.
     fn rescan(&mut self, machine: EndpointId) {
+        if let Some(handle) = self.expiries.remove(&machine) {
+            handle.abort();
+        }
         match self.scanning.get_mut(&machine) {
             // What the scan under way read may be older than the push.
             Some(edited) => *edited = true,

@@ -26,9 +26,9 @@ use tokio_util::task::AbortOnDropHandle;
 
 /// A checkout nobody read between two sweeps ends its task and lets its
 /// watch go, so it lingers this long at least and twice it at most.
-const SWEEP: Duration = Duration::from_secs(150);
+const SWEEP: Duration = Duration::from_secs(30);
 /// The diffs one checkout keeps, a few megabytes each at most.
-const KEPT: usize = 8;
+const KEPT: usize = 2;
 /// A kept diff is read again once it is this old, should the watch have
 /// missed a change.
 const KEPT_FOR: Duration = Duration::from_secs(30);

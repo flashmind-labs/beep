@@ -53,7 +53,7 @@ use uuid::Uuid;
 const MAX_ARTIFACT: u64 = 5 * 1024 * 1024;
 
 /// How many pages are kept to serve; the oldest goes first.
-const KEPT_PAGES: usize = 8;
+const KEPT_PAGES: usize = 3;
 
 /// How many files beside it one page may load.
 const MAX_PAGE_FILES: u32 = 1024;

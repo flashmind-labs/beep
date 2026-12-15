@@ -80,6 +80,7 @@ impl Project {
             store_dir: base.join("store"),
             journal: Journal::open(base.join("partial")).unwrap(),
             room: Arc::default(),
+            scans: Arc::new(tokio::sync::Semaphore::new(2)),
         };
         let shared = Shared::load(
             Named {
@@ -159,12 +160,19 @@ async fn a_partial_page_can_resume_after_reloading_the_published_list() {
     project.task.scan(Reason::Request).await;
 
     // The edit moved a after b. Sending b now could skip the saved a after a crash.
-    assert!(shared.changes(0, 1, checkout).unwrap().entries.is_empty());
+    assert!(
+        shared
+            .changes(0, 1, checkout)
+            .await
+            .unwrap()
+            .entries
+            .is_empty()
+    );
     assert!(project.task.save(true).await);
-    let first = shared.changes(0, 1, checkout).unwrap();
+    let first = shared.changes(0, 1, checkout).await.unwrap();
     assert_eq!(first.entries[0].path, "b");
 
-    let restored = read_saved(shared.file());
+    let (restored, _) = read_saved(shared.file());
     let next = restored.map.since(first.upto, 1);
     assert_eq!(next.entries[0].path, "a");
     project.stop().await;
@@ -175,7 +183,7 @@ async fn consecutive_crashes_do_not_reuse_a_published_edit() {
     let mut project = Project::new(&["a"]).await;
     let checkout = project.task.shared.head().await.unwrap();
     assert!(project.task.save(true).await);
-    let mut published = project.task.shared.changes(0, 1, checkout).unwrap();
+    let mut published = project.task.shared.changes(0, 1, checkout).await.unwrap();
 
     for content in ["first edit after restart", "second edit after restart"] {
         let old = &project.task.shared;
@@ -205,12 +213,13 @@ async fn consecutive_crashes_do_not_reuse_a_published_edit() {
         assert!(
             shared
                 .changes(published.upto, 1, checkout)
+                .await
                 .unwrap()
                 .entries
                 .is_empty()
         );
         assert!(project.task.save(true).await);
-        let page = shared.changes(published.upto, 1, checkout).unwrap();
+        let page = shared.changes(published.upto, 1, checkout).await.unwrap();
         assert_eq!(page.entries[0].path, "a");
         assert!(page.upto > published.upto);
         assert_eq!(
@@ -1100,7 +1109,8 @@ fn a_saved_file_written_as_maps_is_still_read() {
         },
     );
     std::fs::write(&file, rmp_serde::to_vec_named(&saved).expect("encodes")).expect("written");
-    let read = super::state::read_saved(&file);
+    let (read, on_disk) = super::state::read_saved(&file);
+    assert!(on_disk);
     assert_eq!(read.cursors["peer"].seq, 7);
     assert!(file.exists(), "a readable file is not set aside");
 }
@@ -1357,5 +1367,46 @@ async fn unmarked_scan_missing_files_fails_before_hashing_and_waits_on_watcher()
             .await
             .unwrap()
     );
+    project.stop().await;
+}
+
+#[tokio::test]
+async fn evicted_idle_state_answers_queries_and_reloads_from_disk() {
+    let mut project = Project::new(&["a.txt", "b.txt"]).await;
+    let hash_a = iroh_blobs::Hash::new(b"a.txt");
+    let checkout = project.task.shared.cached_checkout().expect("checkout");
+
+    // Dirty state must stay loaded until persisted to disk.
+    assert!(project.task.shared.unsaved());
+    assert!(!project.task.shared.evict_state());
+    assert!(project.task.save(true).await);
+    assert!(project.task.shared.evict_state());
+    assert!(!crate::lock(&project.task.shared.state).is_loaded());
+
+    // Read-only queries and caught-up change requests must not reload `.state`.
+    assert!(project.task.shared.has(&hash_a));
+    let (_, files, _, _) = project.task.shared.status_counts();
+    assert_eq!(files, 2);
+    let seq = crate::lock(&project.task.shared.state).summary.seq;
+    let empty = project
+        .task
+        .shared
+        .changes(seq, 100, checkout)
+        .await
+        .unwrap();
+    assert!(empty.entries.is_empty());
+    assert!(!crate::lock(&project.task.shared.state).is_loaded());
+
+    // Catch-up from an older cursor reads transiently from disk without pinning state in RAM.
+    let catchup = project.task.shared.changes(0, 100, checkout).await.unwrap();
+    assert!(catchup.entries.iter().any(|entry| entry.path == "a.txt"));
+    assert!(!crate::lock(&project.task.shared.state).is_loaded());
+
+    // A later file change reloads cleanly from disk and updates the state.
+    fs::write(project.path("c.txt"), "c.txt").unwrap();
+    project.task.scan(Reason::Changes).await;
+    let (_, files_after, _, _) = project.task.shared.status_counts();
+    assert_eq!(files_after, 3);
+    assert!(project.task.shared.has(&iroh_blobs::Hash::new(b"c.txt")));
     project.stop().await;
 }

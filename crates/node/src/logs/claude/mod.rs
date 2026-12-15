@@ -39,7 +39,7 @@ pub struct Store {
 
 /// How many sessions' parsed transcripts are kept at once: enough for every
 /// session a desktop follows off screen and the ones it shows.
-const TRANSCRIPTS_KEPT: usize = 16;
+const TRANSCRIPTS_KEPT: usize = 4;
 
 impl Default for Store {
     fn default() -> Self {

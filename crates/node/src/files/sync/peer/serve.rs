@@ -237,7 +237,7 @@ async fn serve(syncs: Syncs, peer: iroh::EndpointId, mut tx: LinkTx, mut rx: Lin
             .await?;
         }
 
-        let mut changes = shared.changes(since, BATCH, head)?;
+        let mut changes = shared.changes(since, BATCH, head).await?;
 
         if !changes.entries.is_empty() {
             since = changes.upto;

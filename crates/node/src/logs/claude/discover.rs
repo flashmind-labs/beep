@@ -198,7 +198,11 @@ impl Store {
             .map(|project| project.path().join(&name))
             .find(|path| path.is_file())?;
 
-        crate::lock(&self.memos.found).insert(id.clone(), path.clone());
+        let mut found = crate::lock(&self.memos.found);
+        if found.len() >= MAX_SUMMARIES * 4 {
+            found.clear();
+        }
+        found.insert(id.clone(), path.clone());
 
         Some(path)
     }

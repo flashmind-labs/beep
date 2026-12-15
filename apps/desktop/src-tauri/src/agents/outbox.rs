@@ -1183,7 +1183,7 @@ impl Held {
     }
 
     fn hand_over(&mut self, id: u64, keys: Vec<String>, keep: bool) -> Option<Changed> {
-        let message = self.remove(id)?;
+        let mut message = self.remove(id)?;
         let key = message.key();
         let row = Row {
             keys,
@@ -1192,6 +1192,10 @@ impl Held {
         // A resume with no words, or one a session push already listed while the send RPC
         // was in flight, needs no `sent` row behind it.
         if keep && !message.bare() && !message.settled {
+            let empty: Arc<str> = Arc::from("");
+            for image in message.images.iter_mut().chain(&mut message.files) {
+                image.data = Arc::clone(&empty);
+            }
             self.delivered.push(message);
         }
 
@@ -1444,6 +1448,10 @@ impl Held {
             self.flushing.insert(to.clone());
             if self.urgent.remove(&from) {
                 self.urgent.insert(to.clone());
+            }
+            const MAX_REDIRECTS: usize = 256;
+            if self.redirects.len() >= MAX_REDIRECTS {
+                self.redirects.clear();
             }
             self.redirects.insert(from.clone(), to.clone());
         }

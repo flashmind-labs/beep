@@ -110,7 +110,6 @@ fn removing_demand_drops_queries_and_wakes_pending_readers() {
 
 #[test]
 fn query_storage_evicts_the_least_recent_read_and_keeps_reused_projections() {
-    const KEPT_UNUSED_QUERIES: usize = 128;
     let snapshots = Snapshots::default();
     let (id, _) = demanded_machine(&snapshots, "process-output");
     let first = Read::Process(process::Request::Status {

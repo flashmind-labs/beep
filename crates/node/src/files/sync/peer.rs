@@ -454,7 +454,9 @@ async fn pull_loop(
                     shared.check_git().await?;
                 }
 
-                shared.merge_from(&peer.id, &entries, Cursor { replica, seq: upto });
+                shared
+                    .merge_from(&peer.id, &entries, Cursor { replica, seq: upto })
+                    .await;
 
                 if last.is_some_and(|last| upto >= last) {
                     last = None;

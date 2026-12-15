@@ -274,12 +274,16 @@ impl State {
             .winner(&entry.key)
             .is_none_or(|old| (entry.at_ms, entry.origin) > (old.at_ms, old.origin));
         if beats {
-            self.winners.insert(entry.key.clone(), slot);
+            if let Some(old) = self.winners.insert(entry.key.clone(), slot)
+                && let Some(log) = self.logs.get_mut(&old.origin)
+            {
+                log.remove(&old.seq);
+            }
+            self.logs
+                .entry(entry.origin)
+                .or_default()
+                .insert(entry.seq, entry);
         }
-        self.logs
-            .entry(entry.origin)
-            .or_default()
-            .insert(entry.seq, entry);
     }
 
     /// Writes `key` as this device and returns the entry to send to peers.

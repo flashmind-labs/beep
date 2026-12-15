@@ -183,6 +183,8 @@ where
         held.refresh_ids.remove(key);
         held.known.remove(key);
         held.waited.remove(key);
+        held.begun.remove(key);
+        held.stored.remove(key);
     }
 
     pub(crate) fn forget_where(&self, pred: impl Fn(&K) -> bool) {
@@ -191,6 +193,8 @@ where
         held.refresh_ids.retain(|key, _| !pred(key));
         held.known.retain(|key, _| !pred(key));
         held.waited.retain(|key| !pred(key));
+        held.begun.retain(|key, _| !pred(key));
+        held.stored.retain(|key, _| !pred(key));
     }
 
     fn peek_fresh(&self, key: &K, fresh_for: impl FnOnce(&V) -> Duration) -> Option<(V, bool)> {

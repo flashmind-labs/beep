@@ -2,7 +2,7 @@
 
 use super::{
     list::merge_peer,
-    state::{Cursor, GitCopy, State, read_saved},
+    state::{Cursor, GitCopy, Saved, State, StoredState, Summary, read_saved},
 };
 use crate::files::place::Folder;
 use crate::files::sync::{
@@ -22,6 +22,7 @@ use iroh::{EndpointAddr, EndpointId};
 use iroh_blobs::Hash;
 use std::{
     collections::{HashMap, HashSet},
+    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, RwLock,
@@ -52,7 +53,7 @@ pub(in crate::files::sync) struct Shared {
     pub(super) ignored: Option<IgnoredRoot>,
     pub(super) file: PathBuf,
     pub(super) replica: Replica,
-    pub(super) state: Mutex<State>,
+    pub(super) state: Mutex<StoredState>,
     pub(super) rules: Arc<RwLock<Rules>>,
     /// The project's sync rules from the mesh, read with its `.beepignore`.
     pub(in crate::files::sync) rules_text: String,
@@ -102,7 +103,7 @@ impl Shared {
         file: PathBuf,
         occupancy: Occupancy,
     ) -> Result<Arc<Self>> {
-        let mut saved = read_saved(&file);
+        let (mut saved, on_disk) = read_saved(&file);
         let migrated = saved.git_copy.is_none();
 
         if migrated {
@@ -124,7 +125,7 @@ impl Shared {
         let mode_changed = saved.git_only != git_only;
         saved.git_only = git_only;
         let mut state = State::new(saved);
-        state.unsaved |= migrated || mode_changed;
+        state.unsaved |= migrated || mode_changed || !on_disk;
         let rules = match &ignored {
             Some(scope) => scope.rules(root.path())?,
             None => Rules::load(root.path(), &project.rules)?,
@@ -168,7 +169,7 @@ impl Shared {
             ignored,
             file,
             replica,
-            state: Mutex::new(state),
+            state: Mutex::new(StoredState::new(state, on_disk)),
             rules: Arc::new(RwLock::new(rules)),
             rules_text: project.rules,
             seq: watch::Sender::new(seq),
@@ -208,8 +209,117 @@ impl Shared {
         Ok(())
     }
 
-    pub(super) fn lock(&self) -> MutexGuard<'_, State> {
+    /// Locks the full project state, reloading `.state` from disk if it was
+    /// evicted while idle.
+    pub(super) fn lock(&self) -> StateGuard<'_> {
+        let mut guard = crate::lock(&self.state);
+
+        if guard.loaded.is_none() {
+            let (saved, on_disk) = read_saved(&self.file);
+            guard.install(State::new(saved), on_disk);
+        }
+
+        StateGuard(guard)
+    }
+
+    /// Ensures the full `.state` is loaded off the async runtime before a
+    /// scan, apply, or resolve runs.
+    pub(super) async fn ensure_loaded(&self) {
+        if crate::lock(&self.state).is_loaded() {
+            return;
+        }
+
+        let file = self.file.clone();
+        let Ok((saved, on_disk)) = spawn_blocking(move || read_saved(&file)).await else {
+            return;
+        };
+        let mut guard = crate::lock(&self.state);
+
+        if guard.loaded.is_none() {
+            guard.install(State::new(saved), on_disk);
+        }
+    }
+
+    /// Drops `map` and `seen` from RAM when the `.state` on disk is up to date.
+    pub(super) fn evict_state(&self) -> bool {
+        crate::lock(&self.state).evict()
+    }
+
+    pub(super) fn unsaved(&self) -> bool {
+        crate::lock(&self.state).unsaved()
+    }
+
+    pub(super) fn snapshot_for_save(&self) -> Option<Saved> {
         crate::lock(&self.state)
+            .loaded
+            .as_mut()
+            .and_then(State::snapshot)
+    }
+
+    pub(super) fn mark_persisted(&self) {
+        crate::lock(&self.state).on_disk = true;
+    }
+
+    pub(super) fn mark_unsaved(&self) {
+        if let Some(state) = crate::lock(&self.state).loaded.as_mut() {
+            state.unsaved = true;
+        }
+    }
+
+    pub(super) fn status_counts(&self) -> (bool, u64, u64, Vec<String>) {
+        let guard = crate::lock(&self.state);
+
+        match guard.loaded.as_ref() {
+            Some(state) => {
+                let summary = Summary::from_state(state);
+                (
+                    summary.git_only,
+                    summary.files,
+                    summary.bytes,
+                    summary.conflicts,
+                )
+            }
+            None => (
+                guard.summary.git_only,
+                guard.summary.files,
+                guard.summary.bytes,
+                guard.summary.conflicts.clone(),
+            ),
+        }
+    }
+
+    pub(super) fn is_git_only(&self) -> bool {
+        let guard = crate::lock(&self.state);
+        match guard.loaded.as_ref() {
+            Some(state) => state.saved.git_only,
+            None => guard.summary.git_only,
+        }
+    }
+
+    pub(super) fn cached_checkout(&self) -> Option<Checkout> {
+        let guard = crate::lock(&self.state);
+        match guard.loaded.as_ref() {
+            Some(state) => state.saved.checkout,
+            None => guard.summary.checkout,
+        }
+    }
+
+    pub(super) fn have_hashes(&self) -> Vec<Hash> {
+        let guard = crate::lock(&self.state);
+
+        match guard.loaded.as_ref() {
+            Some(state) => state
+                .have
+                .keys()
+                .map(|hash| Hash::from_bytes(*hash))
+                .collect(),
+            None => guard
+                .summary
+                .have
+                .iter()
+                .map(|hash| Hash::from_bytes(*hash))
+                .collect(),
+        }
     }
 
     pub(in crate::files::sync) fn set_recovery(&self, enabled: bool) {
@@ -288,12 +398,22 @@ impl Shared {
 
     /// Whether this node holds `hash` of the project, to serve it.
     pub(in crate::files::sync) fn has(&self, hash: &Hash) -> bool {
-        self.lock().have.contains_key(hash.as_bytes())
+        let guard = crate::lock(&self.state);
+
+        match guard.loaded.as_ref() {
+            Some(state) => state.have.contains_key(hash.as_bytes()),
+            None => guard.summary.has(hash.as_bytes()),
+        }
     }
 
     /// The last change after `since`, if there is one.
     pub(in crate::files::sync) fn last_change_after(&self, since: u64) -> Option<u64> {
-        Some(self.lock().saved.map.last_change()).filter(|&last| last > since)
+        let guard = crate::lock(&self.state);
+        let last = match guard.loaded.as_ref() {
+            Some(state) => state.saved.map.last_change(),
+            None => guard.summary.last_change,
+        };
+        Some(last).filter(|&last| last > since)
     }
 
     /// The pulls start over: every peer has to be heard again.
@@ -350,30 +470,58 @@ impl Shared {
         crate::lock(&self.unheard).is_empty()
     }
 
-    pub(in crate::files::sync) fn changes(
+    pub(in crate::files::sync) async fn changes(
         &self,
         since: u64,
         limit: usize,
         checkout: Checkout,
     ) -> Result<Changes> {
-        let state = self.lock();
+        let file = {
+            let guard = crate::lock(&self.state);
+            let saved_seq = watched::read_sent(&self.saved_seq, |saved| *saved);
 
-        if state.saved.checkout != Some(checkout) {
+            if let Some(state) = guard.loaded.as_ref() {
+                if state.saved.checkout != Some(checkout) {
+                    bail!("the file list changed base before this batch was sent");
+                }
+
+                let map = &state.saved.map;
+
+                // An unsaved edit can move a path past this page. If a crash restores
+                // its old position, peers that got the page would skip the path.
+                if map.seq() > saved_seq {
+                    return Ok(Changes {
+                        entries: Vec::new(),
+                        upto: since,
+                    });
+                }
+
+                return Ok(map.since(since, limit));
+            }
+
+            if guard.summary.checkout != Some(checkout) {
+                bail!("the file list changed base before this batch was sent");
+            }
+
+            if guard.summary.seq > saved_seq || since >= guard.summary.seq {
+                return Ok(Changes {
+                    entries: Vec::new(),
+                    upto: since,
+                });
+            }
+
+            self.file.clone()
+        };
+
+        // Read the `.state` file transiently off the async worker pool so a
+        // peer catch-up never pins `map` and `seen` back in RAM.
+        let (saved, _) = spawn_blocking(move || read_saved(&file)).await?;
+
+        if saved.checkout != Some(checkout) {
             bail!("the file list changed base before this batch was sent");
         }
 
-        let map = &state.saved.map;
-
-        // An unsaved edit can move a path past this page. If a crash restores
-        // its old position, peers that got the page would skip the path.
-        if map.seq() > watched::read_sent(&self.saved_seq, |saved| *saved) {
-            return Ok(Changes {
-                entries: Vec::new(),
-                upto: since,
-            });
-        }
-
-        Ok(map.since(since, limit))
+        Ok(saved.map.since(since, limit))
     }
 
     pub(in crate::files::sync) fn may_export(&self, path: &str) -> bool {
@@ -399,12 +547,13 @@ impl Shared {
     }
 
     pub(in crate::files::sync) fn cursor(&self, peer: &EndpointId) -> Cursor {
-        self.lock()
-            .saved
-            .cursors
-            .get(&peer.to_string())
-            .copied()
-            .unwrap_or_default()
+        let guard = crate::lock(&self.state);
+        let key = peer.to_string();
+        let cursors = match guard.loaded.as_ref() {
+            Some(state) => &state.saved.cursors,
+            None => &guard.summary.cursors,
+        };
+        cursors.get(&key).copied().unwrap_or_default()
     }
 
     /// The commit this checkout is at, even when Git files stay local.
@@ -416,8 +565,15 @@ impl Shared {
 
     /// Whether this folder still needs its first Git copy.
     pub(in crate::files::sync) fn copies_git(&self) -> bool {
-        matches!(self.lock().saved.git_copy, Some(GitCopy::Pending { .. }))
-            && crate::read_lock(&self.rules).syncs_git()
+        let pending = {
+            let guard = crate::lock(&self.state);
+            let copy = match guard.loaded.as_ref() {
+                Some(state) => &state.saved.git_copy,
+                None => &guard.summary.git_copy,
+            };
+            matches!(copy, Some(GitCopy::Pending { .. }))
+        };
+        pending && crate::read_lock(&self.rules).syncs_git()
     }
 
     pub(in crate::files::sync) fn observe_head(
@@ -537,7 +693,15 @@ impl Shared {
         self.check_ignored().await?;
         let now = self.head().await?;
 
-        if self.lock().saved.checkout != Some(now) {
+        let cached_checkout = {
+            let guard = crate::lock(&self.state);
+            match guard.loaded.as_ref() {
+                Some(state) => state.saved.checkout,
+                None => guard.summary.checkout,
+            }
+        };
+
+        if cached_checkout != Some(now) {
             bail!("waiting for a scan of the current Git checkout");
         }
 
@@ -554,9 +718,13 @@ impl Shared {
 
     /// The initial donor has sent its whole list successfully.
     pub(super) fn git_copy_received(&self) -> bool {
-        let state = self.lock();
+        let guard = crate::lock(&self.state);
+        let copy = match guard.loaded.as_ref() {
+            Some(state) => &state.saved.git_copy,
+            None => &guard.summary.git_copy,
+        };
 
-        match &state.saved.git_copy {
+        match copy {
             Some(GitCopy::Pending { peer: Some(peer) }) => crate::lock(&self.caught)
                 .keys()
                 .any(|id| id.to_string() == *peer),
@@ -576,12 +744,18 @@ impl Shared {
     }
 
     /// Merges what a peer sent, and where it got to.
-    pub(in crate::files::sync) fn merge_from(
+    pub(in crate::files::sync) async fn merge_from(
         &self,
         peer: &EndpointId,
         entries: &[Entry],
         cursor: Cursor,
     ) {
+        if entries.is_empty() && self.cursor(peer) == cursor {
+            self.merged.notify_one();
+            return;
+        }
+
+        self.ensure_loaded().await;
         let allowed_git = crate::read_lock(&self.rules).syncs_git();
         let mut state = self.lock();
         let copies_git =
@@ -707,6 +881,7 @@ impl Shared {
         let original =
             original_of(path).with_context(|| format!("{path} is not a conflict copy"))?;
 
+        self.ensure_loaded().await;
         let (copy, beside) = {
             let state = self.lock();
             let stat = |p: &str| state.saved.seen.get(p).map(|seen| seen.stat);
@@ -723,6 +898,29 @@ impl Shared {
         .await??;
         self.touched.notify_one();
         Ok(())
+    }
+}
+
+/// Guard over the loaded [`State`], guaranteed present by [`Shared::lock`].
+pub(super) struct StateGuard<'a>(MutexGuard<'a, StoredState>);
+
+impl Deref for StateGuard<'_> {
+    type Target = State;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+            .loaded
+            .as_ref()
+            .expect("Shared::lock loads state before constructing StateGuard")
+    }
+}
+
+impl DerefMut for StateGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+            .loaded
+            .as_mut()
+            .expect("Shared::lock loads state before constructing StateGuard")
     }
 }
 

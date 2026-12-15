@@ -83,7 +83,12 @@ export function makeGitHistory(deps: HistoryDeps) {
   }
 
   function stop() {
-    if (following) clearTimeout(following.timer);
+    if (following) {
+      clearTimeout(following.timer);
+      following.view?.dispose();
+      following.view = null;
+      following.viewKey = "";
+    }
     unfollow?.();
     unfollow = undefined;
     following = null;
@@ -114,11 +119,24 @@ export function makeGitHistory(deps: HistoryDeps) {
 
   function project(name: string) {
     let p = projects.get(name);
-    if (p) return p;
+    if (p) {
+      projects.delete(name);
+      projects.set(name, p);
+      return p;
+    }
     const nav = retainedHost("pj-list gh-nav", { tag: "aside", label: "Git navigation" }), detail = retainedHost("pj-det gh-detail");
     p = { name, lists: new Map(), files: new Map(), commits: new Map(), open: new Set(["history"]), selected: null,
       path: null, tab: "changes", query: "", nav, detail, started: false, view: null, viewKey: "" };
     projects.set(name, p);
+    const MAX_PROJECTS = 4;
+    for (const [oldName, old] of projects) {
+      if (projects.size <= MAX_PROJECTS) break;
+      if (old === following || oldName === name) continue;
+      clearTimeout(old.timer);
+      old.view?.dispose();
+      old.view = null;
+      projects.delete(oldName);
+    }
     renderTree(p);
     return p;
   }
