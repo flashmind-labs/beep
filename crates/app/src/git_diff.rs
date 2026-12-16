@@ -1,23 +1,75 @@
 //! Local and remote git worktree diff loading into `WorktreeDiff`.
 
-use crate::diff::{DiffFile, DiffLine, DiffLineKind, WorktreeDiff, parse_unified_diff};
+use crate::diff::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff, parse_unified_diff};
 use anyhow::{Context, Result, bail};
 use beep_proto::{DiffLineKind as ProtoLineKind, WorkDiff};
-use std::path::Path;
-use tokio::process::Command;
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
+use tokio::{io::AsyncReadExt, process::Command};
 
-/// Reads the current branch and unified diff for a local git checkout in `cwd`.
+/// Maximum untracked text files appended to a local worktree diff.
+const MAX_UNTRACKED_FILES: usize = 50;
+
+/// Maximum directory entries inspected from `git ls-files --others` per refresh.
+const MAX_UNTRACKED_CANDIDATES: usize = 500;
+
+/// Maximum per-file size (`64 KB`) for synthetic untracked file previews.
+const MAX_UNTRACKED_FILE_BYTES: u64 = 64 * 1024;
+
+/// Reads the current branch and default-branch unified diff for a local git checkout in `cwd`.
 pub(crate) async fn load_worktree_diff(cwd: &Path) -> Result<WorktreeDiff> {
+    load_worktree_diff_with_scope(cwd, DiffScope::Branch).await
+}
+
+/// Reads the current branch and unified diff for `cwd` according to `scope`,
+/// appending bounded untracked non-ignored text files as synthetic additions.
+pub(crate) async fn load_worktree_diff_with_scope(
+    cwd: &Path,
+    scope: DiffScope,
+) -> Result<WorktreeDiff> {
     if !cwd.exists() {
         bail!("working directory does not exist: {}", cwd.display());
     }
 
+    let toplevel = read_toplevel(cwd)
+        .await
+        .unwrap_or_else(|| cwd.to_path_buf());
     let branch = read_branch(cwd).await;
-    let raw = read_unified_diff(cwd).await?;
-    Ok(parse_unified_diff(&raw, branch))
+    let (raw, base) = match scope {
+        DiffScope::Branch => read_branch_scope_diff(cwd, branch.as_deref()).await?,
+        DiffScope::Uncommitted => {
+            let raw = read_unified_diff_head(cwd).await?;
+            (raw, Some("HEAD".to_owned()))
+        }
+    };
+
+    let mut diff = parse_unified_diff(&raw, branch);
+    diff.base = base;
+    append_untracked_files(&toplevel, &mut diff).await;
+    Ok(diff)
 }
 
-async fn read_branch(cwd: &Path) -> Option<String> {
+async fn read_toplevel(cwd: &Path) -> Option<PathBuf> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(cwd)
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let trimmed = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(trimmed);
+    path.exists().then_some(path)
+}
+
+pub(crate) async fn read_branch(cwd: &Path) -> Option<String> {
     let out = Command::new("git")
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .current_dir(cwd)
@@ -48,7 +100,107 @@ async fn read_branch(cwd: &Path) -> Option<String> {
     None
 }
 
-async fn read_unified_diff(cwd: &Path) -> Result<String> {
+async fn read_branch_scope_diff(
+    cwd: &Path,
+    branch: Option<&str>,
+) -> Result<(String, Option<String>)> {
+    if let Some(target) = resolve_default_branch_target(cwd).await
+        && let Some(head_oid) = rev_parse_commit(cwd, "HEAD").await
+        && let Some(target_oid) = rev_parse_commit(cwd, &target).await
+    {
+        let short_target = target.strip_prefix("origin/").unwrap_or(&target);
+        let different_commit = head_oid != target_oid;
+        let different_branch =
+            branch.is_some_and(|b| b != "HEAD" && b != target && b != short_target);
+
+        if (different_commit || different_branch)
+            && let Some(merge_base) = compute_merge_base(cwd, &target, "HEAD").await
+            && let Ok(raw) = read_unified_diff_against(cwd, &merge_base).await
+        {
+            let base_label = if branch == Some(short_target) {
+                target
+            } else {
+                short_target.to_owned()
+            };
+            return Ok((raw, Some(base_label)));
+        }
+    }
+
+    let raw = read_unified_diff_head(cwd).await?;
+    Ok((raw, None))
+}
+
+async fn resolve_default_branch_target(cwd: &Path) -> Option<String> {
+    if let Ok(sym) = Command::new("git")
+        .args(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        .current_dir(cwd)
+        .output()
+        .await
+        && sym.status.success()
+    {
+        let target = String::from_utf8_lossy(&sym.stdout).trim().to_owned();
+        if !target.is_empty() && rev_parse_commit(cwd, &target).await.is_some() {
+            return Some(target);
+        }
+    }
+
+    for candidate in ["main", "master", "origin/main", "origin/master"] {
+        if rev_parse_commit(cwd, candidate).await.is_some() {
+            return Some(candidate.to_owned());
+        }
+    }
+
+    None
+}
+
+async fn rev_parse_commit(cwd: &Path, rev: &str) -> Option<String> {
+    let spec = format!("{rev}^{{commit}}");
+    let out = Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", &spec])
+        .current_dir(cwd)
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let oid = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!oid.is_empty()).then_some(oid)
+}
+
+async fn compute_merge_base(cwd: &Path, target: &str, head: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["merge-base", target, head])
+        .current_dir(cwd)
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let oid = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!oid.is_empty()).then_some(oid)
+}
+
+async fn read_unified_diff_against(cwd: &Path, base_rev: &str) -> Result<String> {
+    let out = Command::new("git")
+        .args(["diff", "--no-color", base_rev])
+        .current_dir(cwd)
+        .output()
+        .await
+        .with_context(|| format!("running git diff {base_rev} in {}", cwd.display()))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    bail!(
+        "git diff {base_rev} failed in {}: {}",
+        cwd.display(),
+        stderr.trim()
+    )
+}
+
+async fn read_unified_diff_head(cwd: &Path) -> Result<String> {
     let against_head = Command::new("git")
         .args(["diff", "--no-color", "HEAD"])
         .current_dir(cwd)
@@ -87,8 +239,110 @@ async fn read_unified_diff(cwd: &Path) -> Result<String> {
     bail!("git diff failed in {}: {}", cwd.display(), stderr.trim())
 }
 
+async fn append_untracked_files(toplevel: &Path, diff: &mut WorktreeDiff) {
+    let Ok(out) = Command::new("git")
+        .args([
+            "-c",
+            "core.quotepath=off",
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--full-name",
+        ])
+        .current_dir(toplevel)
+        .output()
+        .await
+    else {
+        return;
+    };
+    if !out.status.success() || out.stdout.is_empty() {
+        return;
+    }
+
+    let mut seen: HashSet<String> = diff.files.iter().map(|f| f.path.clone()).collect();
+    let mut added_count = 0usize;
+
+    for raw_entry in out
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|entry| !entry.is_empty())
+        .take(MAX_UNTRACKED_CANDIDATES)
+    {
+        if added_count >= MAX_UNTRACKED_FILES {
+            break;
+        }
+
+        let rel_path = String::from_utf8_lossy(raw_entry).into_owned();
+        if rel_path.is_empty() || rel_path.ends_with('/') || !seen.insert(rel_path.clone()) {
+            continue;
+        }
+
+        let full_path = toplevel.join(&rel_path);
+        let Ok(meta) = tokio::fs::symlink_metadata(&full_path).await else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_UNTRACKED_FILE_BYTES {
+            continue;
+        }
+
+        let Ok(file) = tokio::fs::File::open(&full_path).await else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if file
+            .take(MAX_UNTRACKED_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        if bytes.len() as u64 > MAX_UNTRACKED_FILE_BYTES || bytes.contains(&0) {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+
+        let text_lines: Vec<&str> = text.lines().collect();
+        let additions = text_lines.len();
+        let hunk_header = if additions == 0 {
+            "@@ -0,0 +0,0 @@".to_owned()
+        } else {
+            format!("@@ -0,0 +1,{additions} @@")
+        };
+
+        let mut lines = Vec::with_capacity(additions + 1);
+        lines.push(DiffLine {
+            kind: DiffLineKind::HunkHeader,
+            old_line: None,
+            new_line: None,
+            text: hunk_header,
+        });
+        for (idx, line) in text_lines.into_iter().enumerate() {
+            lines.push(DiffLine {
+                kind: DiffLineKind::Added,
+                old_line: None,
+                new_line: Some(u32::try_from(idx + 1).unwrap_or(u32::MAX)),
+                text: line.to_owned(),
+            });
+        }
+
+        diff.total_additions = diff.total_additions.saturating_add(additions);
+        diff.files.push(DiffFile {
+            path: rel_path,
+            additions,
+            deletions: 0,
+            lines,
+        });
+        added_count += 1;
+    }
+}
+
 /// Converts a remote node's `WorkDiff` into the UI's `WorktreeDiff`.
 pub(crate) fn from_proto_work_diff(diff: WorkDiff, branch: Option<String>) -> WorktreeDiff {
+    let base = (!diff.base.trim().is_empty()).then(|| diff.base.clone());
     let mut files = Vec::with_capacity(diff.files.len());
 
     for file in diff.files {
@@ -163,6 +417,7 @@ pub(crate) fn from_proto_work_diff(diff: WorkDiff, branch: Option<String>) -> Wo
 
     WorktreeDiff {
         branch,
+        base,
         files,
         total_additions,
         total_deletions,

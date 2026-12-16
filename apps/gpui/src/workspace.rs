@@ -13,7 +13,7 @@ use std::sync::Arc;
 use beep_app::diff::parse_unified_diff;
 use beep_app::state::{MeshBanner, SendPromptRequest, StartSessionRequest};
 use beep_app::{
-    AppEvent, ControllerHandle, DeviceAction, ForgeNotice, ProjectSummary, RowStatus,
+    AppEvent, ControllerHandle, DeviceAction, DiffScope, ForgeNotice, ProjectSummary, RowStatus,
     SessionDetail, SessionRow, VoiceState, VoiceStatus, WorktreeDiff,
 };
 use gpui_kit::component::Sizable as _;
@@ -36,7 +36,7 @@ use crate::device_view::{
     DeviceMirrorPane, DevicePaneEvent, DevicePaneItem, decode_frame_render_image,
     fit_screenshot_dimensions,
 };
-use crate::diff_view::render_diff_pane;
+use crate::diff_view::{DiffPaneProps, render_diff_pane};
 use crate::file_tree::{FileTreeEvent, FileTreePane};
 use crate::home_view::{HomeView, HomeViewEvent};
 use crate::icons;
@@ -181,6 +181,7 @@ pub struct BeepWorkspace {
     pdf_preview: Entity<PdfPreviewPane>,
     model_3d_preview: Entity<Viewer3dPane>,
     svg_preview: Entity<SvgPreviewPane>,
+    diff_scope: DiffScope,
     custom_diff: Option<WorktreeDiff>,
     file_preview: Option<LocalFilePreview>,
     palette_modal: Entity<CommandPalette>,
@@ -494,6 +495,7 @@ impl BeepWorkspace {
             pdf_preview,
             model_3d_preview,
             svg_preview,
+            diff_scope: DiffScope::Branch,
             custom_diff: None,
             file_preview: None,
             palette_modal,
@@ -801,7 +803,7 @@ impl BeepWorkspace {
             session_cwd = row.cwd;
         }
 
-        if let Some(cwd) = session_cwd.filter(|p| p.exists()) {
+        if let Some(cwd) = session_cwd.clone().filter(|p| p.exists()) {
             self.terminal
                 .update(cx, |term, _| term.set_cwd(Some(cwd.clone())));
             if !self.right_dock_dismissed && self.right_dock == RightDockMode::Closed {
@@ -818,6 +820,16 @@ impl BeepWorkspace {
 
         self.controller
             .select_session(machine_id.clone(), session_id.clone());
+        if self.right_dock == RightDockMode::Diff
+            && let Some(cwd) = session_cwd
+        {
+            self.controller.refresh_session_diff(
+                machine_id.clone(),
+                session_id.clone(),
+                cwd,
+                self.diff_scope,
+            );
+        }
         self.composer.update(cx, |composer, cx| {
             composer.set_target(
                 ComposerTarget::Existing {
@@ -961,6 +973,24 @@ impl BeepWorkspace {
         self.right_dock_dismissed = false;
         self.custom_diff = None;
         self.switch_right_dock(RightDockMode::Diff, cx);
+        self.refresh_active_diff();
+        cx.notify();
+    }
+
+    /// Switches the Changes pane between full-branch and uncommitted-only scope and refreshes.
+    pub fn set_diff_scope(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
+        if self.diff_scope == scope && self.custom_diff.is_none() {
+            return;
+        }
+        self.diff_scope = scope;
+        self.custom_diff = None;
+        self.refresh_active_diff();
+        cx.notify();
+    }
+
+    /// Manually refreshes the active session's Changes diff.
+    pub fn trigger_diff_refresh(&mut self, cx: &mut Context<Self>) {
+        self.custom_diff = None;
         self.refresh_active_diff();
         cx.notify();
     }
@@ -1494,9 +1524,41 @@ impl BeepWorkspace {
         project_cwd(&self.controller, self.project_id.as_deref()).filter(|p| p.exists())
     }
 
+    fn active_diff_target(&self) -> Option<(String, String, PathBuf)> {
+        if !self.new_session_mode {
+            if let Some(detail) = self.controller.open_session()
+                && let Some(cwd) = detail.row.cwd
+            {
+                return Some((detail.row.machine_id, detail.row.id, cwd));
+            }
+            if let (Some(machine_id), Some(session_id)) =
+                (self.machine_id.as_deref(), self.session_id.as_deref())
+                && let Some(row) = self
+                    .controller
+                    .sessions()
+                    .into_iter()
+                    .find(|s| s.machine_id == machine_id && s.id == session_id)
+                && let Some(cwd) = row.cwd
+            {
+                return Some((row.machine_id, row.id, cwd));
+            }
+        }
+        let cwd =
+            project_cwd(&self.controller, self.project_id.as_deref()).filter(|p| p.exists())?;
+        let local_machine_id = self
+            .controller
+            .machines()
+            .into_iter()
+            .find(|m| m.is_local)
+            .map(|m| m.id)
+            .unwrap_or_default();
+        Some((local_machine_id, String::new(), cwd))
+    }
+
     fn refresh_active_diff(&self) {
-        if let Some(cwd) = self.active_session_cwd() {
-            self.controller.refresh_diff(cwd);
+        if let Some((machine_id, session_id, cwd)) = self.active_diff_target() {
+            self.controller
+                .refresh_session_diff(machine_id, session_id, cwd, self.diff_scope);
         }
     }
 
@@ -2416,7 +2478,7 @@ impl BeepWorkspace {
             session_cwd = row.cwd;
         }
 
-        if let Some(cwd) = session_cwd.filter(|p| p.exists()) {
+        if let Some(cwd) = session_cwd.clone().filter(|p| p.exists()) {
             self.terminal
                 .update(cx, |term, _| term.set_cwd(Some(cwd.clone())));
             if !self.right_dock_dismissed && self.right_dock == RightDockMode::Closed {
@@ -2424,10 +2486,7 @@ impl BeepWorkspace {
             }
             if self.right_dock == RightDockMode::Files {
                 self.file_tree
-                    .update(cx, |pane, cx| pane.open_root(cwd.clone(), cx));
-            }
-            if self.right_dock == RightDockMode::Diff {
-                self.controller.refresh_diff(cwd);
+                    .update(cx, |pane, cx| pane.open_root(cwd, cx));
             }
         } else {
             self.ensure_default_files_dock(cx);
@@ -2436,6 +2495,16 @@ impl BeepWorkspace {
 
         self.controller
             .select_session(machine_id.clone(), session_id.clone());
+        if self.right_dock == RightDockMode::Diff
+            && let Some(cwd) = session_cwd
+        {
+            self.controller.refresh_session_diff(
+                machine_id.clone(),
+                session_id.clone(),
+                cwd,
+                self.diff_scope,
+            );
+        }
         self.composer.update(cx, |composer, cx| {
             composer.set_target(
                 ComposerTarget::Existing {
@@ -2632,7 +2701,6 @@ impl BeepWorkspace {
 
         let changes_count = shown_diff
             .map(|d| d.files.len())
-            .filter(|&n| n > 0)
             .or_else(|| active_detail.map(|d| d.row.changed_files))
             .unwrap_or(0);
 
@@ -2661,7 +2729,26 @@ impl BeepWorkspace {
         let body = match self.right_dock {
             RightDockMode::Closed => return None,
             RightDockMode::Files => self.file_tree.clone().into_any_element(),
-            RightDockMode::Diff => render_diff_pane(shown_diff, palette),
+            RightDockMode::Diff => {
+                let workspace_for_scope = cx.entity().downgrade();
+                let workspace_for_refresh = workspace_for_scope.clone();
+                render_diff_pane(DiffPaneProps {
+                    diff: shown_diff,
+                    scope: self.diff_scope,
+                    fallback_branch: branch_label,
+                    palette,
+                    on_select_scope: Rc::new(move |next_scope, _window, cx| {
+                        let _ = workspace_for_scope.update(cx, |this, cx| {
+                            this.set_diff_scope(next_scope, cx);
+                        });
+                    }),
+                    on_refresh: Rc::new(move |_window, cx| {
+                        let _ = workspace_for_refresh.update(cx, |this, cx| {
+                            this.trigger_diff_refresh(cx);
+                        });
+                    }),
+                })
+            }
             RightDockMode::Artifacts => self.render_artifacts_dock_body(&artifacts, palette, cx),
             RightDockMode::Subagents => {
                 self.render_subagents_dock_body(active_detail, sessions, &subagents, palette, cx)

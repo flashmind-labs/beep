@@ -237,6 +237,158 @@ async fn refresh_diff_parses_real_temp_git_repo_and_emits_diff_updated() {
 }
 
 #[tokio::test]
+async fn refresh_session_diff_compares_feature_branch_against_main_and_includes_untracked_files() {
+    use crate::diff::DiffLineKind;
+
+    let dir = TempDir::new().expect("temp dir");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).expect("create repo dir");
+
+    let run_git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .expect("spawn git");
+        assert!(status.success(), "git {args:?} failed");
+    };
+
+    run_git(&["init", "-b", "main"]);
+    std::fs::write(repo.join(".gitignore"), "ignored.log\n").expect("write gitignore");
+    std::fs::write(repo.join("lib.rs"), "pub fn v1() -> u32 {\n    1\n}\n").expect("write main");
+    run_git(&["add", ".gitignore", "lib.rs"]);
+    run_git(&["commit", "-m", "initial on main"]);
+
+    run_git(&["checkout", "-b", "feat/demo"]);
+    std::fs::write(
+        repo.join("lib.rs"),
+        "pub fn v1() -> u32 {\n    2\n}\n\npub fn extra() {}\n",
+    )
+    .expect("write committed branch change");
+    run_git(&["add", "lib.rs"]);
+    run_git(&["commit", "-m", "committed feature work"]);
+
+    let app_dir = TempDir::new().expect("app dir");
+    let paths = AppPaths::new(app_dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview");
+
+    // 1. Clean working tree on feat/demo ahead of main: Branch scope returns committed diff vs main.
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    ctrl.refresh_session_diff(
+        "local".to_owned(),
+        "s-demo".to_owned(),
+        repo.clone(),
+        DiffScope::Branch,
+    );
+    timeout(
+        Duration::from_secs(5),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. })),
+    )
+    .await
+    .expect("Branch DiffUpdated delivered");
+
+    let branch_diff = ctrl.open_diff().expect("branch diff populated");
+    assert_eq!(branch_diff.branch.as_deref(), Some("feat/demo"));
+    assert_eq!(branch_diff.base.as_deref(), Some("main"));
+    assert_eq!(branch_diff.files.len(), 1);
+    assert_eq!(branch_diff.files[0].path, "lib.rs");
+    assert_eq!(branch_diff.total_additions, 3);
+    assert_eq!(branch_diff.total_deletions, 1);
+
+    // 2. Clean working tree on feat/demo: Uncommitted scope returns 0 files against HEAD.
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    ctrl.refresh_session_diff(
+        "local".to_owned(),
+        "s-demo".to_owned(),
+        repo.clone(),
+        DiffScope::Uncommitted,
+    );
+    timeout(
+        Duration::from_secs(5),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. })),
+    )
+    .await
+    .expect("Uncommitted DiffUpdated delivered");
+
+    let uncommitted_clean = ctrl.open_diff().expect("uncommitted diff populated");
+    assert_eq!(uncommitted_clean.branch.as_deref(), Some("feat/demo"));
+    assert_eq!(uncommitted_clean.base.as_deref(), Some("HEAD"));
+    assert!(uncommitted_clean.files.is_empty());
+    assert_eq!(uncommitted_clean.total_additions, 0);
+    assert_eq!(uncommitted_clean.total_deletions, 0);
+
+    // 3. Add an untracked text file, a binary file, and an ignored file; only untracked text appears.
+    std::fs::write(repo.join("fresh.rs"), "pub fn added() {}\nlet ok = true;\n")
+        .expect("write untracked");
+    std::fs::write(repo.join("blob.bin"), [0u8, 1, 2, 3]).expect("write binary");
+    std::fs::write(repo.join("ignored.log"), "skip me\n").expect("write ignored");
+
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    ctrl.refresh_session_diff(
+        "local".to_owned(),
+        "s-demo".to_owned(),
+        repo.clone(),
+        DiffScope::Uncommitted,
+    );
+    timeout(
+        Duration::from_secs(5),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. })),
+    )
+    .await
+    .expect("Untracked DiffUpdated delivered");
+
+    let with_untracked = ctrl.open_diff().expect("diff with untracked file");
+    assert_eq!(with_untracked.files.len(), 1);
+    let added = &with_untracked.files[0];
+    assert_eq!(added.path, "fresh.rs");
+    assert_eq!(added.additions, 2);
+    assert_eq!(added.deletions, 0);
+    assert_eq!(added.lines.len(), 3);
+    assert_eq!(added.lines[0].kind, DiffLineKind::HunkHeader);
+    assert_eq!(added.lines[0].text, "@@ -0,0 +1,2 @@");
+    assert_eq!(added.lines[1].kind, DiffLineKind::Added);
+    assert_eq!(added.lines[1].old_line, None);
+    assert_eq!(added.lines[1].new_line, Some(1));
+    assert_eq!(added.lines[1].text, "pub fn added() {}");
+    assert_eq!(added.lines[2].new_line, Some(2));
+    assert_eq!(with_untracked.total_additions, 2);
+    assert_eq!(with_untracked.total_deletions, 0);
+
+    let proto = beep_proto::WorkDiff {
+        root: "/srv/project".to_owned(),
+        base: "main".to_owned(),
+        merge_base: "abc1234".to_owned(),
+        working_tree: true,
+        files: Vec::new(),
+        additions: 0,
+        deletions: 0,
+        more: 0,
+    };
+    let converted = git_diff::from_proto_work_diff(proto, Some("feat/demo".to_owned()));
+    assert_eq!(converted.branch.as_deref(), Some("feat/demo"));
+    assert_eq!(converted.base.as_deref(), Some("main"));
+}
+
+#[tokio::test]
 async fn transcript_conversion_folds_tools_and_maps_row_status() {
     let entries = vec![
         AgentEntry {

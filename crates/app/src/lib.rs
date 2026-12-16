@@ -21,7 +21,7 @@ pub mod voice;
 pub use approvals::{PendingQuestion, QuestionOption};
 pub use controller::{AppController, ControllerHandle};
 pub use devices::{DeviceAction, DeviceKind, DeviceScreenFrame, DeviceSummary};
-pub use diff::{DiffFile, DiffLine, DiffLineKind, WorktreeDiff};
+pub use diff::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};
 pub use events::{AppEvent, NullSink, UiSink};
 pub use paths::AppPaths;
 pub use state::{

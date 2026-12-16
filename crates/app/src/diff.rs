@@ -2,6 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum DiffScope {
+    #[default]
+    Branch,
+    Uncommitted,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiffLineKind {
     Context,
@@ -29,6 +36,8 @@ pub struct DiffFile {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WorktreeDiff {
     pub branch: Option<String>,
+    #[serde(default)]
+    pub base: Option<String>,
     pub files: Vec<DiffFile>,
     pub total_additions: usize,
     pub total_deletions: usize,
@@ -129,6 +138,7 @@ pub fn parse_unified_diff(raw: &str, branch: Option<String>) -> WorktreeDiff {
 
     WorktreeDiff {
         branch,
+        base: None,
         files,
         total_additions,
         total_deletions,

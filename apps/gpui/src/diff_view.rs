@@ -2,18 +2,27 @@
 //! from original Beep (`diff.css`, `diff-summary.tsx`, `diff-file-header.tsx`,
 //! `diff-chunk.tsx`, and `diff-status.tsx`).
 
-use beep_app::{DiffFile, DiffLine, DiffLineKind, WorktreeDiff};
+use std::rc::Rc;
+
+use beep_app::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _,
-    div, px, rgb,
+    AnyElement, App, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    px, rgb,
 };
 
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font};
 
 /// Height of the top Changes summary strip (`32px`).
 const SUMMARY_HEADER_HEIGHT_PX: f32 = 32.0;
+
+/// Height of the quiet segmented scope toggle and hairline Refresh icon button (`22px`).
+const TOOLBAR_CONTROL_HEIGHT_PX: f32 = 22.0;
+
+/// Height of the empty-state hairline Refresh button (`24px`).
+const EMPTY_ACTION_HEIGHT_PX: f32 = 24.0;
 
 /// Height of each per-file header strip (`32px`).
 const FILE_HEADER_HEIGHT_PX: f32 = 32.0;
@@ -122,12 +131,44 @@ enum DiffStatBlock {
     Neutral,
 }
 
+/// Callback invoked when the user switches between [`DiffScope::Branch`] and [`DiffScope::Uncommitted`].
+pub type SelectDiffScopeHandler = Rc<dyn Fn(DiffScope, &mut Window, &mut App)>;
+
+/// Callback invoked when the user clicks the Changes Refresh button.
+pub type RefreshDiffHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Properties and callbacks for rendering the Changes diff pane.
+pub struct DiffPaneProps<'a> {
+    pub diff: Option<&'a WorktreeDiff>,
+    pub scope: DiffScope,
+    pub fallback_branch: Option<&'a str>,
+    pub palette: &'a BeepPalette,
+    pub on_select_scope: SelectDiffScopeHandler,
+    pub on_refresh: RefreshDiffHandler,
+}
+
 /// Renders the Changes pane header, scrollable file sections, or an empty state.
-pub fn render_diff_pane(diff: Option<&WorktreeDiff>, palette: &BeepPalette) -> AnyElement {
+pub fn render_diff_pane(props: DiffPaneProps<'_>) -> AnyElement {
+    let DiffPaneProps {
+        diff,
+        scope,
+        fallback_branch,
+        palette,
+        on_select_scope,
+        on_refresh,
+    } = props;
+
     let branch = diff
         .and_then(|d| d.branch.as_deref())
         .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .or_else(|| fallback_branch.map(str::trim).filter(|b| !b.is_empty()));
+    let base = diff
+        .and_then(|d| d.base.as_deref())
+        .map(str::trim)
         .filter(|b| !b.is_empty());
+    let comparison_label = format_branch_comparison_label(branch, base);
+
     let file_count = diff.map_or(0, |d| d.files.len());
     let additions = diff.map_or(0, |d| d.total_additions);
     let deletions = diff.map_or(0, |d| d.total_deletions);
@@ -139,7 +180,14 @@ pub fn render_diff_pane(diff: Option<&WorktreeDiff>, palette: &BeepPalette) -> A
         .min_w_0()
         .bg(palette.bg_base)
         .child(render_summary_header(
-            file_count, additions, deletions, branch, palette,
+            file_count,
+            additions,
+            deletions,
+            comparison_label.as_deref(),
+            scope,
+            &on_select_scope,
+            &on_refresh,
+            palette,
         ));
 
     if let Some(worktree) = diff.filter(|d| !d.files.is_empty()) {
@@ -159,17 +207,21 @@ pub fn render_diff_pane(diff: Option<&WorktreeDiff>, palette: &BeepPalette) -> A
 
         root = root.child(scroll_area);
     } else {
-        root = root.child(render_empty_state(branch, palette));
+        root = root.child(render_empty_state(scope, base, &on_refresh, palette));
     }
 
     root.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_summary_header(
     file_count: usize,
     additions: usize,
     deletions: usize,
-    branch: Option<&str>,
+    comparison_label: Option<&str>,
+    scope: DiffScope,
+    on_select_scope: &SelectDiffScopeHandler,
+    on_refresh: &RefreshDiffHandler,
     palette: &BeepPalette,
 ) -> AnyElement {
     let has_files = file_count > 0;
@@ -191,6 +243,7 @@ fn render_summary_header(
         .flex()
         .items_center()
         .gap(px(6.0))
+        .flex_1()
         .min_w_0()
         .overflow_hidden()
         .child(icons::changes(icon_color))
@@ -204,7 +257,7 @@ fn render_summary_header(
                 .child(SharedString::from(summary_text)),
         );
 
-    if let Some(branch_name) = branch {
+    if let Some(label) = comparison_label {
         left = left
             .child(
                 div()
@@ -222,11 +275,23 @@ fn render_summary_header(
                     .text_size(px(11.5))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(palette.muted)
-                    .child(SharedString::from(branch_name.to_owned())),
+                    .child(SharedString::from(label.to_owned())),
             );
     }
 
-    let mut header = div()
+    let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+    if has_files {
+        right = right.child(render_stat_counts(additions, deletions, true, palette));
+    }
+    right = right
+        .child(render_scope_segmented_toggle(
+            scope,
+            on_select_scope,
+            palette,
+        ))
+        .child(render_refresh_icon_button(on_refresh, palette));
+
+    div()
         .h(px(SUMMARY_HEADER_HEIGHT_PX))
         .flex_shrink_0()
         .w_full()
@@ -238,13 +303,119 @@ fn render_summary_header(
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .child(left);
+        .child(left)
+        .child(right)
+        .into_any_element()
+}
 
-    if has_files {
-        header = header.child(render_stat_counts(additions, deletions, true, palette));
+fn render_scope_segmented_toggle(
+    active_scope: DiffScope,
+    on_select_scope: &SelectDiffScopeHandler,
+    palette: &BeepPalette,
+) -> AnyElement {
+    let rail_bg = if palette.dark {
+        palette.bg_sidebar
+    } else {
+        palette.bg_elevated
+    };
+
+    div()
+        .id("diff-scope-toggle")
+        .h(px(TOOLBAR_CONTROL_HEIGHT_PX))
+        .p(px(1.0))
+        .rounded(px(RADIUS_XS))
+        .bg(rail_bg)
+        .border_1()
+        .border_color(palette.border)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(1.0))
+        .child(render_scope_segment(
+            "diff-scope-branch",
+            "Branch",
+            DiffScope::Branch,
+            active_scope == DiffScope::Branch,
+            on_select_scope,
+            palette,
+        ))
+        .child(render_scope_segment(
+            "diff-scope-uncommitted",
+            "Uncommitted",
+            DiffScope::Uncommitted,
+            active_scope == DiffScope::Uncommitted,
+            on_select_scope,
+            palette,
+        ))
+        .into_any_element()
+}
+
+fn render_scope_segment(
+    id: &'static str,
+    label: &'static str,
+    target_scope: DiffScope,
+    selected: bool,
+    on_select_scope: &SelectDiffScopeHandler,
+    palette: &BeepPalette,
+) -> AnyElement {
+    let palette_copy = *palette;
+    let callback = Rc::clone(on_select_scope);
+
+    let mut seg = div()
+        .id(id)
+        .h_full()
+        .px(px(6.5))
+        .rounded(px(3.5))
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(sans_font())
+        .text_size(px(11.0))
+        .font_weight(FontWeight::NORMAL)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| {
+            callback(target_scope, window, cx);
+        });
+
+    if selected {
+        seg = seg.bg(palette.bg_selected).text_color(palette.fg);
+    } else {
+        seg = seg
+            .text_color(palette.muted)
+            .hover(move |s| s.bg(palette_copy.bg_hover).text_color(palette_copy.fg));
     }
 
-    header.into_any_element()
+    seg.child(label).into_any_element()
+}
+
+fn render_refresh_icon_button(
+    on_refresh: &RefreshDiffHandler,
+    palette: &BeepPalette,
+) -> AnyElement {
+    let palette_copy = *palette;
+    let callback = Rc::clone(on_refresh);
+
+    div()
+        .id("diff-toolbar-refresh")
+        .w(px(TOOLBAR_CONTROL_HEIGHT_PX))
+        .h(px(TOOLBAR_CONTROL_HEIGHT_PX))
+        .rounded(px(RADIUS_XS))
+        .border_1()
+        .border_color(palette.border)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| {
+            s.bg(palette_copy.bg_hover)
+                .border_color(palette_copy.border_strong)
+        })
+        .on_click(move |_, window, cx| {
+            callback(window, cx);
+        })
+        .child(icons::render_glyph(UiGlyph::Refresh, 11.5, palette.muted))
+        .into_any_element()
 }
 
 fn render_stat_counts(
@@ -324,11 +495,46 @@ fn render_diffstat_bar(additions: usize, deletions: usize, palette: &BeepPalette
     bar.into_any_element()
 }
 
-fn render_empty_state(branch: Option<&str>, palette: &BeepPalette) -> AnyElement {
-    let subtitle = match branch {
-        Some(name) => format!("Working tree on {name} has no uncommitted changes."),
-        None => "Working tree matches HEAD, with nothing uncommitted.".to_owned(),
-    };
+fn render_empty_state(
+    scope: DiffScope,
+    base: Option<&str>,
+    on_refresh: &RefreshDiffHandler,
+    palette: &BeepPalette,
+) -> AnyElement {
+    let subtitle = format_empty_state_subtitle(scope, base);
+    let palette_copy = *palette;
+    let callback = Rc::clone(on_refresh);
+
+    let refresh_btn = div()
+        .id("diff-empty-refresh")
+        .mt(px(4.0))
+        .h(px(EMPTY_ACTION_HEIGHT_PX))
+        .px(px(8.0))
+        .rounded(px(RADIUS_XS))
+        .border_1()
+        .border_color(palette.border)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(4.5))
+        .cursor_pointer()
+        .hover(move |s| {
+            s.bg(palette_copy.bg_hover)
+                .border_color(palette_copy.border_strong)
+        })
+        .on_click(move |_, window, cx| {
+            callback(window, cx);
+        })
+        .child(icons::render_glyph(UiGlyph::Refresh, 11.5, palette.muted))
+        .child(
+            div()
+                .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.5))
+                .text_color(palette.fg)
+                .child("Refresh"),
+        );
 
     div()
         .flex_1()
@@ -362,7 +568,8 @@ fn render_empty_state(branch: Option<&str>, palette: &BeepPalette) -> AnyElement
                         .text_color(palette.muted)
                         .text_center()
                         .child(SharedString::from(subtitle)),
-                ),
+                )
+                .child(refresh_btn),
         )
         .into_any_element()
 }
@@ -798,6 +1005,38 @@ fn format_changed_files_label(file_count: usize) -> String {
     }
 }
 
+fn normalize_base_label(base: &str) -> &str {
+    let trimmed = base.trim();
+    if trimmed == "@" { "HEAD" } else { trimmed }
+}
+
+/// Formats the summary strip branch comparison (`"native-gpui vs main"`, `"native-gpui"`, `"vs main"`).
+fn format_branch_comparison_label(branch: Option<&str>, base: Option<&str>) -> Option<String> {
+    let branch = branch.map(str::trim).filter(|b| !b.is_empty());
+    let base = base.map(normalize_base_label).filter(|b| !b.is_empty());
+
+    match (branch, base) {
+        (Some(br), Some(bs)) if br != bs => Some(format!("{br} vs {bs}")),
+        (Some(br), _) => Some(br.to_owned()),
+        (None, Some(bs)) => Some(format!("vs {bs}")),
+        (None, None) => None,
+    }
+}
+
+/// Formats the empty-state explanation according to the active [`DiffScope`].
+fn format_empty_state_subtitle(scope: DiffScope, base: Option<&str>) -> String {
+    match scope {
+        DiffScope::Branch => {
+            let target = base
+                .map(normalize_base_label)
+                .filter(|b| !b.is_empty())
+                .unwrap_or("HEAD");
+            format!("No changes compared to {target}.")
+        }
+        DiffScope::Uncommitted => "Working tree has no uncommitted changes.".to_owned(),
+    }
+}
+
 /// Computes the 5-block proportional GitHub/Beep diffstat bar for `(additions, deletions)`.
 fn compute_diffstat_blocks(
     additions: usize,
@@ -862,10 +1101,11 @@ mod tests {
 
     use super::{
         BASE_GUTTER_CELL_WIDTH_PX, DiffStatBlock, FileChangeStatus, compute_diffstat_blocks,
-        expand_tabs, format_changed_files_label, format_grouped_usize, format_line_number,
+        expand_tabs, format_branch_comparison_label, format_changed_files_label,
+        format_empty_state_subtitle, format_grouped_usize, format_line_number,
         gutter_cell_width_px, split_file_path, split_hunk_header,
     };
-    use beep_app::{DiffFile, DiffLine, DiffLineKind};
+    use beep_app::{DiffFile, DiffLine, DiffLineKind, DiffScope};
 
     #[test]
     fn formats_present_and_absent_line_numbers() {
@@ -1014,5 +1254,39 @@ diff --git a/src/lib.rs b/src/lib.rs
             }],
         };
         assert!(gutter_cell_width_px(&huge_file) > BASE_GUTTER_CELL_WIDTH_PX);
+    }
+
+    #[test]
+    fn formats_branch_vs_base_and_scoped_empty_state_copy() {
+        assert_eq!(
+            format_branch_comparison_label(Some("native-gpui"), Some("main")).as_deref(),
+            Some("native-gpui vs main")
+        );
+        assert_eq!(
+            format_branch_comparison_label(Some("native-gpui"), Some("@")).as_deref(),
+            Some("native-gpui vs HEAD")
+        );
+        assert_eq!(
+            format_branch_comparison_label(Some("main"), Some("main")).as_deref(),
+            Some("main")
+        );
+        assert_eq!(
+            format_branch_comparison_label(Some("native-gpui"), None).as_deref(),
+            Some("native-gpui")
+        );
+        assert_eq!(format_branch_comparison_label(None, None), None);
+
+        assert_eq!(
+            format_empty_state_subtitle(DiffScope::Branch, Some("main")),
+            "No changes compared to main."
+        );
+        assert_eq!(
+            format_empty_state_subtitle(DiffScope::Branch, None),
+            "No changes compared to HEAD."
+        );
+        assert_eq!(
+            format_empty_state_subtitle(DiffScope::Uncommitted, Some("HEAD")),
+            "Working tree has no uncommitted changes."
+        );
     }
 }

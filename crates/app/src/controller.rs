@@ -3,7 +3,7 @@
 use crate::{
     approvals::PendingQuestion,
     devices::{self, DeviceAction, DeviceKind, DeviceScreenFrame, DeviceSummary},
-    diff::WorktreeDiff,
+    diff::{DiffScope, WorktreeDiff},
     events::{AppEvent, SharedSink},
     git_diff, identity,
     notices::{self, DecodedGroup},
@@ -50,7 +50,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
+    sync::{
+        Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -99,6 +102,7 @@ struct Snapshot {
     sessions: Vec<SessionRow>,
     open_session: Option<SessionDetail>,
     open_diff: Option<WorktreeDiff>,
+    diff_scope: DiffScope,
     models: Vec<ModelChoice>,
     usage: UsageSnapshot,
     git_notices: Vec<ForgeNotice>,
@@ -154,6 +158,7 @@ struct Inner {
     core: RwLock<Option<Arc<LiveCore>>>,
     tasks: Mutex<Vec<AbortHandle>>,
     prewarm: Mutex<Option<AbortHandle>>,
+    diff_seq: AtomicU64,
     offline_preview: bool,
 }
 
@@ -199,6 +204,7 @@ impl AppController {
             core: RwLock::new(None),
             tasks: Mutex::new(Vec::new()),
             prewarm: Mutex::new(None),
+            diff_seq: AtomicU64::new(0),
             offline_preview: false,
         });
 
@@ -237,6 +243,7 @@ impl AppController {
             sessions: seed.sessions,
             open_session: seed.open_session,
             open_diff: seed.open_diff,
+            diff_scope: DiffScope::Branch,
             models: seed.models,
             usage: seed.usage,
             git_notices: seed.git_notices,
@@ -260,6 +267,7 @@ impl AppController {
             core: RwLock::new(None),
             tasks: Mutex::new(Vec::new()),
             prewarm: Mutex::new(None),
+            diff_seq: AtomicU64::new(0),
             offline_preview: true,
         });
 
@@ -677,8 +685,12 @@ impl AppController {
     /// Selects `(machine_id, session_id)` as the active open session, loading its transcript
     /// entries and worktree diff asynchronously.
     pub fn select_session(&self, machine_id: String, session_id: String) {
-        let (row, cwd, preview_data) = {
+        let (row, cwd, preview_data, scope) = {
             let mut snap = self.inner.write_snapshot();
+            let switching = snap
+                .open_session
+                .as_ref()
+                .is_none_or(|open| open.row.machine_id != machine_id || open.row.id != session_id);
             let row = snap
                 .sessions
                 .iter()
@@ -698,6 +710,10 @@ impl AppController {
                 None
             };
 
+            if preview_data.is_none() && switching {
+                snap.open_diff = None;
+            }
+
             let (entries, todos, load) = match &preview_data {
                 Some((entries, todos)) => (entries.clone(), todos.clone(), TranscriptLoad::Loaded),
                 None => (Vec::new(), Vec::new(), TranscriptLoad::Loading),
@@ -715,7 +731,7 @@ impl AppController {
                 can_reply: true,
                 pending_question,
             });
-            (row, cwd, preview_data)
+            (row, cwd, preview_data, snap.diff_scope)
         };
 
         self.inner.sink.emit(AppEvent::TranscriptUpdated {
@@ -727,11 +743,9 @@ impl AppController {
             return;
         }
 
-        if let Some(ref dir) = cwd
-            && dir.exists()
-        {
+        if let Some(ref dir) = cwd {
             self.inner
-                .refresh_diff_for(dir.clone(), machine_id.clone(), session_id.clone());
+                .refresh_diff_for(dir.clone(), machine_id.clone(), session_id.clone(), scope);
         }
 
         let inner = Arc::clone(&self.inner);
@@ -741,7 +755,7 @@ impl AppController {
         self.inner.track_task(handle.abort_handle());
     }
 
-    /// Computes a fresh unified diff for `cwd` using `git` and emits `AppEvent::DiffUpdated`.
+    /// Computes a fresh unified diff for `cwd` at [`DiffScope::Branch`] and emits `AppEvent::DiffUpdated`.
     pub fn refresh_diff(&self, cwd: PathBuf) {
         let (machine_id, session_id) = {
             let snap = self.inner.read_snapshot();
@@ -750,7 +764,21 @@ impl AppController {
                 .map(|detail| (detail.row.machine_id.clone(), detail.row.id.clone()))
                 .unwrap_or_default()
         };
-        self.inner.refresh_diff_for(cwd, machine_id, session_id);
+        self.refresh_session_diff(machine_id, session_id, cwd, DiffScope::Branch);
+    }
+
+    /// Computes a fresh unified diff for `(machine_id, session_id, cwd)` at `scope`, querying
+    /// the session's mesh node when available and falling back to local `git`.
+    pub fn refresh_session_diff(
+        &self,
+        machine_id: String,
+        session_id: String,
+        cwd: PathBuf,
+        scope: DiffScope,
+    ) {
+        self.inner.write_snapshot().diff_scope = scope;
+        self.inner
+            .refresh_diff_for(cwd, machine_id, session_id, scope);
     }
 
     /// Sends a follow-up prompt to an existing session, updating optimistic state immediately.
@@ -961,8 +989,9 @@ impl AppController {
             if let Some(dir) = resolved_cwd
                 && dir.exists()
             {
+                let scope = self.inner.read_snapshot().diff_scope;
                 self.inner
-                    .refresh_diff_for(dir, resolved_machine_id, pending_id);
+                    .refresh_diff_for(dir, resolved_machine_id, pending_id, scope);
             }
             return;
         }
@@ -1140,30 +1169,149 @@ impl Inner {
         let _ = state;
     }
 
-    fn refresh_diff_for(self: &Arc<Self>, cwd: PathBuf, machine_id: String, session_id: String) {
+    fn refresh_diff_for(
+        self: &Arc<Self>,
+        cwd: PathBuf,
+        machine_id: String,
+        session_id: String,
+        scope: DiffScope,
+    ) {
         if self.offline_preview && !cwd.join(".git").exists() {
             return;
         }
+        let seq = self.diff_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let inner = Arc::clone(self);
         let handle = self.runtime.spawn(async move {
-            match git_diff::load_worktree_diff(&cwd).await {
+            let known_branch = {
+                let snap = inner.read_snapshot();
+                snap.open_session
+                    .as_ref()
+                    .filter(|open| {
+                        (!machine_id.is_empty()
+                            && open.row.machine_id == machine_id
+                            && open.row.id == session_id)
+                            || (machine_id.is_empty()
+                                && open.row.cwd.as_deref() == Some(cwd.as_path()))
+                    })
+                    .and_then(|open| open.row.branch.clone())
+                    .or_else(|| {
+                        snap.sessions
+                            .iter()
+                            .find(|s| {
+                                (!machine_id.is_empty()
+                                    && s.machine_id == machine_id
+                                    && s.id == session_id)
+                                    || (s.cwd.as_deref() == Some(cwd.as_path())
+                                        && (machine_id.is_empty() || s.machine_id == machine_id))
+                            })
+                            .and_then(|s| s.branch.clone())
+                    })
+                    .filter(|b| !b.trim().is_empty())
+            };
+
+            let mut remote_result: Option<Result<WorktreeDiff>> = None;
+
+            if let Some(core) = inner.live_core()
+                && let Ok(machine) = machine_id.parse::<EndpointId>()
+            {
+                match core.machines.client(machine).await {
+                    Ok(client) => {
+                        let ask = DiffAsk {
+                            root: cwd.to_string_lossy().into_owned(),
+                            base: match scope {
+                                DiffScope::Branch => String::new(),
+                                DiffScope::Uncommitted => "@".to_owned(),
+                            },
+                            head: String::new(),
+                            only: Vec::new(),
+                            lockfiles: false,
+                            context: 3,
+                        };
+                        match timeout(MACHINE_READ_LIMIT, sessions::diff(&client, ask)).await {
+                            Ok(Ok(beep_mesh::machine::NodeWork::Done(work_diff))) => {
+                                let branch = match known_branch {
+                                    Some(branch) => Some(branch),
+                                    None if machine == core.me && cwd.exists() => {
+                                        git_diff::read_branch(&cwd).await
+                                    }
+                                    None => None,
+                                };
+                                remote_result =
+                                    Some(Ok(git_diff::from_proto_work_diff(work_diff, branch)));
+                            }
+                            Ok(Ok(beep_mesh::machine::NodeWork::Refused(reason))) => {
+                                remote_result = Some(Err(anyhow!(
+                                    "diff refused for {}: {reason}",
+                                    cwd.display()
+                                )));
+                            }
+                            Ok(Err(err)) => {
+                                remote_result = Some(Err(anyhow!("{err:#}")));
+                            }
+                            Err(_) => {
+                                remote_result = Some(Err(anyhow!(
+                                    "timed out loading diff for {}",
+                                    cwd.display()
+                                )));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        remote_result = Some(Err(anyhow!("{err:#}")));
+                    }
+                }
+            }
+
+            let outcome = match remote_result {
+                Some(Ok(diff)) => Ok(diff),
+                Some(Err(_)) if cwd.exists() => {
+                    git_diff::load_worktree_diff_with_scope(&cwd, scope).await
+                }
+                Some(Err(err)) => Err(err),
+                None if cwd.exists() => git_diff::load_worktree_diff_with_scope(&cwd, scope).await,
+                None => Err(anyhow!(
+                    "working directory is not available locally: {}",
+                    cwd.display()
+                )),
+            };
+
+            if inner.diff_seq.load(Ordering::Relaxed) != seq {
+                return;
+            }
+
+            match outcome {
                 Ok(diff) => {
                     let changed_files = diff.files.len();
                     let branch = diff.branch.clone();
                     {
                         let mut snap = inner.write_snapshot();
                         snap.open_diff = Some(diff);
-                        if let Some(open) = snap.open_session.as_mut()
-                            && open.row.cwd.as_deref() == Some(cwd.as_path())
-                        {
-                            open.row.changed_files = changed_files;
-                            if branch.is_some() {
-                                open.row.branch = branch.clone();
+                        if let Some(open) = snap.open_session.as_mut() {
+                            let matches_open = (!machine_id.is_empty()
+                                && open.row.machine_id == machine_id
+                                && open.row.id == session_id)
+                                || (open.row.cwd.as_deref() == Some(cwd.as_path())
+                                    && (machine_id.is_empty()
+                                        || open.row.machine_id == machine_id));
+                            if matches_open {
+                                if scope == DiffScope::Branch {
+                                    open.row.changed_files = changed_files;
+                                }
+                                if branch.is_some() {
+                                    open.row.branch = branch.clone();
+                                }
                             }
                         }
                         for row in &mut snap.sessions {
-                            if row.cwd.as_deref() == Some(cwd.as_path()) {
-                                row.changed_files = changed_files;
+                            let matches_row = (!machine_id.is_empty()
+                                && row.machine_id == machine_id
+                                && row.id == session_id)
+                                || (row.cwd.as_deref() == Some(cwd.as_path())
+                                    && (machine_id.is_empty() || row.machine_id == machine_id));
+                            if matches_row {
+                                if scope == DiffScope::Branch {
+                                    row.changed_files = changed_files;
+                                }
                                 if branch.is_some() {
                                     row.branch = branch.clone();
                                 }
@@ -2474,16 +2622,7 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
         }
     };
 
-    let remote_cwd = if machine != core.me {
-        row.cwd.clone()
-    } else {
-        None
-    };
-    let local_cwd = if machine == core.me {
-        row.cwd.clone()
-    } else {
-        None
-    };
+    let session_cwd = row.cwd.clone();
 
     let notices_changed = {
         let mut snap = inner.write_snapshot();
@@ -2535,39 +2674,9 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
         session_id: session_id.clone(),
     });
 
-    if let Some(cwd) = local_cwd
-        && cwd.exists()
-    {
-        inner.refresh_diff_for(cwd, machine_id, session_id);
-    } else if let Some(cwd) = remote_cwd {
-        let ask = DiffAsk {
-            root: cwd.to_string_lossy().into_owned(),
-            base: String::new(),
-            head: String::new(),
-            only: Vec::new(),
-            lockfiles: false,
-            context: 3,
-        };
-        if let Ok(Ok(beep_mesh::machine::NodeWork::Done(work_diff))) =
-            timeout(MACHINE_READ_LIMIT, sessions::diff(&client, ask)).await
-        {
-            let diff = git_diff::from_proto_work_diff(work_diff, row.branch.clone());
-            let changed_files = diff.files.len();
-            {
-                let mut snap = inner.write_snapshot();
-                snap.open_diff = Some(diff);
-                if let Some(open) = snap.open_session.as_mut()
-                    && open.row.machine_id == machine_id
-                    && open.row.id == session_id
-                {
-                    open.row.changed_files = changed_files;
-                }
-            }
-            inner.sink.emit(AppEvent::DiffUpdated {
-                machine_id,
-                session_id,
-            });
-        }
+    if let Some(cwd) = session_cwd {
+        let scope = inner.read_snapshot().diff_scope;
+        inner.refresh_diff_for(cwd, machine_id, session_id, scope);
     }
 }
 
@@ -2738,14 +2847,19 @@ async fn start_session_live(
                 }
                 snap.recompute_derived(now_ms)
             };
+            let session_cwd = row.cwd.clone();
             inner.sink.emit(AppEvent::SessionsChanged);
             if notices_changed {
                 inner.sink.emit(AppEvent::NoticesChanged);
             }
             inner.sink.emit(AppEvent::TranscriptUpdated {
-                machine_id: real_machine_id,
-                session_id: real_id,
+                machine_id: real_machine_id.clone(),
+                session_id: real_id.clone(),
             });
+            if let Some(cwd) = session_cwd {
+                let scope = inner.read_snapshot().diff_scope;
+                inner.refresh_diff_for(cwd, real_machine_id, real_id, scope);
+            }
         }
         Err(err) => {
             let msg = format!("Could not start session: {err:#}");
