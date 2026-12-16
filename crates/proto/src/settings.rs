@@ -151,6 +151,10 @@ impl Settings {
             ("dictation.model", "a model id, or null".to_owned()),
             ("dictation.shortcut", "true or false".to_owned()),
             (
+                "dictation.language",
+                "an ISO language code (e.g. \"en\"), or null for auto".to_owned(),
+            ),
+            (
                 "voice.provider",
                 "openai, gemini, elevenlabs or null".to_owned(),
             ),
@@ -241,6 +245,7 @@ impl Settings {
         put("dictation.enabled", json!(self.dictation.enabled));
         put("dictation.model", json!(self.dictation.model));
         put("dictation.shortcut", json!(self.dictation.shortcut));
+        put("dictation.language", json!(self.dictation.language));
         put("voice.provider", json!(self.voice.provider));
         put("voice.openai_voice", json!(self.voice.openai_voice));
         put("voice.gemini_model", json!(self.voice.gemini_model));
@@ -304,13 +309,15 @@ impl Settings {
                 self.editor.vim = take(key, value)?;
                 Ok(Changed::Editor)
             }
-            "dictation.enabled" | "dictation.model" | "dictation.shortcut" => {
+            "dictation.enabled" | "dictation.model" | "dictation.shortcut"
+            | "dictation.language" => {
                 let mut next = self.dictation.clone();
 
                 match key {
                     "dictation.enabled" => next.enabled = take(key, value)?,
                     "dictation.model" => next.model = take(key, value)?,
-                    _ => next.shortcut = take(key, value)?,
+                    "dictation.shortcut" => next.shortcut = take(key, value)?,
+                    _ => next.language = take(key, value)?,
                 }
 
                 next.check().map_err(plain)?;

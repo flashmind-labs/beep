@@ -4,8 +4,156 @@
 import { createStore } from "zustand/vanilla";
 import { bytes, reason } from "../../ui/format.ts";
 
-/// `settings/dictation` (DictationSettings): `model` null picks the first ready live model.
-export interface DictationSettings { enabled: boolean; model: string | null; shortcut: boolean }
+/// `settings/dictation` (DictationSettings): `model` null picks the first ready live model;
+/// `language` null detects automatically, or pins one ISO 639 code (e.g. `"en"`).
+export interface DictationSettings { enabled: boolean; model: string | null; shortcut: boolean; language: string | null }
+
+export interface DictationLanguage { code: string; name: string }
+
+export interface DictationLanguageSupport {
+  /// Non-null when the model only transcribes a single fixed language.
+  fixed: DictationLanguage | null;
+  options: readonly DictationLanguage[];
+  modelName: string | null;
+}
+
+const LANGUAGE_NAMES: Record<string, string> = {
+  af: "Afrikaans",
+  am: "Amharic",
+  ar: "Arabic",
+  as: "Assamese",
+  ast: "Asturian",
+  az: "Azerbaijani",
+  ba: "Bashkir",
+  be: "Belarusian",
+  bg: "Bulgarian",
+  bn: "Bengali",
+  bo: "Tibetan",
+  bs: "Bosnian",
+  ca: "Catalan",
+  ceb: "Cebuano",
+  ckb: "Sorani Kurdish",
+  cs: "Czech",
+  cy: "Welsh",
+  da: "Danish",
+  de: "German",
+  el: "Greek",
+  en: "English",
+  es: "Spanish",
+  et: "Estonian",
+  eu: "Basque",
+  fa: "Persian",
+  ff: "Fula",
+  fi: "Finnish",
+  fil: "Filipino",
+  fr: "French",
+  ga: "Irish",
+  gl: "Galician",
+  gu: "Gujarati",
+  ha: "Hausa",
+  he: "Hebrew",
+  hi: "Hindi",
+  hr: "Croatian",
+  hu: "Hungarian",
+  hy: "Armenian",
+  id: "Indonesian",
+  is: "Icelandic",
+  it: "Italian",
+  ja: "Japanese",
+  jv: "Javanese",
+  ka: "Georgian",
+  kk: "Kazakh",
+  km: "Khmer",
+  kn: "Kannada",
+  ko: "Korean",
+  ky: "Kyrgyz",
+  lb: "Luxembourgish",
+  lg: "Luganda",
+  ln: "Lingala",
+  lo: "Lao",
+  lt: "Lithuanian",
+  lv: "Latvian",
+  mg: "Malagasy",
+  mi: "Maori",
+  mk: "Macedonian",
+  ml: "Malayalam",
+  mn: "Mongolian",
+  mr: "Marathi",
+  ms: "Malay",
+  mt: "Maltese",
+  my: "Burmese",
+  ne: "Nepali",
+  nl: "Dutch",
+  no: "Norwegian",
+  oc: "Occitan",
+  or: "Odia",
+  pa: "Punjabi",
+  pl: "Polish",
+  ps: "Pashto",
+  pt: "Portuguese",
+  ro: "Romanian",
+  ru: "Russian",
+  rw: "Kinyarwanda",
+  sd: "Sindhi",
+  si: "Sinhala",
+  sk: "Slovak",
+  sl: "Slovenian",
+  sn: "Shona",
+  so: "Somali",
+  sr: "Serbian",
+  su: "Sundanese",
+  sv: "Swedish",
+  sw: "Swahili",
+  ta: "Tamil",
+  te: "Telugu",
+  tg: "Tajik",
+  th: "Thai",
+  ti: "Tigrinya",
+  tn: "Tswana",
+  tr: "Turkish",
+  tt: "Tatar",
+  ug: "Uyghur",
+  uk: "Ukrainian",
+  ur: "Urdu",
+  uz: "Uzbek",
+  vi: "Vietnamese",
+  wo: "Wolof",
+  yo: "Yoruba",
+  yue: "Cantonese",
+  zh: "Chinese",
+  zu: "Zulu",
+};
+
+function languagesFor(codes: readonly string[]): readonly DictationLanguage[] {
+  return codes
+    .map(code => ({ code, name: LANGUAGE_NAMES[code] ?? code }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+const ENGLISH_ONLY: DictationLanguage = { code: "en", name: "English" };
+
+/// Base languages advertised in `nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf` (`general.languages`).
+const NEMOTRON_LANGUAGES = languagesFor([
+  "ar", "bg", "cs", "da", "de", "en", "es", "et", "fi", "fr", "hi", "hr", "hu", "it",
+  "ja", "ko", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sv", "tr", "uk", "vi", "zh",
+]);
+
+/// ISO 639-1 languages supported by Mistral Voxtral Mini Transcribe Realtime.
+const MISTRAL_LANGUAGES = languagesFor([
+  "af", "ar", "bg", "bn", "ca", "cs", "da", "de", "el", "en", "es", "et", "fa", "fi",
+  "fr", "gu", "he", "hi", "hr", "hu", "id", "it", "ja", "kn", "ko", "lt", "lv", "ml",
+  "mr", "ms", "nl", "no", "pa", "pl", "pt", "ro", "ru", "sk", "sl", "sr", "sv", "sw",
+  "ta", "te", "th", "tr", "uk", "ur", "vi", "zh",
+]);
+
+/// ISO 639-1 and ISO 639-3 languages supported by ElevenLabs Scribe realtime models.
+const ELEVENLABS_LANGUAGES = languagesFor(Object.keys(LANGUAGE_NAMES));
+
+export function languageName(code: string): string {
+  const normalized = code.trim().toLowerCase();
+  const base = normalized.split("-", 1)[0] ?? normalized;
+  return LANGUAGE_NAMES[base === "nb" || base === "nn" ? "no" : base] ?? code;
+}
 
 type CloudDictationProvider = "elevenlabs" | "mistral";
 export type DictationProvider = "local" | CloudDictationProvider;
@@ -99,6 +247,48 @@ export function activeModel(model: string | null, keys: DictationKeys, localMode
 /// The provider a dictation would use now, or null when nothing fits.
 export function activeProvider(model: string | null, keys: DictationKeys, localModels: LocalModels = {}): DictationProvider | null {
   return activeModel(model, keys, localModels)?.provider ?? null;
+}
+
+/// The model whose language options should be shown in settings: the explicitly picked model
+/// (even before download or API key setup), else the model Automatic would use right now.
+function languageModel(model: string | null, keys: DictationKeys, localModels: LocalModels): DictationModel | null {
+  if (model !== null) {
+    const known = DICTATION_MODELS.find(item => item.id === model);
+    if (known) return known;
+    const provider = providerOf(model);
+    if (!provider) return null;
+    return {
+      id: model,
+      provider,
+      name: model.includes(":") ? model.split(":", 2)[1]! : model,
+      meta: PROVIDER_NAMES[provider],
+      label: `${PROVIDER_NAMES[provider]} · ${model}`,
+    };
+  }
+  return activeModel(null, keys, localModels);
+}
+
+/// Languages the selected or active dictation model supports.
+export function dictationLanguages(model: string | null, keys: DictationKeys, localModels: LocalModels = {}): DictationLanguageSupport {
+  const target = languageModel(model, keys, localModels);
+  if (target?.id === "local:parakeet-unified") {
+    return { fixed: ENGLISH_ONLY, options: [ENGLISH_ONLY], modelName: target.name };
+  }
+  if (target?.id === "local:nemotron-3.5-asr") {
+    return { fixed: null, options: NEMOTRON_LANGUAGES, modelName: target.name };
+  }
+  if (target?.provider === "mistral") {
+    return { fixed: null, options: MISTRAL_LANGUAGES, modelName: target.name };
+  }
+  return { fixed: null, options: ELEVENLABS_LANGUAGES, modelName: target?.name ?? null };
+}
+
+/// Subtitle for the dictation language row in Voice settings.
+export function dictationLanguageNote(language: string | null, support: DictationLanguageSupport): string {
+  if (support.fixed) return `${support.modelName ?? "This model"} supports ${support.fixed.name} only`;
+  if (language === null) return "Pin one language or detect automatically";
+  if (support.options.some(option => option.code === language)) return "Only uses this language during dictation";
+  return `${languageName(language)} is not supported by ${support.modelName ?? "this model"} · detecting automatically`;
 }
 
 /// Live availability of the desktop's default audio input device.
@@ -217,7 +407,9 @@ export function parseSettings(value: unknown): DictationSettings {
   const raw = "model" in value && typeof value.model === "string" ? value.model.trim() : "";
   const model = !raw || raw.startsWith("openrouter:") ? null : raw;
   const shortcut = !("shortcut" in value) || typeof value.shortcut !== "boolean" ? true : value.shortcut;
-  return { enabled: value.enabled, model, shortcut };
+  const rawLang = "language" in value && typeof value.language === "string" ? value.language.trim().toLowerCase() : "";
+  const language = rawLang || null;
+  return { enabled: value.enabled, model, shortcut, language };
 }
 
 /// The live dictation keys among `list_credentials`' rows.
@@ -348,6 +540,7 @@ export function createDictationSettings(call: Call, makeChannel: () => DownloadC
     setEnabled(enabled: boolean) { const saved = state.getState().saved; if (saved) void save({ ...saved, enabled }); },
     setModel(model: string | null) { const saved = state.getState().saved; if (saved) void save({ ...saved, model }); },
     setShortcut(shortcut: boolean) { const saved = state.getState().saved; if (saved) void save({ ...saved, shortcut }); },
+    setLanguage(language: string | null) { const saved = state.getState().saved; if (saved) void save({ ...saved, language }); },
     async downloadModel(model: string): Promise<void> {
       const current = localModelStatus(model, state.getState().localModels);
       if (!current || current.installed || current.downloading) return;

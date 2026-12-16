@@ -107,16 +107,31 @@ test("voice dictation turns on, lists only live models and points to the key in 
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await expect(page.locator("#dictationModel")).toHaveCount(0);
   await toggle.click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_settings_save" && JSON.stringify(call.args.settings) === JSON.stringify({ enabled: true, model: null, shortcut: true })))).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_settings_save" && JSON.stringify(call.args.settings) === JSON.stringify({ enabled: true, model: null, shortcut: true, language: null })))).toBe(true);
   await expect(settings.getByText("Live via Mistral · mic button or hold Option in composers")).toBeVisible();
+  const langPicker = settings.getByRole("button", { name: /Dictation language/ });
+  await expect(langPicker).toContainText("Automatic");
+  await langPicker.click();
+  const langMenu = page.getByRole("menu", { name: "Dictation language" });
+  await expect(langMenu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(langMenu).toHaveCount(0);
+  await expect(settings).toBeVisible();
+  await langPicker.click();
+  await page.getByRole("menuitemradio", { name: /^English/ }).click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_settings_save" && JSON.stringify(call.args.settings) === JSON.stringify({ enabled: true, model: null, shortcut: true, language: "en" })))).toBe(true);
+  await expect(settings.getByText("Only uses this language during dictation")).toBeVisible();
+  await langPicker.click();
+  await page.getByRole("menuitemradio", { name: /^Automatic/ }).click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_settings_save" && JSON.stringify(call.args.settings) === JSON.stringify({ enabled: true, model: null, shortcut: true, language: null })))).toBe(true);
   const shortcutToggle = settings.getByRole("switch", { name: "Hold Option to dictate" });
   await expect(shortcutToggle).toHaveAttribute("aria-checked", "true");
   await shortcutToggle.click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_settings_save" && JSON.stringify(call.args.settings) === JSON.stringify({ enabled: true, model: null, shortcut: false })))).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_settings_save" && JSON.stringify(call.args.settings) === JSON.stringify({ enabled: true, model: null, shortcut: false, language: null })))).toBe(true);
   await expect(settings.getByText("Live via Mistral · mic button in composers")).toBeVisible();
   await expect(settings.getByText("Only the mic button in composers starts dictation")).toBeVisible();
   await shortcutToggle.click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_settings_save" && JSON.stringify(call.args.settings) === JSON.stringify({ enabled: true, model: null, shortcut: true })))).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_settings_save" && JSON.stringify(call.args.settings) === JSON.stringify({ enabled: true, model: null, shortcut: true, language: null })))).toBe(true);
   const chip = settings.locator(".dgchip", { hasText: "Mistral key …9c12" });
   await expect(chip).toBeVisible();
   const triggerBox = await page.locator("#dictationModel").boundingBox();
@@ -137,7 +152,7 @@ test("voice dictation turns on, lists only live models and points to the key in 
 
   await page.locator("#dictationModel").click();
   await page.getByRole("menuitemradio", { name: /Scribe v3 Live/ }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_settings_save" && JSON.stringify(call.args.settings) === JSON.stringify({ enabled: true, model: "elevenlabs:scribe_v3_live", shortcut: true })))).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_settings_save" && JSON.stringify(call.args.settings) === JSON.stringify({ enabled: true, model: "elevenlabs:scribe_v3_live", shortcut: true, language: null })))).toBe(true);
   const scribeBox = await page.locator("#dictationModel").boundingBox();
   expect(scribeBox && scribeBox.height <= 28).toBe(true);
   await expect(settings.getByText("Add your ElevenLabs API key in Credentials to start dictating")).toBeVisible();
@@ -161,6 +176,10 @@ test("local dictation models download on demand and are ready immediately when a
   const download = settings.getByRole("button", { name: "Download (731 MB)" });
   await expect(download).toBeVisible();
   await expect(settings.getByRole("button", { name: "Add API key…" })).toHaveCount(0);
+  const langPicker = settings.getByRole("button", { name: /Dictation language/ });
+  await expect(langPicker).toBeDisabled();
+  await expect(langPicker).toContainText("English");
+  await expect(settings.getByText("Parakeet Unified supports English only")).toBeVisible();
 
   await download.click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_model_download" && call.args.model === "local:parakeet-unified"))).toBe(true);
@@ -185,4 +204,6 @@ test("local dictation models download on demand and are ready immediately when a
   await page.getByRole("menuitemradio", { name: /Nemotron 3\.5/ }).click();
   await expect(settings.getByText("On device · 751 MB")).toBeVisible();
   await expect(settings.getByRole("button", { name: /Download/ })).toHaveCount(0);
+  await expect(langPicker).toBeEnabled();
+  await expect(langPicker).toContainText("Automatic");
 });

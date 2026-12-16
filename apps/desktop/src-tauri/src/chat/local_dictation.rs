@@ -695,6 +695,7 @@ pub(crate) async fn run_local(
     local: Arc<LocalDictation>,
     model_id: LocalModelId,
     model_path: PathBuf,
+    language: Option<String>,
     mut audio: mpsc::Receiver<AudioCommand>,
     stats: &mut AudioStats,
     emit: &mut (impl FnMut(DictationEvent) + Send),
@@ -707,6 +708,7 @@ pub(crate) async fn run_local(
             &worker_local,
             model_id,
             &model_path,
+            language.as_deref(),
             &mut audio,
             &mut worker_stats,
             |event| {
@@ -730,10 +732,55 @@ pub(crate) async fn run_local(
     outcome
 }
 
+/// Resolves a saved language code against a local model's advertised GGUF locales.
+/// Single-language models always use their fixed language; unsupported codes fall back
+/// to automatic detection so switching models never breaks dictation.
+pub(crate) fn resolve_local_language(
+    model_id: LocalModelId,
+    requested: Option<&str>,
+    supported: &[String],
+) -> Option<String> {
+    if let Some(fixed) = model_id.language() {
+        return Some(fixed.to_owned());
+    }
+
+    let requested = requested.map(str::trim).filter(|code| !code.is_empty())?;
+    if supported.is_empty() {
+        return Some(requested.to_owned());
+    }
+
+    if let Some(exact) = supported
+        .iter()
+        .find(|locale| locale.eq_ignore_ascii_case(requested))
+    {
+        return Some(exact.clone());
+    }
+
+    let base = requested.split('-').next().unwrap_or(requested);
+    let alias = if base.eq_ignore_ascii_case("no") {
+        "nb"
+    } else {
+        base
+    };
+    if let Some(matched) = supported.iter().find(|locale| {
+        let locale_base = locale.split('-').next().unwrap_or(locale);
+        locale_base.eq_ignore_ascii_case(base) || locale_base.eq_ignore_ascii_case(alias)
+    }) {
+        return Some(matched.clone());
+    }
+
+    log::warn!(
+        "dictation language={requested} is not supported by {}; falling back to automatic",
+        model_id.display_name(),
+    );
+    None
+}
+
 fn stream_blocking(
     local: &LocalDictation,
     model_id: LocalModelId,
     model_path: &Path,
+    language: Option<&str>,
     audio: &mut mpsc::Receiver<AudioCommand>,
     stats: &mut AudioStats,
     mut emit: impl FnMut(DictationEvent),
@@ -742,22 +789,28 @@ fn stream_blocking(
         Ok(loaded) => loaded,
         Err(error) => return (Err(error), None),
     };
-    let outcome = stream_with_model(model, model_id, audio, stats, &mut emit);
+    let outcome = stream_with_model(model, model_id, language, audio, stats, &mut emit);
     (outcome, Some(generation))
 }
 
 fn stream_with_model(
     model: transcribe_cpp::Model,
     model_id: LocalModelId,
+    language: Option<&str>,
     audio: &mut mpsc::Receiver<AudioCommand>,
     stats: &mut AudioStats,
     emit: &mut impl FnMut(DictationEvent),
 ) -> std::result::Result<bool, String> {
+    let supported = model
+        .capabilities()
+        .map(|caps| caps.languages)
+        .unwrap_or_default();
+    let resolved_language = resolve_local_language(model_id, language, &supported);
     let mut session = model
         .session()
         .map_err(|e| format!("Could not start {}: {e}", model_id.display_name()))?;
     let run_options = transcribe_cpp::RunOptions {
-        language: model_id.language().map(str::to_owned),
+        language: resolved_language,
         ..Default::default()
     };
     let mut stream = session

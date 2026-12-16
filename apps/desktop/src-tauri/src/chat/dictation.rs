@@ -154,10 +154,15 @@ pub async fn dictation_start(
     on_event: Channel<DictationEvent>,
 ) -> Result<Uuid> {
     let desk = desk(&fleet).await?;
+    let settings = desk.dictation();
     let chosen = model
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty())
-        .or_else(|| desk.dictation().model);
+        .or(settings.model);
+    let language = settings
+        .language
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
     let paths = ModelPaths::from_app(window.app_handle())?;
     let installed_paths: HashMap<LocalModelId, PathBuf> = tokio::task::spawn_blocking(move || {
         LocalModelId::ALL
@@ -185,7 +190,7 @@ pub async fn dictation_start(
     let label = window.label().to_owned();
     let app = window.app_handle().clone();
     let local_state = Arc::clone(&local);
-    log::info!("dictation started id={id} window={label} target={target}");
+    log::info!("dictation started id={id} window={label} target={target} language={language:?}");
 
     dictations.start(id, label, audio_tx, || {
         let billed = matches!(target, Target::ElevenLabs { .. });
@@ -200,6 +205,7 @@ pub async fn dictation_start(
                 id,
                 target,
                 credential,
+                language,
                 local_state,
                 audio_rx,
                 move |event| {
@@ -398,6 +404,7 @@ pub(crate) async fn run_dictation(
     id: Uuid,
     target: Target,
     credential: Credential,
+    language: Option<String>,
     local: Arc<LocalDictation>,
     audio: mpsc::Receiver<AudioCommand>,
     mut emit: impl FnMut(DictationEvent) + Send,
@@ -422,12 +429,13 @@ pub(crate) async fn run_dictation(
 
     let outcome = match (target, credential) {
         (Target::Local { model }, Credential::Local(path)) => {
-            run_local(local, model, path, audio, &mut stats, &mut notify).await
+            run_local(local, model, path, language, audio, &mut stats, &mut notify).await
         }
         (Target::ElevenLabs { model }, Credential::ApiKey(secret)) => {
             run_elevenlabs(
                 &urls.elevenlabs,
                 model,
+                language,
                 secret,
                 audio,
                 &mut stats,
@@ -436,7 +444,16 @@ pub(crate) async fn run_dictation(
             .await
         }
         (Target::Mistral { model }, Credential::ApiKey(secret)) => {
-            run_mistral(&urls.mistral, model, secret, audio, &mut stats, &mut notify).await
+            run_mistral(
+                &urls.mistral,
+                model,
+                language,
+                secret,
+                audio,
+                &mut stats,
+                &mut notify,
+            )
+            .await
         }
         _ => Err("Mismatched dictation credential.".into()),
     };
@@ -543,9 +560,37 @@ macro_rules! drive_realtime {
     }};
 }
 
+pub(crate) fn elevenlabs_language(requested: Option<&str>) -> Option<String> {
+    let code = requested.map(str::trim).filter(|code| !code.is_empty())?;
+    let base = code.split('-').next().unwrap_or(code).to_ascii_lowercase();
+    match base.as_str() {
+        "nb" | "nn" => Some("no".to_owned()),
+        _ if (2..=3).contains(&base.len()) && base.bytes().all(|b| b.is_ascii_alphabetic()) => {
+            Some(base)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn mistral_language(requested: Option<&str>) -> Option<String> {
+    let code = requested.map(str::trim).filter(|code| !code.is_empty())?;
+    let base = code.split('-').next().unwrap_or(code).to_ascii_lowercase();
+    match base.as_str() {
+        "nb" | "nn" => Some("no".to_owned()),
+        _ if base.len() == 2 && base.bytes().all(|b| b.is_ascii_alphabetic()) => Some(base),
+        _ => {
+            log::warn!(
+                "dictation language={code} is not an ISO 639-1 code for Mistral; falling back to automatic"
+            );
+            None
+        }
+    }
+}
+
 async fn run_elevenlabs(
     base: &Url,
     model: String,
+    language: Option<String>,
     secret: SecretString,
     mut audio: mpsc::Receiver<AudioCommand>,
     stats: &mut AudioStats,
@@ -554,8 +599,11 @@ async fn run_elevenlabs(
     let provider = ElevenLabsProvider::new(secret)
         .map_err(|e| format!("{e:#}"))?
         .with_base_url(base.clone());
-    let request = elevenlabs::RealtimeTranscriptionRequest::new(model)
+    let mut request = elevenlabs::RealtimeTranscriptionRequest::new(model)
         .with_commit_strategy(elevenlabs::CommitStrategy::Vad);
+    if let Some(code) = elevenlabs_language(language.as_deref()) {
+        request = request.with_language_code(code);
+    }
     let session = timeout(HANDSHAKE_TIMEOUT, provider.realtime_transcription(request))
         .await
         .map_err(|_| "Timed out waiting for ElevenLabs.".to_owned())?
@@ -587,6 +635,7 @@ fn apply_elevenlabs(
 async fn run_mistral(
     base: &Url,
     model: String,
+    language: Option<String>,
     secret: SecretString,
     mut audio: mpsc::Receiver<AudioCommand>,
     stats: &mut AudioStats,
@@ -595,7 +644,10 @@ async fn run_mistral(
     let provider = MistralProvider::new(secret)
         .with_base_url(base.as_str())
         .map_err(|e| format!("{e:#}"))?;
-    let request = mistral::RealtimeTranscriptionRequest::new(model);
+    let mut request = mistral::RealtimeTranscriptionRequest::new(model);
+    if let Some(code) = mistral_language(language.as_deref()) {
+        request = request.with_language(code);
+    }
     let session = timeout(HANDSHAKE_TIMEOUT, provider.realtime_transcription(request))
         .await
         .map_err(|_| "Timed out waiting for Mistral.".to_owned())?

@@ -144,6 +144,11 @@ fn other_sections_take_their_keys() {
         Ok(Changed::Dictation)
     );
     assert_eq!(
+        set(&mut settings, "dictation.language", json!("en")),
+        Ok(Changed::Dictation)
+    );
+    assert!(set(&mut settings, "dictation.language", json!("not a lang")).is_err());
+    assert_eq!(
         set(&mut settings, "voice.provider", json!("gemini")),
         Ok(Changed::Voice)
     );
@@ -170,6 +175,8 @@ fn other_sections_take_their_keys() {
     );
     assert_eq!(Settings::default().get()["dictation.shortcut"], json!(true));
     assert_eq!(got["dictation.shortcut"], json!(false));
+    assert_eq!(Settings::default().get()["dictation.language"], json!(null));
+    assert_eq!(got["dictation.language"], json!("en"));
     assert_eq!(got["voice.provider"], json!("gemini"));
     assert_eq!(got["instructions"], json!("Be brief."));
 }

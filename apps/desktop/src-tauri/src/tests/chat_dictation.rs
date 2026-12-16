@@ -1,7 +1,7 @@
 use super::*;
 use crate::chat::local_dictation::{
     AudioStats, LocalModelId, ModelPaths, installed_model_path, next_audio, pcm16_to_f32,
-    split_stream_words,
+    resolve_local_language, split_stream_words,
 };
 use futures::SinkExt as _;
 use hyper::{Request, body::Incoming as IncomingBody, server::conn::http1, service::service_fn};
@@ -160,6 +160,13 @@ async fn elevenlabs_realtime_streams_partial_and_committed_transcripts() {
         let (stream, _) = listener.accept().await.unwrap();
         let service = service_fn(|mut req: Request<IncomingBody>| async move {
             assert_eq!(req.uri().path(), "/v1/speech-to-text/realtime");
+            assert!(
+                req.uri()
+                    .query()
+                    .is_some_and(|query| query.split('&').any(|pair| pair == "language_code=en")),
+                "pinned language is passed to ElevenLabs realtime query: {:?}",
+                req.uri().query()
+            );
             assert_eq!(
                 req.headers()
                     .get("xi-api-key")
@@ -222,6 +229,7 @@ async fn elevenlabs_realtime_streams_partial_and_committed_transcripts() {
             model: "scribe_v3_live".into(),
         },
         Credential::ApiKey(SecretString::from("el-secret")),
+        Some("en".into()),
         Arc::default(),
         rx,
         |event| events.push(event),
@@ -293,6 +301,7 @@ async fn pure_zero_pcm_reports_muted_or_unavailable_microphone_instead_of_nothin
             model: "scribe_v3_live".into(),
         },
         Credential::ApiKey(SecretString::from("el-secret")),
+        None,
         Arc::default(),
         rx,
         |event| events.push(event),
@@ -306,6 +315,128 @@ async fn pure_zero_pcm_reports_muted_or_unavailable_microphone_instead_of_nothin
         events.last(),
         Some(&DictationEvent::Error {
             message: "Microphone is muted or unavailable.".into(),
+        })
+    );
+}
+
+#[test]
+fn language_resolution_matches_model_capabilities_and_falls_back_safely() {
+    let nemotron_locales: Vec<String> = [
+        "en-US", "en-GB", "es-US", "ja-JP", "zh-CN", "vi-VN", "nb-NO",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+
+    // English-only Parakeet Unified always uses "en" regardless of saved preference.
+    assert_eq!(
+        resolve_local_language(LocalModelId::ParakeetUnified, Some("es"), &[]),
+        Some("en".into())
+    );
+    // Nemotron resolves ISO 639-1 codes to exact GGUF locales, including ja/zh/vi/no.
+    assert_eq!(
+        resolve_local_language(LocalModelId::Nemotron35Asr, None, &nemotron_locales),
+        None
+    );
+    assert_eq!(
+        resolve_local_language(LocalModelId::Nemotron35Asr, Some("en"), &nemotron_locales),
+        Some("en-US".into())
+    );
+    assert_eq!(
+        resolve_local_language(LocalModelId::Nemotron35Asr, Some("ja"), &nemotron_locales),
+        Some("ja-JP".into())
+    );
+    assert_eq!(
+        resolve_local_language(LocalModelId::Nemotron35Asr, Some("zh"), &nemotron_locales),
+        Some("zh-CN".into())
+    );
+    assert_eq!(
+        resolve_local_language(LocalModelId::Nemotron35Asr, Some("vi"), &nemotron_locales),
+        Some("vi-VN".into())
+    );
+    assert_eq!(
+        resolve_local_language(LocalModelId::Nemotron35Asr, Some("no"), &nemotron_locales),
+        Some("nb-NO".into())
+    );
+    assert_eq!(
+        resolve_local_language(LocalModelId::Nemotron35Asr, Some("cy"), &nemotron_locales),
+        None
+    );
+
+    // Cloud language normalization.
+    assert_eq!(elevenlabs_language(Some("en-US")), Some("en".into()));
+    assert_eq!(elevenlabs_language(Some("nb")), Some("no".into()));
+    assert_eq!(elevenlabs_language(Some("yue")), Some("yue".into()));
+    assert_eq!(mistral_language(Some("fr-CA")), Some("fr".into()));
+    assert_eq!(mistral_language(Some("nb")), Some("no".into()));
+    assert_eq!(mistral_language(Some("yue")), None);
+}
+
+#[tokio::test]
+async fn mistral_realtime_sends_pinned_language_in_session_update() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let service = service_fn(|mut req: Request<IncomingBody>| async move {
+            let (response, upgrade): (_, UpgradeFut) = WebSocket::upgrade(&mut req).unwrap();
+            tokio::spawn(async move {
+                let mut ws = upgrade.await.unwrap();
+                ws.send(Frame::text(
+                    r#"{"type":"session.created","session":{"request_id":"req-1","model":"voxtral-mini-transcribe-realtime-3-0","audio_format":{"encoding":"pcm_s16le","sample_rate":16000}}}"#,
+                ))
+                .await
+                .unwrap();
+                let update = ws.next_frame().await.unwrap();
+                let body: Value = serde_json::from_str(update.as_str()).unwrap();
+                assert_eq!(body["type"], "session.update");
+                assert_eq!(body["session"]["language"], "en");
+
+                let _audio = ws.next_frame().await.unwrap();
+                let _flush = ws.next_frame().await.unwrap();
+                let _end = ws.next_frame().await.unwrap();
+                ws.send(Frame::text(
+                    r#"{"type":"transcription.done","model":"voxtral-mini-transcribe-realtime-3-0","text":"Hello","usage":{},"language":"en"}"#,
+                ))
+                .await
+                .unwrap();
+            });
+            Ok::<_, Infallible>(response)
+        });
+        let _ = http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), service)
+            .with_upgrades()
+            .await;
+    });
+
+    let base = Url::parse(&format!("http://{addr}/")).unwrap();
+    let (tx, rx) = mpsc::channel(8);
+    tx.send(AudioCommand::Append(Bytes::from_static(&[1, 0, 2, 0])))
+        .await
+        .unwrap();
+    tx.send(AudioCommand::Stop).await.unwrap();
+
+    let mut events = Vec::new();
+    run_dictation(
+        Uuid::new_v4(),
+        Target::Mistral {
+            model: "voxtral-mini-transcribe-realtime-3-0".into(),
+        },
+        Credential::ApiKey(SecretString::from("ms-secret")),
+        Some("en".into()),
+        Arc::default(),
+        rx,
+        |event| events.push(event),
+        urls_for(&base),
+        Arc::default(),
+    )
+    .await;
+
+    server.await.unwrap();
+    assert_eq!(
+        events.last(),
+        Some(&DictationEvent::Done {
+            nothing_heard: false
         })
     );
 }

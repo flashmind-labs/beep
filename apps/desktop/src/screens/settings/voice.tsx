@@ -17,6 +17,8 @@ import { dictationSettings, ensureMicWatch } from "../../parts/session/dictation
 import {
   activeModel,
   DICTATION_MODELS,
+  dictationLanguageNote,
+  dictationLanguages,
   dictationNote,
   localModelStatus,
   PROVIDER_NAMES,
@@ -154,12 +156,29 @@ function DictationPreference({ credentials }: { credentials(): void }) {
   const shortcutNote = saved.shortcut
     ? `Hold ${holdKey} in a composer to dictate while held, or click the mic button`
     : "Only the mic button in composers starts dictation";
+  const langSupport = dictationLanguages(saved.model, state.keys, state.localModels);
+  const langSupported = saved.language === null || langSupport.options.some(option => option.code === saved.language);
+  const langOptions = langSupport.fixed
+    ? [{ id: langSupport.fixed.code, label: langSupport.fixed.name, tag: langSupport.fixed.code }]
+    : [
+        { id: "auto", label: "Automatic", tag: "Auto" },
+        ...langSupport.options.map(option => ({ id: option.code, label: option.name, tag: option.code })),
+      ];
+  const langValue = langSupport.fixed
+    ? langSupport.fixed.code
+    : saved.language !== null && langSupported
+      ? saved.language
+      : "auto";
   const controls = saved.enabled && <span className="dict-sub">
     <DictationModelPicker model={saved.model} keys={state.keys} localModels={state.localModels} disabled={state.busy} onChange={next => dictationSettings.setModel(next)} />
     {renderActions()}
   </span>;
   return <>
     <SettingRow id="dictationSetting" title={title} note={dictationNote(saved, state.keys, state.localModels, state.micStatus)} extra={<>{controls}{state.error && <span className="derr" role="alert">{state.error}</span>}</>}><Switch label={title} on={saved.enabled} disabled={state.busy} flip={() => dictationSettings.setEnabled(!saved.enabled)} /></SettingRow>
+    {saved.enabled && <SettingRow id="dictationLanguageSetting" title="Language" note={dictationLanguageNote(saved.language, langSupport)}>
+      <Picker label="Dictation language" field disabled={state.busy || langSupport.fixed !== null} value={langValue} options={langOptions}
+        onChange={id => dictationSettings.setLanguage(id === "auto" ? null : id)} />
+    </SettingRow>}
     {saved.enabled && <SettingRow id="dictationShortcutSetting" title={shortcutTitle} note={shortcutNote}><Switch id="dictationShortcut" label={shortcutTitle} on={saved.shortcut} disabled={state.busy} flip={() => dictationSettings.setShortcut(!saved.shortcut)} /></SettingRow>}
   </>;
 }
