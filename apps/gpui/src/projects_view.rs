@@ -926,23 +926,27 @@ fn render_projects_index_haze_backdrop(palette: &BeepPalette) -> AnyElement {
         .top_0()
         .left_0()
         .right_0()
-        .h(px(PROJECTS_INDEX_HAZE_HEIGHT_PX));
+        .h(px(PROJECTS_INDEX_HAZE_HEIGHT_PX))
+        .overflow_hidden();
 
     if let Some(image) = painted_art::haze_art_image(palette.dark) {
-        layer =
-            layer
-                .child(img(image).size_full().object_fit(ObjectFit::Fill).opacity(
-                    if palette.dark {
+        layer = layer
+            .child(
+                img(image)
+                    .w_full()
+                    .h(px(PROJECTS_INDEX_HAZE_HEIGHT_PX))
+                    .object_fit(ObjectFit::Cover)
+                    .opacity(if palette.dark {
                         PROJECTS_INDEX_HAZE_OPACITY_DARK
                     } else {
                         PROJECTS_INDEX_HAZE_OPACITY_LIGHT
-                    },
-                ))
-                .child(div().absolute().inset_0().bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(palette.bg_base.opacity(0.0), 0.0),
-                    linear_color_stop(palette.bg_base, 1.0),
-                )));
+                    }),
+            )
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.0,
+                linear_color_stop(palette.bg_base.opacity(0.0), 0.0),
+                linear_color_stop(palette.bg_base, 1.0),
+            )));
     }
 
     layer.into_any_element()
