@@ -81,10 +81,15 @@ export function ambient(fn: () => unknown, ms: number, when: () => boolean = () 
   const shown = () => pageShown() && when();
   const go = () => {
     if (timer !== null) { clearTimeout(timer); timer = null; }
+    if (!shown()) return;
     dirty = false;
     try { void Promise.resolve(fn()).catch(error => console.warn("ambient:", error)); } catch (error) { console.warn("ambient:", error); }
   };
-  const resume = () => { if (dirty && timer === null && shown()) timer = setTimeout(go, 0); };
+  const resume = () => {
+    if (!dirty) return;
+    if (shown()) timer ??= setTimeout(go, 0);
+    else if (timer !== null) { clearTimeout(timer); timer = null; }
+  };
   ambients.add(resume);
   told.push(resume);
 

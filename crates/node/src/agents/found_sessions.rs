@@ -391,7 +391,7 @@ impl Listings {
         let limit = clamp_limit(limit, 1, MAX_IN_FOLDERS);
         let stores = self.stores().clone();
         let only = session.clone();
-        let mut sessions = spawn_blocking(move || {
+        let (mut sessions, files) = spawn_blocking(move || {
             let now = SystemTime::now();
             let seen: Vec<_> = match session.as_ref() {
                 Some(id) => stores.seen(Some(agent), id).into_iter().collect(),
@@ -402,12 +402,28 @@ impl Listings {
                     seen
                 }
             };
-            seen.into_iter()
-                .map(|seen| stores.describe(seen, now))
-                .collect::<Vec<_>>()
+            // Keep the paths from this listing. Resolving each id again walks the
+            // entire store once per row.
+            let mut files = HashMap::new();
+            let sessions = seen
+                .into_iter()
+                .map(|seen| {
+                    let file = seen.file.clone();
+                    let session = stores.describe(seen, now);
+                    if session.pid.is_none()
+                        && !session.id.as_ref().starts_with("subagent:")
+                        && let Some(file) = file
+                    {
+                        files.insert(file, session.id.clone());
+                    }
+                    session
+                })
+                .collect::<Vec<_>>();
+
+            (sessions, files)
         })
         .await?;
-        let held = self.occupancy.held(agent, &sessions).await;
+        let held = self.occupancy.held_files(files).await;
 
         for found in &mut sessions {
             // A native thread shares its parent's process. Its own turn events,

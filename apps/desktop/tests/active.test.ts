@@ -95,6 +95,32 @@ test("ambient runs once per wait, runs at once when urgent, and waits while hidd
   assert.equal(runs, 4, "a hidden window catches up when it shows");
 });
 
+test("queued ambient work waits if its window or view disappears before the deadline", async t => {
+  const { ambient, shownChanged } = await import("../src/ui/active.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  native.get("center-shown")!();
+  let showing = true, runs = 0;
+  const run = ambient(() => { runs++; }, 1000, () => showing);
+
+  run();
+  native.get("center-hidden")!();
+  t.mock.timers.tick(1000);
+  assert.equal(runs, 0);
+  native.get("center-shown")!();
+  t.mock.timers.tick(0);
+  assert.equal(runs, 1);
+
+  run();
+  showing = false;
+  shownChanged();
+  t.mock.timers.tick(1000);
+  assert.equal(runs, 1);
+  showing = true;
+  shownChanged();
+  t.mock.timers.tick(0);
+  assert.equal(runs, 2);
+});
+
 test("focus and blur update windowFocused and notify listeners", () => {
   const seen: boolean[] = [];
   const off = onFocusChange(on => seen.push(on));

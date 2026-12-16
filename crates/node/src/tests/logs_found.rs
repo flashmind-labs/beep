@@ -1,4 +1,4 @@
-use super::common::{MAX_FILES, prompt_title};
+use super::common::{MAX_FILES, newest_files, prompt_title};
 use super::*;
 
 fn seen(agent: Agent, id: &str, cwd: &Path, at: u64) -> Seen {

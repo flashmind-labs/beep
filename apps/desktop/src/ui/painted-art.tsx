@@ -72,7 +72,7 @@ export function ProjectArt({ project }: { project: string }) {
     const still = reducedMotion();
     const glView = initHorizonGl(target);
     const fallback = glView ? null : target.getContext("2d");
-    const loop = sceneLoop(target, false, now => {
+    const loop = sceneLoop(target, now => {
       if (!art) return "rest";
       if (!glView) {
         fallback?.putImageData(art, 0, 0);
@@ -92,7 +92,7 @@ export function ProjectArt({ project }: { project: string }) {
     void loadRail(scene).then(loaded => {
       if (gone || !loaded) return;
       art = loaded;
-      loop.wake();
+      loop.restart();
     });
 
     return () => {
@@ -119,7 +119,7 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
     const still = reducedMotion();
     const glView = initHorizonGl(target);
     const fallback = glView ? null : target.getContext("2d");
-    const loop = sceneLoop(target, !still && glView !== null, now => {
+    const loop = sceneLoop(target, now => {
       if (!art) return "rest";
       if (!glView) {
         fallback?.putImageData(art.base, 0, 0);
@@ -148,7 +148,7 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
     void loadHorizon(scene).then(loaded => {
       if (gone || !loaded) return;
       art = loaded;
-      loop.wake();
+      loop.restart();
     });
 
     return () => {
@@ -180,7 +180,7 @@ function PaintedArt({ scene }: { scene: Scene }) {
     const alive = !still && scene !== "haze";
     const glView = alive ? initGl(target) : null;
     const stage = glView ? document.createElement("canvas") : target;
-    const loop = sceneLoop(target, alive, now => {
+    const loop = sceneLoop(target, now => {
       if (!picture) return "rest";
       if (!began.has(scene)) began.set(scene, now);
       const done = still ? 1 : Math.min(1, (now - (began.get(scene) ?? now)) / PLAY_MS[scene]);
@@ -249,60 +249,53 @@ type Next = "paint" | "meteor" | "beat" | "rest";
 /// Runs a scene's frames on its canvas. It paints while the page shows it. A living scene beats on
 /// a timer, so the page wakes once a beat instead of on every display frame, and only while it is
 /// on screen in a focused window.
-function sceneLoop(target: HTMLCanvasElement, alive: boolean, step: (now: number) => Next) {
-  let frame = 0, timer = 0, seen = false, focused = windowFocused(), living = false;
-  const concealed = () => !pageShown() || !!target.closest("[inert], [hidden]");
-  const mayBeat = () => seen && focused && !concealed();
+function sceneLoop(target: HTMLCanvasElement, step: (now: number) => Next) {
+  let frame = 0, timer = 0, seen = false, pending = false;
+  const canDraw = () => pending && seen && windowFocused() && pageShown() && !target.closest("[inert], [hidden]");
   const stop = () => {
     if (frame) { cancelAnimationFrame(frame); frame = 0; }
     if (timer) { window.clearTimeout(timer); timer = 0; }
   };
   const run = (now: number) => {
     frame = 0;
-    if (!focused || (living && !mayBeat())) return;
+    if (!canDraw()) return;
     const next = step(now);
-    living = next === "beat" || next === "meteor";
+    pending = next !== "rest";
 
-    if (next === "paint" && focused && !concealed()) frame = requestAnimationFrame(run);
-    else if (living && mayBeat()) timer = window.setTimeout(wake, next === "meteor" ? METEOR_FRAME_MS : BEAT_MS);
+    if (next === "paint") frame = requestAnimationFrame(run);
+    else if (pending) timer = window.setTimeout(() => {
+      timer = 0;
+      sync();
+    }, next === "meteor" ? METEOR_FRAME_MS : BEAT_MS);
   };
-  function wake() {
-    window.clearTimeout(timer);
-    timer = 0;
-    if (!frame && focused && (living ? mayBeat() : !concealed())) frame = requestAnimationFrame(run);
+  function sync() {
+    if (!canDraw()) stop();
+    else if (!frame && !timer) frame = requestAnimationFrame(run);
   }
-  const rest = () => { if (living) stop(); };
 
-  // A canvas that only touches the edge of its scroller is reported as crossing it with no area:
-  // the second threshold tells that apart from one that comes into view.
-  const watch = alive && typeof IntersectionObserver !== "undefined" ? new IntersectionObserver(entries => {
+  // A canvas touching the scroller's edge can intersect with zero area.
+  const watch = typeof IntersectionObserver !== "undefined" ? new IntersectionObserver(entries => {
     seen = entries[entries.length - 1].intersectionRatio > 0;
-    if (seen) wake();
-    else rest();
+    sync();
   }, { threshold: [0, 0.001] }) : null;
   seen = watch === null;
-  const unwatchFocus = onFocusChange(on => { focused = on; if (on) wake(); else stop(); });
-  const unwatchShown = onShownChange(shown => { if (shown) wake(); else stop(); });
-  // Rail and sidebar hide via `inert` / `visibility: hidden` without unmounting; pause while concealed.
-  const parent = target.parentElement;
-  const attrs = alive && typeof MutationObserver !== "undefined" ? new MutationObserver(() => {
-    if (mayBeat()) wake();
-    else rest();
-  }) : null;
-  if (parent) attrs?.observe(parent, { attributes: true, attributeFilter: ["inert", "hidden"] });
-  if (alive) {
-    watch?.observe(target);
+  watch?.observe(target);
+  const unwatchFocus = onFocusChange(sync);
+  const unwatchShown = onShownChange(sync);
+  // A rail can become inert without changing its size or intersection.
+  const attrs = typeof MutationObserver !== "undefined" ? new MutationObserver(sync) : null;
+  for (let parent = target.parentElement; parent; parent = parent.parentElement) {
+    attrs?.observe(parent, { attributes: true, attributeFilter: ["inert", "hidden"] });
   }
 
   return {
-    wake,
-    /// Paints again from the start of the loop, as when a resize drops the finished picture.
     restart() {
-      living = false;
+      pending = true;
       stop();
-      wake();
+      sync();
     },
     dispose() {
+      pending = false;
       watch?.disconnect();
       attrs?.disconnect();
       unwatchFocus();
