@@ -2,6 +2,12 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.13] - 2026-12-16
+
+### Added
+
+- Node: Replay saved project Git remote additions, moves, and removals when an offline machine reconnects (#1510).
+
 ## [0.9.12] - 2026-12-15
 
 ### Added

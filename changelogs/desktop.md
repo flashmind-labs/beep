@@ -7,6 +7,17 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.20] - 2026-12-16
+
+### Added
+
+- Desktop: Added a Git remotes sheet in the project menu (and an Add remote button on local-only projects) to connect local projects to a Git host, add remotes, move `origin` to another repository or host, optionally push the current branch, and remove remotes across machines (#1510).
+- Desktop: Added a dictation language selector in Settings > Voice to choose automatic detection or pin a supported spoken language for the active model.
+
+### Fixed
+
+- Desktop: Project manager sessions now appear on Home (Review, Lanes, and Done today) and in the Projects overview with a `manager` tag (#1515).
+
 ## [0.11.19] - 2026-12-15
 
 ### Added
