@@ -176,7 +176,7 @@ function DictationPreference({ credentials }: { credentials(): void }) {
   return <>
     <SettingRow id="dictationSetting" title={title} note={dictationNote(saved, state.keys, state.localModels, state.micStatus)} extra={<>{controls}{state.error && <span className="derr" role="alert">{state.error}</span>}</>}><Switch label={title} on={saved.enabled} disabled={state.busy} flip={() => dictationSettings.setEnabled(!saved.enabled)} /></SettingRow>
     {saved.enabled && <SettingRow id="dictationLanguageSetting" title="Language" note={dictationLanguageNote(saved.language, langSupport)}>
-      <Picker label="Dictation language" field disabled={state.busy || langSupport.fixed !== null} value={langValue} options={langOptions}
+      <Picker label="Dictation language" field placement="bottom end" disabled={state.busy || langSupport.fixed !== null} value={langValue} options={langOptions}
         onChange={id => dictationSettings.setLanguage(id === "auto" ? null : id)} />
     </SettingRow>}
     {saved.enabled && <SettingRow id="dictationShortcutSetting" title={shortcutTitle} note={shortcutNote}><Switch id="dictationShortcut" label={shortcutTitle} on={saved.shortcut} disabled={state.busy} flip={() => dictationSettings.setShortcut(!saved.shortcut)} /></SettingRow>}

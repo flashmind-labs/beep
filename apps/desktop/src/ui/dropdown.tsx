@@ -19,11 +19,12 @@ export interface DropdownProps<K extends string> {
   icon?: ReactNode;
   placeholder?: string;
   field?: boolean;
+  placement?: "bottom start" | "bottom end";
   disabled?: boolean;
   className?: string;
 }
 
-export function Dropdown<K extends string>({ label, options, value, onChange, icon = null, placeholder, field = false, disabled = false, className }: DropdownProps<K>) {
+export function Dropdown<K extends string>({ label, options, value, onChange, icon = null, placeholder, field = false, placement, disabled = false, className }: DropdownProps<K>) {
   const dialog = useDialogRef<HTMLDivElement>();
   const selected = options.find(option => option.id === value);
   const shown = selected?.label ?? placeholder ?? label;
@@ -43,7 +44,7 @@ export function Dropdown<K extends string>({ label, options, value, onChange, ic
 
   return <MenuTrigger>
     <Button className={`dropdown-trigger ${field ? "field" : "dbtn quiet small"}${className ? ` ${className}` : ""}`} isDisabled={disabled} aria-label={spoken(label, selected?.label)}>{icon}<span>{shown}</span><Icon name="caretDown"/></Button>
-    <Popover ref={dialog} className="dropdown-popover" placement={field ? "bottom start" : "bottom end"} offset={6}>
+    <Popover ref={dialog} className="dropdown-popover" placement={placement ?? (field ? "bottom start" : "bottom end")} offset={6}>
       <Menu className="dropdown-menu" aria-label={label} selectionMode="single" disallowEmptySelection selectedKeys={value === null ? [] : [value]} onAction={choose}>
         {sections.some(section => section.name)
           ? sections.map(section => <MenuSection key={section.name} className="dropdown-section"><Header className="dropdown-head">{section.name}</Header>{section.options.map(item)}</MenuSection>)
