@@ -47,7 +47,9 @@ use crate::pdf_view::PdfPreviewPane;
 use crate::platform::{
     Autostart, SavedWindowBounds, open_external, open_external_url, send_notification,
 };
-use crate::projects_view::{ProjectTab, ProjectsViewProps, render_projects_view};
+use crate::projects_view::{
+    DEFAULT_PROJECT_SESSIONS_LIMIT, ProjectTab, ProjectsViewProps, render_projects_view,
+};
 use crate::settings_view::{
     SettingsHandlers, SettingsSection, SettingsState, SettingsViewProps, render_settings_view,
 };
@@ -158,6 +160,8 @@ pub struct BeepWorkspace {
     home_view: Entity<HomeView>,
     projects_view_selection: Option<String>,
     project_tab: ProjectTab,
+    project_sessions_limit: usize,
+    project_show_subagents: bool,
     selected_machine_id: Option<String>,
     selected_terminal_id: Option<String>,
     timeline_state: TimelineViewState,
@@ -469,6 +473,8 @@ impl BeepWorkspace {
             home_view,
             projects_view_selection: None,
             project_tab: ProjectTab::Overview,
+            project_sessions_limit: DEFAULT_PROJECT_SESSIONS_LIMIT,
+            project_show_subagents: false,
             selected_machine_id: None,
             selected_terminal_id: initial_terminal_id,
             timeline_state: TimelineViewState::new(cx),
@@ -523,6 +529,7 @@ impl BeepWorkspace {
         if screen == MainScreen::Projects {
             self.projects_view_selection = None;
             self.project_tab = ProjectTab::Overview;
+            self.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
         } else if screen == MainScreen::Terminals {
             self.prepare_terminals_screen(cx);
         } else if screen == MainScreen::Timeline
@@ -593,6 +600,7 @@ impl BeepWorkspace {
     pub fn open_project_view(&mut self, project_id: String, cx: &mut Context<Self>) {
         if self.projects_view_selection.as_deref() != Some(project_id.as_str()) {
             self.project_tab = ProjectTab::Overview;
+            self.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
         }
         self.project_id = Some(project_id.clone());
         self.projects_view_selection = Some(project_id);
@@ -2087,6 +2095,8 @@ impl Render for BeepWorkspace {
                     machines: &machines,
                     selected_project: scoped_project,
                     active_tab: self.project_tab,
+                    sessions_limit: self.project_sessions_limit,
+                    show_subagents: self.project_show_subagents,
                     palette: &palette,
                     on_select_project: Rc::new({
                         let workspace = workspace.clone();
@@ -2120,6 +2130,7 @@ impl Render for BeepWorkspace {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.projects_view_selection = None;
                                 this.project_tab = ProjectTab::Overview;
+                                this.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
                                 cx.notify();
                             });
                         }
@@ -2149,6 +2160,27 @@ impl Render for BeepWorkspace {
                                     cx.notify();
                                 });
                             }
+                        }
+                    })),
+                    on_show_more_sessions: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |_, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.project_sessions_limit = this
+                                    .project_sessions_limit
+                                    .saturating_add(DEFAULT_PROJECT_SESSIONS_LIMIT);
+                                cx.notify();
+                            });
+                        }
+                    })),
+                    on_toggle_subagents: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |_, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.project_show_subagents = !this.project_show_subagents;
+                                this.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
+                                cx.notify();
+                            });
                         }
                     })),
                 })
@@ -2694,9 +2726,8 @@ impl BeepWorkspace {
 
         let files_tab = render_dock_tab_item(
             "right-dock-tab-files",
-            "FILES",
+            "Files",
             None,
-            Some("⌘2"),
             files_active,
             &palette,
             cx.listener(|this, _, _, cx| this.open_files_dock(cx)),
@@ -2704,9 +2735,8 @@ impl BeepWorkspace {
 
         let changes_tab = render_dock_tab_item(
             "right-dock-tab-changes",
-            "± CHANGES",
+            "Changes",
             (changes_count > 0).then_some(changes_count),
-            Some("⌘3"),
             changes_active,
             &palette,
             cx.listener(|this, _, _, cx| this.open_diff_dock(cx)),
@@ -2714,9 +2744,8 @@ impl BeepWorkspace {
 
         let artifacts_tab = render_dock_tab_item(
             "right-dock-tab-artifacts",
-            "ARTIFACTS",
+            "Artifacts",
             (artifacts_count > 0).then_some(artifacts_count),
-            Some("⌘4"),
             artifacts_active,
             &palette,
             cx.listener(|this, _, _, cx| this.open_artifacts_dock(cx)),
@@ -2724,9 +2753,8 @@ impl BeepWorkspace {
 
         let subagents_tab = render_dock_tab_item(
             "right-dock-tab-subagents",
-            "SUBAGENTS",
+            "Agents",
             (subagents_count > 0).then_some(subagents_count),
-            None,
             subagents_active,
             &palette,
             cx.listener(|this, _, _, cx| this.open_subagents_dock(cx)),
@@ -2745,14 +2773,14 @@ impl BeepWorkspace {
             .child(artifacts_tab)
             .child(subagents_tab);
 
-        let mut right_actions = div().flex().items_center().gap(px(3.0)).flex_shrink_0();
+        let mut right_actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
 
         if let Some(branch) = branch_label {
             right_actions = right_actions.child(
                 div()
                     .id("right-dock-branch-chip")
                     .h(px(22.0))
-                    .px(px(5.0))
+                    .px(px(4.0))
                     .rounded(px(RADIUS_XS))
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
@@ -2761,7 +2789,7 @@ impl BeepWorkspace {
                     .on_click(cx.listener(|this, _, _, cx| this.open_diff_dock(cx)))
                     .child(
                         div()
-                            .max_w(px(82.0))
+                            .max_w(px(72.0))
                             .truncate()
                             .font_family(mono_font())
                             .text_size(px(10.5))
@@ -2774,7 +2802,7 @@ impl BeepWorkspace {
         let mut term_btn = div()
             .id("right-dock-terminal-btn")
             .h(px(22.0))
-            .px(px(6.0))
+            .px(px(5.0))
             .rounded(px(RADIUS_XS))
             .cursor_pointer()
             .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
@@ -2796,8 +2824,8 @@ impl BeepWorkspace {
 
         let mut devices_btn = div()
             .id("right-dock-devices-btn")
-            .w(px(22.0))
-            .h(px(22.0))
+            .w(px(20.0))
+            .h(px(20.0))
             .rounded(px(RADIUS_XS))
             .cursor_pointer()
             .hover(move |s| s.bg(palette.hover))
@@ -2808,7 +2836,7 @@ impl BeepWorkspace {
             .child(
                 svg()
                     .data(SVG_DEVICE_PHONE)
-                    .size(px(12.5))
+                    .size(px(12.0))
                     .flex_shrink_0()
                     .text_color(if devices_active {
                         palette.accent
@@ -2823,8 +2851,8 @@ impl BeepWorkspace {
 
         let close_btn = div()
             .id("right-dock-close-btn")
-            .w(px(22.0))
-            .h(px(22.0))
+            .w(px(20.0))
+            .h(px(20.0))
             .rounded(px(RADIUS_XS))
             .cursor_pointer()
             .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
@@ -2832,7 +2860,7 @@ impl BeepWorkspace {
             .items_center()
             .justify_center()
             .font_family(sans_font())
-            .text_size(px(11.0))
+            .text_size(px(10.5))
             .text_color(palette.muted)
             .on_click(cx.listener(|this, _, _, cx| this.close_right_dock(cx)))
             .child("✕");
@@ -2842,7 +2870,7 @@ impl BeepWorkspace {
             .h(px(RIGHT_DOCK_TAB_BAR_HEIGHT_PX))
             .flex_shrink_0()
             .w_full()
-            .px(px(6.0))
+            .px(px(5.0))
             .bg(bar_bg)
             .border_b_1()
             .border_color(palette.border)
@@ -3371,7 +3399,6 @@ fn render_dock_tab_item(
     id: &'static str,
     label: &'static str,
     count: Option<usize>,
-    shortcut: Option<&'static str>,
     active: bool,
     palette: &BeepPalette,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
@@ -3381,7 +3408,8 @@ fn render_dock_tab_item(
     let mut item = div()
         .id(id)
         .h_full()
-        .px(px(5.0))
+        .flex_shrink_0()
+        .px(px(4.5))
         .cursor_pointer()
         .border_b_2()
         .border_color(if active {
@@ -3392,7 +3420,7 @@ fn render_dock_tab_item(
         .hover(move |s| s.text_color(palette.fg))
         .flex()
         .items_center()
-        .gap(px(3.5))
+        .gap(px(3.0))
         .on_click(on_click)
         .child(
             div()
@@ -3412,18 +3440,12 @@ fn render_dock_tab_item(
             div()
                 .font_family(mono_font())
                 .text_size(px(10.0))
-                .text_color(if active { palette.fg } else { palette.muted })
+                .text_color(if active {
+                    palette.accent
+                } else {
+                    palette.muted
+                })
                 .child(SharedString::from(n.to_string())),
-        );
-    }
-
-    if let Some(key) = shortcut {
-        item = item.child(
-            div()
-                .font_family(mono_font())
-                .text_size(px(9.5))
-                .text_color(palette.dim)
-                .child(key),
         );
     }
 

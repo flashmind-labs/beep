@@ -17,20 +17,19 @@ use std::thread::{self, Thread};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
-use gpui_kit::base::Disableable as _;
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent,
-    SharedString, Styled as _, Window, div, img, px,
+    AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+    RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, img, px,
 };
 use wgpu::util::DeviceExt as _;
 
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+use crate::icons::{self, UiGlyph};
+use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font};
 
-/// Fixed Calm + Diri toolbar height for the 3D mesh viewer pane.
-pub const VIEWER_3D_TOOLBAR_HEIGHT_PX: f32 = 36.0;
+/// Fixed quiet Linear-dark header height for the 3D mesh viewer pane (`34px`).
+pub const VIEWER_3D_TOOLBAR_HEIGHT_PX: f32 = 34.0;
 
 /// Default offscreen framebuffer width in device pixels.
 pub const DEFAULT_VIEWPORT_WIDTH: u32 = 640;
@@ -1279,9 +1278,9 @@ struct SceneLighting {
 impl SceneLighting {
     fn for_mode(dark: bool) -> Self {
         let (clear_rgb_u8, wire_rgb_u8) = if dark {
-            ([0x17, 0x17, 0x17], [0xE7, 0xE7, 0xE7])
+            ([0x0F, 0x10, 0x11], [0xE3, 0xE4, 0xE6])
         } else {
-            ([0xFA, 0xFA, 0xFA], [0x18, 0x18, 0x1B])
+            ([0xFA, 0xFA, 0xFA], [0x18, 0x19, 0x1C])
         };
 
         let clear_srgb = Vec3::new(
@@ -1659,7 +1658,7 @@ struct ActiveDrag {
     last_pos: Point<Pixels>,
 }
 
-/// Interactive GPUI 3D mesh preview pane with 36px Calm + Diri toolbar, orbit/pan/zoom camera,
+/// Interactive GPUI 3D mesh preview pane with 34px quiet header, orbit/pan/zoom camera,
 /// wireframe/shaded toggle, and 0-fps idle rendering.
 pub struct Viewer3dPane {
     open: bool,
@@ -1883,37 +1882,49 @@ impl Render for Viewer3dPane {
         }
 
         let has_mesh = self.mesh.is_some();
-        let mut left = div().flex().items_center().gap(px(8.0)).min_w_0().child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_family(sans_font())
-                .text_size(px(12.5))
-                .text_color(palette.fg)
-                .child(self.title.clone()),
-        );
+        let mut left = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .child(icons::render_glyph(UiGlyph::Artifacts, 12.5, palette.dim))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.0))
+                    .text_color(palette.fg)
+                    .child(self.title.clone()),
+            );
 
         if let Some(mesh) = &self.mesh {
-            let stats = format!("{}v / {}t", mesh.vertex_count(), mesh.triangle_count());
+            let stats = format!(
+                "{} verts · {} tris",
+                mesh.vertex_count(),
+                mesh.triangle_count()
+            );
             left = left.child(
                 div()
                     .flex_shrink_0()
-                    .px(px(6.0))
-                    .py(px(1.5))
-                    .rounded(px(RADIUS_SM))
-                    .bg(palette.elevated)
-                    .border_1()
-                    .border_color(palette.border)
                     .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
-                    .text_color(palette.muted)
+                    .text_color(palette.dim)
                     .child(SharedString::from(stats)),
             );
         }
 
+        let wireframe_active = self.style == RenderStyle::Wireframe;
         let mode_label = match self.style {
             RenderStyle::Shaded => "Wireframe",
             RenderStyle::Wireframe => "Shaded",
+        };
+        let reset_icon_color = if has_mesh {
+            palette.muted
+        } else {
+            palette.dim.opacity(0.45)
         };
 
         let controls = div()
@@ -1921,36 +1932,40 @@ impl Render for Viewer3dPane {
             .items_center()
             .gap(px(4.0))
             .flex_shrink_0()
-            .child(
-                Button::new("viewer-3d-reset-camera")
-                    .ghost()
-                    .xsmall()
-                    .label("Reset Camera")
-                    .disabled(!has_mesh)
-                    .on_click(cx.listener(|this, _, _, cx| this.reset_camera(cx))),
-            )
-            .child(
-                Button::new("viewer-3d-toggle-mode")
-                    .ghost()
-                    .xsmall()
-                    .label(mode_label)
-                    .disabled(!has_mesh)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_wireframe(cx))),
-            )
-            .child(
-                Button::new("viewer-3d-close")
-                    .ghost()
-                    .xsmall()
-                    .label("Close")
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-            );
+            .child(render_3d_action_button(
+                "viewer-3d-toggle-mode",
+                None,
+                mode_label,
+                has_mesh,
+                wireframe_active,
+                &palette,
+                cx.listener(|this, _, _, cx| this.toggle_wireframe(cx)),
+            ))
+            .child(render_3d_action_button(
+                "viewer-3d-reset-camera",
+                Some(icons::render_glyph(
+                    UiGlyph::Refresh,
+                    10.5,
+                    reset_icon_color,
+                )),
+                "Reset",
+                has_mesh,
+                false,
+                &palette,
+                cx.listener(|this, _, _, cx| this.reset_camera(cx)),
+            ))
+            .child(render_3d_close_button(
+                "viewer-3d-close",
+                &palette,
+                cx.listener(|this, _, _, cx| this.close(cx)),
+            ));
 
         let toolbar = div()
             .h(px(VIEWER_3D_TOOLBAR_HEIGHT_PX))
             .flex_shrink_0()
             .w_full()
-            .px(px(12.0))
-            .bg(palette.frame)
+            .px(px(10.0))
+            .bg(palette.bg_sidebar)
             .border_b_1()
             .border_color(palette.border)
             .flex()
@@ -1961,13 +1976,14 @@ impl Render for Viewer3dPane {
             .child(controls);
 
         let body = if let Some(err) = &self.error {
-            render_3d_error(err, &palette)
+            render_3d_placeholder("Unable to load 3D mesh", Some(err), &palette)
         } else if let Some(render_image) = &self.rendered {
             div()
                 .id("viewer-3d-viewport")
                 .flex_1()
                 .min_h_0()
                 .w_full()
+                .bg(palette.bg_base)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -2098,22 +2114,7 @@ impl Render for Viewer3dPane {
                 .child(img(render_image.clone()).size_full())
                 .into_any_element()
         } else {
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(24.0))
-                .child(
-                    div()
-                        .font_family(sans_font())
-                        .text_size(px(13.0))
-                        .text_color(palette.muted)
-                        .child("No 3D mesh open"),
-                )
-                .into_any_element()
+            render_3d_placeholder("No 3D mesh open", None, &palette)
         };
 
         div()
@@ -2121,50 +2122,142 @@ impl Render for Viewer3dPane {
             .flex_col()
             .size_full()
             .min_w_0()
-            .bg(palette.sheet)
-            .border_l_1()
-            .border_color(palette.border)
+            .bg(palette.bg_base)
             .child(toolbar)
             .child(body)
             .into_any_element()
     }
 }
 
-fn render_3d_error(message: &str, palette: &BeepPalette) -> gpui_kit::AnyElement {
+fn render_3d_action_button(
+    id: &'static str,
+    leading_icon: Option<AnyElement>,
+    label: &str,
+    enabled: bool,
+    active: bool,
+    palette: &BeepPalette,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let palette = *palette;
+    let mut btn = div()
+        .id(ElementId::Name(SharedString::from(id)))
+        .h(px(24.0))
+        .px(px(7.0))
+        .rounded(px(RADIUS_XS))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(4.0))
+        .font_family(sans_font())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(11.0));
+
+    if let Some(icon) = leading_icon {
+        btn = btn.child(icon);
+    }
+    btn = btn.child(SharedString::from(label.to_owned()));
+
+    if enabled {
+        let base_bg = if active {
+            palette.bg_selected
+        } else {
+            palette.bg_surface
+        };
+        let base_border = if active {
+            palette.border_strong
+        } else {
+            palette.border
+        };
+        let base_fg = if active { palette.fg } else { palette.muted };
+        btn = btn
+            .bg(base_bg)
+            .border_color(base_border)
+            .text_color(base_fg)
+            .cursor_pointer()
+            .hover(move |s| {
+                s.bg(palette.bg_hover)
+                    .border_color(palette.border_strong)
+                    .text_color(palette.fg)
+            })
+            .on_click(on_click);
+    } else {
+        btn = btn
+            .bg(palette.bg_sidebar)
+            .border_color(palette.border.opacity(0.55))
+            .text_color(palette.dim.opacity(0.45));
+    }
+
+    btn.into_any_element()
+}
+
+fn render_3d_close_button(
+    id: &'static str,
+    palette: &BeepPalette,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let palette = *palette;
+    div()
+        .id(ElementId::Name(SharedString::from(id)))
+        .w(px(24.0))
+        .h(px(24.0))
+        .rounded(px(RADIUS_XS))
+        .bg(palette.bg_surface)
+        .border_1()
+        .border_color(palette.border)
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.bg_hover).border_color(palette.border_strong))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(on_click)
+        .child(icons::render_glyph(UiGlyph::Close, 11.0, palette.muted))
+        .into_any_element()
+}
+
+fn render_3d_placeholder(
+    headline: &str,
+    detail: Option<&str>,
+    palette: &BeepPalette,
+) -> AnyElement {
+    let mut stack = div()
+        .max_w(px(320.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.0))
+                .text_color(palette.muted)
+                .text_center()
+                .child(SharedString::from(headline.to_owned())),
+        );
+
+    if let Some(msg) = detail.filter(|m| !m.is_empty()) {
+        stack = stack.child(
+            div()
+                .font_family(mono_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.0))
+                .text_color(palette.dim)
+                .text_center()
+                .child(SharedString::from(msg.to_owned())),
+        );
+    }
+
     div()
         .flex_1()
         .min_h_0()
         .w_full()
+        .bg(palette.bg_base)
         .p(px(24.0))
         .flex()
         .items_center()
         .justify_center()
-        .child(
-            div()
-                .max_w(px(360.0))
-                .p(px(14.0))
-                .rounded(px(RADIUS_MD))
-                .bg(palette.elevated)
-                .border_1()
-                .border_color(palette.border)
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .font_family(sans_font())
-                        .text_size(px(13.0))
-                        .text_color(palette.err)
-                        .child("Unable to load 3D mesh"),
-                )
-                .child(
-                    div()
-                        .font_family(mono_font())
-                        .text_size(px(11.5))
-                        .text_color(palette.muted)
-                        .child(SharedString::from(message.to_owned())),
-                ),
-        )
+        .child(stack)
         .into_any_element()
 }
 
@@ -2230,7 +2323,7 @@ mod tests {
 
     #[test]
     fn loads_synthetic_stl_and_normalizes_bounds_and_normals() {
-        assert_eq!(VIEWER_3D_TOOLBAR_HEIGHT_PX, 36.0);
+        assert_eq!(VIEWER_3D_TOOLBAR_HEIGHT_PX, 34.0);
 
         let stl = synthetic_ascii_stl_pyramid();
         let mesh = load_stl_bytes(&stl).expect("ASCII STL should parse");
@@ -2307,7 +2400,7 @@ mod tests {
             .as_chunks::<4>()
             .0
             .iter()
-            .filter(|px| px[0..3] != [0x17, 0x17, 0x17])
+            .filter(|px| px[0..3] != [0x11, 0x10, 0x0F])
             .count();
         assert!(
             non_bg_shaded > 100,
@@ -2321,7 +2414,7 @@ mod tests {
             .as_chunks::<4>()
             .0
             .iter()
-            .filter(|px| px[0..3] != [0x17, 0x17, 0x17])
+            .filter(|px| px[0..3] != [0x11, 0x10, 0x0F])
             .count();
         assert!(
             non_bg_wire > 20 && non_bg_wire < non_bg_shaded,

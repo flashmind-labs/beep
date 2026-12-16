@@ -80,7 +80,7 @@ fn offline_preview_populates_snapshots_and_delivers_startup_events() {
     assert_eq!(projects[0].needs_you_count, 1);
 
     let sessions = core.sessions();
-    assert_eq!(sessions.len(), 16);
+    assert_eq!(sessions.len(), 26);
 
     let open = core.open_session().expect("initial open session");
     assert_eq!(open.load, MobileTranscriptLoad::Loaded);

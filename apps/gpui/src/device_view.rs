@@ -1,8 +1,11 @@
 //! Native right-dock device mirror pane (`DeviceMirrorPane`) for viewing and driving
 //! Android emulators and iOS simulators.
 //!
-//! Renders a 36px Calm + Diri toolbar, aspect-fitted `RenderImage` screen mirror with
-//! normalized `[0.0, 1.0]` click-to-tap coordinates, and clean empty states.
+//! Renders a `34px` Linear-dark hairline header (`#131416`, `#212226` bottom border),
+//! `FontWeight::NORMAL` device list rows with `6px` online/offline dots, quiet `24px`
+//! hairline action controls (`Refresh`, `Boot`, `Shot`, `Home`, `Back`, `Close`), and
+//! an aspect-fitted `RenderImage` screen mirror on a `#0b0c0e` frame canvas with
+//! normalized `[0.0, 1.0]` click-to-tap coordinates.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -10,25 +13,43 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use beep_app::{DeviceKind, DeviceSummary};
-use gpui_kit::base::Disableable as _;
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, Bounds, Context, EventEmitter, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Render, RenderImage, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
+    AnyElement, Bounds, ClickEvent, Context, ElementId, EventEmitter, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    Render, RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    img, px, rgb,
 };
 
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+use crate::icons::{self, UiGlyph};
+use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font};
 
-/// Fixed Calm + Diri toolbar height for the device mirror pane (`36px`).
-pub const DEVICE_TOOLBAR_HEIGHT_PX: f32 = 36.0;
+/// Fixed Linear-dark hairline header height for the device mirror pane (`34px`).
+pub const DEVICE_TOOLBAR_HEIGHT_PX: f32 = 34.0;
 
-/// Padding around the mirrored device screen inside the right-dock stage.
-const STAGE_PADDING_PX: f32 = 16.0;
+/// Compact single-line height for device list rows (`26px`).
+const DEVICE_ROW_HEIGHT_PX: f32 = 26.0;
+
+/// Quiet hairline action button height (`24px`).
+const ACTION_CONTROL_HEIGHT_PX: f32 = 24.0;
+
+/// Bottom hardware button and metadata bar height (`32px`).
+const DEVICE_FOOTER_HEIGHT_PX: f32 = 32.0;
+
+/// Padding around the mirrored device screen inside the `#0b0c0e` frame canvas.
+const STAGE_PADDING_PX: f32 = 14.0;
 
 /// Default stage viewport dimensions before the first GPUI prepaint pass.
 const DEFAULT_STAGE_SIZE: (f32, f32) = (392.0, 580.0);
+
+/// Crisp Linear-dark header surface (`#131416`).
+const DARK_HEADER_HEX: u32 = 0x131416;
+
+/// Crisp Linear-dark hairline border (`#212226`).
+const DARK_HAIRLINE_HEX: u32 = 0x212226;
+
+/// Crisp Linear-dark `--deep` frame canvas (`#0b0c0e`).
+const DARK_CANVAS_HEX: u32 = 0x0B0C0E;
 
 /// Self-contained summary of a simulator or emulator available on a local or mesh machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +200,7 @@ pub struct DeviceMirrorPane {
     open: bool,
     devices: Vec<DevicePaneItem>,
     selected_device_id: Option<String>,
+    list_expanded: bool,
     screenshot: Option<Arc<RenderImage>>,
     status_note: Option<String>,
     last_tap: Option<(f32, f32)>,
@@ -201,6 +223,7 @@ impl DeviceMirrorPane {
             open: false,
             devices: Vec::new(),
             selected_device_id: None,
+            list_expanded: true,
             screenshot: None,
             status_note: None,
             last_tap: None,
@@ -285,7 +308,7 @@ impl DeviceMirrorPane {
         }
     }
 
-    /// Cycles the active device selector pill to the next known device, or requests a refresh
+    /// Cycles the active device selection to the next known device, or requests a refresh
     /// when the device list is empty.
     pub fn cycle_device(&mut self, cx: &mut Context<Self>) {
         if self.devices.is_empty() {
@@ -391,6 +414,15 @@ impl DeviceMirrorPane {
         }
     }
 
+    fn toggle_list(&mut self, cx: &mut Context<Self>) {
+        if self.devices.is_empty() {
+            cx.emit(DevicePaneEvent::Refresh);
+            return;
+        }
+        self.list_expanded = !self.list_expanded;
+        cx.notify();
+    }
+
     fn apply_devices_list(&mut self, devices: Vec<DevicePaneItem>) {
         let keep_existing = self
             .selected_device_id
@@ -458,6 +490,31 @@ impl DeviceMirrorPane {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DeviceChromeTokens {
+    header_bg: Hsla,
+    hairline: Hsla,
+    canvas_bg: Hsla,
+}
+
+impl DeviceChromeTokens {
+    fn resolve(palette: &BeepPalette) -> Self {
+        if palette.dark {
+            Self {
+                header_bg: Hsla::from(rgb(DARK_HEADER_HEX)),
+                hairline: Hsla::from(rgb(DARK_HAIRLINE_HEX)),
+                canvas_bg: Hsla::from(rgb(DARK_CANVAS_HEX)),
+            }
+        } else {
+            Self {
+                header_bg: palette.bg_sidebar,
+                hairline: palette.border,
+                canvas_bg: palette.bg_base,
+            }
+        }
+    }
+}
+
 impl Render for DeviceMirrorPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
@@ -465,146 +522,52 @@ impl Render for DeviceMirrorPane {
         }
 
         let palette = BeepPalette::current(cx);
+        let tokens = DeviceChromeTokens::resolve(&palette);
         let selected = self.selected_device().cloned();
         let has_device = selected.is_some();
         let is_booted = selected.as_ref().is_some_and(|d| d.booted);
 
-        let pill_label = match &selected {
-            Some(device) if self.devices.len() > 1 => {
-                format!("{} ({})", device.name, self.devices.len())
-            }
-            Some(device) => device.name.clone(),
-            None => "No devices".to_owned(),
-        };
-
-        let selector_pill = div()
-            .id("device-pane-selector-pill")
-            .h(px(24.0))
-            .max_w(px(156.0))
-            .min_w_0()
-            .px(px(8.0))
-            .rounded(px(RADIUS_SM))
-            .bg(palette.elevated)
-            .border_1()
-            .border_color(palette.border)
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette.active_pill))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .on_click(cx.listener(|this, _, _, cx| this.cycle_device(cx)))
-            .child(
-                div()
-                    .w(px(6.0))
-                    .h(px(6.0))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(if is_booted { palette.ok } else { palette.dim }),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(sans_font())
-                    .text_size(px(12.0))
-                    .text_color(if has_device {
-                        palette.fg
-                    } else {
-                        palette.muted
-                    })
-                    .child(SharedString::from(pill_label)),
-            );
-
-        let controls = div()
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .flex_shrink_0()
-            .child(
-                Button::new("device-pane-boot")
-                    .ghost()
-                    .xsmall()
-                    .label("Boot")
-                    .disabled(!has_device || is_booted)
-                    .on_click(cx.listener(|this, _, _, cx| this.request_boot(cx))),
-            )
-            .child(
-                Button::new("device-pane-screenshot")
-                    .ghost()
-                    .xsmall()
-                    .label("Screenshot")
-                    .disabled(!is_booted)
-                    .on_click(cx.listener(|this, _, _, cx| this.request_screenshot(cx))),
-            )
-            .child(
-                Button::new("device-pane-home")
-                    .ghost()
-                    .xsmall()
-                    .label("Home")
-                    .disabled(!is_booted)
-                    .on_click(cx.listener(|this, _, _, cx| this.press_home(cx))),
-            )
-            .child(
-                Button::new("device-pane-back")
-                    .ghost()
-                    .xsmall()
-                    .label("Back")
-                    .disabled(!is_booted)
-                    .on_click(cx.listener(|this, _, _, cx| this.press_back(cx))),
-            )
-            .child(
-                Button::new("device-pane-close")
-                    .ghost()
-                    .xsmall()
-                    .label("Close")
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-            );
-
-        let toolbar = div()
-            .h(px(DEVICE_TOOLBAR_HEIGHT_PX))
-            .flex_shrink_0()
-            .w_full()
-            .px(px(10.0))
-            .bg(palette.frame)
-            .border_b_1()
-            .border_color(palette.border)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(6.0))
-            .child(selector_pill)
-            .child(controls);
-
-        let subbar = render_device_subbar(
+        let header = self.render_header(
             selected.as_ref(),
-            self.status_note.as_deref(),
-            self.last_tap,
+            has_device,
+            is_booted,
+            tokens,
             &palette,
             cx,
         );
 
+        let device_list = if self.list_expanded && !self.devices.is_empty() {
+            Some(self.render_device_list(tokens, &palette, cx))
+        } else {
+            None
+        };
+
         let body = match (&selected, &self.screenshot) {
             (Some(device), Some(render_image)) if device.booted => {
-                self.render_screen_stage(render_image, &palette, cx)
+                self.render_screen_stage(render_image, tokens, cx)
             }
             (Some(device), None) if device.booted => self.render_empty_state(
                 &device.name,
-                "Device is booted. Capture a screenshot to inspect and tap the screen.",
-                "Capture Screenshot",
+                "Booted. Take a shot to inspect and tap the screen.",
+                "Shot",
+                Some(UiGlyph::Refresh),
                 EmptyAction::Screenshot,
+                tokens,
                 &palette,
                 cx,
             ),
             (Some(device), _) => {
                 let subtitle = format!(
-                    "{} on {} is shut down.",
+                    "{} · {} is off.",
                     device.platform_label, device.machine_name
                 );
                 self.render_empty_state(
-                    "No device booted",
+                    &device.name,
                     &subtitle,
-                    "Boot Device",
+                    "Boot",
+                    None,
                     EmptyAction::Boot,
+                    tokens,
                     &palette,
                     cx,
                 )
@@ -612,25 +575,30 @@ impl Render for DeviceMirrorPane {
             (None, _) => self.render_empty_state(
                 "No simulators or emulators",
                 "Start or pair a machine with Android SDK or Xcode simulators.",
-                "Refresh Devices",
+                "Refresh",
+                Some(UiGlyph::Refresh),
                 EmptyAction::Refresh,
+                tokens,
                 &palette,
                 cx,
             ),
         };
 
-        div()
+        let footer = self.render_footer(selected.as_ref(), is_booted, tokens, &palette, cx);
+
+        let mut root = div()
             .flex()
             .flex_col()
             .size_full()
             .min_w_0()
-            .bg(palette.sheet)
-            .border_l_1()
-            .border_color(palette.border)
-            .child(toolbar)
-            .child(subbar)
-            .child(body)
-            .into_any_element()
+            .bg(tokens.canvas_bg)
+            .child(header);
+
+        if let Some(list) = device_list {
+            root = root.child(list);
+        }
+
+        root.child(body).child(footer).into_any_element()
     }
 }
 
@@ -642,10 +610,232 @@ enum EmptyAction {
 }
 
 impl DeviceMirrorPane {
+    fn render_header(
+        &self,
+        selected: Option<&DevicePaneItem>,
+        has_device: bool,
+        is_booted: bool,
+        tokens: DeviceChromeTokens,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette_copy = *palette;
+        let title_label = match selected {
+            Some(device) => device.name.clone(),
+            None => "Devices".to_owned(),
+        };
+
+        let mut left = div()
+            .id("device-pane-header-toggle")
+            .h(px(ACTION_CONTROL_HEIGHT_PX))
+            .px(px(6.0))
+            .rounded(px(RADIUS_XS))
+            .min_w_0()
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette_copy.hover))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_list(cx)));
+
+        if !self.devices.is_empty() {
+            let chevron = if self.list_expanded {
+                UiGlyph::ChevronDown
+            } else {
+                UiGlyph::ChevronRight
+            };
+            left = left.child(icons::render_glyph(chevron, 10.0, palette.dim));
+        }
+
+        left = left.child(render_status_dot(is_booted, palette)).child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.0))
+                .text_color(if has_device {
+                    palette.fg
+                } else {
+                    palette.muted
+                })
+                .child(SharedString::from(title_label)),
+        );
+
+        if !self.devices.is_empty() {
+            left = left.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
+                    .child(SharedString::from(self.devices.len().to_string())),
+            );
+        }
+
+        let controls = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .flex_shrink_0()
+            .child(render_hairline_action(
+                "device-pane-refresh",
+                Some((UiGlyph::Refresh, 11.5)),
+                None,
+                true,
+                tokens,
+                palette,
+                cx.listener(|this, _, _, cx| this.request_refresh(cx)),
+            ))
+            .child(render_hairline_action(
+                "device-pane-boot",
+                None,
+                Some("Boot"),
+                has_device && !is_booted,
+                tokens,
+                palette,
+                cx.listener(|this, _, _, cx| this.request_boot(cx)),
+            ))
+            .child(render_hairline_action(
+                "device-pane-screenshot",
+                None,
+                Some("Shot"),
+                is_booted,
+                tokens,
+                palette,
+                cx.listener(|this, _, _, cx| this.request_screenshot(cx)),
+            ))
+            .child(render_hairline_action(
+                "device-pane-close",
+                Some((UiGlyph::Close, 11.0)),
+                None,
+                true,
+                tokens,
+                palette,
+                cx.listener(|this, _, _, cx| this.close(cx)),
+            ));
+
+        div()
+            .h(px(DEVICE_TOOLBAR_HEIGHT_PX))
+            .flex_shrink_0()
+            .w_full()
+            .px(px(8.0))
+            .bg(tokens.header_bg)
+            .border_b_1()
+            .border_color(tokens.hairline)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .child(left)
+            .child(controls)
+            .into_any_element()
+    }
+
+    fn render_device_list(
+        &self,
+        tokens: DeviceChromeTokens,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selected_id = self.selected_device_id.as_deref();
+        let mut rows = div()
+            .w_full()
+            .px(px(4.0))
+            .py(px(3.0))
+            .flex()
+            .flex_col()
+            .gap(px(1.0));
+
+        for (idx, device) in self.devices.iter().enumerate() {
+            let is_selected = selected_id == Some(device.id.as_str());
+            let device_id = device.id.clone();
+            let palette_copy = *palette;
+
+            let meta = if device.platform_label.is_empty() {
+                device.machine_name.clone()
+            } else if device.machine_name.is_empty() {
+                device.platform_label.clone()
+            } else {
+                format!("{} · {}", device.platform_label, device.machine_name)
+            };
+
+            let mut row = div()
+                .id(ElementId::NamedInteger(
+                    "device-pane-row".into(),
+                    idx as u64,
+                ))
+                .w_full()
+                .h(px(DEVICE_ROW_HEIGHT_PX))
+                .px(px(8.0))
+                .rounded(px(RADIUS_XS))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_device(device_id.clone(), cx);
+                }));
+
+            if is_selected {
+                row = row.bg(palette.bg_selected);
+            } else {
+                row = row.hover(move |s| s.bg(palette_copy.bg_hover));
+            }
+
+            let left = div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .child(render_status_dot(device.booted, palette))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(12.0))
+                        .text_color(if is_selected || device.booted {
+                            palette.fg
+                        } else {
+                            palette.muted
+                        })
+                        .child(SharedString::from(device.name.clone())),
+                );
+
+            let right = div()
+                .flex_shrink_0()
+                .max_w(px(150.0))
+                .truncate()
+                .font_family(mono_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(10.5))
+                .text_color(palette.dim)
+                .child(SharedString::from(meta));
+
+            rows = rows.child(row.child(left).child(right));
+        }
+
+        div()
+            .id("device-pane-list-scroll")
+            .w_full()
+            .max_h(px(120.0))
+            .flex_shrink_0()
+            .bg(tokens.header_bg)
+            .border_b_1()
+            .border_color(tokens.hairline)
+            .overflow_y_scrollbar()
+            .child(rows)
+            .into_any_element()
+    }
+
     fn render_screen_stage(
         &self,
         render_image: &Arc<RenderImage>,
-        palette: &BeepPalette,
+        tokens: DeviceChromeTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let size = render_image.size(0);
@@ -662,7 +852,6 @@ impl DeviceMirrorPane {
             .h(px(fitted_h))
             .cursor_pointer()
             .overflow_hidden()
-            .rounded(px(RADIUS_SM))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -671,12 +860,9 @@ impl DeviceMirrorPane {
             )
             .child(img(render_image.clone()).w(px(fitted_w)).h(px(fitted_h)));
 
-        let measured_bezel = div()
-            .p(px(6.0))
-            .rounded(px(RADIUS_MD))
-            .bg(palette.elevated)
+        let hairline_frame = div()
             .border_1()
-            .border_color(palette.border_strong)
+            .border_color(tokens.hairline)
             .on_children_prepainted(move |bounds_list, _window, _cx| {
                 bounds_slot.set(bounds_list.first().copied());
             })
@@ -685,16 +871,18 @@ impl DeviceMirrorPane {
         let stage_inner = div()
             .size_full()
             .p(px(STAGE_PADDING_PX))
+            .bg(tokens.canvas_bg)
             .flex()
             .items_center()
             .justify_center()
-            .child(measured_bezel);
+            .child(hairline_frame);
 
         let weak = cx.entity().downgrade();
         div()
             .flex_1()
             .min_h_0()
             .w_full()
+            .bg(tokens.canvas_bg)
             .overflow_hidden()
             .on_children_prepainted(move |bounds_list, _window, cx| {
                 if let Some(bounds) = bounds_list.first().copied() {
@@ -707,136 +895,251 @@ impl DeviceMirrorPane {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_empty_state(
         &self,
         title: &str,
         subtitle: &str,
-        action_label: &str,
+        action_label: &'static str,
+        action_glyph: Option<UiGlyph>,
         action: EmptyAction,
+        tokens: DeviceChromeTokens,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.image_bounds.set(None);
 
-        let action_btn = Button::new("device-pane-empty-action")
-            .small()
-            .label(action_label.to_owned())
-            .on_click(cx.listener(move |this, _, _, cx| match action {
+        let action_btn = render_hairline_action(
+            "device-pane-empty-action",
+            action_glyph.map(|g| (g, 11.5)),
+            Some(action_label),
+            true,
+            tokens,
+            palette,
+            cx.listener(move |this, _, _, cx| match action {
                 EmptyAction::Refresh => this.request_refresh(cx),
                 EmptyAction::Boot => this.request_boot(cx),
                 EmptyAction::Screenshot => this.request_screenshot(cx),
-            }));
+            }),
+        );
 
         div()
             .flex_1()
             .min_h_0()
             .w_full()
-            .p(px(24.0))
+            .p(px(20.0))
+            .bg(tokens.canvas_bg)
             .flex()
             .items_center()
             .justify_center()
             .child(
                 div()
-                    .max_w(px(320.0))
-                    .p(px(16.0))
-                    .rounded(px(RADIUS_MD))
-                    .bg(palette.elevated)
-                    .border_1()
-                    .border_color(palette.border)
+                    .max_w(px(280.0))
                     .flex()
                     .flex_col()
-                    .items_start()
+                    .items_center()
                     .gap(px(8.0))
                     .child(
                         div()
                             .font_family(sans_font())
-                            .text_size(px(13.5))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(12.5))
                             .text_color(palette.fg)
+                            .text_center()
                             .child(SharedString::from(title.to_owned())),
                     )
                     .child(
                         div()
                             .font_family(sans_font())
-                            .text_size(px(12.0))
-                            .line_height(px(17.5))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(11.5))
+                            .line_height(px(16.5))
                             .text_color(palette.muted)
+                            .text_center()
                             .child(SharedString::from(subtitle.to_owned())),
                     )
-                    .child(div().pt(px(4.0)).child(action_btn)),
+                    .child(div().pt(px(2.0)).child(action_btn)),
+            )
+            .into_any_element()
+    }
+
+    fn render_footer(
+        &self,
+        selected: Option<&DevicePaneItem>,
+        is_booted: bool,
+        tokens: DeviceChromeTokens,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let nav_controls = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .flex_shrink_0()
+            .child(render_hairline_action(
+                "device-pane-home",
+                Some((UiGlyph::Home, 11.5)),
+                Some("Home"),
+                is_booted,
+                tokens,
+                palette,
+                cx.listener(|this, _, _, cx| this.press_home(cx)),
+            ))
+            .child(render_hairline_action(
+                "device-pane-back",
+                None,
+                Some("Back"),
+                is_booted,
+                tokens,
+                palette,
+                cx.listener(|this, _, _, cx| this.press_back(cx)),
+            ));
+
+        let meta_label = if let Some(note) = self.status_note.as_deref() {
+            note.to_owned()
+        } else if let Some(dev) = selected {
+            match self.last_tap {
+                Some((nx, ny)) => format!(
+                    "tap {nx:.2},{ny:.2} · {} · {}",
+                    dev.platform_label, dev.machine_name
+                ),
+                None => format!("{} · {}", dev.platform_label, dev.machine_name),
+            }
+        } else {
+            "No active device".to_owned()
+        };
+
+        div()
+            .h(px(DEVICE_FOOTER_HEIGHT_PX))
+            .flex_shrink_0()
+            .w_full()
+            .px(px(8.0))
+            .bg(tokens.header_bg)
+            .border_t_1()
+            .border_color(tokens.hairline)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(nav_controls)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(10.5))
+                    .text_color(if self.status_note.is_some() {
+                        palette.muted
+                    } else {
+                        palette.dim
+                    })
+                    .child(SharedString::from(meta_label)),
             )
             .into_any_element()
     }
 }
 
-fn render_device_subbar(
-    selected: Option<&DevicePaneItem>,
-    status_note: Option<&str>,
-    last_tap: Option<(f32, f32)>,
+fn render_status_dot(online: bool, palette: &BeepPalette) -> AnyElement {
+    div()
+        .w(px(6.0))
+        .h(px(6.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(if online { palette.ok } else { palette.dim })
+        .into_any_element()
+}
+
+fn render_hairline_action(
+    id: &'static str,
+    glyph: Option<(UiGlyph, f32)>,
+    label: Option<&'static str>,
+    enabled: bool,
+    tokens: DeviceChromeTokens,
     palette: &BeepPalette,
-    cx: &mut Context<DeviceMirrorPane>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
-    let summary = if let Some(note) = status_note {
-        note.to_owned()
-    } else if let Some(dev) = selected {
-        let state = if dev.booted { "Booted" } else { "Shut down" };
-        format!("{} · {} · {state}", dev.platform_label, dev.machine_name)
+    let palette_copy = *palette;
+    let icon_only = label.is_none();
+    let fg_color = if enabled {
+        palette.muted
     } else {
-        "No active device".to_owned()
+        palette.dim.opacity(0.42)
+    };
+    let border_color = if enabled {
+        tokens.hairline
+    } else {
+        tokens.hairline.opacity(0.55)
     };
 
-    let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
-    if let Some((nx, ny)) = last_tap {
-        right = right.child(
-            div()
-                .font_family(mono_font())
-                .text_size(px(10.5))
-                .text_color(palette.dim)
-                .child(SharedString::from(format!("tap {nx:.2},{ny:.2}"))),
-        );
-    }
-    right = right.child(
-        Button::new("device-pane-refresh")
-            .ghost()
-            .xsmall()
-            .label("Refresh")
-            .on_click(cx.listener(|this, _, _, cx| this.request_refresh(cx))),
-    );
-
-    div()
-        .h(px(26.0))
+    let mut btn = div()
+        .id(id)
+        .h(px(ACTION_CONTROL_HEIGHT_PX))
+        .rounded(px(RADIUS_XS))
+        .border_1()
+        .border_color(border_color)
         .flex_shrink_0()
-        .w_full()
-        .px(px(12.0))
-        .bg(palette.sheet)
-        .border_b_1()
-        .border_color(palette.border)
         .flex()
         .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(
+        .justify_center()
+        .gap(px(4.5));
+
+    if icon_only {
+        btn = btn.w(px(ACTION_CONTROL_HEIGHT_PX));
+    } else {
+        btn = btn.px(px(7.0));
+    }
+
+    if let Some((kind, size_px)) = glyph {
+        btn = btn.child(icons::render_glyph(kind, size_px, fg_color));
+    }
+
+    if let Some(text) = label {
+        btn = btn.child(
             div()
-                .min_w_0()
-                .truncate()
-                .font_family(mono_font())
-                .text_size(px(11.0))
-                .text_color(palette.muted)
-                .child(SharedString::from(summary)),
-        )
-        .child(right)
-        .into_any_element()
+                .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.5))
+                .text_color(if enabled { palette.fg } else { fg_color })
+                .child(text),
+        );
+    }
+
+    if enabled {
+        btn = btn
+            .cursor_pointer()
+            .hover(move |s| {
+                s.bg(palette_copy.bg_hover)
+                    .border_color(palette_copy.border_strong)
+            })
+            .on_click(on_click);
+    }
+
+    btn.into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{Hsla, rgb};
+
+    use crate::theme::BeepPalette;
+
     use super::{
-        DEVICE_TOOLBAR_HEIGHT_PX, DeviceMirrorPane, DevicePaneItem, clamp_normalized_coord,
-        fit_screenshot_dimensions, normalize_tap_coordinates, normalize_tap_in_bounds,
+        ACTION_CONTROL_HEIGHT_PX, DARK_CANVAS_HEX, DARK_HAIRLINE_HEX, DARK_HEADER_HEX,
+        DEVICE_TOOLBAR_HEIGHT_PX, DeviceChromeTokens, DeviceMirrorPane, DevicePaneItem,
+        clamp_normalized_coord, fit_screenshot_dimensions, normalize_tap_coordinates,
+        normalize_tap_in_bounds,
     };
 
     #[test]
     fn clamps_normalized_tap_coordinates_to_unit_interval() {
-        assert_eq!(DEVICE_TOOLBAR_HEIGHT_PX, 36.0);
+        assert_eq!(DEVICE_TOOLBAR_HEIGHT_PX, 34.0);
+        assert_eq!(ACTION_CONTROL_HEIGHT_PX, 24.0);
+
+        let dark_tokens = DeviceChromeTokens::resolve(&BeepPalette::dark());
+        assert_eq!(dark_tokens.header_bg, Hsla::from(rgb(DARK_HEADER_HEX)));
+        assert_eq!(dark_tokens.hairline, Hsla::from(rgb(DARK_HAIRLINE_HEX)));
+        assert_eq!(dark_tokens.canvas_bg, Hsla::from(rgb(DARK_CANVAS_HEX)));
 
         // Exact center and corners.
         assert_eq!(

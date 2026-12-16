@@ -1,21 +1,21 @@
 //! Interactive approval and question card for sessions in the `NeedsYou` state.
 //!
-//! Renders a flat `#1F1F1F` (`palette.elevated`) card with a 2px `palette.needs_you`
-//! left accent bar, plain sentence-case prompt prose, an optional recessed monospace
-//! detail block, and crisp option buttons with one high-contrast primary choice.
+//! Renders a quiet `#151617` (`palette.bg_surface`) card with a `1px` `#212226` hairline
+//! border, `2px` amber `palette.needs_you` left accent, bare `10px` uppercase mono header,
+//! `FontWeight::NORMAL` prompt prose, optional `#0b0c0e` hairline mono command block,
+//! `26px` `#5e6ad2` primary allow button, and quiet `#1b1c1f` hairline secondary/deny buttons.
 
 use std::rc::Rc;
 
-use beep_app::{PendingQuestion, QuestionOption, RowStatus};
+use beep_app::{PendingQuestion, QuestionOption};
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement as _,
+    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    px, rgb,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::status::render_status_indicator;
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
 /// Maximum number of short, description-free options arranged on a single inline row.
 pub const MAX_INLINE_OPTIONS: usize = 4;
@@ -135,6 +135,23 @@ pub struct ResolvedApprovalOption {
     pub is_primary: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApprovalButtonTone {
+    Primary,
+    Secondary,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ButtonPaint {
+    bg: Hsla,
+    hover_bg: Hsla,
+    border: Hsla,
+    hover_border: Hsla,
+    fg: Hsla,
+    desc_fg: Hsla,
+}
+
 /// Selects the index of the single primary option, falling back to index `0` when
 /// no option is explicitly marked `primary`.
 pub fn primary_option_index(options: &[ApprovalOption]) -> Option<usize> {
@@ -213,14 +230,18 @@ pub fn resolve_approval_options(
     (layout, resolved)
 }
 
-/// Renders a Calm + Diri `#1F1F1F` (`palette.elevated`) approval card with a 2px
-/// `palette.needs_you` left accent bar, optional mono detail strip, and option buttons.
+/// Renders a quiet `#151617` (`palette.bg_surface`) Linear-dark approval card with a `1px`
+/// `#212226` border, `2px` amber left accent (`palette.needs_you`), `10px` uppercase mono
+/// header, `#0b0c0e` hairline command block, and `26px` option buttons.
 pub fn render_approval_card(
     data: &ApprovalCardData,
     palette: &BeepPalette,
     on_answer: ApprovalAnswerCallback,
 ) -> AnyElement {
     let palette = *palette;
+    let (card_bg, card_border, command_bg) = card_surface_colors(&palette);
+    let header_label = card_header_label(data);
+
     let prompt_text = {
         let trimmed = data.title.trim();
         if trimmed.is_empty() {
@@ -230,37 +251,47 @@ pub fn render_approval_card(
         }
     };
 
-    let prompt_row = div()
+    let header_row = div()
         .w_full()
         .flex()
-        .items_start()
-        .gap(px(8.0))
+        .items_center()
+        .gap(px(6.0))
         .child(
             div()
-                .pt(px(3.0))
+                .w(px(5.5))
+                .h(px(5.5))
+                .rounded_full()
                 .flex_shrink_0()
-                .child(render_status_indicator(RowStatus::NeedsYou, &palette)),
+                .bg(palette.needs_you),
         )
         .child(
             div()
-                .flex_1()
-                .min_w_0()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(13.5))
-                .line_height(px(20.0))
-                .text_color(palette.fg)
-                .child(SharedString::from(prompt_text.to_owned())),
+                .font_family(mono_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(10.0))
+                .line_height(px(14.0))
+                .text_color(palette.muted)
+                .child(header_label),
         );
+
+    let prompt_row = div()
+        .w_full()
+        .font_family(sans_font())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(13.0))
+        .line_height(px(19.5))
+        .text_color(palette.fg)
+        .child(SharedString::from(prompt_text.to_owned()));
 
     let mut body = div()
         .flex_1()
         .min_w_0()
-        .px(px(14.0))
-        .py(px(12.0))
+        .px(px(12.0))
+        .py(px(10.0))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(8.0))
+        .child(header_row)
         .child(prompt_row);
 
     if let Some(detail) = data
@@ -274,9 +305,12 @@ pub fn render_approval_card(
                 .w_full()
                 .px(px(10.0))
                 .py(px(7.0))
-                .rounded(px(RADIUS_SM))
-                .bg(palette.frame)
+                .rounded(px(RADIUS_XS))
+                .bg(command_bg)
+                .border_1()
+                .border_color(card_border)
                 .font_family(mono_font())
+                .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.0))
                 .line_height(px(18.0))
                 .text_color(palette.fg)
@@ -304,8 +338,9 @@ pub fn render_approval_card(
         body = body.child(
             div()
                 .font_family(sans_font())
-                .text_size(px(11.5))
-                .text_color(palette.muted)
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.0))
+                .text_color(palette.dim)
                 .child(hint),
         );
     }
@@ -314,16 +349,142 @@ pub fn render_approval_card(
 
     div()
         .w_full()
-        .rounded(px(RADIUS_MD))
-        .bg(palette.elevated)
+        .rounded(px(RADIUS_SM))
+        .bg(card_bg)
         .border_1()
-        .border_color(palette.border)
+        .border_color(card_border)
         .overflow_hidden()
         .flex()
         .flex_row()
         .child(accent_bar)
         .child(body)
         .into_any_element()
+}
+
+fn card_surface_colors(palette: &BeepPalette) -> (Hsla, Hsla, Hsla) {
+    if palette.dark {
+        (
+            Hsla::from(rgb(0x151617)),
+            Hsla::from(rgb(0x212226)),
+            Hsla::from(rgb(0x0B0C0E)),
+        )
+    } else {
+        (palette.bg_surface, palette.border, palette.bg_sidebar)
+    }
+}
+
+fn card_header_label(data: &ApprovalCardData) -> &'static str {
+    let has_command = data
+        .detail
+        .as_deref()
+        .is_some_and(|detail| !detail.trim().is_empty());
+    let has_permission_choice = data
+        .options
+        .iter()
+        .any(|opt| is_allow_token(&opt.id) || is_deny_option(&opt.id, &opt.label));
+
+    if has_command || has_permission_choice {
+        "APPROVAL"
+    } else {
+        "NEEDS YOU"
+    }
+}
+
+fn is_allow_token(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    lower.starts_with("allow") || lower.starts_with("approve")
+}
+
+fn is_deny_option(id: &str, label: &str) -> bool {
+    has_deny_prefix(id) || has_deny_prefix(label)
+}
+
+fn has_deny_prefix(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+
+    lower == "no"
+        || lower.starts_with("no_")
+        || lower.starts_with("no-")
+        || lower.starts_with("no ")
+        || lower.starts_with("deny")
+        || lower.starts_with("reject")
+        || lower.starts_with("decline")
+        || lower.starts_with("cancel")
+        || lower.starts_with("abort")
+        || lower.starts_with("refuse")
+        || lower.starts_with("disallow")
+        || lower.starts_with("block")
+        || lower.starts_with("never")
+        || lower.starts_with("don't")
+        || lower.starts_with("dont")
+}
+
+fn classify_button_tone(opt: &ResolvedApprovalOption) -> ApprovalButtonTone {
+    if opt.is_primary {
+        ApprovalButtonTone::Primary
+    } else if is_deny_option(&opt.id, &opt.label) {
+        ApprovalButtonTone::Deny
+    } else {
+        ApprovalButtonTone::Secondary
+    }
+}
+
+fn button_paint(tone: ApprovalButtonTone, palette: &BeepPalette) -> ButtonPaint {
+    let on_accent = Hsla::from(rgb(0xFFFFFF));
+    let quiet_bg = if palette.dark {
+        Hsla::from(rgb(0x1B1C1F))
+    } else {
+        palette.bg_elevated
+    };
+    let hairline = if palette.dark {
+        Hsla::from(rgb(0x212226))
+    } else {
+        palette.border
+    };
+
+    match tone {
+        ApprovalButtonTone::Primary => {
+            let primary_bg = if palette.dark {
+                Hsla::from(rgb(0x5E6AD2))
+            } else {
+                palette.accent
+            };
+            ButtonPaint {
+                bg: primary_bg,
+                hover_bg: primary_bg.opacity(0.9),
+                border: primary_bg,
+                hover_border: primary_bg,
+                fg: on_accent,
+                desc_fg: on_accent.opacity(0.8),
+            }
+        }
+        ApprovalButtonTone::Secondary => ButtonPaint {
+            bg: quiet_bg,
+            hover_bg: palette.bg_hover,
+            border: hairline,
+            hover_border: palette.border_strong,
+            fg: palette.fg,
+            desc_fg: palette.muted,
+        },
+        ApprovalButtonTone::Deny => {
+            let deny_fg = if palette.dark {
+                Hsla::from(rgb(0xEB5757))
+            } else {
+                palette.err
+            };
+            ButtonPaint {
+                bg: quiet_bg,
+                hover_bg: palette.bg_hover,
+                border: hairline,
+                hover_border: deny_fg.opacity(0.42),
+                fg: deny_fg,
+                desc_fg: deny_fg.opacity(0.78),
+            }
+        }
+    }
 }
 
 fn render_options(
@@ -343,7 +504,7 @@ fn render_options(
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap(px(8.0));
+                .gap(px(6.0));
 
             for (idx, opt) in options.iter().enumerate() {
                 row = row.child(render_inline_button(card_id, idx, opt, &palette, on_answer));
@@ -352,7 +513,7 @@ fn render_options(
             row.into_any_element()
         }
         ApprovalOptionLayout::Stacked => {
-            let mut stack = div().w_full().flex().flex_col().gap(px(6.0));
+            let mut stack = div().w_full().flex().flex_col().gap(px(5.0));
 
             for (idx, opt) in options.iter().enumerate() {
                 stack = stack.child(render_stacked_button(
@@ -372,8 +533,7 @@ fn render_inline_button(
     palette: &BeepPalette,
     on_answer: &ApprovalAnswerCallback,
 ) -> AnyElement {
-    let palette = *palette;
-    let (bg, hover_bg, border_color, fg) = button_colors(opt.is_primary, &palette);
+    let paint = button_paint(classify_button_tone(opt), palette);
 
     let btn_id = ElementId::Name(SharedString::from(format!(
         "approval-opt-{card_id}-{idx}-{}",
@@ -385,20 +545,20 @@ fn render_inline_button(
 
     div()
         .id(btn_id)
-        .h(px(28.0))
-        .px(px(11.0))
-        .rounded(px(RADIUS_SM))
-        .bg(bg)
+        .h(px(CTL_HEIGHT_PX))
+        .px(px(10.0))
+        .rounded(px(RADIUS_XS))
+        .bg(paint.bg)
         .border_1()
-        .border_color(border_color)
+        .border_color(paint.border)
         .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
+        .hover(move |s| s.bg(paint.hover_bg).border_color(paint.hover_border))
         .flex()
         .items_center()
         .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(12.5))
-        .text_color(fg)
+        .text_size(px(12.0))
+        .text_color(paint.fg)
         .on_click(move |_, window, cx| {
             cb(owned_card_id.clone(), owned_option_id.clone(), window, cx);
         })
@@ -413,13 +573,7 @@ fn render_stacked_button(
     palette: &BeepPalette,
     on_answer: &ApprovalAnswerCallback,
 ) -> AnyElement {
-    let palette = *palette;
-    let (bg, hover_bg, border_color, fg) = button_colors(opt.is_primary, &palette);
-    let desc_color = if opt.is_primary {
-        palette.frame.opacity(0.75)
-    } else {
-        palette.muted
-    };
+    let paint = button_paint(classify_button_tone(opt), palette);
 
     let btn_id = ElementId::Name(SharedString::from(format!(
         "approval-opt-{card_id}-{idx}-{}",
@@ -433,8 +587,8 @@ fn render_stacked_button(
         div()
             .font_family(sans_font())
             .font_weight(FontWeight::NORMAL)
-            .text_size(px(12.5))
-            .text_color(fg)
+            .text_size(px(12.0))
+            .text_color(paint.fg)
             .child(SharedString::from(opt.label.clone())),
     );
 
@@ -442,9 +596,10 @@ fn render_stacked_button(
         content = content.child(
             div()
                 .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.5))
                 .line_height(px(16.0))
-                .text_color(desc_color)
+                .text_color(paint.desc_fg)
                 .child(SharedString::from(desc.clone())),
         );
     }
@@ -452,14 +607,15 @@ fn render_stacked_button(
     div()
         .id(btn_id)
         .w_full()
-        .px(px(11.0))
-        .py(px(7.0))
-        .rounded(px(RADIUS_SM))
-        .bg(bg)
+        .min_h(px(CTL_HEIGHT_PX))
+        .px(px(10.0))
+        .py(px(6.0))
+        .rounded(px(RADIUS_XS))
+        .bg(paint.bg)
         .border_1()
-        .border_color(border_color)
+        .border_color(paint.border)
         .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
+        .hover(move |s| s.bg(paint.hover_bg).border_color(paint.hover_border))
         .on_click(move |_, window, cx| {
             cb(owned_card_id.clone(), owned_option_id.clone(), window, cx);
         })
@@ -467,38 +623,16 @@ fn render_stacked_button(
         .into_any_element()
 }
 
-fn button_colors(
-    is_primary: bool,
-    palette: &BeepPalette,
-) -> (
-    gpui_kit::Hsla,
-    gpui_kit::Hsla,
-    gpui_kit::Hsla,
-    gpui_kit::Hsla,
-) {
-    if is_primary {
-        (
-            palette.fg,
-            palette.fg.opacity(0.9),
-            palette.fg,
-            palette.frame,
-        )
-    } else {
-        (
-            palette.elevated,
-            palette.active_pill,
-            palette.border_strong,
-            palette.fg,
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{Hsla, rgb};
+
     use super::{
-        ApprovalOption, ApprovalOptionLayout, option_layout_for, primary_option_index,
-        resolve_approval_options,
+        ApprovalButtonTone, ApprovalCardData, ApprovalOption, ApprovalOptionLayout, button_paint,
+        card_header_label, card_surface_colors, classify_button_tone, option_layout_for,
+        primary_option_index, resolve_approval_options,
     };
+    use crate::theme::{BeepPalette, CTL_HEIGHT_PX};
 
     #[test]
     fn primary_selection_falls_back_to_first_option_when_none_marked() {
@@ -610,11 +744,72 @@ mod tests {
             allow_free_text: true,
         };
 
-        let card = super::ApprovalCardData::from(&question);
+        let card = ApprovalCardData::from(&question);
         assert_eq!(card.id, "q-42");
         assert_eq!(card.title, "Run cargo test --workspace");
         assert!(card.allow_free_text);
         assert!(!card.options[0].primary);
         assert!(card.options[1].primary);
+    }
+
+    #[test]
+    fn linear_dark_surfaces_and_button_tones_match_original_beep_spec() {
+        let dark = BeepPalette::dark();
+        let (card_bg, card_border, command_bg) = card_surface_colors(&dark);
+        assert_eq!(card_bg, Hsla::from(rgb(0x151617)));
+        assert_eq!(card_border, Hsla::from(rgb(0x212226)));
+        assert_eq!(command_bg, Hsla::from(rgb(0x0B0C0E)));
+        assert_eq!(CTL_HEIGHT_PX, 26.0);
+
+        let options = vec![
+            ApprovalOption::new("allow_once", "Allow once", true),
+            ApprovalOption::new("allow_session", "Allow for session", false),
+            ApprovalOption::new("deny", "Deny", false),
+        ];
+        let (_, resolved) = resolve_approval_options(&options);
+        assert_eq!(
+            classify_button_tone(&resolved[0]),
+            ApprovalButtonTone::Primary
+        );
+        assert_eq!(
+            classify_button_tone(&resolved[1]),
+            ApprovalButtonTone::Secondary
+        );
+        assert_eq!(classify_button_tone(&resolved[2]), ApprovalButtonTone::Deny);
+
+        let allow_paint = button_paint(ApprovalButtonTone::Primary, &dark);
+        assert_eq!(allow_paint.bg, Hsla::from(rgb(0x5E6AD2)));
+        assert_eq!(allow_paint.fg, Hsla::from(rgb(0xFFFFFF)));
+
+        let secondary_paint = button_paint(ApprovalButtonTone::Secondary, &dark);
+        assert_eq!(secondary_paint.bg, Hsla::from(rgb(0x1B1C1F)));
+        assert_eq!(secondary_paint.border, Hsla::from(rgb(0x212226)));
+        assert_eq!(secondary_paint.fg, dark.fg);
+
+        let deny_paint = button_paint(ApprovalButtonTone::Deny, &dark);
+        assert_eq!(deny_paint.bg, Hsla::from(rgb(0x1B1C1F)));
+        assert_eq!(deny_paint.border, Hsla::from(rgb(0x212226)));
+        assert_eq!(deny_paint.fg, Hsla::from(rgb(0xEB5757)));
+
+        let approval_card = ApprovalCardData {
+            id: "c-1".into(),
+            title: "Run cargo test".into(),
+            detail: Some("cargo test -p beep-gpui".into()),
+            options,
+            allow_free_text: false,
+        };
+        assert_eq!(card_header_label(&approval_card), "APPROVAL");
+
+        let question_card = ApprovalCardData {
+            id: "c-2".into(),
+            title: "Which target should we check first?".into(),
+            detail: None,
+            options: vec![
+                ApprovalOption::new("desktop", "Desktop", true),
+                ApprovalOption::new("mobile", "Mobile", false),
+            ],
+            allow_free_text: true,
+        };
+        assert_eq!(card_header_label(&question_card), "NEEDS YOU");
     }
 }

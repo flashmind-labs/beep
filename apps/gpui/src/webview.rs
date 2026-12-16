@@ -4,18 +4,18 @@
 //! builds the child webview when `open_url` or `open_html` is invoked. Calling
 //! `close` hides and drops the entity so webview memory returns to baseline.
 
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, AppContext as _, Context, ElementId, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
 use gpui_webview::WebView;
 
-use crate::theme::{BeepPalette, RADIUS_MD, mono_font, sans_font};
+use crate::icons::{self, UiGlyph};
+use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font};
 
-/// Toolbar height above an open webview preview.
-pub const PREVIEW_TOOLBAR_HEIGHT_PX: f32 = 36.0;
+/// Fixed quiet Linear-dark header height above an open webview preview (`34px`).
+pub const PREVIEW_TOOLBAR_HEIGHT_PX: f32 = 34.0;
 
 /// Lazily-constructed native HTML/URL preview pane.
 pub struct LazyHtmlPreview {
@@ -176,15 +176,31 @@ impl Render for LazyHtmlPreview {
         }
 
         let palette = BeepPalette::current(cx);
+        let leading_glyph = if self.subtitle.is_some() {
+            UiGlyph::ExternalLink
+        } else {
+            UiGlyph::Artifacts
+        };
 
-        let mut left = div().flex().items_center().gap(px(8.0)).min_w_0().child(
-            div()
-                .flex_shrink_0()
-                .font_family(sans_font())
-                .text_size(px(12.5))
-                .text_color(palette.fg)
-                .child(self.title.clone()),
-        );
+        let mut title_el = div()
+            .font_family(sans_font())
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(12.0))
+            .text_color(palette.fg)
+            .child(self.title.clone());
+        if self.subtitle.is_some() {
+            title_el = title_el.flex_shrink_0();
+        } else {
+            title_el = title_el.min_w_0().truncate();
+        }
+
+        let mut left = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .child(icons::render_glyph(leading_glyph, 12.5, palette.dim))
+            .child(title_el);
 
         if let Some(subtitle) = &self.subtitle {
             left = left.child(
@@ -192,18 +208,35 @@ impl Render for LazyHtmlPreview {
                     .min_w_0()
                     .truncate()
                     .font_family(mono_font())
-                    .text_size(px(11.5))
-                    .text_color(palette.muted)
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
                     .child(subtitle.clone()),
             );
+        } else if self.webview.is_some() {
+            left = left.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
+                    .child("HTML"),
+            );
         }
+
+        let close_btn = render_preview_close_button(
+            "lazy-html-preview-close",
+            &palette,
+            cx.listener(|this, _, _, cx| this.close(cx)),
+        );
 
         let toolbar = div()
             .h(px(PREVIEW_TOOLBAR_HEIGHT_PX))
             .flex_shrink_0()
             .w_full()
-            .px(px(12.0))
-            .bg(palette.frame)
+            .px(px(10.0))
+            .bg(palette.bg_sidebar)
             .border_b_1()
             .border_color(palette.border)
             .flex()
@@ -211,89 +244,25 @@ impl Render for LazyHtmlPreview {
             .justify_between()
             .gap(px(8.0))
             .child(left)
-            .child(
-                Button::new("lazy-html-preview-close")
-                    .ghost()
-                    .xsmall()
-                    .label("Close")
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-            );
+            .child(close_btn);
 
         let body = if let Some(webview) = &self.webview {
-            div().flex_1().min_h_0().w_full().child(webview.clone())
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .bg(palette.bg_base)
+                .child(webview.clone())
+                .into_any_element()
         } else if let Some(error) = &self.error {
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(24.0))
-                .child(
-                    div()
-                        .max_w(px(340.0))
-                        .p(px(16.0))
-                        .rounded(px(RADIUS_MD))
-                        .bg(palette.elevated)
-                        .border_1()
-                        .border_color(palette.border)
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .font_family(sans_font())
-                                .text_size(px(13.5))
-                                .text_color(palette.err)
-                                .child("Preview unavailable"),
-                        )
-                        .child(
-                            div()
-                                .font_family(mono_font())
-                                .text_size(px(11.5))
-                                .text_color(palette.muted)
-                                .child(SharedString::from(error.clone())),
-                        ),
-                )
+            render_html_placeholder("Preview unavailable", Some(error), true, &palette)
         } else {
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(24.0))
-                .child(
-                    div()
-                        .max_w(px(340.0))
-                        .p(px(16.0))
-                        .rounded(px(RADIUS_MD))
-                        .bg(palette.elevated)
-                        .border_1()
-                        .border_color(palette.border)
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .font_family(sans_font())
-                                .text_size(px(13.5))
-                                .text_color(palette.fg)
-                                .child("No preview loaded"),
-                        )
-                        .child(
-                            div()
-                                .font_family(sans_font())
-                                .text_size(px(12.5))
-                                .line_height(px(18.0))
-                                .text_color(palette.muted)
-                                .child(
-                                    "Click an HTML, PDF, SVG, or 3D file in the Files dock or chat to open it here.",
-                                ),
-                        ),
-                )
+            render_html_placeholder(
+                "No preview loaded",
+                Some("Select an HTML, PDF, SVG, or 3D file to preview."),
+                false,
+                &palette,
+            )
         };
 
         div()
@@ -301,13 +270,87 @@ impl Render for LazyHtmlPreview {
             .flex_col()
             .size_full()
             .min_w_0()
-            .bg(palette.sheet)
-            .border_l_1()
-            .border_color(palette.border)
+            .bg(palette.bg_base)
             .child(toolbar)
             .child(body)
             .into_any_element()
     }
+}
+
+fn render_preview_close_button(
+    id: &'static str,
+    palette: &BeepPalette,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let palette = *palette;
+    div()
+        .id(ElementId::Name(SharedString::from(id)))
+        .w(px(24.0))
+        .h(px(24.0))
+        .rounded(px(RADIUS_XS))
+        .bg(palette.bg_surface)
+        .border_1()
+        .border_color(palette.border)
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.bg_hover).border_color(palette.border_strong))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(on_click)
+        .child(icons::render_glyph(UiGlyph::Close, 11.0, palette.muted))
+        .into_any_element()
+}
+
+fn render_html_placeholder(
+    headline: &str,
+    detail: Option<&str>,
+    mono_detail: bool,
+    palette: &BeepPalette,
+) -> AnyElement {
+    let mut stack = div()
+        .max_w(px(300.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(5.0))
+        .child(
+            div()
+                .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.0))
+                .text_color(palette.muted)
+                .text_center()
+                .child(SharedString::from(headline.to_owned())),
+        );
+
+    if let Some(msg) = detail.filter(|m| !m.is_empty()) {
+        stack = stack.child(
+            div()
+                .font_family(if mono_detail {
+                    mono_font()
+                } else {
+                    sans_font()
+                })
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(if mono_detail { 11.0 } else { 11.5 }))
+                .line_height(px(16.5))
+                .text_color(palette.dim)
+                .text_center()
+                .child(SharedString::from(msg.to_owned())),
+        );
+    }
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .bg(palette.bg_base)
+        .p(px(24.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(stack)
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -319,6 +362,6 @@ mod tests {
         let preview = LazyHtmlPreview::new();
         assert!(!preview.is_open());
         assert!(!preview.has_live_webview());
-        assert_eq!(PREVIEW_TOOLBAR_HEIGHT_PX, 36.0);
+        assert_eq!(PREVIEW_TOOLBAR_HEIGHT_PX, 34.0);
     }
 }

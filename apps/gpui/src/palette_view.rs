@@ -1,8 +1,10 @@
-//! Instant `Cmd+K` Command Palette modal entity.
+//! Instant `Cmd+K` Command Palette modal entity ported from Beep's `.cc-pal`
+//! (`apps/desktop/src/shell/center/palette.tsx` and `apps/desktop/dist/center.css`).
 //!
-//! Searches across built-in actions, projects, and sessions with deterministic
-//! fuzzy/substring ranking and `Up` / `Down` / `Enter` / `Esc` keyboard navigation.
-//! Renders with zero entrance animation per `AGENTS.md`.
+//! Searches across built-in actions, projects, and coding-agent sessions with
+//! deterministic fuzzy/substring ranking, contiguous section grouping (`SESSIONS`,
+//! `PROJECTS`, `ACTIONS`), bare 2x SVG marks, and `Up` / `Down` / `Enter` / `Esc`
+//! keyboard navigation. Renders with zero entrance animation per `AGENTS.md`.
 
 use std::cmp::Ordering;
 
@@ -10,22 +12,41 @@ use beep_app::{ProjectSummary, RowStatus, SessionRow};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    AnyElement, AppContext as _, BoxShadow, Context, ElementId, Entity, EventEmitter, FontWeight,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, point, px, rgb,
 };
 
-use crate::status::render_status_indicator;
-use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+use crate::icons::{self, UiGlyph};
+use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
-/// Fixed width of the centered Command Palette dialog.
-pub const PALETTE_WIDTH_PX: f32 = 580.0;
+/// Fixed width of the centered `.cc-pal` Command Palette dialog (`560px`).
+pub const PALETTE_WIDTH_PX: f32 = 560.0;
 
-/// Maximum height of the scrollable results list inside the palette.
+/// Fixed height of the clean top search input row (`.cc-pal .q`, `40px`).
+pub const PALETTE_SEARCH_HEIGHT_PX: f32 = 40.0;
+
+/// Fixed height of each normal-weight result row (`.cc-pal .it`, `32px`).
+pub const PALETTE_ROW_HEIGHT_PX: f32 = 32.0;
+
+/// Width of the left accent indicator bar on the selected row (`2px`).
+pub const PALETTE_ACCENT_BAR_WIDTH_PX: f32 = 2.0;
+
+/// Maximum height of the scrollable results list inside the palette (`340px`).
 pub const PALETTE_MAX_LIST_HEIGHT_PX: f32 = 340.0;
 
 /// Maximum number of ranked entries returned for a single query.
 pub const PALETTE_MAX_RESULTS: usize = 32;
+
+const PALETTE_SCRIM_TOP_OFFSET_PX: f32 = 70.0;
+const PALETTE_ICON_SLOT_PX: f32 = 16.0;
+const PALETTE_GLYPH_SIZE_PX: f32 = 14.0;
+const PALETTE_LIST_PAD_PX: f32 = 6.0;
+const PALETTE_LIST_GAP_PX: f32 = 1.0;
+const PALETTE_FIRST_SECTION_HEIGHT_PX: f32 = 20.0;
+const PALETTE_NEXT_SECTION_HEIGHT_PX: f32 = 26.0;
+const PALETTE_STATUS_DOT_PX: f32 = 6.0;
 
 /// Typed command selected from the `Cmd+K` Command Palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,11 +80,22 @@ pub enum PaletteEvent {
 }
 
 /// Source category of a ranked palette row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PaletteEntryKind {
     Action,
     Project,
     Session,
+}
+
+impl PaletteEntryKind {
+    /// Uppercase `10px` monospace section heading label for this group.
+    pub const fn section_label(self) -> &'static str {
+        match self {
+            Self::Session => "SESSIONS",
+            Self::Project => "PROJECTS",
+            Self::Action => "ACTIONS",
+        }
+    }
 }
 
 /// One ranked item displayed in the Command Palette list.
@@ -75,6 +107,8 @@ pub struct PaletteEntry {
     pub subtitle_is_path: bool,
     pub shortcut: Option<&'static str>,
     pub status: RowStatus,
+    pub agent: Option<String>,
+    pub color_index: u8,
     pub command: PaletteCommand,
     pub score: i32,
 }
@@ -170,15 +204,98 @@ fn action_entry(
         subtitle_is_path: false,
         shortcut,
         status: RowStatus::Idle,
+        agent: None,
+        color_index: 0,
         command,
         score: 0,
     }
 }
 
+/// Maps a [`PaletteCommand`] action to its bare 2x vector [`UiGlyph`].
+pub const fn action_glyph(command: &PaletteCommand) -> UiGlyph {
+    match command {
+        PaletteCommand::NewSession => UiGlyph::Plus,
+        PaletteCommand::OpenHome => UiGlyph::Home,
+        PaletteCommand::OpenTerminals | PaletteCommand::ToggleTerminal => UiGlyph::Terminals,
+        PaletteCommand::OpenTimeline => UiGlyph::Timeline,
+        PaletteCommand::OpenProjects | PaletteCommand::SelectProject { .. } => UiGlyph::Folder,
+        PaletteCommand::OpenMachines => UiGlyph::Subagents,
+        PaletteCommand::OpenSettings => UiGlyph::Settings,
+        PaletteCommand::ToggleChanges => UiGlyph::Changes,
+        PaletteCommand::ToggleFiles => UiGlyph::File,
+        PaletteCommand::ToggleDevices => UiGlyph::Artifacts,
+        PaletteCommand::ToggleTheme => UiGlyph::Refresh,
+        PaletteCommand::SelectSession { .. } => UiGlyph::Terminals,
+    }
+}
+
+/// Panel fill for `.cc-pal` (`#151617` in Linear dark).
+pub fn palette_panel_bg(palette: &BeepPalette) -> Hsla {
+    palette.bg_surface
+}
+
+/// Hairline `1px` outer border color for `.cc-pal` (`#2d2f36` in Linear dark).
+pub fn palette_panel_border(palette: &BeepPalette) -> Hsla {
+    palette.border_strong
+}
+
+/// Active/selected `32px` row background fill (`#1f2127` in Linear dark).
+pub fn palette_row_selected_bg(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0x1F2127))
+    } else {
+        palette.bg_selected
+    }
+}
+
+/// Unselected row hover fill.
+pub fn palette_row_hover_bg(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0x1A1C21))
+    } else {
+        palette.bg_hover
+    }
+}
+
+/// Keycap fill for subtle `10px` monospace shortcut keys (`#1b1c1f` in Linear dark).
+pub fn palette_kbd_bg(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0x1B1C1F))
+    } else {
+        palette.bg_elevated
+    }
+}
+
+/// Keycap border for subtle `10px` monospace shortcut keys (`#27292e` in Linear dark).
+pub fn palette_kbd_border(palette: &BeepPalette, selected: bool) -> Hsla {
+    if palette.dark {
+        if selected {
+            palette.border_strong
+        } else {
+            Hsla::from(rgb(0x27292E))
+        }
+    } else if selected {
+        palette.border_strong
+    } else {
+        palette.border
+    }
+}
+
+/// Splits a shortcut chord like `"Cmd+N"` or `"Cmd+,"` into individual keycap labels.
+pub fn split_shortcut_keys(shortcut: &str) -> Vec<&str> {
+    shortcut
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
 /// Ranks built-in actions, projects, and sessions against `query`.
 ///
 /// An empty query returns the default built-in actions first, followed by
-/// attention/active sessions and projects.
+/// attention/active sessions and projects. Non-empty queries keep the top
+/// matches grouped into contiguous `SESSIONS`, `PROJECTS`, and `ACTIONS`
+/// sections ordered by each section's strongest match.
 pub fn rank_palette_items(
     query: &str,
     projects: &[ProjectSummary],
@@ -240,6 +357,8 @@ pub fn rank_palette_items(
                 } else {
                     RowStatus::Idle
                 },
+                agent: None,
+                color_index: project.color_index,
                 command: PaletteCommand::SelectProject {
                     project_id: project.id.clone(),
                 },
@@ -271,6 +390,8 @@ pub fn rank_palette_items(
                 subtitle_is_path: false,
                 shortcut: None,
                 status: session.status,
+                agent: Some(session.agent.clone()),
+                color_index: 0,
                 command: PaletteCommand::SelectSession {
                     machine_id: session.machine_id.clone(),
                     session_id: session.id.clone(),
@@ -287,7 +408,42 @@ pub fn rank_palette_items(
             .then_with(|| a.title.cmp(&b.title))
     });
     matched.truncate(PALETTE_MAX_RESULTS);
-    matched
+    group_entries_by_top_kind(matched)
+}
+
+fn group_entries_by_top_kind(sorted_entries: Vec<PaletteEntry>) -> Vec<PaletteEntry> {
+    let mut actions = Vec::new();
+    let mut projects = Vec::new();
+    let mut sessions = Vec::new();
+
+    for entry in sorted_entries {
+        match entry.kind {
+            PaletteEntryKind::Action => actions.push(entry),
+            PaletteEntryKind::Project => projects.push(entry),
+            PaletteEntryKind::Session => sessions.push(entry),
+        }
+    }
+
+    let mut groups: Vec<(PaletteEntryKind, i32, Vec<PaletteEntry>)> = Vec::with_capacity(3);
+    for (kind, group) in [
+        (PaletteEntryKind::Action, actions),
+        (PaletteEntryKind::Project, projects),
+        (PaletteEntryKind::Session, sessions),
+    ] {
+        if let Some(first) = group.first() {
+            groups.push((kind, first.score, group));
+        }
+    }
+
+    groups.sort_by(|(kind_a, score_a, _), (kind_b, score_b, _)| {
+        score_b.cmp(score_a).then_with(|| kind_a.cmp(kind_b))
+    });
+
+    let mut out = Vec::with_capacity(PALETTE_MAX_RESULTS);
+    for (_, _, group) in groups {
+        out.extend(group);
+    }
+    out
 }
 
 fn default_empty_query_entries(
@@ -323,6 +479,8 @@ fn default_empty_query_entries(
             subtitle_is_path: false,
             shortcut: None,
             status: session.status,
+            agent: Some(session.agent.clone()),
+            color_index: 0,
             command: PaletteCommand::SelectSession {
                 machine_id: session.machine_id.clone(),
                 session_id: session.id.clone(),
@@ -352,6 +510,8 @@ fn default_empty_query_entries(
             } else {
                 RowStatus::Idle
             },
+            agent: None,
+            color_index: project.color_index,
             command: PaletteCommand::SelectProject {
                 project_id: project.id.clone(),
             },
@@ -505,14 +665,40 @@ pub const fn step_selection_index(current: usize, len: usize, down: bool) -> usi
     }
 }
 
+fn entry_vertical_bounds(entries: &[PaletteEntry], target_idx: usize) -> Option<(f32, f32)> {
+    if target_idx >= entries.len() {
+        return None;
+    }
+
+    let mut y = PALETTE_LIST_PAD_PX;
+    for (idx, entry) in entries.iter().enumerate() {
+        if idx == 0 {
+            y += PALETTE_FIRST_SECTION_HEIGHT_PX + PALETTE_LIST_GAP_PX;
+        } else if entries[idx - 1].kind != entry.kind {
+            y += PALETTE_NEXT_SECTION_HEIGHT_PX + PALETTE_LIST_GAP_PX;
+        }
+
+        if idx == target_idx {
+            let top = if idx == 0 { 0.0 } else { y };
+            return Some((top, y + PALETTE_ROW_HEIGHT_PX + PALETTE_LIST_PAD_PX));
+        }
+
+        y += PALETTE_ROW_HEIGHT_PX + PALETTE_LIST_GAP_PX;
+    }
+
+    None
+}
+
 /// Instant `Cmd+K` Command Palette GPUI entity.
 pub struct CommandPalette {
     input: Entity<InputState>,
+    list_scroll: ScrollHandle,
     open: bool,
     projects: Vec<ProjectSummary>,
     sessions: Vec<SessionRow>,
     entries: Vec<PaletteEntry>,
     selected_index: usize,
+    last_mouse_position: Option<Point<Pixels>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -522,7 +708,7 @@ impl CommandPalette {
     /// Creates a closed `CommandPalette` entity ready to be toggled on `Cmd+K`.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Type a command, project, or session...")
+            InputState::new(window, cx).placeholder("Search commands, projects, or sessions...")
         });
 
         let sub = cx.subscribe_in(
@@ -545,11 +731,13 @@ impl CommandPalette {
 
         Self {
             input,
+            list_scroll: ScrollHandle::new(),
             open: false,
             projects: Vec::new(),
             sessions: Vec::new(),
             entries,
             selected_index: 0,
+            last_mouse_position: None,
             _subscriptions: vec![sub],
         }
     }
@@ -590,6 +778,8 @@ impl CommandPalette {
         self.sessions = sessions;
         self.open = true;
         self.selected_index = 0;
+        self.last_mouse_position = None;
+        self.list_scroll.set_offset(point(px(0.0), px(0.0)));
         self.input.update(cx, |state, cx| {
             state.clean(window, cx);
             state.focus(window, cx);
@@ -633,12 +823,14 @@ impl CommandPalette {
     /// Moves the active highlight down by one row (wrapping at the end).
     pub fn select_next(&mut self, cx: &mut Context<Self>) {
         self.selected_index = step_selection_index(self.selected_index, self.entries.len(), true);
+        self.scroll_selected_into_view();
         cx.notify();
     }
 
     /// Moves the active highlight up by one row (wrapping at the top).
     pub fn select_prev(&mut self, cx: &mut Context<Self>) {
         self.selected_index = step_selection_index(self.selected_index, self.entries.len(), false);
+        self.scroll_selected_into_view();
         cx.notify();
     }
 
@@ -676,6 +868,25 @@ impl CommandPalette {
             Ordering::Greater => 0,
             _ => 0,
         };
+        self.list_scroll.set_offset(point(px(0.0), px(0.0)));
+    }
+
+    fn scroll_selected_into_view(&self) {
+        let Some((row_top, row_bottom)) = entry_vertical_bounds(&self.entries, self.selected_index)
+        else {
+            return;
+        };
+        let viewport_h = f32::from(self.list_scroll.bounds().size.height);
+        if viewport_h <= 1.0 {
+            return;
+        }
+        let cur_top = (-f32::from(self.list_scroll.offset().y)).max(0.0);
+        if row_top < cur_top {
+            self.list_scroll.set_offset(point(px(0.0), px(-row_top)));
+        } else if row_bottom > cur_top + viewport_h {
+            let next_top = (row_bottom - viewport_h).max(0.0);
+            self.list_scroll.set_offset(point(px(0.0), px(-next_top)));
+        }
     }
 
     fn handle_key_capture(
@@ -684,6 +895,7 @@ impl CommandPalette {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let m = &event.keystroke.modifiers;
         match event.keystroke.key.as_str() {
             "up" => {
                 window.prevent_default();
@@ -691,6 +903,16 @@ impl CommandPalette {
                 self.select_prev(cx);
             }
             "down" => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.select_next(cx);
+            }
+            "p" if m.control && !m.platform && !m.alt => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.select_prev(cx);
+            }
+            "n" if m.control && !m.platform && !m.alt => {
                 window.prevent_default();
                 cx.stop_propagation();
                 self.select_next(cx);
@@ -705,6 +927,11 @@ impl CommandPalette {
                 cx.stop_propagation();
                 self.dismiss(cx);
             }
+            "tab" => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.input.update(cx, |state, cx| state.focus(window, cx));
+            }
             _ => {}
         }
     }
@@ -717,83 +944,110 @@ impl Render for CommandPalette {
         }
 
         let palette = BeepPalette::current(cx);
+        let query = self.input.read(cx).value().trim().to_owned();
 
-        let input_bar = div()
+        let search_row = div()
             .w_full()
+            .h(px(PALETTE_SEARCH_HEIGHT_PX))
             .px(px(14.0))
-            .py(px(10.0))
             .border_b_1()
             .border_color(palette.border)
             .flex()
             .items_center()
             .gap(px(10.0))
+            .child(icons::render_glyph(
+                UiGlyph::Search,
+                PALETTE_GLYPH_SIZE_PX,
+                palette.muted,
+            ))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.input).appearance(false).cleanable(true)),
-            )
-            .child(render_key_hint("Esc", &palette));
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.input)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .cleanable(true),
+                ),
+            );
 
         let results: AnyElement = if self.entries.is_empty() {
+            let empty_message = if query.is_empty() {
+                "No matching commands, projects, or sessions.".to_owned()
+            } else {
+                format!("Nothing matches \"{query}\".")
+            };
             div()
                 .w_full()
-                .px(px(16.0))
+                .px(px(14.0))
                 .py(px(22.0))
+                .flex()
+                .items_center()
+                .justify_center()
                 .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
                 .text_size(px(13.0))
                 .text_color(palette.muted)
-                .child("No matching commands, projects, or sessions")
+                .child(SharedString::from(empty_message))
                 .into_any_element()
         } else {
-            let mut list = div().w_full().p(px(6.0)).flex().flex_col().gap(px(2.0));
+            let mut list = div()
+                .w_full()
+                .p(px(PALETTE_LIST_PAD_PX))
+                .flex()
+                .flex_col()
+                .gap(px(PALETTE_LIST_GAP_PX));
 
             for (idx, entry) in self.entries.iter().enumerate() {
+                let show_header = idx == 0 || self.entries[idx - 1].kind != entry.kind;
+                if show_header {
+                    list = list.child(render_section_label(
+                        entry.kind.section_label(),
+                        idx == 0,
+                        &palette,
+                    ));
+                }
+
                 let is_selected = idx == self.selected_index;
                 list = list.child(self.render_entry_row(idx, entry, is_selected, &palette, cx));
             }
 
-            div()
+            let scroll_inner = div()
+                .id("command-palette-list-scroll")
                 .w_full()
                 .max_h(px(PALETTE_MAX_LIST_HEIGHT_PX))
-                .overflow_y_scrollbar()
-                .id("command-palette-list-scroll")
-                .child(list)
+                .overflow_y_scroll()
+                .track_scroll(&self.list_scroll)
+                .child(list);
+
+            div()
+                .relative()
+                .w_full()
+                .child(scroll_inner)
+                .vertical_scrollbar(&self.list_scroll)
                 .into_any_element()
         };
 
         let footer = div()
             .w_full()
             .px(px(14.0))
-            .py(px(7.0))
+            .py(px(6.0))
             .border_t_1()
             .border_color(palette.border)
             .flex()
             .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(render_footer_pair("Up / Down", "Navigate", &palette))
-                    .child(render_footer_pair("Enter", "Run", &palette)),
-            )
-            .child(
-                div()
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child("Cmd+K"),
-            );
+            .gap(px(14.0))
+            .child(render_footer_pair(&["Up", "Down"], "move", &palette))
+            .child(render_footer_pair(&["Enter"], "open", &palette))
+            .child(render_footer_pair(&["Esc"], "close", &palette));
 
         let dialog = div()
             .id("command-palette-dialog")
             .w(px(PALETTE_WIDTH_PX))
-            .rounded(px(RADIUS_LG))
-            .bg(palette.sheet)
+            .rounded(px(RADIUS_SM))
+            .bg(palette_panel_bg(&palette))
             .border_1()
-            .border_color(palette.border_strong)
+            .border_color(palette_panel_border(&palette))
+            .shadow(palette_panel_shadows(&palette))
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -801,22 +1055,28 @@ impl Render for CommandPalette {
                 cx.stop_propagation();
             })
             .capture_key_down(cx.listener(Self::handle_key_capture))
-            .child(input_bar)
+            .child(search_row)
             .child(results)
             .child(footer);
 
-        // Instant centered modal backdrop: zero animation or transition per AGENTS.md.
+        let scrim_bg = if palette.dark {
+            Hsla::from(rgb(0x000000)).opacity(0.50)
+        } else {
+            palette.fg.opacity(0.18)
+        };
+
+        // Instant centered `.cc-scrim` modal backdrop: zero animation or transition per AGENTS.md.
         div()
             .id("command-palette-backdrop")
             .absolute()
             .top_0()
             .left_0()
             .size_full()
-            .bg(palette.frame.opacity(0.72))
+            .bg(scrim_bg)
             .flex()
             .items_start()
             .justify_center()
-            .pt(px(84.0))
+            .pt(px(PALETTE_SCRIM_TOP_OFFSET_PX))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -839,116 +1099,267 @@ impl CommandPalette {
     ) -> AnyElement {
         let palette = *palette;
         let row_id = ElementId::Name(SharedString::from(format!("palette-entry-{idx}")));
+        let hover_bg = palette_row_hover_bg(&palette);
 
-        let kind_label = match entry.kind {
-            PaletteEntryKind::Action => "Action",
-            PaletteEntryKind::Project => "Project",
-            PaletteEntryKind::Session => "Session",
-        };
+        let leading_icon = render_entry_icon(entry, is_selected, &palette);
 
-        let mut text_line = div()
+        let title_el = div()
+            .min_w_0()
+            .truncate()
+            .font_family(sans_font())
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(13.0))
+            .text_color(palette.fg)
+            .child(SharedString::from(entry.title.clone()));
+
+        let mut row = div()
+            .id(row_id)
+            .relative()
+            .overflow_hidden()
+            .w_full()
+            .h(px(PALETTE_ROW_HEIGHT_PX))
+            .px(px(10.0))
+            .rounded(px(RADIUS_XS))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                if this.last_mouse_position != Some(event.position) {
+                    this.last_mouse_position = Some(event.position);
+                    if this.selected_index != idx {
+                        this.selected_index = idx;
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.execute_index(idx, window, cx);
+            }));
+
+        if is_selected {
+            row = row.bg(palette_row_selected_bg(&palette)).child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(PALETTE_ACCENT_BAR_WIDTH_PX))
+                    .bg(palette.accent),
+            );
+        } else {
+            row = row.hover(move |s| s.bg(hover_bg));
+        }
+
+        let left = div()
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .truncate()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(14.0))
-                    .text_color(palette.fg)
-                    .child(SharedString::from(entry.title.clone())),
-            );
+            .gap(px(10.0))
+            .child(leading_icon)
+            .child(title_el);
 
-        if let Some(sub) = entry.subtitle.as_deref().filter(|s| !s.is_empty()) {
-            text_line = text_line.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(if entry.subtitle_is_path {
-                        mono_font()
-                    } else {
-                        sans_font()
-                    })
-                    .text_size(px(12.0))
-                    .text_color(palette.muted)
-                    .child(SharedString::from(sub.to_owned())),
-            );
-        }
+        row = row.child(left);
 
-        let trailing = match entry.shortcut {
-            Some(shortcut) => render_key_hint(shortcut, &palette),
-            None => div()
-                .flex_shrink_0()
-                .font_family(sans_font())
-                .text_size(px(11.5))
-                .text_color(palette.dim)
-                .child(kind_label)
-                .into_any_element(),
-        };
-
-        let mut row = div()
-            .id(row_id)
-            .w_full()
-            .min_h(px(36.0))
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(RADIUS_MD))
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.execute_index(idx, window, cx);
-            }))
-            .child(render_status_indicator(entry.status, &palette))
-            .child(text_line)
-            .child(trailing);
-
-        if is_selected {
-            row = row.bg(palette.active_pill);
-        } else {
-            row = row.hover(move |s| s.bg(palette.hover));
+        if let Some(trailing) = render_entry_trailing(entry, is_selected, &palette) {
+            row = row.child(trailing);
         }
 
         row.into_any_element()
     }
 }
 
-fn render_key_hint(label: &str, palette: &BeepPalette) -> AnyElement {
+fn palette_panel_shadows(palette: &BeepPalette) -> Vec<BoxShadow> {
+    let (drop_alpha, contact_alpha) = if palette.dark {
+        (0.54, 0.28)
+    } else {
+        (0.16, 0.08)
+    };
+    let ink = Hsla::from(rgb(0x000000));
+
+    vec![
+        BoxShadow {
+            color: ink.opacity(drop_alpha),
+            offset: point(px(0.0), px(22.0)),
+            blur_radius: px(54.0),
+            spread_radius: px(-8.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: ink.opacity(contact_alpha),
+            offset: point(px(0.0), px(4.0)),
+            blur_radius: px(12.0),
+            spread_radius: px(-2.0),
+            inset: false,
+        },
+    ]
+}
+
+fn render_section_label(label: &'static str, is_first: bool, palette: &BeepPalette) -> AnyElement {
+    let mut header = div()
+        .w_full()
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .font_family(mono_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(10.0))
+        .text_color(palette.dim)
+        .child(label);
+
+    if is_first {
+        header = header.h(px(PALETTE_FIRST_SECTION_HEIGHT_PX));
+    } else {
+        header = header.h(px(PALETTE_NEXT_SECTION_HEIGHT_PX)).pt(px(6.0));
+    }
+
+    header.into_any_element()
+}
+
+fn render_entry_icon(entry: &PaletteEntry, is_selected: bool, palette: &BeepPalette) -> AnyElement {
+    let glyph_color = if is_selected {
+        palette.fg
+    } else {
+        palette.muted
+    };
+
+    let mark = match entry.kind {
+        PaletteEntryKind::Session => match entry
+            .agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+        {
+            Some(agent) => icons::render_harness_icon_sized(agent, PALETTE_GLYPH_SIZE_PX, palette),
+            None => icons::render_glyph(UiGlyph::Terminals, PALETTE_GLYPH_SIZE_PX, glyph_color),
+        },
+        PaletteEntryKind::Project => icons::render_project_swatch(entry.color_index, true),
+        PaletteEntryKind::Action => icons::render_glyph(
+            action_glyph(&entry.command),
+            PALETTE_GLYPH_SIZE_PX,
+            glyph_color,
+        ),
+    };
+
+    div()
+        .w(px(PALETTE_ICON_SLOT_PX))
+        .h(px(PALETTE_ICON_SLOT_PX))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(mark)
+        .into_any_element()
+}
+
+fn render_entry_trailing(
+    entry: &PaletteEntry,
+    is_selected: bool,
+    palette: &BeepPalette,
+) -> Option<AnyElement> {
+    if let Some(shortcut) = entry.shortcut {
+        let keys = split_shortcut_keys(shortcut);
+        if !keys.is_empty() {
+            return Some(render_shortcut_chord(&keys, is_selected, palette));
+        }
+    }
+
+    if entry.kind == PaletteEntryKind::Action {
+        return None;
+    }
+
+    let meta = entry
+        .subtitle
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let status_dot = session_status_dot_color(entry, palette);
+
+    if meta.is_none() && status_dot.is_none() {
+        return None;
+    }
+
+    let mut right = div().flex_shrink_0().flex().items_center().gap(px(6.0));
+
+    if let Some(dot_color) = status_dot {
+        right = right.child(
+            div()
+                .w(px(PALETTE_STATUS_DOT_PX))
+                .h(px(PALETTE_STATUS_DOT_PX))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(dot_color),
+        );
+    }
+
+    if let Some(text) = meta {
+        right = right.child(
+            div()
+                .max_w(px(230.0))
+                .truncate()
+                .font_family(mono_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.0))
+                .text_color(palette.muted)
+                .child(SharedString::from(text.to_owned())),
+        );
+    }
+
+    Some(right.into_any_element())
+}
+
+fn session_status_dot_color(entry: &PaletteEntry, palette: &BeepPalette) -> Option<Hsla> {
+    if entry.kind != PaletteEntryKind::Session {
+        return None;
+    }
+    match entry.status {
+        RowStatus::NeedsYou => Some(palette.needs_you),
+        RowStatus::Working | RowStatus::Unread => Some(palette.ok),
+        RowStatus::Failed => Some(palette.err),
+        RowStatus::Idle => None,
+    }
+}
+
+fn render_shortcut_chord(keys: &[&str], selected: bool, palette: &BeepPalette) -> AnyElement {
+    let mut row = div().flex_shrink_0().flex().items_center().gap(px(3.0));
+    for key in keys {
+        row = row.child(render_kbd_key(key, selected, palette));
+    }
+    row.into_any_element()
+}
+
+fn render_kbd_key(label: &str, selected: bool, palette: &BeepPalette) -> AnyElement {
+    let fg = if selected { palette.fg } else { palette.muted };
+
     div()
         .flex_shrink_0()
-        .px(px(6.0))
-        .py(px(2.0))
-        .rounded(px(RADIUS_SM))
+        .px(px(4.5))
+        .py(px(1.0))
+        .rounded(px(3.5))
+        .bg(palette_kbd_bg(palette))
         .border_1()
-        .border_color(palette.border)
+        .border_color(palette_kbd_border(palette, selected))
         .font_family(mono_font())
-        .text_size(px(11.0))
-        .text_color(palette.dim)
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(10.0))
+        .text_color(fg)
         .child(SharedString::from(label.to_owned()))
         .into_any_element()
 }
 
-fn render_footer_pair(keys: &str, desc: &str, palette: &BeepPalette) -> AnyElement {
+fn render_footer_pair(keys: &[&str], desc: &str, palette: &BeepPalette) -> AnyElement {
     div()
         .flex()
         .items_center()
         .gap(px(5.0))
+        .child(render_shortcut_chord(keys, false, palette))
         .child(
             div()
                 .font_family(mono_font())
-                .text_size(px(11.0))
-                .text_color(palette.muted)
-                .child(SharedString::from(keys.to_owned())),
-        )
-        .child(
-            div()
-                .font_family(sans_font())
-                .text_size(px(11.5))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(10.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(desc.to_owned())),
         )
@@ -958,10 +1369,16 @@ fn render_footer_pair(keys: &str, desc: &str, palette: &BeepPalette) -> AnyEleme
 #[cfg(test)]
 mod tests {
     use super::{
-        PaletteCommand, PaletteEntryKind, builtin_palette_entries, rank_palette_items,
+        PALETTE_ACCENT_BAR_WIDTH_PX, PALETTE_ROW_HEIGHT_PX, PALETTE_SEARCH_HEIGHT_PX,
+        PALETTE_WIDTH_PX, PaletteCommand, PaletteEntryKind, action_glyph, builtin_palette_entries,
+        entry_vertical_bounds, palette_kbd_bg, palette_kbd_border, palette_panel_bg,
+        palette_panel_border, palette_row_selected_bg, rank_palette_items, split_shortcut_keys,
         step_selection_index,
     };
+    use crate::icons::UiGlyph;
+    use crate::theme::BeepPalette;
     use beep_app::{ProjectSummary, RowStatus, SessionRow};
+    use gpui_kit::{Hsla, rgb};
     use std::path::PathBuf;
 
     fn sample_projects() -> Vec<ProjectSummary> {
@@ -974,7 +1391,7 @@ mod tests {
                 active_count: 1,
                 needs_you_count: 1,
                 pinned: true,
-                color_index: 0,
+                color_index: 3,
                 machine_count: 1,
             },
             ProjectSummary {
@@ -1147,5 +1564,73 @@ mod tests {
         assert_eq!(step_selection_index(4, 5, true), 0);
         assert_eq!(step_selection_index(0, 5, false), 4);
         assert_eq!(step_selection_index(3, 5, false), 2);
+    }
+
+    #[test]
+    fn cc_pal_surface_ladder_icons_and_sections_match_beep_spec() {
+        let dark = BeepPalette::dark();
+        assert_eq!(PALETTE_WIDTH_PX, 560.0);
+        assert_eq!(PALETTE_SEARCH_HEIGHT_PX, 40.0);
+        assert_eq!(PALETTE_ROW_HEIGHT_PX, 32.0);
+        assert_eq!(PALETTE_ACCENT_BAR_WIDTH_PX, 2.0);
+
+        assert_eq!(palette_panel_bg(&dark), Hsla::from(rgb(0x151617)));
+        assert_eq!(palette_panel_border(&dark), Hsla::from(rgb(0x2D2F36)));
+        assert_eq!(dark.fg, Hsla::from(rgb(0xE3E4E6)));
+        assert_eq!(palette_row_selected_bg(&dark), Hsla::from(rgb(0x1F2127)));
+        assert_eq!(dark.accent, Hsla::from(rgb(0x5E6AD2)));
+        assert_eq!(palette_kbd_bg(&dark), Hsla::from(rgb(0x1B1C1F)));
+        assert_eq!(palette_kbd_border(&dark, false), Hsla::from(rgb(0x27292E)));
+        assert_eq!(palette_kbd_border(&dark, true), Hsla::from(rgb(0x2D2F36)));
+
+        assert_eq!(PaletteEntryKind::Session.section_label(), "SESSIONS");
+        assert_eq!(PaletteEntryKind::Project.section_label(), "PROJECTS");
+        assert_eq!(PaletteEntryKind::Action.section_label(), "ACTIONS");
+
+        assert_eq!(split_shortcut_keys("Cmd+N"), vec!["Cmd", "N"]);
+        assert_eq!(split_shortcut_keys("Cmd+,"), vec!["Cmd", ","]);
+
+        assert_eq!(action_glyph(&PaletteCommand::NewSession), UiGlyph::Plus);
+        assert_eq!(action_glyph(&PaletteCommand::OpenHome), UiGlyph::Home);
+        assert_eq!(
+            action_glyph(&PaletteCommand::OpenSettings),
+            UiGlyph::Settings
+        );
+        assert_eq!(
+            action_glyph(&PaletteCommand::ToggleChanges),
+            UiGlyph::Changes
+        );
+
+        let projects = sample_projects();
+        let sessions = sample_sessions();
+        let hits = rank_palette_items("acme", &projects, &sessions);
+        // Contiguous sections: each PaletteEntryKind appears in at most one contiguous run.
+        let mut transitions = 0usize;
+        for pair in hits.windows(2) {
+            if pair[0].kind != pair[1].kind {
+                transitions += 1;
+            }
+        }
+        assert!(transitions <= 2);
+
+        // Session and project metadata carry bare-icon harness and swatch color index.
+        let proj = hits
+            .iter()
+            .find(|e| e.kind == PaletteEntryKind::Project && e.title == "acme/widget")
+            .expect("project hit");
+        assert_eq!(proj.color_index, 3);
+
+        let sess = hits
+            .iter()
+            .find(|e| e.kind == PaletteEntryKind::Session && e.title.contains("flaky"))
+            .expect("session hit");
+        assert_eq!(sess.agent.as_deref(), Some("claude"));
+
+        let (top0, bottom0) = entry_vertical_bounds(&hits, 0).expect("row 0 bounds");
+        let (top1, bottom1) = entry_vertical_bounds(&hits, 1).expect("row 1 bounds");
+        assert_eq!(top0, 0.0);
+        assert!(bottom0 > top0);
+        assert!(top1 > top0);
+        assert!(bottom1 > bottom0);
     }
 }

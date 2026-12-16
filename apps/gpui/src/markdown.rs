@@ -9,13 +9,16 @@ use beep_app::{ChatEntry, ChatEntryKind};
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::{
-    AnyElement, App, ElementId, HighlightStyle, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, Window, div, px, rems,
+    AnyElement, App, ElementId, FontStyle, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, div, px, rems, rgb,
 };
 
 use crate::openui_view::{OpenUiActionCallback, OpenUiDoc, parse_openui_block, render_openui_doc};
-use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+
+/// Original Beep `--deep` (`#0b0c0e`) fenced code block surface in dark mode (`.pj-md pre`).
+const FENCED_CODE_DARK_BG_HEX: u32 = 0x0B0C0E;
 
 /// Optional callback invoked when a Markdown hyperlink is clicked inside an assistant turn.
 pub type MarkdownLinkCallback = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
@@ -187,20 +190,40 @@ pub fn render_chat_entry_interactive(
     }
 }
 
-/// Builds a `TextViewStyle` tuned to the active Calm + Diri palette.
+/// Builds a `TextViewStyle` matching original Beep's `.pj-md` styling:
+/// `#1b1c1f` inline code, `#0b0c0e` + `1px solid #212226` fenced code blocks,
+/// restrained Linear heading sizes, and crisp `8px` (`0.5rem`) block spacing.
 pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
+    let fenced_bg = if palette.dark {
+        Hsla::from(rgb(FENCED_CODE_DARK_BG_HEX))
+    } else {
+        palette.bg_elevated
+    };
+
     let code_block = StyleRefinement::default()
-        .bg(palette.elevated)
+        .bg(fenced_bg)
         .border_1()
         .border_color(palette.border)
-        .rounded(px(RADIUS_MD))
-        .p(px(10.0));
+        .rounded(px(RADIUS_SM))
+        .px(px(10.0))
+        .py(px(8.0))
+        .font_family(mono_font())
+        .text_size(px(12.0))
+        .line_height(px(18.0));
 
     let mut style = TextViewStyle::default()
-        .paragraph_gap(rems(0.65))
+        .paragraph_gap(rems(0.5))
+        .heading_font_size(|level, _base| match level {
+            1 => px(14.0),
+            2..=4 => px(13.5),
+            _ => px(13.0),
+        })
         .code_block(code_block)
         .inline_code(HighlightStyle {
-            background_color: Some(palette.active_pill),
+            background_color: Some(palette.bg_elevated),
+            color: Some(palette.fg),
+            font_weight: Some(FontWeight::NORMAL),
+            font_style: Some(FontStyle::Normal),
             ..Default::default()
         });
 
@@ -214,21 +237,20 @@ pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
 }
 
 fn render_user_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
-    let mut bubble = div()
+    let bubble = div()
         .max_w(px(560.0))
-        .rounded(px(RADIUS_LG))
-        .bg(palette.elevated)
-        .px(px(14.0))
-        .py(px(10.0))
+        .rounded(px(RADIUS_SM))
+        .bg(palette.bg_surface)
+        .border_1()
+        .border_color(palette.border)
+        .px(px(12.0))
+        .py(px(8.0))
         .font_family(sans_font())
-        .text_size(px(14.5))
-        .line_height(px(21.5))
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(13.0))
+        .line_height(px(20.0))
         .text_color(palette.fg)
         .child(SharedString::from(entry.markdown.clone()));
-
-    if !palette.dark {
-        bubble = bubble.border_1().border_color(palette.border);
-    }
 
     let mut column = div()
         .flex()
@@ -306,7 +328,7 @@ fn render_assistant_entry(
     }
 
     // Full-width plain prose: no outer card border or fill.
-    let mut root = div().w_full().flex().flex_col().gap(px(8.0)).child(header);
+    let mut root = div().w_full().flex().flex_col().gap(px(6.0)).child(header);
 
     if !tools.is_empty() {
         root = root.child(ToolStepsBlock {
@@ -334,8 +356,9 @@ fn render_assistant_entry(
                         .style(beep_markdown_style(palette))
                         .w_full()
                         .font_family(sans_font())
-                        .text_size(px(14.5))
-                        .line_height(px(22.0))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(13.0))
+                        .line_height(px(20.0))
                         .text_color(palette.fg);
 
                     if let Some(link_cb) = on_link_click.clone() {
@@ -588,8 +611,42 @@ fn tool_group_summary(steps: &[ToolStep]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{AssistantMarkdownSegment, split_assistant_markdown, tool_group_summary};
+    use super::{
+        AssistantMarkdownSegment, beep_markdown_style, split_assistant_markdown, tool_group_summary,
+    };
+    use crate::theme::BeepPalette;
     use beep_app::state::ToolStep;
+    use gpui_kit::{FontStyle, Hsla, px, rems, rgb};
+
+    #[test]
+    fn pj_md_style_matches_original_beep_code_and_heading_tokens() {
+        let dark = BeepPalette::dark();
+        let style = beep_markdown_style(&dark);
+
+        assert!(style.is_dark);
+        assert_eq!(style.paragraph_gap, rems(0.5));
+        assert_eq!(
+            style.inline_code.background_color,
+            Some(Hsla::from(rgb(0x1B1C1F)))
+        );
+        assert_eq!(style.inline_code.font_style, Some(FontStyle::Normal));
+        assert_eq!(
+            style.code_block.background,
+            Some(Hsla::from(rgb(0x0B0C0E)).into())
+        );
+        assert_eq!(
+            style.code_block.border_color,
+            Some(Hsla::from(rgb(0x212226)))
+        );
+
+        let heading_fn = style
+            .heading_font_size
+            .as_ref()
+            .expect("pj-md pins heading sizes");
+        assert_eq!(heading_fn(1, style.heading_base_font_size), px(14.0));
+        assert_eq!(heading_fn(2, style.heading_base_font_size), px(13.5));
+        assert_eq!(heading_fn(3, style.heading_base_font_size), px(13.5));
+    }
 
     #[test]
     fn summarizes_tool_groups_by_running_failed_or_last() {

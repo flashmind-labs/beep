@@ -15,18 +15,13 @@ use gpui_kit::{
 };
 
 use crate::terminal::TerminalPane;
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
 /// Fixed height of the Terminals top page header (`42px`).
 pub const TERMINALS_HEADER_HEIGHT_PX: f32 = 42.0;
 
 /// Fixed width of the left machine-grouped terminal rail (`260px`).
 pub const TERMINALS_LIST_WIDTH_PX: f32 = 260.0;
-
-/// Linear indigo primary action accent (`#5e6ad2`).
-const INDIGO_ACCENT_HEX: u32 = 0x5E6AD2;
-const INDIGO_HOVER_HEX: u32 = 0x6C77DF;
-const BUTTON_FG_HEX: u32 = 0xFFFFFF;
 
 /// Deterministic 8-slot swatch palette shared across machine and project badges.
 const SWATCH_HEX: [u32; 8] = [
@@ -195,56 +190,69 @@ pub fn render_terminals_view(props: TerminalsViewProps<'_>) -> AnyElement {
         .into_any_element()
 }
 
+fn render_quiet_button(
+    id: &'static str,
+    label: &'static str,
+    palette: &BeepPalette,
+    on_click: NewLocalTerminalCallback,
+) -> AnyElement {
+    let palette = *palette;
+
+    div()
+        .id(id)
+        .h(px(26.0))
+        .px(px(10.0))
+        .rounded(px(RADIUS_SM))
+        .bg(palette.bg_elevated)
+        .border_1()
+        .border_color(palette.border_strong)
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.bg_hover))
+        .flex()
+        .items_center()
+        .font_family(sans_font())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(12.0))
+        .text_color(palette.fg)
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(label)
+        .into_any_element()
+}
+
 fn render_header(
     total_count: usize,
     palette: &BeepPalette,
     on_new_local: NewLocalTerminalCallback,
 ) -> AnyElement {
     let palette = *palette;
-    let indigo = Hsla::from(rgb(INDIGO_ACCENT_HEX));
-    let indigo_hover = Hsla::from(rgb(INDIGO_HOVER_HEX));
-    let btn_fg = Hsla::from(rgb(BUTTON_FG_HEX));
 
     let title_group = div()
         .flex()
-        .items_center()
+        .items_baseline()
         .gap(px(8.0))
         .child(
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::MEDIUM)
-                .text_size(px(14.5))
+                .text_size(px(13.5))
                 .text_color(palette.fg)
                 .child("Terminals"),
         )
         .child(
             div()
-                .px(px(6.0))
-                .py(px(1.0))
-                .rounded(px(RADIUS_SM))
-                .bg(palette.active_pill)
                 .font_family(mono_font())
+                .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(total_count.to_string())),
         );
 
-    let new_button = div()
-        .id("terminals-new-local-btn")
-        .h(px(28.0))
-        .px(px(11.0))
-        .rounded(px(RADIUS_SM))
-        .bg(indigo)
-        .cursor_pointer()
-        .hover(move |s| s.bg(indigo_hover))
-        .flex()
-        .items_center()
-        .font_family(sans_font())
-        .font_weight(FontWeight::MEDIUM)
-        .text_size(px(12.0))
-        .text_color(btn_fg)
-        .on_click(move |_, window, cx| on_new_local(window, cx))
-        .child("+ New local terminal");
+    let new_button = render_quiet_button(
+        "terminals-new-local-btn",
+        "+ New local terminal",
+        &palette,
+        on_new_local,
+    );
 
     div()
         .h(px(TERMINALS_HEADER_HEIGHT_PX))
@@ -361,8 +369,8 @@ fn render_machine_group(
                 .gap(px(7.0))
                 .child(
                     div()
-                        .w(px(7.0))
-                        .h(px(7.0))
+                        .w(px(6.0))
+                        .h(px(6.0))
                         .flex_shrink_0()
                         .rounded_full()
                         .bg(dot_color),
@@ -371,7 +379,7 @@ fn render_machine_group(
                     div()
                         .truncate()
                         .font_family(sans_font())
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(BeepPalette::sidebar_item_weight())
                         .text_size(px(11.5))
                         .text_color(if group.online {
                             palette.muted
@@ -394,15 +402,16 @@ fn render_machine_group(
                 .id(btn_id)
                 .h(px(20.0))
                 .px(px(6.0))
-                .rounded(px(4.0))
-                .bg(palette.elevated)
+                .rounded(px(RADIUS_XS))
+                .bg(palette.bg_elevated)
                 .border_1()
-                .border_color(palette.border)
+                .border_color(palette.border_strong)
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.active_pill))
+                .hover(move |s| s.bg(palette.bg_hover))
                 .flex()
                 .items_center()
                 .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .on_click(move |_, window, cx| {
@@ -477,15 +486,15 @@ fn render_terminal_row(
         .id(row_id)
         .w_full()
         .px(px(8.0))
-        .py(px(7.0))
+        .py(px(6.0))
         .rounded(px(RADIUS_SM))
         .bg(if selected {
-            palette.active_pill
+            palette.bg_selected
         } else {
             palette.frame.opacity(0.0)
         })
         .cursor_pointer()
-        .hover(move |s| if selected { s } else { s.bg(palette.hover) })
+        .hover(move |s| if selected { s } else { s.bg(palette.bg_hover) })
         .flex()
         .items_start()
         .gap(px(8.0))
@@ -493,8 +502,8 @@ fn render_terminal_row(
         .child(
             div()
                 .mt(px(5.0))
-                .w(px(6.5))
-                .h(px(6.5))
+                .w(px(6.0))
+                .h(px(6.0))
                 .flex_shrink_0()
                 .rounded_full()
                 .bg(running_color),
@@ -510,7 +519,7 @@ fn render_terminal_row(
                     div()
                         .truncate()
                         .font_family(sans_font())
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(BeepPalette::sidebar_item_weight())
                         .text_size(px(12.5))
                         .text_color(palette.fg)
                         .child(SharedString::from(terminal.title.clone())),
@@ -519,6 +528,7 @@ fn render_terminal_row(
                     div()
                         .truncate()
                         .font_family(mono_font())
+                        .font_weight(FontWeight::NORMAL)
                         .text_size(px(11.0))
                         .text_color(palette.muted)
                         .child(SharedString::from(subtitle)),
@@ -548,10 +558,6 @@ fn render_right_pane(
             .into_any_element();
     }
 
-    let indigo = Hsla::from(rgb(INDIGO_ACCENT_HEX));
-    let indigo_hover = Hsla::from(rgb(INDIGO_HOVER_HEX));
-    let btn_fg = Hsla::from(rgb(BUTTON_FG_HEX));
-
     let heading = selected_summary
         .map(|t| format!("{} on {}", t.title, t.machine_name))
         .unwrap_or_else(|| "No local terminal open".to_owned());
@@ -573,13 +579,13 @@ fn render_right_pane(
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(10.0))
+        .gap(px(8.0))
         .p(px(28.0))
         .child(
             div()
                 .font_family(sans_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(14.5))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(13.5))
                 .text_color(palette.fg)
                 .child(SharedString::from(heading)),
         )
@@ -587,29 +593,17 @@ fn render_right_pane(
             div()
                 .max_w(px(380.0))
                 .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(detail)),
         )
-        .child(
-            div()
-                .id("terminals-empty-open-btn")
-                .mt(px(4.0))
-                .h(px(32.0))
-                .px(px(14.0))
-                .rounded(px(RADIUS_MD))
-                .bg(indigo)
-                .cursor_pointer()
-                .hover(move |s| s.bg(indigo_hover))
-                .flex()
-                .items_center()
-                .font_family(sans_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(12.5))
-                .text_color(btn_fg)
-                .on_click(move |_, window, cx| on_open_terminal(window, cx))
-                .child("Open terminal"),
-        )
+        .child(div().mt(px(4.0)).child(render_quiet_button(
+            "terminals-empty-open-btn",
+            "Open terminal",
+            &palette,
+            on_open_terminal,
+        )))
         .into_any_element()
 }
 

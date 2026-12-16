@@ -7,21 +7,20 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context as _, Result, ensure};
-use gpui_kit::base::Disableable as _;
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, RenderImage,
-    ScrollDelta, ScrollEvent, SharedString, Styled as _, Window, div, img, px,
+    AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
 };
 use qrcode::QrCode;
 use qrcode::render::svg;
 
-use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+use crate::icons::{self, UiGlyph};
+use crate::theme::{BeepPalette, FONT_MONO, FONT_SANS, RADIUS_XS, mono_font, sans_font};
 
-/// Fixed Calm + Diri toolbar height for the SVG preview pane.
-pub const SVG_TOOLBAR_HEIGHT_PX: f32 = 36.0;
+/// Fixed quiet Linear-dark header height for the SVG preview pane (`34px`).
+pub const SVG_TOOLBAR_HEIGHT_PX: f32 = 34.0;
 
 /// Minimum zoom multiplier (`25%`).
 pub const SVG_MIN_ZOOM: f32 = 0.25;
@@ -500,79 +499,102 @@ impl Render for SvgPreviewPane {
         }
 
         let palette = BeepPalette::current(cx);
+        let has_svg = self.rendered.is_some();
         let zoom_pct = (self.zoom * 100.0).round() as u32;
 
-        let mut left = div().flex().items_center().gap(px(8.0)).min_w_0().child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_family(sans_font())
-                .text_size(px(12.5))
-                .text_color(palette.fg)
-                .child(self.title.clone()),
-        );
+        let meta_label = if has_svg && self.rendered_dims.0 > 0 {
+            SharedString::from(format!(
+                "SVG · {}x{}",
+                self.rendered_dims.0, self.rendered_dims.1
+            ))
+        } else {
+            SharedString::from("SVG")
+        };
 
-        if self.rendered.is_some() && self.rendered_dims.0 > 0 {
-            let dims_label = format!("{}x{}", self.rendered_dims.0, self.rendered_dims.1);
-            left = left.child(
+        let left = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .child(icons::render_glyph(UiGlyph::File, 12.5, palette.dim))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.0))
+                    .text_color(palette.fg)
+                    .child(self.title.clone()),
+            )
+            .child(
                 div()
                     .flex_shrink_0()
-                    .px(px(6.0))
-                    .py(px(1.5))
-                    .rounded(px(RADIUS_SM))
-                    .bg(palette.elevated)
-                    .border_1()
-                    .border_color(palette.border)
                     .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
-                    .text_color(palette.muted)
-                    .child(SharedString::from(dims_label)),
+                    .text_color(palette.dim)
+                    .child(meta_label),
             );
-        }
+
+        let can_zoom_out = has_svg && self.zoom > SVG_MIN_ZOOM;
+        let can_zoom_in = has_svg && self.zoom < SVG_MAX_ZOOM;
+        let zoom_out_icon_color = if can_zoom_out {
+            palette.muted
+        } else {
+            palette.dim.opacity(0.45)
+        };
+        let zoom_in_icon_color = if can_zoom_in {
+            palette.muted
+        } else {
+            palette.dim.opacity(0.45)
+        };
 
         let controls = div()
             .flex()
             .items_center()
             .gap(px(4.0))
             .flex_shrink_0()
-            .child(
-                Button::new("svg-preview-zoom-out")
-                    .ghost()
-                    .xsmall()
-                    .label("-")
-                    .disabled(self.rendered.is_none() || self.zoom <= SVG_MIN_ZOOM)
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_out(cx))),
-            )
-            .child(
-                Button::new("svg-preview-zoom-reset")
-                    .ghost()
-                    .xsmall()
-                    .label(format!("{zoom_pct}%"))
-                    .disabled(self.rendered.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.reset_zoom(cx))),
-            )
-            .child(
-                Button::new("svg-preview-zoom-in")
-                    .ghost()
-                    .xsmall()
-                    .label("+")
-                    .disabled(self.rendered.is_none() || self.zoom >= SVG_MAX_ZOOM)
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_in(cx))),
-            )
-            .child(
-                Button::new("svg-preview-close")
-                    .ghost()
-                    .xsmall()
-                    .label("Close")
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-            );
+            .child(render_svg_icon_button(
+                "svg-preview-zoom-out",
+                div()
+                    .w(px(7.5))
+                    .h(px(1.25))
+                    .rounded(px(0.75))
+                    .bg(zoom_out_icon_color)
+                    .into_any_element(),
+                can_zoom_out,
+                &palette,
+                cx.listener(|this, _, _, cx| this.zoom_out(cx)),
+            ))
+            .child(render_svg_zoom_reset_button(
+                "svg-preview-zoom-reset",
+                &format!("{zoom_pct}%"),
+                has_svg,
+                &palette,
+                cx.listener(|this, _, _, cx| this.reset_zoom(cx)),
+            ))
+            .child(render_svg_icon_button(
+                "svg-preview-zoom-in",
+                icons::render_glyph(UiGlyph::Plus, 11.0, zoom_in_icon_color),
+                can_zoom_in,
+                &palette,
+                cx.listener(|this, _, _, cx| this.zoom_in(cx)),
+            ))
+            .child(render_svg_icon_button(
+                "svg-preview-close",
+                icons::render_glyph(UiGlyph::Close, 11.0, palette.muted),
+                true,
+                &palette,
+                cx.listener(|this, _, _, cx| this.close(cx)),
+            ));
 
         let toolbar = div()
             .h(px(SVG_TOOLBAR_HEIGHT_PX))
             .flex_shrink_0()
             .w_full()
-            .px(px(12.0))
-            .bg(palette.frame)
+            .px(px(10.0))
+            .bg(palette.bg_sidebar)
             .border_b_1()
             .border_color(palette.border)
             .flex()
@@ -584,22 +606,12 @@ impl Render for SvgPreviewPane {
 
         let body = if let Some(render_image) = &self.rendered {
             let (w, h) = self.rendered_dims;
-            let card = div()
-                .p(px(16.0))
-                .rounded(px(RADIUS_MD))
-                .bg(palette.elevated)
-                .border_1()
-                .border_color(palette.border)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(img(render_image.clone()).w(px(w as f32)).h(px(h as f32)));
-
             div()
                 .id("svg-preview-canvas")
                 .flex_1()
                 .min_h_0()
                 .w_full()
+                .bg(palette.bg_base)
                 .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                     if event.modifiers.control || event.modifiers.platform {
                         let dy = match event.delta {
@@ -616,19 +628,17 @@ impl Render for SvgPreviewPane {
                     div()
                         .min_w_full()
                         .min_h_full()
-                        .p(px(20.0))
+                        .p(px(16.0))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(card),
+                        .child(img(render_image.clone()).w(px(w as f32)).h(px(h as f32))),
                 )
                 .into_any_element()
+        } else if let Some(err) = &self.error {
+            render_svg_placeholder("Unable to render SVG", Some(err), &palette)
         } else {
-            let message = self
-                .error
-                .clone()
-                .unwrap_or_else(|| "SVG preview unavailable".to_owned());
-            render_svg_error(&message, &palette)
+            render_svg_placeholder("No SVG open", None, &palette)
         };
 
         div()
@@ -636,50 +646,135 @@ impl Render for SvgPreviewPane {
             .flex_col()
             .size_full()
             .min_w_0()
-            .bg(palette.sheet)
-            .border_l_1()
-            .border_color(palette.border)
+            .bg(palette.bg_base)
             .child(toolbar)
             .child(body)
             .into_any_element()
     }
 }
 
-fn render_svg_error(message: &str, palette: &BeepPalette) -> gpui_kit::AnyElement {
+fn render_svg_zoom_reset_button(
+    id: &'static str,
+    label: &str,
+    enabled: bool,
+    palette: &BeepPalette,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let palette = *palette;
+    let mut btn = div()
+        .id(ElementId::Name(SharedString::from(id)))
+        .h(px(24.0))
+        .px(px(7.0))
+        .rounded(px(RADIUS_XS))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(mono_font())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(11.0))
+        .child(SharedString::from(label.to_owned()));
+
+    if enabled {
+        btn = btn
+            .bg(palette.bg_surface)
+            .border_color(palette.border)
+            .text_color(palette.muted)
+            .cursor_pointer()
+            .hover(move |s| {
+                s.bg(palette.bg_hover)
+                    .border_color(palette.border_strong)
+                    .text_color(palette.fg)
+            })
+            .on_click(on_click);
+    } else {
+        btn = btn
+            .bg(palette.bg_sidebar)
+            .border_color(palette.border.opacity(0.55))
+            .text_color(palette.dim.opacity(0.45));
+    }
+
+    btn.into_any_element()
+}
+
+fn render_svg_icon_button(
+    id: &'static str,
+    icon: AnyElement,
+    enabled: bool,
+    palette: &BeepPalette,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let palette = *palette;
+    let mut btn = div()
+        .id(ElementId::Name(SharedString::from(id)))
+        .w(px(24.0))
+        .h(px(24.0))
+        .rounded(px(RADIUS_XS))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon);
+
+    if enabled {
+        btn = btn
+            .bg(palette.bg_surface)
+            .border_color(palette.border)
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.bg_hover).border_color(palette.border_strong))
+            .on_click(on_click);
+    } else {
+        btn = btn
+            .bg(palette.bg_sidebar)
+            .border_color(palette.border.opacity(0.55));
+    }
+
+    btn.into_any_element()
+}
+
+fn render_svg_placeholder(
+    headline: &str,
+    detail: Option<&str>,
+    palette: &BeepPalette,
+) -> AnyElement {
+    let mut stack = div()
+        .max_w(px(320.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.0))
+                .text_color(palette.muted)
+                .text_center()
+                .child(SharedString::from(headline.to_owned())),
+        );
+
+    if let Some(msg) = detail.filter(|m| !m.is_empty()) {
+        stack = stack.child(
+            div()
+                .font_family(mono_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.0))
+                .text_color(palette.dim)
+                .text_center()
+                .child(SharedString::from(msg.to_owned())),
+        );
+    }
+
     div()
         .flex_1()
         .min_h_0()
         .w_full()
+        .bg(palette.bg_base)
         .p(px(24.0))
         .flex()
         .items_center()
         .justify_center()
-        .child(
-            div()
-                .max_w(px(360.0))
-                .p(px(14.0))
-                .rounded(px(RADIUS_MD))
-                .bg(palette.elevated)
-                .border_1()
-                .border_color(palette.border)
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .font_family(sans_font())
-                        .text_size(px(13.0))
-                        .text_color(palette.err)
-                        .child("Unable to render SVG"),
-                )
-                .child(
-                    div()
-                        .font_family(mono_font())
-                        .text_size(px(11.5))
-                        .text_color(palette.muted)
-                        .child(SharedString::from(message.to_owned())),
-                ),
-        )
+        .child(stack)
         .into_any_element()
 }
 
@@ -768,7 +863,7 @@ mod tests {
 
     #[test]
     fn handles_invalid_inputs_gracefully() {
-        assert_eq!(SVG_TOOLBAR_HEIGHT_PX, 36.0);
+        assert_eq!(SVG_TOOLBAR_HEIGHT_PX, 34.0);
         assert!(rasterize_svg_to_render_image(b"", 128, 128).is_err());
         assert!(rasterize_svg_to_render_image(b"<not-an-svg", 128, 128).is_err());
         assert!(

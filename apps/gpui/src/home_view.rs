@@ -28,7 +28,7 @@ use gpui_kit::{
     Styled as _, Subscription, Window, WindowControlArea, div, img, px, rgb,
 };
 
-use crate::icons;
+use crate::icons::{self, UiGlyph};
 use crate::painted_art;
 use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
@@ -1107,12 +1107,6 @@ impl HomeView {
             );
         }
 
-        let bell_color = if needs_you_count > 0 {
-            palette.fg.opacity(0.88)
-        } else {
-            palette.muted
-        };
-
         let mut bell = div()
             .id("home-header-bell")
             .relative()
@@ -1129,27 +1123,22 @@ impl HomeView {
                 this.tab = HomeTab::Board;
                 cx.notify();
             }))
-            .child(icons::render_glyph(icons::UiGlyph::Bell, 14.0, bell_color));
+            .child(crate::icons::render_glyph(
+                UiGlyph::Bell,
+                14.0,
+                palette.muted,
+            ));
 
         if needs_you_count > 0 {
             bell = bell.child(
                 div()
                     .absolute()
-                    .top(px(0.0))
-                    .right(px(-2.0))
-                    .h(px(14.0))
-                    .min_w(px(14.0))
-                    .px(px(3.5))
+                    .top(px(4.0))
+                    .right(px(4.0))
+                    .w(px(6.0))
+                    .h(px(6.0))
                     .rounded_full()
-                    .bg(palette.needs_you)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family(mono_font())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(9.5))
-                    .text_color(Hsla::from(rgb(0x0F1011)))
-                    .child(SharedString::from(needs_you_count.to_string())),
+                    .bg(palette.needs_you),
             );
         }
 

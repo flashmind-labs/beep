@@ -10,12 +10,12 @@ use std::rc::Rc;
 
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement as _,
+    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    px, rgb,
 };
 
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
 /// Fixed height of the Settings top page header (`42px`).
 pub const SETTINGS_HEADER_HEIGHT_PX: f32 = 42.0;
@@ -376,8 +376,8 @@ fn render_header(active_section: SettingsSection, palette: &BeepPalette) -> AnyE
         .child(
             div()
                 .font_family(sans_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(14.5))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(13.5))
                 .text_color(palette.muted)
                 .child("Settings"),
         )
@@ -392,7 +392,7 @@ fn render_header(active_section: SettingsSection, palette: &BeepPalette) -> AnyE
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::MEDIUM)
-                .text_size(px(14.5))
+                .text_size(px(13.5))
                 .text_color(palette.fg)
                 .child(active_section.label()),
         )
@@ -407,7 +407,7 @@ fn render_category_rail(
     let palette = *palette;
     let connected_accounts = state.accounts.iter().filter(|a| a.connected).count();
 
-    let mut nav = div().w_full().p(px(10.0)).flex().flex_col().gap(px(3.0));
+    let mut nav = div().w_full().p(px(8.0)).flex().flex_col().gap(px(2.0));
 
     for section in SettingsSection::ALL {
         let active = section == state.active_section;
@@ -433,16 +433,16 @@ fn render_category_rail(
         let mut row = div()
             .id(item_id)
             .w_full()
-            .h(px(32.0))
-            .px(px(10.0))
+            .h(px(28.0))
+            .px(px(8.0))
             .rounded(px(RADIUS_SM))
             .bg(if active {
-                palette.active_pill
+                palette.bg_selected
             } else {
                 palette.frame.opacity(0.0)
             })
             .cursor_pointer()
-            .hover(move |s| if active { s } else { s.bg(palette.hover) })
+            .hover(move |s| if active { s } else { s.bg(palette.bg_hover) })
             .flex()
             .items_center()
             .justify_between()
@@ -451,8 +451,8 @@ fn render_category_rail(
             .child(
                 div()
                     .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(13.0))
+                    .font_weight(BeepPalette::sidebar_item_weight())
+                    .text_size(px(12.5))
                     .text_color(if active { palette.fg } else { palette.muted })
                     .child(section.label()),
             );
@@ -505,19 +505,20 @@ fn render_active_section_pane(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(3.0))
         .child(
             div()
                 .font_family(sans_font())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(15.0))
                 .text_color(palette.fg)
                 .child(state.active_section.label()),
         )
         .child(
             div()
                 .font_family(sans_font())
-                .text_size(px(12.5))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child(state.active_section.subtitle()),
         );
@@ -536,11 +537,11 @@ fn render_active_section_pane(
         .w_full()
         .max_w(px(SETTINGS_MAX_WIDTH_PX))
         .mx_auto()
-        .px(px(28.0))
-        .py(px(24.0))
+        .px(px(24.0))
+        .py(px(18.0))
         .flex()
         .flex_col()
-        .gap(px(22.0))
+        .gap(px(18.0))
         .child(section_heading)
         .child(content);
 
@@ -621,18 +622,13 @@ fn render_accounts_section(state: &SettingsState, palette: &BeepPalette) -> AnyE
         let badge = div()
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .child(
                 div()
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .rounded(px(RADIUS_SM))
-                    .bg(palette.elevated)
-                    .border_1()
-                    .border_color(palette.border)
                     .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.5))
-                    .text_color(palette.fg)
+                    .text_color(palette.muted)
                     .child(SharedString::from(account.default_model.clone())),
             )
             .child(
@@ -640,10 +636,11 @@ fn render_accounts_section(state: &SettingsState, palette: &BeepPalette) -> AnyE
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(dot_color))
+                    .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot_color))
                     .child(
                         div()
                             .font_family(sans_font())
+                            .font_weight(FontWeight::NORMAL)
                             .text_size(px(12.0))
                             .text_color(if account.connected {
                                 palette.fg
@@ -739,13 +736,15 @@ fn render_instructions_section(
 
     let preview_box = div()
         .w_full()
-        .p(px(14.0))
-        .rounded(px(RADIUS_MD))
-        .bg(palette.elevated)
+        .p(px(12.0))
+        .rounded(px(RADIUS_SM))
+        .bg(palette.bg_surface)
         .border_1()
         .border_color(palette.border)
         .font_family(mono_font())
-        .text_size(px(12.0))
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(11.5))
+        .line_height(px(18.0))
         .text_color(palette.fg)
         .child(SharedString::from(
             if state.instructions_preview.trim().is_empty() {
@@ -759,7 +758,7 @@ fn render_instructions_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(22.0))
+        .gap(px(18.0))
         .child(render_section(
             "Location",
             path_rows.into_any_element(),
@@ -806,22 +805,17 @@ fn render_skills_section(
         .flex_col();
 
     for skill in &state.skills {
-        let scope_chip = div()
-            .px(px(8.0))
-            .py(px(2.0))
-            .rounded(px(RADIUS_SM))
-            .bg(palette.elevated)
-            .border_1()
-            .border_color(palette.border)
+        let scope_label = div()
             .font_family(mono_font())
+            .font_weight(FontWeight::NORMAL)
             .text_size(px(11.0))
-            .text_color(palette.muted)
+            .text_color(palette.dim)
             .child(SharedString::from(skill.scope.clone()));
 
         skill_rows = skill_rows.child(render_row_shell(
             &skill.name,
             &skill.description,
-            scope_chip.into_any_element(),
+            scope_label.into_any_element(),
             palette,
         ));
     }
@@ -830,7 +824,7 @@ fn render_skills_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(22.0))
+        .gap(px(18.0))
         .child(render_section(
             "Synchronization",
             sync_rows.into_any_element(),
@@ -857,11 +851,11 @@ fn render_voice_section(
     let model_status = div()
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(7.0))
         .child(
             div()
-                .w(px(7.0))
-                .h(px(7.0))
+                .w(px(6.0))
+                .h(px(6.0))
                 .rounded_full()
                 .bg(if state.voice_model_ready {
                     palette.ok
@@ -872,7 +866,8 @@ fn render_voice_section(
         .child(
             div()
                 .font_family(mono_font())
-                .text_size(px(12.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.5))
                 .text_color(palette.fg)
                 .child(SharedString::from(state.voice_model_label.clone())),
         );
@@ -970,14 +965,14 @@ fn render_section(title: &str, list: AnyElement, palette: &BeepPalette) -> AnyEl
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(6.0))
         .child(
             div()
-                .font_family(sans_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(13.0))
-                .text_color(palette.fg)
-                .child(SharedString::from(title.to_owned())),
+                .font_family(mono_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(10.0))
+                .text_color(palette.dim)
+                .child(SharedString::from(title.to_ascii_uppercase())),
         )
         .child(list)
         .into_any_element()
@@ -994,21 +989,27 @@ fn render_theme_row(
 
     let dark_segment = div()
         .id("settings-theme-dark")
-        .h(px(28.0))
-        .px(px(12.0))
-        .rounded(px(RADIUS_SM))
+        .h(px(22.0))
+        .px(px(10.0))
+        .rounded(px(RADIUS_XS))
         .bg(if dark_theme {
-            palette.active_pill
+            palette.bg_selected
         } else {
             palette.sheet.opacity(0.0)
         })
         .cursor_pointer()
-        .hover(move |s| if dark_theme { s } else { s.bg(palette.hover) })
+        .hover(move |s| {
+            if dark_theme {
+                s
+            } else {
+                s.bg(palette.bg_hover)
+            }
+        })
         .flex()
         .items_center()
         .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(12.5))
+        .text_size(px(12.0))
         .text_color(if dark_theme {
             palette.fg
         } else {
@@ -1023,21 +1024,27 @@ fn render_theme_row(
 
     let light_segment = div()
         .id("settings-theme-light")
-        .h(px(28.0))
-        .px(px(12.0))
-        .rounded(px(RADIUS_SM))
+        .h(px(22.0))
+        .px(px(10.0))
+        .rounded(px(RADIUS_XS))
         .bg(if !dark_theme {
-            palette.active_pill
+            palette.bg_selected
         } else {
             palette.sheet.opacity(0.0)
         })
         .cursor_pointer()
-        .hover(move |s| if !dark_theme { s } else { s.bg(palette.hover) })
+        .hover(move |s| {
+            if !dark_theme {
+                s
+            } else {
+                s.bg(palette.bg_hover)
+            }
+        })
         .flex()
         .items_center()
         .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(12.5))
+        .text_size(px(12.0))
         .text_color(if !dark_theme {
             palette.fg
         } else {
@@ -1052,8 +1059,8 @@ fn render_theme_row(
 
     let control = div()
         .p(px(2.0))
-        .rounded(px(RADIUS_MD))
-        .bg(palette.elevated)
+        .rounded(px(RADIUS_SM))
+        .bg(palette.bg_surface)
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -1079,44 +1086,47 @@ fn render_switch_row(
     on_toggle: SettingsToggleCallback,
 ) -> AnyElement {
     let palette = *palette;
+    let track_bg = if enabled {
+        palette.accent
+    } else {
+        palette.border_strong
+    };
+    let hover_bg = if enabled {
+        palette.accent.opacity(0.88)
+    } else {
+        palette.muted.opacity(0.55)
+    };
+    let thumb = div()
+        .w(px(12.0))
+        .h(px(12.0))
+        .rounded_full()
+        .bg(Hsla::from(rgb(0xFFFFFF)));
 
-    let switch = div()
+    let mut switch = div()
         .id(id)
-        .h(px(30.0))
-        .px(px(12.0))
-        .rounded(px(RADIUS_MD))
-        .bg(if enabled {
-            palette.active_pill
-        } else {
-            palette.elevated
-        })
-        .border_1()
-        .border_color(if enabled {
-            palette.border_strong
-        } else {
-            palette.border
-        })
+        .w(px(30.0))
+        .h(px(16.0))
+        .px(px(2.0))
+        .rounded(px(8.0))
+        .bg(track_bg)
         .cursor_pointer()
-        .hover(move |s| s.border_color(palette.border_strong))
+        .hover(move |s| s.bg(hover_bg))
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .on_click(move |_, window, cx| on_toggle(!enabled, window, cx))
-        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(if enabled {
-            palette.ok
-        } else {
-            palette.dim
-        }))
-        .child(
-            div()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.5))
-                .text_color(if enabled { palette.fg } else { palette.muted })
-                .child(if enabled { "On" } else { "Off" }),
-        );
+        .on_click(move |_, window, cx| on_toggle(!enabled, window, cx));
 
-    render_row_shell(label, description, switch.into_any_element(), &palette)
+    switch = if enabled {
+        switch.justify_end()
+    } else {
+        switch.justify_start()
+    };
+
+    render_row_shell(
+        label,
+        description,
+        switch.child(thumb).into_any_element(),
+        &palette,
+    )
 }
 
 fn render_path_row(
@@ -1135,7 +1145,8 @@ fn render_path_row(
             .max_w(px(320.0))
             .truncate()
             .font_family(mono_font())
-            .text_size(px(12.0))
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(11.5))
             .text_color(palette.muted)
             .child(SharedString::from(display_path)),
     );
@@ -1145,17 +1156,18 @@ fn render_path_row(
         trailing = trailing.child(
             div()
                 .id(button_id)
-                .h(px(28.0))
+                .h(px(26.0))
                 .px(px(10.0))
                 .rounded(px(RADIUS_SM))
-                .bg(palette.elevated)
+                .bg(palette.bg_elevated)
                 .border_1()
-                .border_color(palette.border)
+                .border_color(palette.border_strong)
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.active_pill))
+                .hover(move |s| s.bg(palette.bg_hover))
                 .flex()
                 .items_center()
                 .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.0))
                 .text_color(palette.fg)
                 .on_click(move |_, window, cx| open_cb(target.clone(), window, cx))
@@ -1175,7 +1187,8 @@ fn render_static_value_row(
 ) -> AnyElement {
     let right = div()
         .font_family(if mono { mono_font() } else { sans_font() })
-        .text_size(px(12.5))
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(12.0))
         .text_color(palette.muted)
         .child(SharedString::from(value.to_owned()));
 
@@ -1190,31 +1203,32 @@ fn render_row_shell(
 ) -> AnyElement {
     div()
         .w_full()
-        .py(px(13.0))
+        .py(px(10.0))
         .border_b_1()
         .border_color(palette.border)
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(20.0))
+        .gap(px(16.0))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
+                .gap(px(2.0))
                 .child(
                     div()
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(14.0))
+                        .text_size(px(13.0))
                         .text_color(palette.fg)
                         .child(SharedString::from(label.to_owned())),
                 )
                 .child(
                     div()
                         .font_family(sans_font())
+                        .font_weight(FontWeight::NORMAL)
                         .text_size(px(12.0))
                         .text_color(palette.muted)
                         .child(SharedString::from(description.to_owned())),

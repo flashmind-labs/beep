@@ -12,8 +12,8 @@ use gpui_kit::{
     RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
 };
 
-use crate::status::{STATUS_DOT_PX, STATUS_SLOT_PX, render_status_indicator};
-use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+use crate::status::STATUS_SLOT_PX;
+use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed height of the Machines top page header.
 pub const MACHINES_HEADER_HEIGHT_PX: f32 = 40.0;
@@ -23,6 +23,9 @@ pub const MACHINES_MAX_WIDTH_PX: f32 = 820.0;
 
 /// Side length of the Pairing QR container slot.
 pub const PAIRING_QR_SLOT_PX: f32 = 148.0;
+
+/// Crisp status dot diameter (`6px`) inside the `14px` single-slot machine indicator.
+const MACHINE_STATUS_DOT_PX: f32 = 6.0;
 
 /// Callback invoked when requesting or refreshing a one-use pairing ticket.
 pub type MachineActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -57,27 +60,30 @@ pub fn format_running_sessions(running_sessions: usize) -> Option<String> {
 }
 
 /// Renders the single 14px machine connectivity indicator:
-/// `RowStatus::Unread` emerald dot when online, or a single 14px slot with a dim dot when offline.
+/// crisp `6px` emerald dot when online (`RowStatus::Unread`), or dim `6px` dot when offline.
 pub fn render_machine_indicator(online: bool, palette: &BeepPalette) -> AnyElement {
-    if online {
-        render_status_indicator(machine_row_status(true), palette)
-    } else {
-        div()
-            .w(px(STATUS_SLOT_PX))
-            .h(px(STATUS_SLOT_PX))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .w(px(STATUS_DOT_PX))
-                    .h(px(STATUS_DOT_PX))
-                    .rounded_full()
-                    .bg(palette.dim.opacity(0.65)),
-            )
-            .into_any_element()
-    }
+    let dot_color = match machine_row_status(online) {
+        RowStatus::Unread | RowStatus::Working => palette.ok,
+        RowStatus::NeedsYou => palette.needs_you,
+        RowStatus::Failed => palette.err,
+        RowStatus::Idle => palette.dim.opacity(0.55),
+    };
+
+    div()
+        .w(px(STATUS_SLOT_PX))
+        .h(px(STATUS_SLOT_PX))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .w(px(MACHINE_STATUS_DOT_PX))
+                .h(px(MACHINE_STATUS_DOT_PX))
+                .rounded_full()
+                .bg(dot_color),
+        )
+        .into_any_element()
 }
 
 /// Renders the Calm Machines screen.
@@ -92,18 +98,24 @@ pub fn render_machines_view(props: MachinesViewProps<'_>) -> AnyElement {
         .max_w(px(MACHINES_MAX_WIDTH_PX))
         .mx_auto()
         .px(px(24.0))
-        .py(px(22.0))
+        .py(px(18.0))
         .flex()
         .flex_col()
-        .gap(px(28.0));
+        .gap(px(20.0));
 
     if props.machines.is_empty() {
         column = column.child(
             div()
                 .w_full()
-                .py(px(16.0))
+                .rounded(px(RADIUS_SM))
+                .bg(palette.bg_surface)
+                .border_1()
+                .border_color(palette.border)
+                .px(px(14.0))
+                .py(px(12.0))
                 .font_family(sans_font())
-                .text_size(px(13.5))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.5))
                 .text_color(palette.muted)
                 .child("No paired machines yet."),
         );
@@ -143,11 +155,11 @@ fn render_header(
     banner: Option<&MeshBanner>,
     palette: &BeepPalette,
 ) -> AnyElement {
-    let mut left = div().flex().items_center().gap(px(8.0)).child(
+    let mut left = div().flex().items_baseline().gap(px(8.0)).child(
         div()
             .font_family(sans_font())
             .font_weight(FontWeight::NORMAL)
-            .text_size(px(14.5))
+            .text_size(px(13.5))
             .text_color(palette.fg)
             .child("Machines"),
     );
@@ -156,7 +168,8 @@ fn render_header(
         left = left.child(
             div()
                 .font_family(mono_font())
-                .text_size(px(12.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(format!("{online_count} online"))),
         );
@@ -187,7 +200,8 @@ fn render_header(
         header = header.child(
             div()
                 .font_family(sans_font())
-                .text_size(px(12.5))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.0))
                 .text_color(color)
                 .child(label),
         );
@@ -201,51 +215,60 @@ fn render_machines_section(machines: &[MachineSummary], palette: &BeepPalette) -
         .w_full()
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .child(
             div()
-                .font_family(sans_font())
+                .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(13.5))
-                .text_color(palette.fg)
-                .child("Paired devices"),
+                .text_size(px(10.0))
+                .text_color(palette.dim)
+                .child("PAIRED DEVICES"),
         )
         .child(
             div()
                 .font_family(mono_font())
-                .text_size(px(12.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(10.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(machines.len().to_string())),
         );
 
     let mut list = div()
         .w_full()
-        .border_t_1()
+        .rounded(px(RADIUS_SM))
+        .bg(palette.bg_surface)
+        .border_1()
         .border_color(palette.border)
+        .overflow_hidden()
         .flex()
         .flex_col();
 
-    for machine in machines {
-        list = list.child(render_machine_row(machine, palette));
+    let last_idx = machines.len().saturating_sub(1);
+    for (idx, machine) in machines.iter().enumerate() {
+        list = list.child(render_machine_row(machine, idx == last_idx, palette));
     }
 
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(6.0))
         .child(heading)
         .child(list)
         .into_any_element()
 }
 
-fn render_machine_row(machine: &MachineSummary, palette: &BeepPalette) -> AnyElement {
-    let mut name_row = div().flex().items_center().gap(px(8.0)).min_w_0().child(
+fn render_machine_row(
+    machine: &MachineSummary,
+    is_last: bool,
+    palette: &BeepPalette,
+) -> AnyElement {
+    let mut name_row = div().flex().items_baseline().gap(px(8.0)).min_w_0().child(
         div()
             .truncate()
             .font_family(sans_font())
             .font_weight(FontWeight::NORMAL)
-            .text_size(px(14.5))
+            .text_size(px(13.0))
             .text_color(if machine.online {
                 palette.fg
             } else {
@@ -258,15 +281,11 @@ fn render_machine_row(machine: &MachineSummary, palette: &BeepPalette) -> AnyEle
         name_row = name_row.child(
             div()
                 .flex_shrink_0()
-                .px(px(6.0))
-                .py(px(1.5))
-                .rounded(px(RADIUS_SM))
-                .border_1()
-                .border_color(palette.border)
-                .font_family(sans_font())
+                .font_family(mono_font())
+                .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
-                .text_color(palette.muted)
-                .child("Local"),
+                .text_color(palette.dim)
+                .child("local"),
         );
     }
 
@@ -278,8 +297,9 @@ fn render_machine_row(machine: &MachineSummary, palette: &BeepPalette) -> AnyEle
         trailing = trailing.child(
             div()
                 .font_family(mono_font())
-                .text_size(px(12.0))
-                .text_color(palette.fg)
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.5))
+                .text_color(palette.muted)
                 .child(SharedString::from(running)),
         );
     }
@@ -287,7 +307,8 @@ fn render_machine_row(machine: &MachineSummary, palette: &BeepPalette) -> AnyEle
     trailing = trailing.child(
         div()
             .font_family(sans_font())
-            .text_size(px(12.5))
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(12.0))
             .text_color(if machine.online {
                 palette.muted
             } else {
@@ -296,19 +317,23 @@ fn render_machine_row(machine: &MachineSummary, palette: &BeepPalette) -> AnyEle
             .child(state_label),
     );
 
-    div()
+    let mut row = div()
         .w_full()
-        .px(px(8.0))
-        .py(px(12.0))
-        .border_b_1()
-        .border_color(palette.border)
+        .px(px(12.0))
+        .py(px(10.0))
+        .bg(palette.bg_surface)
         .flex()
         .items_center()
         .gap(px(10.0))
         .child(render_machine_indicator(machine.online, palette))
         .child(div().flex_1().min_w_0().child(name_row))
-        .child(trailing)
-        .into_any_element()
+        .child(trailing);
+
+    if !is_last {
+        row = row.border_b_1().border_color(palette.border);
+    }
+
+    row.into_any_element()
 }
 
 fn render_pairing_section(
@@ -324,20 +349,21 @@ fn render_pairing_section(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .child(
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(14.5))
+                .text_size(px(13.0))
                 .text_color(palette.fg)
                 .child("Pair a phone or node"),
         )
         .child(
             div()
                 .font_family(sans_font())
-                .text_size(px(12.5))
-                .line_height(px(19.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.0))
+                .line_height(px(18.0))
                 .text_color(palette.muted)
                 .child(
                     "Scan this one-use mesh ticket from Beep on iOS or Android. Tickets expire after five minutes.",
@@ -350,13 +376,14 @@ fn render_pairing_section(
                 .w_full()
                 .truncate()
                 .px(px(10.0))
-                .py(px(6.0))
+                .py(px(5.0))
                 .rounded(px(RADIUS_SM))
-                .bg(palette.elevated)
+                .bg(palette.bg_base)
                 .border_1()
                 .border_color(palette.border)
                 .font_family(mono_font())
-                .text_size(px(11.5))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(ticket.to_owned())),
         );
@@ -372,21 +399,19 @@ fn render_pairing_section(
             div().pt(px(4.0)).flex().child(
                 div()
                     .id("machines-request-pairing-qr")
-                    .h(px(32.0))
-                    .px(px(12.0))
-                    .rounded(px(RADIUS_MD))
-                    .bg(palette.elevated)
+                    .h(px(26.0))
+                    .px(px(10.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(palette.bg_elevated)
                     .border_1()
-                    .border_color(palette.border)
+                    .border_color(palette.border_strong)
                     .cursor_pointer()
-                    .hover(move |s| {
-                        s.bg(palette.active_pill)
-                            .border_color(palette.border_strong)
-                    })
+                    .hover(move |s| s.bg(palette.bg_hover))
                     .flex()
                     .items_center()
                     .font_family(sans_font())
-                    .text_size(px(12.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.0))
                     .text_color(palette.fg)
                     .on_click(move |_, window, cx| on_request(window, cx))
                     .child(btn_label),
@@ -399,8 +424,8 @@ fn render_pairing_section(
             .w(px(PAIRING_QR_SLOT_PX))
             .h(px(PAIRING_QR_SLOT_PX))
             .flex_shrink_0()
-            .rounded(px(RADIUS_MD))
-            .bg(palette.elevated)
+            .rounded(px(RADIUS_SM))
+            .bg(palette.bg_elevated)
             .border_1()
             .border_color(palette.border)
             .flex()
@@ -412,7 +437,8 @@ fn render_pairing_section(
             .w(px(PAIRING_QR_SLOT_PX))
             .h(px(PAIRING_QR_SLOT_PX))
             .flex_shrink_0()
-            .rounded(px(RADIUS_MD))
+            .rounded(px(RADIUS_SM))
+            .bg(palette.bg_base)
             .border_1()
             .border_color(palette.border)
             .flex()
@@ -422,8 +448,9 @@ fn render_pairing_section(
             .child(
                 div()
                     .text_center()
-                    .font_family(sans_font())
-                    .text_size(px(12.0))
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.0))
                     .text_color(palette.dim)
                     .child("QR slot"),
             )
@@ -432,10 +459,11 @@ fn render_pairing_section(
 
     div()
         .w_full()
-        .rounded(px(RADIUS_LG))
+        .rounded(px(RADIUS_SM))
+        .bg(palette.bg_surface)
         .border_1()
         .border_color(palette.border)
-        .p(px(18.0))
+        .p(px(16.0))
         .flex()
         .items_center()
         .justify_between()

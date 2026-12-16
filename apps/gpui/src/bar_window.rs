@@ -1,24 +1,26 @@
 //! Quick-access floating Beep Bar GPUI entity (`640x420` frameless popup window).
 //!
 //! Triggered by global hotkey or tray `Open Bar` with zero entrance animation.
-//! Searches active sessions via `InputState` and dispatches new session prompts on `Enter`.
+//! Renders a sleek `#131416` Linear-dark floating bar with a `1px` `#2d2f36` hairline border,
+//! crisp prompt input + subtle send control, bare 2x HiDPI SVG harness icons, and
+//! `FontWeight::NORMAL` session rows with zero boxed text pills.
 
 use beep_app::{RowStatus, SessionRow};
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
     WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, div,
-    px, size,
+    px, rgb, size,
 };
 
+use crate::icons::{self, UiGlyph, render_harness_icon_sized};
 use crate::palette_view::{score_text, step_selection_index};
 use crate::status::render_status_indicator;
-use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
 /// Fixed width of the floating Quick Bar window (`640px`).
 pub const QUICK_BAR_WIDTH_PX: f32 = 640.0;
@@ -28,6 +30,9 @@ pub const QUICK_BAR_HEIGHT_PX: f32 = 420.0;
 
 /// Maximum number of ranked rows displayed in the Quick Bar list.
 pub const QUICK_BAR_MAX_RESULTS: usize = 24;
+
+/// Size of bare 2x HiDPI harness vector marks inside Quick Bar session rows (`15px`).
+const HARNESS_ROW_ICON_PX: f32 = 15.0;
 
 /// Events emitted by [`QuickBar`] to the window/workspace coordinator.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,7 +112,7 @@ pub fn quick_bar_window_options(cx: &App) -> WindowOptions {
 /// Ranks sessions and quick-prompt actions for the current Quick Bar `query`.
 ///
 /// - Empty query: lists active and recent sessions ordered by status priority (`NeedsYou` first)
-///   and `updated_ms`, followed by an `"Open Beep window"` row.
+///   and `updated_ms`, followed by an `"Open main Beep window"` row.
 /// - Non-empty query: ranks matching sessions via `score_text` and appends a `"Start new session"`
 ///   prompt row (which becomes index `0` whenever no existing session matches `query`).
 pub fn rank_quick_bar_entries(query: &str, sessions: &[SessionRow]) -> Vec<QuickBarEntry> {
@@ -273,6 +278,42 @@ const fn status_priority_bonus(status: RowStatus) -> i32 {
         RowStatus::Unread => 16,
         RowStatus::Idle => 0,
     }
+}
+
+fn bar_surface_colors(palette: &BeepPalette) -> (Hsla, Hsla, Hsla) {
+    if palette.dark {
+        (
+            Hsla::from(rgb(0x131416)),
+            Hsla::from(rgb(0x2D2F36)),
+            Hsla::from(rgb(0x212226)),
+        )
+    } else {
+        (palette.bg_surface, palette.border_strong, palette.border)
+    }
+}
+
+fn send_control_colors(has_text: bool, palette: &BeepPalette) -> (Hsla, Hsla, Hsla) {
+    if has_text {
+        let accent = if palette.dark {
+            Hsla::from(rgb(0x5E6AD2))
+        } else {
+            palette.accent
+        };
+        (accent, accent.opacity(0.9), Hsla::from(rgb(0xFFFFFF)))
+    } else {
+        let transparent = palette.bg_sidebar.opacity(0.0);
+        (transparent, transparent, palette.dim.opacity(0.55))
+    }
+}
+
+fn find_session<'a>(
+    sessions: &'a [SessionRow],
+    machine_id: &str,
+    session_id: &str,
+) -> Option<&'a SessionRow> {
+    sessions
+        .iter()
+        .find(|s| s.id == session_id && s.machine_id == machine_id)
 }
 
 /// Floating `640x420` Quick Bar GPUI entity for instant session switching and prompt dispatch.
@@ -473,6 +514,11 @@ impl QuickBar {
                     let _ = self.confirm(window, cx);
                 }
             }
+            "o" if (ks.modifiers.platform || ks.modifiers.control) && !ks.modifiers.shift => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.open_main_window(cx);
+            }
             "escape" => {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -493,35 +539,43 @@ impl QuickBar {
         let palette = *palette;
         let row_id = ElementId::Name(SharedString::from(format!("quick-bar-row-{idx}")));
 
+        let matched_session = match &entry.action {
+            QuickBarAction::OpenSession {
+                machine_id,
+                session_id,
+            } => find_session(&self.sessions, machine_id, session_id),
+            QuickBarAction::StartPrompt(_) | QuickBarAction::OpenMainWindow => None,
+        };
+
         let leading = match &entry.action {
-            QuickBarAction::OpenSession { .. } => render_status_indicator(entry.status, &palette),
+            QuickBarAction::OpenSession { .. } => {
+                let agent = matched_session
+                    .map(|s| s.agent.as_str())
+                    .filter(|a| !a.trim().is_empty())
+                    .unwrap_or("claude");
+                render_harness_icon_sized(agent, HARNESS_ROW_ICON_PX, &palette)
+            }
             QuickBarAction::StartPrompt(_) => div()
-                .w(px(14.0))
-                .h(px(14.0))
+                .w(px(HARNESS_ROW_ICON_PX))
+                .h(px(HARNESS_ROW_ICON_PX))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family(mono_font())
-                .text_size(px(12.0))
-                .text_color(palette.fg)
-                .child("+")
+                .child(icons::render_glyph(UiGlyph::Plus, 13.5, palette.accent))
                 .into_any_element(),
             QuickBarAction::OpenMainWindow => div()
-                .w(px(14.0))
-                .h(px(14.0))
+                .w(px(HARNESS_ROW_ICON_PX))
+                .h(px(HARNESS_ROW_ICON_PX))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
-                    div()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .rounded(px(1.5))
-                        .border_1()
-                        .border_color(palette.muted),
-                )
+                .child(icons::render_glyph(
+                    UiGlyph::ExternalLink,
+                    13.0,
+                    palette.muted,
+                ))
                 .into_any_element(),
         };
 
@@ -530,13 +584,14 @@ impl QuickBar {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(1.5))
+            .gap(px(1.0))
             .child(
                 div()
                     .truncate()
                     .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(13.5))
+                    .text_size(px(13.0))
+                    .line_height(px(18.0))
                     .text_color(palette.fg)
                     .child(SharedString::from(entry.title.clone())),
             );
@@ -546,33 +601,23 @@ impl QuickBar {
                 div()
                     .truncate()
                     .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.5))
+                    .line_height(px(16.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(sub.to_owned())),
             );
         }
 
-        let badge_color = match entry.status {
-            RowStatus::NeedsYou => palette.needs_you,
-            RowStatus::Failed => palette.err,
-            RowStatus::Working | RowStatus::Unread => palette.ok,
-            RowStatus::Idle => palette.dim,
-        };
-
-        let trailing = div()
-            .flex_shrink_0()
-            .font_family(mono_font())
-            .text_size(px(11.0))
-            .text_color(badge_color)
-            .child(entry.badge);
+        let trailing = render_row_trailing(entry, matched_session, &palette);
 
         let mut row = div()
             .id(row_id)
             .w_full()
-            .min_h(px(42.0))
+            .min_h(px(38.0))
             .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(RADIUS_MD))
+            .py(px(5.5))
+            .rounded(px(RADIUS_SM))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -585,9 +630,9 @@ impl QuickBar {
             .child(trailing);
 
         if is_selected {
-            row = row.bg(palette.active_pill);
+            row = row.bg(palette.bg_selected);
         } else {
-            row = row.hover(move |s| s.bg(palette.hover));
+            row = row.hover(move |s| s.bg(palette.bg_hover));
         }
 
         row.into_any_element()
@@ -597,36 +642,60 @@ impl QuickBar {
 impl Render for QuickBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = BeepPalette::current(cx);
+        let (bar_bg, outer_border, divider_border) = bar_surface_colors(&palette);
+        let has_text = !self.input.read(cx).value().trim().is_empty();
+        let (send_bg, send_hover_bg, send_fg) = send_control_colors(has_text, &palette);
+
         let active_count = self
             .sessions
             .iter()
             .filter(|s| s.status != RowStatus::Idle)
             .count();
 
+        let mut send_btn = div()
+            .id("quick-bar-send")
+            .w(px(24.0))
+            .h(px(24.0))
+            .flex_shrink_0()
+            .rounded(px(RADIUS_XS))
+            .bg(send_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icons::render_glyph(UiGlyph::Send, 13.5, send_fg));
+
+        if has_text {
+            send_btn = send_btn
+                .cursor_pointer()
+                .hover(move |s| s.bg(send_hover_bg))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let _ = this.submit_prompt(window, cx);
+                }));
+        }
+
         let top_bar = div()
             .w_full()
             .px(px(14.0))
             .py(px(10.0))
-            .bg(palette.frame)
+            .bg(bar_bg)
             .border_b_1()
-            .border_color(palette.border)
+            .border_color(divider_border)
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(9.0))
+            .child(icons::search(palette.dim))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.input).appearance(false).cleanable(true)),
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.input)
+                        .appearance(false)
+                        .xsmall()
+                        .w_full()
+                        .font_family(sans_font())
+                        .text_size(px(14.0))
+                        .text_color(palette.fg),
+                ),
             )
-            .child(
-                Button::new("quick-bar-open-main")
-                    .ghost()
-                    .xsmall()
-                    .label("Open Beep")
-                    .on_click(cx.listener(|this, _, _, cx| this.open_main_window(cx))),
-            )
-            .child(render_key_chip("Esc", &palette));
+            .child(send_btn);
 
         let mut list = div().w_full().p(px(6.0)).flex().flex_col().gap(px(2.0));
         for (idx, entry) in self.entries.iter().enumerate() {
@@ -642,20 +711,40 @@ impl Render for QuickBar {
             .overflow_y_scrollbar()
             .child(list);
 
-        let count_label = if active_count == 1 {
-            "1 active".to_owned()
-        } else {
-            format!("{active_count} active")
-        };
+        let count_label = format!("{active_count} active");
+
+        let open_window_link = div()
+            .id("quick-bar-open-main")
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .text_color(palette.muted)
+            .hover(move |s| s.text_color(palette.fg))
+            .on_click(cx.listener(|this, _, _, cx| this.open_main_window(cx)))
+            .child(
+                div()
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(10.5))
+                    .child("⌘O"),
+            )
+            .child(
+                div()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.0))
+                    .child("window"),
+            );
 
         let footer = div()
-            .h(px(32.0))
+            .h(px(28.0))
             .flex_shrink_0()
             .w_full()
             .px(px(14.0))
-            .bg(palette.frame)
+            .bg(bar_bg)
             .border_t_1()
-            .border_color(palette.border)
+            .border_color(divider_border)
             .flex()
             .items_center()
             .justify_between()
@@ -665,28 +754,37 @@ impl Render for QuickBar {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(render_hint_pair("Up / Down", "Select", &palette))
-                    .child(render_hint_pair("Enter", "Open / Prompt", &palette))
-                    .child(render_hint_pair("Cmd+Enter", "New session", &palette)),
+                    .child(render_hint_pair("↑↓", "move", &palette))
+                    .child(render_hint_pair("↵", "open", &palette))
+                    .child(render_hint_pair("⌘↵", "new session", &palette))
+                    .child(render_hint_pair("esc", "hide", &palette)),
             )
             .child(
                 div()
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child(SharedString::from(count_label)),
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(open_window_link)
+                    .child(
+                        div()
+                            .font_family(mono_font())
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(10.5))
+                            .text_color(palette.dim)
+                            .child(SharedString::from(count_label)),
+                    ),
             );
 
-        // Compact 640x420 frameless surface with zero entrance animation per AGENTS.md.
+        // Sleek 640x420 Linear-dark #131416 surface with #2d2f36 hairline border and zero entrance animation.
         div()
             .id("quick-bar-root")
             .size_full()
             .max_w(px(QUICK_BAR_WIDTH_PX))
             .max_h(px(QUICK_BAR_HEIGHT_PX))
             .rounded(px(RADIUS_LG))
-            .bg(palette.sheet)
+            .bg(bar_bg)
             .border_1()
-            .border_color(palette.border_strong)
+            .border_color(outer_border)
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -700,18 +798,77 @@ impl Render for QuickBar {
     }
 }
 
-fn render_key_chip(label: &str, palette: &BeepPalette) -> AnyElement {
+fn render_row_trailing(
+    entry: &QuickBarEntry,
+    matched_session: Option<&SessionRow>,
+    palette: &BeepPalette,
+) -> AnyElement {
+    match &entry.action {
+        QuickBarAction::OpenSession { .. } => match entry.status {
+            RowStatus::NeedsYou => {
+                render_bare_status(RowStatus::NeedsYou, "needs you", palette.needs_you, palette)
+            }
+            RowStatus::Failed => {
+                render_bare_status(RowStatus::Failed, "failed", palette.err, palette)
+            }
+            RowStatus::Working => {
+                render_bare_status(RowStatus::Working, "working", palette.ok, palette)
+            }
+            RowStatus::Unread => render_bare_status(RowStatus::Unread, "done", palette.ok, palette),
+            RowStatus::Idle => {
+                let updated = matched_session
+                    .map(|s| s.updated_label.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("");
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
+                    .child(SharedString::from(updated.to_owned()))
+                    .into_any_element()
+            }
+        },
+        QuickBarAction::StartPrompt(_) => div()
+            .flex_shrink_0()
+            .font_family(mono_font())
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(11.0))
+            .text_color(palette.dim)
+            .child("↵")
+            .into_any_element(),
+        QuickBarAction::OpenMainWindow => div()
+            .flex_shrink_0()
+            .font_family(mono_font())
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(10.5))
+            .text_color(palette.dim)
+            .child("⌘O")
+            .into_any_element(),
+    }
+}
+
+fn render_bare_status(
+    status: RowStatus,
+    label: &'static str,
+    color: Hsla,
+    palette: &BeepPalette,
+) -> AnyElement {
     div()
         .flex_shrink_0()
-        .px(px(6.0))
-        .py(px(2.0))
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(palette.border)
-        .font_family(mono_font())
-        .text_size(px(11.0))
-        .text_color(palette.dim)
-        .child(SharedString::from(label.to_owned()))
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .child(render_status_indicator(status, palette))
+        .child(
+            div()
+                .font_family(mono_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(10.5))
+                .text_color(color)
+                .child(label),
+        )
         .into_any_element()
 }
 
@@ -719,18 +876,20 @@ fn render_hint_pair(keys: &str, action: &str, palette: &BeepPalette) -> AnyEleme
     div()
         .flex()
         .items_center()
-        .gap(px(5.0))
+        .gap(px(4.5))
         .child(
             div()
                 .font_family(mono_font())
-                .text_size(px(11.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(10.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(keys.to_owned())),
         )
         .child(
             div()
                 .font_family(sans_font())
-                .text_size(px(11.5))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.0))
                 .text_color(palette.dim)
                 .child(SharedString::from(action.to_owned())),
         )
@@ -740,11 +899,13 @@ fn render_hint_pair(keys: &str, action: &str, palette: &BeepPalette) -> AnyEleme
 #[cfg(test)]
 mod tests {
     use beep_app::{RowStatus, SessionRow};
+    use gpui_kit::{Hsla, rgb};
 
     use super::{
-        QUICK_BAR_HEIGHT_PX, QUICK_BAR_WIDTH_PX, QuickBarAction, QuickBarEvent,
-        rank_quick_bar_entries, resolve_quick_bar_enter,
+        QUICK_BAR_HEIGHT_PX, QUICK_BAR_WIDTH_PX, QuickBarAction, QuickBarEvent, bar_surface_colors,
+        find_session, rank_quick_bar_entries, resolve_quick_bar_enter, send_control_colors,
     };
+    use crate::theme::BeepPalette;
 
     fn sample_sessions() -> Vec<SessionRow> {
         vec![
@@ -888,5 +1049,27 @@ mod tests {
             resolve_quick_bar_enter(prompt, &ranked, 0),
             Some(QuickBarEvent::StartPrompt(prompt.into()))
         );
+    }
+
+    #[test]
+    fn linear_dark_bar_tokens_and_harness_lookup_match_spec() {
+        let dark = BeepPalette::dark();
+        let (bar_bg, outer_border, divider_border) = bar_surface_colors(&dark);
+        assert_eq!(bar_bg, Hsla::from(rgb(0x131416)));
+        assert_eq!(outer_border, Hsla::from(rgb(0x2D2F36)));
+        assert_eq!(divider_border, Hsla::from(rgb(0x212226)));
+
+        let (empty_bg, _, _) = send_control_colors(false, &dark);
+        assert_eq!(empty_bg.a, 0.0);
+
+        let (active_bg, _, active_fg) = send_control_colors(true, &dark);
+        assert_eq!(active_bg, Hsla::from(rgb(0x5E6AD2)));
+        assert_eq!(active_fg, Hsla::from(rgb(0xFFFFFF)));
+
+        let sessions = sample_sessions();
+        let idle = find_session(&sessions, "m-1", "s-idle").expect("idle session");
+        assert_eq!(idle.agent, "codex");
+        let needs_you = find_session(&sessions, "m-2", "s-needs-you").expect("needs_you session");
+        assert_eq!(needs_you.agent, "claude");
     }
 }
