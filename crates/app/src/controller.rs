@@ -6,37 +6,47 @@ use crate::{
     diff::WorktreeDiff,
     events::{AppEvent, SharedSink},
     git_diff, identity,
+    notices::{self, DecodedGroup},
     paths::AppPaths,
     preview,
     state::{
-        ChatEntry, ChatEntryKind, MachineSummary, MeshBanner, ModelChoice, ProjectSummary,
-        SendPromptRequest, SessionDetail, SessionRow, StartSessionRequest, TodoItem,
-        TranscriptLoad,
+        AppSnapshot, ChatEntry, ChatEntryKind, ForgeNotice, MachineSummary, MeshBanner,
+        ModelChoice, ProjectSummary, SendPromptRequest, SessionDetail, SessionRow,
+        StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TranscriptLoad,
+        UsageSnapshot, deterministic_color_index,
     },
     status::{RowStatus, RowStatusFacts},
-    transcript,
+    transcript, usage,
     voice::{LocalVoiceModel, VoiceState},
 };
 use anyhow::{Context, Result, anyhow};
-use beep_fleet::{Machines, MeshState};
+use beep_fleet::{
+    Changed, GitKept, Machines, MeshState, Options as FleetOptions, Session as FleetSession,
+};
 #[cfg(feature = "desktop")]
 use beep_mesh::{JOIN_ALPN, PEER_ALPN};
 use beep_mesh::{
-    Mesh,
+    Key, Mesh,
     machine::{
         Host, beep_session, beep_view, entries_for,
         listing::{self, Linked},
         open_agent, open_agent_staged, order, sessions,
+        terminals::{self as mesh_terminals, Kept as KeptTerminal},
     },
 };
 use beep_proto::{
-    MachineSession, SessionId,
-    node::agent::{DiffAsk, Request},
+    MachineSession, SessionId, TerminalState,
+    node::{
+        agent::{DiffAsk, Request},
+        mesh_state::{StateValue, TerminalRecord},
+        process::{Task as NodeProcessTask, TaskState},
+        status::{PROTOCOL as STATUS_PROTOCOL, Report as StatusReport},
+    },
     port::bind_endpoint,
     watched,
 };
 use iroh::{EndpointId, protocol::Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -44,7 +54,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Semaphore, broadcast},
+    sync::{Semaphore, broadcast, mpsc, watch},
     task::{AbortHandle, JoinSet},
     time::timeout,
 };
@@ -67,8 +77,17 @@ struct MeshGroupRecord {
     #[serde(default)]
     paths: Vec<String>,
     #[serde(default)]
-    _created_ms: u64,
+    created_ms: u64,
 }
+
+/// Replicated pinned-project record (`pin/<project>`), matching `beep_fleet::records::PinRecord`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MeshPinRecord {
+    #[serde(default)]
+    at_ms: u64,
+}
+
+impl StateValue for MeshPinRecord {}
 
 #[derive(Default)]
 struct Snapshot {
@@ -81,11 +100,35 @@ struct Snapshot {
     open_session: Option<SessionDetail>,
     open_diff: Option<WorktreeDiff>,
     models: Vec<ModelChoice>,
+    usage: UsageSnapshot,
+    git_notices: Vec<ForgeNotice>,
+    forge_notices: Vec<ForgeNotice>,
+    git_kept: Option<GitKept>,
+    terminals: Vec<TerminalSummary>,
+    timeline: Vec<TimelineEntry>,
     preview_transcripts: HashMap<(String, String), (Vec<ChatEntry>, Vec<TodoItem>)>,
     pending_questions: HashMap<(String, String), PendingQuestion>,
     devices: Vec<DeviceSummary>,
     last_device_frames: HashMap<String, (u32, u32)>,
     voice: VoiceState,
+}
+
+impl Snapshot {
+    /// Recomputes merged `forge_notices` (including live `NeedsYou` session approvals) and
+    /// `timeline`, returning whether `forge_notices` changed.
+    fn recompute_derived(&mut self, now_ms: i64) -> bool {
+        let next_notices = notices::merge_forge_notices(
+            &self.git_notices,
+            &self.sessions,
+            &self.pending_questions,
+            &self.projects,
+        );
+        let notices_changed = self.forge_notices != next_notices;
+        self.forge_notices = next_notices;
+        self.timeline =
+            notices::build_timeline(&self.sessions, &self.git_notices, &self.projects, now_ms);
+        notices_changed
+    }
 }
 
 /// Live mesh/node handles held once background boot completes.
@@ -94,6 +137,8 @@ struct LiveCore {
     machine_name: String,
     machines: Arc<Machines>,
     mesh: Mesh,
+    fleet_session: Arc<FleetSession>,
+    _usage_active: watch::Sender<bool>,
     _router: Option<Router>,
     #[cfg(feature = "desktop")]
     _local_peers: Option<beep_node::link::peers::Peers>,
@@ -171,7 +216,7 @@ impl AppController {
     }
 
     /// Starts the controller with realistic in-memory preview state for headless UI tests and
-    /// `--bench` mode, without touching `~/.local/share/com.flashmind.beep` or opening sockets.
+    /// `--bench` mode, without touching `~/.local/share/com.flashmind.beep.desktop` or opening sockets.
     pub fn start_offline_preview(
         paths: AppPaths,
         sink: SharedSink,
@@ -184,7 +229,7 @@ impl AppController {
             .as_ref()
             .map(|detail| (detail.row.machine_id.clone(), detail.row.id.clone()));
 
-        let snapshot = Snapshot {
+        let mut snapshot = Snapshot {
             banner: seed.banner,
             machines: seed.machines,
             projects: seed.projects,
@@ -193,12 +238,19 @@ impl AppController {
             open_session: seed.open_session,
             open_diff: seed.open_diff,
             models: seed.models,
+            usage: seed.usage,
+            git_notices: seed.git_notices,
+            forge_notices: Vec::new(),
+            git_kept: None,
+            terminals: seed.terminals,
+            timeline: Vec::new(),
             preview_transcripts: seed.transcripts,
             pending_questions: seed.pending_questions,
             devices: seed.devices,
             last_device_frames: HashMap::new(),
             voice: VoiceState::for_data_root(paths.root()),
         };
+        let _ = snapshot.recompute_derived(transcript::now_epoch_ms());
 
         let inner = Arc::new(Inner {
             paths,
@@ -215,6 +267,9 @@ impl AppController {
         inner.sink.emit(AppEvent::MachinesChanged);
         inner.sink.emit(AppEvent::ProjectsChanged);
         inner.sink.emit(AppEvent::SessionsChanged);
+        inner.sink.emit(AppEvent::UsageChanged);
+        inner.sink.emit(AppEvent::NoticesChanged);
+        inner.sink.emit(AppEvent::TerminalsChanged);
         inner.emit_devices_changed();
         if let Some((machine_id, session_id)) = open_meta {
             inner.sink.emit(AppEvent::TranscriptUpdated {
@@ -232,6 +287,22 @@ impl AppController {
 
     pub fn paths(&self) -> &AppPaths {
         &self.inner.paths
+    }
+
+    pub fn snapshot(&self) -> AppSnapshot {
+        let snap = self.inner.read_snapshot();
+        AppSnapshot {
+            banner: snap.banner.clone(),
+            machines: snap.machines.clone(),
+            projects: snap.projects.clone(),
+            sessions: snap.sessions.clone(),
+            open_session: snap.open_session.clone(),
+            models: snap.models.clone(),
+            usage: snap.usage.clone(),
+            forge_notices: snap.forge_notices.clone(),
+            terminals: snap.terminals.clone(),
+            timeline: snap.timeline.clone(),
+        }
     }
 
     pub fn banner(&self) -> MeshBanner {
@@ -262,12 +333,120 @@ impl AppController {
         self.inner.read_snapshot().models.clone()
     }
 
+    pub fn usage(&self) -> UsageSnapshot {
+        self.inner.read_snapshot().usage.clone()
+    }
+
+    pub fn forge_notices(&self) -> Vec<ForgeNotice> {
+        self.inner.read_snapshot().forge_notices.clone()
+    }
+
+    pub fn terminals(&self) -> Vec<TerminalSummary> {
+        self.inner.read_snapshot().terminals.clone()
+    }
+
+    pub fn timeline(&self) -> Vec<TimelineEntry> {
+        self.inner.read_snapshot().timeline.clone()
+    }
+
     pub fn devices(&self) -> Vec<DeviceSummary> {
         self.inner.read_snapshot().devices.clone()
     }
 
     pub fn voice_state(&self) -> VoiceState {
         self.inner.read_snapshot().voice.clone()
+    }
+
+    /// Toggles the pinned state of `project_id` (matching by `ProjectSummary::id` or `name`),
+    /// updating the in-memory snapshot immediately and persisting `pin/<project>` to the mesh when live.
+    pub fn toggle_project_pin(&self, project_id: String) {
+        let needle = project_id.trim();
+        if needle.is_empty() {
+            return;
+        }
+
+        let toggled = {
+            let mut snap = self.inner.write_snapshot();
+            let Some(idx) = snap
+                .projects
+                .iter()
+                .position(|p| p.id == needle || p.name.eq_ignore_ascii_case(needle))
+            else {
+                return;
+            };
+
+            let next_pinned = !snap.projects[idx].pinned;
+            let project_name = snap.projects[idx].name.clone();
+            snap.projects[idx].pinned = next_pinned;
+
+            // Keep existing pinned projects in their relative order, place newly pinned at the
+            // end of the pinned block, and sort unpinned projects alphabetically.
+            let toggled_item = snap.projects.remove(idx);
+            let mut pinned: Vec<ProjectSummary> = Vec::new();
+            let mut unpinned: Vec<ProjectSummary> = Vec::new();
+            for proj in snap.projects.drain(..) {
+                if proj.pinned {
+                    pinned.push(proj);
+                } else {
+                    unpinned.push(proj);
+                }
+            }
+            if next_pinned {
+                pinned.push(toggled_item);
+            } else {
+                unpinned.push(toggled_item);
+            }
+            unpinned.sort_by(|a, b| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+            pinned.extend(unpinned);
+            snap.projects = pinned;
+
+            Some((project_name, next_pinned))
+        };
+
+        let Some((project_name, next_pinned)) = toggled else {
+            return;
+        };
+
+        self.inner.sink.emit(AppEvent::ProjectsChanged);
+
+        if self.inner.offline_preview {
+            return;
+        }
+
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            persist_project_pin_live(inner, project_name, next_pinned).await;
+        });
+        self.inner.track_task(handle.abort_handle());
+    }
+
+    /// Sends an inline reply from a Home review card: answers the session's active question when
+    /// one is pending, or sends a follow-up prompt otherwise.
+    pub fn quick_reply_session(&self, machine_id: String, session_id: String, text: String) {
+        let pending_qid = {
+            let snap = self.inner.read_snapshot();
+            snap.pending_questions
+                .get(&(machine_id.clone(), session_id.clone()))
+                .map(|q| q.id.clone())
+        };
+
+        match pending_qid {
+            Some(question_id) => {
+                self.answer_question(machine_id, session_id, question_id, text);
+            }
+            None => {
+                self.send_prompt(SendPromptRequest {
+                    machine_id,
+                    session_id,
+                    text,
+                });
+            }
+        }
     }
 
     /// Toggles composer voice dictation without blocking the UI thread, emitting
@@ -408,7 +587,7 @@ impl AppController {
             timestamp_label: Some("just now".to_owned()),
         };
 
-        let known_agent = {
+        let (known_agent, notices_changed) = {
             let mut snap = self.inner.write_snapshot();
             snap.pending_questions
                 .remove(&(machine_id.clone(), session_id.clone()));
@@ -428,6 +607,7 @@ impl AppController {
                     working: true,
                     ..Default::default()
                 });
+                row.is_running = true;
                 row.updated_ms = now_ms;
                 row.updated_label = "just now".to_owned();
                 agent = Some(row.agent.clone());
@@ -448,6 +628,7 @@ impl AppController {
                 }
                 open.pending_question = None;
                 open.row.status = RowStatus::Working;
+                open.row.is_running = true;
                 open.row.updated_ms = now_ms;
                 open.row.updated_label = "just now".to_owned();
                 open.entries.push(note.clone());
@@ -461,10 +642,14 @@ impl AppController {
                     .push(note);
             }
 
-            agent
+            let notices_changed = snap.recompute_derived(now_ms);
+            (agent, notices_changed)
         };
 
         self.inner.sink.emit(AppEvent::SessionsChanged);
+        if notices_changed {
+            self.inner.sink.emit(AppEvent::NoticesChanged);
+        }
         self.inner.sink.emit(AppEvent::TranscriptUpdated {
             machine_id: machine_id.clone(),
             session_id: session_id.clone(),
@@ -588,7 +773,7 @@ impl AppController {
             timestamp_label: Some("just now".to_owned()),
         };
 
-        let known_agent = {
+        let (known_agent, notices_changed) = {
             let mut snap = self.inner.write_snapshot();
             let mut agent = None;
 
@@ -601,6 +786,7 @@ impl AppController {
                     working: true,
                     ..Default::default()
                 });
+                row.is_running = true;
                 row.updated_ms = now_ms;
                 row.updated_label = "just now".to_owned();
                 agent = Some(row.agent.clone());
@@ -614,6 +800,7 @@ impl AppController {
                     agent = Some(open.row.agent.clone());
                 }
                 open.row.status = RowStatus::Working;
+                open.row.is_running = true;
                 open.row.updated_ms = now_ms;
                 open.row.updated_label = "just now".to_owned();
                 open.entries.push(optimistic.clone());
@@ -627,10 +814,14 @@ impl AppController {
                     .push(optimistic);
             }
 
-            agent
+            let notices_changed = snap.recompute_derived(now_ms);
+            (agent, notices_changed)
         };
 
         self.inner.sink.emit(AppEvent::SessionsChanged);
+        if notices_changed {
+            self.inner.sink.emit(AppEvent::NoticesChanged);
+        }
         self.inner.sink.emit(AppEvent::TranscriptUpdated {
             machine_id: machine_id.clone(),
             session_id: session_id.clone(),
@@ -724,6 +915,9 @@ impl AppController {
             changed_files: 0,
             cwd: resolved_cwd.clone(),
             branch: None,
+            last_message_preview: Some(transcript::first_preview_line(&prompt, 140)),
+            last_command: Some("Starting session...".to_owned()),
+            is_running: true,
         };
 
         let first_entry = ChatEntry {
@@ -754,6 +948,7 @@ impl AppController {
                     (vec![first_entry], Vec::new()),
                 );
             }
+            let _ = snap.recompute_derived(now_ms);
         }
 
         self.inner.sink.emit(AppEvent::SessionsChanged);
@@ -997,13 +1192,23 @@ impl Inner {
             banner,
         } = build_mesh_view(core);
 
-        let (banner_changed, machines_changed, projects_changed) = {
+        let now_ms = transcript::now_epoch_ms();
+        let (banner_changed, machines_changed, projects_changed, notices_changed) = {
             let mut snap = self.write_snapshot();
 
-            // Preserve running session counts and project badge counts until the next session pass.
+            // Preserve live status/stats and session counts until their stream or session pass updates.
             for machine in &mut machines {
                 if let Some(prev) = snap.machines.iter().find(|m| m.id == machine.id) {
                     machine.running_sessions = prev.running_sessions;
+                    if machine.free_disk_bytes.is_none() {
+                        machine.free_disk_bytes = prev.free_disk_bytes;
+                    }
+                    if machine.total_disk_bytes.is_none() {
+                        machine.total_disk_bytes = prev.total_disk_bytes;
+                    }
+                    if machine.platform.is_none() {
+                        machine.platform.clone_from(&prev.platform);
+                    }
                 }
             }
             for project in &mut projects {
@@ -1022,7 +1227,8 @@ impl Inner {
             snap.projects = projects;
             snap.project_places = places;
 
-            (b_changed, m_changed, p_changed)
+            let n_changed = snap.recompute_derived(now_ms);
+            (b_changed, m_changed, p_changed, n_changed)
         };
 
         if banner_changed {
@@ -1033,6 +1239,9 @@ impl Inner {
         }
         if projects_changed {
             self.sink.emit(AppEvent::ProjectsChanged);
+        }
+        if notices_changed {
+            self.sink.emit(AppEvent::NoticesChanged);
         }
     }
 }
@@ -1047,6 +1256,26 @@ async fn boot_live(inner: Arc<Inner>) {
 }
 
 async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
+    // Hydrate cached usage.msgpack immediately off the async workers so the top bar renders
+    // saved numbers before network handshakes finish.
+    let cached_usage_path = inner.paths.usage_file();
+    if let Ok(Some(cached_usage)) =
+        tokio::task::spawn_blocking(move || usage::load_cached_usage_file(&cached_usage_path)).await
+    {
+        let changed = {
+            let mut snap = inner.write_snapshot();
+            if snap.usage == cached_usage {
+                false
+            } else {
+                snap.usage = cached_usage;
+                true
+            }
+        };
+        if changed {
+            inner.sink.emit(AppEvent::UsageChanged);
+        }
+    }
+
     let key_path = inner.paths.identity_key();
     let identity = tokio::task::spawn_blocking(move || identity::load_or_create(&key_path))
         .await
@@ -1083,6 +1312,16 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
     let local_session = None;
 
     let machines = Arc::new(Machines::new(me, local_session));
+    let fleet_session = FleetSession::new(
+        Arc::clone(&machines),
+        FleetOptions {
+            usage_file: Some(inner.paths.usage_file()),
+            ..FleetOptions::default()
+        },
+    )
+    .context("creating fleet session")?;
+    let fleet_changes = fleet_session.changes();
+    let (usage_active_tx, usage_active_rx) = watch::channel(true);
 
     let mesh = match Mesh::open(&mesh_dir, endpoint.clone()).await? {
         Some(mesh) => mesh,
@@ -1132,6 +1371,8 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
         machine_name,
         machines,
         mesh,
+        fleet_session,
+        _usage_active: usage_active_tx,
         _router: router,
         #[cfg(feature = "desktop")]
         _local_peers: local_peers,
@@ -1147,12 +1388,48 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
     inner.sink.emit(AppEvent::MachinesChanged);
     inner.sink.emit(AppEvent::ProjectsChanged);
 
+    let follow_usage_session = Arc::clone(&core.fleet_session);
+    let follow_usage_handle = inner.runtime.spawn(async move {
+        follow_usage_session.follow_usage(usage_active_rx).await;
+    });
+    inner.track_task(follow_usage_handle.abort_handle());
+
+    if let Some(changes_rx) = fleet_changes {
+        let fleet_watch_inner = Arc::clone(inner);
+        let fleet_watch_core = Arc::clone(&core);
+        let fleet_watch_handle = inner.runtime.spawn(async move {
+            watch_fleet_changes(fleet_watch_inner, fleet_watch_core, changes_rx).await;
+        });
+        inner.track_task(fleet_watch_handle.abort_handle());
+    }
+
+    let usage_inner = Arc::clone(inner);
+    let usage_core = Arc::clone(&core);
+    let usage_handle = inner.runtime.spawn(async move {
+        refresh_usage_live(usage_inner, usage_core).await;
+    });
+    inner.track_task(usage_handle.abort_handle());
+
     let sessions_inner = Arc::clone(inner);
     let sessions_core = Arc::clone(&core);
     let sessions_handle = inner.runtime.spawn(async move {
         refresh_sessions(sessions_inner, sessions_core).await;
     });
     inner.track_task(sessions_handle.abort_handle());
+
+    let terminals_inner = Arc::clone(inner);
+    let terminals_core = Arc::clone(&core);
+    let terminals_handle = inner.runtime.spawn(async move {
+        refresh_terminals_live(terminals_inner, terminals_core).await;
+    });
+    inner.track_task(terminals_handle.abort_handle());
+
+    let notices_inner = Arc::clone(inner);
+    let notices_core = Arc::clone(&core);
+    let notices_handle = inner.runtime.spawn(async move {
+        refresh_git_notices_live(notices_inner, notices_core).await;
+    });
+    inner.track_task(notices_handle.abort_handle());
 
     let models_inner = Arc::clone(inner);
     let models_core = Arc::clone(&core);
@@ -1178,20 +1455,19 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
     Ok(())
 }
 
-/// Prefers an existing Beep desktop or mobile mesh on disk before creating a fresh mesh under
-/// `paths.mesh_dir()`, preserving existing wire and on-disk layouts cleanly.
+/// Resolves the mesh state directory matching Beep desktop (`<data_dir>/node`) and mobile
+/// observer (`<data_dir>/workspace/<endpoint_id>`) on-disk layouts.
 fn resolve_mesh_dir(paths: &AppPaths, me: EndpointId) -> PathBuf {
-    let local_node_dir = paths.local_node_dir();
-    if local_node_dir.join("mesh2").join("devices.bin").exists() {
-        return local_node_dir;
+    #[cfg(feature = "desktop")]
+    {
+        let _ = me;
+        paths.local_node_dir()
     }
 
-    let mobile_dir = paths.root().join("workspace").join(me.to_string());
-    if mobile_dir.join("mesh2").join("devices.bin").exists() {
-        return mobile_dir;
+    #[cfg(not(feature = "desktop"))]
+    {
+        paths.root().join("workspace").join(me.to_string())
     }
-
-    paths.mesh_dir()
 }
 
 #[cfg(feature = "desktop")]
@@ -1280,36 +1556,80 @@ fn build_mesh_view(core: &LiveCore) -> MeshView {
     let hosts_local = core.machines.hosts();
     let mut machines: Vec<MachineSummary> = core
         .mesh
-        .code_hosts()
+        .machines()
         .into_iter()
         .map(|status| {
-            let is_local = status.device.id == core.me;
-            let online = status.online || (is_local && hosts_local);
+            let id = status.device.id;
+            let is_local = id == core.me;
+            let is_observer = core.mesh.is_observer(id);
+            let online = if is_local {
+                status.online || hosts_local
+            } else {
+                status.online
+            };
+            let platform = core
+                .machines
+                .last_env(id)
+                .and_then(|env| normalize_platform(&env.os))
+                .or_else(|| {
+                    if is_local {
+                        normalize_platform(std::env::consts::OS)
+                    } else if is_observer {
+                        infer_observer_platform(&status.device.name)
+                    } else {
+                        None
+                    }
+                });
+            let color_index = deterministic_color_index(&status.device.name);
+
             MachineSummary {
-                id: status.device.id.to_string(),
+                id: id.to_string(),
                 name: status.device.name,
                 online,
                 is_local,
                 running_sessions: 0,
+                free_disk_bytes: None,
+                total_disk_bytes: None,
+                platform,
+                color_index,
             }
         })
         .collect();
     machines.sort_by(|a, b| {
         b.is_local
             .cmp(&a.is_local)
+            .then_with(|| b.online.cmp(&a.online))
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
             .then_with(|| a.name.cmp(&b.name))
     });
 
-    let mut group_by_project: HashMap<String, String> = HashMap::new();
+    let mut decoded_groups: Vec<DecodedGroup> = Vec::new();
     for (_key, bytes) in core.mesh.scan("group/") {
         if let Ok(group) = beep_proto::lenient::from_slice::<MeshGroupRecord>(&bytes) {
-            for path in group.paths {
-                group_by_project.insert(path.to_ascii_lowercase(), group.name.clone());
-            }
+            decoded_groups.push(DecodedGroup {
+                name: group.name,
+                paths: group.paths,
+                created_ms: group.created_ms,
+            });
+        }
+    }
+    decoded_groups.sort_by_key(|g| g.created_ms);
+
+    let mut pin_timestamps: HashMap<String, u64> = HashMap::new();
+    for (key, bytes) in core.mesh.scan("pin/") {
+        if let Key::Pin(project_name) = key {
+            let at_ms = beep_proto::lenient::from_slice::<MeshPinRecord>(&bytes)
+                .map(|pin| pin.at_ms)
+                .unwrap_or(0);
+            pin_timestamps.insert(project_name.to_ascii_lowercase(), at_ms);
         }
     }
 
-    let mut projects = Vec::new();
+    let mut projects_with_pin: Vec<(Option<u64>, ProjectSummary)> = Vec::new();
     let mut all_places = Vec::new();
     let mut names = beep_fleet::project_names(&core.mesh);
     names.sort();
@@ -1317,25 +1637,54 @@ fn build_mesh_view(core: &LiveCore) -> MeshView {
     for name in names {
         let id = beep_fleet::project_id(&name).to_string();
         let places = beep_fleet::places(&core.mesh, &name);
+        let machine_count = places.len();
         let mut local_path = None;
+        let mut checkout_folders = Vec::with_capacity(machine_count);
 
         for (machine, folder) in places {
             if machine == core.me {
                 local_path = Some(PathBuf::from(&folder));
             }
+            checkout_folders.push(folder.clone());
             all_places.push((id.clone(), machine.to_string(), folder));
         }
 
-        let group = group_by_project.get(&name.to_ascii_lowercase()).cloned();
-        projects.push(ProjectSummary {
-            id,
-            name,
-            local_path,
-            group,
-            active_count: 0,
-            needs_you_count: 0,
-        });
+        let group = notices::resolve_project_group(&name, &checkout_folders, &decoded_groups);
+        let pin_at = pin_timestamps.get(&name.to_ascii_lowercase()).copied();
+        let color_index = deterministic_color_index(&name);
+
+        projects_with_pin.push((
+            pin_at,
+            ProjectSummary {
+                id,
+                name,
+                local_path,
+                group,
+                active_count: 0,
+                needs_you_count: 0,
+                pinned: pin_at.is_some(),
+                color_index,
+                machine_count,
+            },
+        ));
     }
+
+    projects_with_pin.sort_by(|(pin_a, proj_a), (pin_b, proj_b)| match (pin_a, pin_b) {
+        (Some(at_a), Some(at_b)) => at_a.cmp(at_b).then_with(|| {
+            proj_a
+                .name
+                .to_ascii_lowercase()
+                .cmp(&proj_b.name.to_ascii_lowercase())
+        }),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => proj_a
+            .name
+            .to_ascii_lowercase()
+            .cmp(&proj_b.name.to_ascii_lowercase())
+            .then_with(|| proj_a.name.cmp(&proj_b.name)),
+    });
+    let projects: Vec<ProjectSummary> = projects_with_pin.into_iter().map(|(_, p)| p).collect();
 
     let online_machines = machines.iter().filter(|m| m.online).count();
     let banner = MeshBanner::Ready {
@@ -1351,10 +1700,137 @@ fn build_mesh_view(core: &LiveCore) -> MeshView {
     }
 }
 
+fn normalize_platform(raw_os: &str) -> Option<String> {
+    let trimmed = raw_os.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = match trimmed.to_ascii_lowercase().as_str() {
+        "macos" | "darwin" => "macos",
+        "linux" => "linux",
+        "windows" => "windows",
+        "ios" => "ios",
+        "android" => "android",
+        other => return Some(other.to_owned()),
+    };
+    Some(normalized.to_owned())
+}
+
+fn infer_observer_platform(name: &str) -> Option<String> {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("iphone") || lower.contains("ipad") || lower.contains("ios") {
+        Some("ios".to_owned())
+    } else if lower.contains("android") || lower.contains("pixel") {
+        Some("android".to_owned())
+    } else {
+        None
+    }
+}
+
+#[derive(Default)]
+struct StatusStreamSet(HashMap<EndpointId, AbortHandle>);
+
+impl StatusStreamSet {
+    fn sync(&mut self, online: &HashSet<EndpointId>, inner: &Arc<Inner>, core: &Arc<LiveCore>) {
+        self.0.retain(|id, handle| {
+            let keep = online.contains(id) && !handle.is_finished();
+            if !keep {
+                handle.abort();
+            }
+            keep
+        });
+
+        for &machine in online {
+            self.0.entry(machine).or_insert_with(|| {
+                let inner_ref = Arc::clone(inner);
+                let core_ref = Arc::clone(core);
+                tokio::spawn(async move {
+                    follow_machine_status(inner_ref, core_ref, machine).await;
+                })
+                .abort_handle()
+            });
+        }
+    }
+}
+
+impl Drop for StatusStreamSet {
+    fn drop(&mut self) {
+        for handle in self.0.values() {
+            handle.abort();
+        }
+    }
+}
+
+async fn follow_machine_status(inner: Arc<Inner>, core: Arc<LiveCore>, machine: EndpointId) {
+    let Ok(client) = core.machines.client(machine).await else {
+        return;
+    };
+    let (_tx, mut rx) = match client.open(STATUS_PROTOCOL).await {
+        Ok(stream) => stream,
+        Err(err) => {
+            tracing::debug!("no status/1 stream from {}: {err}", machine.fmt_short());
+            return;
+        }
+    };
+
+    let machine_id_str = machine.to_string();
+    while let Ok(Some(report)) = rx.recv::<StatusReport>().await {
+        match report {
+            StatusReport::Offers(offers) => {
+                core.machines.set_offers(machine, offers);
+            }
+            StatusReport::Env(env) => {
+                let next_platform = normalize_platform(&env.os);
+                core.machines.set_env(machine, env);
+                let changed = {
+                    let mut snap = inner.write_snapshot();
+                    if let Some(summary) = snap.machines.iter_mut().find(|m| m.id == machine_id_str)
+                        && summary.platform != next_platform
+                        && next_platform.is_some()
+                    {
+                        summary.platform = next_platform;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    inner.sink.emit(AppEvent::MachinesChanged);
+                }
+            }
+            StatusReport::Stats(stats) => {
+                let (free_bytes, total_bytes) = match stats.disks.first() {
+                    Some(disk) => (Some(disk.free_bytes), Some(disk.total_bytes)),
+                    None => (None, None),
+                };
+                let changed = {
+                    let mut snap = inner.write_snapshot();
+                    if let Some(summary) = snap.machines.iter_mut().find(|m| m.id == machine_id_str)
+                        && (summary.free_disk_bytes != free_bytes
+                            || summary.total_disk_bytes != total_bytes)
+                    {
+                        summary.free_disk_bytes = free_bytes;
+                        summary.total_disk_bytes = total_bytes;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    inner.sink.emit(AppEvent::MachinesChanged);
+                }
+            }
+            StatusReport::Traffic(_) | _ => {}
+        }
+    }
+}
+
 async fn watch_mesh(inner: Arc<Inner>, core: Arc<LiveCore>) {
     let mut updates = core.mesh.updates();
     let mut changes = core.mesh.changes();
     let mut last_online: HashSet<EndpointId> = online_code_hosts(&core).into_iter().collect();
+    let mut status_streams = StatusStreamSet::default();
+    status_streams.sync(&last_online, &inner, &core);
 
     loop {
         tokio::select! {
@@ -1366,17 +1842,32 @@ async fn watch_mesh(inner: Arc<Inner>, core: Arc<LiveCore>) {
                 inner.sync_mesh_snapshot(&core);
 
                 let now_online: HashSet<EndpointId> = online_code_hosts(&core).into_iter().collect();
+                status_streams.sync(&now_online, &inner, &core);
                 if now_online != last_online {
                     last_online = now_online;
                     refresh_sessions(Arc::clone(&inner), Arc::clone(&core)).await;
+                    refresh_terminals_live(Arc::clone(&inner), Arc::clone(&core)).await;
                     refresh_devices_live(Arc::clone(&inner), Arc::clone(&core)).await;
+                    refresh_usage_live(Arc::clone(&inner), Arc::clone(&core)).await;
                 }
             }
             change = changes.recv() => match change {
                 Ok(key) => {
                     let key_str = key.to_string();
-                    if key_str.starts_with("project/") || key_str.starts_with("group/") {
+                    if key_str.starts_with("project/")
+                        || key_str.starts_with("group/")
+                        || key_str.starts_with("pin/")
+                        || key_str.starts_with("machine-name/")
+                    {
                         inner.sync_mesh_snapshot(&core);
+                        if key_str.starts_with("project/") {
+                            refresh_git_notices_live(Arc::clone(&inner), Arc::clone(&core)).await;
+                        }
+                    } else if key_str.starts_with("terminal/") {
+                        refresh_terminals_live(Arc::clone(&inner), Arc::clone(&core)).await;
+                    } else if key_str.starts_with("credential/") {
+                        core.fleet_session.forget();
+                        refresh_git_notices_live(Arc::clone(&inner), Arc::clone(&core)).await;
                     } else if key_str.starts_with("agent-title/") {
                         refresh_sessions(Arc::clone(&inner), Arc::clone(&core)).await;
                     }
@@ -1384,10 +1875,273 @@ async fn watch_mesh(inner: Arc<Inner>, core: Arc<LiveCore>) {
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     inner.sync_mesh_snapshot(&core);
                     refresh_sessions(Arc::clone(&inner), Arc::clone(&core)).await;
+                    refresh_terminals_live(Arc::clone(&inner), Arc::clone(&core)).await;
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
             }
         }
+    }
+}
+
+async fn watch_fleet_changes(
+    inner: Arc<Inner>,
+    core: Arc<LiveCore>,
+    mut changes: mpsc::UnboundedReceiver<Changed>,
+) {
+    while let Some(changed) = changes.recv().await {
+        match changed {
+            Changed::Usage => {
+                refresh_usage_live(Arc::clone(&inner), Arc::clone(&core)).await;
+            }
+            Changed::Project { .. } => {
+                refresh_git_notices_live(Arc::clone(&inner), Arc::clone(&core)).await;
+            }
+            Changed::Sync => {}
+        }
+    }
+}
+
+async fn refresh_usage_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
+    let Ok(report) = core.fleet_session.spend(false).await else {
+        return;
+    };
+    let next_usage = usage::snapshot_from_spend(&report);
+    if next_usage.pills.is_empty() && next_usage.today_cost_usd.is_none() {
+        return;
+    }
+
+    let changed = {
+        let mut snap = inner.write_snapshot();
+        if snap.usage == next_usage {
+            false
+        } else {
+            snap.usage = next_usage;
+            true
+        }
+    };
+    if changed {
+        inner.sink.emit(AppEvent::UsageChanged);
+    }
+}
+
+async fn refresh_git_notices_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
+    let Ok(desk) = core.fleet_session.desk().await else {
+        return;
+    };
+    let prev_kept = inner.read_snapshot().git_kept.clone();
+    let (tx, mut rx) = mpsc::channel::<beep_projects::git_items::board::OpenedItems>(8);
+
+    let inner_progress = Arc::clone(&inner);
+    let forward = tokio::spawn(async move {
+        while let Some(opened) = rx.recv().await {
+            apply_opened_git_items(&inner_progress, &opened.items.found.items, None);
+        }
+    });
+
+    if let Ok(update) = desk.git_items_with(prev_kept, Some(&tx)).await {
+        drop(tx);
+        let _ = forward.await;
+        apply_opened_git_items(&inner, &update.items.items.found.items, Some(update.kept));
+    } else {
+        drop(tx);
+        let _ = forward.await;
+    }
+}
+
+fn apply_opened_git_items(inner: &Inner, items: &[beep_proto::GitItem], kept: Option<GitKept>) {
+    let now_ms = transcript::now_epoch_ms();
+    let notices_changed = {
+        let mut snap = inner.write_snapshot();
+        if let Some(saved_kept) = kept {
+            snap.git_kept = Some(saved_kept);
+        }
+        snap.git_notices = notices::git_items_to_notices(items, &snap.projects);
+        snap.recompute_derived(now_ms)
+    };
+    if notices_changed {
+        inner.sink.emit(AppEvent::NoticesChanged);
+    }
+}
+
+async fn refresh_terminals_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
+    let mut records: Vec<(String, TerminalRecord)> = Vec::new();
+    for (key, bytes) in core.mesh.scan("terminal/") {
+        if let Key::Terminal(id) = key
+            && let Ok(record) = TerminalRecord::from_bytes(&bytes)
+        {
+            records.push((id, record));
+        }
+    }
+
+    #[derive(Default)]
+    struct MachineTerminalLists {
+        tasks: Option<Vec<NodeProcessTask>>,
+        ptys: Option<Vec<NodeProcessTask>>,
+    }
+
+    let targets = online_code_hosts(&core);
+    let slots = Arc::new(Semaphore::new(LIST_CONCURRENCY));
+    let mut set = JoinSet::new();
+
+    for machine in targets {
+        let permit_pool = Arc::clone(&slots);
+        let core_ref = Arc::clone(&core);
+        set.spawn(async move {
+            let Ok(_permit) = permit_pool.acquire_owned().await else {
+                return (machine, MachineTerminalLists::default());
+            };
+            let asked = async {
+                let Ok(client) = core_ref.machines.client(machine).await else {
+                    return MachineTerminalLists::default();
+                };
+                let (tasks, ptys) = tokio::join!(
+                    async { mesh_terminals::list_tasks(&client).await.ok() },
+                    async { mesh_terminals::list_ptys_fresh(&client).await.ok() },
+                );
+                MachineTerminalLists { tasks, ptys }
+            };
+            let lists = timeout(MACHINE_READ_LIMIT, asked).await.unwrap_or_default();
+            (machine, lists)
+        });
+    }
+
+    let mut by_machine: HashMap<EndpointId, MachineTerminalLists> = HashMap::new();
+    while let Some(joined) = set.join_next().await {
+        if let Ok((machine, lists)) = joined {
+            by_machine.insert(machine, lists);
+        }
+    }
+
+    let mut covered_ptys: HashSet<(EndpointId, u32)> = HashSet::new();
+    let mut summaries: Vec<TerminalSummary> = Vec::new();
+
+    for (id, record) in records {
+        let kept = KeptTerminal {
+            task: record.task,
+            pty: record.pty,
+            command: &record.command,
+        };
+        let state = by_machine
+            .get(&record.machine)
+            .and_then(|lists| {
+                if record.pty {
+                    lists.ptys.as_ref()
+                } else {
+                    lists.tasks.as_ref()
+                }
+            })
+            .map_or(TerminalState::Offline {}, |list| {
+                mesh_terminals::state_of(&kept, list)
+            });
+
+        if mesh_terminals::ended_for_good(&kept, &state) {
+            continue;
+        }
+        if record.pty {
+            covered_ptys.insert((record.machine, record.task));
+        }
+
+        let title = if !record.name.trim().is_empty() {
+            record.name
+        } else if !record.command.trim().is_empty() {
+            record.command
+        } else {
+            "Terminal".to_owned()
+        };
+        let cwd = (!record.cwd.trim().is_empty()).then_some(record.cwd);
+
+        summaries.push(TerminalSummary {
+            id,
+            machine_id: record.machine.to_string(),
+            machine_name: core.machines.name_of(record.machine),
+            title,
+            cwd,
+            running: matches!(state, TerminalState::Running {}),
+        });
+    }
+
+    for (machine, lists) in by_machine {
+        let Some(ptys) = lists.ptys else {
+            continue;
+        };
+        let machine_id = machine.to_string();
+        let machine_name = core.machines.name_of(machine);
+        for pty in ptys {
+            if !matches!(pty.state, TaskState::Running)
+                || covered_ptys.contains(&(machine, pty.id.0))
+            {
+                continue;
+            }
+            let title = if pty.command.trim().is_empty() {
+                "Shell".to_owned()
+            } else {
+                pty.command
+            };
+            summaries.push(TerminalSummary {
+                id: format!("{machine_id}:pty:{}", pty.id.0),
+                machine_id: machine_id.clone(),
+                machine_name: machine_name.clone(),
+                title,
+                cwd: None,
+                running: true,
+            });
+        }
+    }
+
+    summaries.sort_by(|a, b| {
+        b.running
+            .cmp(&a.running)
+            .then_with(|| a.machine_name.cmp(&b.machine_name))
+            .then_with(|| a.title.cmp(&b.title))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let changed = {
+        let mut snap = inner.write_snapshot();
+        if snap.terminals == summaries {
+            false
+        } else {
+            snap.terminals = summaries;
+            true
+        }
+    };
+    if changed {
+        inner.sink.emit(AppEvent::TerminalsChanged);
+    }
+}
+
+async fn persist_project_pin_live(inner: Arc<Inner>, project_name: String, pinned: bool) {
+    let Some(core) = inner.live_core() else {
+        return;
+    };
+
+    let outcome: Result<()> = async {
+        match core.fleet_session.desk().await {
+            Ok(desk) => {
+                desk.pin(&project_name, pinned).await?;
+            }
+            Err(_) => {
+                let key = Key::Pin(project_name);
+                if pinned {
+                    let bytes = MeshPinRecord {
+                        at_ms: beep_proto::now_ms(),
+                    }
+                    .to_bytes()
+                    .map_err(anyhow::Error::from)?;
+                    core.mesh.set(key, Some(bytes)).await?;
+                } else {
+                    core.mesh.set(key, None).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = outcome {
+        inner.sink.emit(AppEvent::Error(format!(
+            "Could not save project pin: {err:#}"
+        )));
     }
 }
 
@@ -1467,7 +2221,7 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    {
+    let notices_changed = {
         let mut snap = inner.write_snapshot();
         // Preserve already-computed file change counts for matching cwds.
         let prev_changed: HashMap<PathBuf, usize> = snap
@@ -1534,11 +2288,15 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
 
         snap.pending_questions = fresh_questions;
         snap.sessions = rows;
-    }
+        snap.recompute_derived(now_ms)
+    };
 
     inner.sink.emit(AppEvent::SessionsChanged);
     inner.sink.emit(AppEvent::MachinesChanged);
     inner.sink.emit(AppEvent::ProjectsChanged);
+    if notices_changed {
+        inner.sink.emit(AppEvent::NoticesChanged);
+    }
 }
 
 async fn fetch_machine_sessions(
@@ -1727,8 +2485,9 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
         None
     };
 
-    {
+    let notices_changed = {
         let mut snap = inner.write_snapshot();
+        transcript::enrich_row_from_entries(&mut row, &entries);
         match &pending_question {
             Some(q) => {
                 snap.pending_questions
@@ -1764,6 +2523,11 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
             row.changed_files = existing.changed_files;
             *existing = row.clone();
         }
+        snap.recompute_derived(now_ms)
+    };
+
+    if notices_changed {
+        inner.sink.emit(AppEvent::NoticesChanged);
     }
 
     inner.sink.emit(AppEvent::TranscriptUpdated {
@@ -1960,7 +2724,8 @@ async fn start_session_live(
     match result {
         Ok((real_machine_id, row)) => {
             let real_id = row.id.clone();
-            {
+            let now_ms = transcript::now_epoch_ms();
+            let notices_changed = {
                 let mut snap = inner.write_snapshot();
                 snap.sessions
                     .retain(|s| s.id != pending_id && s.id != real_id);
@@ -1971,8 +2736,12 @@ async fn start_session_live(
                     open.row = row.clone();
                     open.load = TranscriptLoad::Loaded;
                 }
-            }
+                snap.recompute_derived(now_ms)
+            };
             inner.sink.emit(AppEvent::SessionsChanged);
+            if notices_changed {
+                inner.sink.emit(AppEvent::NoticesChanged);
+            }
             inner.sink.emit(AppEvent::TranscriptUpdated {
                 machine_id: real_machine_id,
                 session_id: real_id,
@@ -1980,23 +2749,30 @@ async fn start_session_live(
         }
         Err(err) => {
             let msg = format!("Could not start session: {err:#}");
-            {
+            let now_ms = transcript::now_epoch_ms();
+            let notices_changed = {
                 let mut snap = inner.write_snapshot();
                 if let Some(row) = snap.sessions.iter_mut().find(|s| s.id == pending_id) {
                     row.status = RowStatus::from_facts(RowStatusFacts {
                         failed: true,
                         ..Default::default()
                     });
+                    row.is_running = false;
                     row.doing = Some("Failed to start".to_owned());
                 }
                 if let Some(open) = snap.open_session.as_mut()
                     && open.row.id == pending_id
                 {
                     open.row.status = RowStatus::Failed;
+                    open.row.is_running = false;
                     open.load = TranscriptLoad::Failed(msg.clone());
                 }
-            }
+                snap.recompute_derived(now_ms)
+            };
             inner.sink.emit(AppEvent::SessionsChanged);
+            if notices_changed {
+                inner.sink.emit(AppEvent::NoticesChanged);
+            }
             inner.sink.emit(AppEvent::TranscriptUpdated {
                 machine_id,
                 session_id: pending_id,
@@ -2246,6 +3022,9 @@ fn placeholder_row(machine_id: &str, session_id: &str) -> SessionRow {
         changed_files: 0,
         cwd: None,
         branch: None,
+        last_message_preview: None,
+        last_command: None,
+        is_running: false,
     }
 }
 

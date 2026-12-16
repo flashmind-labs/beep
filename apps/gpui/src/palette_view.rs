@@ -33,6 +33,8 @@ pub enum PaletteCommand {
     NewSession,
     ToggleTheme,
     OpenHome,
+    OpenTerminals,
+    OpenTimeline,
     OpenProjects,
     OpenMachines,
     OpenSettings,
@@ -93,15 +95,27 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             PaletteCommand::OpenHome,
         ),
         action_entry(
+            "Open Terminals",
+            Some("Browse and open interactive terminals across machines"),
+            Some("Cmd+2"),
+            PaletteCommand::OpenTerminals,
+        ),
+        action_entry(
+            "Open Timeline",
+            Some("Chronological stream of agent turns, sessions, and forge activity"),
+            Some("Cmd+3"),
+            PaletteCommand::OpenTimeline,
+        ),
+        action_entry(
             "Open Projects",
             Some("Browse active and shared projects"),
-            Some("Cmd+2"),
+            Some("Cmd+4"),
             PaletteCommand::OpenProjects,
         ),
         action_entry(
             "Open Machines",
             Some("Inspect paired mesh machines and phone pairing QR"),
-            Some("Cmd+3"),
+            Some("Cmd+5"),
             PaletteCommand::OpenMachines,
         ),
         action_entry(
@@ -959,6 +973,9 @@ mod tests {
                 group: Some("Core".into()),
                 active_count: 1,
                 needs_you_count: 1,
+                pinned: true,
+                color_index: 0,
+                machine_count: 1,
             },
             ProjectSummary {
                 id: "p-docs".into(),
@@ -967,6 +984,9 @@ mod tests {
                 group: None,
                 active_count: 0,
                 needs_you_count: 0,
+                pinned: false,
+                color_index: 1,
+                machine_count: 1,
             },
         ]
     }
@@ -990,6 +1010,9 @@ mod tests {
                 changed_files: 2,
                 cwd: None,
                 branch: Some("fix/sync-reconnect".into()),
+                last_message_preview: None,
+                last_command: None,
+                is_running: false,
             },
             SessionRow {
                 id: "s-2".into(),
@@ -1008,6 +1031,9 @@ mod tests {
                 changed_files: 0,
                 cwd: None,
                 branch: None,
+                last_message_preview: None,
+                last_command: None,
+                is_running: false,
             },
         ]
     }
@@ -1031,6 +1057,9 @@ mod tests {
         assert!(commands.contains(&&PaletteCommand::NewSession));
         assert!(commands.contains(&&PaletteCommand::ToggleTheme));
         assert!(commands.contains(&&PaletteCommand::OpenHome));
+        assert!(commands.contains(&&PaletteCommand::OpenTerminals));
+        assert!(commands.contains(&&PaletteCommand::OpenTimeline));
+        assert!(commands.contains(&&PaletteCommand::OpenProjects));
         assert!(commands.contains(&&PaletteCommand::OpenMachines));
         assert!(commands.contains(&&PaletteCommand::OpenSettings));
         assert!(commands.contains(&&PaletteCommand::ToggleTerminal));
@@ -1072,7 +1101,19 @@ mod tests {
             Some(&PaletteCommand::ToggleTheme)
         );
 
-        let term_hits = rank_palette_items("terminal", &projects, &sessions);
+        let terminals_hits = rank_palette_items("open terminals", &projects, &sessions);
+        assert_eq!(
+            terminals_hits.first().map(|e| &e.command),
+            Some(&PaletteCommand::OpenTerminals)
+        );
+
+        let timeline_hits = rank_palette_items("timeline", &projects, &sessions);
+        assert_eq!(
+            timeline_hits.first().map(|e| &e.command),
+            Some(&PaletteCommand::OpenTimeline)
+        );
+
+        let term_hits = rank_palette_items("toggle terminal", &projects, &sessions);
         assert_eq!(
             term_hits.first().map(|e| &e.command),
             Some(&PaletteCommand::ToggleTerminal)

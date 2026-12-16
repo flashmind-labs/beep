@@ -17,7 +17,7 @@ pub use hotkey::{
     Code, DEFAULT_TOGGLE_SHORTCUT, GlobalHotKeyEvent, HotKey, HotKeyState, HotkeyManager,
     Modifiers, default_toggle_hotkey, parse_shortcut, try_poll_hotkey_event,
 };
-pub use notify::{open_external, send_notification};
+pub use notify::{open_external, open_external_url, send_notification};
 pub use single_instance::SingleInstance;
 pub use tray::{
     TRAY_ICON_SIZE, TrayAction, TrayController, build_tray_icon, generate_monochrome_icon_rgba,

@@ -23,6 +23,7 @@ dirs.workspace = true
 iroh.workspace = true
 iroh-tickets.workspace = true
 log.workspace = true
+rmp-serde.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true

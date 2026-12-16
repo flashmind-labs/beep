@@ -1,15 +1,15 @@
-//! Calm + Diri inspired achromatic theme system for Beep GPUI.
+//! Original Beep Linear dark and crisp light skin tokens for Beep GPUI.
 //!
 //! Typography rules:
 //! - Sans chrome (`Inter`) for navigation, prose, and labels.
-//! - Zero bold on active sidebar items (selection is indicated by surface tone,
-//!   not heavier type).
-//! - Monospace (`IBM Plex Mono`) strictly for code, file paths, diffs, and counts.
+//! - Normal weight on sidebar items (selection is indicated by surface tone).
+//! - Monospace (`IBM Plex Mono`) for code, file paths, diffs, shortcuts, and counts.
 
 use std::sync::OnceLock;
 
+use gpui_kit::component::Theme;
+pub use gpui_kit::component::ThemeMode;
 use gpui_kit::component::highlighter::HighlightTheme;
-use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, FontWeight, Global, Hsla, Pixels, SharedString, px, rgb};
 
 /// Preferred sans-serif font for navigation chrome and reading prose when installed.
@@ -51,7 +51,10 @@ pub fn mono_font() -> SharedString {
         .unwrap_or_else(|| SharedString::from(DEFAULT_MONO_FONT))
 }
 
-/// Small control corner radius (buttons, compact chips, tool rows).
+/// Micro corner radius (`calc(6px * 0.75)` from `skins.css` `--radius-sm`).
+pub const RADIUS_XS: f32 = 4.5;
+
+/// Small control corner radius (`--radius: 6px` from `skins.css`).
 pub const RADIUS_SM: f32 = 6.0;
 
 /// Medium container corner radius (inputs, code blocks, error callouts).
@@ -60,10 +63,35 @@ pub const RADIUS_MD: f32 = 8.0;
 /// Large surface corner radius (user message bubbles, popovers, dialogs).
 pub const RADIUS_LG: f32 = 12.0;
 
-/// Pure achromatic Calm + Diri surface ladder with three semantic status accents.
+/// Standard Beep compact control height (`--ctl-h: 26px` from `skins.css`).
+pub const CTL_HEIGHT_PX: f32 = 26.0;
+
+/// Deterministic 8-slot vibrant Beep project and machine swatch hex colors:
+/// emerald, coral, amber, indigo, cyan, violet, orange, teal.
+pub const SWATCH_HEX: [u32; 8] = [
+    0x4CB782, 0xEB5757, 0xF2C94C, 0x5E6AD2, 0x56CCF2, 0xBB6BD9, 0xF2994A, 0x38B2AC,
+];
+
+/// Maps deterministic index `0..8` (wrapping modulo 8) to Beep's vibrant project/machine dot palette.
+pub fn swatch_color(index: u8) -> Hsla {
+    Hsla::from(rgb(SWATCH_HEX[(index as usize) % SWATCH_HEX.len()]))
+}
+
+/// Beep surface and semantic token palette (Linear dark default and crisp light).
+///
+/// Exposes both the canonical `skins.css` Linear names (`bg_base`, `bg_sidebar`,
+/// `bg_surface`, `bg_elevated`, `bg_hover`, `bg_selected`, `accent`, `warn`, `hot`, `link`)
+/// and the surface aliases (`sheet`, `frame`, `elevated`, `hover`, `active_pill`, `needs_you`)
+/// used across GPUI workspace panes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BeepPalette {
     pub dark: bool,
+    pub bg_base: Hsla,
+    pub bg_sidebar: Hsla,
+    pub bg_surface: Hsla,
+    pub bg_elevated: Hsla,
+    pub bg_hover: Hsla,
+    pub bg_selected: Hsla,
     pub frame: Hsla,
     pub sheet: Hsla,
     pub elevated: Hsla,
@@ -74,7 +102,11 @@ pub struct BeepPalette {
     pub fg: Hsla,
     pub muted: Hsla,
     pub dim: Hsla,
+    pub accent: Hsla,
+    pub warn: Hsla,
     pub needs_you: Hsla,
+    pub hot: Hsla,
+    pub link: Hsla,
     pub ok: Hsla,
     pub err: Hsla,
     pub diff_add_bg: Hsla,
@@ -84,24 +116,40 @@ pub struct BeepPalette {
 impl Global for BeepPalette {}
 
 impl BeepPalette {
-    /// Pure achromatic dark ladder (`#111111 -> #171717 -> #1F1F1F -> #262626`).
+    /// Original Beep default Linear dark skin from `apps/desktop/dist/skins.css`.
     pub fn dark() -> Self {
+        let bg_base = Hsla::from(rgb(0x0F1011));
+        let bg_surface = Hsla::from(rgb(0x151617));
+        let bg_elevated = Hsla::from(rgb(0x1C1D1F));
+        let bg_hover = Hsla::from(rgb(0x202225));
+        let bg_selected = Hsla::from(rgb(0x24262B));
+        let warn = Hsla::from(rgb(0xF2C94C));
         let ok = Hsla::from(rgb(0x4CB782));
-        let err = Hsla::from(rgb(0xF87171));
+        let err = Hsla::from(rgb(0xEB5757));
 
         Self {
             dark: true,
-            frame: Hsla::from(rgb(0x111111)),
-            sheet: Hsla::from(rgb(0x171717)),
-            elevated: Hsla::from(rgb(0x1F1F1F)),
-            active_pill: Hsla::from(rgb(0x262626)),
-            hover: Hsla::from(rgb(0x1D1D1D)),
-            border: Hsla::from(rgb(0x262626)),
-            border_strong: Hsla::from(rgb(0x363636)),
-            fg: Hsla::from(rgb(0xE7E7E7)),
-            muted: Hsla::from(rgb(0x8E8E93)),
-            dim: Hsla::from(rgb(0x636366)),
-            needs_you: Hsla::from(rgb(0xF59E0B)),
+            bg_base,
+            bg_sidebar: bg_surface,
+            bg_surface,
+            bg_elevated,
+            bg_hover,
+            bg_selected,
+            frame: bg_surface,
+            sheet: bg_base,
+            elevated: bg_elevated,
+            active_pill: bg_selected,
+            hover: bg_hover,
+            border: Hsla::from(rgb(0x222326)),
+            border_strong: Hsla::from(rgb(0x303238)),
+            fg: Hsla::from(rgb(0xE3E4E6)),
+            muted: Hsla::from(rgb(0x8A8F98)),
+            dim: Hsla::from(rgb(0x686D76)),
+            accent: Hsla::from(rgb(0x5E6AD2)),
+            warn,
+            needs_you: warn,
+            hot: Hsla::from(rgb(0xF2994A)),
+            link: Hsla::from(rgb(0x8A9CF0)),
             ok,
             err,
             diff_add_bg: ok.opacity(0.14),
@@ -109,24 +157,41 @@ impl BeepPalette {
         }
     }
 
-    /// Matching pure achromatic light ladder (`#F4F4F5 -> #FAFAFA -> #FFFFFF -> #E9E9EC`).
+    /// Crisp Linear-inspired light skin for daylight reading.
     pub fn light() -> Self {
+        let bg_base = Hsla::from(rgb(0xFAFAFA));
+        let bg_sidebar = Hsla::from(rgb(0xF4F4F6));
+        let bg_surface = Hsla::from(rgb(0xFFFFFF));
+        let bg_elevated = Hsla::from(rgb(0xF0F1F4));
+        let bg_hover = Hsla::from(rgb(0xECEEF2));
+        let bg_selected = Hsla::from(rgb(0xE4E6EC));
+        let warn = Hsla::from(rgb(0xC88A04));
         let ok = Hsla::from(rgb(0x2E9E68));
         let err = Hsla::from(rgb(0xDC2626));
 
         Self {
             dark: false,
-            frame: Hsla::from(rgb(0xF4F4F5)),
-            sheet: Hsla::from(rgb(0xFAFAFA)),
-            elevated: Hsla::from(rgb(0xFFFFFF)),
-            active_pill: Hsla::from(rgb(0xE9E9EC)),
-            hover: Hsla::from(rgb(0xEFEFF2)),
-            border: Hsla::from(rgb(0xE4E4E7)),
-            border_strong: Hsla::from(rgb(0xD4D4D8)),
-            fg: Hsla::from(rgb(0x18181B)),
-            muted: Hsla::from(rgb(0x636366)),
-            dim: Hsla::from(rgb(0x8E8E93)),
-            needs_you: Hsla::from(rgb(0xD97706)),
+            bg_base,
+            bg_sidebar,
+            bg_surface,
+            bg_elevated,
+            bg_hover,
+            bg_selected,
+            frame: bg_sidebar,
+            sheet: bg_base,
+            elevated: bg_surface,
+            active_pill: bg_selected,
+            hover: bg_hover,
+            border: Hsla::from(rgb(0xE2E4E9)),
+            border_strong: Hsla::from(rgb(0xCFD2DA)),
+            fg: Hsla::from(rgb(0x18191C)),
+            muted: Hsla::from(rgb(0x62666F)),
+            dim: Hsla::from(rgb(0x8A8F98)),
+            accent: Hsla::from(rgb(0x5E6AD2)),
+            warn,
+            needs_you: warn,
+            hot: Hsla::from(rgb(0xD97706)),
+            link: Hsla::from(rgb(0x4755C7)),
             ok,
             err,
             diff_add_bg: ok.opacity(0.12),
@@ -146,6 +211,11 @@ impl BeepPalette {
         }
         let dark = cx.try_global::<Theme>().map(Theme::is_dark).unwrap_or(true);
         Self::for_mode(dark)
+    }
+
+    /// Maps deterministic index `0..8` to Beep's vibrant project/machine dot palette.
+    pub fn swatch(index: u8) -> Hsla {
+        swatch_color(index)
     }
 
     /// Sidebar rows stay normal weight even when active.
@@ -188,7 +258,7 @@ pub fn resolve_font_family(
     SharedString::from(default_fallback.to_owned())
 }
 
-/// Applies the Calm + Diri neutral palette, fonts, and radii to `gpui_kit::component::Theme`.
+/// Applies the Beep Linear palette, fonts, and radii to `gpui_kit::component::Theme`.
 pub fn apply_beep_theme(dark: bool, cx: &mut App) {
     let palette = BeepPalette::for_mode(dark);
     let mode = if dark {
@@ -229,9 +299,10 @@ pub fn apply_beep_theme(dark: bool, cx: &mut App) {
 
     let sans_family = sans_font();
     let mono_family = mono_font();
+    let on_accent = Hsla::from(rgb(0xFFFFFF));
 
-    // Switch mode first so `Theme::change` loads base mode defaults before our
-    // neutral palette overrides are applied in a separate `Theme::update`.
+    // Switch mode first so `Theme::change` loads base mode defaults before
+    // Beep's skin overrides are applied in `Theme::update`.
     Theme::change(mode, None, cx);
 
     Theme::update(cx, |theme| {
@@ -250,96 +321,96 @@ pub fn apply_beep_theme(dark: bool, cx: &mut App) {
         };
 
         let c = &mut theme.colors;
-        c.background = palette.sheet;
+        c.background = palette.bg_base;
         c.foreground = palette.fg;
 
-        c.sidebar = palette.frame;
+        c.sidebar = palette.bg_sidebar;
         c.sidebar_foreground = palette.fg;
         c.sidebar_border = palette.border;
-        c.sidebar_accent = palette.active_pill;
+        c.sidebar_accent = palette.bg_selected;
         c.sidebar_accent_foreground = palette.fg;
-        c.sidebar_primary = palette.active_pill;
-        c.sidebar_primary_foreground = palette.fg;
+        c.sidebar_primary = palette.accent;
+        c.sidebar_primary_foreground = on_accent;
 
-        c.title_bar = palette.frame;
+        c.title_bar = palette.bg_sidebar;
         c.title_bar_border = palette.border;
-        c.status_bar = palette.frame;
+        c.status_bar = palette.bg_sidebar;
         c.status_bar_border = palette.border;
 
         c.border = palette.border;
         c.drag_border = palette.border_strong;
         c.input = palette.border_strong;
-        c.ring = palette.border_strong;
-        c.caret = palette.fg;
+        c.ring = palette.accent;
+        c.caret = palette.accent;
 
-        c.muted = palette.elevated;
+        c.muted = palette.bg_elevated;
         c.muted_foreground = palette.muted;
-        c.popover = palette.elevated;
+        c.popover = palette.bg_elevated;
         c.popover_foreground = palette.fg;
-        c.accent = palette.hover;
+        c.accent = palette.bg_hover;
         c.accent_foreground = palette.fg;
 
-        c.secondary = palette.elevated;
-        c.secondary_hover = palette.active_pill;
-        c.secondary_active = palette.active_pill;
+        c.secondary = palette.bg_elevated;
+        c.secondary_hover = palette.bg_hover;
+        c.secondary_active = palette.bg_selected;
         c.secondary_foreground = palette.fg;
 
-        c.primary = palette.fg;
-        c.primary_hover = palette.fg.opacity(0.9);
-        c.primary_active = palette.fg.opacity(0.8);
-        c.primary_foreground = palette.frame;
+        c.primary = palette.accent;
+        c.primary_hover = palette.accent.opacity(0.9);
+        c.primary_active = palette.accent.opacity(0.82);
+        c.primary_foreground = on_accent;
 
-        c.list = palette.frame;
-        c.list_even = palette.frame;
-        c.list_head = palette.frame;
-        c.list_hover = palette.hover;
-        c.list_active = palette.active_pill;
+        c.list = palette.bg_sidebar;
+        c.list_even = palette.bg_sidebar;
+        c.list_head = palette.bg_sidebar;
+        c.list_hover = palette.bg_hover;
+        c.list_active = palette.bg_selected;
         c.list_active_border = palette.border_strong;
         c.list_highlight_foreground = palette.fg;
 
-        c.button = palette.elevated;
-        c.button_hover = palette.active_pill;
-        c.button_active = palette.active_pill;
+        c.button = palette.bg_elevated;
+        c.button_hover = palette.bg_hover;
+        c.button_active = palette.bg_selected;
         c.button_foreground = palette.fg;
-        c.button_primary = palette.fg;
-        c.button_primary_hover = palette.fg.opacity(0.9);
-        c.button_primary_active = palette.fg.opacity(0.8);
-        c.button_primary_foreground = palette.frame;
-        c.button_secondary = palette.elevated;
-        c.button_secondary_hover = palette.active_pill;
-        c.button_secondary_active = palette.active_pill;
+        c.button_primary = palette.accent;
+        c.button_primary_hover = palette.accent.opacity(0.9);
+        c.button_primary_active = palette.accent.opacity(0.82);
+        c.button_primary_foreground = on_accent;
+        c.button_secondary = palette.bg_elevated;
+        c.button_secondary_hover = palette.bg_hover;
+        c.button_secondary_active = palette.bg_selected;
         c.button_secondary_foreground = palette.fg;
 
-        c.table = palette.sheet;
-        c.table_even = palette.frame;
-        c.table_head = palette.elevated;
+        c.table = palette.bg_base;
+        c.table_even = palette.bg_surface;
+        c.table_head = palette.bg_elevated;
         c.table_head_foreground = palette.muted;
-        c.table_hover = palette.hover;
-        c.table_active = palette.active_pill;
+        c.table_hover = palette.bg_hover;
+        c.table_active = palette.bg_selected;
         c.table_active_border = palette.border_strong;
         c.table_row_border = palette.border;
 
-        c.tab = palette.frame;
-        c.tab_bar = palette.frame;
-        c.tab_active = palette.active_pill;
+        c.tab = palette.bg_sidebar;
+        c.tab_bar = palette.bg_sidebar;
+        c.tab_active = palette.bg_selected;
         c.tab_active_foreground = palette.fg;
         c.tab_foreground = palette.muted;
 
-        c.scrollbar = palette.sheet.opacity(0.0);
+        c.scrollbar = palette.bg_base.opacity(0.0);
         c.scrollbar_thumb = palette.dim.opacity(0.45);
         c.scrollbar_thumb_hover = palette.muted.opacity(0.7);
-        c.selection = palette.active_pill.opacity(0.85);
+        c.selection = palette.accent.opacity(0.32);
 
-        c.link = palette.fg;
-        c.link_hover = palette.fg.opacity(0.85);
-        c.link_active = palette.fg.opacity(0.75);
+        c.link = palette.link;
+        c.link_hover = palette.link.opacity(0.85);
+        c.link_active = palette.link.opacity(0.75);
 
-        c.warning = palette.needs_you;
+        c.warning = palette.warn;
         c.success = palette.ok;
         c.danger = palette.err;
         c.red = palette.err;
         c.green = palette.ok;
-        c.yellow = palette.needs_you;
+        c.yellow = palette.warn;
     });
 
     cx.set_global(palette);
@@ -348,53 +419,69 @@ pub fn apply_beep_theme(dark: bool, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        BeepPalette, DEFAULT_MONO_FONT, DEFAULT_SANS_FONT, FONT_MONO, FONT_SANS, RADIUS_LG,
-        RADIUS_MD, RADIUS_SM, mono_font, resolve_font_family, sans_font,
+        BeepPalette, CTL_HEIGHT_PX, DEFAULT_MONO_FONT, DEFAULT_SANS_FONT, FONT_MONO, FONT_SANS,
+        RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XS, SWATCH_HEX, mono_font, resolve_font_family,
+        sans_font, swatch_color,
     };
     use gpui_kit::{FontWeight, Hsla, SharedString, rgb};
 
     #[test]
-    fn dark_ladder_is_pure_achromatic_and_monotonic() {
+    fn dark_skin_matches_original_beep_linear_tokens() {
         let p = BeepPalette::dark();
         assert!(p.dark);
-        assert_eq!(p.frame, Hsla::from(rgb(0x111111)));
-        assert_eq!(p.sheet, Hsla::from(rgb(0x171717)));
-        assert_eq!(p.elevated, Hsla::from(rgb(0x1F1F1F)));
-        assert_eq!(p.active_pill, Hsla::from(rgb(0x262626)));
-        assert_eq!(p.hover, Hsla::from(rgb(0x1D1D1D)));
-        assert_eq!(p.border, Hsla::from(rgb(0x262626)));
-        assert_eq!(p.border_strong, Hsla::from(rgb(0x363636)));
-        assert_eq!(p.fg, Hsla::from(rgb(0xE7E7E7)));
-        assert_eq!(p.muted, Hsla::from(rgb(0x8E8E93)));
-        assert_eq!(p.dim, Hsla::from(rgb(0x636366)));
-        assert_eq!(p.needs_you, Hsla::from(rgb(0xF59E0B)));
+        assert_eq!(p.bg_base, Hsla::from(rgb(0x0F1011)));
+        assert_eq!(p.bg_sidebar, Hsla::from(rgb(0x151617)));
+        assert_eq!(p.bg_surface, Hsla::from(rgb(0x151617)));
+        assert_eq!(p.bg_elevated, Hsla::from(rgb(0x1C1D1F)));
+        assert_eq!(p.bg_hover, Hsla::from(rgb(0x202225)));
+        assert_eq!(p.bg_selected, Hsla::from(rgb(0x24262B)));
+        assert_eq!(p.border, Hsla::from(rgb(0x222326)));
+        assert_eq!(p.border_strong, Hsla::from(rgb(0x303238)));
+        assert_eq!(p.fg, Hsla::from(rgb(0xE3E4E6)));
+        assert_eq!(p.muted, Hsla::from(rgb(0x8A8F98)));
+        assert_eq!(p.dim, Hsla::from(rgb(0x686D76)));
+        assert_eq!(p.accent, Hsla::from(rgb(0x5E6AD2)));
         assert_eq!(p.ok, Hsla::from(rgb(0x4CB782)));
-        assert_eq!(p.err, Hsla::from(rgb(0xF87171)));
+        assert_eq!(p.err, Hsla::from(rgb(0xEB5757)));
+        assert_eq!(p.warn, Hsla::from(rgb(0xF2C94C)));
+        assert_eq!(p.needs_you, Hsla::from(rgb(0xF2C94C)));
+        assert_eq!(p.hot, Hsla::from(rgb(0xF2994A)));
+        assert_eq!(p.link, Hsla::from(rgb(0x8A9CF0)));
 
-        // Every dark surface step gets progressively lighter with zero chroma.
-        assert!(p.frame.l < p.sheet.l);
-        assert!(p.sheet.l < p.elevated.l);
-        assert!(p.elevated.l < p.active_pill.l);
-        assert_eq!(p.frame.s, 0.0);
-        assert_eq!(p.sheet.s, 0.0);
-        assert_eq!(p.elevated.s, 0.0);
-        assert_eq!(p.active_pill.s, 0.0);
+        // Legacy surface aliases map cleanly to the Linear surface ladder.
+        assert_eq!(p.sheet, p.bg_base);
+        assert_eq!(p.frame, p.bg_sidebar);
+        assert_eq!(p.elevated, p.bg_elevated);
+        assert_eq!(p.hover, p.bg_hover);
+        assert_eq!(p.active_pill, p.bg_selected);
+
+        // Dark surfaces step monotonically upward in lightness.
+        assert!(p.bg_base.l < p.bg_surface.l);
+        assert!(p.bg_surface.l < p.bg_elevated.l);
+        assert!(p.bg_elevated.l < p.bg_hover.l);
+        assert!(p.bg_hover.l < p.bg_selected.l);
     }
 
     #[test]
-    fn light_ladder_matches_expected_surfaces() {
+    fn light_skin_and_deterministic_swatches_match_spec() {
         let p = BeepPalette::light();
         assert!(!p.dark);
-        assert_eq!(p.frame, Hsla::from(rgb(0xF4F4F5)));
-        assert_eq!(p.sheet, Hsla::from(rgb(0xFAFAFA)));
-        assert_eq!(p.elevated, Hsla::from(rgb(0xFFFFFF)));
-        assert_eq!(p.active_pill, Hsla::from(rgb(0xE9E9EC)));
-
-        assert!(p.frame.l < p.sheet.l);
-        assert!(p.sheet.l < p.elevated.l);
-        assert!(p.active_pill.l < p.frame.l);
+        assert!(p.bg_sidebar.l < p.bg_base.l);
+        assert!(p.bg_base.l < p.bg_surface.l);
         assert!(p.diff_add_bg.a > 0.0 && p.diff_add_bg.a < 0.25);
         assert!(p.diff_del_bg.a > 0.0 && p.diff_del_bg.a < 0.25);
+
+        assert_eq!(SWATCH_HEX.len(), 8);
+        assert_eq!(swatch_color(0), Hsla::from(rgb(0x4CB782)));
+        assert_eq!(swatch_color(1), Hsla::from(rgb(0xEB5757)));
+        assert_eq!(swatch_color(2), Hsla::from(rgb(0xF2C94C)));
+        assert_eq!(swatch_color(3), Hsla::from(rgb(0x5E6AD2)));
+        assert_eq!(swatch_color(4), Hsla::from(rgb(0x56CCF2)));
+        assert_eq!(swatch_color(5), Hsla::from(rgb(0xBB6BD9)));
+        assert_eq!(swatch_color(6), Hsla::from(rgb(0xF2994A)));
+        assert_eq!(swatch_color(7), Hsla::from(rgb(0x38B2AC)));
+        assert_eq!(swatch_color(8), swatch_color(0));
+        assert_eq!(BeepPalette::swatch(3), swatch_color(3));
     }
 
     #[test]
@@ -406,7 +493,10 @@ mod tests {
         assert_eq!(FONT_MONO, "IBM Plex Mono");
         assert!(!sans_font().is_empty());
         assert!(!mono_font().is_empty());
-        assert_eq!((RADIUS_SM, RADIUS_MD, RADIUS_LG), (6.0, 8.0, 12.0));
+        assert_eq!(
+            (RADIUS_XS, RADIUS_SM, RADIUS_MD, RADIUS_LG, CTL_HEIGHT_PX),
+            (4.5, 6.0, 8.0, 12.0, 26.0)
+        );
     }
 
     #[test]

@@ -62,24 +62,25 @@ fn offline_preview_populates_snapshots_and_delivers_startup_events() {
     assert_eq!(
         core.mesh_banner(),
         MobileMeshBanner::Ready {
-            machine_name: "local-box".to_owned(),
-            online_machines: 2,
+            machine_name: "build-box".to_owned(),
+            online_machines: 4,
         }
     );
 
     let machines = core.machines();
-    assert_eq!(machines.len(), 2);
+    assert_eq!(machines.len(), 6);
+    assert_eq!(machines.iter().filter(|m| m.online).count(), 4);
     assert!(machines.iter().any(|m| m.is_local && m.online));
 
     let projects = core.projects();
-    assert_eq!(projects.len(), 2);
+    assert_eq!(projects.len(), 8);
     assert_eq!(projects[0].name, "acme/widget");
     assert!(projects[0].local_path.is_some());
     assert_eq!(projects[0].active_count, 2);
     assert_eq!(projects[0].needs_you_count, 1);
 
     let sessions = core.sessions();
-    assert_eq!(sessions.len(), 4);
+    assert_eq!(sessions.len(), 16);
 
     let open = core.open_session().expect("initial open session");
     assert_eq!(open.load, MobileTranscriptLoad::Loaded);
@@ -104,7 +105,7 @@ fn offline_preview_populates_snapshots_and_delivers_startup_events() {
             .any(|line| line.kind == MobileDiffLineKind::Added)
     );
 
-    assert_eq!(core.models().len(), 3);
+    assert_eq!(core.models().len(), 5);
 
     let recorded = events.snapshot();
     assert!(recorded.iter().any(|ev| matches!(
@@ -138,14 +139,16 @@ fn single_slot_row_status_preserves_precedence_across_ffi() {
 
     let statuses: Vec<MobileRowStatus> = core.sessions().into_iter().map(|s| s.status).collect();
     assert_eq!(
-        statuses,
-        vec![
+        &statuses[..5],
+        &[
+            MobileRowStatus::Working,
+            MobileRowStatus::NeedsYou,
             MobileRowStatus::Working,
             MobileRowStatus::NeedsYou,
             MobileRowStatus::Unread,
-            MobileRowStatus::Idle,
         ]
     );
+    assert!(statuses[5..].iter().all(|s| *s == MobileRowStatus::Idle));
 
     // Precedence: NeedsYou > Working > Failed > Unread > Idle.
     let top = RowStatus::from_facts(RowStatusFacts {

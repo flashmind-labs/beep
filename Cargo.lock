@@ -1104,6 +1104,7 @@ dependencies = [
  "iroh",
  "iroh-tickets",
  "log",
+ "rmp-serde",
  "secrecy",
  "serde",
  "serde_json",

@@ -6,13 +6,18 @@ use crate::{
     devices::{DeviceKind, DeviceSummary},
     diff::{WorktreeDiff, parse_unified_diff},
     state::{
-        ChatEntry, ChatEntryKind, MachineSummary, MeshBanner, ModelChoice, ProjectSummary,
-        SessionDetail, SessionRow, TodoItem, TodoStatus, ToolStep, TranscriptLoad,
+        ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind, MachineSummary, MeshBanner,
+        ModelChoice, ProjectSummary, SessionDetail, SessionRow, TerminalSummary, TodoItem,
+        TodoStatus, ToolStep, TranscriptLoad, UsagePill, UsageSnapshot, UsageTone,
     },
     status::{RowStatus, RowStatusFacts},
     transcript::now_epoch_ms,
 };
 use std::{collections::HashMap, path::PathBuf};
+
+const MINUTE_MS: i64 = 60_000;
+const HOUR_MS: i64 = 60 * MINUTE_MS;
+const DAY_MS: i64 = 24 * HOUR_MS;
 
 pub(crate) struct PreviewSeed {
     pub(crate) banner: MeshBanner,
@@ -22,17 +27,47 @@ pub(crate) struct PreviewSeed {
     pub(crate) open_session: Option<SessionDetail>,
     pub(crate) open_diff: Option<WorktreeDiff>,
     pub(crate) models: Vec<ModelChoice>,
+    pub(crate) usage: UsageSnapshot,
+    pub(crate) git_notices: Vec<ForgeNotice>,
+    pub(crate) terminals: Vec<TerminalSummary>,
     pub(crate) transcripts: HashMap<(String, String), (Vec<ChatEntry>, Vec<TodoItem>)>,
     pub(crate) pending_questions: HashMap<(String, String), PendingQuestion>,
     pub(crate) devices: Vec<DeviceSummary>,
 }
 
+struct IdleSeed<'a> {
+    id: &'a str,
+    machine_id: &'a str,
+    machine_name: &'a str,
+    project_id: &'a str,
+    project_name: &'a str,
+    title: &'a str,
+    agent: &'a str,
+    model: &'a str,
+    age_ms: i64,
+    age_label: &'a str,
+    preview: &'a str,
+    last_cmd: Option<&'a str>,
+    branch: &'a str,
+}
+
 pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     let now_ms = now_epoch_ms();
     let local_id = "local-preview".to_owned();
-    let remote_id = "build-box-preview".to_owned();
+    let studio_id = "mac-studio-preview".to_owned();
+    let air_id = "macbook-air-preview".to_owned();
+    let gpu_id = "gpu-box-preview".to_owned();
+    let android_id = "android-preview".to_owned();
+    let iphone_id = "iphone-preview".to_owned();
+
     let proj_widget_id = "proj-acme-widget".to_owned();
+    let proj_beep_id = "proj-beep".to_owned();
+    let proj_mobile_id = "proj-acme-mobile".to_owned();
     let proj_docs_id = "proj-acme-docs".to_owned();
+    let proj_engine_id = "proj-platform-engine".to_owned();
+    let proj_lab_id = "proj-research-lab".to_owned();
+    let proj_infra_id = "proj-infra-deploy".to_owned();
+    let proj_hw_id = "proj-local-hardware".to_owned();
 
     let widget_cwd = root.join("widget");
     let docs_cwd = root.join("docs");
@@ -41,17 +76,69 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     let machines = vec![
         MachineSummary {
             id: local_id.clone(),
-            name: "local-box".to_owned(),
-            online: true,
-            is_local: true,
-            running_sessions: 2,
-        },
-        MachineSummary {
-            id: remote_id.clone(),
             name: "build-box".to_owned(),
             online: true,
+            is_local: true,
+            running_sessions: 55,
+            free_disk_bytes: Some(54_000_000_000),
+            total_disk_bytes: Some(512_000_000_000),
+            platform: Some("linux".to_owned()),
+            color_index: 0,
+        },
+        MachineSummary {
+            id: studio_id.clone(),
+            name: "mac-studio".to_owned(),
+            online: true,
             is_local: false,
-            running_sessions: 1,
+            running_sessions: 0,
+            free_disk_bytes: Some(6_500_000_000),
+            total_disk_bytes: Some(1_000_000_000_000),
+            platform: Some("macos".to_owned()),
+            color_index: 1,
+        },
+        MachineSummary {
+            id: air_id.clone(),
+            name: "macbook-air".to_owned(),
+            online: true,
+            is_local: false,
+            running_sessions: 0,
+            free_disk_bytes: Some(257_000_000_000),
+            total_disk_bytes: Some(512_000_000_000),
+            platform: Some("macos".to_owned()),
+            color_index: 2,
+        },
+        MachineSummary {
+            id: gpu_id.clone(),
+            name: "gpu-box".to_owned(),
+            online: true,
+            is_local: false,
+            running_sessions: 0,
+            free_disk_bytes: Some(1_100_000_000_000),
+            total_disk_bytes: Some(2_000_000_000_000),
+            platform: Some("linux".to_owned()),
+            color_index: 3,
+        },
+        MachineSummary {
+            id: android_id,
+            name: "android".to_owned(),
+            online: false,
+            is_local: false,
+            running_sessions: 0,
+            free_disk_bytes: None,
+            total_disk_bytes: None,
+            platform: Some("android".to_owned()),
+            color_index: 4,
+        },
+        MachineSummary {
+            id: iphone_id,
+            name: "iPhone".to_owned(),
+            online: false,
+            is_local: false,
+            running_sessions: 0,
+            free_disk_bytes: None,
+            total_disk_bytes: None,
+            platform: Some("ios".to_owned()),
+            color_index: 5,
         },
     ];
 
@@ -63,21 +150,93 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             group: Some("Core".to_owned()),
             active_count: 2,
             needs_you_count: 1,
+            pinned: true,
+            color_index: 0,
+            machine_count: 3,
+        },
+        ProjectSummary {
+            id: proj_beep_id.clone(),
+            name: "flashmind-labs/beep".to_owned(),
+            local_path: Some(root.join("beep")),
+            group: Some("flashmind".to_owned()),
+            active_count: 2,
+            needs_you_count: 1,
+            pinned: true,
+            color_index: 1,
+            machine_count: 4,
+        },
+        ProjectSummary {
+            id: proj_mobile_id.clone(),
+            name: "acme/mobile".to_owned(),
+            local_path: None,
+            group: Some("Core".to_owned()),
+            active_count: 0,
+            needs_you_count: 0,
+            pinned: true,
+            color_index: 2,
+            machine_count: 2,
         },
         ProjectSummary {
             id: proj_docs_id.clone(),
             name: "acme/docs".to_owned(),
             local_path: Some(docs_cwd.clone()),
             group: Some("Core".to_owned()),
-            active_count: 1,
+            active_count: 0,
             needs_you_count: 0,
+            pinned: true,
+            color_index: 3,
+            machine_count: 2,
+        },
+        ProjectSummary {
+            id: proj_engine_id.clone(),
+            name: "platform/engine".to_owned(),
+            local_path: None,
+            group: Some("platform".to_owned()),
+            active_count: 0,
+            needs_you_count: 0,
+            pinned: false,
+            color_index: 4,
+            machine_count: 2,
+        },
+        ProjectSummary {
+            id: proj_lab_id.clone(),
+            name: "research/lab".to_owned(),
+            local_path: None,
+            group: Some("research".to_owned()),
+            active_count: 0,
+            needs_you_count: 0,
+            pinned: false,
+            color_index: 5,
+            machine_count: 2,
+        },
+        ProjectSummary {
+            id: proj_infra_id.clone(),
+            name: "infra/deploy".to_owned(),
+            local_path: None,
+            group: Some("infra".to_owned()),
+            active_count: 0,
+            needs_you_count: 0,
+            pinned: false,
+            color_index: 6,
+            machine_count: 3,
+        },
+        ProjectSummary {
+            id: proj_hw_id.clone(),
+            name: "local/hardware-kit".to_owned(),
+            local_path: None,
+            group: Some("local".to_owned()),
+            active_count: 0,
+            needs_you_count: 0,
+            pinned: false,
+            color_index: 7,
+            machine_count: 1,
         },
     ];
 
     let s1 = SessionRow {
         id: "sess-101".to_owned(),
         machine_id: local_id.clone(),
-        machine_name: "local-box".to_owned(),
+        machine_name: "build-box".to_owned(),
         project_id: Some(proj_widget_id.clone()),
         project_name: Some("acme/widget".to_owned()),
         parent_id: None,
@@ -94,12 +253,17 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
         changed_files: 1,
         cwd: Some(widget_cwd.clone()),
         branch: Some("feat/diff-pane".to_owned()),
+        last_message_preview: Some(
+            "Tracked old and new line counters per hunk header and added unit coverage.".to_owned(),
+        ),
+        last_command: Some("cargo test -p beep-app".to_owned()),
+        is_running: true,
     };
 
     let s2 = SessionRow {
         id: "sess-102".to_owned(),
         machine_id: local_id.clone(),
-        machine_name: "local-box".to_owned(),
+        machine_name: "build-box".to_owned(),
         project_id: Some(proj_widget_id.clone()),
         project_name: Some("acme/widget".to_owned()),
         parent_id: None,
@@ -112,16 +276,75 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
         }),
         doing: Some("Run cargo test --workspace".to_owned()),
         updated_label: "3m ago".to_owned(),
-        updated_ms: now_ms - 180_000,
+        updated_ms: now_ms - 3 * MINUTE_MS,
         changed_files: 0,
         cwd: Some(widget_cwd),
         branch: Some("fix/migrations".to_owned()),
+        last_message_preview: Some("Waiting for approval: Run cargo test --workspace".to_owned()),
+        last_command: Some("cargo test --workspace --no-fail-fast".to_owned()),
+        is_running: false,
     };
 
-    let s3 = SessionRow {
-        id: "sess-201".to_owned(),
-        machine_id: remote_id.clone(),
+    let s3_running = SessionRow {
+        id: "sess-103".to_owned(),
+        machine_id: local_id.clone(),
         machine_name: "build-box".to_owned(),
+        project_id: Some(proj_beep_id.clone()),
+        project_name: Some("flashmind-labs/beep".to_owned()),
+        parent_id: None,
+        title: "Wire live mesh usage bar and machine strip".to_owned(),
+        agent: "agy".to_owned(),
+        model: Some("gemini-3.1-pro".to_owned()),
+        status: RowStatus::from_facts(RowStatusFacts {
+            working: true,
+            ..Default::default()
+        }),
+        doing: Some("Running clippy across desktop crates".to_owned()),
+        updated_label: "1m ago".to_owned(),
+        updated_ms: now_ms - MINUTE_MS,
+        changed_files: 4,
+        cwd: Some(PathBuf::from("/srv/project/beep")),
+        branch: Some("native-gpui".to_owned()),
+        last_message_preview: Some(
+            "Connected status/1 disk telemetry and usage.msgpack spend pills.".to_owned(),
+        ),
+        last_command: Some(
+            "cargo clippy -p beep-app -p beep-gpui --all-targets -- -D warnings".to_owned(),
+        ),
+        is_running: true,
+    };
+
+    let s4_needs_you = SessionRow {
+        id: "sess-104".to_owned(),
+        machine_id: studio_id.clone(),
+        machine_name: "mac-studio".to_owned(),
+        project_id: Some(proj_beep_id.clone()),
+        project_name: Some("flashmind-labs/beep".to_owned()),
+        parent_id: None,
+        title: "Verify notarized macOS bundle layout".to_owned(),
+        agent: "claude".to_owned(),
+        model: Some("claude-opus-4-6".to_owned()),
+        status: RowStatus::from_facts(RowStatusFacts {
+            needs_you: true,
+            ..Default::default()
+        }),
+        doing: Some("Sign dev bundle with local certificate?".to_owned()),
+        updated_label: "7m ago".to_owned(),
+        updated_ms: now_ms - 7 * MINUTE_MS,
+        changed_files: 2,
+        cwd: Some(PathBuf::from("/srv/project/beep")),
+        branch: Some("release/macos-bundle".to_owned()),
+        last_message_preview: Some(
+            "Entitlements plist is ready; confirm signing identity before packaging.".to_owned(),
+        ),
+        last_command: Some("python3 scripts/changelog.py check".to_owned()),
+        is_running: false,
+    };
+
+    let s5_unread = SessionRow {
+        id: "sess-201".to_owned(),
+        machine_id: air_id.clone(),
+        machine_name: "macbook-air".to_owned(),
         project_id: Some(proj_docs_id.clone()),
         project_name: Some("acme/docs".to_owned()),
         parent_id: None,
@@ -134,30 +357,402 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
         }),
         doing: None,
         updated_label: "14m ago".to_owned(),
-        updated_ms: now_ms - 840_000,
+        updated_ms: now_ms - 14 * MINUTE_MS,
         changed_files: 2,
-        cwd: Some(PathBuf::from("/srv/project/docs")),
-        branch: Some("main".to_owned()),
-    };
-
-    let s4 = SessionRow {
-        id: "sess-202".to_owned(),
-        machine_id: remote_id.clone(),
-        machine_name: "build-box".to_owned(),
-        project_id: Some(proj_docs_id),
-        project_name: Some("acme/docs".to_owned()),
-        parent_id: None,
-        title: "Benchmark startup latency".to_owned(),
-        agent: "flsh".to_owned(),
-        model: Some("claude-sonnet-4-6".to_owned()),
-        status: RowStatus::from_facts(RowStatusFacts::default()),
-        doing: None,
-        updated_label: "2h ago".to_owned(),
-        updated_ms: now_ms - 7_200_000,
-        changed_files: 0,
         cwd: Some(docs_cwd),
         branch: Some("main".to_owned()),
+        last_message_preview: Some(
+            "Documented signed iroh mesh membership and positional MessagePack wire rules."
+                .to_owned(),
+        ),
+        last_command: Some("npm run check".to_owned()),
+        is_running: false,
     };
+
+    let idle_seeds = [
+        // Last Hour
+        IdleSeed {
+            id: "sess-202",
+            machine_id: &local_id,
+            machine_name: "build-box",
+            project_id: &proj_beep_id,
+            project_name: "flashmind-labs/beep",
+            title: "Benchmark cold startup latency",
+            agent: "codex",
+            model: "gpt-5.4",
+            age_ms: 24 * MINUTE_MS,
+            age_label: "24m ago",
+            preview: "Frame 1 renders in 11.4 ms with socket bind moved off the main thread.",
+            last_cmd: Some("cargo run -p beep-gpui -- --bench"),
+            branch: "perf/cold-start",
+        },
+        IdleSeed {
+            id: "sess-203",
+            machine_id: &studio_id,
+            machine_name: "mac-studio",
+            project_id: &proj_mobile_id,
+            project_name: "acme/mobile",
+            title: "Fix iOS simulator screenshot scaling",
+            agent: "agy",
+            model: "gemini-3.1-pro",
+            age_ms: 38 * MINUTE_MS,
+            age_label: "38m ago",
+            preview: "Normalized Retina pixel dimensions before encoding PNG frames.",
+            last_cmd: Some("just ios-build"),
+            branch: "fix/sim-dpi",
+        },
+        IdleSeed {
+            id: "sess-204",
+            machine_id: &gpu_id,
+            machine_name: "gpu-box",
+            project_id: &proj_lab_id,
+            project_name: "research/lab",
+            title: "Profile Whisper quantization throughput",
+            agent: "hermes",
+            model: "hermes-3-70b",
+            age_ms: 52 * MINUTE_MS,
+            age_label: "52m ago",
+            preview: "Q5_K_M keeps WER unchanged while cutting utterance decode to 42 ms.",
+            last_cmd: Some("cargo test -p beep-app voice"),
+            branch: "exp/whisper-q5",
+        },
+        // Yesterday
+        IdleSeed {
+            id: "sess-205",
+            machine_id: &local_id,
+            machine_name: "build-box",
+            project_id: &proj_engine_id,
+            project_name: "platform/engine",
+            title: "Replace shared mutex with bounded actor channel",
+            agent: "codex",
+            model: "gpt-5.4",
+            age_ms: 19 * HOUR_MS,
+            age_label: "19h ago",
+            preview: "Removed lock contention across worker tasks and verified cancellation.",
+            last_cmd: Some("cargo test --workspace"),
+            branch: "refactor/actor-queue",
+        },
+        IdleSeed {
+            id: "sess-206",
+            machine_id: &air_id,
+            machine_name: "macbook-air",
+            project_id: &proj_widget_id,
+            project_name: "acme/widget",
+            title: "Audit keyboard focus rings in command palette",
+            agent: "claude",
+            model: "claude-sonnet-4-6",
+            age_ms: 23 * HOUR_MS,
+            age_label: "23h ago",
+            preview: "Scoped hover rules to fine pointers and kept focus-visible unscoped.",
+            last_cmd: None,
+            branch: "ui/focus-rings",
+        },
+        IdleSeed {
+            id: "sess-207",
+            machine_id: &local_id,
+            machine_name: "build-box",
+            project_id: &proj_infra_id,
+            project_name: "infra/deploy",
+            title: "Rotate staging TLS certificates and verify healthcheck",
+            agent: "hermes",
+            model: "hermes-3-70b",
+            age_ms: 28 * HOUR_MS,
+            age_label: "1d ago",
+            preview: "All 4 edge listeners reloaded cleanly with zero dropped connections.",
+            last_cmd: Some("ansible-playbook site.yml --check"),
+            branch: "ops/tls-rotate",
+        },
+        // Last Week
+        IdleSeed {
+            id: "sess-208",
+            machine_id: &gpu_id,
+            machine_name: "gpu-box",
+            project_id: &proj_lab_id,
+            project_name: "research/lab",
+            title: "Add batch evaluation harness for diff summaries",
+            agent: "agy",
+            model: "gemini-3.1-pro",
+            age_ms: 3 * DAY_MS,
+            age_label: "3d ago",
+            preview: "Added deterministic seed replay and JSONL score export across 200 diffs.",
+            last_cmd: Some("pytest tests/test_eval.py"),
+            branch: "feat/eval-harness",
+        },
+        IdleSeed {
+            id: "sess-209",
+            machine_id: &studio_id,
+            machine_name: "mac-studio",
+            project_id: &proj_mobile_id,
+            project_name: "acme/mobile",
+            title: "Wire UniFFI QR pairing sheet on Android",
+            agent: "claude",
+            model: "claude-sonnet-4-6",
+            age_ms: 4 * DAY_MS,
+            age_label: "4d ago",
+            preview: "ShortTicket uppercase codes now round-trip cleanly through Compose.",
+            last_cmd: Some("just android-native-ffi"),
+            branch: "feat/qr-pairing",
+        },
+        IdleSeed {
+            id: "sess-210",
+            machine_id: &local_id,
+            machine_name: "build-box",
+            project_id: &proj_engine_id,
+            project_name: "platform/engine",
+            title: "Prune redundant snapshot serialization tests",
+            agent: "codex",
+            model: "gpt-5.4",
+            age_ms: 6 * DAY_MS,
+            age_label: "6d ago",
+            preview: "Consolidated 9 duplicate fixtures into 2 property-driven round-trip checks.",
+            last_cmd: Some("cargo nextest run"),
+            branch: "chore/prune-tests",
+        },
+        // Older
+        IdleSeed {
+            id: "sess-211",
+            machine_id: &air_id,
+            machine_name: "macbook-air",
+            project_id: &proj_hw_id,
+            project_name: "local/hardware-kit",
+            title: "Generate STEP and STL enclosure meshes for BLE sensor",
+            agent: "agy",
+            model: "gemini-3.1-pro",
+            age_ms: 11 * DAY_MS,
+            age_label: "11d ago",
+            preview: "Wall thickness clears 1.6 mm minimum with snap-fit lid tolerances.",
+            last_cmd: None,
+            branch: "cad/rev-b",
+        },
+        IdleSeed {
+            id: "sess-212",
+            machine_id: &local_id,
+            machine_name: "build-box",
+            project_id: &proj_infra_id,
+            project_name: "infra/deploy",
+            title: "Pin container base digests in CI build matrix",
+            agent: "hermes",
+            model: "hermes-3-70b",
+            age_ms: 18 * DAY_MS,
+            age_label: "18d ago",
+            preview: "Locked bookworm-slim SHA256 digests and verified reproducible image tarballs.",
+            last_cmd: Some("docker buildx bake --print"),
+            branch: "ci/pin-digests",
+        },
+    ];
+
+    let mut sessions = vec![
+        s1.clone(),
+        s2.clone(),
+        s3_running.clone(),
+        s4_needs_you.clone(),
+        s5_unread,
+    ];
+    for item in idle_seeds {
+        sessions.push(SessionRow {
+            id: item.id.to_owned(),
+            machine_id: item.machine_id.to_owned(),
+            machine_name: item.machine_name.to_owned(),
+            project_id: Some(item.project_id.to_owned()),
+            project_name: Some(item.project_name.to_owned()),
+            parent_id: None,
+            title: item.title.to_owned(),
+            agent: item.agent.to_owned(),
+            model: Some(item.model.to_owned()),
+            status: RowStatus::Idle,
+            doing: None,
+            updated_label: item.age_label.to_owned(),
+            updated_ms: now_ms - item.age_ms,
+            changed_files: 0,
+            cwd: Some(PathBuf::from(format!("/srv/project/{}", item.project_name))),
+            branch: Some(item.branch.to_owned()),
+            last_message_preview: Some(item.preview.to_owned()),
+            last_command: item.last_cmd.map(str::to_owned),
+            is_running: false,
+        });
+    }
+
+    let usage = UsageSnapshot {
+        today_cost_usd: Some(54.49),
+        pills: vec![
+            UsagePill {
+                id: "plan:claude".to_owned(),
+                label: "Claude".to_owned(),
+                value: "24%".to_owned(),
+                detail: Some("max · 5h window · build-box".to_owned()),
+                percent: Some(24),
+                tone: UsageTone::Normal,
+            },
+            UsagePill {
+                id: "plan:codex".to_owned(),
+                label: "Codex".to_owned(),
+                value: "72%".to_owned(),
+                detail: Some("pro · 5h window · build-box".to_owned()),
+                percent: Some(72),
+                tone: UsageTone::Warn,
+            },
+            UsagePill {
+                id: "plan:gemini".to_owned(),
+                label: "Gemini".to_owned(),
+                value: "39%".to_owned(),
+                detail: Some("pro · 5h window · build-box".to_owned()),
+                percent: Some(39),
+                tone: UsageTone::Normal,
+            },
+            UsagePill {
+                id: "credit:openrouter".to_owned(),
+                label: "OpenRouter".to_owned(),
+                value: "$1317 left".to_owned(),
+                detail: Some("of $2000".to_owned()),
+                percent: None,
+                tone: UsageTone::Ok,
+            },
+            UsagePill {
+                id: "credit:ai-credits".to_owned(),
+                label: "AI Credits".to_owned(),
+                value: "34.1K left".to_owned(),
+                detail: Some("of 50K · resets monthly".to_owned()),
+                percent: None,
+                tone: UsageTone::Normal,
+            },
+            UsagePill {
+                id: "today-spend".to_owned(),
+                label: "Today".to_owned(),
+                value: "$54.49 today".to_owned(),
+                detail: Some("Week $214.80 · Month $682.10".to_owned()),
+                percent: None,
+                tone: UsageTone::Normal,
+            },
+        ],
+    };
+
+    let git_notices = vec![
+        ForgeNotice {
+            id: "git:github.com:flashmind-labs/beep#418".to_owned(),
+            kind: ForgeNoticeKind::PullRequest,
+            title: "Wire native GPUI command center onto live mesh state".to_owned(),
+            project_name: "flashmind-labs/beep".to_owned(),
+            project_color_index: 1,
+            subtitle: "#418 · Review requested · 3 comments".to_owned(),
+            action_label: "Review PR".to_owned(),
+            secondary_action: Some("Open in browser".to_owned()),
+            url: Some("https://github.com/flashmind-labs/beep/pull/418".to_owned()),
+            needs_you: true,
+            machine_id: None,
+            session_id: None,
+            updated_ms: now_ms - 5 * MINUTE_MS,
+        },
+        ForgeNotice {
+            id: "git:github.com:acme/widget#192".to_owned(),
+            kind: ForgeNoticeKind::PullRequest,
+            title: "Fix QUIC stream reconnect race after sleep".to_owned(),
+            project_name: "acme/widget".to_owned(),
+            project_color_index: 0,
+            subtitle: "#192 · Checks failing · 2 comments".to_owned(),
+            action_label: "Fix checks".to_owned(),
+            secondary_action: Some("Open in browser".to_owned()),
+            url: Some("https://github.com/example/widget/pull/192".to_owned()),
+            needs_you: true,
+            machine_id: None,
+            session_id: None,
+            updated_ms: now_ms - 11 * MINUTE_MS,
+        },
+        ForgeNotice {
+            id: "git:github.com:flashmind-labs/beep#415".to_owned(),
+            kind: ForgeNoticeKind::PullRequest,
+            title: "Add shader warm-up cache for instant cold window launch".to_owned(),
+            project_name: "flashmind-labs/beep".to_owned(),
+            project_color_index: 1,
+            subtitle: "#415 · Approved · 1 comment".to_owned(),
+            action_label: "Open PR".to_owned(),
+            secondary_action: None,
+            url: Some("https://github.com/flashmind-labs/beep/pull/415".to_owned()),
+            needs_you: false,
+            machine_id: None,
+            session_id: None,
+            updated_ms: now_ms - 47 * MINUTE_MS,
+        },
+        ForgeNotice {
+            id: "git:github.com:acme/mobile#87".to_owned(),
+            kind: ForgeNoticeKind::Issue,
+            title: "Support hardware keyboard shortcuts on tablet".to_owned(),
+            project_name: "acme/mobile".to_owned(),
+            project_color_index: 2,
+            subtitle: "#87 · Assigned · 4 comments".to_owned(),
+            action_label: "Open issue".to_owned(),
+            secondary_action: None,
+            url: Some("https://github.com/example/mobile/issues/87".to_owned()),
+            needs_you: false,
+            machine_id: None,
+            session_id: None,
+            updated_ms: now_ms - 3 * HOUR_MS,
+        },
+        ForgeNotice {
+            id: "git:github.com:platform/engine#64".to_owned(),
+            kind: ForgeNoticeKind::PullRequest,
+            title: "Zero-copy ring buffer for telemetry frames".to_owned(),
+            project_name: "platform/engine".to_owned(),
+            project_color_index: 4,
+            subtitle: "#64 · Draft".to_owned(),
+            action_label: "Open PR".to_owned(),
+            secondary_action: None,
+            url: Some("https://github.com/example/engine/pull/64".to_owned()),
+            needs_you: false,
+            machine_id: None,
+            session_id: None,
+            updated_ms: now_ms - 21 * HOUR_MS,
+        },
+        ForgeNotice {
+            id: "git:github.com:acme/docs#31".to_owned(),
+            kind: ForgeNoticeKind::Issue,
+            title: "Document offline Git sync handoff guarantees".to_owned(),
+            project_name: "acme/docs".to_owned(),
+            project_color_index: 3,
+            subtitle: "#31 · Authored".to_owned(),
+            action_label: "Open issue".to_owned(),
+            secondary_action: None,
+            url: Some("https://github.com/example/docs/issues/31".to_owned()),
+            needs_you: false,
+            machine_id: None,
+            session_id: None,
+            updated_ms: now_ms - 2 * DAY_MS,
+        },
+    ];
+
+    let terminals = vec![
+        TerminalSummary {
+            id: "term-preview-1".to_owned(),
+            machine_id: local_id.clone(),
+            machine_name: "build-box".to_owned(),
+            title: "cargo watch -x 'check -p beep-gpui'".to_owned(),
+            cwd: Some("/srv/project/beep".to_owned()),
+            running: true,
+        },
+        TerminalSummary {
+            id: "term-preview-2".to_owned(),
+            machine_id: studio_id.clone(),
+            machine_name: "mac-studio".to_owned(),
+            title: "just ios-sim-run".to_owned(),
+            cwd: Some("/srv/project/mobile".to_owned()),
+            running: true,
+        },
+        TerminalSummary {
+            id: "term-preview-3".to_owned(),
+            machine_id: gpu_id,
+            machine_name: "gpu-box".to_owned(),
+            title: "python3 scripts/eval_suite.py".to_owned(),
+            cwd: Some("/srv/project/lab".to_owned()),
+            running: true,
+        },
+        TerminalSummary {
+            id: "term-preview-4".to_owned(),
+            machine_id: air_id,
+            machine_name: "macbook-air".to_owned(),
+            title: "git status -sb".to_owned(),
+            cwd: Some("/srv/project/docs".to_owned()),
+            running: false,
+        },
+    ];
 
     let s1_entries = vec![
         ChatEntry {
@@ -221,12 +816,63 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
         },
     ];
 
+    let s3_entries = vec![
+        ChatEntry {
+            id: "preview-s3-1".to_owned(),
+            kind: ChatEntryKind::User,
+            markdown: "Wire live usage pills and disk health telemetry onto AppController."
+                .to_owned(),
+            timestamp_label: Some("09:44".to_owned()),
+        },
+        ChatEntry {
+            id: "preview-s3-2".to_owned(),
+            kind: ChatEntryKind::Assistant {
+                agent: "agy".to_owned(),
+                model: Some("gemini-3.1-pro".to_owned()),
+                tools: vec![ToolStep {
+                    id: "tool-s3-1".to_owned(),
+                    label: "cargo clippy -p beep-app -p beep-gpui --all-targets -- -D warnings"
+                        .to_owned(),
+                    detail: Some("checking workspace targets".to_owned()),
+                    running: true,
+                    failed: false,
+                }],
+            },
+            markdown: "Connected status/1 disk telemetry and usage.msgpack spend pills.".to_owned(),
+            timestamp_label: Some("09:45".to_owned()),
+        },
+    ];
+
+    let s4_entries = vec![
+        ChatEntry {
+            id: "preview-s4-1".to_owned(),
+            kind: ChatEntryKind::User,
+            markdown: "Prepare the signed macOS app bundle and verify entitlements.".to_owned(),
+            timestamp_label: Some("09:30".to_owned()),
+        },
+        ChatEntry {
+            id: "preview-s4-2".to_owned(),
+            kind: ChatEntryKind::SystemNote,
+            markdown: "Waiting for confirmation: Sign dev bundle with local certificate?"
+                .to_owned(),
+            timestamp_label: Some("09:32".to_owned()),
+        },
+    ];
+
     let mut transcripts = HashMap::new();
     transcripts.insert(
         (s1.machine_id.clone(), s1.id.clone()),
         (s1_entries.clone(), s1_todos.clone()),
     );
     transcripts.insert((s2.machine_id.clone(), s2.id.clone()), (s2_entries, vec![]));
+    transcripts.insert(
+        (s3_running.machine_id.clone(), s3_running.id.clone()),
+        (s3_entries, vec![]),
+    );
+    transcripts.insert(
+        (s4_needs_you.machine_id.clone(), s4_needs_you.id.clone()),
+        (s4_entries, vec![]),
+    );
 
     let mut pending_questions = HashMap::new();
     pending_questions.insert(
@@ -255,13 +901,34 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             allow_free_text: true,
         },
     );
+    pending_questions.insert(
+        (s4_needs_you.machine_id.clone(), s4_needs_you.id.clone()),
+        PendingQuestion {
+            id: "2".to_owned(),
+            text: "Sign dev bundle with local certificate?".to_owned(),
+            detail: Some("codesign --force --sign Developer Beep.app".to_owned()),
+            options: vec![
+                QuestionOption {
+                    id: "sign_dev".to_owned(),
+                    label: "Sign bundle".to_owned(),
+                    description: Some("Use local developer identity".to_owned()),
+                },
+                QuestionOption {
+                    id: "skip_sign".to_owned(),
+                    label: "Skip signing".to_owned(),
+                    description: Some("Build unsigned archive only".to_owned()),
+                },
+            ],
+            allow_free_text: true,
+        },
+    );
 
     let devices = vec![
         DeviceSummary {
             id: "sim-iphone-16-pro".to_owned(),
             name: "iPhone 16 Pro".to_owned(),
-            machine_id: local_id.clone(),
-            machine_name: "local-box".to_owned(),
+            machine_id: studio_id.clone(),
+            machine_name: "mac-studio".to_owned(),
             kind: DeviceKind::IosSimulator,
             booted: true,
             os_version: Some("iOS 18.2".to_owned()),
@@ -269,7 +936,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
         DeviceSummary {
             id: "emu-pixel-9".to_owned(),
             name: "Pixel 9".to_owned(),
-            machine_id: remote_id.clone(),
+            machine_id: local_id,
             machine_name: "build-box".to_owned(),
             kind: DeviceKind::AndroidEmulator,
             booted: false,
@@ -294,7 +961,7 @@ index 1111111..2222222 100644
     );
 
     let open_session = Some(SessionDetail {
-        row: s1.clone(),
+        row: s1,
         entries: s1_entries,
         todos: s1_todos,
         load: TranscriptLoad::Loaded,
@@ -318,19 +985,32 @@ index 1111111..2222222 100644
             model_id: "gpt-5.4".to_owned(),
             label: "GPT-5.4".to_owned(),
         },
+        ModelChoice {
+            agent: "agy".to_owned(),
+            model_id: "gemini-3.1-pro".to_owned(),
+            label: "Gemini 3.1 Pro".to_owned(),
+        },
+        ModelChoice {
+            agent: "hermes".to_owned(),
+            model_id: "hermes-3-70b".to_owned(),
+            label: "Hermes 3 70B".to_owned(),
+        },
     ];
 
     PreviewSeed {
         banner: MeshBanner::Ready {
-            machine_name: "local-box".to_owned(),
-            online_machines: 2,
+            machine_name: "build-box".to_owned(),
+            online_machines: 4,
         },
         machines,
         projects,
-        sessions: vec![s1, s2, s3, s4],
+        sessions,
         open_session,
         open_diff: Some(sample_diff),
         models,
+        usage,
+        git_notices,
+        terminals,
         transcripts,
         pending_questions,
         devices,

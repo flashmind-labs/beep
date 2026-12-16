@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 pub const WINDOW_STATE_FILE: &str = "gpui-window.json";
 
 /// Safe fallback window width in logical pixels.
-pub const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
+pub const DEFAULT_WINDOW_WIDTH: f32 = 1360.0;
 
 /// Safe fallback window height in logical pixels.
-pub const DEFAULT_WINDOW_HEIGHT: f32 = 820.0;
+pub const DEFAULT_WINDOW_HEIGHT: f32 = 860.0;
 
 /// Minimum restored window width in logical pixels.
 pub const MIN_WINDOW_WIDTH: f32 = 480.0;
@@ -138,7 +138,7 @@ impl SavedWindowBounds {
     }
 
     /// Sanitizes corrupt, non-finite, non-positive, or extreme coordinates,
-    /// falling back to `1280x820` when corrupt and clamping undersized dimensions.
+    /// falling back to `1360x860` when corrupt and clamping undersized dimensions.
     pub fn sanitized(self) -> Self {
         if !self.x.is_finite()
             || !self.y.is_finite()
@@ -167,7 +167,7 @@ impl SavedWindowBounds {
     }
 
     /// Clamps saved bounds against a single display viewport, falling back to a
-    /// centered `1280x820` window when completely off-screen or corrupt.
+    /// centered `1360x860` window when completely off-screen or corrupt.
     pub fn clamped_to_viewport(self, viewport: ViewportRect) -> Self {
         if !viewport.is_valid() {
             return self.sanitized();
@@ -176,7 +176,7 @@ impl SavedWindowBounds {
     }
 
     /// Clamps saved bounds against all active displays so unplugging an external
-    /// monitor falls back safely to `1280x820` on the primary display.
+    /// monitor falls back safely to `1360x860` on the primary display.
     pub fn clamped_to_displays(self, displays: &[ViewportRect]) -> Self {
         let valid_displays: Vec<ViewportRect> =
             displays.iter().copied().filter(|d| d.is_valid()).collect();
@@ -290,13 +290,13 @@ impl SavedWindowBounds {
         }
     }
 
-    /// Loads `<data_dir>/gpui-window.json`, falling back to `1280x820` on missing or corrupt data.
+    /// Loads `<data_dir>/gpui-window.json`, falling back to `1360x860` on missing or corrupt data.
     pub fn load_or_default(data_dir: &Path) -> Self {
         Self::load(data_dir).unwrap_or_default()
     }
 
     /// Loads GPUI `WindowBounds` from `<data_dir>/gpui-window.json`, centering a
-    /// `1280x820` window when no valid state file exists yet.
+    /// `1360x860` window when no valid state file exists yet.
     pub fn load_gpui_bounds(data_dir: &Path, cx: &App) -> WindowBounds {
         match Self::load(data_dir) {
             Some(saved) => saved.to_gpui(cx),

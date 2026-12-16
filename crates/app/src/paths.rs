@@ -20,6 +20,15 @@ impl AppPaths {
         Ok(Self { data_dir })
     }
 
+    /// Platform data folder name matching Beep desktop's production and `--apart` identifiers.
+    pub const fn desktop_folder_name(apart: bool) -> &'static str {
+        if apart {
+            "com.flashmind.beep.desktop.dev"
+        } else {
+            "com.flashmind.beep.desktop"
+        }
+    }
+
     /// Resolves the default desktop data directory, honoring `BEEP_DATA_DIR` or `--apart`.
     pub fn desktop_default(apart: bool) -> Result<Self> {
         if let Ok(explicit) = std::env::var("BEEP_DATA_DIR")
@@ -31,12 +40,7 @@ impl AppPaths {
         let base = dirs::data_dir()
             .or_else(dirs::home_dir)
             .context("could not determine platform data directory")?;
-        let folder = if apart {
-            "com.flashmind.beep.dev"
-        } else {
-            "com.flashmind.beep"
-        };
-        Self::new(base.join(folder))
+        Self::new(base.join(Self::desktop_folder_name(apart)))
     }
 
     pub fn identity_key(&self) -> PathBuf {
@@ -45,6 +49,10 @@ impl AppPaths {
 
     pub fn state_file(&self) -> PathBuf {
         self.data_dir.join("state.json")
+    }
+
+    pub fn usage_file(&self) -> PathBuf {
+        self.data_dir.join("usage.msgpack")
     }
 
     pub fn mesh_dir(&self) -> PathBuf {
@@ -59,3 +67,7 @@ impl AppPaths {
         &self.data_dir
     }
 }
+
+#[cfg(test)]
+#[path = "tests/paths.rs"]
+mod tests;

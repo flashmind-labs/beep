@@ -539,6 +539,7 @@ impl MobileAppEvent {
             }),
             AppEvent::Notice(message) => Some(Self::Notice { message }),
             AppEvent::Error(message) => Some(Self::Error { message }),
+            AppEvent::UsageChanged | AppEvent::NoticesChanged | AppEvent::TerminalsChanged => None,
             #[allow(unreachable_patterns)]
             _ => None,
         }

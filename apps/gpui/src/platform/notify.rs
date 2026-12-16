@@ -71,6 +71,11 @@ pub fn open_external(target: &str) -> Result<()> {
     open::that(trimmed).with_context(|| format!("opening external target {trimmed}"))
 }
 
+/// Opens an external HTTP/HTTPS/mailto URL in the user's default browser or handler.
+pub fn open_external_url(url: &str) -> Result<()> {
+    open_external(url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{macos_osascript_args, open_external, send_notification};

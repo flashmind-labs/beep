@@ -25,12 +25,13 @@ pub(crate) fn session_row(
     failed: bool,
     now_ms: i64,
 ) -> SessionRow {
+    let is_running = matches!(
+        session.status,
+        AgentStatus::Starting {} | AgentStatus::Working {} | AgentStatus::Running {}
+    ) || session.subagents > 0;
     let facts = RowStatusFacts {
         needs_you: session.question.is_some() || matches!(session.status, AgentStatus::Asking {}),
-        working: matches!(
-            session.status,
-            AgentStatus::Starting {} | AgentStatus::Working {} | AgentStatus::Running {}
-        ) || session.subagents > 0,
+        working: is_running,
         failed,
         unread: matches!(session.status, AgentStatus::Waiting {}),
     };
@@ -53,6 +54,36 @@ pub(crate) fn session_row(
         .map(str::to_owned)
         .unwrap_or_else(|| fallback_title(session));
 
+    let last_message_preview = session
+        .reply
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| first_preview_line(text, 140))
+        .or_else(|| {
+            session
+                .question
+                .as_ref()
+                .map(|q| first_preview_line(q.text.trim(), 140))
+                .filter(|s| !s.is_empty())
+        });
+
+    let last_command = session
+        .doing
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            session
+                .question
+                .as_ref()
+                .and_then(|q| q.detail.as_deref().or(Some(q.text.as_str())))
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        });
+
     SessionRow {
         id: session.id.to_string(),
         machine_id: session.machine_id.clone(),
@@ -73,6 +104,9 @@ pub(crate) fn session_row(
         changed_files: 0,
         cwd,
         branch,
+        last_message_preview,
+        last_command,
+        is_running,
     }
 }
 
@@ -366,6 +400,36 @@ pub(crate) fn format_timestamp_secs(secs: u64) -> String {
         .and_then(|s| DateTime::<Utc>::from_timestamp(s, 0))
         .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
         .unwrap_or_default()
+}
+
+pub(crate) fn first_preview_line(input: &str, max_chars: usize) -> String {
+    let line = input
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    truncate_chars(line, max_chars)
+}
+
+/// Enriches a `SessionRow` with the latest assistant reply preview and tool command when its
+/// transcript has been loaded.
+pub(crate) fn enrich_row_from_entries(row: &mut SessionRow, entries: &[ChatEntry]) {
+    if row.last_message_preview.is_none() {
+        row.last_message_preview = entries.iter().rev().find_map(|entry| match &entry.kind {
+            ChatEntryKind::Assistant { .. } => {
+                let preview = first_preview_line(&entry.markdown, 140);
+                (!preview.is_empty()).then_some(preview)
+            }
+            _ => None,
+        });
+    }
+
+    if row.last_command.is_none() {
+        row.last_command = entries.iter().rev().find_map(|entry| match &entry.kind {
+            ChatEntryKind::Assistant { tools, .. } => tools.last().map(|step| step.label.clone()),
+            _ => None,
+        });
+    }
 }
 
 fn truncate_chars(input: &str, max_chars: usize) -> String {

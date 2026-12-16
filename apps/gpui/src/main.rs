@@ -296,7 +296,7 @@ fn main() -> Result<()> {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Beep".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(12.0), px(12.0))),
+                    traffic_light_position: Some(point(px(14.0), px(12.0))),
                 }),
                 window_background: WindowBackgroundAppearance::Opaque,
                 ..WindowOptions::default()

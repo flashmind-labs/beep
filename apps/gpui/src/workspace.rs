@@ -4,22 +4,26 @@
 //! Subscribes to `AppController` events through an async channel and only calls
 //! `cx.notify()` when state actually changes (0 fps while idle).
 
+use std::collections::HashSet;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use beep_app::diff::parse_unified_diff;
-use beep_app::state::{SendPromptRequest, StartSessionRequest};
-use beep_app::{AppEvent, ControllerHandle, DeviceAction, WorktreeDiff};
+use beep_app::state::{MeshBanner, SendPromptRequest, StartSessionRequest};
+use beep_app::{
+    AppEvent, ControllerHandle, DeviceAction, ForgeNotice, ProjectSummary, RowStatus, SessionRow,
+    VoiceState, VoiceStatus, WorktreeDiff,
+};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, Render, RenderImage, ScrollHandle, SharedString,
-    Styled as _, Subscription, Window, div, img, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowControlArea, div,
+    img, px,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -34,29 +38,40 @@ use crate::device_view::{
 };
 use crate::diff_view::render_diff_pane;
 use crate::file_tree::{FileTreeEvent, FileTreePane};
-use crate::home_view::{HomeViewHandlers, HomeViewProps, render_home_view};
+use crate::home_view::{HomeView, HomeViewEvent};
+use crate::icons;
 use crate::machines_view::{MachinesViewProps, render_machines_view};
 use crate::openui_view::OpenUiAction;
 use crate::palette_view::{CommandPalette, PaletteCommand, PaletteEvent};
 use crate::pdf_view::PdfPreviewPane;
-use crate::platform::{Autostart, SavedWindowBounds, open_external, send_notification};
-use crate::projects_view::{ProjectsViewProps, render_projects_view};
+use crate::platform::{
+    Autostart, SavedWindowBounds, open_external, open_external_url, send_notification,
+};
+use crate::projects_view::{ProjectTab, ProjectsViewProps, render_projects_view};
 use crate::settings_view::{
-    SettingsHandlers, SettingsState, SettingsViewProps, render_settings_view,
+    SettingsHandlers, SettingsSection, SettingsState, SettingsViewProps, render_settings_view,
 };
 pub use crate::sidebar::MainScreen;
-use crate::sidebar::{SidebarHandlers, SidebarProps, render_sidebar};
+use crate::sidebar::{
+    MACOS_TITLEBAR_SPACER_PX, ProjectTreeNode, SidebarHandlers, SidebarProps,
+    group_project_refs_tree, render_sidebar, split_pinned_projects,
+};
 use crate::svg_view::{SvgPreviewPane, qr_render_image};
 use crate::terminal::{TerminalPane, TerminalPaneEvent};
-use crate::theme::{BeepPalette, RADIUS_MD, apply_beep_theme, mono_font, sans_font};
+use crate::terminals_view::{TerminalsViewHandlers, TerminalsViewProps, render_terminals_view};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_XS, apply_beep_theme, mono_font, sans_font};
+use crate::timeline_view::{TimelineViewHandlers, TimelineViewProps, render_timeline_view};
 use crate::viewer_3d::Viewer3dPane;
 use crate::webview::LazyHtmlPreview;
 
 /// Fixed width of the optional right dock (`Diff`, `Files`, `Devices`, `Terminal`, or previews).
 pub const RIGHT_DOCK_WIDTH_PX: f32 = 440.0;
 
-/// Raster resolution (2x `132px` slot) used for crisp HiDPI mesh pairing QR codes.
-const PAIRING_QR_RASTER_PX: u32 = 264;
+/// Width of the collapsed sidebar rail on non-macOS platforms.
+const COLLAPSED_SIDEBAR_RAIL_PX: f32 = 38.0;
+
+/// Raster resolution (2x `148px` slot) used for crisp HiDPI mesh pairing QR codes.
+const PAIRING_QR_RASTER_PX: u32 = 296;
 
 /// Byte cap when loading local code or patch files into the native right-dock preview.
 const MAX_LOCAL_PREVIEW_BYTES: usize = 256 * 1024;
@@ -110,7 +125,15 @@ enum LocalFilePreview {
 pub struct BeepWorkspace {
     controller: ControllerHandle,
     screen: MainScreen,
+    home_view: Entity<HomeView>,
     projects_view_selection: Option<String>,
+    project_tab: ProjectTab,
+    selected_machine_id: Option<String>,
+    selected_terminal_id: Option<String>,
+    timeline_machine_filter: Option<String>,
+    collapsed_groups: HashSet<String>,
+    seen_project_groups: HashSet<String>,
+    sidebar_collapsed: bool,
     machine_id: Option<String>,
     session_id: Option<String>,
     project_id: Option<String>,
@@ -126,12 +149,12 @@ pub struct BeepWorkspace {
     file_preview: Option<LocalFilePreview>,
     palette_modal: Entity<CommandPalette>,
     composer: Entity<Composer>,
-    search_input: Entity<InputState>,
     chat_scroll: ScrollHandle,
     focus_handle: FocusHandle,
     pairing_ticket: Option<String>,
     pairing_qr: Option<Arc<RenderImage>>,
     settings: SettingsState,
+    settings_section: SettingsSection,
     autostart: Option<Autostart>,
     todos_expanded: bool,
     show_all_entries: bool,
@@ -156,18 +179,16 @@ impl BeepWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let initial_open = controller.open_session();
-        let initial_screen = if initial_open.is_some() {
-            MainScreen::Session
-        } else {
-            MainScreen::Home
-        };
+        let initial_snapshot = controller.snapshot();
+        let initial_open = initial_snapshot.open_session.clone();
+        let initial_screen = MainScreen::Home;
         let initial_machine = initial_open.as_ref().map(|d| d.row.machine_id.clone());
         let initial_session = initial_open.as_ref().map(|d| d.row.id.clone());
         let initial_project = initial_open
             .as_ref()
             .and_then(|d| d.row.project_id.clone())
-            .or_else(|| controller.projects().into_iter().next().map(|p| p.id));
+            .or_else(|| initial_snapshot.projects.first().map(|p| p.id.clone()));
+        let initial_terminal_id = initial_snapshot.terminals.first().map(|t| t.id.clone());
 
         let initial_cwd = initial_open
             .as_ref()
@@ -200,6 +221,17 @@ impl BeepWorkspace {
         {
             settings.launch_at_login = enabled;
         }
+        settings.machines_count = initial_snapshot.machines.len();
+        settings.local_node_status = format_local_node_status(&initial_snapshot.banner);
+        apply_voice_to_settings(&mut settings, &controller.voice_state());
+
+        let mut collapsed_groups = HashSet::new();
+        let mut seen_project_groups = HashSet::new();
+        populate_default_collapsed_groups(
+            &initial_snapshot.projects,
+            &mut collapsed_groups,
+            &mut seen_project_groups,
+        );
 
         let initial_devices: Vec<DevicePaneItem> = controller
             .devices()
@@ -207,6 +239,11 @@ impl BeepWorkspace {
             .map(DevicePaneItem::from)
             .collect();
 
+        let home_view = cx.new(|cx| {
+            let mut view = HomeView::new(window, cx);
+            view.sync_snapshot(&initial_snapshot, None, None, cx);
+            view
+        });
         let file_tree = cx.new(|cx| FileTreePane::new(window, cx));
         let device_pane = cx.new(|cx| {
             let mut pane = DeviceMirrorPane::new();
@@ -220,20 +257,18 @@ impl BeepWorkspace {
         let svg_preview = cx.new(|_| SvgPreviewPane::new());
         let palette_modal = cx.new(|cx| CommandPalette::new(window, cx));
         let composer = cx.new(|cx| Composer::new(controller.clone(), initial_target, window, cx));
-        let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions..."));
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
         let mut subscriptions = Vec::new();
 
-        subscriptions.push(
-            cx.subscribe(&search_input, |_this, _input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
-        );
+        subscriptions.push(cx.subscribe_in(
+            &home_view,
+            window,
+            |this, _hv, event: &HomeViewEvent, window, cx| {
+                this.handle_home_view_event(event, window, cx);
+            },
+        ));
 
         subscriptions.push(cx.subscribe(
             &composer,
@@ -386,7 +421,15 @@ impl BeepWorkspace {
         Self {
             controller,
             screen: initial_screen,
+            home_view,
             projects_view_selection: None,
+            project_tab: ProjectTab::Overview,
+            selected_machine_id: None,
+            selected_terminal_id: initial_terminal_id,
+            timeline_machine_filter: None,
+            collapsed_groups,
+            seen_project_groups,
+            sidebar_collapsed: false,
             machine_id: initial_machine,
             session_id: initial_session,
             project_id: initial_project,
@@ -402,12 +445,12 @@ impl BeepWorkspace {
             file_preview: None,
             palette_modal,
             composer,
-            search_input,
             chat_scroll: ScrollHandle::new(),
             focus_handle,
             pairing_ticket: None,
             pairing_qr: None,
             settings,
+            settings_section: SettingsSection::General,
             autostart,
             todos_expanded: false,
             show_all_entries: false,
@@ -418,7 +461,7 @@ impl BeepWorkspace {
         }
     }
 
-    /// Active primary screen (`Home`, `Projects`, `Session`, `Machines`, or `Settings`).
+    /// Active primary screen (`Home`, `Terminals`, `Timeline`, `Projects`, `Machines`, `Settings`, or `Session`).
     pub const fn active_screen(&self) -> MainScreen {
         self.screen
     }
@@ -432,17 +475,151 @@ impl BeepWorkspace {
     pub fn navigate(&mut self, screen: MainScreen, cx: &mut Context<Self>) {
         if screen == MainScreen::Projects {
             self.projects_view_selection = None;
+            self.project_tab = ProjectTab::Overview;
+        } else if screen == MainScreen::Terminals {
+            self.prepare_terminals_screen(cx);
         }
         self.screen = screen;
         cx.notify();
     }
 
-    /// Opens a single project's scoped session view inside `MainScreen::Projects`.
+    /// Switches to `MainScreen::Terminals`, auto-opening and focusing the local terminal pane.
+    pub fn open_terminals_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_terminals_screen(cx);
+        self.screen = MainScreen::Terminals;
+        self.terminal.update(cx, |term, cx| term.focus(window, cx));
+        cx.notify();
+    }
+
+    fn prepare_terminals_screen(&mut self, cx: &mut Context<Self>) {
+        if self.right_dock == RightDockMode::Terminal {
+            self.right_dock = RightDockMode::Closed;
+        }
+        if self.selected_terminal_id.is_none() {
+            self.selected_terminal_id =
+                self.controller.terminals().into_iter().next().map(|t| t.id);
+        }
+        if !self.terminal.read(cx).is_open() {
+            let cwd = self.active_session_cwd();
+            self.terminal.update(cx, |term, cx| term.open(cwd, cx));
+        }
+    }
+
+    /// Opens or restarts the local interactive shell inside the Terminals screen and focuses it.
+    pub fn open_or_restart_local_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.right_dock == RightDockMode::Terminal {
+            self.right_dock = RightDockMode::Closed;
+        }
+        let cwd = self.active_session_cwd();
+        self.terminal.update(cx, |term, cx| {
+            if term.is_open() && term.is_running() {
+                if cwd.is_some() {
+                    term.set_cwd(cwd);
+                }
+                term.restart(cx);
+            } else {
+                term.open(cwd, cx);
+            }
+            term.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Opens a single project's workspace view inside `MainScreen::Projects`.
     pub fn open_project_view(&mut self, project_id: String, cx: &mut Context<Self>) {
+        if self.projects_view_selection.as_deref() != Some(project_id.as_str()) {
+            self.project_tab = ProjectTab::Overview;
+        }
         self.project_id = Some(project_id.clone());
         self.projects_view_selection = Some(project_id);
         self.screen = MainScreen::Projects;
         cx.notify();
+    }
+
+    /// Selects a machine in the sidebar or Home strip and switches to `MainScreen::Machines`.
+    pub fn open_machine_view(&mut self, machine_id: String, cx: &mut Context<Self>) {
+        self.selected_machine_id = Some(machine_id);
+        self.screen = MainScreen::Machines;
+        cx.notify();
+    }
+
+    /// Toggles the `246px` left navigation sidebar collapsed or expanded.
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        cx.notify();
+    }
+
+    /// Toggles a collapsible `PROJECTS` folder group key in the sidebar.
+    pub fn toggle_project_group(&mut self, group_key: String, cx: &mut Context<Self>) {
+        let with_slash = format!("{group_key}/");
+        let was_collapsed =
+            self.collapsed_groups.remove(&group_key) | self.collapsed_groups.remove(&with_slash);
+        if !was_collapsed {
+            self.collapsed_groups.insert(group_key);
+        }
+        cx.notify();
+    }
+
+    fn handle_home_view_event(
+        &mut self,
+        event: &HomeViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            HomeViewEvent::OpenSession {
+                machine_id,
+                session_id,
+            } => {
+                self.select_session(machine_id.clone(), session_id.clone(), cx);
+            }
+            HomeViewEvent::OpenMachine(machine_id) => {
+                self.open_machine_view(machine_id.clone(), cx);
+            }
+            HomeViewEvent::OpenProject { project_id } => {
+                self.open_project_view(project_id.clone(), cx);
+            }
+            HomeViewEvent::NewSession { project_id } => {
+                self.enter_new_session_mode(project_id.clone(), cx);
+            }
+            HomeViewEvent::NoticeAction {
+                url,
+                machine_id,
+                session_id,
+                ..
+            } => {
+                if let (Some(m), Some(s)) = (
+                    machine_id.as_deref().filter(|s| !s.is_empty()),
+                    session_id.as_deref().filter(|s| !s.is_empty()),
+                ) {
+                    self.select_session(m.to_owned(), s.to_owned(), cx);
+                } else if let Some(target_url) =
+                    url.as_deref().map(str::trim).filter(|u| !u.is_empty())
+                {
+                    if let Err(err) = open_external_url(target_url) {
+                        self.last_error = Some(format!("{err}"));
+                        cx.notify();
+                    }
+                } else {
+                    let _ = window;
+                    self.enter_new_session_mode(None, cx);
+                }
+            }
+            HomeViewEvent::QuickReply {
+                machine_id,
+                session_id,
+                text,
+            } => {
+                self.controller.quick_reply_session(
+                    machine_id.clone(),
+                    session_id.clone(),
+                    text.clone(),
+                );
+            }
+            HomeViewEvent::RequestPairing => {
+                self.request_pairing_qr(cx);
+            }
+        }
     }
 
     /// Toggles the instant `Cmd+K` / `Ctrl+K` Command Palette overlay.
@@ -476,6 +653,13 @@ impl BeepWorkspace {
             }
             PaletteCommand::OpenHome => {
                 self.navigate(MainScreen::Home, cx);
+                self.focus_handle.focus(window, cx);
+            }
+            PaletteCommand::OpenTerminals => {
+                self.open_terminals_view(window, cx);
+            }
+            PaletteCommand::OpenTimeline => {
+                self.navigate(MainScreen::Timeline, cx);
                 self.focus_handle.focus(window, cx);
             }
             PaletteCommand::OpenProjects => {
@@ -728,6 +912,17 @@ impl BeepWorkspace {
     /// Toggles the native terminal pane (`Ghostty VT` on macOS, `Alacritty VT` on Linux),
     /// targeting the open session's working directory when available.
     pub fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen == MainScreen::Terminals {
+            if self.terminal.read(cx).is_open() {
+                self.terminal.update(cx, |term, cx| term.close(cx));
+                self.focus_handle.focus(window, cx);
+                cx.notify();
+            } else {
+                self.open_or_restart_local_terminal(window, cx);
+            }
+            return;
+        }
+
         if self.right_dock == RightDockMode::Terminal {
             self.switch_right_dock(RightDockMode::Closed, cx);
             self.focus_handle.focus(window, cx);
@@ -961,8 +1156,11 @@ impl BeepWorkspace {
                 match outcome {
                     Ok(ticket) => match qr_render_image(&ticket, PAIRING_QR_RASTER_PX, this.dark) {
                         Ok(image) => {
-                            this.pairing_ticket = Some(ticket);
-                            this.pairing_qr = Some(image);
+                            this.pairing_ticket = Some(ticket.clone());
+                            this.pairing_qr = Some(image.clone());
+                            this.home_view.update(cx, |hv, cx| {
+                                hv.set_pairing(Some(image), Some(ticket), cx);
+                            });
                         }
                         Err(err) => {
                             this.last_error = Some(format!("{err:#}"));
@@ -978,12 +1176,12 @@ impl BeepWorkspace {
         .detach();
     }
 
-    /// Flips between the dark and light achromatic Calm + Diri palettes.
+    /// Flips between the dark and light Beep Linear palettes.
     pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.set_dark_theme(!self.dark, cx);
     }
 
-    /// Sets the active dark/light Calm + Diri palette and refreshes theme-sensitive textures.
+    /// Sets the active dark/light Beep Linear palette and refreshes theme-sensitive textures.
     pub fn set_dark_theme(&mut self, dark: bool, cx: &mut Context<Self>) {
         if self.dark == dark {
             return;
@@ -992,10 +1190,13 @@ impl BeepWorkspace {
         self.settings.dark_theme = dark;
         apply_beep_theme(dark, cx);
 
-        if let Some(ticket) = self.pairing_ticket.as_deref()
-            && let Ok(image) = qr_render_image(ticket, PAIRING_QR_RASTER_PX, dark)
+        if let Some(ticket) = self.pairing_ticket.clone()
+            && let Ok(image) = qr_render_image(&ticket, PAIRING_QR_RASTER_PX, dark)
         {
-            self.pairing_qr = Some(image);
+            self.pairing_qr = Some(image.clone());
+            self.home_view.update(cx, |hv, cx| {
+                hv.set_pairing(Some(image), Some(ticket), cx);
+            });
         }
         cx.notify();
     }
@@ -1168,34 +1369,74 @@ impl BeepWorkspace {
         let ks = &event.keystroke;
         let cmd_or_ctrl = (ks.modifiers.platform && !ks.modifiers.control)
             || (ks.modifiers.control && !ks.modifiers.platform);
-        if cmd_or_ctrl
-            && !ks.modifiers.alt
-            && !ks.modifiers.shift
-            && ks.key.eq_ignore_ascii_case("k")
-        {
-            window.prevent_default();
-            cx.stop_propagation();
-            self.toggle_command_palette(window, cx);
+        if cmd_or_ctrl && !ks.modifiers.alt && !ks.modifiers.shift {
+            if ks.key.eq_ignore_ascii_case("k") {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.toggle_command_palette(window, cx);
+            } else if ks.key == "," {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.navigate(MainScreen::Settings, cx);
+            }
         }
     }
 
     fn handle_controller_events(&mut self, events: &[AppEvent], cx: &mut Context<Self>) {
         let mut should_scroll_bottom = false;
         let mut catalog_changed = false;
+        let mut home_needs_sync = false;
 
         for event in events {
             match event {
-                AppEvent::SessionsChanged => {
-                    catalog_changed = true;
-                    self.sync_selection_from_controller(cx);
+                AppEvent::MeshStatusChanged(banner) => {
+                    home_needs_sync = true;
+                    self.settings.local_node_status = format_local_node_status(banner);
+                }
+                AppEvent::MachinesChanged => {
+                    home_needs_sync = true;
+                    let machines = self.controller.machines();
+                    self.settings.machines_count = machines.len();
+                    if let Some(ref target) = self.timeline_machine_filter
+                        && !machines.iter().any(|m| &m.id == target)
+                    {
+                        self.timeline_machine_filter = None;
+                    }
                 }
                 AppEvent::ProjectsChanged => {
                     catalog_changed = true;
+                    home_needs_sync = true;
+                    let projects = self.controller.projects();
+                    populate_default_collapsed_groups(
+                        &projects,
+                        &mut self.collapsed_groups,
+                        &mut self.seen_project_groups,
+                    );
+                }
+                AppEvent::SessionsChanged => {
+                    catalog_changed = true;
+                    home_needs_sync = true;
+                    self.sync_selection_from_controller(cx);
+                }
+                AppEvent::UsageChanged | AppEvent::NoticesChanged => {
+                    home_needs_sync = true;
+                }
+                AppEvent::TerminalsChanged => {
+                    home_needs_sync = true;
+                    let terminals = self.controller.terminals();
+                    let valid = self
+                        .selected_terminal_id
+                        .as_deref()
+                        .is_some_and(|sel| terminals.iter().any(|t| t.id == sel));
+                    if !valid {
+                        self.selected_terminal_id = terminals.first().map(|t| t.id.clone());
+                    }
                 }
                 AppEvent::TranscriptUpdated {
                     machine_id,
                     session_id,
                 } => {
+                    home_needs_sync = true;
                     self.sync_selection_from_controller(cx);
                     if self.machine_id.as_deref() == Some(machine_id.as_str())
                         && self.session_id.as_deref() == Some(session_id.as_str())
@@ -1231,6 +1472,7 @@ impl BeepWorkspace {
                     }
                 }
                 AppEvent::VoiceChanged(voice) => {
+                    apply_voice_to_settings(&mut self.settings, voice);
                     self.composer.update(cx, |composer, cx| {
                         composer.sync_voice_state(voice, cx);
                     });
@@ -1243,10 +1485,17 @@ impl BeepWorkspace {
                 AppEvent::Error(message) => {
                     self.last_error = Some(message.clone());
                 }
-                AppEvent::MeshStatusChanged(_)
-                | AppEvent::MachinesChanged
-                | AppEvent::DiffUpdated { .. } => {}
+                AppEvent::DiffUpdated { .. } => {}
             }
+        }
+
+        if home_needs_sync {
+            let snapshot = self.controller.snapshot();
+            let pairing_qr = self.pairing_qr.clone();
+            let pairing_ticket = self.pairing_ticket.clone();
+            self.home_view.update(cx, |hv, cx| {
+                hv.sync_snapshot(&snapshot, pairing_qr, pairing_ticket, cx);
+            });
         }
 
         if catalog_changed && self.palette_modal.read(cx).is_open() {
@@ -1313,9 +1562,13 @@ impl Render for BeepWorkspace {
         let machines = self.controller.machines();
         let projects = self.controller.projects();
         let sessions = self.controller.sessions();
+        let forge_notices = self.controller.forge_notices();
+        let terminals = self.controller.terminals();
         let open_session = self.controller.open_session();
         let open_diff = self.controller.open_diff();
-        let search_query = self.search_input.read(cx).value().to_string();
+
+        self.settings.active_section = self.settings_section;
+        self.settings.machines_count = machines.len();
 
         let draft_project_name = self.project_id.as_deref().and_then(|pid| {
             projects
@@ -1324,13 +1577,40 @@ impl Render for BeepWorkspace {
                 .map(|p| p.name.as_str())
         });
 
+        let attention_count = compute_attention_count(&sessions, &forge_notices);
+        let selected_project_for_sidebar = match self.screen {
+            MainScreen::Projects => self.projects_view_selection.as_deref(),
+            MainScreen::Session => self.project_id.as_deref(),
+            _ => None,
+        };
+
         let workspace = cx.entity().downgrade();
         let sidebar_handlers = SidebarHandlers {
             on_navigate: Rc::new({
                 let workspace = workspace.clone();
-                move |screen, _, cx| {
+                move |screen, window, cx| {
                     let _ = workspace.update(cx, |this, cx| {
-                        this.navigate(screen, cx);
+                        if screen == MainScreen::Terminals {
+                            this.open_terminals_view(window, cx);
+                        } else {
+                            this.navigate(screen, cx);
+                        }
+                    });
+                }
+            }),
+            on_open_palette: Rc::new({
+                let workspace = workspace.clone();
+                move |window, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.toggle_command_palette(window, cx);
+                    });
+                }
+            }),
+            on_toggle_sidebar: Rc::new({
+                let workspace = workspace.clone();
+                move |_, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.toggle_sidebar(cx);
                     });
                 }
             }),
@@ -1342,6 +1622,25 @@ impl Render for BeepWorkspace {
                     });
                 }
             }),
+            on_add_project: Rc::new({
+                let workspace = workspace.clone();
+                move |_, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.enter_new_session_mode(None, cx);
+                    });
+                }
+            }),
+            on_add_machine: Rc::new({
+                let workspace = workspace.clone();
+                move |_, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.navigate(MainScreen::Machines, cx);
+                        if this.pairing_ticket.is_none() {
+                            this.request_pairing_qr(cx);
+                        }
+                    });
+                }
+            }),
             on_select_project: Rc::new({
                 let workspace = workspace.clone();
                 move |project_id, _, cx| {
@@ -1349,96 +1648,107 @@ impl Render for BeepWorkspace {
                         if let Some(pid) = project_id {
                             this.open_project_view(pid, cx);
                         } else {
-                            this.enter_new_session_mode(None, cx);
+                            this.navigate(MainScreen::Projects, cx);
                         }
                     });
                 }
             }),
-            on_select_session: Rc::new({
+            on_toggle_group: Rc::new({
                 let workspace = workspace.clone();
-                move |machine_id, session_id, _, cx| {
+                move |group_key, _, cx| {
                     let _ = workspace.update(cx, |this, cx| {
-                        this.select_session(machine_id, session_id, cx);
+                        this.toggle_project_group(group_key, cx);
                     });
                 }
             }),
-            on_toggle_diff: Rc::new({
+            on_select_machine: Rc::new({
                 let workspace = workspace.clone();
-                move |machine_id, session_id, _, cx| {
+                move |machine_id, _, cx| {
                     let _ = workspace.update(cx, |this, cx| {
-                        this.toggle_diff_for_session(machine_id, session_id, cx);
-                    });
-                }
-            }),
-            on_toggle_files: Rc::new({
-                let workspace = workspace.clone();
-                move |_, cx| {
-                    let _ = workspace.update(cx, |this, cx| {
-                        this.toggle_files(cx);
-                    });
-                }
-            }),
-            on_toggle_devices: Rc::new({
-                let workspace = workspace.clone();
-                move |_, cx| {
-                    let _ = workspace.update(cx, |this, cx| {
-                        this.toggle_devices(cx);
-                    });
-                }
-            }),
-            on_toggle_theme: Rc::new({
-                let workspace = workspace.clone();
-                move |_, cx| {
-                    let _ = workspace.update(cx, |this, cx| {
-                        this.toggle_theme(cx);
+                        this.open_machine_view(machine_id, cx);
                     });
                 }
             }),
         };
 
-        let selected_session = self.machine_id.as_deref().zip(self.session_id.as_deref());
-
-        let sidebar = render_sidebar(SidebarProps {
-            active_screen: self.screen,
-            search_input: &self.search_input,
-            search_query: &search_query,
-            projects: &projects,
-            sessions: &sessions,
-            banner: &banner,
-            machines: &machines,
-            selected_session,
-            selected_project: self.project_id.as_deref(),
-            new_session_mode: self.new_session_mode,
-            diff_open: self.right_dock == RightDockMode::Diff,
-            files_open: self.right_dock == RightDockMode::Files,
-            devices_open: self.right_dock == RightDockMode::Devices,
-            palette: &palette,
-            handlers: sidebar_handlers,
-        });
-
         let center_pane = match self.screen {
-            MainScreen::Home => render_home_view(HomeViewProps {
-                sessions: &sessions,
-                palette: &palette,
-                handlers: HomeViewHandlers {
-                    on_open_session: Rc::new({
-                        let workspace = workspace.clone();
-                        move |machine_id, session_id, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.select_session(machine_id, session_id, cx);
-                            });
-                        }
-                    }),
-                    on_new_session: Rc::new({
-                        let workspace = workspace.clone();
-                        move |_, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.enter_new_session_mode(None, cx);
-                            });
-                        }
-                    }),
-                },
-            }),
+            MainScreen::Home => self.home_view.clone().into_any_element(),
+            MainScreen::Terminals => {
+                let terminal_pane = self
+                    .terminal
+                    .read(cx)
+                    .is_open()
+                    .then(|| self.terminal.clone());
+
+                render_terminals_view(TerminalsViewProps {
+                    terminals: &terminals,
+                    machines: &machines,
+                    selected_terminal_id: self.selected_terminal_id.as_deref(),
+                    terminal_pane,
+                    palette: &palette,
+                    handlers: TerminalsViewHandlers {
+                        on_select_terminal: Rc::new({
+                            let workspace = workspace.clone();
+                            move |terminal_id, window, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.selected_terminal_id = Some(terminal_id);
+                                    if !this.terminal.read(cx).is_open() {
+                                        let cwd = this.active_session_cwd();
+                                        this.terminal.update(cx, |term, cx| {
+                                            term.open(cwd, cx);
+                                            term.focus(window, cx);
+                                        });
+                                    } else {
+                                        this.terminal.update(cx, |term, cx| {
+                                            term.focus(window, cx);
+                                        });
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                        on_new_local_terminal: Rc::new({
+                            let workspace = workspace.clone();
+                            move |window, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.open_or_restart_local_terminal(window, cx);
+                                });
+                            }
+                        }),
+                        on_create_machine_terminal: None,
+                    },
+                })
+            }
+            MainScreen::Timeline => {
+                let timeline_entries = self.controller.timeline();
+
+                render_timeline_view(TimelineViewProps {
+                    entries: &timeline_entries,
+                    machines: &machines,
+                    selected_machine_id: self.timeline_machine_filter.as_deref(),
+                    now_ms: None,
+                    palette: &palette,
+                    handlers: TimelineViewHandlers {
+                        on_select_machine: Rc::new({
+                            let workspace = workspace.clone();
+                            move |machine_id, _, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.timeline_machine_filter = machine_id;
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                        on_open_session: Rc::new({
+                            let workspace = workspace.clone();
+                            move |machine_id, session_id, _, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.select_session(machine_id, session_id, cx);
+                                });
+                            }
+                        }),
+                    },
+                })
+            }
             MainScreen::Projects => {
                 let scoped_project = self
                     .projects_view_selection
@@ -1448,7 +1758,10 @@ impl Render for BeepWorkspace {
                 render_projects_view(ProjectsViewProps {
                     projects: &projects,
                     sessions: &sessions,
+                    forge_notices: &forge_notices,
+                    machines: &machines,
                     selected_project: scoped_project,
+                    active_tab: self.project_tab,
                     palette: &palette,
                     on_select_project: Rc::new({
                         let workspace = workspace.clone();
@@ -1458,11 +1771,30 @@ impl Render for BeepWorkspace {
                             });
                         }
                     }),
+                    on_select_tab: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |tab, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.project_tab = tab;
+                                cx.notify();
+                            });
+                        }
+                    })),
+                    on_toggle_pin: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |project_id, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.controller.toggle_project_pin(project_id);
+                                cx.notify();
+                            });
+                        }
+                    })),
                     on_back_to_projects: Some(Rc::new({
                         let workspace = workspace.clone();
                         move |_, cx| {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.projects_view_selection = None;
+                                this.project_tab = ProjectTab::Overview;
                                 cx.notify();
                             });
                         }
@@ -1481,6 +1813,17 @@ impl Render for BeepWorkspace {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.select_session(machine_id, session_id, cx);
                             });
+                        }
+                    })),
+                    on_open_forge_url: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |url, _, cx| {
+                            if let Err(err) = open_external_url(&url) {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.last_error = Some(format!("{err}"));
+                                    cx.notify();
+                                });
+                            }
                         }
                     })),
                 })
@@ -1609,6 +1952,16 @@ impl Render for BeepWorkspace {
                 state: &self.settings,
                 palette: &palette,
                 handlers: SettingsHandlers {
+                    on_select_section: Rc::new({
+                        let workspace = workspace.clone();
+                        move |section, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.settings_section = section;
+                                this.settings.active_section = section;
+                                cx.notify();
+                            });
+                        }
+                    }),
                     on_set_dark_theme: Rc::new({
                         let workspace = workspace.clone();
                         move |dark, _, cx| {
@@ -1634,6 +1987,42 @@ impl Render for BeepWorkspace {
                             });
                         }
                     }),
+                    on_toggle_window_restoration: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |enabled, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.settings.window_restoration = enabled;
+                                cx.notify();
+                            });
+                        }
+                    })),
+                    on_toggle_zdr_only: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |enabled, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.settings.openrouter_zdr_only = enabled;
+                                cx.notify();
+                            });
+                        }
+                    })),
+                    on_toggle_skills_sync: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |enabled, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.settings.skills_sync_enabled = enabled;
+                                cx.notify();
+                            });
+                        }
+                    })),
+                    on_toggle_push_to_talk: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |enabled, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.settings.push_to_talk = enabled;
+                                cx.notify();
+                            });
+                        }
+                    })),
                     on_open_data_folder: Some(Rc::new({
                         let workspace = workspace.clone();
                         move |folder, _, cx| {
@@ -1645,20 +2034,61 @@ impl Render for BeepWorkspace {
                             }
                         }
                     })),
+                    on_open_instructions_path: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |path, _, cx| {
+                            let target = if path.exists() {
+                                path
+                            } else {
+                                path.parent().map(Path::to_path_buf).unwrap_or(path)
+                            };
+                            if let Err(err) = open_external(&target.to_string_lossy()) {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.last_error = Some(format!("{err}"));
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    })),
                 },
             }),
         };
 
-        let mut panes = div()
-            .size_full()
-            .flex()
-            .flex_row()
-            .overflow_hidden()
-            .child(sidebar)
-            .child(center_pane);
+        let mut panes = div().size_full().flex().flex_row().overflow_hidden();
+
+        if self.sidebar_collapsed {
+            if cfg!(target_os = "macos") {
+                panes = panes.child(render_macos_collapsed_sidebar_shell(
+                    center_pane,
+                    &palette,
+                    cx,
+                ));
+            } else {
+                panes = panes
+                    .child(render_collapsed_sidebar_rail(&palette, cx))
+                    .child(center_pane);
+            }
+        } else {
+            let sidebar = render_sidebar(SidebarProps {
+                active_screen: self.screen,
+                projects: &projects,
+                sessions: &sessions,
+                machines: &machines,
+                banner: &banner,
+                terminals_count: terminals.len(),
+                attention_count: Some(attention_count),
+                selected_project: selected_project_for_sidebar,
+                selected_machine: self.selected_machine_id.as_deref(),
+                collapsed_groups: &self.collapsed_groups,
+                palette: &palette,
+                handlers: sidebar_handlers,
+            });
+            panes = panes.child(sidebar).child(center_pane);
+        }
 
         match self.right_dock {
             RightDockMode::Closed => {}
+            RightDockMode::Terminal if self.screen == MainScreen::Terminals => {}
             RightDockMode::Diff => {
                 let shown_diff = self.custom_diff.as_ref().or(open_diff.as_ref());
                 panes = panes.child(
@@ -1975,9 +2405,156 @@ fn project_cwd(controller: &ControllerHandle, project_id: Option<&str>) -> Optio
         .and_then(|p| p.local_path)
 }
 
+fn populate_default_collapsed_groups(
+    projects: &[ProjectSummary],
+    collapsed_groups: &mut HashSet<String>,
+    seen_groups: &mut HashSet<String>,
+) {
+    let (_, unpinned) = split_pinned_projects(projects);
+    for node in group_project_refs_tree(&unpinned) {
+        if let ProjectTreeNode::Group(group) = node
+            && seen_groups.insert(group.key.clone())
+            && group.total_active_count == 0
+        {
+            collapsed_groups.insert(group.key);
+        }
+    }
+}
+
+fn compute_attention_count(sessions: &[SessionRow], forge_notices: &[ForgeNotice]) -> usize {
+    let mut covered_sessions: HashSet<(&str, &str)> = HashSet::new();
+    let mut total = 0usize;
+
+    for notice in forge_notices {
+        if !notice.needs_you {
+            continue;
+        }
+        if let (Some(m), Some(s)) = (notice.machine_id.as_deref(), notice.session_id.as_deref()) {
+            covered_sessions.insert((m, s));
+        }
+        total += 1;
+    }
+
+    for row in sessions {
+        if !matches!(row.status, RowStatus::NeedsYou | RowStatus::Failed) {
+            continue;
+        }
+        if !covered_sessions.contains(&(row.machine_id.as_str(), row.id.as_str())) {
+            total += 1;
+        }
+    }
+
+    total
+}
+
+fn format_local_node_status(banner: &MeshBanner) -> String {
+    match banner {
+        MeshBanner::Opening => "Embedded desktop node · connecting".to_owned(),
+        MeshBanner::Ready { .. } => "Embedded desktop node · online".to_owned(),
+        MeshBanner::Unpaired => "Embedded desktop node · unpaired".to_owned(),
+        MeshBanner::Failed(_) => "Embedded desktop node · offline".to_owned(),
+    }
+}
+
+fn apply_voice_to_settings(settings: &mut SettingsState, voice: &VoiceState) {
+    if !voice.model_label.trim().is_empty() {
+        settings.voice_model_label = voice.model_label.clone();
+    }
+    settings.voice_model_ready = !matches!(
+        voice.status,
+        VoiceStatus::Unavailable(_) | VoiceStatus::Error(_)
+    );
+}
+
+fn render_sidebar_reopen_button(
+    palette: &BeepPalette,
+    cx: &mut Context<BeepWorkspace>,
+) -> AnyElement {
+    let palette = *palette;
+    div()
+        .id("sidebar-expand-btn")
+        .w(px(26.0))
+        .h(px(26.0))
+        .flex_shrink_0()
+        .rounded(px(RADIUS_XS))
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.bg_hover))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.toggle_sidebar(cx);
+        }))
+        .child(icons::sidebar_toggle(palette.muted))
+        .into_any_element()
+}
+
+fn render_collapsed_sidebar_rail(
+    palette: &BeepPalette,
+    cx: &mut Context<BeepWorkspace>,
+) -> AnyElement {
+    let palette = *palette;
+    let expand_btn = render_sidebar_reopen_button(&palette, cx);
+
+    div()
+        .id("beep-sidebar-collapsed-rail")
+        .w(px(COLLAPSED_SIDEBAR_RAIL_PX))
+        .flex_shrink_0()
+        .h_full()
+        .pt(px(8.0))
+        .pb(px(8.0))
+        .bg(palette.bg_sidebar)
+        .border_r_1()
+        .border_color(palette.border)
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(expand_btn)
+        .into_any_element()
+}
+
+fn render_macos_collapsed_sidebar_shell(
+    center_pane: AnyElement,
+    palette: &BeepPalette,
+    cx: &mut Context<BeepWorkspace>,
+) -> AnyElement {
+    let palette = *palette;
+    let expand_btn = render_sidebar_reopen_button(&palette, cx);
+
+    let top_strip = div()
+        .id("beep-macos-collapsed-titlebar")
+        .h(px(MACOS_TITLEBAR_SPACER_PX))
+        .flex_shrink_0()
+        .w_full()
+        .pl(px(78.0))
+        .pr(px(12.0))
+        .bg(palette.sheet)
+        .window_control_area(WindowControlArea::Drag)
+        .flex()
+        .items_center()
+        .child(expand_btn);
+
+    div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .child(top_strip)
+        .child(div().flex_1().min_h_0().w_full().flex().child(center_pane))
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MainScreen, RightDockMode, strip_artifact_anchor};
+    use std::collections::HashSet;
+
+    use beep_app::{ForgeNotice, ForgeNoticeKind, ProjectSummary, RowStatus, SessionRow};
+
+    use super::{
+        MainScreen, RightDockMode, compute_attention_count, populate_default_collapsed_groups,
+        strip_artifact_anchor,
+    };
 
     #[test]
     fn strips_line_and_fragment_anchors_from_file_links() {
@@ -1997,5 +2574,99 @@ mod tests {
         assert!(!RightDockMode::Devices.is_preview());
         assert!(RightDockMode::PdfPreview.is_preview());
         assert!(RightDockMode::FilePreview.is_preview());
+    }
+
+    #[test]
+    fn folds_idle_groups_by_default_and_deduplicates_attention_count() {
+        let projects = vec![
+            ProjectSummary {
+                id: "p1".into(),
+                name: "active-org/api".into(),
+                local_path: None,
+                group: None,
+                active_count: 1,
+                needs_you_count: 1,
+                pinned: false,
+                color_index: 0,
+                machine_count: 1,
+            },
+            ProjectSummary {
+                id: "p2".into(),
+                name: "idle-org/docs".into(),
+                local_path: None,
+                group: None,
+                active_count: 0,
+                needs_you_count: 0,
+                pinned: false,
+                color_index: 1,
+                machine_count: 1,
+            },
+        ];
+
+        let mut collapsed = HashSet::new();
+        let mut seen = HashSet::new();
+        populate_default_collapsed_groups(&projects, &mut collapsed, &mut seen);
+        assert!(!collapsed.contains("active-org"));
+        assert!(collapsed.contains("idle-org"));
+
+        // User expands `idle-org`; subsequent project refresh preserves user choice.
+        collapsed.remove("idle-org");
+        populate_default_collapsed_groups(&projects, &mut collapsed, &mut seen);
+        assert!(!collapsed.contains("idle-org"));
+
+        let sessions = vec![SessionRow {
+            id: "s1".into(),
+            machine_id: "m1".into(),
+            machine_name: "build-box".into(),
+            project_id: Some("p1".into()),
+            project_name: Some("active-org/api".into()),
+            parent_id: None,
+            title: "Approval needed".into(),
+            agent: "claude".into(),
+            model: None,
+            status: RowStatus::NeedsYou,
+            doing: None,
+            updated_label: "now".into(),
+            updated_ms: 100,
+            changed_files: 0,
+            cwd: None,
+            branch: None,
+            last_message_preview: None,
+            last_command: None,
+            is_running: false,
+        }];
+        let notices = vec![
+            ForgeNotice {
+                id: "n-approval".into(),
+                kind: ForgeNoticeKind::Approval,
+                title: "Approval needed".into(),
+                project_name: "active-org/api".into(),
+                project_color_index: 0,
+                subtitle: "build-box".into(),
+                action_label: "Review".into(),
+                secondary_action: None,
+                url: None,
+                needs_you: true,
+                machine_id: Some("m1".into()),
+                session_id: Some("s1".into()),
+                updated_ms: 100,
+            },
+            ForgeNotice {
+                id: "n-pr".into(),
+                kind: ForgeNoticeKind::PullRequest,
+                title: "Review requested".into(),
+                project_name: "active-org/api".into(),
+                project_color_index: 0,
+                subtitle: "#42".into(),
+                action_label: "Open PR".into(),
+                secondary_action: None,
+                url: Some("https://example.invalid/pr/42".into()),
+                needs_you: true,
+                machine_id: None,
+                session_id: None,
+                updated_ms: 90,
+            },
+        ];
+        assert_eq!(compute_attention_count(&sessions, &notices), 2);
     }
 }

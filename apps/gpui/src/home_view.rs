@@ -1,24 +1,3941 @@
-//! Calm Home B overview screen: two-column layout with `Needs you` cards on the left
-//! and `1px` hairline-separated `Working` and `Unread finished` rows on the right.
+//! Native GPUI port of the original Beep Home screen:
+//! - Top header bar (`42px`, draggable) with date, live `UsageSnapshot` pills, and bell badge
+//! - Machine health strip (`34px`) across paired nodes
+//! - Sub-navigation tabs (`BOARD`, `PRS AND ISSUES`, `MACHINES`) with `Review | Lanes` switch
+//! - `BOARD` `Review` mode: `NEEDS YOU` queue, `{idx+1} OF {total}` inline Quick Review deck with
+//!   `gpui_kit::component::input::Input` reply field, `RUNNING` cards, and collapsible time-bucketed
+//!   `IDLE` rows (`LAST HOUR`, `YESTERDAY`, `LAST WEEK`, `OLDER`)
+//! - `BOARD` `Lanes` mode: horizontal project columns (`300px`)
+//! - `PRS AND ISSUES` filterable forge notice list and `MACHINES` grid with phone pairing QR slot.
 
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use beep_app::{RowStatus, SessionRow};
+use beep_app::RowStatus;
+use beep_app::state::{
+    AppSnapshot, ForgeNotice, ForgeNoticeKind, MachineSummary, MeshBanner, ProjectSummary,
+    SessionRow, UsagePill, UsageSnapshot, UsageTone, deterministic_color_index,
+};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, RenderImage, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, WindowControlArea, div, img, px, rgb,
 };
 
-use crate::status::render_status_indicator;
-use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
-/// Fixed height of the Home top page header.
-pub const HOME_HEADER_HEIGHT_PX: f32 = 40.0;
+/// Height of the top Home window header bar (`42px`).
+pub const HOME_TOP_HEADER_HEIGHT_PX: f32 = 42.0;
 
-/// Maximum width of the centered two-column Home B overview.
+/// Legacy alias kept so existing workspace callers compile without changes.
+pub const HOME_HEADER_HEIGHT_PX: f32 = HOME_TOP_HEADER_HEIGHT_PX;
+
+/// Height of the horizontal machine health strip (`34px`).
+pub const HOME_MACHINE_STRIP_HEIGHT_PX: f32 = 34.0;
+
+/// Height of the sub-navigation tab bar (`38px`).
+pub const HOME_TAB_BAR_HEIGHT_PX: f32 = 38.0;
+
+/// Fixed width of the left column (`Quick Review` + `RUNNING`) in `BOARD -> Review` mode (`370px`).
+pub const HOME_REVIEW_LEFT_WIDTH_PX: f32 = 370.0;
+
+/// Aligned width of the project swatch + project name column in `IDLE` rows (`160px`).
+pub const HOME_IDLE_PROJECT_COL_WIDTH_PX: f32 = 160.0;
+
+/// Fixed width of each project column in `BOARD -> Lanes` mode (`300px`).
+pub const HOME_LANE_WIDTH_PX: f32 = 300.0;
+
+/// Side length of the phone pairing QR frame on the `MACHINES` tab (`148px`).
+pub const HOME_PAIRING_QR_SLOT_PX: f32 = 148.0;
+
+/// Maximum width constant preserved for legacy callers.
 pub const HOME_MAX_WIDTH_PX: f32 = 1080.0;
+
+const LINEAR_INDIGO_HEX: u32 = 0x5E6AD2;
+const MACHINE_STRIP_DARK_HEX: u32 = 0x151617;
+
+const SWATCH_HEX: [u32; 8] = [
+    0x4CB782, // 0: emerald
+    0xEB5757, // 1: coral
+    0xF2C94C, // 2: amber
+    0x5E6AD2, // 3: indigo
+    0x56CCF2, // 4: cyan
+    0xBB6BD9, // 5: violet
+    0xF2994A, // 6: orange
+    0x38B2AC, // 7: teal
+];
+
+const ONE_HOUR_MS: i64 = 3_600_000;
+const FORTY_EIGHT_HOURS_MS: i64 = 48 * ONE_HOUR_MS;
+const ONE_WEEK_MS: i64 = 7 * 24 * ONE_HOUR_MS;
+
+/// Deterministic 8-slot Beep swatch color for projects and machines.
+pub fn home_swatch_color(index: u8) -> Hsla {
+    Hsla::from(rgb(SWATCH_HEX[(index as usize) % SWATCH_HEX.len()]))
+}
+
+/// Linear indigo (`#5e6ad2`) accent used for primary `Send` actions and active selection bars.
+pub fn linear_indigo() -> Hsla {
+    Hsla::from(rgb(LINEAR_INDIGO_HEX))
+}
+
+/// Sub-navigation tabs on the Home screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum HomeTab {
+    #[default]
+    Board,
+    PrsAndIssues,
+    Machines,
+}
+
+impl HomeTab {
+    /// Uppercase mono label rendered in the `38px` sub-navigation bar.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Board => "BOARD",
+            Self::PrsAndIssues => "PRS AND ISSUES",
+            Self::Machines => "MACHINES",
+        }
+    }
+}
+
+/// Layout mode for the `BOARD` tab (`Review` deck + idle log vs horizontal project `Lanes`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BoardLayout {
+    #[default]
+    Review,
+    Lanes,
+}
+
+impl BoardLayout {
+    /// Segment label rendered in the right-hand `BOARD` layout switch.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Review => "Review",
+            Self::Lanes => "Lanes",
+        }
+    }
+}
+
+/// Chronological sort direction for the `IDLE` session list and Quick Review deck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum IdleOrder {
+    #[default]
+    Latest,
+    Oldest,
+}
+
+impl IdleOrder {
+    /// Segment label rendered in the `IDLE` header bar.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Latest => "Latest",
+            Self::Oldest => "Oldest",
+        }
+    }
+}
+
+/// Collapsible time stretch grouping idle sessions in `BOARD -> Review` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TimeBucket {
+    LastHour,
+    Yesterday,
+    LastWeek,
+    Older,
+}
+
+impl TimeBucket {
+    /// Ordered from most recent to oldest.
+    pub const ALL: [Self; 4] = [Self::LastHour, Self::Yesterday, Self::LastWeek, Self::Older];
+
+    /// Ordered from oldest to most recent (used when `IdleOrder::Oldest` is active).
+    pub const ALL_OLDEST: [Self; 4] =
+        [Self::Older, Self::LastWeek, Self::Yesterday, Self::LastHour];
+
+    /// Uppercase micro-mono section title.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LastHour => "LAST HOUR",
+            Self::Yesterday => "YESTERDAY",
+            Self::LastWeek => "LAST WEEK",
+            Self::Older => "OLDER",
+        }
+    }
+
+    /// Default expansion state before user overrides (`LAST HOUR` and `YESTERDAY` start open;
+    /// `LAST WEEK` and `OLDER` start folded unless they hold the active review session).
+    pub const fn default_expanded(self) -> bool {
+        matches!(self, Self::LastHour | Self::Yesterday)
+    }
+
+    /// Classifies an idle session timestamp (`updated_ms`) relative to `now_ms`.
+    pub fn classify(updated_ms: i64, now_ms: i64) -> Self {
+        classify_time_bucket(updated_ms, now_ms)
+    }
+}
+
+/// Filter options for the `PRS AND ISSUES` tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum NoticeFilter {
+    #[default]
+    All,
+    NeedsYou,
+    PullRequests,
+    Issues,
+}
+
+impl NoticeFilter {
+    pub const ALL: [Self; 4] = [Self::All, Self::NeedsYou, Self::PullRequests, Self::Issues];
+
+    /// Filter pill label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::NeedsYou => "Needs you",
+            Self::PullRequests => "PRs",
+            Self::Issues => "Issues",
+        }
+    }
+}
+
+/// Events emitted by [`HomeView`] to the parent workspace controller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HomeViewEvent {
+    OpenSession {
+        machine_id: String,
+        session_id: String,
+    },
+    OpenMachine(String),
+    OpenProject {
+        project_id: String,
+    },
+    NewSession {
+        project_id: Option<String>,
+    },
+    NoticeAction {
+        notice_id: String,
+        url: Option<String>,
+        machine_id: Option<String>,
+        session_id: Option<String>,
+    },
+    QuickReply {
+        machine_id: String,
+        session_id: String,
+        text: String,
+    },
+    RequestPairing,
+}
+
+/// Domain snapshot pushed into [`HomeView::sync_data`].
+#[derive(Clone, Default)]
+pub struct HomeViewData {
+    pub banner: MeshBanner,
+    pub machines: Vec<MachineSummary>,
+    pub projects: Vec<ProjectSummary>,
+    pub sessions: Vec<SessionRow>,
+    pub usage: UsageSnapshot,
+    pub forge_notices: Vec<ForgeNotice>,
+    pub pairing_qr: Option<Arc<RenderImage>>,
+    pub pairing_ticket: Option<String>,
+}
+
+impl HomeViewData {
+    /// Builds [`HomeViewData`] directly from an [`AppSnapshot`] and optional pairing state.
+    pub fn from_snapshot(
+        snapshot: &AppSnapshot,
+        pairing_qr: Option<Arc<RenderImage>>,
+        pairing_ticket: Option<String>,
+    ) -> Self {
+        Self {
+            banner: snapshot.banner.clone(),
+            machines: snapshot.machines.clone(),
+            projects: snapshot.projects.clone(),
+            sessions: snapshot.sessions.clone(),
+            usage: snapshot.usage.clone(),
+            forge_notices: snapshot.forge_notices.clone(),
+            pairing_qr,
+            pairing_ticket,
+        }
+    }
+}
+
+/// Classifies `updated_ms` relative to `now_ms` into one of the four Home idle [`TimeBucket`]s.
+pub fn classify_time_bucket(updated_ms: i64, now_ms: i64) -> TimeBucket {
+    if updated_ms <= 0 {
+        return TimeBucket::Older;
+    }
+    let elapsed = (now_ms - updated_ms).max(0);
+    if elapsed < ONE_HOUR_MS {
+        TimeBucket::LastHour
+    } else if elapsed < FORTY_EIGHT_HOURS_MS {
+        TimeBucket::Yesterday
+    } else if elapsed < ONE_WEEK_MS {
+        TimeBucket::LastWeek
+    } else {
+        TimeBucket::Older
+    }
+}
+
+/// Sorts idle sessions chronologically according to `order` (`Latest` newest-first,
+/// `Oldest` oldest-first) with deterministic tie-breaking.
+pub fn sort_idle_sessions<'a>(
+    sessions: &[&'a SessionRow],
+    order: IdleOrder,
+) -> Vec<&'a SessionRow> {
+    let mut out = sessions.to_vec();
+    out.sort_by(|a, b| match order {
+        IdleOrder::Latest => b
+            .updated_ms
+            .cmp(&a.updated_ms)
+            .then_with(|| a.machine_id.cmp(&b.machine_id))
+            .then_with(|| a.id.cmp(&b.id)),
+        IdleOrder::Oldest => a
+            .updated_ms
+            .cmp(&b.updated_ms)
+            .then_with(|| a.machine_id.cmp(&b.machine_id))
+            .then_with(|| a.id.cmp(&b.id)),
+    });
+    out
+}
+
+/// Groups already-filtered idle sessions into non-empty `(TimeBucket, Vec<&SessionRow>)` sections,
+/// ordered to match `order`.
+pub fn group_idle_by_bucket<'a>(
+    sessions: &[&'a SessionRow],
+    order: IdleOrder,
+    now_ms: i64,
+) -> Vec<(TimeBucket, Vec<&'a SessionRow>)> {
+    let sorted = sort_idle_sessions(sessions, order);
+    let bucket_order = match order {
+        IdleOrder::Latest => TimeBucket::ALL,
+        IdleOrder::Oldest => TimeBucket::ALL_OLDEST,
+    };
+
+    let mut groups = Vec::with_capacity(bucket_order.len());
+    for bucket in bucket_order {
+        let rows: Vec<&'a SessionRow> = sorted
+            .iter()
+            .copied()
+            .filter(|s| classify_time_bucket(s.updated_ms, now_ms) == bucket)
+            .collect();
+        if !rows.is_empty() {
+            groups.push((bucket, rows));
+        }
+    }
+    groups
+}
+
+/// Wraps `current` forward or backward by `delta` across `0..total` for Quick Review `Back`/`Next`.
+pub fn step_review_index(current: usize, total: usize, delta: isize) -> usize {
+    if total == 0 {
+        return 0;
+    }
+    let clamped = clamp_review_index(current, total) as isize;
+    (clamped + delta).rem_euclid(total as isize) as usize
+}
+
+/// Clamps `index` into `0..total.saturating_sub(1)` when the filtered idle list shrinks.
+pub fn clamp_review_index(index: usize, total: usize) -> usize {
+    if total == 0 { 0 } else { index.min(total - 1) }
+}
+
+/// Counts open Pull Requests and Issues in `notices` (excluding `Approval` items) for the
+/// `PRS AND ISSUES {total}` tab badge.
+pub fn pr_and_issue_count(notices: &[ForgeNotice]) -> usize {
+    notices
+        .iter()
+        .filter(|n| {
+            matches!(
+                n.kind,
+                ForgeNoticeKind::PullRequest | ForgeNoticeKind::Issue
+            )
+        })
+        .count()
+}
+
+/// Filters `notices` according to the active [`NoticeFilter`] on the `PRS AND ISSUES` tab.
+pub fn filter_forge_notices(notices: &[ForgeNotice], filter: NoticeFilter) -> Vec<&ForgeNotice> {
+    notices
+        .iter()
+        .filter(|n| match filter {
+            NoticeFilter::All => true,
+            NoticeFilter::NeedsYou => n.needs_you,
+            NoticeFilter::PullRequests => n.kind == ForgeNoticeKind::PullRequest,
+            NoticeFilter::Issues => n.kind == ForgeNoticeKind::Issue,
+        })
+        .collect()
+}
+
+/// Formats compact byte capacities (`54 GB`, `6.5 GB`, `1.1 TB`, `512 MB`).
+pub fn format_disk_bytes(bytes: u64) -> String {
+    const KB: f64 = 1_000.0;
+    const MB: f64 = 1_000_000.0;
+    const GB: f64 = 1_000_000_000.0;
+    const TB: f64 = 1_000_000_000_000.0;
+
+    let b = bytes as f64;
+    if b >= TB {
+        let tb = b / TB;
+        if tb >= 10.0 {
+            format!("{:.0} TB", tb.round())
+        } else {
+            format!("{tb:.1} TB")
+        }
+    } else if b >= GB {
+        let gb = b / GB;
+        if gb >= 10.0 {
+            format!("{:.0} GB", gb.round())
+        } else {
+            format!("{gb:.1} GB")
+        }
+    } else if b >= MB {
+        format!("{:.0} MB", (b / MB).round())
+    } else if b >= KB {
+        format!("{:.0} KB", (b / KB).round())
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Formats the mono status summary shown beside a machine name in the `34px` health strip.
+pub fn format_machine_strip_stats(machine: &MachineSummary) -> String {
+    if !machine.online {
+        return "offline".to_owned();
+    }
+
+    let activity = match machine.running_sessions {
+        0 => "idle".to_owned(),
+        1 => "1 agent".to_owned(),
+        n => format!("{n} agents"),
+    };
+
+    match machine.free_disk_bytes {
+        Some(free) => format!("{activity} · {} free", format_disk_bytes(free)),
+        None => activity,
+    }
+}
+
+/// Formats compact relative elapsed times (`now`, `2m ago`, `15h ago`, `1d ago`, `3w ago`).
+pub fn format_relative_time(updated_ms: i64, now_ms: i64) -> String {
+    if updated_ms <= 0 {
+        return "now".to_owned();
+    }
+    let secs = ((now_ms - updated_ms).max(0)) / 1_000;
+    if secs < 60 {
+        "now".to_owned()
+    } else if secs < 3_600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h ago", secs / 3_600)
+    } else if secs < 14 * 86_400 {
+        format!("{}d ago", secs / 86_400)
+    } else {
+        format!("{}w ago", secs / (7 * 86_400))
+    }
+}
+
+/// Formats a Unix epoch second timestamp as `"Weekday, Month Day"` (e.g. `"Wednesday, December 16"`)
+/// using Howard Hinnant's civil calendar algorithm with zero external dependencies.
+pub fn format_unix_date(unix_secs: i64) -> String {
+    const WEEKDAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+
+    let days = unix_secs.div_euclid(86_400);
+    let weekday_idx = (days + 4).rem_euclid(7) as usize;
+    let (_, month, day) = civil_from_days(days);
+    let month_name = MONTHS[(month.saturating_sub(1) as usize).min(11)];
+
+    format!("{}, {month_name} {day}", WEEKDAYS[weekday_idx])
+}
+
+/// Formats today's date from [`SystemTime::now`] as `"Weekday, Month Day"`.
+pub fn format_today_date() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    format_unix_date(secs)
+}
+
+fn civil_from_days(days_since_unix_epoch: i64) -> (i32, u32, u32) {
+    let z = days_since_unix_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    (year as i32, m, d)
+}
+
+fn current_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// True when a session belongs in the `RUNNING` section (`is_running` or `RowStatus::Working`).
+pub fn is_session_running(row: &SessionRow) -> bool {
+    row.is_running || row.status == RowStatus::Working
+}
+
+/// True when a session belongs in the `IDLE` list and Quick Review deck (finished/idle sessions
+/// that are not actively running and not waiting in the `NEEDS YOU` approval queue).
+pub fn is_session_reviewable_idle(row: &SessionRow) -> bool {
+    !is_session_running(row) && row.status != RowStatus::NeedsYou
+}
+
+fn friendly_agent_name(agent: &str) -> String {
+    match agent.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" => "Claude".to_owned(),
+        "codex" => "Codex".to_owned(),
+        "agy" | "antigravity" => "Antigravity".to_owned(),
+        "gemini" => "Gemini".to_owned(),
+        "hermes" => "Hermes".to_owned(),
+        "pi" => "Pi".to_owned(),
+        "flsh" => "Flsh".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        "" => "agent".to_owned(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                None => "agent".to_owned(),
+            }
+        }
+    }
+}
+
+fn resolve_project_color(project_name: Option<&str>, projects: &[ProjectSummary]) -> u8 {
+    let Some(name) = project_name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return 0;
+    };
+    projects
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(name))
+        .map_or_else(|| deterministic_color_index(name), |p| p.color_index)
+}
+
+fn session_time_label(row: &SessionRow, now_ms: i64) -> String {
+    if row.updated_ms > 0 {
+        format_relative_time(row.updated_ms, now_ms)
+    } else if !row.updated_label.trim().is_empty() {
+        row.updated_label.clone()
+    } else {
+        "now".to_owned()
+    }
+}
+
+#[derive(Clone)]
+struct NeedsYouItem {
+    id: String,
+    kind: ForgeNoticeKind,
+    title: String,
+    project_name: String,
+    project_color_index: u8,
+    subtitle: String,
+    action_label: String,
+    url: Option<String>,
+    machine_id: Option<String>,
+    session_id: Option<String>,
+}
+
+/// Self-contained stateful GPUI entity rendering the complete Beep Home screen.
+pub struct HomeView {
+    banner: MeshBanner,
+    machines: Vec<MachineSummary>,
+    projects: Vec<ProjectSummary>,
+    sessions: Vec<SessionRow>,
+    usage: UsageSnapshot,
+    forge_notices: Vec<ForgeNotice>,
+    pairing_qr: Option<Arc<RenderImage>>,
+    pairing_ticket: Option<String>,
+    tab: HomeTab,
+    board_layout: BoardLayout,
+    idle_order: IdleOrder,
+    project_filter: Option<String>,
+    notice_filter: NoticeFilter,
+    bucket_overrides: HashMap<TimeBucket, bool>,
+    selected_review_key: Option<(String, String)>,
+    review_index: usize,
+    review_closed: bool,
+    reply_input: Entity<InputState>,
+    reply_placeholder: SharedString,
+    focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<HomeViewEvent> for HomeView {}
+
+impl Focusable for HomeView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl HomeView {
+    /// Creates a new stateful [`HomeView`] with its inline Quick Review reply input wired up.
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let initial_placeholder = SharedString::from("Reply to agent...");
+        let placeholder_for_init = initial_placeholder.clone();
+        let reply_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for_init));
+
+        let reply_sub = cx.subscribe_in(
+            &reply_input,
+            window,
+            |this, _state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    cx.notify();
+                }
+                InputEvent::PressEnter { shift, .. } => {
+                    if !shift {
+                        this.submit_quick_reply(window, cx);
+                    }
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
+
+        Self {
+            banner: MeshBanner::default(),
+            machines: Vec::new(),
+            projects: Vec::new(),
+            sessions: Vec::new(),
+            usage: UsageSnapshot::default(),
+            forge_notices: Vec::new(),
+            pairing_qr: None,
+            pairing_ticket: None,
+            tab: HomeTab::Board,
+            board_layout: BoardLayout::Review,
+            idle_order: IdleOrder::Latest,
+            project_filter: None,
+            notice_filter: NoticeFilter::All,
+            bucket_overrides: HashMap::new(),
+            selected_review_key: None,
+            review_index: 0,
+            review_closed: false,
+            reply_input,
+            reply_placeholder: initial_placeholder,
+            focus_handle: cx.focus_handle(),
+            _subscriptions: vec![reply_sub],
+        }
+    }
+
+    /// Synchronizes domain state into [`HomeView`], calling `cx.notify()` strictly when values change.
+    pub fn sync_data(&mut self, data: HomeViewData, cx: &mut Context<Self>) {
+        let qr_changed = match (&self.pairing_qr, &data.pairing_qr) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+
+        let changed = qr_changed
+            || self.banner != data.banner
+            || self.machines != data.machines
+            || self.projects != data.projects
+            || self.sessions != data.sessions
+            || self.usage != data.usage
+            || self.forge_notices != data.forge_notices
+            || self.pairing_ticket != data.pairing_ticket;
+
+        if !changed {
+            return;
+        }
+
+        self.banner = data.banner;
+        self.machines = data.machines;
+        self.projects = data.projects;
+        self.sessions = data.sessions;
+        self.usage = data.usage;
+        self.forge_notices = data.forge_notices;
+        self.pairing_qr = data.pairing_qr;
+        self.pairing_ticket = data.pairing_ticket;
+
+        if let Some(ref active_project) = self.project_filter {
+            let still_exists = self
+                .available_project_names()
+                .iter()
+                .any(|p| p == active_project);
+            if !still_exists {
+                self.project_filter = None;
+            }
+        }
+
+        self.reconcile_review_selection();
+        cx.notify();
+    }
+
+    /// Convenience wrapper around [`Self::sync_data`] accepting an [`AppSnapshot`].
+    pub fn sync_snapshot(
+        &mut self,
+        snapshot: &AppSnapshot,
+        pairing_qr: Option<Arc<RenderImage>>,
+        pairing_ticket: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_data(
+            HomeViewData::from_snapshot(snapshot, pairing_qr, pairing_ticket),
+            cx,
+        );
+    }
+
+    /// Updates only the phone pairing QR image and ticket string.
+    pub fn set_pairing(
+        &mut self,
+        pairing_qr: Option<Arc<RenderImage>>,
+        pairing_ticket: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let qr_changed = match (&self.pairing_qr, &pairing_qr) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+        if !qr_changed && self.pairing_ticket == pairing_ticket {
+            return;
+        }
+        self.pairing_qr = pairing_qr;
+        self.pairing_ticket = pairing_ticket;
+        cx.notify();
+    }
+
+    /// Currently active sub-navigation tab.
+    pub const fn active_tab(&self) -> HomeTab {
+        self.tab
+    }
+
+    /// Switches to `tab`.
+    pub fn set_tab(&mut self, tab: HomeTab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tab = tab;
+            cx.notify();
+        }
+    }
+
+    /// Currently active `BOARD` layout (`Review` or `Lanes`).
+    pub const fn board_layout(&self) -> BoardLayout {
+        self.board_layout
+    }
+
+    /// Switches `BOARD` layout (`Review` or `Lanes`).
+    pub fn set_board_layout(&mut self, layout: BoardLayout, cx: &mut Context<Self>) {
+        if self.board_layout != layout {
+            self.board_layout = layout;
+            cx.notify();
+        }
+    }
+
+    /// Current idle sort order (`Latest` or `Oldest`).
+    pub const fn idle_order(&self) -> IdleOrder {
+        self.idle_order
+    }
+
+    /// Switches `IDLE` chronological ordering (`Latest` vs `Oldest`).
+    pub fn set_idle_order(&mut self, order: IdleOrder, cx: &mut Context<Self>) {
+        if self.idle_order != order {
+            self.idle_order = order;
+            self.reconcile_review_selection();
+            cx.notify();
+        }
+    }
+
+    /// Cycles the `IDLE` project filter button across `All projects` and active project names.
+    pub fn cycle_project_filter(&mut self, cx: &mut Context<Self>) {
+        let names = self.available_project_names();
+        if names.is_empty() {
+            self.project_filter = None;
+            cx.notify();
+            return;
+        }
+
+        self.project_filter = match self.project_filter.as_deref() {
+            None => Some(names[0].clone()),
+            Some(current) => match names.iter().position(|n| n == current) {
+                Some(idx) if idx + 1 < names.len() => Some(names[idx + 1].clone()),
+                _ => None,
+            },
+        };
+        self.review_index = 0;
+        self.selected_review_key = None;
+        self.reconcile_review_selection();
+        cx.notify();
+    }
+
+    /// Toggles expand/collapse state for a [`TimeBucket`] header in the `IDLE` list.
+    pub fn toggle_bucket(
+        &mut self,
+        bucket: TimeBucket,
+        active_bucket: Option<TimeBucket>,
+        cx: &mut Context<Self>,
+    ) {
+        let currently_open = self.is_bucket_expanded(bucket, active_bucket);
+        self.bucket_overrides.insert(bucket, !currently_open);
+        cx.notify();
+    }
+
+    /// Steps the inline Quick Review deck forward (`1`) or backward (`-1`) with wrap-around,
+    /// automatically unfolding the destination session's time bucket.
+    pub fn step_review(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let (next_idx, machine_id, session_id, bucket) = {
+            let idle = self.filtered_sorted_idle_sessions();
+            if idle.is_empty() {
+                return;
+            }
+            let current = self.resolved_review_index(&idle);
+            let next_idx = step_review_index(current, idle.len(), delta);
+            let target = idle[next_idx];
+            let bucket = classify_time_bucket(target.updated_ms, current_epoch_ms());
+            (
+                next_idx,
+                target.machine_id.clone(),
+                target.id.clone(),
+                bucket,
+            )
+        };
+
+        self.review_closed = false;
+        self.review_index = next_idx;
+        self.selected_review_key = Some((machine_id, session_id));
+        self.bucket_overrides.insert(bucket, true);
+        cx.notify();
+    }
+
+    fn is_bucket_expanded(&self, bucket: TimeBucket, active_bucket: Option<TimeBucket>) -> bool {
+        if let Some(&explicit) = self.bucket_overrides.get(&bucket) {
+            return explicit;
+        }
+        bucket.default_expanded() || active_bucket == Some(bucket)
+    }
+
+    fn available_project_names(&self) -> Vec<String> {
+        let mut set = HashSet::new();
+        for p in &self.projects {
+            let trimmed = p.name.trim();
+            if !trimmed.is_empty() {
+                set.insert(trimmed.to_owned());
+            }
+        }
+        for s in &self.sessions {
+            if is_session_reviewable_idle(s)
+                && let Some(name) = s
+                    .project_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+            {
+                set.insert(name.to_owned());
+            }
+        }
+        let mut names: Vec<String> = set.into_iter().collect();
+        names.sort_by_key(|n| n.to_ascii_lowercase());
+        names
+    }
+
+    fn filtered_sorted_idle_sessions(&self) -> Vec<&SessionRow> {
+        let raw: Vec<&SessionRow> = self
+            .sessions
+            .iter()
+            .filter(|s| is_session_reviewable_idle(s))
+            .filter(|s| match self.project_filter.as_deref() {
+                None => true,
+                Some(filter_name) => s
+                    .project_name
+                    .as_deref()
+                    .is_some_and(|p| p.trim().eq_ignore_ascii_case(filter_name)),
+            })
+            .collect();
+        sort_idle_sessions(&raw, self.idle_order)
+    }
+
+    fn resolved_review_index(&self, idle: &[&SessionRow]) -> usize {
+        if idle.is_empty() {
+            return 0;
+        }
+        if let Some((ref m_id, ref s_id)) = self.selected_review_key
+            && let Some(pos) = idle
+                .iter()
+                .position(|s| &s.machine_id == m_id && &s.id == s_id)
+        {
+            return pos;
+        }
+        clamp_review_index(self.review_index, idle.len())
+    }
+
+    fn reconcile_review_selection(&mut self) {
+        let key_and_idx = {
+            let idle = self.filtered_sorted_idle_sessions();
+            if idle.is_empty() {
+                None
+            } else {
+                let idx = self.resolved_review_index(&idle);
+                let row = idle[idx];
+                Some((idx, row.machine_id.clone(), row.id.clone()))
+            }
+        };
+
+        match key_and_idx {
+            Some((idx, machine_id, session_id)) => {
+                self.review_index = idx;
+                self.selected_review_key = Some((machine_id, session_id));
+            }
+            None => {
+                self.review_index = 0;
+                self.selected_review_key = None;
+            }
+        }
+    }
+
+    fn collect_needs_you_items(&self) -> Vec<NeedsYouItem> {
+        let mut items = Vec::new();
+        let mut covered_sessions: HashSet<(&str, &str)> = HashSet::new();
+
+        for notice in &self.forge_notices {
+            if !notice.needs_you {
+                continue;
+            }
+            if let (Some(m), Some(s)) = (notice.machine_id.as_deref(), notice.session_id.as_deref())
+            {
+                covered_sessions.insert((m, s));
+            }
+            let action_label = format_notice_button_label(notice);
+            items.push(NeedsYouItem {
+                id: notice.id.clone(),
+                kind: notice.kind,
+                title: notice.title.clone(),
+                project_name: notice.project_name.clone(),
+                project_color_index: notice.project_color_index,
+                subtitle: notice.subtitle.clone(),
+                action_label,
+                url: notice.url.clone(),
+                machine_id: notice.machine_id.clone(),
+                session_id: notice.session_id.clone(),
+            });
+        }
+
+        for row in &self.sessions {
+            if row.status != RowStatus::NeedsYou {
+                continue;
+            }
+            if covered_sessions.contains(&(row.machine_id.as_str(), row.id.as_str())) {
+                continue;
+            }
+            let project_name = row
+                .project_name
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(row.machine_name.as_str())
+                .to_owned();
+            let color_idx = resolve_project_color(Some(&project_name), &self.projects);
+            let prompt = row
+                .doing
+                .as_deref()
+                .or(row.last_message_preview.as_deref())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Waiting for approval");
+
+            items.push(NeedsYouItem {
+                id: format!("approval:{}:{}", row.machine_id, row.id),
+                kind: ForgeNoticeKind::Approval,
+                title: row.title.clone(),
+                project_name,
+                project_color_index: color_idx,
+                subtitle: format!(
+                    "{} on {} · {prompt}",
+                    friendly_agent_name(&row.agent),
+                    row.machine_name
+                ),
+                action_label: "Allow".to_owned(),
+                url: None,
+                machine_id: Some(row.machine_id.clone()),
+                session_id: Some(row.id.clone()),
+            });
+        }
+
+        items
+    }
+
+    fn submit_quick_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.reply_input.read(cx).value().trim().to_owned();
+        if text.is_empty() || self.review_closed {
+            return;
+        }
+
+        let target = {
+            let idle = self.filtered_sorted_idle_sessions();
+            if idle.is_empty() {
+                None
+            } else {
+                let idx = self.resolved_review_index(&idle);
+                let row = idle[idx];
+                Some((row.machine_id.clone(), row.id.clone()))
+            }
+        };
+
+        let Some((machine_id, session_id)) = target else {
+            return;
+        };
+
+        self.reply_input
+            .update(cx, |state, cx| state.clean(window, cx));
+        cx.emit(HomeViewEvent::QuickReply {
+            machine_id,
+            session_id,
+            text,
+        });
+        cx.notify();
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab != HomeTab::Board || self.board_layout != BoardLayout::Review {
+            return;
+        }
+        if self
+            .reply_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return;
+        }
+        let m = event.keystroke.modifiers;
+        if m.platform || m.control || m.alt || m.shift {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "left" => self.step_review(-1, cx),
+            "right" => self.step_review(1, cx),
+            _ => {}
+        }
+    }
+
+    fn render_top_header(
+        &self,
+        needs_you_count: usize,
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let date_str = format_today_date();
+
+        let left = div()
+            .flex()
+            .items_baseline()
+            .gap(px(10.0))
+            .min_w_0()
+            .child(
+                div()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(14.0))
+                    .text_color(palette.fg)
+                    .child("Home"),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .font_family(sans_font())
+                    .text_size(px(12.0))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(date_str)),
+            );
+
+        let mut right = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
+
+        if !self.usage.pills.is_empty() {
+            let mut strip = div()
+                .id("home-usage-pill-strip")
+                .h(px(26.0))
+                .px(px(8.0))
+                .rounded(px(RADIUS_SM))
+                .bg(palette.sheet)
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .items_center()
+                .gap(px(10.0));
+
+            for (idx, pill) in self.usage.pills.iter().enumerate() {
+                if idx > 0 {
+                    strip = strip.child(
+                        div()
+                            .w(px(1.0))
+                            .h(px(12.0))
+                            .bg(palette.border)
+                            .flex_shrink_0(),
+                    );
+                }
+                strip = strip.child(render_usage_pill_item(pill, &palette));
+            }
+            right = right.child(strip);
+        } else if let Some(cost) = self.usage.today_cost_usd {
+            right = right.child(
+                div()
+                    .h(px(26.0))
+                    .px(px(9.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(palette.sheet)
+                    .border_1()
+                    .border_color(palette.border)
+                    .flex()
+                    .items_center()
+                    .font_family(mono_font())
+                    .text_size(px(11.5))
+                    .text_color(palette.fg)
+                    .child(SharedString::from(format!("${cost:.2} today"))),
+            );
+        }
+
+        let mut bell = div()
+            .id("home-header-bell")
+            .h(px(26.0))
+            .px(px(8.0))
+            .rounded(px(RADIUS_SM))
+            .bg(palette.sheet)
+            .border_1()
+            .border_color(if needs_you_count > 0 {
+                palette.needs_you.opacity(0.45)
+            } else {
+                palette.border
+            })
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.tab = HomeTab::Board;
+                cx.notify();
+            }))
+            .child(render_bell_glyph(if needs_you_count > 0 {
+                palette.needs_you
+            } else {
+                palette.muted
+            }));
+
+        if needs_you_count > 0 {
+            bell = bell.child(
+                div()
+                    .px(px(5.0))
+                    .py(px(0.5))
+                    .rounded_full()
+                    .bg(palette.needs_you)
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(10.5))
+                    .text_color(Hsla::from(rgb(0x111111)))
+                    .child(SharedString::from(needs_you_count.to_string())),
+            );
+        }
+
+        right = right.child(bell);
+
+        div()
+            .id("home-top-header")
+            .h(px(HOME_TOP_HEADER_HEIGHT_PX))
+            .flex_shrink_0()
+            .w_full()
+            .px(px(16.0))
+            .bg(palette.frame)
+            .border_b_1()
+            .border_color(palette.border)
+            .window_control_area(WindowControlArea::Drag)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(left)
+            .child(right)
+            .into_any_element()
+    }
+
+    fn render_machine_strip(&self, palette: &BeepPalette, cx: &Context<Self>) -> AnyElement {
+        let palette = *palette;
+        let strip_bg = if palette.dark {
+            Hsla::from(rgb(MACHINE_STRIP_DARK_HEX))
+        } else {
+            palette.sheet
+        };
+
+        let mut row = div()
+            .id("home-machine-strip")
+            .min_h(px(HOME_MACHINE_STRIP_HEIGHT_PX))
+            .flex_shrink_0()
+            .w_full()
+            .bg(strip_bg)
+            .border_b_1()
+            .border_color(palette.border)
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center();
+
+        if self.machines.is_empty() {
+            let banner_text = match &self.banner {
+                MeshBanner::Opening => "Connecting to your machines...",
+                MeshBanner::Unpaired => "Unpaired desktop controller",
+                MeshBanner::Failed(err) => err.as_str(),
+                MeshBanner::Ready { .. } => "No paired machines",
+            };
+            return row
+                .px(px(16.0))
+                .child(
+                    div()
+                        .font_family(mono_font())
+                        .text_size(px(11.5))
+                        .text_color(palette.muted)
+                        .child(SharedString::from(banner_text.to_owned())),
+                )
+                .into_any_element();
+        }
+
+        for machine in &self.machines {
+            let machine_id = machine.id.clone();
+            let online = machine.online;
+            let dot_color = if online {
+                home_swatch_color(machine.color_index)
+            } else {
+                palette.dim.opacity(0.5)
+            };
+            let stats_label = format_machine_strip_stats(machine);
+
+            let item = div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "home-mstrip-{}",
+                    machine.id
+                ))))
+                .h(px(HOME_MACHINE_STRIP_HEIGHT_PX))
+                .px(px(14.0))
+                .border_r_1()
+                .border_color(palette.border)
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover))
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .on_click(cx.listener(move |_this, _, _, cx| {
+                    cx.emit(HomeViewEvent::OpenMachine(machine_id.clone()));
+                }))
+                .child(
+                    div()
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(dot_color),
+                )
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(12.0))
+                        .text_color(if online { palette.fg } else { palette.muted })
+                        .child(SharedString::from(machine.name.clone())),
+                )
+                .child(
+                    div()
+                        .font_family(mono_font())
+                        .text_size(px(11.0))
+                        .text_color(if online { palette.muted } else { palette.dim })
+                        .child(SharedString::from(stats_label)),
+                );
+
+            row = row.child(item);
+        }
+
+        row.into_any_element()
+    }
+
+    fn render_sub_nav_bar(&self, palette: &BeepPalette, cx: &Context<Self>) -> AnyElement {
+        let palette = *palette;
+        let pr_issue_total = pr_and_issue_count(&self.forge_notices);
+
+        let tabs_spec: [(HomeTab, Option<usize>); 3] = [
+            (HomeTab::Board, None),
+            (HomeTab::PrsAndIssues, Some(pr_issue_total)),
+            (HomeTab::Machines, None),
+        ];
+
+        let mut left_tabs = div().h_full().flex().items_center().gap(px(18.0));
+
+        for (tab_variant, count_opt) in tabs_spec {
+            let active = self.tab == tab_variant;
+            let tab_id = match tab_variant {
+                HomeTab::Board => "home-tab-board",
+                HomeTab::PrsAndIssues => "home-tab-prs",
+                HomeTab::Machines => "home-tab-machines",
+            };
+
+            let mut btn = div()
+                .id(tab_id)
+                .h_full()
+                .cursor_pointer()
+                .border_b_2()
+                .border_color(if active {
+                    palette.fg
+                } else {
+                    palette.fg.opacity(0.0)
+                })
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_tab(tab_variant, cx);
+                }))
+                .child(
+                    div()
+                        .font_family(mono_font())
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_size(px(11.0))
+                        .text_color(if active { palette.fg } else { palette.muted })
+                        .child(tab_variant.label()),
+                );
+
+            if let Some(count) = count_opt {
+                btn = btn.child(
+                    div()
+                        .font_family(mono_font())
+                        .text_size(px(11.0))
+                        .text_color(if active { palette.muted } else { palette.dim })
+                        .child(SharedString::from(count.to_string())),
+                );
+            }
+
+            left_tabs = left_tabs.child(btn);
+        }
+
+        let mut bar = div()
+            .h(px(HOME_TAB_BAR_HEIGHT_PX))
+            .flex_shrink_0()
+            .w_full()
+            .px(px(16.0))
+            .bg(palette.frame)
+            .border_b_1()
+            .border_color(palette.border)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(left_tabs);
+
+        if self.tab == HomeTab::Board {
+            let toggle = div()
+                .h(px(26.0))
+                .p(px(2.0))
+                .rounded(px(RADIUS_SM))
+                .bg(palette.sheet)
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .child(self.render_board_mode_pill(BoardLayout::Review, &palette, cx))
+                .child(self.render_board_mode_pill(BoardLayout::Lanes, &palette, cx));
+            bar = bar.child(toggle);
+        }
+
+        bar.into_any_element()
+    }
+
+    fn render_board_mode_pill(
+        &self,
+        mode: BoardLayout,
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let active = self.board_layout == mode;
+        let id = match mode {
+            BoardLayout::Review => "home-layout-review",
+            BoardLayout::Lanes => "home-layout-lanes",
+        };
+
+        let mut pill = div()
+            .id(id)
+            .h(px(20.0))
+            .px(px(9.0))
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .font_family(sans_font())
+            .font_weight(if active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_size(px(11.5))
+            .text_color(if active { palette.fg } else { palette.muted })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_board_layout(mode, cx);
+            }))
+            .child(mode.label());
+
+        if active {
+            pill = pill.bg(palette.active_pill);
+        } else {
+            pill = pill.hover(move |s| s.text_color(palette.fg));
+        }
+
+        pill.into_any_element()
+    }
+
+    fn render_board_review(
+        &self,
+        needs_items: &[NeedsYouItem],
+        now_ms: i64,
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+
+        let running_sessions: Vec<&SessionRow> = self
+            .sessions
+            .iter()
+            .filter(|s| is_session_running(s))
+            .collect();
+        let filtered_idle = self.filtered_sorted_idle_sessions();
+        let has_any_idle = self.sessions.iter().any(is_session_reviewable_idle);
+
+        if needs_items.is_empty() && running_sessions.is_empty() && !has_any_idle {
+            return self.render_board_empty(&palette, cx);
+        }
+
+        let mut content = div()
+            .w_full()
+            .px(px(18.0))
+            .py(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(18.0));
+
+        if !needs_items.is_empty() {
+            content = content.child(self.render_needs_you_section(needs_items, &palette, cx));
+        }
+
+        let active_idx = self.resolved_review_index(&filtered_idle);
+        let active_review = (!self.review_closed)
+            .then(|| filtered_idle.get(active_idx).copied())
+            .flatten();
+        let active_bucket = active_review.map(|s| classify_time_bucket(s.updated_ms, now_ms));
+
+        let mut left_col = div()
+            .w(px(HOME_REVIEW_LEFT_WIDTH_PX))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(18.0));
+
+        if let Some(review_row) = active_review {
+            left_col = left_col.child(self.render_quick_review_deck(
+                review_row,
+                active_idx,
+                filtered_idle.len(),
+                now_ms,
+                &palette,
+                cx,
+            ));
+        }
+
+        left_col = left_col.child(self.render_running_section(&running_sessions, &palette, cx));
+
+        let right_col = self.render_idle_column(
+            &filtered_idle,
+            active_review.map(|r| (r.machine_id.as_str(), r.id.as_str())),
+            active_bucket,
+            now_ms,
+            &palette,
+            cx,
+        );
+
+        let columns = div()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(20.0))
+            .child(left_col)
+            .child(right_col);
+
+        content = content.child(columns);
+
+        div()
+            .id("home-board-review-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scrollbar()
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_needs_you_section(
+        &self,
+        items: &[NeedsYouItem],
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+
+        let mut container = div()
+            .w_full()
+            .rounded(px(RADIUS_MD))
+            .bg(palette.sheet)
+            .border_1()
+            .border_color(palette.border)
+            .flex()
+            .flex_col();
+
+        for (idx, item) in items.iter().enumerate() {
+            let notice_id = item.id.clone();
+            let url = item.url.clone();
+            let machine_id = item.machine_id.clone();
+            let session_id = item.session_id.clone();
+
+            let row_notice_id = notice_id.clone();
+            let row_url = url.clone();
+            let row_machine = machine_id.clone();
+            let row_session = session_id.clone();
+
+            let swatch = home_swatch_color(item.project_color_index);
+            let sub_text = if item.subtitle.trim().is_empty() {
+                item.project_name.clone()
+            } else {
+                format!("{} · {}", item.project_name, item.subtitle)
+            };
+
+            let action_btn = div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "home-needs-act-{idx}"
+                ))))
+                .h(px(26.0))
+                .px(px(10.0))
+                .rounded(px(RADIUS_SM))
+                .bg(palette.elevated)
+                .border_1()
+                .border_color(palette.border_strong)
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.active_pill))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .font_family(sans_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(11.5))
+                .text_color(palette.fg)
+                .on_click(cx.listener(move |_this, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(HomeViewEvent::NoticeAction {
+                        notice_id: notice_id.clone(),
+                        url: url.clone(),
+                        machine_id: machine_id.clone(),
+                        session_id: session_id.clone(),
+                    });
+                }))
+                .child(SharedString::from(item.action_label.clone()));
+
+            let mut row = div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "home-needs-row-{idx}"
+                ))))
+                .w_full()
+                .px(px(14.0))
+                .py(px(10.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover))
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .on_click(cx.listener(move |_this, _, _, cx| {
+                    if let (Some(m), Some(s)) = (row_machine.as_ref(), row_session.as_ref()) {
+                        cx.emit(HomeViewEvent::OpenSession {
+                            machine_id: m.clone(),
+                            session_id: s.clone(),
+                        });
+                    } else {
+                        cx.emit(HomeViewEvent::NoticeAction {
+                            notice_id: row_notice_id.clone(),
+                            url: row_url.clone(),
+                            machine_id: row_machine.clone(),
+                            session_id: row_session.clone(),
+                        });
+                    }
+                }))
+                .child(render_notice_kind_glyph(item.kind, &palette))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .font_family(sans_font())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(13.0))
+                                .text_color(palette.fg)
+                                .child(SharedString::from(item.title.clone())),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .w(px(7.0))
+                                        .h(px(7.0))
+                                        .rounded(px(2.0))
+                                        .flex_shrink_0()
+                                        .bg(swatch),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(sans_font())
+                                        .text_size(px(11.5))
+                                        .text_color(palette.muted)
+                                        .child(SharedString::from(sub_text)),
+                                ),
+                        ),
+                )
+                .child(action_btn);
+
+            if idx + 1 < items.len() {
+                row = row.border_b_1().border_color(palette.border);
+            }
+            container = container.child(row);
+        }
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(7.0))
+            .child(render_micro_section_header(
+                "NEEDS YOU",
+                items.len(),
+                Some(palette.needs_you),
+                &palette,
+            ))
+            .child(container)
+            .into_any_element()
+    }
+
+    fn render_quick_review_deck(
+        &self,
+        row: &SessionRow,
+        idx: usize,
+        total: usize,
+        now_ms: i64,
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let indigo = linear_indigo();
+        let has_reply_text = !self.reply_input.read(cx).value().trim().is_empty();
+
+        let pop_machine = row.machine_id.clone();
+        let pop_session = row.id.clone();
+        let title_machine = row.machine_id.clone();
+        let title_session = row.id.clone();
+
+        let close_btn = div()
+            .id("home-deck-close")
+            .h(px(24.0))
+            .px(px(8.0))
+            .rounded(px(RADIUS_SM))
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
+            .flex()
+            .items_center()
+            .font_family(sans_font())
+            .text_size(px(11.5))
+            .text_color(palette.muted)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.review_closed = true;
+                cx.notify();
+            }))
+            .child("Close");
+
+        let back_btn = div()
+            .id("home-deck-back")
+            .h(px(24.0))
+            .px(px(8.0))
+            .rounded(px(RADIUS_SM))
+            .bg(palette.elevated)
+            .border_1()
+            .border_color(palette.border)
+            .cursor_pointer()
+            .hover(move |s| {
+                s.bg(palette.active_pill)
+                    .border_color(palette.border_strong)
+            })
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .font_family(sans_font())
+            .text_size(px(11.5))
+            .text_color(palette.fg)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.step_review(-1, cx);
+            }))
+            .child("Back")
+            .child(
+                div()
+                    .font_family(mono_font())
+                    .text_size(px(10.5))
+                    .text_color(palette.muted)
+                    .child("<-"),
+            );
+
+        let next_btn = div()
+            .id("home-deck-next")
+            .h(px(24.0))
+            .px(px(8.0))
+            .rounded(px(RADIUS_SM))
+            .bg(palette.elevated)
+            .border_1()
+            .border_color(palette.border)
+            .cursor_pointer()
+            .hover(move |s| {
+                s.bg(palette.active_pill)
+                    .border_color(palette.border_strong)
+            })
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .font_family(sans_font())
+            .text_size(px(11.5))
+            .text_color(palette.fg)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.step_review(1, cx);
+            }))
+            .child("Next")
+            .child(
+                div()
+                    .font_family(mono_font())
+                    .text_size(px(10.5))
+                    .text_color(palette.muted)
+                    .child("->"),
+            );
+
+        let pop_btn = div()
+            .id("home-deck-popout")
+            .w(px(24.0))
+            .h(px(24.0))
+            .rounded(px(RADIUS_SM))
+            .bg(palette.elevated)
+            .border_1()
+            .border_color(palette.border)
+            .cursor_pointer()
+            .hover(move |s| {
+                s.bg(palette.active_pill)
+                    .border_color(palette.border_strong)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(move |_this, _, _, cx| {
+                cx.emit(HomeViewEvent::OpenSession {
+                    machine_id: pop_machine.clone(),
+                    session_id: pop_session.clone(),
+                });
+            }))
+            .child(render_popout_glyph(palette.muted));
+
+        let top_controls = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .child(close_btn)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(back_btn)
+                    .child(next_btn)
+                    .child(pop_btn),
+            );
+
+        let progress_ratio = if total == 0 {
+            0.0
+        } else {
+            ((idx + 1) as f32 / total as f32).clamp(0.04, 1.0)
+        };
+        let progress_bar = div()
+            .w_full()
+            .h(px(2.0))
+            .rounded_full()
+            .bg(palette.border)
+            .child(
+                div()
+                    .h_full()
+                    .w(gpui_kit::relative(progress_ratio))
+                    .rounded_full()
+                    .bg(indigo),
+            );
+
+        let project_label = row
+            .project_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(row.machine_name.as_str());
+        let project_swatch =
+            home_swatch_color(resolve_project_color(Some(project_label), &self.projects));
+
+        let project_row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .w(px(9.0))
+                            .h(px(9.0))
+                            .rounded(px(2.0))
+                            .flex_shrink_0()
+                            .bg(project_swatch),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family(sans_font())
+                            .text_size(px(12.0))
+                            .text_color(palette.muted)
+                            .child(SharedString::from(project_label.to_owned())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .text_size(px(11.5))
+                    .text_color(palette.dim)
+                    .child(SharedString::from(session_time_label(row, now_ms))),
+            );
+
+        let title_el = div()
+            .id("home-deck-title")
+            .w_full()
+            .cursor_pointer()
+            .hover(move |s| s.text_color(palette.fg.opacity(0.85)))
+            .font_family(sans_font())
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(14.0))
+            .line_height(px(20.0))
+            .text_color(palette.fg)
+            .on_click(cx.listener(move |_this, _, _, cx| {
+                cx.emit(HomeViewEvent::OpenSession {
+                    machine_id: title_machine.clone(),
+                    session_id: title_session.clone(),
+                });
+            }))
+            .child(SharedString::from(row.title.clone()));
+
+        let preview_raw = row
+            .last_message_preview
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| row.doing.as_deref().filter(|s| !s.trim().is_empty()))
+            .unwrap_or("Turn finished. Ready for your review or follow-up reply.");
+        let preview_clamped = clamp_preview_text(preview_raw, 220, 3);
+
+        let preview_el = div()
+            .w_full()
+            .font_family(sans_font())
+            .text_size(px(12.5))
+            .line_height(px(18.5))
+            .text_color(palette.muted)
+            .child(SharedString::from(preview_clamped));
+
+        let send_bg = if has_reply_text {
+            indigo
+        } else {
+            indigo.opacity(0.5)
+        };
+        let send_btn = div()
+            .id("home-deck-send")
+            .h(px(30.0))
+            .px(px(12.0))
+            .rounded(px(RADIUS_SM))
+            .bg(send_bg)
+            .cursor_pointer()
+            .hover(move |s| {
+                s.bg(if has_reply_text {
+                    indigo.opacity(0.9)
+                } else {
+                    indigo.opacity(0.6)
+                })
+            })
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .font_family(sans_font())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(12.0))
+            .text_color(Hsla::from(rgb(0xFFFFFF)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.submit_quick_reply(window, cx);
+            }))
+            .child("Send");
+
+        let reply_footer = div()
+            .w_full()
+            .pt(px(2.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.reply_input)
+                        .small()
+                        .cleanable(true)
+                        .bg(palette.frame)
+                        .border_color(palette.border),
+                ),
+            )
+            .child(send_btn);
+
+        let card = div()
+            .w_full()
+            .rounded(px(RADIUS_MD))
+            .bg(palette.sheet)
+            .border_1()
+            .border_color(palette.border)
+            .p(px(14.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(top_controls)
+            .child(progress_bar)
+            .child(project_row)
+            .child(title_el)
+            .child(preview_el)
+            .child(reply_footer);
+
+        let header_title = format!("{} OF {}", idx + 1, total);
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(7.0))
+            .child(
+                div()
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(header_title)),
+            )
+            .child(card)
+            .into_any_element()
+    }
+
+    fn render_running_section(
+        &self,
+        running: &[&SessionRow],
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+
+        let mut list = div().w_full().flex().flex_col().gap(px(8.0));
+
+        if running.is_empty() {
+            list = list.child(
+                div()
+                    .w_full()
+                    .rounded(px(RADIUS_MD))
+                    .bg(palette.sheet)
+                    .border_1()
+                    .border_color(palette.border)
+                    .px(px(12.0))
+                    .py(px(11.0))
+                    .font_family(sans_font())
+                    .text_size(px(12.0))
+                    .text_color(palette.dim)
+                    .child("No sessions running right now."),
+            );
+        } else {
+            for row in running {
+                list = list.child(self.render_running_card(row, &palette, cx));
+            }
+        }
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(7.0))
+            .child(render_micro_section_header(
+                "RUNNING",
+                running.len(),
+                if running.is_empty() {
+                    None
+                } else {
+                    Some(palette.ok)
+                },
+                &palette,
+            ))
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_running_card(
+        &self,
+        row: &SessionRow,
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let machine_id = row.machine_id.clone();
+        let session_id = row.id.clone();
+
+        let mut meta_parts = Vec::with_capacity(3);
+        if let Some(proj) = row.project_name.as_deref().filter(|s| !s.trim().is_empty()) {
+            meta_parts.push(proj);
+        }
+        if let Some(branch) = row.branch.as_deref().filter(|s| !s.trim().is_empty()) {
+            meta_parts.push(branch);
+        }
+        if !row.machine_name.trim().is_empty() {
+            meta_parts.push(row.machine_name.as_str());
+        }
+        let meta_line = meta_parts.join(" · ");
+
+        let line1 = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(13.0))
+                    .text_color(palette.fg)
+                    .child(SharedString::from(row.title.clone())),
+            )
+            .child(render_popout_glyph(palette.dim));
+
+        let line2 = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .child(render_harness_badge(&row.agent, &palette))
+            .child(
+                div()
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(palette.ok),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .text_size(px(11.5))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(meta_line)),
+            );
+
+        let mut card = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "home-run-{}-{}",
+                row.machine_id, row.id
+            ))))
+            .w_full()
+            .rounded(px(RADIUS_MD))
+            .bg(palette.sheet)
+            .border_1()
+            .border_color(palette.border)
+            .p(px(12.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .on_click(cx.listener(move |_this, _, _, cx| {
+                cx.emit(HomeViewEvent::OpenSession {
+                    machine_id: machine_id.clone(),
+                    session_id: session_id.clone(),
+                });
+            }))
+            .child(line1)
+            .child(line2);
+
+        if let Some(cmd) = row
+            .last_command
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| row.doing.as_deref().filter(|s| !s.trim().is_empty()))
+        {
+            card = card.child(
+                div()
+                    .w_full()
+                    .px(px(7.0))
+                    .py(px(3.5))
+                    .rounded(px(4.0))
+                    .bg(palette.frame)
+                    .truncate()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
+                    .child(SharedString::from(cmd.to_owned())),
+            );
+        }
+
+        card.into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_idle_column(
+        &self,
+        filtered_idle: &[&SessionRow],
+        active_key: Option<(&str, &str)>,
+        active_bucket: Option<TimeBucket>,
+        now_ms: i64,
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+
+        let filter_label = match self.project_filter.as_deref() {
+            Some(project) => format!("{project} v"),
+            None => "All projects v".to_owned(),
+        };
+
+        let project_filter_btn = div()
+            .id("home-idle-project-filter")
+            .h(px(26.0))
+            .px(px(9.0))
+            .rounded(px(RADIUS_SM))
+            .bg(palette.sheet)
+            .border_1()
+            .border_color(palette.border)
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+            .flex()
+            .items_center()
+            .font_family(sans_font())
+            .text_size(px(11.5))
+            .text_color(palette.fg)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.cycle_project_filter(cx);
+            }))
+            .child(SharedString::from(filter_label));
+
+        let order_toggle = div()
+            .h(px(26.0))
+            .p(px(2.0))
+            .rounded(px(RADIUS_SM))
+            .bg(palette.sheet)
+            .border_1()
+            .border_color(palette.border)
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(self.render_idle_order_pill(IdleOrder::Latest, &palette, cx))
+            .child(self.render_idle_order_pill(IdleOrder::Oldest, &palette, cx));
+
+        let mut left_head =
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(render_micro_section_header(
+                    "IDLE",
+                    filtered_idle.len(),
+                    None,
+                    &palette,
+                ));
+
+        if self.review_closed && !filtered_idle.is_empty() {
+            left_head = left_head.child(
+                div()
+                    .id("home-reopen-deck")
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(palette.sheet)
+                    .border_1()
+                    .border_color(palette.border)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover))
+                    .font_family(sans_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.fg)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.review_closed = false;
+                        cx.notify();
+                    }))
+                    .child("Show deck"),
+            );
+        }
+
+        let header = div()
+            .w_full()
+            .min_h(px(26.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .child(left_head)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(project_filter_btn)
+                    .child(order_toggle),
+            );
+
+        let buckets = group_idle_by_bucket(filtered_idle, self.idle_order, now_ms);
+
+        let mut panel = div()
+            .w_full()
+            .rounded(px(RADIUS_MD))
+            .bg(palette.sheet)
+            .border_1()
+            .border_color(palette.border)
+            .py(px(4.0))
+            .flex()
+            .flex_col();
+
+        if buckets.is_empty() {
+            panel = panel.child(
+                div()
+                    .px(px(14.0))
+                    .py(px(18.0))
+                    .font_family(sans_font())
+                    .text_size(px(12.5))
+                    .text_color(palette.dim)
+                    .child("No idle sessions match the current filter."),
+            );
+        } else {
+            for (bucket, rows) in buckets {
+                let expanded = self.is_bucket_expanded(bucket, active_bucket);
+                let caret = if expanded { "v" } else { ">" };
+                let bucket_id = match bucket {
+                    TimeBucket::LastHour => "home-bucket-hour",
+                    TimeBucket::Yesterday => "home-bucket-yesterday",
+                    TimeBucket::LastWeek => "home-bucket-week",
+                    TimeBucket::Older => "home-bucket-older",
+                };
+
+                let bucket_head = div()
+                    .id(bucket_id)
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_bucket(bucket, active_bucket, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(10.0))
+                            .font_family(mono_font())
+                            .text_size(px(10.5))
+                            .text_color(palette.dim)
+                            .child(caret),
+                    )
+                    .child(
+                        div()
+                            .font_family(mono_font())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(10.5))
+                            .text_color(palette.muted)
+                            .child(bucket.label()),
+                    )
+                    .child(
+                        div()
+                            .font_family(mono_font())
+                            .text_size(px(10.5))
+                            .text_color(palette.dim)
+                            .child(SharedString::from(rows.len().to_string())),
+                    );
+
+                panel = panel.child(bucket_head);
+
+                if expanded {
+                    for row in rows {
+                        let is_selected =
+                            active_key == Some((row.machine_id.as_str(), row.id.as_str()));
+                        panel = panel.child(self.render_idle_row(
+                            row,
+                            is_selected,
+                            now_ms,
+                            &palette,
+                            cx,
+                        ));
+                    }
+                }
+            }
+        }
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(7.0))
+            .child(header)
+            .child(panel)
+            .into_any_element()
+    }
+
+    fn render_idle_order_pill(
+        &self,
+        order: IdleOrder,
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let active = self.idle_order == order;
+        let id = match order {
+            IdleOrder::Latest => "home-idle-order-latest",
+            IdleOrder::Oldest => "home-idle-order-oldest",
+        };
+
+        let mut pill = div()
+            .id(id)
+            .h(px(20.0))
+            .px(px(8.0))
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .font_family(sans_font())
+            .font_weight(if active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_size(px(11.5))
+            .text_color(if active { palette.fg } else { palette.muted })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_idle_order(order, cx);
+            }))
+            .child(order.label());
+
+        if active {
+            pill = pill.bg(palette.active_pill);
+        } else {
+            pill = pill.hover(move |s| s.text_color(palette.fg));
+        }
+
+        pill.into_any_element()
+    }
+
+    fn render_idle_row(
+        &self,
+        row: &SessionRow,
+        is_selected: bool,
+        now_ms: i64,
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let indigo = linear_indigo();
+        let machine_id = row.machine_id.clone();
+        let session_id = row.id.clone();
+        let review_closed = self.review_closed;
+
+        let project_label = row
+            .project_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(row.machine_name.as_str());
+        let project_swatch =
+            home_swatch_color(resolve_project_color(Some(project_label), &self.projects));
+
+        let mut line = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "home-idle-row-{}-{}",
+                row.machine_id, row.id
+            ))))
+            .w_full()
+            .h(px(32.0))
+            .px(px(10.0))
+            .border_l_2()
+            .border_color(if is_selected {
+                indigo
+            } else {
+                indigo.opacity(0.0)
+            })
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if is_selected || review_closed {
+                    cx.emit(HomeViewEvent::OpenSession {
+                        machine_id: machine_id.clone(),
+                        session_id: session_id.clone(),
+                    });
+                } else {
+                    this.selected_review_key = Some((machine_id.clone(), session_id.clone()));
+                    this.reconcile_review_selection();
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(render_harness_badge(&row.agent, &palette))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(sans_font())
+                            .font_weight(if is_selected {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_size(px(12.5))
+                            .text_color(palette.fg)
+                            .child(SharedString::from(row.title.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .w(px(HOME_IDLE_PROJECT_COL_WIDTH_PX))
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .w(px(8.0))
+                                    .h(px(8.0))
+                                    .rounded(px(2.0))
+                                    .flex_shrink_0()
+                                    .bg(project_swatch),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(sans_font())
+                                    .text_size(px(11.5))
+                                    .text_color(palette.muted)
+                                    .child(SharedString::from(project_label.to_owned())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(58.0))
+                            .flex()
+                            .justify_end()
+                            .font_family(mono_font())
+                            .text_size(px(11.0))
+                            .text_color(palette.dim)
+                            .child(SharedString::from(session_time_label(row, now_ms))),
+                    ),
+            );
+
+        if is_selected {
+            line = line.bg(palette.active_pill);
+        } else {
+            line = line.hover(move |s| s.bg(palette.hover));
+        }
+
+        line.into_any_element()
+    }
+
+    fn render_board_lanes(
+        &self,
+        needs_items: &[NeedsYouItem],
+        now_ms: i64,
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+
+        if self.sessions.is_empty() && needs_items.is_empty() {
+            return self.render_board_empty(&palette, cx);
+        }
+
+        struct ProjectLane<'a> {
+            project_id: Option<String>,
+            name: String,
+            color_index: u8,
+            rows: Vec<&'a SessionRow>,
+        }
+
+        let mut lane_order: Vec<ProjectLane<'_>> = Vec::new();
+        let mut lane_index_by_name: HashMap<String, usize> = HashMap::new();
+
+        for proj in &self.projects {
+            let key = proj.name.to_ascii_lowercase();
+            if lane_index_by_name.contains_key(&key) {
+                continue;
+            }
+            let idx = lane_order.len();
+            lane_index_by_name.insert(key, idx);
+            lane_order.push(ProjectLane {
+                project_id: Some(proj.id.clone()),
+                name: proj.name.clone(),
+                color_index: proj.color_index,
+                rows: Vec::new(),
+            });
+        }
+
+        let mut unassigned: Vec<&SessionRow> = Vec::new();
+
+        for session in &self.sessions {
+            if let Some(proj_name) = session
+                .project_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let key = proj_name.to_ascii_lowercase();
+                if let Some(&idx) = lane_index_by_name.get(&key) {
+                    lane_order[idx].rows.push(session);
+                } else {
+                    let idx = lane_order.len();
+                    lane_index_by_name.insert(key, idx);
+                    lane_order.push(ProjectLane {
+                        project_id: session.project_id.clone(),
+                        name: proj_name.to_owned(),
+                        color_index: deterministic_color_index(proj_name),
+                        rows: vec![session],
+                    });
+                }
+            } else {
+                unassigned.push(session);
+            }
+        }
+
+        lane_order.retain(|lane| !lane.rows.is_empty());
+
+        if !unassigned.is_empty() {
+            lane_order.push(ProjectLane {
+                project_id: None,
+                name: "Other folders".to_owned(),
+                color_index: 7,
+                rows: unassigned,
+            });
+        }
+
+        let mut lanes_row = div()
+            .id("home-lanes-horizontal-scroll")
+            .w_full()
+            .overflow_x_scrollbar()
+            .pb(px(8.0))
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(14.0));
+
+        for (lane_idx, lane) in lane_order.into_iter().enumerate() {
+            let swatch = home_swatch_color(lane.color_index);
+            let proj_id = lane.project_id.clone();
+
+            let base_head_left = div()
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .min_w_0()
+                .child(
+                    div()
+                        .w(px(9.0))
+                        .h(px(9.0))
+                        .rounded(px(2.0))
+                        .flex_shrink_0()
+                        .bg(swatch),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(12.5))
+                        .text_color(palette.fg)
+                        .child(SharedString::from(lane.name)),
+                );
+
+            let lane_head_left: AnyElement = if let Some(pid) = proj_id {
+                base_head_left
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "home-lane-proj-{lane_idx}"
+                    ))))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |_this, _, _, cx| {
+                        cx.emit(HomeViewEvent::OpenProject {
+                            project_id: pid.clone(),
+                        });
+                    }))
+                    .into_any_element()
+            } else {
+                base_head_left.into_any_element()
+            };
+
+            let lane_header = div()
+                .w_full()
+                .h(px(36.0))
+                .px(px(12.0))
+                .border_b_1()
+                .border_color(palette.border)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(lane_head_left)
+                .child(
+                    div()
+                        .font_family(mono_font())
+                        .text_size(px(11.0))
+                        .text_color(palette.muted)
+                        .child(SharedString::from(lane.rows.len().to_string())),
+                );
+
+            let mut cards = div().w_full().p(px(8.0)).flex().flex_col().gap(px(8.0));
+            for row in lane.rows {
+                cards = cards.child(self.render_lane_card(row, now_ms, &palette, cx));
+            }
+
+            let lane_col = div()
+                .w(px(HOME_LANE_WIDTH_PX))
+                .flex_shrink_0()
+                .rounded(px(RADIUS_MD))
+                .bg(palette.sheet)
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .flex_col()
+                .child(lane_header)
+                .child(cards);
+
+            lanes_row = lanes_row.child(lane_col);
+        }
+
+        let mut outer = div()
+            .w_full()
+            .px(px(18.0))
+            .py(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(18.0));
+
+        if !needs_items.is_empty() {
+            outer = outer.child(self.render_needs_you_section(needs_items, &palette, cx));
+        }
+        outer = outer.child(lanes_row);
+
+        div()
+            .id("home-board-lanes-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scrollbar()
+            .child(outer)
+            .into_any_element()
+    }
+
+    fn render_lane_card(
+        &self,
+        row: &SessionRow,
+        now_ms: i64,
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let machine_id = row.machine_id.clone();
+        let session_id = row.id.clone();
+
+        let status_color = if is_session_running(row) {
+            palette.ok
+        } else {
+            match row.status {
+                RowStatus::NeedsYou => palette.needs_you,
+                RowStatus::Failed => palette.err,
+                RowStatus::Working => palette.ok,
+                RowStatus::Unread => linear_indigo(),
+                RowStatus::Idle => palette.dim,
+            }
+        };
+
+        let top = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(render_harness_badge(&row.agent, &palette))
+            .child(
+                div()
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(status_color),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(12.5))
+                    .text_color(palette.fg)
+                    .child(SharedString::from(row.title.clone())),
+            );
+
+        let meta_left = match row.branch.as_deref().filter(|b| !b.trim().is_empty()) {
+            Some(branch) => format!("{} · {branch}", row.machine_name),
+            None => row.machine_name.clone(),
+        };
+
+        let meta = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono_font())
+                    .text_size(px(10.5))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(meta_left)),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .text_size(px(10.5))
+                    .text_color(palette.dim)
+                    .child(SharedString::from(session_time_label(row, now_ms))),
+            );
+
+        let mut card = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "home-lane-card-{}-{}",
+                row.machine_id, row.id
+            ))))
+            .w_full()
+            .rounded(px(RADIUS_SM))
+            .bg(palette.frame)
+            .border_1()
+            .border_color(palette.border)
+            .p(px(10.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .on_click(cx.listener(move |_this, _, _, cx| {
+                cx.emit(HomeViewEvent::OpenSession {
+                    machine_id: machine_id.clone(),
+                    session_id: session_id.clone(),
+                });
+            }))
+            .child(top)
+            .child(meta);
+
+        if let Some(snippet) = row
+            .last_command
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| row.doing.as_deref().filter(|s| !s.trim().is_empty()))
+            .or_else(|| {
+                row.last_message_preview
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
+        {
+            card = card.child(
+                div()
+                    .w_full()
+                    .truncate()
+                    .font_family(sans_font())
+                    .text_size(px(11.5))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(snippet.to_owned())),
+            );
+        }
+
+        card.into_any_element()
+    }
+
+    fn render_board_empty(&self, palette: &BeepPalette, cx: &Context<Self>) -> AnyElement {
+        let palette = *palette;
+        let indigo = linear_indigo();
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .p(px(28.0))
+            .child(
+                div()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.0))
+                    .text_color(palette.fg)
+                    .child("Nothing running yet"),
+            )
+            .child(
+                div()
+                    .font_family(sans_font())
+                    .text_size(px(12.5))
+                    .text_color(palette.muted)
+                    .child("Start an agent session across any of your paired machines."),
+            )
+            .child(
+                div()
+                    .id("home-board-empty-new")
+                    .mt(px(6.0))
+                    .h(px(30.0))
+                    .px(px(14.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(indigo)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(indigo.opacity(0.9)))
+                    .flex()
+                    .items_center()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(12.5))
+                    .text_color(Hsla::from(rgb(0xFFFFFF)))
+                    .on_click(cx.listener(|_this, _, _, cx| {
+                        cx.emit(HomeViewEvent::NewSession { project_id: None });
+                    }))
+                    .child("Start an agent"),
+            )
+            .into_any_element()
+    }
+
+    fn render_prs_and_issues_tab(
+        &self,
+        now_ms: i64,
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let filtered = filter_forge_notices(&self.forge_notices, self.notice_filter);
+
+        let mut filter_bar = div()
+            .h(px(28.0))
+            .p(px(2.0))
+            .rounded(px(RADIUS_SM))
+            .bg(palette.sheet)
+            .border_1()
+            .border_color(palette.border)
+            .flex()
+            .items_center()
+            .gap(px(2.0));
+
+        for f in NoticeFilter::ALL {
+            let active = self.notice_filter == f;
+            let count = filter_forge_notices(&self.forge_notices, f).len();
+            let id = match f {
+                NoticeFilter::All => "home-git-filter-all",
+                NoticeFilter::NeedsYou => "home-git-filter-needs",
+                NoticeFilter::PullRequests => "home-git-filter-prs",
+                NoticeFilter::Issues => "home-git-filter-issues",
+            };
+
+            let mut btn = div()
+                .id(id)
+                .h(px(22.0))
+                .px(px(10.0))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.notice_filter = f;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_size(px(12.0))
+                        .text_color(if active { palette.fg } else { palette.muted })
+                        .child(f.label()),
+                )
+                .child(
+                    div()
+                        .font_family(mono_font())
+                        .text_size(px(11.0))
+                        .text_color(palette.dim)
+                        .child(SharedString::from(count.to_string())),
+                );
+
+            if active {
+                btn = btn.bg(palette.active_pill);
+            } else {
+                btn = btn.hover(move |s| s.text_color(palette.fg));
+            }
+            filter_bar = filter_bar.child(btn);
+        }
+
+        let toolbar = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(filter_bar);
+
+        let list_panel = if filtered.is_empty() {
+            div()
+                .w_full()
+                .rounded(px(RADIUS_MD))
+                .bg(palette.sheet)
+                .border_1()
+                .border_color(palette.border)
+                .p(px(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(sans_font())
+                .text_size(px(13.0))
+                .text_color(palette.muted)
+                .child("No open pull requests, issues, or approvals match this filter.")
+                .into_any_element()
+        } else {
+            let mut panel = div()
+                .w_full()
+                .rounded(px(RADIUS_MD))
+                .bg(palette.sheet)
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .flex_col();
+
+            for (idx, notice) in filtered.iter().enumerate() {
+                let notice_id = notice.id.clone();
+                let url = notice.url.clone();
+                let machine_id = notice.machine_id.clone();
+                let session_id = notice.session_id.clone();
+
+                let row_notice_id = notice_id.clone();
+                let row_url = url.clone();
+                let row_machine = machine_id.clone();
+                let row_session = session_id.clone();
+
+                let swatch = home_swatch_color(notice.project_color_index);
+                let action_label = format_notice_button_label(notice);
+
+                let mut title_row = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family(sans_font())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(13.0))
+                            .text_color(palette.fg)
+                            .child(SharedString::from(notice.title.clone())),
+                    );
+
+                if notice.needs_you {
+                    title_row = title_row.child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(palette.needs_you.opacity(0.16))
+                            .font_family(mono_font())
+                            .text_size(px(10.0))
+                            .text_color(palette.needs_you)
+                            .child("Needs you"),
+                    );
+                }
+
+                let mut sub_line = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(palette.frame)
+                            .border_1()
+                            .border_color(palette.border)
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(div().w(px(6.5)).h(px(6.5)).rounded(px(2.0)).bg(swatch))
+                            .child(
+                                div()
+                                    .font_family(sans_font())
+                                    .text_size(px(11.0))
+                                    .text_color(palette.fg)
+                                    .child(SharedString::from(notice.project_name.clone())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(sans_font())
+                            .text_size(px(11.5))
+                            .text_color(palette.muted)
+                            .child(SharedString::from(notice.subtitle.clone())),
+                    );
+
+                if notice.updated_ms > 0 {
+                    sub_line = sub_line.child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(mono_font())
+                            .text_size(px(11.0))
+                            .text_color(palette.dim)
+                            .child(SharedString::from(format_relative_time(
+                                notice.updated_ms,
+                                now_ms,
+                            ))),
+                    );
+                }
+
+                let action_btn = div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "home-git-act-{idx}"
+                    ))))
+                    .h(px(26.0))
+                    .px(px(10.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(palette.elevated)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.active_pill))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(11.5))
+                    .text_color(palette.fg)
+                    .on_click(cx.listener(move |_this, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(HomeViewEvent::NoticeAction {
+                            notice_id: notice_id.clone(),
+                            url: url.clone(),
+                            machine_id: machine_id.clone(),
+                            session_id: session_id.clone(),
+                        });
+                    }))
+                    .child(SharedString::from(action_label));
+
+                let mut row = div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "home-git-row-{idx}"
+                    ))))
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(11.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .on_click(cx.listener(move |_this, _, _, cx| {
+                        cx.emit(HomeViewEvent::NoticeAction {
+                            notice_id: row_notice_id.clone(),
+                            url: row_url.clone(),
+                            machine_id: row_machine.clone(),
+                            session_id: row_session.clone(),
+                        });
+                    }))
+                    .child(render_notice_kind_glyph(notice.kind, &palette))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(title_row)
+                            .child(sub_line),
+                    )
+                    .child(action_btn);
+
+                if idx + 1 < filtered.len() {
+                    row = row.border_b_1().border_color(palette.border);
+                }
+                panel = panel.child(row);
+            }
+
+            panel.into_any_element()
+        };
+
+        div()
+            .id("home-prs-issues-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scrollbar()
+            .child(
+                div()
+                    .w_full()
+                    .px(px(18.0))
+                    .py(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(toolbar)
+                    .child(list_panel),
+            )
+            .into_any_element()
+    }
+
+    fn render_machines_tab(&self, palette: &BeepPalette, cx: &Context<Self>) -> AnyElement {
+        let palette = *palette;
+
+        let mut body = div()
+            .w_full()
+            .px(px(18.0))
+            .py(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(18.0));
+
+        if self.machines.is_empty() {
+            body = body.child(
+                div()
+                    .w_full()
+                    .rounded(px(RADIUS_MD))
+                    .bg(palette.sheet)
+                    .border_1()
+                    .border_color(palette.border)
+                    .p(px(20.0))
+                    .font_family(sans_font())
+                    .text_size(px(13.0))
+                    .text_color(palette.muted)
+                    .child("No paired machines yet."),
+            );
+        } else {
+            let mut grid = div().w_full().flex().flex_row().flex_wrap().gap(px(12.0));
+
+            for machine in &self.machines {
+                grid = grid.child(self.render_machine_card(machine, &palette, cx));
+            }
+
+            body = body.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(render_micro_section_header(
+                        "PAIRED MACHINES",
+                        self.machines.len(),
+                        None,
+                        &palette,
+                    ))
+                    .child(grid),
+            );
+        }
+
+        body = body.child(self.render_pairing_card(&palette, cx));
+
+        div()
+            .id("home-machines-tab-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scrollbar()
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_machine_card(
+        &self,
+        machine: &MachineSummary,
+        palette: &BeepPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let machine_id = machine.id.clone();
+        let online = machine.online;
+        let dot_color = if online {
+            home_swatch_color(machine.color_index)
+        } else {
+            palette.dim.opacity(0.55)
+        };
+
+        let mut title_left = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .min_w_0()
+            .child(
+                div()
+                    .w(px(8.0))
+                    .h(px(8.0))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(dot_color),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(13.5))
+                    .text_color(if online { palette.fg } else { palette.muted })
+                    .child(SharedString::from(machine.name.clone())),
+            );
+
+        if machine.is_local {
+            title_left = title_left.child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .bg(palette.frame)
+                    .border_1()
+                    .border_color(palette.border)
+                    .font_family(mono_font())
+                    .text_size(px(10.0))
+                    .text_color(palette.muted)
+                    .child("Local"),
+            );
+        }
+
+        let badge = div()
+            .flex_shrink_0()
+            .px(px(7.0))
+            .py(px(1.5))
+            .rounded(px(4.0))
+            .bg(if online {
+                palette.ok.opacity(0.14)
+            } else {
+                palette.frame
+            })
+            .border_1()
+            .border_color(if online {
+                palette.ok.opacity(0.35)
+            } else {
+                palette.border
+            })
+            .font_family(mono_font())
+            .text_size(px(10.5))
+            .text_color(if online { palette.ok } else { palette.dim })
+            .child(if online { "Online" } else { "Offline" });
+
+        let platform_label = machine
+            .platform
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("node");
+        let agents_label = match machine.running_sessions {
+            0 => "0 running".to_owned(),
+            1 => "1 agent running".to_owned(),
+            n => format!("{n} agents running"),
+        };
+
+        let stats_row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(platform_label.to_owned())),
+            )
+            .child(
+                div()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(if machine.running_sessions > 0 {
+                        palette.ok
+                    } else {
+                        palette.dim
+                    })
+                    .child(SharedString::from(agents_label)),
+            );
+
+        let mut card = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "home-machine-card-{}",
+                machine.id
+            ))))
+            .min_w(px(300.0))
+            .flex_1()
+            .rounded(px(RADIUS_MD))
+            .bg(palette.sheet)
+            .border_1()
+            .border_color(palette.border)
+            .p(px(14.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .on_click(cx.listener(move |_this, _, _, cx| {
+                cx.emit(HomeViewEvent::OpenMachine(machine_id.clone()));
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(title_left)
+                    .child(badge),
+            )
+            .child(stats_row);
+
+        if let Some(free) = machine.free_disk_bytes {
+            let total = machine.total_disk_bytes.unwrap_or(0);
+            let (disk_text, used_ratio, bar_color) = if total > 0 && total >= free {
+                let used = total - free;
+                let ratio = (used as f32 / total as f32).clamp(0.02, 1.0);
+                let color = if ratio >= 0.92 {
+                    palette.err
+                } else if ratio >= 0.80 {
+                    palette.needs_you
+                } else {
+                    palette.ok
+                };
+                (
+                    format!(
+                        "{} free of {}",
+                        format_disk_bytes(free),
+                        format_disk_bytes(total)
+                    ),
+                    ratio,
+                    color,
+                )
+            } else {
+                (
+                    format!("{} free", format_disk_bytes(free)),
+                    0.25,
+                    palette.ok,
+                )
+            };
+
+            let disk_section = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .font_family(mono_font())
+                        .text_size(px(11.0))
+                        .text_color(palette.muted)
+                        .child(SharedString::from(disk_text)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(4.0))
+                        .rounded_full()
+                        .bg(palette.frame)
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui_kit::relative(used_ratio))
+                                .rounded_full()
+                                .bg(bar_color),
+                        ),
+                );
+            card = card.child(disk_section);
+        }
+
+        card.into_any_element()
+    }
+
+    fn render_pairing_card(&self, palette: &BeepPalette, cx: &Context<Self>) -> AnyElement {
+        let palette = *palette;
+
+        let mut details = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(14.0))
+                    .text_color(palette.fg)
+                    .child("Pair a phone or node"),
+            )
+            .child(
+                div()
+                    .font_family(sans_font())
+                    .text_size(px(12.5))
+                    .line_height(px(18.5))
+                    .text_color(palette.muted)
+                    .child(
+                        "Scan this one-use mesh ticket from Beep on iOS or Android. Tickets expire after five minutes.",
+                    ),
+            );
+
+        if let Some(ticket) = self
+            .pairing_ticket
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+        {
+            details = details.child(
+                div()
+                    .w_full()
+                    .truncate()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(palette.frame)
+                    .border_1()
+                    .border_color(palette.border)
+                    .font_family(mono_font())
+                    .text_size(px(11.5))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(ticket.to_owned())),
+            );
+        }
+
+        details = details.child(
+            div().pt(px(2.0)).flex().child(
+                div()
+                    .id("home-request-pairing-qr")
+                    .h(px(30.0))
+                    .px(px(12.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(palette.elevated)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.active_pill))
+                    .flex()
+                    .items_center()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(12.0))
+                    .text_color(palette.fg)
+                    .on_click(cx.listener(|_this, _, _, cx| {
+                        cx.emit(HomeViewEvent::RequestPairing);
+                    }))
+                    .child("Show pairing QR"),
+            ),
+        );
+
+        let qr_slot = match self.pairing_qr.clone() {
+            Some(texture) => div()
+                .w(px(HOME_PAIRING_QR_SLOT_PX))
+                .h(px(HOME_PAIRING_QR_SLOT_PX))
+                .flex_shrink_0()
+                .rounded(px(RADIUS_MD))
+                .bg(palette.elevated)
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(img(texture).w(px(132.0)).h(px(132.0)))
+                .into_any_element(),
+            None => div()
+                .w(px(HOME_PAIRING_QR_SLOT_PX))
+                .h(px(HOME_PAIRING_QR_SLOT_PX))
+                .flex_shrink_0()
+                .rounded(px(RADIUS_MD))
+                .bg(palette.frame)
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(mono_font())
+                .text_size(px(11.0))
+                .text_color(palette.dim)
+                .child("QR slot")
+                .into_any_element(),
+        };
+
+        div()
+            .w_full()
+            .rounded(px(RADIUS_LG))
+            .bg(palette.sheet)
+            .border_1()
+            .border_color(palette.border)
+            .p(px(18.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(20.0))
+            .child(details)
+            .child(qr_slot)
+            .into_any_element()
+    }
+}
+
+impl Render for HomeView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = BeepPalette::current(cx);
+        let now_ms = current_epoch_ms();
+
+        // Keep the inline Quick Review placeholder synchronized with the active idle session's harness.
+        let desired_placeholder = {
+            let idle = self.filtered_sorted_idle_sessions();
+            if !self.review_closed && !idle.is_empty() {
+                let idx = self.resolved_review_index(&idle);
+                SharedString::from(format!(
+                    "Reply to {}...",
+                    friendly_agent_name(&idle[idx].agent)
+                ))
+            } else {
+                SharedString::from("Reply to agent...")
+            }
+        };
+
+        if self.reply_placeholder != desired_placeholder {
+            self.reply_placeholder = desired_placeholder.clone();
+            self.reply_input.update(cx, |state, cx| {
+                state.set_placeholder(desired_placeholder, window, cx);
+            });
+        }
+
+        let needs_items = self.collect_needs_you_items();
+        let header = self.render_top_header(needs_items.len(), &palette, cx);
+        let machine_strip = self.render_machine_strip(&palette, cx);
+        let tab_bar = self.render_sub_nav_bar(&palette, cx);
+
+        let body = match self.tab {
+            HomeTab::Board => match self.board_layout {
+                BoardLayout::Review => self.render_board_review(&needs_items, now_ms, &palette, cx),
+                BoardLayout::Lanes => self.render_board_lanes(&needs_items, now_ms, &palette, cx),
+            },
+            HomeTab::PrsAndIssues => self.render_prs_and_issues_tab(now_ms, &palette, cx),
+            HomeTab::Machines => self.render_machines_tab(&palette, cx),
+        };
+
+        div()
+            .id("home-view-root")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(palette.frame)
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(machine_strip)
+            .child(tab_bar)
+            .child(body)
+    }
+}
+
+fn format_notice_button_label(notice: &ForgeNotice) -> String {
+    let raw = notice.action_label.trim();
+    if raw.is_empty() {
+        return match notice.kind {
+            ForgeNoticeKind::PullRequest => "Review v".to_owned(),
+            ForgeNoticeKind::Issue => "Open".to_owned(),
+            ForgeNoticeKind::Approval => "Allow".to_owned(),
+        };
+    }
+    if notice.kind == ForgeNoticeKind::PullRequest
+        && notice.secondary_action.is_some()
+        && !raw.ends_with(" v")
+    {
+        format!("{raw} v")
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn clamp_preview_text(raw: &str, max_chars: usize, max_lines: usize) -> String {
+    let mut lines_out = Vec::with_capacity(max_lines);
+    let mut total_chars = 0usize;
+    let mut truncated = false;
+
+    for (line_idx, line) in raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .enumerate()
+    {
+        if line_idx >= max_lines {
+            truncated = true;
+            break;
+        }
+        let mut collected = String::new();
+        for ch in line.chars() {
+            if total_chars >= max_chars {
+                truncated = true;
+                break;
+            }
+            collected.push(ch);
+            total_chars += 1;
+        }
+        if !collected.is_empty() {
+            lines_out.push(collected);
+        }
+        if truncated {
+            break;
+        }
+    }
+
+    let mut joined = lines_out.join("\n");
+    if truncated && !joined.ends_with("...") {
+        joined.push_str("...");
+    }
+    joined
+}
+
+fn render_micro_section_header(
+    title: &str,
+    count: usize,
+    count_accent: Option<Hsla>,
+    palette: &BeepPalette,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .font_family(mono_font())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(11.0))
+                .text_color(palette.muted)
+                .child(SharedString::from(title.to_owned())),
+        )
+        .child(
+            div()
+                .font_family(mono_font())
+                .text_size(px(11.0))
+                .text_color(count_accent.unwrap_or(palette.dim))
+                .child(SharedString::from(count.to_string())),
+        )
+        .into_any_element()
+}
+
+fn render_usage_pill_item(pill: &UsagePill, palette: &BeepPalette) -> AnyElement {
+    let value_color = match pill.tone {
+        UsageTone::Normal => palette.fg,
+        UsageTone::Warn => palette.needs_you,
+        UsageTone::Err => palette.err,
+        UsageTone::Ok => palette.ok,
+    };
+
+    let mut row = div().flex().items_center().gap(px(4.5));
+
+    if pill.id != "today-spend" && !pill.label.eq_ignore_ascii_case("today") {
+        let (glyph, color, account_tag) = usage_provider_mark(&pill.id, &pill.label, palette);
+        row = row.child(
+            div()
+                .font_family(mono_font())
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(11.0))
+                .text_color(color)
+                .child(SharedString::from(glyph)),
+        );
+        if let Some(tag) = account_tag {
+            row = row.child(
+                div()
+                    .font_family(sans_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(tag)),
+            );
+        }
+    }
+
+    row.child(
+        div()
+            .font_family(mono_font())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(11.5))
+            .text_color(value_color)
+            .child(SharedString::from(pill.value.clone())),
+    )
+    .into_any_element()
+}
+
+fn usage_provider_mark(
+    id: &str,
+    label: &str,
+    palette: &BeepPalette,
+) -> (&'static str, Hsla, Option<String>) {
+    let lower = format!("{} {}", id.to_ascii_lowercase(), label.to_ascii_lowercase());
+    let account = label
+        .split_once('(')
+        .and_then(|(_, rest)| rest.strip_suffix(')'))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if lower.contains("claude") || lower.contains("anthropic") {
+        ("*", Hsla::from(rgb(0xD97757)), account)
+    } else if lower.contains("agy") || lower.contains("antigravity") || lower.contains("gemini") {
+        ("^", Hsla::from(rgb(0x7C86F5)), account)
+    } else if lower.contains("codex") || lower.contains("openai") {
+        ("o", palette.fg, account)
+    } else if lower.contains("openrouter") {
+        ("+", Hsla::from(rgb(0xBB6BD9)), account)
+    } else if lower.contains("eleven") || lower.contains("voice") {
+        ("||", Hsla::from(rgb(0xF2994A)), account)
+    } else if lower.contains("flsh") {
+        ("/", Hsla::from(rgb(0x56CCF2)), account)
+    } else {
+        let custom = (!label.trim().is_empty() && !pill_label_matches_value_kind(label))
+            .then(|| label.trim().to_owned());
+        ("·", palette.muted, custom)
+    }
+}
+
+fn pill_label_matches_value_kind(label: &str) -> bool {
+    matches!(
+        label.trim().to_ascii_lowercase().as_str(),
+        "agent" | "plan" | "credits" | "balance" | "spend" | "today"
+    )
+}
+
+fn render_harness_badge(agent: &str, palette: &BeepPalette) -> AnyElement {
+    let slug = agent.trim().to_ascii_lowercase();
+    let (glyph, fg, tint) =
+        if slug.contains("agy") || slug.contains("antigravity") || slug.contains("gemini") {
+            let c = Hsla::from(rgb(0x7C86F5));
+            ("A".to_owned(), c, c.opacity(0.16))
+        } else if slug.contains("claude") {
+            let c = Hsla::from(rgb(0xD97757));
+            ("*".to_owned(), c, c.opacity(0.16))
+        } else if slug.contains("codex") {
+            ("o".to_owned(), palette.fg, palette.elevated)
+        } else if slug.contains("hermes") {
+            let c = Hsla::from(rgb(0xF2994A));
+            ("H".to_owned(), c, c.opacity(0.16))
+        } else if slug.contains("pi") {
+            let c = Hsla::from(rgb(0x38B2AC));
+            ("P".to_owned(), c, c.opacity(0.16))
+        } else if slug.contains("flsh") {
+            let c = Hsla::from(rgb(0x56CCF2));
+            ("F".to_owned(), c, c.opacity(0.16))
+        } else {
+            let initial = slug
+                .chars()
+                .next()
+                .map(|c| c.to_ascii_uppercase().to_string())
+                .unwrap_or_else(|| "?".to_owned());
+            (initial, palette.muted, palette.elevated)
+        };
+
+    div()
+        .w(px(18.0))
+        .h(px(18.0))
+        .rounded(px(4.0))
+        .flex_shrink_0()
+        .bg(tint)
+        .border_1()
+        .border_color(palette.border)
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(mono_font())
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(10.0))
+        .text_color(fg)
+        .child(SharedString::from(glyph))
+        .into_any_element()
+}
+
+fn render_notice_kind_glyph(kind: ForgeNoticeKind, palette: &BeepPalette) -> AnyElement {
+    let (glyph, fg, tint) = match kind {
+        ForgeNoticeKind::PullRequest => ("PR", palette.ok, palette.ok.opacity(0.14)),
+        ForgeNoticeKind::Issue => ("#", linear_indigo(), linear_indigo().opacity(0.16)),
+        ForgeNoticeKind::Approval => ("!", palette.needs_you, palette.needs_you.opacity(0.16)),
+    };
+
+    div()
+        .w(px(26.0))
+        .h(px(26.0))
+        .rounded(px(RADIUS_SM))
+        .flex_shrink_0()
+        .bg(tint)
+        .border_1()
+        .border_color(palette.border)
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(mono_font())
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(10.0))
+        .text_color(fg)
+        .child(glyph)
+        .into_any_element()
+}
+
+fn render_bell_glyph(color: Hsla) -> AnyElement {
+    div()
+        .w(px(12.0))
+        .h(px(13.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(1.5))
+        .child(
+            div()
+                .w(px(9.0))
+                .h(px(8.0))
+                .rounded_t_full()
+                .border_1()
+                .border_color(color),
+        )
+        .child(div().w(px(4.0)).h(px(2.0)).rounded_full().bg(color))
+        .into_any_element()
+}
+
+fn render_popout_glyph(color: Hsla) -> AnyElement {
+    div()
+        .w(px(10.0))
+        .h(px(10.0))
+        .flex_shrink_0()
+        .border_t_1()
+        .border_r_1()
+        .border_color(color)
+        .flex()
+        .items_end()
+        .justify_start()
+        .child(
+            div()
+                .w(px(5.0))
+                .h(px(5.0))
+                .border_b_1()
+                .border_l_1()
+                .border_color(color.opacity(0.65)),
+        )
+        .into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// Preserved compatibility helpers so existing workspace callers compile cleanly
+// ---------------------------------------------------------------------------
 
 /// Callback invoked when opening a specific `(machine_id, session_id)` session.
 pub type HomeOpenSessionCallback = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
@@ -26,7 +3943,7 @@ pub type HomeOpenSessionCallback = Rc<dyn Fn(String, String, &mut Window, &mut A
 /// Callback invoked when starting a new session from Home.
 pub type HomeNewSessionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Interactive callbacks emitted by the Home B overview.
+/// Interactive callbacks emitted by the stateless compatibility renderer.
 pub struct HomeViewHandlers {
     pub on_open_session: HomeOpenSessionCallback,
     pub on_new_session: HomeNewSessionCallback,
@@ -42,14 +3959,14 @@ impl HomeViewHandlers {
     }
 }
 
-/// Snapshot props required to render the Home B overview.
+/// Snapshot props accepted by the stateless compatibility [`render_home_view`] function.
 pub struct HomeViewProps<'a> {
     pub sessions: &'a [SessionRow],
     pub palette: &'a BeepPalette,
     pub handlers: HomeViewHandlers,
 }
 
-/// Partitioned active and unread sessions displayed on Home B.
+/// Partitioned active and unread sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HomeSections<'a> {
     pub needs_you: Vec<&'a SessionRow>,
@@ -63,15 +3980,13 @@ impl<'a> HomeSections<'a> {
         self.needs_you.is_empty() && self.working.is_empty() && self.unread_finished.is_empty()
     }
 
-    /// Returns true when the right column (`Working` or `Unread finished`) has rows to show.
+    /// Returns true when `Working` or `Unread finished` has rows to show.
     pub fn has_right_column(&self) -> bool {
         !self.working.is_empty() || !self.unread_finished.is_empty()
     }
 }
 
 /// Partitions `sessions` into `Needs you`, `Working`, and `Unread finished` groups.
-///
-/// Idle read sessions are excluded so Home omits quiet history instead of showing `(0)` sections.
 pub fn partition_home_sessions(sessions: &[SessionRow]) -> HomeSections<'_> {
     let mut needs_you = Vec::new();
     let mut failed = Vec::new();
@@ -97,7 +4012,7 @@ pub fn partition_home_sessions(sessions: &[SessionRow]) -> HomeSections<'_> {
     }
 }
 
-/// Formats the secondary detail line under a `Working` or `Unread finished` row.
+/// Formats the secondary detail line under a session row.
 pub fn format_home_row_secondary(row: &SessionRow) -> Option<String> {
     let project = row.project_name.as_deref().filter(|s| !s.trim().is_empty());
     let doing = row.doing.as_deref().filter(|s| !s.trim().is_empty());
@@ -110,480 +4025,208 @@ pub fn format_home_row_secondary(row: &SessionRow) -> Option<String> {
     }
 }
 
-/// Renders the Home B two-column Calm overview screen.
+/// Stateless compatibility renderer preserved while [`BeepWorkspace`] migrates to [`HomeView`].
 pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
     let palette = *props.palette;
-    let sections = partition_home_sessions(props.sessions);
+    let now_ms = current_epoch_ms();
+    let on_open = props.handlers.on_open_session;
+    let on_new = props.handlers.on_new_session;
 
-    let header = render_header(&palette, Rc::clone(&props.handlers.on_new_session));
+    let header = div()
+        .h(px(HOME_TOP_HEADER_HEIGHT_PX))
+        .flex_shrink_0()
+        .w_full()
+        .px(px(16.0))
+        .bg(palette.frame)
+        .border_b_1()
+        .border_color(palette.border)
+        .window_control_area(WindowControlArea::Drag)
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(14.0))
+                        .text_color(palette.fg)
+                        .child("Home"),
+                )
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .text_size(px(12.0))
+                        .text_color(palette.muted)
+                        .child(SharedString::from(format_today_date())),
+                ),
+        )
+        .child(
+            div()
+                .id("home-compat-new-session")
+                .h(px(28.0))
+                .px(px(11.0))
+                .rounded(px(RADIUS_SM))
+                .bg(linear_indigo())
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .font_family(sans_font())
+                .text_size(px(12.0))
+                .text_color(Hsla::from(rgb(0xFFFFFF)))
+                .on_click({
+                    let on_new = Rc::clone(&on_new);
+                    move |_, window, cx| on_new(window, cx)
+                })
+                .child("+ New session"),
+        );
 
-    let body = if sections.is_empty() {
-        render_empty_state(&palette, Rc::clone(&props.handlers.on_new_session))
+    let running: Vec<&SessionRow> = props
+        .sessions
+        .iter()
+        .filter(|s| is_session_running(s))
+        .collect();
+    let raw_idle: Vec<&SessionRow> = props
+        .sessions
+        .iter()
+        .filter(|s| is_session_reviewable_idle(s))
+        .collect();
+    let idle = sort_idle_sessions(&raw_idle, IdleOrder::Latest);
+
+    let mut list = div()
+        .w_full()
+        .px(px(18.0))
+        .py(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0));
+
+    if running.is_empty() && idle.is_empty() {
+        list = list.child(
+            div()
+                .py(px(24.0))
+                .font_family(sans_font())
+                .text_size(px(13.0))
+                .text_color(palette.muted)
+                .child("No active sessions."),
+        );
     } else {
-        render_active_columns(&sections, &palette, &props.handlers)
-    };
+        for row in running.into_iter().chain(idle) {
+            let m_id = row.machine_id.clone();
+            let s_id = row.id.clone();
+            let open_cb = Rc::clone(&on_open);
+            let proj = row
+                .project_name
+                .as_deref()
+                .unwrap_or(row.machine_name.as_str());
+
+            list = list.child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "home-compat-row-{}-{}",
+                        row.machine_id, row.id
+                    ))))
+                    .w_full()
+                    .h(px(34.0))
+                    .px(px(10.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(palette.sheet)
+                    .border_1()
+                    .border_color(palette.border)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .on_click(move |_, window, cx| open_cb(m_id.clone(), s_id.clone(), window, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(render_harness_badge(&row.agent, &palette))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family(sans_font())
+                                    .text_size(px(12.5))
+                                    .text_color(palette.fg)
+                                    .child(SharedString::from(row.title.clone())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .font_family(sans_font())
+                                    .text_size(px(11.5))
+                                    .text_color(palette.muted)
+                                    .child(SharedString::from(proj.to_owned())),
+                            )
+                            .child(
+                                div()
+                                    .font_family(mono_font())
+                                    .text_size(px(11.0))
+                                    .text_color(palette.dim)
+                                    .child(SharedString::from(session_time_label(row, now_ms))),
+                            ),
+                    ),
+            );
+        }
+    }
 
     div()
         .flex_1()
         .min_w_0()
         .h_full()
-        .bg(palette.sheet)
+        .bg(palette.frame)
         .flex()
         .flex_col()
         .child(header)
-        .child(body)
-        .into_any_element()
-}
-
-fn render_header(palette: &BeepPalette, on_new_session: HomeNewSessionCallback) -> AnyElement {
-    let palette = *palette;
-
-    let new_btn = div()
-        .id("home-header-new-session")
-        .h(px(32.0))
-        .px(px(12.0))
-        .rounded(px(RADIUS_MD))
-        .bg(palette.fg)
-        .cursor_pointer()
-        .hover(move |s| s.bg(palette.fg.opacity(0.9)))
-        .flex()
-        .items_center()
-        .font_family(sans_font())
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(12.5))
-        .text_color(palette.frame)
-        .on_click(move |_, window, cx| on_new_session(window, cx))
-        .child("+ New session");
-
-    div()
-        .h(px(HOME_HEADER_HEIGHT_PX))
-        .flex_shrink_0()
-        .w_full()
-        .px(px(20.0))
-        .bg(palette.sheet)
-        .border_b_1()
-        .border_color(palette.border)
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
         .child(
             div()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(14.5))
-                .text_color(palette.fg)
-                .child("Home"),
-        )
-        .child(new_btn)
-        .into_any_element()
-}
-
-fn render_empty_state(palette: &BeepPalette, on_new_session: HomeNewSessionCallback) -> AnyElement {
-    let palette = *palette;
-
-    let action = div()
-        .id("home-empty-new-session")
-        .mt(px(6.0))
-        .h(px(32.0))
-        .px(px(14.0))
-        .rounded(px(RADIUS_MD))
-        .bg(palette.fg)
-        .cursor_pointer()
-        .hover(move |s| s.bg(palette.fg.opacity(0.9)))
-        .flex()
-        .items_center()
-        .font_family(sans_font())
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(13.0))
-        .text_color(palette.frame)
-        .on_click(move |_, window, cx| on_new_session(window, cx))
-        .child("+ New session");
-
-    div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(8.0))
-        .p(px(28.0))
-        .child(
-            div()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(15.0))
-                .text_color(palette.fg)
-                .child("No active sessions"),
-        )
-        .child(
-            div()
-                .font_family(sans_font())
-                .text_size(px(12.5))
-                .text_color(palette.muted)
-                .child("Start a session to work on a project across your machines."),
-        )
-        .child(action)
-        .into_any_element()
-}
-
-fn render_active_columns(
-    sections: &HomeSections<'_>,
-    palette: &BeepPalette,
-    handlers: &HomeViewHandlers,
-) -> AnyElement {
-    let mut columns = div()
-        .w_full()
-        .max_w(px(HOME_MAX_WIDTH_PX))
-        .mx_auto()
-        .px(px(24.0))
-        .py(px(22.0))
-        .flex()
-        .flex_row()
-        .items_start()
-        .gap(px(28.0));
-
-    if !sections.needs_you.is_empty() {
-        let mut left_col = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(render_section_heading(
-                "Needs you",
-                sections.needs_you.len(),
-                palette,
-            ));
-
-        for row in &sections.needs_you {
-            left_col = left_col.child(render_needs_you_card(
-                row,
-                palette,
-                Rc::clone(&handlers.on_open_session),
-            ));
-        }
-
-        columns = columns.child(left_col);
-    }
-
-    if sections.has_right_column() {
-        let mut right_col = div().flex_1().min_w_0().flex().flex_col().gap(px(24.0));
-
-        if !sections.working.is_empty() {
-            right_col = right_col.child(render_hairline_section(
-                "home-working",
-                "Working",
-                &sections.working,
-                palette,
-                Rc::clone(&handlers.on_open_session),
-            ));
-        }
-
-        if !sections.unread_finished.is_empty() {
-            right_col = right_col.child(render_hairline_section(
-                "home-unread",
-                "Unread finished",
-                &sections.unread_finished,
-                palette,
-                Rc::clone(&handlers.on_open_session),
-            ));
-        }
-
-        columns = columns.child(right_col);
-    }
-
-    div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .overflow_y_scrollbar()
-        .id("home-overview-scroll")
-        .child(columns)
-        .into_any_element()
-}
-
-fn render_section_heading(title: &str, count: usize, palette: &BeepPalette) -> AnyElement {
-    let mut head = div().w_full().flex().items_center().gap(px(8.0)).child(
-        div()
-            .font_family(sans_font())
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(13.5))
-            .text_color(palette.fg)
-            .child(SharedString::from(title.to_owned())),
-    );
-
-    if count > 0 {
-        head = head.child(
-            div()
-                .font_family(mono_font())
-                .text_size(px(12.0))
-                .text_color(palette.muted)
-                .child(SharedString::from(count.to_string())),
-        );
-    }
-
-    head.into_any_element()
-}
-
-fn render_needs_you_card(
-    row: &SessionRow,
-    palette: &BeepPalette,
-    on_open: HomeOpenSessionCallback,
-) -> AnyElement {
-    let palette = *palette;
-    let card_id = ElementId::Name(SharedString::from(format!(
-        "home-needs-card-{}-{}",
-        row.machine_id, row.id
-    )));
-    let btn_id = ElementId::Name(SharedString::from(format!(
-        "home-needs-open-{}-{}",
-        row.machine_id, row.id
-    )));
-
-    let card_machine = row.machine_id.clone();
-    let card_session = row.id.clone();
-    let card_open = Rc::clone(&on_open);
-
-    let btn_machine = row.machine_id.clone();
-    let btn_session = row.id.clone();
-
-    let top_row = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .child(render_status_indicator(row.status, &palette))
-        .child(
-            div()
+                .id("home-compat-scroll")
                 .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(14.5))
-                .text_color(palette.fg)
-                .child(SharedString::from(row.title.clone())),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .font_family(mono_font())
-                .text_size(px(11.5))
-                .text_color(palette.dim)
-                .child(SharedString::from(row.updated_label.clone())),
-        );
-
-    let mut card = div()
-        .id(card_id)
-        .w_full()
-        .rounded(px(RADIUS_LG))
-        .border_1()
-        .border_color(palette.border)
-        .p(px(16.0))
-        .cursor_pointer()
-        .hover(move |s| s.border_color(palette.border_strong))
-        .on_click(move |_, window, cx| {
-            card_open(card_machine.clone(), card_session.clone(), window, cx);
-        })
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(top_row);
-
-    let project_label = row
-        .project_name
-        .as_deref()
-        .filter(|p| !p.trim().is_empty())
-        .unwrap_or(row.machine_name.as_str());
-
-    let mut meta_row = div().pl(px(22.0)).flex().items_center().gap(px(8.0)).child(
-        div()
-            .font_family(sans_font())
-            .text_size(px(12.5))
-            .text_color(palette.muted)
-            .child(SharedString::from(project_label.to_owned())),
-    );
-
-    if let Some(branch) = row.branch.as_deref().filter(|b| !b.is_empty()) {
-        meta_row = meta_row.child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_family(mono_font())
-                .text_size(px(11.5))
-                .text_color(palette.dim)
-                .child(SharedString::from(branch.to_owned())),
-        );
-    }
-
-    card = card.child(meta_row);
-
-    if let Some(snippet) = row.doing.as_deref().filter(|d| !d.trim().is_empty()) {
-        card = card.child(
-            div()
-                .pl(px(22.0))
-                .font_family(sans_font())
-                .text_size(px(13.0))
-                .line_height(px(19.5))
-                .text_color(palette.fg.opacity(0.88))
-                .child(SharedString::from(snippet.to_owned())),
-        );
-    }
-
-    let open_btn = div()
-        .id(btn_id)
-        .h(px(32.0))
-        .px(px(12.0))
-        .rounded(px(RADIUS_MD))
-        .bg(palette.elevated)
-        .border_1()
-        .border_color(palette.border)
-        .cursor_pointer()
-        .hover(move |s| {
-            s.bg(palette.active_pill)
-                .border_color(palette.border_strong)
-        })
-        .flex()
-        .items_center()
-        .font_family(sans_font())
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(12.5))
-        .text_color(palette.fg)
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            on_open(btn_machine.clone(), btn_session.clone(), window, cx);
-        })
-        .child("Open");
-
-    card.child(
-        div()
-            .pl(px(22.0))
-            .pt(px(4.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(open_btn),
-    )
-    .into_any_element()
-}
-
-fn render_hairline_section(
-    prefix: &str,
-    title: &str,
-    rows: &[&SessionRow],
-    palette: &BeepPalette,
-    on_open: HomeOpenSessionCallback,
-) -> AnyElement {
-    let mut list = div()
-        .w_full()
-        .border_t_1()
-        .border_color(palette.border)
-        .flex()
-        .flex_col();
-
-    for row in rows {
-        list = list.child(render_hairline_row(
-            prefix,
-            row,
-            palette,
-            Rc::clone(&on_open),
-        ));
-    }
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(render_section_heading(title, rows.len(), palette))
-        .child(list)
-        .into_any_element()
-}
-
-fn render_hairline_row(
-    prefix: &str,
-    row: &SessionRow,
-    palette: &BeepPalette,
-    on_open: HomeOpenSessionCallback,
-) -> AnyElement {
-    let palette = *palette;
-    let row_id = ElementId::Name(SharedString::from(format!(
-        "{prefix}-{}-{}",
-        row.machine_id, row.id
-    )));
-    let machine_id = row.machine_id.clone();
-    let session_id = row.id.clone();
-
-    let mut text_col = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .child(
-            div()
+                .min_h_0()
                 .w_full()
-                .truncate()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(14.5))
-                .text_color(palette.fg)
-                .child(SharedString::from(row.title.clone())),
-        );
-
-    if let Some(secondary) = format_home_row_secondary(row) {
-        text_col = text_col.child(
-            div()
-                .w_full()
-                .truncate()
-                .font_family(sans_font())
-                .text_size(px(12.5))
-                .text_color(palette.muted)
-                .child(SharedString::from(secondary)),
-        );
-    }
-
-    div()
-        .id(row_id)
-        .w_full()
-        .px(px(8.0))
-        .py(px(11.0))
-        .border_b_1()
-        .border_color(palette.border)
-        .cursor_pointer()
-        .hover(move |s| s.bg(palette.hover))
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .on_click(move |_, window, cx| {
-            on_open(machine_id.clone(), session_id.clone(), window, cx);
-        })
-        .child(render_status_indicator(row.status, &palette))
-        .child(text_col)
-        .child(
-            div()
-                .flex_shrink_0()
-                .font_family(mono_font())
-                .text_size(px(11.5))
-                .text_color(palette.dim)
-                .child(SharedString::from(row.updated_label.clone())),
+                .overflow_y_scrollbar()
+                .child(list),
         )
         .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{format_home_row_secondary, partition_home_sessions};
-    use beep_app::{RowStatus, SessionRow};
+    use super::{
+        BoardLayout, HomeTab, IdleOrder, NoticeFilter, ONE_HOUR_MS, TimeBucket, clamp_review_index,
+        classify_time_bucket, filter_forge_notices, format_disk_bytes, format_home_row_secondary,
+        format_machine_strip_stats, format_relative_time, format_unix_date, group_idle_by_bucket,
+        partition_home_sessions, pr_and_issue_count, sort_idle_sessions, step_review_index,
+    };
+    use beep_app::RowStatus;
+    use beep_app::state::{ForgeNotice, ForgeNoticeKind, MachineSummary, SessionRow};
 
-    fn sample_session(id: &str, status: RowStatus, doing: Option<&str>) -> SessionRow {
+    fn sample_session_at(
+        id: &str,
+        status: RowStatus,
+        updated_ms: i64,
+        doing: Option<&str>,
+    ) -> SessionRow {
         SessionRow {
             id: id.to_owned(),
             machine_id: "m1".to_owned(),
-            machine_name: "local-box".to_owned(),
+            machine_name: "build-box".to_owned(),
             project_id: Some("p1".to_owned()),
             project_name: Some("acme/widget".to_owned()),
             parent_id: None,
@@ -593,61 +4236,221 @@ mod tests {
             status,
             doing: doing.map(str::to_owned),
             updated_label: "3m".to_owned(),
-            updated_ms: 0,
+            updated_ms,
             changed_files: 0,
             cwd: None,
             branch: Some("main".to_owned()),
+            last_message_preview: doing.map(str::to_owned),
+            last_command: doing.map(str::to_owned),
+            is_running: status == RowStatus::Working,
         }
     }
 
     #[test]
-    fn partitions_sessions_and_omits_idle_history() {
+    fn classifies_all_four_time_buckets_accurately() {
+        let now_ms: i64 = 1_800_000_000_000;
+
+        assert_eq!(
+            classify_time_bucket(now_ms - 15 * 60_000, now_ms),
+            TimeBucket::LastHour
+        );
+        assert_eq!(
+            TimeBucket::classify(now_ms - 59 * 60_000, now_ms),
+            TimeBucket::LastHour
+        );
+        assert_eq!(
+            classify_time_bucket(now_ms - 2 * ONE_HOUR_MS, now_ms),
+            TimeBucket::Yesterday
+        );
+        assert_eq!(
+            classify_time_bucket(now_ms - 30 * ONE_HOUR_MS, now_ms),
+            TimeBucket::Yesterday
+        );
+        assert_eq!(
+            classify_time_bucket(now_ms - 4 * 24 * ONE_HOUR_MS, now_ms),
+            TimeBucket::LastWeek
+        );
+        assert_eq!(
+            classify_time_bucket(now_ms - 10 * 24 * ONE_HOUR_MS, now_ms),
+            TimeBucket::Older
+        );
+        assert_eq!(classify_time_bucket(0, now_ms), TimeBucket::Older);
+    }
+
+    #[test]
+    fn review_deck_navigation_wraps_and_clamps_cleanly() {
+        // Wrap backward from 0 -> total - 1 and forward from total - 1 -> 0.
+        assert_eq!(step_review_index(0, 5, -1), 4);
+        assert_eq!(step_review_index(4, 5, 1), 0);
+        assert_eq!(step_review_index(2, 5, 1), 3);
+        assert_eq!(step_review_index(2, 5, -1), 1);
+
+        // Single-item and empty decks stay at 0 without panicking.
+        assert_eq!(step_review_index(0, 1, 1), 0);
+        assert_eq!(step_review_index(0, 1, -1), 0);
+        assert_eq!(step_review_index(3, 0, 1), 0);
+
+        // Out-of-bounds current index clamps before stepping.
+        assert_eq!(clamp_review_index(9, 4), 3);
+        assert_eq!(clamp_review_index(2, 4), 2);
+        assert_eq!(clamp_review_index(0, 0), 0);
+        assert_eq!(step_review_index(99, 4, 1), 0);
+    }
+
+    #[test]
+    fn idle_sorting_and_bucketing_respect_latest_and_oldest_orders() {
+        let now_ms: i64 = 1_800_000_000_000;
+        let s_recent = sample_session_at("recent", RowStatus::Idle, now_ms - 10 * 60_000, None);
+        let s_yest = sample_session_at("yest", RowStatus::Unread, now_ms - 20 * ONE_HOUR_MS, None);
+        let s_week =
+            sample_session_at("week", RowStatus::Idle, now_ms - 4 * 24 * ONE_HOUR_MS, None);
+        let s_old = sample_session_at("old", RowStatus::Idle, now_ms - 14 * 24 * ONE_HOUR_MS, None);
+
+        let refs = vec![&s_week, &s_recent, &s_old, &s_yest];
+
+        let latest = sort_idle_sessions(&refs, IdleOrder::Latest);
+        let latest_ids: Vec<&str> = latest.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(latest_ids, vec!["recent", "yest", "week", "old"]);
+
+        let oldest = sort_idle_sessions(&refs, IdleOrder::Oldest);
+        let oldest_ids: Vec<&str> = oldest.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(oldest_ids, vec!["old", "week", "yest", "recent"]);
+
+        let grouped_latest = group_idle_by_bucket(&refs, IdleOrder::Latest, now_ms);
+        let latest_buckets: Vec<TimeBucket> = grouped_latest.iter().map(|(b, _)| *b).collect();
+        assert_eq!(
+            latest_buckets,
+            vec![
+                TimeBucket::LastHour,
+                TimeBucket::Yesterday,
+                TimeBucket::LastWeek,
+                TimeBucket::Older
+            ]
+        );
+
+        let grouped_oldest = group_idle_by_bucket(&refs, IdleOrder::Oldest, now_ms);
+        let oldest_buckets: Vec<TimeBucket> = grouped_oldest.iter().map(|(b, _)| *b).collect();
+        assert_eq!(
+            oldest_buckets,
+            vec![
+                TimeBucket::Older,
+                TimeBucket::LastWeek,
+                TimeBucket::Yesterday,
+                TimeBucket::LastHour
+            ]
+        );
+    }
+
+    #[test]
+    fn machine_strip_date_disk_and_notice_helpers_match_spec() {
+        // 2026-12-16 12:00:00 UTC -> Wednesday, December 16
+        assert_eq!(format_unix_date(1_797_422_400), "Wednesday, December 16");
+        assert_eq!(HomeTab::Board.label(), "BOARD");
+        assert_eq!(HomeTab::PrsAndIssues.label(), "PRS AND ISSUES");
+        assert_eq!(BoardLayout::Review.label(), "Review");
+        assert_eq!(BoardLayout::Lanes.label(), "Lanes");
+
+        assert_eq!(format_disk_bytes(54_000_000_000), "54 GB");
+        assert_eq!(format_disk_bytes(6_500_000_000), "6.5 GB");
+        assert_eq!(format_disk_bytes(1_100_000_000_000), "1.1 TB");
+
+        let online_busy = MachineSummary {
+            id: "m1".to_owned(),
+            name: "build-box".to_owned(),
+            online: true,
+            is_local: true,
+            running_sessions: 3,
+            free_disk_bytes: Some(54_000_000_000),
+            total_disk_bytes: Some(500_000_000_000),
+            platform: Some("linux".to_owned()),
+            color_index: 0,
+        };
+        assert_eq!(
+            format_machine_strip_stats(&online_busy),
+            "3 agents · 54 GB free"
+        );
+
+        let online_idle = MachineSummary {
+            running_sessions: 0,
+            free_disk_bytes: None,
+            ..online_busy.clone()
+        };
+        assert_eq!(format_machine_strip_stats(&online_idle), "idle");
+
+        let offline = MachineSummary {
+            online: false,
+            ..online_busy
+        };
+        assert_eq!(format_machine_strip_stats(&offline), "offline");
+
+        let now_ms = 1_000_000_000;
+        assert_eq!(format_relative_time(now_ms - 10_000, now_ms), "now");
+        assert_eq!(format_relative_time(now_ms - 120_000, now_ms), "2m ago");
+        assert_eq!(
+            format_relative_time(now_ms - 15 * 3_600_000, now_ms),
+            "15h ago"
+        );
+
+        let notices = vec![
+            ForgeNotice {
+                id: "pr1".into(),
+                kind: ForgeNoticeKind::PullRequest,
+                title: "Add native GPUI home".into(),
+                project_name: "acme/widget".into(),
+                project_color_index: 0,
+                subtitle: "#42 · Review requested".into(),
+                action_label: "Review PR".into(),
+                secondary_action: Some("Open in browser".into()),
+                url: None,
+                needs_you: true,
+                machine_id: None,
+                session_id: None,
+                updated_ms: now_ms,
+            },
+            ForgeNotice {
+                id: "ap1".into(),
+                kind: ForgeNoticeKind::Approval,
+                title: "Approve migration".into(),
+                project_name: "acme/widget".into(),
+                project_color_index: 0,
+                subtitle: "claude on build-box".into(),
+                action_label: "Allow".into(),
+                secondary_action: None,
+                url: None,
+                needs_you: true,
+                machine_id: Some("m1".into()),
+                session_id: Some("s1".into()),
+                updated_ms: now_ms,
+            },
+        ];
+        assert_eq!(pr_and_issue_count(&notices), 1);
+        assert_eq!(filter_forge_notices(&notices, NoticeFilter::All).len(), 2);
+        assert_eq!(
+            filter_forge_notices(&notices, NoticeFilter::PullRequests).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn partitions_sessions_and_formats_secondary_for_compat_exports() {
         let rows = vec![
-            sample_session("idle", RowStatus::Idle, None),
-            sample_session("work", RowStatus::Working, Some("Running cargo test")),
-            sample_session("fail", RowStatus::Failed, Some("Build exited with code 1")),
-            sample_session("need", RowStatus::NeedsYou, Some("Approve migration plan?")),
-            sample_session("done", RowStatus::Unread, Some("All checks passed")),
+            sample_session_at("idle", RowStatus::Idle, 0, None),
+            sample_session_at("work", RowStatus::Working, 0, Some("Running cargo test")),
+            sample_session_at("fail", RowStatus::Failed, 0, Some("Build exited")),
+            sample_session_at("need", RowStatus::NeedsYou, 0, Some("Approve plan?")),
+            sample_session_at("done", RowStatus::Unread, 0, Some("Checks passed")),
         ];
 
         let sections = partition_home_sessions(&rows);
         assert!(!sections.is_empty());
         assert!(sections.has_right_column());
+        assert_eq!(sections.needs_you.len(), 2);
+        assert_eq!(sections.working.len(), 1);
+        assert_eq!(sections.unread_finished.len(), 1);
 
-        let needs_ids: Vec<&str> = sections.needs_you.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(needs_ids, vec!["need", "fail"]);
-
-        let work_ids: Vec<&str> = sections.working.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(work_ids, vec!["work"]);
-
-        let unread_ids: Vec<&str> = sections
-            .unread_finished
-            .iter()
-            .map(|r| r.id.as_str())
-            .collect();
-        assert_eq!(unread_ids, vec!["done"]);
-    }
-
-    #[test]
-    fn reports_empty_when_only_idle_sessions_exist() {
-        let rows = vec![sample_session("idle-1", RowStatus::Idle, None)];
-        let sections = partition_home_sessions(&rows);
-        assert!(sections.is_empty());
-        assert!(!sections.has_right_column());
-    }
-
-    #[test]
-    fn formats_secondary_detail_cleanly() {
-        let both = sample_session("1", RowStatus::Working, Some("Checking types"));
         assert_eq!(
-            format_home_row_secondary(&both).as_deref(),
-            Some("acme/widget · Checking types")
-        );
-
-        let project_only = sample_session("2", RowStatus::Working, None);
-        assert_eq!(
-            format_home_row_secondary(&project_only).as_deref(),
-            Some("acme/widget")
+            format_home_row_secondary(&rows[1]).as_deref(),
+            Some("acme/widget · Running cargo test")
         );
     }
 }

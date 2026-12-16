@@ -765,6 +765,9 @@ mod tests {
                 changed_files: 0,
                 cwd: None,
                 branch: Some("refactor/config".into()),
+                last_message_preview: None,
+                last_command: None,
+                is_running: false,
             },
             SessionRow {
                 id: "s-needs-you".into(),
@@ -783,6 +786,9 @@ mod tests {
                 changed_files: 3,
                 cwd: None,
                 branch: Some("feat/device-mirror".into()),
+                last_message_preview: None,
+                last_command: None,
+                is_running: false,
             },
             SessionRow {
                 id: "s-working".into(),
@@ -801,6 +807,9 @@ mod tests {
                 changed_files: 1,
                 cwd: None,
                 branch: Some("test/mesh".into()),
+                last_message_preview: None,
+                last_command: Some("cargo test -p beep-mesh".into()),
+                is_running: true,
             },
         ]
     }

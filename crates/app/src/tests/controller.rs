@@ -65,12 +65,19 @@ async fn offline_preview_seeds_snapshot_and_delivers_sink_events() {
     .expect("offline preview starts");
 
     assert!(matches!(ctrl.banner(), MeshBanner::Ready { .. }));
-    assert!(!ctrl.machines().is_empty());
-    assert!(!ctrl.projects().is_empty());
-    assert!(ctrl.sessions().len() >= 3);
+    assert_eq!(ctrl.machines().len(), 6);
+    assert_eq!(ctrl.projects().len(), 8);
+    assert_eq!(ctrl.projects().iter().filter(|p| p.pinned).count(), 4);
+    assert!(ctrl.sessions().len() >= 15);
     assert!(ctrl.open_session().is_some());
     assert!(ctrl.open_diff().is_some());
     assert!(!ctrl.models().is_empty());
+    assert_eq!(ctrl.usage().pills.len(), 6);
+    assert_eq!(ctrl.usage().today_cost_usd, Some(54.49));
+    assert!(ctrl.forge_notices().len() >= 6);
+    assert!(ctrl.forge_notices().iter().any(|n| n.needs_you));
+    assert!(!ctrl.terminals().is_empty());
+    assert!(ctrl.timeline().len() >= ctrl.sessions().len());
     assert!(dir.path().join("widget/src/diff.rs").is_file());
     assert!(dir.path().join("widget/README.md").is_file());
     assert!(dir.path().join("widget/diagram.svg").is_file());
@@ -85,6 +92,9 @@ async fn offline_preview_seeds_snapshot_and_delivers_sink_events() {
     assert!(events.contains(&AppEvent::MachinesChanged));
     assert!(events.contains(&AppEvent::ProjectsChanged));
     assert!(events.contains(&AppEvent::SessionsChanged));
+    assert!(events.contains(&AppEvent::UsageChanged));
+    assert!(events.contains(&AppEvent::NoticesChanged));
+    assert!(events.contains(&AppEvent::TerminalsChanged));
     assert!(
         events
             .iter()
@@ -514,4 +524,100 @@ async fn devices_and_voice_actions_update_controller_state_and_emit_events() {
             AppEvent::VoiceChanged(v) if v.status == VoiceStatus::Idle
         )));
     }
+}
+
+#[tokio::test]
+async fn toggle_project_pin_and_quick_reply_update_snapshot_and_emit_events() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview starts");
+
+    let unpinned_target = ctrl
+        .projects()
+        .into_iter()
+        .find(|p| !p.pinned)
+        .expect("has unpinned project");
+
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    ctrl.toggle_project_pin(unpinned_target.id.clone());
+    assert!(
+        ctrl.projects()
+            .into_iter()
+            .find(|p| p.id == unpinned_target.id)
+            .expect("project exists")
+            .pinned
+    );
+    assert!(sink.snapshot().contains(&AppEvent::ProjectsChanged));
+
+    ctrl.toggle_project_pin(unpinned_target.id.clone());
+    assert!(
+        !ctrl
+            .projects()
+            .into_iter()
+            .find(|p| p.id == unpinned_target.id)
+            .expect("project exists")
+            .pinned
+    );
+
+    // Quick reply on a NeedsYou session answers its pending question and removes its Approval notice.
+    let needs_you = ctrl
+        .sessions()
+        .into_iter()
+        .find(|s| s.status == RowStatus::NeedsYou)
+        .expect("needs-you session");
+    let approval_notice_id = format!("approval:{}:{}", needs_you.machine_id, needs_you.id);
+    assert!(
+        ctrl.forge_notices()
+            .iter()
+            .any(|n| n.id == approval_notice_id)
+    );
+
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    ctrl.quick_reply_session(
+        needs_you.machine_id.clone(),
+        needs_you.id.clone(),
+        "allow_once".to_owned(),
+    );
+
+    assert!(
+        !ctrl
+            .forge_notices()
+            .iter()
+            .any(|n| n.id == approval_notice_id)
+    );
+    assert!(sink.snapshot().contains(&AppEvent::NoticesChanged));
+
+    // Quick reply on an Idle session sends a follow-up prompt.
+    let idle = ctrl
+        .sessions()
+        .into_iter()
+        .find(|s| s.status == RowStatus::Idle)
+        .expect("idle session");
+    ctrl.quick_reply_session(
+        idle.machine_id.clone(),
+        idle.id.clone(),
+        "Summarize the benchmark results.".to_owned(),
+    );
+    let updated_idle = ctrl
+        .snapshot()
+        .sessions
+        .into_iter()
+        .find(|s| s.id == idle.id)
+        .expect("session present");
+    assert_eq!(updated_idle.status, RowStatus::Working);
+    assert!(updated_idle.is_running);
 }

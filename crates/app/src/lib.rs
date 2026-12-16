@@ -9,11 +9,13 @@ mod git_diff;
 pub mod identity;
 #[cfg(feature = "desktop")]
 pub mod mcp_command;
+mod notices;
 pub mod paths;
 mod preview;
 pub mod state;
 pub mod status;
 mod transcript;
+pub mod usage;
 pub mod voice;
 
 pub use approvals::{PendingQuestion, QuestionOption};
@@ -23,8 +25,10 @@ pub use diff::{DiffFile, DiffLine, DiffLineKind, WorktreeDiff};
 pub use events::{AppEvent, NullSink, UiSink};
 pub use paths::AppPaths;
 pub use state::{
-    ChatEntry, ChatEntryKind, MachineSummary, ProjectSummary, SessionDetail, SessionRow,
-    TranscriptLoad,
+    AppSnapshot, ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind, MachineSummary,
+    MeshBanner, ModelChoice, ProjectSummary, SendPromptRequest, SessionDetail, SessionRow,
+    StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TodoStatus, ToolStep,
+    TranscriptLoad, UsagePill, UsageSnapshot, UsageTone, deterministic_color_index,
 };
 pub use status::{RowStatus, RowStatusFacts};
 pub use voice::{VoiceState, VoiceStatus};

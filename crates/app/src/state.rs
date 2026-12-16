@@ -5,6 +5,19 @@ use crate::status::RowStatus;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Number of deterministic accent/swatch slots used across machines and projects.
+pub const PALETTE_COLOR_SLOTS: u8 = 8;
+
+/// Computes a stable `0..PALETTE_COLOR_SLOTS` color index from a machine or project name.
+pub fn deterministic_color_index(name: &str) -> u8 {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in name.trim().bytes() {
+        hash ^= u32::from(byte.to_ascii_lowercase());
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    (hash % u32::from(PALETTE_COLOR_SLOTS)) as u8
+}
+
 /// Current connectivity status of the local mesh and embedded desktop node.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum MeshBanner {
@@ -26,6 +39,14 @@ pub struct MachineSummary {
     pub online: bool,
     pub is_local: bool,
     pub running_sessions: usize,
+    #[serde(default)]
+    pub free_disk_bytes: Option<u64>,
+    #[serde(default)]
+    pub total_disk_bytes: Option<u64>,
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub color_index: u8,
 }
 
 /// Summary of a project shown in the sidebar and project switcher.
@@ -37,6 +58,12 @@ pub struct ProjectSummary {
     pub group: Option<String>,
     pub active_count: usize,
     pub needs_you_count: usize,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub color_index: u8,
+    #[serde(default)]
+    pub machine_count: usize,
 }
 
 /// One session row in the sidebar or project list.
@@ -58,6 +85,128 @@ pub struct SessionRow {
     pub changed_files: usize,
     pub cwd: Option<PathBuf>,
     pub branch: Option<String>,
+    #[serde(default)]
+    pub last_message_preview: Option<String>,
+    #[serde(default)]
+    pub last_command: Option<String>,
+    #[serde(default)]
+    pub is_running: bool,
+}
+
+/// Visual severity tone for a top-bar usage or balance pill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UsageTone {
+    #[default]
+    Normal,
+    Warn,
+    Err,
+    Ok,
+}
+
+/// One plan-limit, provider-balance, or daily-spend pill in the top usage bar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsagePill {
+    pub id: String,
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub percent: Option<u8>,
+    #[serde(default)]
+    pub tone: UsageTone,
+}
+
+/// Aggregated plan usage, provider balances, and today's cost across online machines.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct UsageSnapshot {
+    #[serde(default)]
+    pub pills: Vec<UsagePill>,
+    #[serde(default)]
+    pub today_cost_usd: Option<f64>,
+}
+
+/// Discriminator for a Home review deck or forge item card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ForgeNoticeKind {
+    PullRequest,
+    Issue,
+    Approval,
+}
+
+/// One pull request, issue, or agent approval notice surfaced on Home and PRs & Issues.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeNotice {
+    pub id: String,
+    pub kind: ForgeNoticeKind,
+    pub title: String,
+    pub project_name: String,
+    #[serde(default)]
+    pub project_color_index: u8,
+    pub subtitle: String,
+    pub action_label: String,
+    #[serde(default)]
+    pub secondary_action: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub needs_you: bool,
+    #[serde(default)]
+    pub machine_id: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub updated_ms: i64,
+}
+
+/// Summary of an interactive PTY or background task running on a mesh machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSummary {
+    pub id: String,
+    pub machine_id: String,
+    pub machine_name: String,
+    pub title: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub running: bool,
+}
+
+/// Chronological activity entry shown in the Timeline view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineEntry {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    #[serde(default)]
+    pub project_name: Option<String>,
+    #[serde(default)]
+    pub project_color_index: u8,
+    #[serde(default)]
+    pub agent: Option<String>,
+    pub machine_name: String,
+    #[serde(default)]
+    pub updated_ms: i64,
+    pub updated_label: String,
+    #[serde(default)]
+    pub machine_id: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Full domain snapshot across all Beep screens.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct AppSnapshot {
+    pub banner: MeshBanner,
+    pub machines: Vec<MachineSummary>,
+    pub projects: Vec<ProjectSummary>,
+    pub sessions: Vec<SessionRow>,
+    pub open_session: Option<SessionDetail>,
+    pub models: Vec<ModelChoice>,
+    pub usage: UsageSnapshot,
+    pub forge_notices: Vec<ForgeNotice>,
+    pub terminals: Vec<TerminalSummary>,
+    pub timeline: Vec<TimelineEntry>,
 }
 
 /// One tool call step rendered quietly inside an assistant turn.
