@@ -18,6 +18,13 @@ pub const FONT_SANS: &str = "Inter";
 /// Preferred monospace font reserved for code blocks, paths, diffs, and numeric counts.
 pub const FONT_MONO: &str = "IBM Plex Mono";
 
+/// Bundled original Beep `IBM Plex Mono` Regular TrueType font (`latin` + `latin-ext`).
+pub const IBM_PLEX_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
+
+struct BeepFontsRegistered(bool);
+
+impl Global for BeepFontsRegistered {}
+
 #[cfg(target_os = "macos")]
 const DEFAULT_SANS_FONT: &str = ".AppleSystemUIFont";
 #[cfg(target_os = "windows")]
@@ -268,6 +275,17 @@ pub fn apply_beep_theme(dark: bool, cx: &mut App) {
         ThemeMode::Light
     };
 
+    let bundled_mono_ok = if let Some(registered) = cx.try_global::<BeepFontsRegistered>() {
+        registered.0
+    } else {
+        let ok = cx
+            .text_system()
+            .add_fonts(vec![std::borrow::Cow::Borrowed(IBM_PLEX_MONO_REGULAR)])
+            .is_ok();
+        cx.set_global(BeepFontsRegistered(ok));
+        ok
+    };
+
     if RESOLVED_SANS_FONT.get().is_none() || RESOLVED_MONO_FONT.get().is_none() {
         let installed = cx.text_system().all_font_names();
         #[cfg(target_os = "macos")]
@@ -290,12 +308,12 @@ pub fn apply_beep_theme(dark: bool, cx: &mut App) {
             DEFAULT_SANS_FONT,
             &installed,
         ));
-        let _ = RESOLVED_MONO_FONT.set(resolve_font_family(
-            FONT_MONO,
-            mono_fallbacks,
-            DEFAULT_MONO_FONT,
-            &installed,
-        ));
+        let resolved_mono = if bundled_mono_ok {
+            SharedString::from(FONT_MONO)
+        } else {
+            resolve_font_family(FONT_MONO, mono_fallbacks, DEFAULT_MONO_FONT, &installed)
+        };
+        let _ = RESOLVED_MONO_FONT.set(resolved_mono);
     }
 
     let sans_family = sans_font();
@@ -421,8 +439,8 @@ pub fn apply_beep_theme(dark: bool, cx: &mut App) {
 mod tests {
     use super::{
         BeepPalette, CTL_HEIGHT_PX, DEFAULT_MONO_FONT, DEFAULT_SANS_FONT, FONT_MONO, FONT_SANS,
-        RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XS, SWATCH_HEX, mono_font, resolve_font_family,
-        sans_font, swatch_color,
+        IBM_PLEX_MONO_REGULAR, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XS, SWATCH_HEX, mono_font,
+        resolve_font_family, sans_font, swatch_color,
     };
     use gpui_kit::{FontWeight, Hsla, SharedString, rgb};
 
@@ -525,6 +543,16 @@ mod tests {
                 &["Inter".to_owned()],
             ),
             SharedString::from("Inter")
+        );
+    }
+
+    #[test]
+    fn bundled_ibm_plex_mono_is_valid_non_empty_ttf() {
+        assert!(IBM_PLEX_MONO_REGULAR.len() > 1024);
+        let magic = &IBM_PLEX_MONO_REGULAR[..4];
+        assert!(
+            magic == b"\0\x01\0\0" || magic == b"OTTO",
+            "unexpected font header magic: {magic:?}"
         );
     }
 }

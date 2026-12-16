@@ -538,9 +538,9 @@ fn render_brand_row(palette: &BeepPalette, on_toggle_sidebar: SidebarAction) -> 
         .gap(px(8.0))
         .child(
             div()
-                .font_family(sans_font())
+                .font_family(mono_font())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(14.0))
+                .text_size(px(16.0))
                 .text_color(palette.fg)
                 .child("Beep"),
         )
@@ -582,8 +582,8 @@ fn render_primary_nav(
                     div()
                         .truncate()
                         .font_family(sans_font())
-                        .font_weight(BeepPalette::sidebar_item_weight())
-                        .text_size(px(12.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(13.0))
                         .text_color(palette.fg.opacity(0.86))
                         .child("Search"),
                 ),
@@ -677,8 +677,8 @@ fn render_screen_nav_row(
                         .min_w_0()
                         .truncate()
                         .font_family(sans_font())
-                        .font_weight(BeepPalette::sidebar_item_weight())
-                        .text_size(px(12.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(13.0))
                         .text_color(text_color)
                         .child(target.label()),
                 ),
@@ -855,8 +855,8 @@ fn render_group_heading_row(
                         .min_w_0()
                         .truncate()
                         .font_family(sans_font())
-                        .font_weight(BeepPalette::sidebar_item_weight())
-                        .text_size(px(12.0))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(13.0))
                         .text_color(label_color)
                         .child(SharedString::from(group.label.clone())),
                 ),
@@ -921,8 +921,8 @@ fn render_project_row(
                         .min_w_0()
                         .truncate()
                         .font_family(sans_font())
-                        .font_weight(BeepPalette::sidebar_item_weight())
-                        .text_size(px(12.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(13.0))
                         .text_color(text_color)
                         .child(SharedString::from(label.to_owned())),
                 ),
@@ -1036,8 +1036,8 @@ fn render_machine_row(
                         .min_w_0()
                         .truncate()
                         .font_family(sans_font())
-                        .font_weight(BeepPalette::sidebar_item_weight())
-                        .text_size(px(12.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(13.0))
                         .text_color(text_color)
                         .child(SharedString::from(machine.name.clone())),
                 ),
@@ -1098,7 +1098,7 @@ fn render_section_header(
             .cursor_pointer()
             .font_family(mono_font())
             .font_weight(FontWeight::MEDIUM)
-            .text_size(px(10.0))
+            .text_size(px(10.5))
             .text_color(palette.dim)
             .hover(move |s| s.text_color(palette.fg))
             .on_click(move |_, window, cx| action(window, cx))
@@ -1108,7 +1108,7 @@ fn render_section_header(
         div()
             .font_family(mono_font())
             .font_weight(FontWeight::MEDIUM)
-            .text_size(px(10.0))
+            .text_size(px(10.5))
             .text_color(palette.dim)
             .child(title)
             .into_any_element()
@@ -1199,9 +1199,9 @@ fn render_footer_bar(
                     div()
                         .min_w_0()
                         .truncate()
-                        .font_family(sans_font())
+                        .font_family(mono_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(11.0))
+                        .text_size(px(11.5))
                         .text_color(palette.muted)
                         .child(SharedString::from(status_label)),
                 ),

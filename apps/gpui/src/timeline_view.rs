@@ -1245,7 +1245,7 @@ fn render_top_header(
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(13.5))
+                .text_size(px(14.0))
                 .text_color(palette.fg)
                 .child("Timeline"),
         )
@@ -1254,7 +1254,7 @@ fn render_top_header(
                 .truncate()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child("Sessions and prompts across your machines"),
         );
@@ -1453,9 +1453,9 @@ fn render_toolbar(
         .flex()
         .items_center()
         .justify_center()
-        .font_family(sans_font())
+        .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(11.5))
+        .text_size(px(11.0))
         .text_color(palette.fg)
         .on_click(move |_, window, cx| on_jump_now(window, cx))
         .child("Now");
@@ -1545,9 +1545,9 @@ fn render_segment_button(
         .flex()
         .items_center()
         .justify_center()
-        .font_family(sans_font())
+        .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(11.5))
+        .text_size(px(11.0))
         .text_color(if active { palette.fg } else { palette.muted })
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(SharedString::from(label.to_owned()))
@@ -1717,7 +1717,7 @@ fn render_time_axis_header(layout: &TimelineLayout, palette: &BeepPalette) -> An
                     .left(px(label_left))
                     .font_family(mono_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(10.5))
+                    .text_size(px(10.0))
                     .line_height(px(13.0))
                     .text_color(palette.dim)
                     .child(SharedString::from(tick.label.clone())),
@@ -1808,13 +1808,9 @@ fn render_left_session_cell(
             div()
                 .truncate()
                 .font_family(sans_font())
-                .font_weight(if is_selected {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_size(px(12.0))
-                .line_height(px(14.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(12.5))
+                .line_height(px(16.0))
                 .text_color(if faint {
                     palette.fg.opacity(0.75)
                 } else {
@@ -1825,10 +1821,10 @@ fn render_left_session_cell(
         .child(
             div()
                 .truncate()
-                .font_family(sans_font())
+                .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(10.5))
-                .line_height(px(12.5))
+                .line_height(px(13.0))
                 .text_color(palette.dim)
                 .child(SharedString::from(row.subtitle.clone())),
         );

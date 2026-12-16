@@ -7,18 +7,20 @@ use std::rc::Rc;
 
 use beep_app::state::{TodoItem, TodoStatus, ToolStep};
 use beep_app::{ChatEntry, ChatEntryKind, RowStatus, SessionDetail, TranscriptLoad};
-use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::text::TextView;
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, RenderOnce, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, div, px, rems, rgb,
+    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px, rgb,
 };
 
 use crate::approval_card::{ApprovalAnswerCallback, ApprovalCardData, render_approval_card};
 use crate::icons;
-use crate::markdown::{AssistantMarkdownSegment, MarkdownLinkCallback, split_assistant_markdown};
+use crate::markdown::{
+    AssistantMarkdownSegment, MarkdownLinkCallback, beep_inline_code_style, beep_markdown_style,
+    split_assistant_markdown,
+};
 use crate::openui_view::{OpenUiActionCallback, render_openui_doc};
 use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
@@ -337,7 +339,7 @@ fn render_header(
                         .min_w_0()
                         .truncate()
                         .font_family(sans_font())
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(13.0))
                         .line_height(px(16.0))
                         .text_color(palette.fg)
@@ -349,8 +351,8 @@ fn render_header(
                         .truncate()
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(11.0))
-                        .line_height(px(14.0))
+                        .text_size(px(12.0))
+                        .line_height(px(15.0))
                         .text_color(palette.muted)
                         .child(SharedString::from(location_label)),
                 ),
@@ -408,7 +410,14 @@ fn render_header(
         );
     }
 
-    right = right.child(div().text_color(status_color).child(status_label));
+    right = right.child(
+        div()
+            .font_family(mono_font())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(10.5))
+            .text_color(status_color)
+            .child(status_label),
+    );
 
     if !dock_open {
         let on_reopen = Rc::clone(&handlers.on_reopen_dock);
@@ -688,8 +697,8 @@ fn render_transcript_area(
 }
 
 /// Renders one transcript entry with original Beep styling:
-/// - Full-width left-aligned elevated dark card (`#17181b`, border `#25262b`, `rounded(6)`, `13px`) for user prompts
-/// - Compact collapsible `> Thought · Ran N commands` with hairline left border and `13px` prose for assistant replies
+/// - Full-width left-aligned elevated dark card (`#17181b`, border `#25262b`, `rounded(6)`, `14px` / `21px`) for user prompts
+/// - Compact collapsible `> Thought · Ran N commands` with hairline left border and `14px` / `23px` prose for assistant replies
 fn render_beep_transcript_entry(
     entry: &ChatEntry,
     palette: &BeepPalette,
@@ -730,8 +739,8 @@ fn render_beep_user_card(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement
                 .min_w_0()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(13.0))
-                .line_height(px(19.5))
+                .text_size(px(14.0))
+                .line_height(px(21.0))
                 .text_color(palette.fg)
                 .child(SharedString::from(entry.markdown.clone())),
         );
@@ -759,36 +768,6 @@ fn render_beep_user_card(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement
         .py(px(8.0))
         .child(row)
         .into_any_element()
-}
-
-fn session_markdown_style(palette: &BeepPalette) -> TextViewStyle {
-    let code_bg = if palette.dark {
-        Hsla::from(rgb(0x151619))
-    } else {
-        palette.elevated
-    };
-    let code_block = StyleRefinement::default()
-        .bg(code_bg)
-        .border_1()
-        .border_color(palette.border)
-        .rounded(px(RADIUS_SM))
-        .p(px(9.0));
-
-    let mut style = TextViewStyle::default()
-        .paragraph_gap(rems(0.55))
-        .code_block(code_block)
-        .inline_code(HighlightStyle {
-            background_color: Some(palette.active_pill),
-            ..Default::default()
-        });
-
-    style.is_dark = palette.dark;
-    style.highlight_theme = if palette.dark {
-        HighlightTheme::default_dark()
-    } else {
-        HighlightTheme::default_light()
-    };
-    style
 }
 
 fn render_beep_assistant_turn(
@@ -837,12 +816,13 @@ fn render_beep_assistant_turn(
                     )));
                     let mut view = TextView::markdown(md_id, md_text)
                         .selectable(true)
-                        .style(session_markdown_style(palette))
+                        .style(beep_markdown_style(palette))
+                        .inline_code_style(beep_inline_code_style(palette))
                         .w_full()
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(13.0))
-                        .line_height(px(20.0))
+                        .text_size(px(14.0))
+                        .line_height(px(23.0))
                         .text_color(prose_color);
 
                     if let Some(link_cb) = on_link_click.clone() {

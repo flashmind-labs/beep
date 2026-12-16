@@ -377,22 +377,22 @@ fn render_header(active_section: SettingsSection, palette: &BeepPalette) -> AnyE
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(13.5))
+                .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child("Settings"),
         )
         .child(
             div()
                 .font_family(mono_font())
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(palette.dim)
                 .child("/"),
         )
         .child(
             div()
                 .font_family(sans_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(13.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(14.0))
                 .text_color(palette.fg)
                 .child(active_section.label()),
         )
@@ -451,8 +451,8 @@ fn render_category_rail(
             .child(
                 div()
                     .font_family(sans_font())
-                    .font_weight(BeepPalette::sidebar_item_weight())
-                    .text_size(px(12.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(13.0))
                     .text_color(if active { palette.fg } else { palette.muted })
                     .child(section.label()),
             );
@@ -461,7 +461,7 @@ fn render_category_rail(
             row = row.child(
                 div()
                     .font_family(mono_font())
-                    .text_size(px(11.0))
+                    .text_size(px(11.5))
                     .text_color(palette.dim)
                     .child(SharedString::from(count)),
             );
@@ -477,7 +477,7 @@ fn render_category_rail(
         .border_t_1()
         .border_color(palette.border)
         .font_family(mono_font())
-        .text_size(px(11.0))
+        .text_size(px(11.5))
         .text_color(palette.dim)
         .child(SharedString::from(format!("Beep · {}", state.gpui_backend)));
 
@@ -509,8 +509,8 @@ fn render_active_section_pane(
         .child(
             div()
                 .font_family(sans_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(15.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(14.0))
                 .text_color(palette.fg)
                 .child(state.active_section.label()),
         )
@@ -808,7 +808,7 @@ fn render_skills_section(
         let scope_label = div()
             .font_family(mono_font())
             .font_weight(FontWeight::NORMAL)
-            .text_size(px(11.0))
+            .text_size(px(11.5))
             .text_color(palette.dim)
             .child(SharedString::from(skill.scope.clone()));
 
@@ -969,8 +969,8 @@ fn render_section(title: &str, list: AnyElement, palette: &BeepPalette) -> AnyEl
         .child(
             div()
                 .font_family(mono_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(10.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(10.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(title.to_ascii_uppercase())),
         )
@@ -1188,7 +1188,7 @@ fn render_static_value_row(
     let right = div()
         .font_family(if mono { mono_font() } else { sans_font() })
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(12.0))
+        .text_size(px(if mono { 11.5 } else { 12.0 }))
         .text_color(palette.muted)
         .child(SharedString::from(value.to_owned()));
 

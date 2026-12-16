@@ -88,7 +88,7 @@ pub enum PaletteEntryKind {
 }
 
 impl PaletteEntryKind {
-    /// Uppercase `10px` monospace section heading label for this group.
+    /// Uppercase `11.5px` medium section heading label for this group.
     pub const fn section_label(self) -> &'static str {
         match self {
             Self::Session => "SESSIONS",
@@ -257,7 +257,7 @@ pub fn palette_row_hover_bg(palette: &BeepPalette) -> Hsla {
     }
 }
 
-/// Keycap fill for subtle `10px` monospace shortcut keys (`#1b1c1f` in Linear dark).
+/// Keycap fill for subtle `11px` monospace shortcut keys (`#1b1c1f` in Linear dark).
 pub fn palette_kbd_bg(palette: &BeepPalette) -> Hsla {
     if palette.dark {
         Hsla::from(rgb(0x1B1C1F))
@@ -266,7 +266,7 @@ pub fn palette_kbd_bg(palette: &BeepPalette) -> Hsla {
     }
 }
 
-/// Keycap border for subtle `10px` monospace shortcut keys (`#27292e` in Linear dark).
+/// Keycap border for subtle `11px` monospace shortcut keys (`#27292e` in Linear dark).
 pub fn palette_kbd_border(palette: &BeepPalette, selected: bool) -> Hsla {
     if palette.dark {
         if selected {
@@ -966,7 +966,11 @@ impl Render for CommandPalette {
                         .appearance(false)
                         .bordered(false)
                         .focus_bordered(false)
-                        .cleanable(true),
+                        .cleanable(true)
+                        .w_full()
+                        .font_family(sans_font())
+                        .text_size(px(15.0))
+                        .text_color(palette.fg),
                 ),
             );
 
@@ -1205,7 +1209,7 @@ fn render_section_label(label: &'static str, is_first: bool, palette: &BeepPalet
         .items_center()
         .font_family(mono_font())
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(10.0))
+        .text_size(px(11.5))
         .text_color(palette.dim)
         .child(label);
 
@@ -1301,7 +1305,7 @@ fn render_entry_trailing(
                 .truncate()
                 .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(text.to_owned())),
         );
@@ -1343,7 +1347,7 @@ fn render_kbd_key(label: &str, selected: bool, palette: &BeepPalette) -> AnyElem
         .border_color(palette_kbd_border(palette, selected))
         .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(10.0))
+        .text_size(px(11.0))
         .text_color(fg)
         .child(SharedString::from(label.to_owned()))
         .into_any_element()
@@ -1359,7 +1363,7 @@ fn render_footer_pair(keys: &[&str], desc: &str, palette: &BeepPalette) -> AnyEl
             div()
                 .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(10.5))
+                .text_size(px(11.0))
                 .text_color(palette.dim)
                 .child(SharedString::from(desc.to_owned())),
         )

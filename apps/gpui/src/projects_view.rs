@@ -647,7 +647,7 @@ fn render_pin_glyph(size_px: f32, color: Hsla) -> AnyElement {
 }
 
 /// Renders the crisp `40px` single-project top header (`#0f1011`, `border_b_1()` `#212226`) with
-/// quiet breadcrumb, bare color swatch, `13.5px` semibold name, muted group/path, and quiet `26px`
+/// quiet breadcrumb, bare color swatch, `14px` semibold name, muted group/path, and quiet `26px`
 /// hairline `Pin`/`Unpin` + `+ New session` buttons.
 pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyElement {
     let palette = *props.palette;
@@ -668,7 +668,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                     .flex()
                     .items_center()
                     .font_family(sans_font())
-                    .text_size(px(12.5))
+                    .text_size(px(12.0))
                     .text_color(palette.muted)
                     .on_click(move |_, window, cx| on_back(window, cx))
                     .child("Projects"),
@@ -676,7 +676,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
             .child(
                 div()
                     .font_family(mono_font())
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(palette.dim)
                     .child("/"),
             );
@@ -689,7 +689,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 .flex_shrink_0()
                 .font_family(sans_font())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(13.5))
+                .text_size(px(14.0))
                 .text_color(palette.fg)
                 .child(SharedString::from(project.name.clone())),
         );
@@ -715,8 +715,8 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 .truncate()
                 .ml(px(2.0))
                 .font_family(mono_font())
-                .text_size(px(11.0))
-                .text_color(palette.dim)
+                .text_size(px(12.0))
+                .text_color(palette.muted)
                 .child(SharedString::from(meta)),
         );
     }
@@ -963,7 +963,7 @@ fn render_overview_header(
         div()
             .font_family(sans_font())
             .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(13.5))
+            .text_size(px(14.0))
             .text_color(palette.fg)
             .child("Projects"),
     );
@@ -972,7 +972,7 @@ fn render_overview_header(
         title_row = title_row.child(
             div()
                 .font_family(mono_font())
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(total_projects.to_string())),
         );
@@ -1038,14 +1038,15 @@ fn render_project_card_section(
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::MEDIUM)
-                .text_size(px(12.5))
+                .text_size(px(13.0))
+                .line_height(px(18.0))
                 .text_color(palette.fg)
                 .child(SharedString::from(title.to_owned())),
         )
         .child(
             div()
                 .font_family(mono_font())
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(projects.len().to_string())),
         );
@@ -1123,8 +1124,9 @@ fn render_project_index_card(
                 .min_w_0()
                 .truncate()
                 .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
+                .font_weight(FontWeight::MEDIUM)
                 .text_size(px(13.0))
+                .line_height(px(18.0))
                 .text_color(if live {
                     palette.fg
                 } else {
@@ -1184,7 +1186,7 @@ fn render_project_index_card(
                 .child(
                     div()
                         .font_family(mono_font())
-                        .text_size(px(11.0))
+                        .text_size(px(11.5))
                         .text_color(if project.needs_you_count > 0 {
                             palette.needs_you
                         } else {
@@ -1205,7 +1207,7 @@ fn render_project_index_card(
             div()
                 .flex_shrink_0()
                 .font_family(mono_font())
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(if latest_ago.is_some() {
                     palette.muted
                 } else {
@@ -1222,7 +1224,7 @@ fn render_project_index_card(
                 .min_w_0()
                 .truncate()
                 .font_family(sans_font())
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(where_text)),
         );
@@ -1595,7 +1597,7 @@ fn render_project_nav_rail(
                 div()
                     .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.5))
+                    .text_size(px(13.0))
                     .text_color(if is_active { palette.fg } else { palette.muted })
                     .child(tab.label()),
             );
@@ -1605,8 +1607,8 @@ fn render_project_nav_rail(
                 div()
                     .flex_shrink_0()
                     .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
+                    .text_size(px(11.5))
+                    .text_color(palette.muted)
                     .child(SharedString::from(sub)),
             );
         }
@@ -1648,8 +1650,9 @@ fn render_project_nav_rail(
                     .w_full()
                     .truncate()
                     .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(13.0))
+                    .line_height(px(18.0))
                     .text_color(palette.fg)
                     .child(SharedString::from(row.title.clone())),
             );
@@ -1660,7 +1663,7 @@ fn render_project_nav_rail(
                         .w_full()
                         .truncate()
                         .font_family(mono_font())
-                        .text_size(px(10.5))
+                        .text_size(px(11.5))
                         .text_color(
                             if matches!(row.status, RowStatus::NeedsYou | RowStatus::Failed) {
                                 palette.needs_you
@@ -1677,7 +1680,7 @@ fn render_project_nav_rail(
                 right_badges = right_badges.child(
                     div()
                         .font_family(mono_font())
-                        .text_size(px(10.5))
+                        .text_size(px(11.5))
                         .text_color(palette.muted)
                         .child(SharedString::from(format!("+{}", entry.subagent_count))),
                 );
@@ -1767,8 +1770,9 @@ fn render_project_nav_rail(
                     .min_w_0()
                     .truncate()
                     .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(13.0))
+                    .line_height(px(18.0))
                     .text_color(palette.fg)
                     .child(SharedString::from(pr.title.clone())),
             );
@@ -2269,8 +2273,9 @@ fn render_active_hairline_row(
             .min_w_0()
             .truncate()
             .font_family(sans_font())
-            .font_weight(FontWeight::NORMAL)
+            .font_weight(FontWeight::MEDIUM)
             .text_size(px(13.0))
+            .line_height(px(18.0))
             .text_color(palette.fg)
             .child(SharedString::from(row.title.clone())),
     );
@@ -2305,7 +2310,7 @@ fn render_active_hairline_row(
                 .w_full()
                 .truncate()
                 .font_family(mono_font())
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(if attention {
                     palette.needs_you
                 } else {
@@ -2341,7 +2346,7 @@ fn render_active_hairline_row(
             div()
                 .flex_shrink_0()
                 .font_family(mono_font())
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(row.updated_label.clone())),
         )
@@ -2416,8 +2421,9 @@ fn render_past_session_hairline_row(
             .min_w_0()
             .truncate()
             .font_family(sans_font())
-            .font_weight(FontWeight::NORMAL)
+            .font_weight(FontWeight::MEDIUM)
             .text_size(px(13.0))
+            .line_height(px(18.0))
             .text_color(if indent_subagent && entry.is_subagent {
                 palette.muted
             } else {
@@ -2433,7 +2439,7 @@ fn render_past_session_hairline_row(
             div()
                 .flex_shrink_0()
                 .font_family(mono_font())
-                .text_size(px(10.5))
+                .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child("sub"),
         );
@@ -2446,7 +2452,7 @@ fn render_past_session_hairline_row(
                 .max_w(px(210.0))
                 .truncate()
                 .font_family(mono_font())
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(meta)),
         )
@@ -2456,7 +2462,7 @@ fn render_past_session_hairline_row(
                 .min_w(px(52.0))
                 .text_right()
                 .font_family(mono_font())
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(row.updated_label.clone())),
         )
@@ -2467,7 +2473,7 @@ fn render_subagent_count_badge(count: usize, palette: &BeepPalette) -> AnyElemen
     div()
         .flex_shrink_0()
         .font_family(mono_font())
-        .text_size(px(11.0))
+        .text_size(px(11.5))
         .text_color(palette.muted)
         .child(SharedString::from(format!("{count} sub")))
         .into_any_element()
@@ -2538,8 +2544,9 @@ fn render_overview_machine_row(
                 .min_w_0()
                 .truncate()
                 .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
+                .font_weight(FontWeight::MEDIUM)
                 .text_size(px(13.0))
+                .line_height(px(18.0))
                 .text_color(if machine.online {
                     palette.fg
                 } else {
@@ -2553,7 +2560,7 @@ fn render_overview_machine_row(
             div()
                 .flex_shrink_0()
                 .font_family(mono_font())
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(meta_text)),
         );
@@ -2569,7 +2576,7 @@ fn render_overview_machine_row(
             .min_w(px(58.0))
             .text_right()
             .font_family(mono_font())
-            .text_size(px(11.0))
+            .text_size(px(11.5))
             .text_color(if machine.online && machine.running_sessions > 0 {
                 palette.fg
             } else {
@@ -2631,8 +2638,9 @@ fn render_forge_hairline_row(
             .min_w_0()
             .truncate()
             .font_family(sans_font())
-            .font_weight(FontWeight::NORMAL)
+            .font_weight(FontWeight::MEDIUM)
             .text_size(px(13.0))
+            .line_height(px(18.0))
             .text_color(palette.fg)
             .child(SharedString::from(notice.title.clone())),
     );
@@ -2695,7 +2703,7 @@ fn render_forge_hairline_row(
             div()
                 .flex_shrink_0()
                 .font_family(mono_font())
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(age_label)),
         )
@@ -3093,8 +3101,9 @@ fn render_project_machines_detail(
                 div()
                     .truncate()
                     .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_size(px(13.0))
+                    .line_height(px(18.0))
                     .text_color(if machine.online {
                         palette.fg
                     } else {
@@ -3107,7 +3116,7 @@ fn render_project_machines_detail(
                 title_line = title_line.child(
                     div()
                         .font_family(mono_font())
-                        .text_size(px(10.5))
+                        .text_size(px(11.5))
                         .text_color(palette.dim)
                         .child("this computer"),
                 );
@@ -3117,7 +3126,7 @@ fn render_project_machines_detail(
                 title_line = title_line.child(
                     div()
                         .font_family(mono_font())
-                        .text_size(px(11.0))
+                        .text_size(px(11.5))
                         .text_color(palette.muted)
                         .child(SharedString::from(platform.to_owned())),
                 );
@@ -3139,7 +3148,7 @@ fn render_project_machines_detail(
                         .w_full()
                         .truncate()
                         .font_family(mono_font())
-                        .text_size(px(11.0))
+                        .text_size(px(11.5))
                         .text_color(palette.dim)
                         .child(SharedString::from(path.display().to_string())),
                 );
@@ -3162,7 +3171,7 @@ fn render_project_machines_detail(
                 .child(
                     div()
                         .font_family(mono_font())
-                        .text_size(px(11.0))
+                        .text_size(px(11.5))
                         .text_color(if machine.online {
                             palette.fg
                         } else {
@@ -3173,7 +3182,7 @@ fn render_project_machines_detail(
                 .child(
                     div()
                         .font_family(mono_font())
-                        .text_size(px(11.0))
+                        .text_size(px(11.5))
                         .text_color(palette.muted)
                         .child(SharedString::from(disk_text)),
                 );

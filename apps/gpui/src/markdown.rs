@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 
 use crate::openui_view::{OpenUiActionCallback, OpenUiDoc, parse_openui_block, render_openui_doc};
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
 /// Original Beep `--deep` (`#0b0c0e`) fenced code block surface in dark mode (`.pj-md pre`).
 const FENCED_CODE_DARK_BG_HEX: u32 = 0x0B0C0E;
@@ -190,9 +190,9 @@ pub fn render_chat_entry_interactive(
     }
 }
 
-/// Builds a `TextViewStyle` matching original Beep's `.pj-md` styling:
-/// `#1b1c1f` inline code, `#0b0c0e` + `1px solid #212226` fenced code blocks,
-/// restrained Linear heading sizes, and crisp `8px` (`0.5rem`) block spacing.
+/// Builds a `TextViewStyle` matching original Beep's `.dbody` and `.pj-md` styling:
+/// `#1b1c1f` `12.5px` inline code, `#0b0c0e` + `1px solid #212226` `12.5px` fenced code blocks,
+/// `15px` semibold `h1..h4` headings (`style.css:37`), and crisp `8px` (`0.5rem`) block spacing.
 pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
     let fenced_bg = if palette.dark {
         Hsla::from(rgb(FENCED_CODE_DARK_BG_HEX))
@@ -208,15 +208,14 @@ pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
         .px(px(10.0))
         .py(px(8.0))
         .font_family(mono_font())
-        .text_size(px(12.0))
-        .line_height(px(18.0));
+        .text_size(px(12.5))
+        .line_height(px(19.0));
 
     let mut style = TextViewStyle::default()
         .paragraph_gap(rems(0.5))
         .heading_font_size(|level, _base| match level {
-            1 => px(14.0),
-            2..=4 => px(13.5),
-            _ => px(13.0),
+            1..=4 => px(15.0),
+            _ => px(14.0),
         })
         .code_block(code_block)
         .inline_code(HighlightStyle {
@@ -227,6 +226,7 @@ pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
             ..Default::default()
         });
 
+    style.heading_base_font_size = px(15.0);
     style.is_dark = palette.dark;
     style.highlight_theme = if palette.dark {
         HighlightTheme::default_dark()
@@ -234,6 +234,21 @@ pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
         HighlightTheme::default_light()
     };
     style
+}
+
+/// Explicit inline code span typography and pill box matching `style.css:31`
+/// (`font-family: var(--mono); font-size: 12.5px; background: var(--elev); border: 1px solid var(--border)`).
+pub fn beep_inline_code_style(palette: &BeepPalette) -> StyleRefinement {
+    StyleRefinement::default()
+        .font_family(mono_font())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(12.5))
+        .text_color(palette.fg)
+        .bg(palette.bg_elevated)
+        .border_1()
+        .border_color(palette.border)
+        .rounded(px(RADIUS_XS))
+        .px(px(4.0))
 }
 
 fn render_user_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
@@ -247,8 +262,8 @@ fn render_user_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
         .py(px(8.0))
         .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(13.0))
-        .line_height(px(20.0))
+        .text_size(px(14.0))
+        .line_height(px(21.0))
         .text_color(palette.fg)
         .child(SharedString::from(entry.markdown.clone()));
 
@@ -354,11 +369,12 @@ fn render_assistant_entry(
                     let mut view = TextView::markdown(md_id, md_text)
                         .selectable(true)
                         .style(beep_markdown_style(palette))
+                        .inline_code_style(beep_inline_code_style(palette))
                         .w_full()
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(13.0))
-                        .line_height(px(20.0))
+                        .text_size(px(14.0))
+                        .line_height(px(23.0))
                         .text_color(palette.fg);
 
                     if let Some(link_cb) = on_link_click.clone() {
@@ -612,9 +628,10 @@ fn tool_group_summary(steps: &[ToolStep]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        AssistantMarkdownSegment, beep_markdown_style, split_assistant_markdown, tool_group_summary,
+        AssistantMarkdownSegment, beep_inline_code_style, beep_markdown_style,
+        split_assistant_markdown, tool_group_summary,
     };
-    use crate::theme::BeepPalette;
+    use crate::theme::{BeepPalette, mono_font};
     use beep_app::state::ToolStep;
     use gpui_kit::{FontStyle, Hsla, px, rems, rgb};
 
@@ -639,13 +656,21 @@ mod tests {
             Some(Hsla::from(rgb(0x212226)))
         );
 
+        assert_eq!(style.code_block.text.font_family, Some(mono_font()));
+        assert_eq!(style.code_block.text.font_size, Some(px(12.5).into()));
+
+        let inline_style = beep_inline_code_style(&dark);
+        assert_eq!(inline_style.text.font_family, Some(mono_font()));
+        assert_eq!(inline_style.text.font_size, Some(px(12.5).into()));
+
         let heading_fn = style
             .heading_font_size
             .as_ref()
-            .expect("pj-md pins heading sizes");
-        assert_eq!(heading_fn(1, style.heading_base_font_size), px(14.0));
-        assert_eq!(heading_fn(2, style.heading_base_font_size), px(13.5));
-        assert_eq!(heading_fn(3, style.heading_base_font_size), px(13.5));
+            .expect("dbody pins h1..h4 heading sizes");
+        assert_eq!(heading_fn(1, style.heading_base_font_size), px(15.0));
+        assert_eq!(heading_fn(2, style.heading_base_font_size), px(15.0));
+        assert_eq!(heading_fn(3, style.heading_base_font_size), px(15.0));
+        assert_eq!(heading_fn(4, style.heading_base_font_size), px(15.0));
     }
 
     #[test]

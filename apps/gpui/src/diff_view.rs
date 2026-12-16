@@ -251,7 +251,7 @@ fn render_summary_header(
             div()
                 .flex_shrink_0()
                 .font_family(sans_font())
-                .text_size(px(12.0))
+                .text_size(px(12.5))
                 .font_weight(summary_weight)
                 .text_color(summary_color)
                 .child(SharedString::from(summary_text)),
@@ -263,7 +263,7 @@ fn render_summary_header(
                 div()
                     .flex_shrink_0()
                     .font_family(sans_font())
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
                     .text_color(palette.dim)
                     .child("·"),
             )
@@ -531,7 +531,7 @@ fn render_empty_state(
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(palette.fg)
                 .child("Refresh"),
         );
@@ -590,7 +590,7 @@ fn render_file_section(file: &DiffFile, index: usize, palette: &BeepPalette) -> 
         .min_w_0()
         .overflow_hidden()
         .font_family(mono_font())
-        .text_size(px(12.0))
+        .text_size(px(12.5))
         .font_weight(FontWeight::NORMAL);
 
     if dir_prefix.is_empty() {
@@ -841,6 +841,7 @@ fn render_hunk_header_row(text: &str, gutter_cell_px: f32, palette: &BeepPalette
         .flex()
         .items_center()
         .justify_center()
+        .font_family(mono_font())
         .text_size(px(11.0))
         .text_color(hunk_fg.opacity(0.7))
         .child("⋯");
@@ -893,6 +894,8 @@ fn render_line_number_cell(number: Option<u32>, width_px: f32, color: Hsla) -> A
         .w(px(width_px))
         .flex_shrink_0()
         .pr(px(7.0))
+        .font_family(mono_font())
+        .text_size(px(11.0))
         .line_height(px(DIFF_ROW_HEIGHT_PX))
         .text_right()
         .text_color(color)

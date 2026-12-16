@@ -233,8 +233,8 @@ fn render_header(
         .child(
             div()
                 .font_family(sans_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(13.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(14.0))
                 .text_color(palette.fg)
                 .child("Terminals"),
         )
@@ -242,7 +242,7 @@ fn render_header(
             div()
                 .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(total_count.to_string())),
         );
@@ -295,7 +295,8 @@ fn render_left_rail(
                 .px(px(8.0))
                 .py(px(12.0))
                 .font_family(sans_font())
-                .text_size(px(12.5))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child("No terminals running on any machine."),
         );
@@ -379,8 +380,8 @@ fn render_machine_group(
                     div()
                         .truncate()
                         .font_family(sans_font())
-                        .font_weight(BeepPalette::sidebar_item_weight())
-                        .text_size(px(11.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(12.0))
                         .text_color(if group.online {
                             palette.muted
                         } else {
@@ -412,7 +413,7 @@ fn render_machine_group(
                 .items_center()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.0))
+                .text_size(px(12.0))
                 .text_color(palette.muted)
                 .on_click(move |_, window, cx| {
                     if let Some(ref create_cb) = on_create_machine {
@@ -433,8 +434,9 @@ fn render_machine_group(
                 .px(px(8.0))
                 .py(px(4.0))
                 .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.0))
-                .text_color(palette.dim)
+                .text_color(palette.muted)
                 .child("No terminals."),
         );
     } else {
@@ -456,8 +458,9 @@ fn render_machine_group(
                     .px(px(8.0))
                     .pt(px(2.0))
                     .font_family(sans_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.0))
+                    .text_color(palette.muted)
                     .child("They keep running there and show again when it is back."),
             );
         }
@@ -519,8 +522,8 @@ fn render_terminal_row(
                     div()
                         .truncate()
                         .font_family(sans_font())
-                        .font_weight(BeepPalette::sidebar_item_weight())
-                        .text_size(px(12.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(13.0))
                         .text_color(palette.fg)
                         .child(SharedString::from(terminal.title.clone())),
                 )
@@ -529,7 +532,7 @@ fn render_terminal_row(
                         .truncate()
                         .font_family(mono_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(11.0))
+                        .text_size(px(11.5))
                         .text_color(palette.muted)
                         .child(SharedString::from(subtitle)),
                 ),
@@ -585,7 +588,7 @@ fn render_right_pane(
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(13.5))
+                .text_size(px(13.0))
                 .text_color(palette.fg)
                 .child(SharedString::from(heading)),
         )
@@ -594,7 +597,7 @@ fn render_right_pane(
                 .max_w(px(380.0))
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.5))
+                .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(detail)),
         )

@@ -433,7 +433,7 @@ impl Render for Composer {
                 .xsmall()
                 .w_full()
                 .font_family(sans_font())
-                .text_size(px(13.0))
+                .text_size(px(13.5))
                 .text_color(palette.fg),
         );
 
@@ -456,7 +456,7 @@ impl Render for Composer {
                     .max_w(px(150.0))
                     .truncate()
                     .font_family(sans_font())
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(model_chip_label)),
             );
@@ -492,7 +492,7 @@ impl Render for Composer {
                     .child(
                         div()
                             .font_family(mono_font())
-                            .text_size(px(11.0))
+                            .text_size(px(12.0))
                             .text_color(palette.muted)
                             .child(SharedString::from(machine_label)),
                     ),
@@ -556,6 +556,7 @@ impl Render for Composer {
                 .bg(palette.active_pill)
                 .border_1()
                 .border_color(palette.border_strong)
+                .text_size(px(12.0))
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.err.opacity(0.18)).border_color(palette.err))
                 .flex()
@@ -648,7 +649,7 @@ impl Render for Composer {
                     .min_w_0()
                     .truncate()
                     .font_family(mono_font())
-                    .text_size(px(10.5))
+                    .text_size(px(11.5))
                     .text_color(palette.dim)
                     .child(hints_left_text),
             )
@@ -658,7 +659,7 @@ impl Render for Composer {
                     .flex_shrink_0()
                     .cursor_pointer()
                     .font_family(sans_font())
-                    .text_size(px(10.5))
+                    .text_size(px(11.5))
                     .text_color(palette.dim)
                     .hover(move |s| s.text_color(palette.muted))
                     .on_click(cx.listener(|this, _, _, cx| {
