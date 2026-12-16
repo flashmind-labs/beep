@@ -1,19 +1,26 @@
-//! Floating rounded prompt composer with multi-line input, Enter-to-send,
-//! draft prewarming, model/machine selectors, and primary Send button.
+//! Sleek compact Beep session composer bar (`#151619`, hairline `#25272d` border)
+//! with inline `+` attach button, single-row `Input`, model chip, bare quiet mic toggle,
+//! `26px` Send/Stop icon button, and `22px` bottom keyboard hints strip.
 
 use std::path::PathBuf;
 
 use beep_app::state::{ModelChoice, SendPromptRequest, StartSessionRequest};
-use beep_app::{ControllerHandle, VoiceState, VoiceStatus};
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use beep_app::{ControllerHandle, RowStatus, VoiceState, VoiceStatus};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    AppContext as _, Context, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    Subscription, Window, div, px, rgb, svg,
 };
 
-use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_SM, mono_font, sans_font};
-use crate::voice_view::{VoiceControls, VoiceControlsEvent};
+use crate::icons::{self, HarnessKind, classify_harness};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::voice_view::{VoiceControls, VoiceControlsEvent, VoiceUiState};
+
+const SVG_MIC: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/><path d="M9 21h6"/></svg>"##;
+
+const SVG_SEND_UP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>"##;
 
 /// Destination for submitted composer prompts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,36 +39,58 @@ pub enum ComposerTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComposerEvent {
     Submitted,
+    AttachFiles,
 }
 
-/// Floating bottom prompt composer entity.
+/// Human-friendly harness display name used in `"Message {agent}"` placeholders.
+pub fn display_agent_name(agent: &str) -> String {
+    match classify_harness(agent) {
+        HarnessKind::Claude => "Claude".to_owned(),
+        HarnessKind::Codex => "Codex".to_owned(),
+        HarnessKind::Antigravity => "Antigravity".to_owned(),
+        HarnessKind::Hermes => "Hermes".to_owned(),
+        HarnessKind::Pi => "Pi".to_owned(),
+        HarnessKind::Flsh => "flsh".to_owned(),
+        HarnessKind::OpenCode => "OpenCode".to_owned(),
+        HarnessKind::Other => {
+            let trimmed = agent.trim();
+            if trimmed.is_empty() {
+                "agent".to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        }
+    }
+}
+
+/// Compact bottom prompt composer entity.
 pub struct Composer {
     controller: ControllerHandle,
-    input: Entity<TextareaState>,
+    input: Entity<InputState>,
+    placeholder: SharedString,
     voice_controls: Entity<VoiceControls>,
     target: ComposerTarget,
     selected_model_idx: usize,
+    user_cycled_model: bool,
     selected_machine_id: Option<String>,
     prewarmed: bool,
+    show_more_hints: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
 
 impl Composer {
-    /// Creates a new composer bound to `controller`.
+    /// Creates a new compact composer bound to `controller`.
     pub fn new(
         controller: ControllerHandle,
         target: ComposerTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(2, 6)
-                .submit_on_enter(true)
-                .placeholder("Message agent... (Enter to send, Shift+Enter for newline)")
-        });
+        let initial_placeholder = SharedString::from("Message Claude");
+        let placeholder_for_input = initial_placeholder.clone();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for_input));
 
         let sub = cx.subscribe_in(
             &input,
@@ -122,11 +151,14 @@ impl Composer {
         Self {
             controller,
             input,
+            placeholder: initial_placeholder,
             voice_controls,
             target,
             selected_model_idx: 0,
+            user_cycled_model: false,
             selected_machine_id: default_machine,
             prewarmed: false,
+            show_more_hints: false,
             _subscriptions: vec![sub, voice_sub],
         }
     }
@@ -140,6 +172,7 @@ impl Composer {
             self.controller.cancel_prewarm();
             self.prewarmed = false;
         }
+        self.user_cycled_model = false;
         self.target = target;
         cx.notify();
     }
@@ -149,6 +182,7 @@ impl Composer {
         let models = self.controller.models();
         if !models.is_empty() {
             self.selected_model_idx = (self.selected_model_idx + 1) % models.len();
+            self.user_cycled_model = true;
         }
         cx.notify();
     }
@@ -285,6 +319,41 @@ impl Composer {
         }
     }
 
+    /// Resolves `(agent_id, model_chip_label, is_running)` for the active session or new draft.
+    fn active_session_meta(&self) -> (String, String, bool) {
+        if let ComposerTarget::Existing {
+            machine_id,
+            session_id,
+        } = &self.target
+            && let Some(open) = self
+                .controller
+                .open_session()
+                .filter(|d| &d.row.machine_id == machine_id && &d.row.id == session_id)
+        {
+            let running = open.row.is_running || open.row.status == RowStatus::Working;
+            if !self.user_cycled_model {
+                let model_text = open
+                    .row
+                    .model
+                    .as_deref()
+                    .filter(|m| !m.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| display_agent_name(&open.row.agent));
+                return (open.row.agent, model_text, running);
+            }
+            let (agent, label) = match self.current_model_choice() {
+                Some(choice) => (choice.agent, choice.label),
+                None => (open.row.agent.clone(), display_agent_name(&open.row.agent)),
+            };
+            return (agent, label, running);
+        }
+
+        match self.current_model_choice() {
+            Some(choice) => (choice.agent, choice.label, false),
+            None => ("claude".to_owned(), "Sonnet 4.6".to_owned(), false),
+        }
+    }
+
     fn resolved_machine_id(&self) -> String {
         let machines = self.controller.machines();
         if let Some(id) = self.selected_machine_id.as_deref()
@@ -317,128 +386,310 @@ impl Composer {
 }
 
 impl Render for Composer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = BeepPalette::current(cx);
         let has_text = !self.input.read(cx).value().trim().is_empty();
+        let (agent_id, model_name, session_running) = self.active_session_meta();
 
-        let model_label = match self.current_model_choice() {
-            Some(choice) => format!("{} · {}", choice.agent, choice.label),
-            None => "claude".to_owned(),
+        let desired_placeholder =
+            SharedString::from(format!("Message {}", display_agent_name(&agent_id)));
+        if self.placeholder != desired_placeholder {
+            self.placeholder = desired_placeholder.clone();
+            self.input.update(cx, |state, cx| {
+                state.set_placeholder(desired_placeholder, window, cx);
+            });
+        }
+
+        let bar_bg = if palette.dark {
+            Hsla::from(rgb(0x151619))
+        } else {
+            palette.elevated
         };
-        let (machine_label, machine_online) = self.resolved_machine_label();
+        let bar_border = if palette.dark {
+            Hsla::from(rgb(0x25272D))
+        } else {
+            palette.border
+        };
 
-        let model_btn = div()
-            .id("composer-model-cycle")
-            .h(px(26.0))
-            .px(px(8.0))
-            .rounded(px(RADIUS_SM))
+        let attach_btn = div()
+            .id("composer-attach-btn")
+            .w(px(24.0))
+            .h(px(24.0))
+            .flex_shrink_0()
+            .rounded(px(RADIUS_XS))
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.active_pill))
+            .hover(move |s| s.bg(palette.hover))
             .flex()
             .items_center()
-            .font_family(mono_font())
-            .text_size(px(11.5))
-            .text_color(palette.muted)
-            .on_click(cx.listener(|this, _, _, cx| this.cycle_model(cx)))
-            .child(SharedString::from(model_label));
+            .justify_center()
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(ComposerEvent::AttachFiles);
+            }))
+            .child(icons::plus(palette.muted));
 
-        let machine_btn = div()
-            .id("composer-machine-cycle")
-            .h(px(26.0))
-            .px(px(8.0))
-            .rounded(px(RADIUS_SM))
+        let input_el = div().flex_1().min_w_0().child(
+            Input::new(&self.input)
+                .appearance(false)
+                .xsmall()
+                .w_full()
+                .font_family(sans_font())
+                .text_size(px(13.0))
+                .text_color(palette.fg),
+        );
+
+        let model_chip_label = format!("{model_name} ⌄");
+        let model_chip = div()
+            .id("composer-model-cycle")
+            .h(px(24.0))
+            .px(px(6.0))
+            .rounded(px(RADIUS_XS))
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.active_pill))
+            .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
             .flex()
             .items_center()
             .gap(px(5.0))
-            .on_click(cx.listener(|this, _, _, cx| this.cycle_machine(cx)))
+            .flex_shrink_0()
+            .on_click(cx.listener(|this, _, _, cx| this.cycle_model(cx)))
+            .child(icons::render_harness_icon_sized(&agent_id, 14.0, &palette))
             .child(
                 div()
-                    .w(px(6.0))
-                    .h(px(6.0))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(if machine_online {
-                        palette.ok
-                    } else {
-                        palette.dim
-                    }),
-            )
-            .child(
-                div()
-                    .font_family(mono_font())
+                    .max_w(px(150.0))
+                    .truncate()
+                    .font_family(sans_font())
                     .text_size(px(11.5))
                     .text_color(palette.muted)
-                    .child(SharedString::from(machine_label)),
+                    .child(SharedString::from(model_chip_label)),
             );
 
-        let send_btn = div()
-            .id("composer-send-btn")
-            .h(px(28.0))
-            .px(px(12.0))
-            .rounded(px(RADIUS_SM))
-            .bg(if has_text {
-                palette.fg
+        let mut right_controls = div().flex().items_center().gap(px(5.0)).flex_shrink_0();
+
+        if matches!(self.target, ComposerTarget::NewDraft { .. }) {
+            let (machine_label, machine_online) = self.resolved_machine_label();
+            right_controls = right_controls.child(
+                div()
+                    .id("composer-machine-cycle")
+                    .h(px(24.0))
+                    .px(px(6.0))
+                    .rounded(px(RADIUS_XS))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_machine(cx)))
+                    .child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(if machine_online {
+                                palette.ok
+                            } else {
+                                palette.dim
+                            }),
+                    )
+                    .child(
+                        div()
+                            .font_family(mono_font())
+                            .text_size(px(11.0))
+                            .text_color(palette.muted)
+                            .child(SharedString::from(machine_label)),
+                    ),
+            );
+        }
+
+        right_controls = right_controls.child(model_chip);
+
+        let (voice_is_quiet_idle, voice_unavailable) = {
+            let vc = self.voice_controls.read(cx);
+            let unavail = matches!(vc.state(), VoiceUiState::Unavailable(_));
+            let quiet =
+                (matches!(vc.state(), VoiceUiState::Idle) || unavail) && !vc.has_ready_transcript();
+            (quiet, unavail)
+        };
+
+        if voice_is_quiet_idle {
+            let mic_color = if voice_unavailable {
+                palette.dim.opacity(0.45)
+            } else {
+                palette.muted
+            };
+            let mut mic_btn = div()
+                .id("composer-mic-toggle")
+                .w(px(24.0))
+                .h(px(24.0))
+                .flex_shrink_0()
+                .rounded(px(RADIUS_XS))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .data(SVG_MIC)
+                        .size(px(13.5))
+                        .flex_shrink_0()
+                        .text_color(mic_color),
+                );
+            if !voice_unavailable {
+                mic_btn = mic_btn
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.voice_controls
+                            .update(cx, |vc, cx| vc.toggle_microphone(cx));
+                    }));
+            }
+            right_controls = right_controls.child(mic_btn);
+        } else {
+            right_controls = right_controls.child(self.voice_controls.clone());
+        }
+
+        let show_stop = !has_text && session_running;
+        let send_or_stop_btn = if show_stop {
+            div()
+                .id("composer-send-btn")
+                .w(px(26.0))
+                .h(px(26.0))
+                .flex_shrink_0()
+                .rounded(px(RADIUS_SM))
+                .bg(palette.active_pill)
+                .border_1()
+                .border_color(palette.border_strong)
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.err.opacity(0.18)).border_color(palette.err))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().w(px(8.5)).h(px(8.5)).rounded(px(1.5)).bg(palette.fg))
+        } else {
+            let send_bg = if has_text {
+                Hsla::from(rgb(0x5E6AD2))
             } else {
                 palette.active_pill
-            })
-            .cursor_pointer()
-            .hover(move |s| {
-                s.bg(if has_text {
-                    palette.fg.opacity(0.9)
-                } else {
-                    palette.border_strong
+            };
+            let send_fg = if has_text {
+                Hsla::from(rgb(0xFFFFFF))
+            } else {
+                palette.dim
+            };
+            div()
+                .id("composer-send-btn")
+                .w(px(26.0))
+                .h(px(26.0))
+                .flex_shrink_0()
+                .rounded(px(RADIUS_SM))
+                .bg(send_bg)
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(if has_text {
+                        Hsla::from(rgb(0x5E6AD2)).opacity(0.9)
+                    } else {
+                        palette.hover
+                    })
                 })
-            })
-            .flex()
-            .items_center()
-            .font_family(sans_font())
-            .text_size(px(12.5))
-            .text_color(if has_text { palette.frame } else { palette.dim })
-            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-            .child("Send");
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                .child(
+                    svg()
+                        .data(SVG_SEND_UP)
+                        .size(px(13.5))
+                        .flex_shrink_0()
+                        .text_color(send_fg),
+                )
+        };
 
-        let footer = div()
+        right_controls = right_controls.child(send_or_stop_btn);
+
+        let main_row = div()
             .w_full()
-            .pt(px(6.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(attach_btn)
+            .child(input_el)
+            .child(right_controls);
+
+        let container = div()
+            .w_full()
+            .rounded(px(RADIUS_MD))
+            .bg(bar_bg)
+            .border_1()
+            .border_color(bar_border)
+            .px(px(10.0))
+            .py(px(7.0))
+            .child(main_row);
+
+        let hints_left_text = if self.show_more_hints {
+            "⇧Tab mode   ⌘. stop   esc back   ⌘2 files   ⌘3 changes   ⌘4 artifacts"
+        } else {
+            "⇧Tab mode   ⌘. stop   esc back"
+        };
+        let hints_right_text = if self.show_more_hints {
+            "Show less"
+        } else {
+            "Show more"
+        };
+
+        let hints_bar = div()
+            .w_full()
+            .h(px(22.0))
+            .px(px(4.0))
+            .pt(px(4.0))
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.0))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
                     .min_w_0()
-                    .child(model_btn)
-                    .child(machine_btn)
-                    .child(self.voice_controls.clone()),
+                    .truncate()
+                    .font_family(mono_font())
+                    .text_size(px(10.5))
+                    .text_color(palette.dim)
+                    .child(hints_left_text),
             )
-            .child(send_btn);
+            .child(
+                div()
+                    .id("composer-hints-show-more")
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .font_family(sans_font())
+                    .text_size(px(10.5))
+                    .text_color(palette.dim)
+                    .hover(move |s| s.text_color(palette.muted))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_more_hints = !this.show_more_hints;
+                        cx.notify();
+                    }))
+                    .child(hints_right_text),
+            );
 
         div()
             .w_full()
-            .rounded(px(RADIUS_LG))
-            .bg(palette.elevated)
-            .border_1()
-            .border_color(palette.border)
-            .px(px(12.0))
-            .pt(px(8.0))
-            .pb(px(8.0))
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .child(
-                Textarea::new(&self.input)
-                    .appearance(false)
-                    .bordered(false)
-                    .w_full()
-                    .font_family(sans_font())
-                    .text_size(px(14.0))
-                    .text_color(palette.fg),
-            )
-            .child(footer)
+            .child(container)
+            .child(hints_bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SVG_MIC, SVG_SEND_UP, display_agent_name};
+
+    #[test]
+    fn formats_agent_names_and_parses_composer_svgs() {
+        assert_eq!(display_agent_name("claude"), "Claude");
+        assert_eq!(display_agent_name("codex"), "Codex");
+        assert_eq!(display_agent_name("agy"), "Antigravity");
+        assert_eq!(display_agent_name("flsh"), "flsh");
+
+        let options = resvg::usvg::Options::default();
+        assert!(resvg::usvg::Tree::from_data(SVG_MIC, &options).is_ok());
+        assert!(resvg::usvg::Tree::from_data(SVG_SEND_UP, &options).is_ok());
     }
 }

@@ -119,10 +119,11 @@ impl BeepPalette {
     /// Original Beep default Linear dark skin from `apps/desktop/dist/skins.css`.
     pub fn dark() -> Self {
         let bg_base = Hsla::from(rgb(0x0F1011));
+        let bg_sidebar = Hsla::from(rgb(0x131416));
         let bg_surface = Hsla::from(rgb(0x151617));
-        let bg_elevated = Hsla::from(rgb(0x1C1D1F));
-        let bg_hover = Hsla::from(rgb(0x202225));
-        let bg_selected = Hsla::from(rgb(0x24262B));
+        let bg_elevated = Hsla::from(rgb(0x1B1C1F));
+        let bg_hover = Hsla::from(rgb(0x1F2024));
+        let bg_selected = Hsla::from(rgb(0x23252A));
         let warn = Hsla::from(rgb(0xF2C94C));
         let ok = Hsla::from(rgb(0x4CB782));
         let err = Hsla::from(rgb(0xEB5757));
@@ -130,21 +131,21 @@ impl BeepPalette {
         Self {
             dark: true,
             bg_base,
-            bg_sidebar: bg_surface,
+            bg_sidebar,
             bg_surface,
             bg_elevated,
             bg_hover,
             bg_selected,
-            frame: bg_surface,
+            frame: bg_sidebar,
             sheet: bg_base,
             elevated: bg_elevated,
             active_pill: bg_selected,
             hover: bg_hover,
-            border: Hsla::from(rgb(0x222326)),
-            border_strong: Hsla::from(rgb(0x303238)),
+            border: Hsla::from(rgb(0x212226)),
+            border_strong: Hsla::from(rgb(0x2D2F36)),
             fg: Hsla::from(rgb(0xE3E4E6)),
             muted: Hsla::from(rgb(0x8A8F98)),
-            dim: Hsla::from(rgb(0x686D76)),
+            dim: Hsla::from(rgb(0x5E636D)),
             accent: Hsla::from(rgb(0x5E6AD2)),
             warn,
             needs_you: warn,
@@ -430,16 +431,16 @@ mod tests {
         let p = BeepPalette::dark();
         assert!(p.dark);
         assert_eq!(p.bg_base, Hsla::from(rgb(0x0F1011)));
-        assert_eq!(p.bg_sidebar, Hsla::from(rgb(0x151617)));
+        assert_eq!(p.bg_sidebar, Hsla::from(rgb(0x131416)));
         assert_eq!(p.bg_surface, Hsla::from(rgb(0x151617)));
-        assert_eq!(p.bg_elevated, Hsla::from(rgb(0x1C1D1F)));
-        assert_eq!(p.bg_hover, Hsla::from(rgb(0x202225)));
-        assert_eq!(p.bg_selected, Hsla::from(rgb(0x24262B)));
-        assert_eq!(p.border, Hsla::from(rgb(0x222326)));
-        assert_eq!(p.border_strong, Hsla::from(rgb(0x303238)));
+        assert_eq!(p.bg_elevated, Hsla::from(rgb(0x1B1C1F)));
+        assert_eq!(p.bg_hover, Hsla::from(rgb(0x1F2024)));
+        assert_eq!(p.bg_selected, Hsla::from(rgb(0x23252A)));
+        assert_eq!(p.border, Hsla::from(rgb(0x212226)));
+        assert_eq!(p.border_strong, Hsla::from(rgb(0x2D2F36)));
         assert_eq!(p.fg, Hsla::from(rgb(0xE3E4E6)));
         assert_eq!(p.muted, Hsla::from(rgb(0x8A8F98)));
-        assert_eq!(p.dim, Hsla::from(rgb(0x686D76)));
+        assert_eq!(p.dim, Hsla::from(rgb(0x5E636D)));
         assert_eq!(p.accent, Hsla::from(rgb(0x5E6AD2)));
         assert_eq!(p.ok, Hsla::from(rgb(0x4CB782)));
         assert_eq!(p.err, Hsla::from(rgb(0xEB5757)));
@@ -456,7 +457,8 @@ mod tests {
         assert_eq!(p.active_pill, p.bg_selected);
 
         // Dark surfaces step monotonically upward in lightness.
-        assert!(p.bg_base.l < p.bg_surface.l);
+        assert!(p.bg_base.l < p.bg_sidebar.l);
+        assert!(p.bg_sidebar.l < p.bg_surface.l);
         assert!(p.bg_surface.l < p.bg_elevated.l);
         assert!(p.bg_elevated.l < p.bg_hover.l);
         assert!(p.bg_hover.l < p.bg_selected.l);

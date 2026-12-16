@@ -1,14 +1,14 @@
 //! Native GPUI Horizontal Session & Prompt Timeline (`MainScreen::Timeline`).
 //!
 //! Matches Beep's horizontal Gantt swimlane Timeline:
-//! - `42px` top header bar with title, subtitle, live `UsageSnapshot` pills, and attention bell
-//! - `36px` toolbar with `TimelineFilter` (`All` / `Active` / `Attention`), `TimelineDensity`
+//! - `38px` top header bar with title, subtitle, inline `11px` mono usage items, and bare bell
+//! - `34px` toolbar with `TimelineFilter` (`All` / `Active` / `Attention`), `TimelineDensity`
 //!   (`Tight` / `Normal` / `Wide`), `TimelineSplit` (`Split bottom` / `Split right` / `None`),
-//!   and `"Now"` reset/scroll action
+//!   and compact `24px` `"Now"` action
 //! - Sticky `236px` left session column (`SESSION` / `STATE`) paired with a horizontally and
 //!   vertically scrollable Gantt time canvas (`10m` / `15m` / `30m` ticks, `"Now"` pill badge +
-//!   vertical playhead hairline, connecting baselines, and proportional turn pills)
-//! - `24px` bottom mono keyboard hints bar.
+//!   vertical playhead hairline, inter-turn connectors, and flat translucent `20px` turn bars)
+//! - `24px` `#0d0e10` bottom mono keyboard hints bar.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -27,22 +27,22 @@ use gpui_kit::{
 };
 
 use crate::icons;
-use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font, swatch_color};
+use crate::theme::{BeepPalette, mono_font, sans_font, swatch_color};
 
-/// Fixed height of the Timeline top page header (`42px`).
-pub const TIMELINE_HEADER_HEIGHT_PX: f32 = 42.0;
+/// Fixed height of the Timeline top page header (`38px`).
+pub const TIMELINE_HEADER_HEIGHT_PX: f32 = 38.0;
 
-/// Fixed height of the Timeline filter/zoom/split toolbar (`36px`).
-pub const TIMELINE_TOOLBAR_HEIGHT_PX: f32 = 36.0;
+/// Fixed height of the Timeline filter/zoom/split toolbar (`34px`).
+pub const TIMELINE_TOOLBAR_HEIGHT_PX: f32 = 34.0;
 
 /// Fixed width of the left sticky session column (`236px`).
 pub const TIMELINE_LEFT_COL_WIDTH_PX: f32 = 236.0;
 
-/// Fixed height of the Gantt header row (`SESSION | STATE` + time axis ticks).
-pub const TIMELINE_AXIS_HEADER_HEIGHT_PX: f32 = 28.0;
+/// Fixed height of the Gantt header row (`SESSION | STATE` + time axis ticks, `26px`).
+pub const TIMELINE_AXIS_HEADER_HEIGHT_PX: f32 = 26.0;
 
-/// Fixed height of each session swimlane row (`44px`).
-pub const TIMELINE_ROW_HEIGHT_PX: f32 = 44.0;
+/// Fixed height of each session swimlane row (`34px`).
+pub const TIMELINE_ROW_HEIGHT_PX: f32 = 34.0;
 
 /// Fixed height of the bottom keyboard hints bar (`24px`).
 pub const TIMELINE_FOOTER_HEIGHT_PX: f32 = 24.0;
@@ -53,8 +53,17 @@ pub const MIN_TURN_PILL_WIDTH_PX: f32 = 112.0;
 /// Hard floor width when turns sit back-to-back or near the canvas edge (`36px`).
 pub const HARD_MIN_TURN_PILL_WIDTH_PX: f32 = 36.0;
 
-/// Width threshold at which a turn pill renders its right-aligned `"{tools} tools · {dur}"` label.
-pub const TURN_DETAIL_MIN_WIDTH_PX: f32 = 148.0;
+/// Width threshold at which a turn bar renders its right-aligned `"{tools} tools · {dur}"` label.
+pub const TURN_DETAIL_MIN_WIDTH_PX: f32 = 136.0;
+
+/// Height of each horizontal turn bar inside a `34px` swimlane row (`20px`).
+const TURN_BAR_HEIGHT_PX: f32 = 20.0;
+
+/// Corner radius of each horizontal turn bar (`3.5px`).
+const TURN_BAR_RADIUS_PX: f32 = 3.5;
+
+/// Minimum width at which delicate `1px` tool-call tick hairlines render along a turn bar.
+const TURN_TICK_MIN_WIDTH_PX: f32 = 96.0;
 
 /// Horizontal inset kept clear at the left and right edges of the Gantt canvas.
 const CANVAS_EDGE_PAD_PX: f32 = 6.0;
@@ -1230,13 +1239,13 @@ fn render_top_header(
     let left = div()
         .flex()
         .items_baseline()
-        .gap(px(10.0))
+        .gap(px(8.0))
         .min_w_0()
         .child(
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(14.0))
+                .text_size(px(13.5))
                 .text_color(palette.fg)
                 .child("Timeline"),
         )
@@ -1244,53 +1253,32 @@ fn render_top_header(
             div()
                 .truncate()
                 .font_family(sans_font())
-                .text_size(px(12.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child("Sessions and prompts across your machines"),
         );
 
-    let mut right = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
+    let mut right = div().flex().items_center().gap(px(10.0)).flex_shrink_0();
 
     if !usage.pills.is_empty() {
         let mut strip = div()
             .id("timeline-usage-pill-strip")
-            .h(px(26.0))
-            .px(px(8.0))
-            .rounded(px(RADIUS_SM))
-            .bg(palette.sheet)
-            .border_1()
-            .border_color(palette.border)
             .flex()
             .items_center()
             .gap(px(10.0));
 
-        for (idx, pill) in usage.pills.iter().enumerate() {
-            if idx > 0 {
-                strip = strip.child(
-                    div()
-                        .w(px(1.0))
-                        .h(px(12.0))
-                        .bg(palette.border)
-                        .flex_shrink_0(),
-                );
-            }
+        for pill in &usage.pills {
             strip = strip.child(render_usage_pill_item(pill, &palette));
         }
         right = right.child(strip);
     } else if let Some(cost) = usage.today_cost_usd {
         right = right.child(
             div()
-                .h(px(26.0))
-                .px(px(9.0))
-                .rounded(px(RADIUS_SM))
-                .bg(palette.sheet)
-                .border_1()
-                .border_color(palette.border)
-                .flex()
-                .items_center()
                 .font_family(mono_font())
-                .text_size(px(11.5))
-                .text_color(palette.fg)
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.0))
+                .text_color(palette.muted)
                 .child(SharedString::from(format!("${cost:.2} today"))),
         );
     }
@@ -1302,42 +1290,49 @@ fn render_top_header(
     };
     let mut bell = div()
         .id("timeline-header-bell")
-        .h(px(26.0))
-        .px(px(8.0))
-        .rounded(px(RADIUS_SM))
-        .bg(palette.sheet)
-        .border_1()
-        .border_color(if attention_count > 0 {
-            palette.needs_you.opacity(0.45)
-        } else {
-            palette.border
-        })
+        .relative()
+        .w(px(24.0))
+        .h(px(24.0))
+        .rounded(px(4.0))
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+        .hover(move |s| s.bg(palette.hover.opacity(0.6)))
         .flex()
         .items_center()
-        .gap(px(5.0))
+        .justify_center()
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             on_set_filter(next_bell_filter, window, cx);
         })
         .child(icons::bell(if attention_count > 0 {
-            palette.needs_you
+            palette.fg
         } else {
             palette.muted
         }));
 
     if attention_count > 0 {
+        let amber_bg = if palette.dark {
+            Hsla::from(rgb(0xF2C94C))
+        } else {
+            palette.needs_you
+        };
         bell = bell.child(
             div()
-                .px(px(5.0))
-                .py(px(0.5))
+                .absolute()
+                .top(px(0.0))
+                .right(px(-1.0))
+                .min_w(px(12.0))
+                .h(px(12.0))
+                .px(px(2.5))
                 .rounded_full()
-                .bg(palette.needs_you)
+                .bg(amber_bg)
+                .flex()
+                .items_center()
+                .justify_center()
                 .font_family(mono_font())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(10.5))
-                .text_color(Hsla::from(rgb(0x111111)))
+                .text_size(px(9.0))
+                .line_height(px(10.0))
+                .text_color(Hsla::from(rgb(0x0F1011)))
                 .child(SharedString::from(attention_count.to_string())),
         );
     }
@@ -1350,9 +1345,9 @@ fn render_top_header(
         .flex_shrink_0()
         .w_full()
         .px(px(16.0))
-        .bg(palette.frame)
+        .bg(palette.sheet)
         .border_b_1()
-        .border_color(palette.border)
+        .border_color(palette.border.opacity(0.6))
         .window_control_area(WindowControlArea::Drag)
         .flex()
         .items_center()
@@ -1377,7 +1372,12 @@ fn render_toolbar(
 ) -> AnyElement {
     let palette = *palette;
 
-    let mut filter_group = render_segment_container(&palette);
+    let mut filter_group = div()
+        .h(px(24.0))
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .flex_shrink_0();
     for mode in TimelineFilter::ALL {
         let count = match mode {
             TimelineFilter::All => counts.total,
@@ -1429,22 +1429,43 @@ fn render_toolbar(
         ));
     }
 
+    let now_bg = if palette.dark {
+        Hsla::from(rgb(0x181A1F))
+    } else {
+        palette.elevated
+    };
+    let now_border = if palette.dark {
+        Hsla::from(rgb(0x2A2D36))
+    } else {
+        palette.border
+    };
+    let now_hover_bg = if palette.dark {
+        Hsla::from(rgb(0x1F2127))
+    } else {
+        palette.hover
+    };
+    let now_hover_border = if palette.dark {
+        Hsla::from(rgb(0x333640))
+    } else {
+        palette.border_strong
+    };
+
     let now_btn = div()
         .id("timeline-now-btn")
-        .h(px(26.0))
-        .px(px(10.0))
-        .rounded(px(RADIUS_XS))
-        .bg(palette.elevated)
+        .h(px(24.0))
+        .px(px(9.0))
+        .rounded(px(4.0))
+        .bg(now_bg)
         .border_1()
-        .border_color(palette.border)
+        .border_color(now_border)
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+        .hover(move |s| s.bg(now_hover_bg).border_color(now_hover_border))
         .flex()
         .items_center()
         .justify_center()
-        .font_family(mono_font())
-        .font_weight(FontWeight::MEDIUM)
-        .text_size(px(11.0))
+        .font_family(sans_font())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(11.5))
         .text_color(palette.fg)
         .on_click(move |_, window, cx| on_jump_now(window, cx))
         .child("Now");
@@ -1452,7 +1473,7 @@ fn render_toolbar(
     let right_controls = div()
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .flex_shrink_0()
         .child(density_group)
         .child(split_group)
@@ -1466,7 +1487,7 @@ fn render_toolbar(
         .px(px(12.0))
         .bg(palette.sheet)
         .border_b_1()
-        .border_color(palette.border)
+        .border_color(palette.border.opacity(0.55))
         .flex()
         .items_center()
         .justify_between()
@@ -1477,13 +1498,16 @@ fn render_toolbar(
 }
 
 fn render_segment_container(palette: &BeepPalette) -> gpui_kit::Div {
+    let track_bg = if palette.dark {
+        Hsla::from(rgb(0xFFFFFF)).opacity(0.024)
+    } else {
+        palette.bg_elevated
+    };
+
     div()
-        .h(px(26.0))
-        .p(px(2.0))
-        .rounded(px(RADIUS_XS))
-        .bg(palette.elevated)
-        .border_1()
-        .border_color(palette.border)
+        .h(px(24.0))
+        .rounded(px(4.0))
+        .bg(track_bg)
         .flex()
         .items_center()
         .gap(px(1.0))
@@ -1500,35 +1524,40 @@ fn render_segment_button(
     on_click: SegmentClick,
 ) -> AnyElement {
     let palette = *palette;
+    let active_bg = if palette.dark {
+        Hsla::from(rgb(0x1F2127))
+    } else {
+        palette.active_pill
+    };
+    let active_border = if palette.dark {
+        Hsla::from(rgb(0x333640))
+    } else {
+        palette.border_strong
+    };
+    let transparent = palette.sheet.opacity(0.0);
 
     div()
         .id(id)
-        .h(px(20.0))
+        .h(px(24.0))
         .px(px(8.0))
-        .rounded(px(3.5))
-        .bg(if active {
-            palette.active_pill
-        } else {
-            palette.elevated.opacity(0.0)
-        })
+        .rounded(px(4.0))
+        .bg(if active { active_bg } else { transparent })
+        .border_1()
+        .border_color(if active { active_border } else { transparent })
         .cursor_pointer()
         .hover(move |s| {
             if active {
                 s
             } else {
-                s.bg(palette.hover).text_color(palette.fg)
+                s.bg(palette.hover.opacity(0.55)).text_color(palette.fg)
             }
         })
         .flex()
         .items_center()
         .justify_center()
-        .font_family(mono_font())
-        .font_weight(if active {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::NORMAL
-        })
-        .text_size(px(11.0))
+        .font_family(sans_font())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(11.5))
         .text_color(if active { palette.fg } else { palette.muted })
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(SharedString::from(label.to_owned()))
@@ -1544,7 +1573,10 @@ fn render_gantt_grid(
     on_open_session: TimelineSelectTurnCallback,
 ) -> AnyElement {
     let palette = *palette;
-    let any_open = layout.rows.iter().any(|r| r.is_open);
+    let any_open = layout
+        .rows
+        .iter()
+        .any(|r| r.is_open || r.bars.iter().any(|b| b.selected));
 
     let corner_header = div()
         .h(px(TIMELINE_AXIS_HEADER_HEIGHT_PX))
@@ -1553,13 +1585,14 @@ fn render_gantt_grid(
         .px(px(10.0))
         .bg(palette.sheet)
         .border_b_1()
-        .border_color(palette.border)
+        .border_color(palette.border.opacity(0.55))
         .flex()
         .items_center()
         .justify_between()
         .font_family(mono_font())
-        .text_size(px(10.5))
-        .text_color(palette.muted)
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(10.0))
+        .text_color(palette.dim)
         .child("SESSION")
         .child("STATE");
 
@@ -1568,7 +1601,7 @@ fn render_gantt_grid(
         .flex_shrink_0()
         .bg(palette.sheet)
         .border_r_1()
-        .border_color(palette.border)
+        .border_color(palette.border.opacity(0.65))
         .flex()
         .flex_col()
         .child(corner_header);
@@ -1608,6 +1641,11 @@ fn render_gantt_grid(
     }
 
     if let Some(now_x) = layout.now_x_px {
+        let playhead_color = if palette.dark {
+            Hsla::from(rgb(0xFFFFFF)).opacity(0.22)
+        } else {
+            palette.fg.opacity(0.22)
+        };
         canvas = canvas.child(
             div()
                 .absolute()
@@ -1615,7 +1653,7 @@ fn render_gantt_grid(
                 .bottom_0()
                 .left(px(now_x))
                 .w(px(1.0))
-                .bg(palette.fg.opacity(0.36)),
+                .bg(playhead_color),
         );
     }
 
@@ -1651,19 +1689,24 @@ fn render_gantt_grid(
 
 fn render_time_axis_header(layout: &TimelineLayout, palette: &BeepPalette) -> AnyElement {
     let palette = *palette;
+    let notch_color = if palette.dark {
+        Hsla::from(rgb(0xFFFFFF)).opacity(0.08)
+    } else {
+        palette.border
+    };
 
     let mut ruler = div()
         .h(px(TIMELINE_AXIS_HEADER_HEIGHT_PX))
         .w_full()
         .bg(palette.sheet)
         .border_b_1()
-        .border_color(palette.border)
+        .border_color(palette.border.opacity(0.55))
         .relative();
 
     for tick in &layout.ticks {
         let collides_with_now = layout
             .now_x_px
-            .is_some_and(|nx| (tick.x_px - nx).abs() < 30.0);
+            .is_some_and(|nx| (tick.x_px - nx).abs() < 28.0);
 
         ruler = ruler.child(
             div()
@@ -1671,19 +1714,21 @@ fn render_time_axis_header(layout: &TimelineLayout, palette: &BeepPalette) -> An
                 .bottom_0()
                 .left(px(tick.x_px))
                 .w(px(1.0))
-                .h(px(4.0))
-                .bg(palette.border_strong),
+                .h(px(3.0))
+                .bg(notch_color),
         );
 
         if !collides_with_now {
-            let label_left = (tick.x_px - 15.0).clamp(4.0, layout.canvas_width_px - 38.0);
+            let label_left = (tick.x_px - 15.5).clamp(4.0, layout.canvas_width_px - 38.0);
             ruler = ruler.child(
                 div()
                     .absolute()
                     .bottom(px(5.0))
                     .left(px(label_left))
                     .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(10.5))
+                    .line_height(px(13.0))
                     .text_color(palette.dim)
                     .child(SharedString::from(tick.label.clone())),
             );
@@ -1696,25 +1741,30 @@ fn render_time_axis_header(layout: &TimelineLayout, palette: &BeepPalette) -> An
         } else {
             palette.fg
         };
-        let pill_fg = palette.sheet;
-        let pill_left = (now_x - 16.0).clamp(4.0, layout.canvas_width_px - 36.0);
+        let pill_fg = if palette.dark {
+            Hsla::from(rgb(0x0F1011))
+        } else {
+            palette.sheet
+        };
+        let pill_left = (now_x - 13.5).clamp(4.0, layout.canvas_width_px - 32.0);
 
         ruler = ruler.child(
             div()
                 .id("timeline-now-pill")
                 .absolute()
-                .top(px(5.0))
+                .bottom(px(4.0))
                 .left(px(pill_left))
-                .h(px(18.0))
-                .px(px(6.0))
-                .rounded(px(3.5))
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(3.0))
                 .bg(pill_bg)
                 .flex()
                 .items_center()
                 .justify_center()
                 .font_family(mono_font())
-                .font_weight(FontWeight::BOLD)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(10.0))
+                .line_height(px(13.0))
                 .text_color(pill_fg)
                 .child("Now"),
         );
@@ -1733,7 +1783,8 @@ fn render_left_session_cell(
 ) -> AnyElement {
     let palette = *palette;
     let accent_color = swatch_color(row.project_color_index);
-    let faint = any_open && !row.is_open;
+    let is_selected = row.is_open || row.bars.iter().any(|b| b.selected);
+    let faint = any_open && !is_selected;
     let cell_id = ElementId::Name(SharedString::from(format!(
         "timeline-srow-{idx}-{}",
         row.session_id
@@ -1748,11 +1799,12 @@ fn render_left_session_cell(
     let machine_id = row.machine_id.clone();
     let session_id = row.session_id.clone();
 
-    let (badge_bg, badge_fg) = match row.state {
-        TimelineRowState::Working => (palette.ok.opacity(0.16), palette.ok),
-        TimelineRowState::Failed => (palette.err.opacity(0.16), palette.err),
-        TimelineRowState::NeedsYou => (palette.needs_you.opacity(0.18), palette.needs_you),
-        TimelineRowState::Idle => (palette.fg.opacity(0.05), palette.muted),
+    let stripe_color = if row.state == TimelineRowState::Idle {
+        accent_color.opacity(0.26)
+    } else if is_selected {
+        accent_color.opacity(0.92)
+    } else {
+        accent_color.opacity(0.68)
     };
 
     let info = div()
@@ -1761,15 +1813,20 @@ fn render_left_session_cell(
         .flex()
         .flex_col()
         .justify_center()
-        .gap(px(1.5))
+        .gap(px(0.5))
         .child(
             div()
                 .truncate()
                 .font_family(sans_font())
-                .font_weight(FontWeight::BOLD)
+                .font_weight(if is_selected {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
                 .text_size(px(12.0))
+                .line_height(px(14.5))
                 .text_color(if faint {
-                    palette.fg.opacity(0.78)
+                    palette.fg.opacity(0.75)
                 } else {
                     palette.fg
                 })
@@ -1779,37 +1836,35 @@ fn render_left_session_cell(
             div()
                 .truncate()
                 .font_family(sans_font())
-                .text_size(px(11.0))
-                .text_color(palette.muted)
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(10.5))
+                .line_height(px(12.5))
+                .text_color(palette.dim)
                 .child(SharedString::from(row.subtitle.clone())),
         );
 
-    let badge = div()
-        .flex_shrink_0()
-        .px(px(5.5))
-        .py(px(1.5))
-        .rounded(px(3.5))
-        .bg(badge_bg)
-        .font_family(mono_font())
-        .font_weight(FontWeight::MEDIUM)
-        .text_size(px(10.0))
-        .text_color(badge_fg)
-        .child(row.state.label());
+    let badge = render_row_state_pill(row.state, &palette);
+
+    let selected_bg = if palette.dark {
+        Hsla::from(rgb(0x16181C))
+    } else {
+        palette.active_pill.opacity(0.55)
+    };
 
     div()
         .id(cell_id)
         .w(px(TIMELINE_LEFT_COL_WIDTH_PX))
         .h(px(TIMELINE_ROW_HEIGHT_PX))
         .pr(px(9.0))
-        .bg(if row.is_open {
-            palette.active_pill.opacity(0.65)
+        .bg(if is_selected {
+            selected_bg
         } else {
             palette.sheet
         })
         .border_b_1()
-        .border_color(palette.border.opacity(0.7))
+        .border_color(palette.border.opacity(0.45))
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.hover))
+        .hover(move |s| s.bg(palette.hover.opacity(0.65)))
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -1830,9 +1885,63 @@ fn render_left_session_cell(
                 cx,
             );
         })
-        .child(div().w(px(2.0)).h_full().flex_shrink_0().bg(accent_color))
+        .child(div().w(px(2.0)).h_full().flex_shrink_0().bg(stripe_color))
         .child(info)
         .child(badge)
+        .into_any_element()
+}
+
+fn render_row_state_pill(state: TimelineRowState, palette: &BeepPalette) -> AnyElement {
+    if state == TimelineRowState::Idle {
+        return div()
+            .flex_shrink_0()
+            .py(px(1.0))
+            .font_family(mono_font())
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(10.0))
+            .line_height(px(13.0))
+            .text_color(palette.dim)
+            .child(state.label())
+            .into_any_element();
+    }
+
+    let (badge_bg, badge_fg) = match state {
+        TimelineRowState::Working => {
+            if palette.dark {
+                (Hsla::from(rgb(0x11221A)), Hsla::from(rgb(0x4CB782)))
+            } else {
+                (palette.ok.opacity(0.12), palette.ok)
+            }
+        }
+        TimelineRowState::Failed => {
+            if palette.dark {
+                (Hsla::from(rgb(0x241215)), Hsla::from(rgb(0xEB5757)))
+            } else {
+                (palette.err.opacity(0.12), palette.err)
+            }
+        }
+        TimelineRowState::NeedsYou => {
+            if palette.dark {
+                (Hsla::from(rgb(0x241D10)), Hsla::from(rgb(0xF2C94C)))
+            } else {
+                (palette.needs_you.opacity(0.14), palette.needs_you)
+            }
+        }
+        TimelineRowState::Idle => (palette.sheet.opacity(0.0), palette.dim),
+    };
+
+    div()
+        .flex_shrink_0()
+        .px(px(6.0))
+        .py(px(1.0))
+        .rounded(px(3.0))
+        .bg(badge_bg)
+        .font_family(mono_font())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(10.0))
+        .line_height(px(13.0))
+        .text_color(badge_fg)
+        .child(state.label())
         .into_any_element()
 }
 
@@ -1847,7 +1956,8 @@ fn render_swimlane_track(
 ) -> AnyElement {
     let palette = *palette;
     let swatch = swatch_color(row.project_color_index);
-    let faint = any_open && !row.is_open;
+    let is_selected = row.is_open || row.bars.iter().any(|b| b.selected);
+    let faint = any_open && !is_selected;
     let track_id = ElementId::Name(SharedString::from(format!(
         "timeline-track-{idx}-{}",
         row.session_id
@@ -1864,17 +1974,29 @@ fn render_swimlane_track(
     let row_focus = focus_handle.clone();
     let on_row_click = Rc::clone(&on_open_session);
 
+    let track_bg = if is_selected {
+        if palette.dark {
+            Hsla::from(rgb(0xFFFFFF)).opacity(0.018)
+        } else {
+            palette.fg.opacity(0.025)
+        }
+    } else {
+        palette.sheet
+    };
+
+    let gridline_color = if palette.dark {
+        Hsla::from(rgb(0xFFFFFF)).opacity(0.03)
+    } else {
+        Hsla::from(rgb(0x000000)).opacity(0.035)
+    };
+
     let mut track = div()
         .id(track_id)
         .w_full()
         .h(px(TIMELINE_ROW_HEIGHT_PX))
-        .bg(if row.is_open {
-            palette.fg.opacity(0.03)
-        } else {
-            palette.sheet
-        })
+        .bg(track_bg)
         .border_b_1()
-        .border_color(palette.border.opacity(0.7))
+        .border_color(palette.border.opacity(0.45))
         .relative()
         .cursor_pointer()
         .on_click(move |_, window, cx| {
@@ -1903,22 +2025,25 @@ fn render_swimlane_track(
                 .bottom_0()
                 .left(px(tick.x_px))
                 .w(px(1.0))
-                .bg(palette.border.opacity(0.55)),
+                .bg(gridline_color),
         );
     }
 
-    if let Some((base_left, base_width)) = row.baseline
-        && base_width > 1.0
-    {
-        track = track.child(
-            div()
-                .absolute()
-                .top(px(21.5))
-                .left(px(base_left))
-                .w(px(base_width))
-                .h(px(1.0))
-                .bg(swatch.opacity(if faint { 0.24 } else { 0.38 })),
-        );
+    let connector_y = (TIMELINE_ROW_HEIGHT_PX - 1.0) * 0.5;
+    for pair in row.bars.windows(2) {
+        let seg_left = pair[0].left_px + pair[0].width_px;
+        let seg_width = pair[1].left_px - seg_left;
+        if seg_width > 1.0 {
+            track = track.child(
+                div()
+                    .absolute()
+                    .top(px(connector_y))
+                    .left(px(seg_left))
+                    .w(px(seg_width))
+                    .h(px(1.0))
+                    .bg(swatch.opacity(if faint { 0.14 } else { 0.22 })),
+            );
+        }
     }
 
     for (bar_idx, bar) in row.bars.iter().enumerate() {
@@ -1960,11 +2085,11 @@ fn render_turn_pill(
     };
 
     let fill_alpha = if bar.selected {
-        0.28
+        0.14
     } else if faint {
-        0.13
+        0.08
     } else {
-        0.20
+        0.11
     };
 
     let pill_id = ElementId::Name(SharedString::from(format!(
@@ -1977,23 +2102,17 @@ fn render_turn_pill(
         .clamped_before_window
         .then_some(bar.turn.ended_ms.max(row.updated_ms));
 
-    let dot = if bar.turn.running {
-        div()
-            .w(px(7.0))
-            .h(px(7.0))
-            .flex_shrink_0()
-            .rounded_full()
-            .bg(palette.ok.opacity(0.28))
-            .border_1()
-            .border_color(palette.ok)
+    let dot_color = if bar.turn.running {
+        palette.ok
     } else {
-        div()
-            .w(px(6.5))
-            .h(px(6.5))
-            .flex_shrink_0()
-            .rounded_full()
-            .bg(bar_color)
+        bar_color.opacity(0.88)
     };
+    let dot = div()
+        .w(px(4.0))
+        .h(px(4.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(dot_color);
 
     let snippet = if bar.clamped_before_window {
         format!("< {}", bar.turn.prompt_preview)
@@ -2001,76 +2120,37 @@ fn render_turn_pill(
         bar.turn.prompt_preview.clone()
     };
 
-    let mut inner = div()
-        .w_full()
-        .h_full()
-        .px(px(7.5))
-        .rounded(px(RADIUS_XS))
+    let bar_top = (TIMELINE_ROW_HEIGHT_PX - TURN_BAR_HEIGHT_PX) * 0.5;
+    let mut bar_el = div()
+        .id(pill_id)
+        .absolute()
+        .top(px(bar_top))
+        .left(px(bar.left_px))
+        .w(px(bar.width_px))
+        .h(px(TURN_BAR_HEIGHT_PX))
+        .px(px(6.5))
+        .rounded(px(TURN_BAR_RADIUS_PX))
         .bg(bar_color.opacity(fill_alpha))
-        .border_1()
-        .border_color(bar_color.opacity(if faint && !bar.selected { 0.55 } else { 0.88 }))
-        .hover(move |s| s.bg(bar_color.opacity((fill_alpha + 0.09).min(0.42))))
-        .relative()
+        .hover(move |s| s.bg(bar_color.opacity((fill_alpha + 0.05).min(0.20))))
+        .cursor_pointer()
         .overflow_hidden()
         .flex()
         .items_center()
-        .gap(px(5.5));
-
-    for &pct in &bar.turn.tool_tick_pcts {
-        let tick_x =
-            (bar.width_px * (f32::from(pct) / 100.0)).clamp(3.0, (bar.width_px - 4.0).max(3.0));
-        inner = inner.child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(tick_x))
-                .w(px(1.0))
-                .h(px(4.5))
-                .bg(bar_color.opacity(0.75)),
-        );
-    }
-
-    if bar.turn.needs_you {
-        inner = inner.child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(px(2.0))
-                .bg(palette.needs_you),
-        );
-    }
-
-    inner = inner.child(dot).child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .font_family(sans_font())
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(11.5))
-            .text_color(if faint && !bar.selected {
-                palette.fg.opacity(0.82)
-            } else {
-                palette.fg
-            })
-            .child(SharedString::from(snippet)),
-    );
-
-    if bar.width_px >= TURN_DETAIL_MIN_WIDTH_PX {
-        let meta = bar.turn.meta_label();
-        if !meta.is_empty() {
-            inner = inner.child(
-                div()
-                    .flex_shrink_0()
-                    .font_family(mono_font())
-                    .text_size(px(10.0))
-                    .text_color(palette.muted)
-                    .child(SharedString::from(meta)),
+        .gap(px(5.0))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            if let Some(ref focus) = focus_handle {
+                focus.focus(window, cx);
+            }
+            on_open_session(
+                machine_id.clone(),
+                session_id.clone(),
+                Some(turn_key.clone()),
+                anchor_ms,
+                window,
+                cx,
             );
-        }
-    }
+        });
 
     if bar.selected {
         let ring_color = if palette.dark {
@@ -2078,60 +2158,69 @@ fn render_turn_pill(
         } else {
             palette.fg
         };
-        div()
-            .id(pill_id)
-            .absolute()
-            .top(px(7.0))
-            .left(px((bar.left_px - 2.0).max(1.0)))
-            .w(px(bar.width_px + 4.0))
-            .h(px(30.0))
-            .p(px(1.0))
-            .rounded(px(RADIUS_XS + 1.5))
-            .border(px(1.5))
-            .border_color(ring_color)
-            .cursor_pointer()
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                if let Some(ref focus) = focus_handle {
-                    focus.focus(window, cx);
-                }
-                on_open_session(
-                    machine_id.clone(),
-                    session_id.clone(),
-                    Some(turn_key.clone()),
-                    anchor_ms,
-                    window,
-                    cx,
-                );
-            })
-            .child(inner)
-            .into_any_element()
+        bar_el = bar_el.border(px(1.5)).border_color(ring_color);
     } else {
-        div()
-            .id(pill_id)
-            .absolute()
-            .top(px(9.0))
-            .left(px(bar.left_px))
-            .w(px(bar.width_px))
-            .h(px(26.0))
-            .cursor_pointer()
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                if let Some(ref focus) = focus_handle {
-                    focus.focus(window, cx);
-                }
-                on_open_session(
-                    machine_id.clone(),
-                    session_id.clone(),
-                    Some(turn_key.clone()),
-                    anchor_ms,
-                    window,
-                    cx,
-                );
-            })
-            .child(inner)
-            .into_any_element()
+        bar_el = bar_el
+            .border_1()
+            .border_color(bar_color.opacity(if faint { 0.28 } else { 0.42 }));
     }
+
+    if bar.width_px >= TURN_TICK_MIN_WIDTH_PX {
+        for &pct in &bar.turn.tool_tick_pcts {
+            let tick_x =
+                (bar.width_px * (f32::from(pct) / 100.0)).clamp(3.0, (bar.width_px - 4.0).max(3.0));
+            bar_el = bar_el.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(tick_x))
+                    .w(px(1.0))
+                    .h(px(3.0))
+                    .bg(bar_color.opacity(0.32)),
+            );
+        }
+    }
+
+    let prompt_fg = if palette.dark {
+        Hsla::from(rgb(0xD8DADE))
+    } else {
+        palette.fg
+    };
+
+    bar_el = bar_el.child(dot).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .font_family(sans_font())
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(11.0))
+            .line_height(px(14.0))
+            .text_color(if faint && !bar.selected {
+                prompt_fg.opacity(0.74)
+            } else {
+                prompt_fg
+            })
+            .child(SharedString::from(snippet)),
+    );
+
+    if bar.width_px >= TURN_DETAIL_MIN_WIDTH_PX {
+        let meta = bar.turn.meta_label();
+        if !meta.is_empty() {
+            bar_el = bar_el.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(10.0))
+                    .line_height(px(13.0))
+                    .text_color(palette.dim)
+                    .child(SharedString::from(meta)),
+            );
+        }
+    }
+
+    bar_el.into_any_element()
 }
 
 fn render_empty_state(
@@ -2160,41 +2249,53 @@ fn render_empty_state(
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(6.0))
+        .gap(px(5.0))
         .p(px(24.0))
         .child(
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::MEDIUM)
-                .text_size(px(14.0))
+                .text_size(px(13.0))
                 .text_color(palette.fg)
                 .child(title),
         )
         .child(
             div()
                 .font_family(sans_font())
-                .text_size(px(12.5))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.0))
                 .text_color(palette.muted)
                 .child(body),
         );
 
     if has_unfiltered_sessions {
+        let btn_bg = if palette.dark {
+            Hsla::from(rgb(0x1F2127))
+        } else {
+            palette.elevated
+        };
+        let btn_border = if palette.dark {
+            Hsla::from(rgb(0x333640))
+        } else {
+            palette.border
+        };
         box_el = box_el.child(
             div()
                 .id("timeline-empty-reset-all")
                 .mt(px(4.0))
-                .h(px(26.0))
-                .px(px(10.0))
-                .rounded(px(RADIUS_XS))
-                .bg(palette.elevated)
+                .h(px(24.0))
+                .px(px(9.0))
+                .rounded(px(4.0))
+                .bg(btn_bg)
                 .border_1()
-                .border_color(palette.border)
+                .border_color(btn_border)
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
                 .flex()
                 .items_center()
-                .font_family(mono_font())
-                .text_size(px(11.0))
+                .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.5))
                 .text_color(palette.fg)
                 .on_click(move |_, window, cx| on_set_filter(TimelineFilter::All, window, cx))
                 .child("Show All"),
@@ -2206,6 +2307,11 @@ fn render_empty_state(
 
 fn render_keyboard_hints_footer(palette: &BeepPalette) -> AnyElement {
     let palette = *palette;
+    let footer_bg = if palette.dark {
+        Hsla::from(rgb(0x0D0E10))
+    } else {
+        palette.frame
+    };
 
     div()
         .id("timeline-keyboard-hints")
@@ -2213,44 +2319,46 @@ fn render_keyboard_hints_footer(palette: &BeepPalette) -> AnyElement {
         .flex_shrink_0()
         .w_full()
         .px(px(12.0))
-        .bg(palette.frame)
+        .bg(footer_bg)
         .border_t_1()
-        .border_color(palette.border)
+        .border_color(palette.border.opacity(0.55))
         .flex()
         .items_center()
         .font_family(mono_font())
-        .text_size(px(11.0))
-        .text_color(palette.muted)
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(10.5))
+        .text_color(palette.dim)
         .child("↑↓ sessions   ←→ turns   ↵ open")
         .into_any_element()
 }
 
 fn render_usage_pill_item(pill: &UsagePill, palette: &BeepPalette) -> AnyElement {
     let value_color = match pill.tone {
-        UsageTone::Normal => palette.fg,
+        UsageTone::Normal => palette.fg.opacity(0.88),
         UsageTone::Warn => palette.needs_you,
         UsageTone::Err => palette.err,
         UsageTone::Ok => palette.ok,
     };
 
-    let mut row = div().flex().items_center().gap(px(4.5));
+    let mut row = div().flex().items_center().gap(px(4.0));
 
     if pill.id != "today-spend" && !pill.label.eq_ignore_ascii_case("today") {
         let (glyph, color, account_tag) = usage_provider_mark(&pill.id, &pill.label, palette);
         row = row.child(
             div()
                 .font_family(mono_font())
-                .font_weight(FontWeight::BOLD)
+                .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
-                .text_color(color)
+                .text_color(color.opacity(0.85))
                 .child(SharedString::from(glyph)),
         );
         if let Some(tag) = account_tag {
             row = row.child(
                 div()
-                    .font_family(sans_font())
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
-                    .text_color(palette.muted)
+                    .text_color(palette.dim)
                     .child(SharedString::from(tag)),
             );
         }
@@ -2259,8 +2367,8 @@ fn render_usage_pill_item(pill: &UsagePill, palette: &BeepPalette) -> AnyElement
     row.child(
         div()
             .font_family(mono_font())
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(11.5))
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(11.0))
             .text_color(value_color)
             .child(SharedString::from(pill.value.clone())),
     )
@@ -2346,9 +2454,21 @@ fn short_project_name(raw: &str) -> &str {
         .unwrap_or(raw)
 }
 
+fn session_project_subtitle_label(row: &SessionRow) -> Option<String> {
+    if let Some(name) = row
+        .project_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(name.to_owned());
+    }
+    fallback_project_label(row)
+}
+
 fn format_session_row_subtitle(row: &SessionRow) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(3);
-    if let Some(project) = fallback_project_label(row) {
+    if let Some(project) = session_project_subtitle_label(row) {
         parts.push(project);
     }
     let agent = row.agent.trim();
@@ -2847,7 +2967,7 @@ mod tests {
         assert_eq!(layout.rows.len(), 1);
         assert_eq!(layout.rows[0].state, TimelineRowState::Working);
         assert_eq!(layout.rows[0].project_color_index, 4);
-        assert_eq!(layout.rows[0].subtitle, "widget · claude · build-box");
+        assert_eq!(layout.rows[0].subtitle, "acme/widget · claude · build-box");
         assert_eq!(layout.rows[0].bars.len(), 2);
         assert!(layout.rows[0].baseline.is_some());
     }

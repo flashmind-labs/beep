@@ -1,6 +1,6 @@
 //! Native GPUI port of the original Beep Home screen:
-//! - Top header bar (`42px`, draggable) with date, live `UsageSnapshot` pills, and bell badge
-//! - Machine health strip (`32px`) across paired nodes
+//! - Top header bar (`40px`, draggable) with date, live inline `UsageSnapshot` items, and bell badge
+//! - Machine health strip (`30px`) across paired nodes
 //! - Sub-navigation tabs (`BOARD`, `PRS AND ISSUES`, `MACHINES`) with `Review | Lanes` switch
 //! - `BOARD` `Review` mode: `NEEDS YOU` queue, `{idx+1} OF {total}` inline Quick Review deck with
 //!   `gpui_kit::component::input::Input` reply field, `RUNNING` cards, and collapsible time-bucketed
@@ -28,20 +28,21 @@ use gpui_kit::{
     Styled as _, Subscription, Window, WindowControlArea, div, img, px, rgb,
 };
 
+use crate::icons;
 use crate::painted_art;
-use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
-/// Height of the top Home window header bar (`42px`).
-pub const HOME_TOP_HEADER_HEIGHT_PX: f32 = 42.0;
+/// Height of the top Home window header bar (`40px`).
+pub const HOME_TOP_HEADER_HEIGHT_PX: f32 = 40.0;
 
 /// Legacy alias kept so existing workspace callers compile without changes.
 pub const HOME_HEADER_HEIGHT_PX: f32 = HOME_TOP_HEADER_HEIGHT_PX;
 
-/// Height of the horizontal machine health strip (`32px`).
-pub const HOME_MACHINE_STRIP_HEIGHT_PX: f32 = 32.0;
+/// Height of the horizontal machine health strip (`30px`).
+pub const HOME_MACHINE_STRIP_HEIGHT_PX: f32 = 30.0;
 
-/// Height of the sub-navigation tab bar (`38px`).
-pub const HOME_TAB_BAR_HEIGHT_PX: f32 = 38.0;
+/// Height of the sub-navigation tab bar (`36px`).
+pub const HOME_TAB_BAR_HEIGHT_PX: f32 = 36.0;
 
 /// Fixed width of the left column (`Quick Review` + `RUNNING`) in `BOARD -> Review` mode (`370px`).
 pub const HOME_REVIEW_LEFT_WIDTH_PX: f32 = 370.0;
@@ -59,7 +60,7 @@ pub const HOME_PAIRING_QR_SLOT_PX: f32 = 148.0;
 pub const HOME_MAX_WIDTH_PX: f32 = 1080.0;
 
 const LINEAR_INDIGO_HEX: u32 = 0x5E6AD2;
-const MACHINE_STRIP_DARK_HEX: u32 = 0x151617;
+const MACHINE_STRIP_DARK_HEX: u32 = 0x121315;
 
 const SWATCH_HEX: [u32; 8] = [
     0x4CB782, // 0: emerald
@@ -567,6 +568,7 @@ struct NeedsYouItem {
     project_color_index: u8,
     subtitle: String,
     action_label: String,
+    action_has_menu: bool,
     url: Option<String>,
     machine_id: Option<String>,
     session_id: Option<String>,
@@ -930,7 +932,7 @@ impl HomeView {
             {
                 covered_sessions.insert((m, s));
             }
-            let action_label = format_notice_button_label(notice);
+            let (action_label, action_has_menu) = notice_button_spec(notice);
             items.push(NeedsYouItem {
                 id: notice.id.clone(),
                 kind: notice.kind,
@@ -939,6 +941,7 @@ impl HomeView {
                 project_color_index: notice.project_color_index,
                 subtitle: notice.subtitle.clone(),
                 action_label,
+                action_has_menu,
                 url: notice.url.clone(),
                 machine_id: notice.machine_id.clone(),
                 session_id: notice.session_id.clone(),
@@ -977,7 +980,8 @@ impl HomeView {
                     friendly_agent_name(&row.agent),
                     row.machine_name
                 ),
-                action_label: "Allow".to_owned(),
+                action_label: "Allow once".to_owned(),
+                action_has_menu: false,
                 url: None,
                 machine_id: Some(row.machine_id.clone()),
                 session_id: Some(row.id.clone()),
@@ -1053,18 +1057,19 @@ impl HomeView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
+        let hover_bg = home_row_hover_bg(&palette);
         let date_str = format_today_date();
 
         let left = div()
             .flex()
             .items_baseline()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .min_w_0()
             .child(
                 div()
                     .font_family(sans_font())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(14.0))
+                    .text_size(px(13.5))
                     .text_color(palette.fg)
                     .child("Home"),
             )
@@ -1072,96 +1077,78 @@ impl HomeView {
                 div()
                     .truncate()
                     .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(12.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(date_str)),
             );
 
-        let mut right = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
+        let mut right = div().flex().items_center().gap(px(12.0)).flex_shrink_0();
 
         if !self.usage.pills.is_empty() {
             let mut strip = div()
                 .id("home-usage-pill-strip")
-                .h(px(26.0))
-                .px(px(8.0))
-                .rounded(px(RADIUS_SM))
-                .bg(palette.sheet)
-                .border_1()
-                .border_color(palette.border)
                 .flex()
                 .items_center()
-                .gap(px(10.0));
+                .gap(px(12.0));
 
-            for (idx, pill) in self.usage.pills.iter().enumerate() {
-                if idx > 0 {
-                    strip = strip.child(
-                        div()
-                            .w(px(1.0))
-                            .h(px(12.0))
-                            .bg(palette.border)
-                            .flex_shrink_0(),
-                    );
-                }
+            for pill in &self.usage.pills {
                 strip = strip.child(render_usage_pill_item(pill, &palette));
             }
             right = right.child(strip);
         } else if let Some(cost) = self.usage.today_cost_usd {
             right = right.child(
                 div()
-                    .h(px(26.0))
-                    .px(px(9.0))
-                    .rounded(px(RADIUS_SM))
-                    .bg(palette.sheet)
-                    .border_1()
-                    .border_color(palette.border)
-                    .flex()
-                    .items_center()
                     .font_family(mono_font())
-                    .text_size(px(11.5))
-                    .text_color(palette.fg)
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
                     .child(SharedString::from(format!("${cost:.2} today"))),
             );
         }
 
+        let bell_color = if needs_you_count > 0 {
+            palette.fg.opacity(0.88)
+        } else {
+            palette.muted
+        };
+
         let mut bell = div()
             .id("home-header-bell")
+            .relative()
+            .w(px(26.0))
             .h(px(26.0))
-            .px(px(8.0))
-            .rounded(px(RADIUS_SM))
-            .bg(palette.sheet)
-            .border_1()
-            .border_color(if needs_you_count > 0 {
-                palette.needs_you.opacity(0.45)
-            } else {
-                palette.border
-            })
+            .rounded(px(RADIUS_XS))
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+            .hover(move |s| s.bg(hover_bg))
             .flex()
             .items_center()
-            .gap(px(5.0))
+            .justify_center()
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.tab = HomeTab::Board;
                 cx.notify();
             }))
-            .child(render_bell_glyph(if needs_you_count > 0 {
-                palette.needs_you
-            } else {
-                palette.muted
-            }));
+            .child(icons::render_glyph(icons::UiGlyph::Bell, 14.0, bell_color));
 
         if needs_you_count > 0 {
             bell = bell.child(
                 div()
-                    .px(px(5.0))
-                    .py(px(0.5))
+                    .absolute()
+                    .top(px(0.0))
+                    .right(px(-2.0))
+                    .h(px(14.0))
+                    .min_w(px(14.0))
+                    .px(px(3.5))
                     .rounded_full()
                     .bg(palette.needs_you)
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .font_family(mono_font())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(10.5))
-                    .text_color(Hsla::from(rgb(0x111111)))
+                    .text_size(px(9.5))
+                    .text_color(Hsla::from(rgb(0x0F1011)))
                     .child(SharedString::from(needs_you_count.to_string())),
             );
         }
@@ -1174,7 +1161,7 @@ impl HomeView {
             .flex_shrink_0()
             .w_full()
             .px(px(16.0))
-            .bg(palette.frame)
+            .bg(palette.bg_base)
             .border_b_1()
             .border_color(palette.border)
             .window_control_area(WindowControlArea::Drag)
@@ -1189,10 +1176,11 @@ impl HomeView {
 
     fn render_machine_strip(&self, palette: &BeepPalette, cx: &Context<Self>) -> AnyElement {
         let palette = *palette;
+        let hover_bg = home_row_hover_bg(&palette);
         let strip_bg = if palette.dark {
             Hsla::from(rgb(MACHINE_STRIP_DARK_HEX))
         } else {
-            palette.sheet
+            palette.bg_sidebar
         };
 
         let mut row = div()
@@ -1208,7 +1196,7 @@ impl HomeView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(12.0));
+            .gap(px(14.0));
 
         if self.machines.is_empty() {
             let banner_text = match &self.banner {
@@ -1222,7 +1210,8 @@ impl HomeView {
                     div()
                         .whitespace_nowrap()
                         .font_family(mono_font())
-                        .text_size(px(11.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(11.0))
                         .text_color(palette.muted)
                         .child(SharedString::from(banner_text.to_owned())),
                 )
@@ -1245,13 +1234,14 @@ impl HomeView {
                     machine.id
                 ))))
                 .h(px(HOME_MACHINE_STRIP_HEIGHT_PX))
+                .px(px(4.0))
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.hover))
+                .hover(move |s| s.bg(hover_bg))
                 .flex()
                 .items_center()
-                .gap(px(5.0))
+                .gap(px(6.0))
                 .on_click(cx.listener(move |_this, _, _, cx| {
                     cx.emit(HomeViewEvent::OpenMachine(machine_id.clone()));
                 }))
@@ -1267,15 +1257,20 @@ impl HomeView {
                     div()
                         .whitespace_nowrap()
                         .font_family(sans_font())
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::NORMAL)
                         .text_size(px(11.5))
-                        .text_color(if online { palette.fg } else { palette.muted })
+                        .text_color(if online {
+                            palette.fg.opacity(0.9)
+                        } else {
+                            palette.muted
+                        })
                         .child(SharedString::from(machine.name.clone())),
                 )
                 .child(
                     div()
                         .whitespace_nowrap()
                         .font_family(mono_font())
+                        .font_weight(FontWeight::NORMAL)
                         .text_size(px(11.0))
                         .text_color(if online { palette.muted } else { palette.dim })
                         .child(SharedString::from(stats_label)),
@@ -1309,30 +1304,22 @@ impl HomeView {
 
             let mut btn = div()
                 .id(tab_id)
+                .relative()
                 .h_full()
                 .cursor_pointer()
-                .border_b_2()
-                .border_color(if active {
-                    palette.fg
-                } else {
-                    palette.fg.opacity(0.0)
-                })
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(5.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_tab(tab_variant, cx);
                 }))
                 .child(
                     div()
                         .font_family(mono_font())
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(10.5))
                         .text_color(if active { palette.fg } else { palette.muted })
+                        .hover(move |s| s.text_color(palette.fg))
                         .child(tab_variant.label()),
                 );
 
@@ -1340,9 +1327,22 @@ impl HomeView {
                 btn = btn.child(
                     div()
                         .font_family(mono_font())
-                        .text_size(px(11.0))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(10.5))
                         .text_color(if active { palette.muted } else { palette.dim })
                         .child(SharedString::from(count.to_string())),
+                );
+            }
+
+            if active {
+                btn = btn.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(1.5))
+                        .bg(palette.accent),
                 );
             }
 
@@ -1354,7 +1354,7 @@ impl HomeView {
             .flex_shrink_0()
             .w_full()
             .px(px(16.0))
-            .bg(palette.frame)
+            .bg(palette.bg_base)
             .border_b_1()
             .border_color(palette.border)
             .flex()
@@ -1365,10 +1365,10 @@ impl HomeView {
 
         if self.tab == HomeTab::Board {
             let toggle = div()
-                .h(px(26.0))
+                .h(px(24.0))
                 .p(px(2.0))
-                .rounded(px(RADIUS_SM))
-                .bg(palette.sheet)
+                .rounded(px(5.0))
+                .bg(home_running_card_bg(&palette))
                 .border_1()
                 .border_color(palette.border)
                 .flex()
@@ -1397,18 +1397,14 @@ impl HomeView {
 
         let mut pill = div()
             .id(id)
-            .h(px(20.0))
-            .px(px(9.0))
-            .rounded(px(4.0))
+            .h(px(18.0))
+            .px(px(8.0))
+            .rounded(px(3.5))
             .cursor_pointer()
             .flex()
             .items_center()
             .font_family(sans_font())
-            .font_weight(if active {
-                FontWeight::MEDIUM
-            } else {
-                FontWeight::NORMAL
-            })
+            .font_weight(FontWeight::NORMAL)
             .text_size(px(11.5))
             .text_color(if active { palette.fg } else { palette.muted })
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1417,7 +1413,7 @@ impl HomeView {
             .child(mode.label());
 
         if active {
-            pill = pill.bg(palette.active_pill);
+            pill = pill.bg(home_segment_pill_active_bg(&palette));
         } else {
             pill = pill.hover(move |s| s.text_color(palette.fg));
         }
@@ -1523,11 +1519,14 @@ impl HomeView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
+        let row_hover = home_row_hover_bg(&palette);
+        let btn_bg = home_action_btn_bg(&palette);
+        let btn_border = home_action_btn_border(&palette);
 
         let mut container = div()
             .w_full()
-            .rounded(px(RADIUS_MD))
-            .bg(palette.sheet)
+            .rounded(px(RADIUS_SM))
+            .bg(home_deck_bg(&palette))
             .border_1()
             .border_color(palette.border)
             .flex()
@@ -1551,25 +1550,26 @@ impl HomeView {
                 format!("{} · {}", item.project_name, item.subtitle)
             };
 
-            let action_btn = div()
+            let mut action_btn = div()
                 .id(ElementId::Name(SharedString::from(format!(
                     "home-needs-act-{idx}"
                 ))))
-                .h(px(26.0))
-                .px(px(10.0))
-                .rounded(px(RADIUS_SM))
-                .bg(palette.elevated)
+                .h(px(24.0))
+                .px(px(9.0))
+                .rounded(px(RADIUS_XS))
+                .bg(btn_bg)
                 .border_1()
-                .border_color(palette.border_strong)
+                .border_color(btn_border)
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.active_pill))
+                .hover(move |s| s.bg(palette.bg_hover).border_color(palette.border_strong))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
+                .gap(px(4.5))
                 .font_family(sans_font())
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.5))
-                .text_color(palette.fg)
+                .text_color(palette.fg.opacity(0.92))
                 .on_click(cx.listener(move |_this, _, _, cx| {
                     cx.stop_propagation();
                     cx.emit(HomeViewEvent::NoticeAction {
@@ -1581,18 +1581,26 @@ impl HomeView {
                 }))
                 .child(SharedString::from(item.action_label.clone()));
 
+            if item.action_has_menu {
+                action_btn = action_btn.child(icons::render_glyph(
+                    icons::UiGlyph::ChevronDown,
+                    9.0,
+                    palette.muted,
+                ));
+            }
+
             let mut row = div()
                 .id(ElementId::Name(SharedString::from(format!(
                     "home-needs-row-{idx}"
                 ))))
                 .w_full()
-                .px(px(14.0))
-                .py(px(10.0))
+                .px(px(12.0))
+                .py(px(8.0))
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.hover))
+                .hover(move |s| s.bg(row_hover))
                 .flex()
                 .items_center()
-                .gap(px(12.0))
+                .gap(px(10.0))
                 .on_click(cx.listener(move |_this, _, _, cx| {
                     if let (Some(m), Some(s)) = (row_machine.as_ref(), row_session.as_ref()) {
                         cx.emit(HomeViewEvent::OpenSession {
@@ -1615,15 +1623,15 @@ impl HomeView {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
+                        .gap(px(1.5))
                         .child(
                             div()
                                 .w_full()
                                 .truncate()
                                 .font_family(sans_font())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(13.0))
-                                .text_color(palette.fg)
+                                .font_weight(FontWeight::NORMAL)
+                                .text_size(px(12.5))
+                                .text_color(palette.fg.opacity(0.94))
                                 .child(SharedString::from(item.title.clone())),
                         )
                         .child(
@@ -1635,9 +1643,9 @@ impl HomeView {
                                 .min_w_0()
                                 .child(
                                     div()
-                                        .w(px(7.0))
-                                        .h(px(7.0))
-                                        .rounded(px(2.0))
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
                                         .flex_shrink_0()
                                         .bg(swatch),
                                 )
@@ -1647,7 +1655,8 @@ impl HomeView {
                                         .min_w_0()
                                         .truncate()
                                         .font_family(sans_font())
-                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_size(px(11.0))
                                         .text_color(palette.muted)
                                         .child(SharedString::from(sub_text)),
                                 ),
@@ -1656,7 +1665,7 @@ impl HomeView {
                 .child(action_btn);
 
             if idx + 1 < items.len() {
-                row = row.border_b_1().border_color(palette.border);
+                row = row.border_b_1().border_color(palette.border.opacity(0.6));
             }
             container = container.child(row);
         }
@@ -1665,11 +1674,11 @@ impl HomeView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(7.0))
+            .gap(px(6.0))
             .child(render_micro_section_header(
                 "NEEDS YOU",
                 items.len(),
-                Some(palette.needs_you),
+                None,
                 &palette,
             ))
             .child(container)
@@ -1687,6 +1696,9 @@ impl HomeView {
     ) -> AnyElement {
         let palette = *palette;
         let indigo = linear_indigo();
+        let btn_bg = home_action_btn_bg(&palette);
+        let btn_border = home_action_btn_border(&palette);
+        let hover_bg = home_row_hover_bg(&palette);
         let has_reply_text = !self.reply_input.read(cx).value().trim().is_empty();
 
         let pop_machine = row.machine_id.clone();
@@ -1697,13 +1709,14 @@ impl HomeView {
         let close_btn = div()
             .id("home-deck-close")
             .h(px(24.0))
-            .px(px(8.0))
-            .rounded(px(RADIUS_SM))
+            .px(px(6.0))
+            .rounded(px(RADIUS_XS))
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
+            .hover(move |s| s.bg(hover_bg).text_color(palette.fg))
             .flex()
             .items_center()
             .font_family(sans_font())
+            .font_weight(FontWeight::NORMAL)
             .text_size(px(11.5))
             .text_color(palette.muted)
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1716,21 +1729,19 @@ impl HomeView {
             .id("home-deck-back")
             .h(px(24.0))
             .px(px(8.0))
-            .rounded(px(RADIUS_SM))
-            .bg(palette.elevated)
+            .rounded(px(RADIUS_XS))
+            .bg(btn_bg)
             .border_1()
-            .border_color(palette.border)
+            .border_color(btn_border)
             .cursor_pointer()
-            .hover(move |s| {
-                s.bg(palette.active_pill)
-                    .border_color(palette.border_strong)
-            })
+            .hover(move |s| s.bg(palette.bg_hover).border_color(palette.border_strong))
             .flex()
             .items_center()
             .gap(px(4.0))
             .font_family(sans_font())
+            .font_weight(FontWeight::NORMAL)
             .text_size(px(11.5))
-            .text_color(palette.fg)
+            .text_color(palette.fg.opacity(0.92))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.step_review(-1, cx);
             }))
@@ -1739,29 +1750,27 @@ impl HomeView {
                 div()
                     .font_family(mono_font())
                     .text_size(px(10.5))
-                    .text_color(palette.muted)
-                    .child("<-"),
+                    .text_color(palette.dim)
+                    .child("←"),
             );
 
         let next_btn = div()
             .id("home-deck-next")
             .h(px(24.0))
             .px(px(8.0))
-            .rounded(px(RADIUS_SM))
-            .bg(palette.elevated)
+            .rounded(px(RADIUS_XS))
+            .bg(btn_bg)
             .border_1()
-            .border_color(palette.border)
+            .border_color(btn_border)
             .cursor_pointer()
-            .hover(move |s| {
-                s.bg(palette.active_pill)
-                    .border_color(palette.border_strong)
-            })
+            .hover(move |s| s.bg(palette.bg_hover).border_color(palette.border_strong))
             .flex()
             .items_center()
             .gap(px(4.0))
             .font_family(sans_font())
+            .font_weight(FontWeight::NORMAL)
             .text_size(px(11.5))
-            .text_color(palette.fg)
+            .text_color(palette.fg.opacity(0.92))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.step_review(1, cx);
             }))
@@ -1770,23 +1779,20 @@ impl HomeView {
                 div()
                     .font_family(mono_font())
                     .text_size(px(10.5))
-                    .text_color(palette.muted)
-                    .child("->"),
+                    .text_color(palette.dim)
+                    .child("→"),
             );
 
         let pop_btn = div()
             .id("home-deck-popout")
             .w(px(24.0))
             .h(px(24.0))
-            .rounded(px(RADIUS_SM))
-            .bg(palette.elevated)
+            .rounded(px(RADIUS_XS))
+            .bg(btn_bg)
             .border_1()
-            .border_color(palette.border)
+            .border_color(btn_border)
             .cursor_pointer()
-            .hover(move |s| {
-                s.bg(palette.active_pill)
-                    .border_color(palette.border_strong)
-            })
+            .hover(move |s| s.bg(palette.bg_hover).border_color(palette.border_strong))
             .flex()
             .items_center()
             .justify_center()
@@ -1796,7 +1802,11 @@ impl HomeView {
                     session_id: pop_session.clone(),
                 });
             }))
-            .child(render_popout_glyph(palette.muted));
+            .child(icons::render_glyph(
+                icons::UiGlyph::ExternalLink,
+                11.5,
+                palette.muted,
+            ));
 
         let top_controls = div()
             .w_full()
@@ -1822,7 +1832,7 @@ impl HomeView {
         };
         let progress_bar = div()
             .w_full()
-            .h(px(2.0))
+            .h(px(1.5))
             .rounded_full()
             .bg(palette.border)
             .child(
@@ -1855,8 +1865,8 @@ impl HomeView {
                     .min_w_0()
                     .child(
                         div()
-                            .w(px(9.0))
-                            .h(px(9.0))
+                            .w(px(7.0))
+                            .h(px(7.0))
                             .rounded(px(2.0))
                             .flex_shrink_0()
                             .bg(project_swatch),
@@ -1865,7 +1875,8 @@ impl HomeView {
                         div()
                             .truncate()
                             .font_family(sans_font())
-                            .text_size(px(12.0))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(11.5))
                             .text_color(palette.muted)
                             .child(SharedString::from(project_label.to_owned())),
                     ),
@@ -1874,7 +1885,8 @@ impl HomeView {
                 div()
                     .flex_shrink_0()
                     .font_family(mono_font())
-                    .text_size(px(11.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.0))
                     .text_color(palette.dim)
                     .child(SharedString::from(session_time_label(row, now_ms))),
             );
@@ -1885,9 +1897,9 @@ impl HomeView {
             .cursor_pointer()
             .hover(move |s| s.text_color(palette.fg.opacity(0.85)))
             .font_family(sans_font())
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(14.0))
-            .line_height(px(20.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(13.5))
+            .line_height(px(19.0))
             .text_color(palette.fg)
             .on_click(cx.listener(move |_this, _, _, cx| {
                 cx.emit(HomeViewEvent::OpenSession {
@@ -1908,28 +1920,29 @@ impl HomeView {
         let preview_el = div()
             .w_full()
             .font_family(sans_font())
-            .text_size(px(12.5))
-            .line_height(px(18.5))
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(12.0))
+            .line_height(px(17.5))
             .text_color(palette.muted)
             .child(SharedString::from(preview_clamped));
 
         let send_bg = if has_reply_text {
             indigo
         } else {
-            indigo.opacity(0.5)
+            indigo.opacity(0.55)
         };
         let send_btn = div()
             .id("home-deck-send")
-            .h(px(30.0))
-            .px(px(12.0))
-            .rounded(px(RADIUS_SM))
+            .h(px(26.0))
+            .px(px(10.0))
+            .rounded(px(RADIUS_XS))
             .bg(send_bg)
             .cursor_pointer()
             .hover(move |s| {
                 s.bg(if has_reply_text {
                     indigo.opacity(0.9)
                 } else {
-                    indigo.opacity(0.6)
+                    indigo.opacity(0.65)
                 })
             })
             .flex_shrink_0()
@@ -1937,7 +1950,7 @@ impl HomeView {
             .items_center()
             .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
-            .text_size(px(12.0))
+            .text_size(px(11.5))
             .text_color(Hsla::from(rgb(0xFFFFFF)))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.submit_quick_reply(window, cx);
@@ -1951,26 +1964,36 @@ impl HomeView {
             .items_center()
             .gap(px(6.0))
             .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.reply_input)
-                        .small()
-                        .cleanable(true)
-                        .bg(palette.frame)
-                        .border_color(palette.border),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .rounded(px(RADIUS_XS))
+                    .bg(palette.bg_base)
+                    .border_1()
+                    .border_color(palette.border)
+                    .flex()
+                    .items_center()
+                    .child(
+                        Input::new(&self.reply_input)
+                            .xsmall()
+                            .appearance(false)
+                            .cleanable(true),
+                    ),
             )
             .child(send_btn);
 
         let card = div()
             .w_full()
-            .rounded(px(RADIUS_MD))
-            .bg(palette.sheet)
+            .rounded(px(RADIUS_SM))
+            .bg(home_deck_bg(&palette))
             .border_1()
             .border_color(palette.border)
-            .p(px(14.0))
+            .p(px(12.0))
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(9.0))
             .child(top_controls)
             .child(progress_bar)
             .child(project_row)
@@ -1984,13 +2007,13 @@ impl HomeView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(7.0))
+            .gap(px(6.0))
             .child(
                 div()
                     .font_family(mono_font())
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(11.0))
-                    .text_color(palette.muted)
+                    .text_size(px(10.5))
+                    .text_color(palette.dim)
                     .child(SharedString::from(header_title)),
             )
             .child(card)
@@ -2005,19 +2028,20 @@ impl HomeView {
     ) -> AnyElement {
         let palette = *palette;
 
-        let mut list = div().w_full().flex().flex_col().gap(px(8.0));
+        let mut list = div().w_full().flex().flex_col().gap(px(6.0));
 
         if running.is_empty() {
             list = list.child(
                 div()
                     .w_full()
-                    .rounded(px(RADIUS_MD))
-                    .bg(palette.sheet)
+                    .rounded(px(RADIUS_SM))
+                    .bg(home_running_card_bg(&palette))
                     .border_1()
                     .border_color(palette.border)
                     .px(px(12.0))
-                    .py(px(11.0))
+                    .py(px(9.0))
                     .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(12.0))
                     .text_color(palette.dim)
                     .child("No sessions running right now."),
@@ -2032,15 +2056,11 @@ impl HomeView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(7.0))
+            .gap(px(6.0))
             .child(render_micro_section_header(
                 "RUNNING",
                 running.len(),
-                if running.is_empty() {
-                    None
-                } else {
-                    Some(palette.ok)
-                },
+                None,
                 &palette,
             ))
             .child(list)
@@ -2081,12 +2101,16 @@ impl HomeView {
                     .min_w_0()
                     .truncate()
                     .font_family(sans_font())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(12.5))
                     .text_color(palette.fg)
                     .child(SharedString::from(row.title.clone())),
             )
-            .child(render_popout_glyph(palette.dim));
+            .child(icons::render_glyph(
+                icons::UiGlyph::ExternalLink,
+                11.5,
+                palette.dim,
+            ));
 
         let line2 = div()
             .w_full()
@@ -2094,7 +2118,7 @@ impl HomeView {
             .items_center()
             .gap(px(6.0))
             .min_w_0()
-            .child(render_harness_badge(&row.agent, &palette))
+            .child(render_bare_harness_icon(&row.agent, &palette))
             .child(
                 div()
                     .w(px(6.0))
@@ -2109,6 +2133,7 @@ impl HomeView {
                     .min_w_0()
                     .truncate()
                     .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.5))
                     .text_color(palette.muted)
                     .child(SharedString::from(meta_line)),
@@ -2120,16 +2145,17 @@ impl HomeView {
                 row.machine_id, row.id
             ))))
             .w_full()
-            .rounded(px(RADIUS_MD))
-            .bg(palette.sheet)
+            .rounded(px(RADIUS_SM))
+            .bg(home_running_card_bg(&palette))
             .border_1()
             .border_color(palette.border)
-            .p(px(12.0))
+            .px(px(12.0))
+            .py(px(9.0))
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+            .hover(move |s| s.bg(palette.bg_surface).border_color(palette.border_strong))
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(5.0))
             .on_click(cx.listener(move |_this, _, _, cx| {
                 cx.emit(HomeViewEvent::OpenSession {
                     machine_id: machine_id.clone(),
@@ -2148,14 +2174,11 @@ impl HomeView {
             card = card.child(
                 div()
                     .w_full()
-                    .px(px(7.0))
-                    .py(px(3.5))
-                    .rounded(px(4.0))
-                    .bg(palette.frame)
                     .truncate()
                     .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
-                    .text_color(palette.dim)
+                    .text_color(palette.muted)
                     .child(SharedString::from(cmd.to_owned())),
             );
         }
@@ -2174,37 +2197,46 @@ impl HomeView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
+        let ctl_bg = home_running_card_bg(&palette);
+        let row_hover = home_row_hover_bg(&palette);
 
         let filter_label = match self.project_filter.as_deref() {
-            Some(project) => format!("{project} v"),
-            None => "All projects v".to_owned(),
+            Some(project) => project.to_owned(),
+            None => "All projects".to_owned(),
         };
 
         let project_filter_btn = div()
             .id("home-idle-project-filter")
-            .h(px(26.0))
-            .px(px(9.0))
-            .rounded(px(RADIUS_SM))
-            .bg(palette.sheet)
+            .h(px(24.0))
+            .px(px(8.0))
+            .rounded(px(RADIUS_XS))
+            .bg(ctl_bg)
             .border_1()
             .border_color(palette.border)
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+            .hover(move |s| s.bg(palette.bg_hover).border_color(palette.border_strong))
             .flex()
             .items_center()
+            .gap(px(5.0))
             .font_family(sans_font())
+            .font_weight(FontWeight::NORMAL)
             .text_size(px(11.5))
-            .text_color(palette.fg)
+            .text_color(palette.fg.opacity(0.9))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.cycle_project_filter(cx);
             }))
-            .child(SharedString::from(filter_label));
+            .child(SharedString::from(filter_label))
+            .child(icons::render_glyph(
+                icons::UiGlyph::ChevronDown,
+                9.0,
+                palette.muted,
+            ));
 
         let order_toggle = div()
-            .h(px(26.0))
+            .h(px(24.0))
             .p(px(2.0))
-            .rounded(px(RADIUS_SM))
-            .bg(palette.sheet)
+            .rounded(px(5.0))
+            .bg(ctl_bg)
             .border_1()
             .border_color(palette.border)
             .flex()
@@ -2217,7 +2249,7 @@ impl HomeView {
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(8.0))
                 .child(render_micro_section_header(
                     "IDLE",
                     filtered_idle.len(),
@@ -2229,17 +2261,20 @@ impl HomeView {
             left_head = left_head.child(
                 div()
                     .id("home-reopen-deck")
-                    .px(px(7.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .bg(palette.sheet)
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .rounded(px(RADIUS_XS))
+                    .bg(ctl_bg)
                     .border_1()
                     .border_color(palette.border)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover))
+                    .hover(move |s| s.bg(palette.bg_hover))
+                    .flex()
+                    .items_center()
                     .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
-                    .text_color(palette.fg)
+                    .text_color(palette.fg.opacity(0.9))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.review_closed = false;
                         cx.notify();
@@ -2250,7 +2285,7 @@ impl HomeView {
 
         let header = div()
             .w_full()
-            .min_h(px(26.0))
+            .min_h(px(24.0))
             .flex()
             .items_center()
             .justify_between()
@@ -2260,7 +2295,7 @@ impl HomeView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(6.0))
                     .child(project_filter_btn)
                     .child(order_toggle),
             );
@@ -2269,28 +2304,28 @@ impl HomeView {
 
         let mut panel = div()
             .w_full()
-            .rounded(px(RADIUS_MD))
-            .bg(palette.sheet)
+            .rounded(px(RADIUS_SM))
+            .bg(home_deck_bg(&palette))
             .border_1()
             .border_color(palette.border)
-            .py(px(4.0))
+            .py(px(3.0))
             .flex()
             .flex_col();
 
         if buckets.is_empty() {
             panel = panel.child(
                 div()
-                    .px(px(14.0))
-                    .py(px(18.0))
+                    .px(px(12.0))
+                    .py(px(14.0))
                     .font_family(sans_font())
-                    .text_size(px(12.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.0))
                     .text_color(palette.dim)
                     .child("No idle sessions match the current filter."),
             );
         } else {
             for (bucket, rows) in buckets {
                 let expanded = self.is_bucket_expanded(bucket, active_bucket);
-                let caret = if expanded { "v" } else { ">" };
                 let bucket_id = match bucket {
                     TimeBucket::LastHour => "home-bucket-hour",
                     TimeBucket::Yesterday => "home-bucket-yesterday",
@@ -2302,35 +2337,37 @@ impl HomeView {
                     .id(bucket_id)
                     .w_full()
                     .px(px(10.0))
-                    .py(px(6.0))
+                    .py(px(5.0))
                     .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover))
+                    .hover(move |s| s.bg(row_hover))
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(5.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_bucket(bucket, active_bucket, cx);
                     }))
-                    .child(
-                        div()
-                            .w(px(10.0))
-                            .font_family(mono_font())
-                            .text_size(px(10.5))
-                            .text_color(palette.dim)
-                            .child(caret),
-                    )
+                    .child(icons::render_glyph(
+                        if expanded {
+                            icons::UiGlyph::ChevronDown
+                        } else {
+                            icons::UiGlyph::ChevronRight
+                        },
+                        9.0,
+                        palette.dim,
+                    ))
                     .child(
                         div()
                             .font_family(mono_font())
                             .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(10.5))
-                            .text_color(palette.muted)
+                            .text_size(px(10.0))
+                            .text_color(palette.dim)
                             .child(bucket.label()),
                     )
                     .child(
                         div()
                             .font_family(mono_font())
-                            .text_size(px(10.5))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(10.0))
                             .text_color(palette.dim)
                             .child(SharedString::from(rows.len().to_string())),
                     );
@@ -2358,7 +2395,7 @@ impl HomeView {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(7.0))
+            .gap(px(6.0))
             .child(header)
             .child(panel)
             .into_any_element()
@@ -2379,18 +2416,14 @@ impl HomeView {
 
         let mut pill = div()
             .id(id)
-            .h(px(20.0))
-            .px(px(8.0))
-            .rounded(px(4.0))
+            .h(px(18.0))
+            .px(px(7.5))
+            .rounded(px(3.5))
             .cursor_pointer()
             .flex()
             .items_center()
             .font_family(sans_font())
-            .font_weight(if active {
-                FontWeight::MEDIUM
-            } else {
-                FontWeight::NORMAL
-            })
+            .font_weight(FontWeight::NORMAL)
             .text_size(px(11.5))
             .text_color(if active { palette.fg } else { palette.muted })
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2399,7 +2432,7 @@ impl HomeView {
             .child(order.label());
 
         if active {
-            pill = pill.bg(palette.active_pill);
+            pill = pill.bg(home_segment_pill_active_bg(&palette));
         } else {
             pill = pill.hover(move |s| s.text_color(palette.fg));
         }
@@ -2416,7 +2449,8 @@ impl HomeView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
-        let indigo = linear_indigo();
+        let selected_bg = home_idle_selected_bg(&palette);
+        let hover_bg = home_row_hover_bg(&palette);
         let machine_id = row.machine_id.clone();
         let session_id = row.id.clone();
         let review_closed = self.review_closed;
@@ -2435,14 +2469,8 @@ impl HomeView {
                 row.machine_id, row.id
             ))))
             .w_full()
-            .h(px(32.0))
+            .h(px(28.0))
             .px(px(10.0))
-            .border_l_2()
-            .border_color(if is_selected {
-                indigo
-            } else {
-                indigo.opacity(0.0)
-            })
             .cursor_pointer()
             .flex()
             .items_center()
@@ -2466,21 +2494,21 @@ impl HomeView {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(render_harness_badge(&row.agent, &palette))
+                    .gap(px(7.0))
+                    .child(render_bare_harness_icon(&row.agent, &palette))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .font_family(sans_font())
-                            .font_weight(if is_selected {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
+                            .font_weight(FontWeight::NORMAL)
                             .text_size(px(12.5))
-                            .text_color(palette.fg)
+                            .text_color(if is_selected {
+                                palette.fg
+                            } else {
+                                palette.fg.opacity(0.92)
+                            })
                             .child(SharedString::from(row.title.clone())),
                     ),
             )
@@ -2492,25 +2520,26 @@ impl HomeView {
                     .gap(px(10.0))
                     .child(
                         div()
-                            .w(px(HOME_IDLE_PROJECT_COL_WIDTH_PX))
+                            .max_w(px(HOME_IDLE_PROJECT_COL_WIDTH_PX))
                             .min_w_0()
                             .flex()
                             .items_center()
+                            .justify_end()
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .w(px(8.0))
-                                    .h(px(8.0))
+                                    .w(px(7.0))
+                                    .h(px(7.0))
                                     .rounded(px(2.0))
                                     .flex_shrink_0()
                                     .bg(project_swatch),
                             )
                             .child(
                                 div()
-                                    .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .font_family(sans_font())
+                                    .font_weight(FontWeight::NORMAL)
                                     .text_size(px(11.5))
                                     .text_color(palette.muted)
                                     .child(SharedString::from(project_label.to_owned())),
@@ -2518,10 +2547,11 @@ impl HomeView {
                     )
                     .child(
                         div()
-                            .w(px(58.0))
+                            .min_w(px(50.0))
                             .flex()
                             .justify_end()
                             .font_family(mono_font())
+                            .font_weight(FontWeight::NORMAL)
                             .text_size(px(11.0))
                             .text_color(palette.dim)
                             .child(SharedString::from(session_time_label(row, now_ms))),
@@ -2529,9 +2559,9 @@ impl HomeView {
             );
 
         if is_selected {
-            line = line.bg(palette.active_pill);
+            line = line.bg(selected_bg);
         } else {
-            line = line.hover(move |s| s.bg(palette.hover));
+            line = line.hover(move |s| s.bg(hover_bg));
         }
 
         line.into_any_element()
@@ -2634,8 +2664,8 @@ impl HomeView {
                 .min_w_0()
                 .child(
                     div()
-                        .w(px(9.0))
-                        .h(px(9.0))
+                        .w(px(7.0))
+                        .h(px(7.0))
                         .rounded(px(2.0))
                         .flex_shrink_0()
                         .bg(swatch),
@@ -2644,8 +2674,8 @@ impl HomeView {
                     div()
                         .truncate()
                         .font_family(sans_font())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(12.0))
                         .text_color(palette.fg)
                         .child(SharedString::from(lane.name)),
                 );
@@ -2668,7 +2698,7 @@ impl HomeView {
 
             let lane_header = div()
                 .w_full()
-                .h(px(36.0))
+                .h(px(32.0))
                 .px(px(12.0))
                 .border_b_1()
                 .border_color(palette.border)
@@ -2685,7 +2715,7 @@ impl HomeView {
                         .child(SharedString::from(lane.rows.len().to_string())),
                 );
 
-            let mut cards = div().w_full().p(px(8.0)).flex().flex_col().gap(px(8.0));
+            let mut cards = div().w_full().p(px(8.0)).flex().flex_col().gap(px(6.0));
             for row in lane.rows {
                 cards = cards.child(self.render_lane_card(row, now_ms, &palette, cx));
             }
@@ -2693,8 +2723,8 @@ impl HomeView {
             let lane_col = div()
                 .w(px(HOME_LANE_WIDTH_PX))
                 .flex_shrink_0()
-                .rounded(px(RADIUS_MD))
-                .bg(palette.sheet)
+                .rounded(px(RADIUS_SM))
+                .bg(home_deck_bg(&palette))
                 .border_1()
                 .border_color(palette.border)
                 .flex()
@@ -2756,7 +2786,7 @@ impl HomeView {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(render_harness_badge(&row.agent, &palette))
+            .child(render_bare_harness_icon(&row.agent, &palette))
             .child(
                 div()
                     .w(px(6.0))
@@ -2814,15 +2844,16 @@ impl HomeView {
             ))))
             .w_full()
             .rounded(px(RADIUS_SM))
-            .bg(palette.frame)
+            .bg(home_running_card_bg(&palette))
             .border_1()
             .border_color(palette.border)
-            .p(px(10.0))
+            .px(px(10.0))
+            .py(px(8.0))
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+            .hover(move |s| s.bg(palette.bg_surface).border_color(palette.border_strong))
             .flex()
             .flex_col()
-            .gap(px(5.0))
+            .gap(px(4.5))
             .on_click(cx.listener(move |_this, _, _, cx| {
                 cx.emit(HomeViewEvent::OpenSession {
                     machine_id: machine_id.clone(),
@@ -2848,7 +2879,8 @@ impl HomeView {
                     .w_full()
                     .truncate()
                     .font_family(sans_font())
-                    .text_size(px(11.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(snippet.to_owned())),
             );
@@ -2862,30 +2894,29 @@ impl HomeView {
         let indigo = linear_indigo();
 
         let card = div()
-            .px(px(24.0))
-            .py(px(20.0))
-            .rounded(px(RADIUS_LG))
-            .bg(palette
-                .sheet
-                .opacity(if palette.dark { 0.84 } else { 0.88 }))
+            .px(px(22.0))
+            .py(px(18.0))
+            .rounded(px(RADIUS_MD))
+            .bg(home_running_card_bg(&palette).opacity(if palette.dark { 0.88 } else { 0.92 }))
             .border_1()
             .border_color(palette.border)
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(6.0))
             .child(
                 div()
                     .font_family(sans_font())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(15.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(14.0))
                     .text_color(palette.fg)
                     .child("Nothing running yet"),
             )
             .child(
                 div()
                     .font_family(sans_font())
-                    .text_size(px(12.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.0))
                     .text_color(palette.muted)
                     .child("Start an agent session across any of your paired machines."),
             )
@@ -2893,9 +2924,9 @@ impl HomeView {
                 div()
                     .id("home-board-empty-new")
                     .mt(px(6.0))
-                    .h(px(30.0))
-                    .px(px(14.0))
-                    .rounded(px(RADIUS_SM))
+                    .h(px(26.0))
+                    .px(px(12.0))
+                    .rounded(px(RADIUS_XS))
                     .bg(indigo)
                     .cursor_pointer()
                     .hover(move |s| s.bg(indigo.opacity(0.9)))
@@ -2903,7 +2934,7 @@ impl HomeView {
                     .items_center()
                     .font_family(sans_font())
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(12.5))
+                    .text_size(px(11.5))
                     .text_color(Hsla::from(rgb(0xFFFFFF)))
                     .on_click(cx.listener(|_this, _, _, cx| {
                         cx.emit(HomeViewEvent::NewSession { project_id: None });
@@ -2934,13 +2965,16 @@ impl HomeView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
+        let row_hover = home_row_hover_bg(&palette);
+        let btn_bg = home_action_btn_bg(&palette);
+        let btn_border = home_action_btn_border(&palette);
         let filtered = filter_forge_notices(&self.forge_notices, self.notice_filter);
 
         let mut filter_bar = div()
-            .h(px(28.0))
+            .h(px(24.0))
             .p(px(2.0))
-            .rounded(px(RADIUS_SM))
-            .bg(palette.sheet)
+            .rounded(px(5.0))
+            .bg(home_running_card_bg(&palette))
             .border_1()
             .border_color(palette.border)
             .flex()
@@ -2959,13 +2993,13 @@ impl HomeView {
 
             let mut btn = div()
                 .id(id)
-                .h(px(22.0))
-                .px(px(10.0))
-                .rounded(px(4.0))
+                .h(px(18.0))
+                .px(px(8.5))
+                .rounded(px(3.5))
                 .cursor_pointer()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(5.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.notice_filter = f;
                     cx.notify();
@@ -2973,25 +3007,22 @@ impl HomeView {
                 .child(
                     div()
                         .font_family(sans_font())
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_size(px(12.0))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(11.5))
                         .text_color(if active { palette.fg } else { palette.muted })
                         .child(f.label()),
                 )
                 .child(
                     div()
                         .font_family(mono_font())
-                        .text_size(px(11.0))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(10.5))
                         .text_color(palette.dim)
                         .child(SharedString::from(count.to_string())),
                 );
 
             if active {
-                btn = btn.bg(palette.active_pill);
+                btn = btn.bg(home_segment_pill_active_bg(&palette));
             } else {
                 btn = btn.hover(move |s| s.text_color(palette.fg));
             }
@@ -3008,24 +3039,25 @@ impl HomeView {
         let list_panel = if filtered.is_empty() {
             div()
                 .w_full()
-                .rounded(px(RADIUS_MD))
-                .bg(palette.sheet)
+                .rounded(px(RADIUS_SM))
+                .bg(home_deck_bg(&palette))
                 .border_1()
                 .border_color(palette.border)
-                .p(px(24.0))
+                .p(px(20.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .font_family(sans_font())
-                .text_size(px(13.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.5))
                 .text_color(palette.muted)
                 .child("No open pull requests, issues, or approvals match this filter.")
                 .into_any_element()
         } else {
             let mut panel = div()
                 .w_full()
-                .rounded(px(RADIUS_MD))
-                .bg(palette.sheet)
+                .rounded(px(RADIUS_SM))
+                .bg(home_deck_bg(&palette))
                 .border_1()
                 .border_color(palette.border)
                 .flex()
@@ -3043,7 +3075,12 @@ impl HomeView {
                 let row_session = session_id.clone();
 
                 let swatch = home_swatch_color(notice.project_color_index);
-                let action_label = format_notice_button_label(notice);
+                let (action_label, action_has_menu) = notice_button_spec(notice);
+                let sub_text = if notice.subtitle.trim().is_empty() {
+                    notice.project_name.clone()
+                } else {
+                    format!("{} · {}", notice.project_name, notice.subtitle)
+                };
 
                 let mut title_row = div()
                     .w_full()
@@ -3055,9 +3092,9 @@ impl HomeView {
                         div()
                             .truncate()
                             .font_family(sans_font())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(13.0))
-                            .text_color(palette.fg)
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(12.5))
+                            .text_color(palette.fg.opacity(0.94))
                             .child(SharedString::from(notice.title.clone())),
                     );
 
@@ -3065,14 +3102,11 @@ impl HomeView {
                     title_row = title_row.child(
                         div()
                             .flex_shrink_0()
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .rounded(px(4.0))
-                            .bg(palette.needs_you.opacity(0.16))
                             .font_family(mono_font())
+                            .font_weight(FontWeight::NORMAL)
                             .text_size(px(10.0))
                             .text_color(palette.needs_you)
-                            .child("Needs you"),
+                            .child("needs you"),
                     );
                 }
 
@@ -3084,24 +3118,11 @@ impl HomeView {
                     .min_w_0()
                     .child(
                         div()
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .rounded(px(4.0))
-                            .bg(palette.frame)
-                            .border_1()
-                            .border_color(palette.border)
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
                             .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .child(div().w(px(6.5)).h(px(6.5)).rounded(px(2.0)).bg(swatch))
-                            .child(
-                                div()
-                                    .font_family(sans_font())
-                                    .text_size(px(11.0))
-                                    .text_color(palette.fg)
-                                    .child(SharedString::from(notice.project_name.clone())),
-                            ),
+                            .bg(swatch),
                     )
                     .child(
                         div()
@@ -3109,9 +3130,10 @@ impl HomeView {
                             .min_w_0()
                             .truncate()
                             .font_family(sans_font())
-                            .text_size(px(11.5))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(11.0))
                             .text_color(palette.muted)
-                            .child(SharedString::from(notice.subtitle.clone())),
+                            .child(SharedString::from(sub_text)),
                     );
 
                 if notice.updated_ms > 0 {
@@ -3119,6 +3141,7 @@ impl HomeView {
                         div()
                             .flex_shrink_0()
                             .font_family(mono_font())
+                            .font_weight(FontWeight::NORMAL)
                             .text_size(px(11.0))
                             .text_color(palette.dim)
                             .child(SharedString::from(format_relative_time(
@@ -3128,25 +3151,26 @@ impl HomeView {
                     );
                 }
 
-                let action_btn = div()
+                let mut action_btn = div()
                     .id(ElementId::Name(SharedString::from(format!(
                         "home-git-act-{idx}"
                     ))))
-                    .h(px(26.0))
-                    .px(px(10.0))
-                    .rounded(px(RADIUS_SM))
-                    .bg(palette.elevated)
+                    .h(px(24.0))
+                    .px(px(9.0))
+                    .rounded(px(RADIUS_XS))
+                    .bg(btn_bg)
                     .border_1()
-                    .border_color(palette.border_strong)
+                    .border_color(btn_border)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(palette.active_pill))
+                    .hover(move |s| s.bg(palette.bg_hover).border_color(palette.border_strong))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
+                    .gap(px(4.5))
                     .font_family(sans_font())
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.5))
-                    .text_color(palette.fg)
+                    .text_color(palette.fg.opacity(0.92))
                     .on_click(cx.listener(move |_this, _, _, cx| {
                         cx.stop_propagation();
                         cx.emit(HomeViewEvent::NoticeAction {
@@ -3158,18 +3182,26 @@ impl HomeView {
                     }))
                     .child(SharedString::from(action_label));
 
+                if action_has_menu {
+                    action_btn = action_btn.child(icons::render_glyph(
+                        icons::UiGlyph::ChevronDown,
+                        9.0,
+                        palette.muted,
+                    ));
+                }
+
                 let mut row = div()
                     .id(ElementId::Name(SharedString::from(format!(
                         "home-git-row-{idx}"
                     ))))
                     .w_full()
-                    .px(px(14.0))
-                    .py(px(11.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
                     .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover))
+                    .hover(move |s| s.bg(row_hover))
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(px(10.0))
                     .on_click(cx.listener(move |_this, _, _, cx| {
                         cx.emit(HomeViewEvent::NoticeAction {
                             notice_id: row_notice_id.clone(),
@@ -3185,14 +3217,14 @@ impl HomeView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(px(1.5))
                             .child(title_row)
                             .child(sub_line),
                     )
                     .child(action_btn);
 
                 if idx + 1 < filtered.len() {
-                    row = row.border_b_1().border_color(palette.border);
+                    row = row.border_b_1().border_color(palette.border.opacity(0.6));
                 }
                 panel = panel.child(row);
             }
@@ -3235,13 +3267,14 @@ impl HomeView {
             body = body.child(
                 div()
                     .w_full()
-                    .rounded(px(RADIUS_MD))
-                    .bg(palette.sheet)
+                    .rounded(px(RADIUS_SM))
+                    .bg(home_deck_bg(&palette))
                     .border_1()
                     .border_color(palette.border)
-                    .p(px(20.0))
+                    .p(px(18.0))
                     .font_family(sans_font())
-                    .text_size(px(13.0))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.5))
                     .text_color(palette.muted)
                     .child("No paired machines yet."),
             );
@@ -3298,12 +3331,12 @@ impl HomeView {
         let mut title_left = div()
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(7.0))
             .min_w_0()
             .child(
                 div()
-                    .w(px(8.0))
-                    .h(px(8.0))
+                    .w(px(6.0))
+                    .h(px(6.0))
                     .rounded_full()
                     .flex_shrink_0()
                     .bg(dot_color),
@@ -3312,8 +3345,8 @@ impl HomeView {
                 div()
                     .truncate()
                     .font_family(sans_font())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(13.0))
                     .text_color(if online { palette.fg } else { palette.muted })
                     .child(SharedString::from(machine.name.clone())),
             );
@@ -3322,39 +3355,21 @@ impl HomeView {
             title_left = title_left.child(
                 div()
                     .flex_shrink_0()
-                    .px(px(6.0))
-                    .py(px(1.0))
-                    .rounded(px(4.0))
-                    .bg(palette.frame)
-                    .border_1()
-                    .border_color(palette.border)
                     .font_family(mono_font())
-                    .text_size(px(10.0))
-                    .text_color(palette.muted)
-                    .child("Local"),
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(10.5))
+                    .text_color(palette.dim)
+                    .child("local"),
             );
         }
 
         let badge = div()
             .flex_shrink_0()
-            .px(px(7.0))
-            .py(px(1.5))
-            .rounded(px(4.0))
-            .bg(if online {
-                palette.ok.opacity(0.14)
-            } else {
-                palette.frame
-            })
-            .border_1()
-            .border_color(if online {
-                palette.ok.opacity(0.35)
-            } else {
-                palette.border
-            })
             .font_family(mono_font())
+            .font_weight(FontWeight::NORMAL)
             .text_size(px(10.5))
             .text_color(if online { palette.ok } else { palette.dim })
-            .child(if online { "Online" } else { "Offline" });
+            .child(if online { "online" } else { "offline" });
 
         let platform_label = machine
             .platform
@@ -3399,16 +3414,16 @@ impl HomeView {
             ))))
             .min_w(px(300.0))
             .flex_1()
-            .rounded(px(RADIUS_MD))
-            .bg(palette.sheet)
+            .rounded(px(RADIUS_SM))
+            .bg(home_running_card_bg(&palette))
             .border_1()
             .border_color(palette.border)
-            .p(px(14.0))
+            .p(px(13.0))
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+            .hover(move |s| s.bg(palette.bg_surface).border_color(palette.border_strong))
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .on_click(cx.listener(move |_this, _, _, cx| {
                 cx.emit(HomeViewEvent::OpenMachine(machine_id.clone()));
             }))
@@ -3472,9 +3487,9 @@ impl HomeView {
                 .child(
                     div()
                         .w_full()
-                        .h(px(4.0))
+                        .h(px(3.0))
                         .rounded_full()
-                        .bg(palette.frame)
+                        .bg(palette.border)
                         .child(
                             div()
                                 .h_full()
@@ -3491,26 +3506,29 @@ impl HomeView {
 
     fn render_pairing_card(&self, palette: &BeepPalette, cx: &Context<Self>) -> AnyElement {
         let palette = *palette;
+        let btn_bg = home_action_btn_bg(&palette);
+        let btn_border = home_action_btn_border(&palette);
 
         let mut details = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(6.0))
             .child(
                 div()
                     .font_family(sans_font())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(14.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(13.5))
                     .text_color(palette.fg)
                     .child("Pair a phone or node"),
             )
             .child(
                 div()
                     .font_family(sans_font())
-                    .text_size(px(12.5))
-                    .line_height(px(18.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.0))
+                    .line_height(px(17.5))
                     .text_color(palette.muted)
                     .child(
                         "Scan this one-use mesh ticket from Beep on iOS or Android. Tickets expire after five minutes.",
@@ -3526,14 +3544,14 @@ impl HomeView {
                 div()
                     .w_full()
                     .truncate()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(RADIUS_SM))
-                    .bg(palette.frame)
+                    .px(px(9.0))
+                    .py(px(5.0))
+                    .rounded(px(RADIUS_XS))
+                    .bg(palette.bg_base)
                     .border_1()
                     .border_color(palette.border)
                     .font_family(mono_font())
-                    .text_size(px(11.5))
+                    .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(ticket.to_owned())),
             );
@@ -3543,20 +3561,20 @@ impl HomeView {
             div().pt(px(2.0)).flex().child(
                 div()
                     .id("home-request-pairing-qr")
-                    .h(px(30.0))
-                    .px(px(12.0))
-                    .rounded(px(RADIUS_SM))
-                    .bg(palette.elevated)
+                    .h(px(26.0))
+                    .px(px(10.0))
+                    .rounded(px(RADIUS_XS))
+                    .bg(btn_bg)
                     .border_1()
-                    .border_color(palette.border_strong)
+                    .border_color(btn_border)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(palette.active_pill))
+                    .hover(move |s| s.bg(palette.bg_hover).border_color(palette.border_strong))
                     .flex()
                     .items_center()
                     .font_family(sans_font())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(12.0))
-                    .text_color(palette.fg)
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.5))
+                    .text_color(palette.fg.opacity(0.92))
                     .on_click(cx.listener(|_this, _, _, cx| {
                         cx.emit(HomeViewEvent::RequestPairing);
                     }))
@@ -3569,8 +3587,8 @@ impl HomeView {
                 .w(px(HOME_PAIRING_QR_SLOT_PX))
                 .h(px(HOME_PAIRING_QR_SLOT_PX))
                 .flex_shrink_0()
-                .rounded(px(RADIUS_MD))
-                .bg(palette.elevated)
+                .rounded(px(RADIUS_SM))
+                .bg(palette.bg_base)
                 .border_1()
                 .border_color(palette.border)
                 .flex()
@@ -3582,8 +3600,8 @@ impl HomeView {
                 .w(px(HOME_PAIRING_QR_SLOT_PX))
                 .h(px(HOME_PAIRING_QR_SLOT_PX))
                 .flex_shrink_0()
-                .rounded(px(RADIUS_MD))
-                .bg(palette.frame)
+                .rounded(px(RADIUS_SM))
+                .bg(palette.bg_base)
                 .border_1()
                 .border_color(palette.border)
                 .flex()
@@ -3598,11 +3616,11 @@ impl HomeView {
 
         div()
             .w_full()
-            .rounded(px(RADIUS_LG))
-            .bg(palette.sheet)
+            .rounded(px(RADIUS_SM))
+            .bg(home_deck_bg(&palette))
             .border_1()
             .border_color(palette.border)
-            .p(px(18.0))
+            .p(px(16.0))
             .flex()
             .items_center()
             .justify_between()
@@ -3660,7 +3678,7 @@ impl Render for HomeView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(palette.frame)
+            .bg(palette.bg_base)
             .flex()
             .flex_col()
             .child(header)
@@ -3670,23 +3688,77 @@ impl Render for HomeView {
     }
 }
 
-fn format_notice_button_label(notice: &ForgeNotice) -> String {
-    let raw = notice.action_label.trim();
-    if raw.is_empty() {
+fn home_deck_bg(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0x121315))
+    } else {
+        palette.bg_surface
+    }
+}
+
+fn home_running_card_bg(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0x131416))
+    } else {
+        palette.bg_surface
+    }
+}
+
+fn home_action_btn_bg(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0x18191C))
+    } else {
+        palette.bg_elevated
+    }
+}
+
+fn home_action_btn_border(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0x27292E))
+    } else {
+        palette.border_strong
+    }
+}
+
+fn home_idle_selected_bg(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0x1B1D23))
+    } else {
+        palette.bg_selected
+    }
+}
+
+fn home_row_hover_bg(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0xFFFFFF)).opacity(0.035)
+    } else {
+        palette.bg_hover
+    }
+}
+
+fn home_segment_pill_active_bg(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0x1E2025))
+    } else {
+        palette.bg_selected
+    }
+}
+
+fn notice_button_spec(notice: &ForgeNotice) -> (String, bool) {
+    let trimmed = notice.action_label.trim();
+    let cleaned = trimmed.trim_end_matches(" v").trim_end_matches(" ⌄").trim();
+    if cleaned.is_empty() {
         return match notice.kind {
-            ForgeNoticeKind::PullRequest => "Review v".to_owned(),
-            ForgeNoticeKind::Issue => "Open".to_owned(),
-            ForgeNoticeKind::Approval => "Allow".to_owned(),
+            ForgeNoticeKind::PullRequest => ("Review".to_owned(), true),
+            ForgeNoticeKind::Issue => ("Open".to_owned(), false),
+            ForgeNoticeKind::Approval => ("Allow once".to_owned(), false),
         };
     }
-    if notice.kind == ForgeNoticeKind::PullRequest
-        && notice.secondary_action.is_some()
-        && !raw.ends_with(" v")
-    {
-        format!("{raw} v")
-    } else {
-        raw.to_owned()
-    }
+    let has_menu = notice.kind == ForgeNoticeKind::PullRequest
+        && (notice.secondary_action.is_some()
+            || trimmed.ends_with(" v")
+            || trimmed.ends_with(" ⌄"));
+    (cleaned.to_owned(), has_menu)
 }
 
 fn clamp_preview_text(raw: &str, max_chars: usize, max_lines: usize) -> String {
@@ -3741,16 +3813,17 @@ fn render_micro_section_header(
         .child(
             div()
                 .font_family(mono_font())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(11.0))
-                .text_color(palette.muted)
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(10.5))
+                .text_color(palette.dim)
                 .child(SharedString::from(title.to_owned())),
         )
         .child(
             div()
                 .font_family(mono_font())
-                .text_size(px(11.0))
-                .text_color(count_accent.unwrap_or(palette.dim))
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(10.5))
+                .text_color(count_accent.unwrap_or(palette.muted))
                 .child(SharedString::from(count.to_string())),
         )
         .into_any_element()
@@ -3758,20 +3831,20 @@ fn render_micro_section_header(
 
 fn render_usage_pill_item(pill: &UsagePill, palette: &BeepPalette) -> AnyElement {
     let value_color = match pill.tone {
-        UsageTone::Normal => palette.fg,
+        UsageTone::Normal => palette.muted,
         UsageTone::Warn => palette.needs_you,
         UsageTone::Err => palette.err,
         UsageTone::Ok => palette.ok,
     };
 
-    let mut row = div().flex().items_center().gap(px(4.5));
+    let mut row = div().flex().items_center().gap(px(4.0));
 
     if pill.id != "today-spend" && !pill.label.eq_ignore_ascii_case("today") {
         let (glyph, color, account_tag) = usage_provider_mark(&pill.id, &pill.label, palette);
         row = row.child(
             div()
                 .font_family(mono_font())
-                .font_weight(FontWeight::BOLD)
+                .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
                 .text_color(color)
                 .child(SharedString::from(glyph)),
@@ -3780,8 +3853,9 @@ fn render_usage_pill_item(pill: &UsagePill, palette: &BeepPalette) -> AnyElement
             row = row.child(
                 div()
                     .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
-                    .text_color(palette.muted)
+                    .text_color(palette.dim)
                     .child(SharedString::from(tag)),
             );
         }
@@ -3790,8 +3864,8 @@ fn render_usage_pill_item(pill: &UsagePill, palette: &BeepPalette) -> AnyElement
     row.child(
         div()
             .font_family(mono_font())
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(11.5))
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(11.0))
             .text_color(value_color)
             .child(SharedString::from(pill.value.clone())),
     )
@@ -3816,7 +3890,7 @@ fn usage_provider_mark(
     } else if lower.contains("agy") || lower.contains("antigravity") || lower.contains("gemini") {
         ("^", Hsla::from(rgb(0x7C86F5)), account)
     } else if lower.contains("codex") || lower.contains("openai") {
-        ("o", palette.fg, account)
+        ("o", palette.fg.opacity(0.85), account)
     } else if lower.contains("openrouter") {
         ("+", Hsla::from(rgb(0xBB6BD9)), account)
     } else if lower.contains("eleven") || lower.contains("voice") {
@@ -3837,121 +3911,40 @@ fn pill_label_matches_value_kind(label: &str) -> bool {
     )
 }
 
-fn render_harness_badge(agent: &str, palette: &BeepPalette) -> AnyElement {
-    let slug = agent.trim().to_ascii_lowercase();
-    let (glyph, fg, tint) =
-        if slug.contains("agy") || slug.contains("antigravity") || slug.contains("gemini") {
-            let c = Hsla::from(rgb(0x7C86F5));
-            ("A".to_owned(), c, c.opacity(0.16))
-        } else if slug.contains("claude") {
-            let c = Hsla::from(rgb(0xD97757));
-            ("*".to_owned(), c, c.opacity(0.16))
-        } else if slug.contains("codex") {
-            ("o".to_owned(), palette.fg, palette.elevated)
-        } else if slug.contains("hermes") {
-            let c = Hsla::from(rgb(0xF2994A));
-            ("H".to_owned(), c, c.opacity(0.16))
-        } else if slug.contains("pi") {
-            let c = Hsla::from(rgb(0x38B2AC));
-            ("P".to_owned(), c, c.opacity(0.16))
-        } else if slug.contains("flsh") {
-            let c = Hsla::from(rgb(0x56CCF2));
-            ("F".to_owned(), c, c.opacity(0.16))
-        } else {
-            let initial = slug
-                .chars()
-                .next()
-                .map(|c| c.to_ascii_uppercase().to_string())
-                .unwrap_or_else(|| "?".to_owned());
-            (initial, palette.muted, palette.elevated)
-        };
-
-    div()
-        .w(px(18.0))
-        .h(px(18.0))
-        .rounded(px(4.0))
-        .flex_shrink_0()
-        .bg(tint)
-        .border_1()
-        .border_color(palette.border)
-        .flex()
-        .items_center()
-        .justify_center()
-        .font_family(mono_font())
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(10.0))
-        .text_color(fg)
-        .child(SharedString::from(glyph))
-        .into_any_element()
+fn render_bare_harness_icon(agent: &str, palette: &BeepPalette) -> AnyElement {
+    let mut bare = *palette;
+    bare.bg_elevated = bare.bg_elevated.opacity(0.0);
+    bare.border = bare.border.opacity(0.0);
+    icons::render_harness_icon_sized(agent, 13.0, &bare)
 }
 
 fn render_notice_kind_glyph(kind: ForgeNoticeKind, palette: &BeepPalette) -> AnyElement {
-    let (glyph, fg, tint) = match kind {
-        ForgeNoticeKind::PullRequest => ("PR", palette.ok, palette.ok.opacity(0.14)),
-        ForgeNoticeKind::Issue => ("#", linear_indigo(), linear_indigo().opacity(0.16)),
-        ForgeNoticeKind::Approval => ("!", palette.needs_you, palette.needs_you.opacity(0.16)),
-    };
-
-    div()
-        .w(px(26.0))
-        .h(px(26.0))
-        .rounded(px(RADIUS_SM))
-        .flex_shrink_0()
-        .bg(tint)
-        .border_1()
-        .border_color(palette.border)
-        .flex()
-        .items_center()
-        .justify_center()
-        .font_family(mono_font())
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(10.0))
-        .text_color(fg)
-        .child(glyph)
-        .into_any_element()
-}
-
-fn render_bell_glyph(color: Hsla) -> AnyElement {
-    div()
-        .w(px(12.0))
-        .h(px(13.0))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(1.5))
-        .child(
-            div()
-                .w(px(9.0))
-                .h(px(8.0))
-                .rounded_t_full()
-                .border_1()
-                .border_color(color),
-        )
-        .child(div().w(px(4.0)).h(px(2.0)).rounded_full().bg(color))
-        .into_any_element()
-}
-
-fn render_popout_glyph(color: Hsla) -> AnyElement {
-    div()
-        .w(px(10.0))
-        .h(px(10.0))
-        .flex_shrink_0()
-        .border_t_1()
-        .border_r_1()
-        .border_color(color)
-        .flex()
-        .items_end()
-        .justify_start()
-        .child(
-            div()
-                .w(px(5.0))
-                .h(px(5.0))
-                .border_b_1()
-                .border_l_1()
-                .border_color(color.opacity(0.65)),
-        )
-        .into_any_element()
+    match kind {
+        ForgeNoticeKind::PullRequest => {
+            icons::render_glyph(icons::UiGlyph::PullRequest, 13.0, palette.muted)
+        }
+        ForgeNoticeKind::Approval => icons::render_glyph(icons::UiGlyph::Bell, 13.0, palette.muted),
+        ForgeNoticeKind::Issue => div()
+            .w(px(13.0))
+            .h(px(13.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(9.5))
+                    .h(px(9.5))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(palette.muted)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().w(px(2.5)).h(px(2.5)).rounded_full().bg(palette.muted)),
+            )
+            .into_any_element(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4049,6 +4042,7 @@ pub fn format_home_row_secondary(row: &SessionRow) -> Option<String> {
 /// Stateless compatibility renderer preserved while [`BeepWorkspace`] migrates to [`HomeView`].
 pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
     let palette = *props.palette;
+    let row_hover = home_row_hover_bg(&palette);
     let now_ms = current_epoch_ms();
     let on_open = props.handlers.on_open_session;
     let on_new = props.handlers.on_new_session;
@@ -4058,7 +4052,7 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
         .flex_shrink_0()
         .w_full()
         .px(px(16.0))
-        .bg(palette.frame)
+        .bg(palette.bg_base)
         .border_b_1()
         .border_color(palette.border)
         .window_control_area(WindowControlArea::Drag)
@@ -4069,18 +4063,19 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
             div()
                 .flex()
                 .items_baseline()
-                .gap(px(10.0))
+                .gap(px(8.0))
                 .child(
                     div()
                         .font_family(sans_font())
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(14.0))
+                        .text_size(px(13.5))
                         .text_color(palette.fg)
                         .child("Home"),
                 )
                 .child(
                     div()
                         .font_family(sans_font())
+                        .font_weight(FontWeight::NORMAL)
                         .text_size(px(12.0))
                         .text_color(palette.muted)
                         .child(SharedString::from(format_today_date())),
@@ -4089,15 +4084,16 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
         .child(
             div()
                 .id("home-compat-new-session")
-                .h(px(28.0))
-                .px(px(11.0))
-                .rounded(px(RADIUS_SM))
+                .h(px(26.0))
+                .px(px(10.0))
+                .rounded(px(RADIUS_XS))
                 .bg(linear_indigo())
                 .cursor_pointer()
                 .flex()
                 .items_center()
                 .font_family(sans_font())
-                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(11.5))
                 .text_color(Hsla::from(rgb(0xFFFFFF)))
                 .on_click({
                     let on_new = Rc::clone(&on_new);
@@ -4124,14 +4120,14 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
         .py(px(16.0))
         .flex()
         .flex_col()
-        .gap(px(12.0));
+        .gap(px(4.0));
 
     if running.is_empty() && idle.is_empty() {
         return div()
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(palette.frame)
+            .bg(palette.bg_base)
             .flex()
             .flex_col()
             .child(header)
@@ -4152,13 +4148,15 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                             .px(px(20.0))
                             .py(px(16.0))
                             .rounded(px(RADIUS_MD))
-                            .bg(palette
-                                .sheet
-                                .opacity(if palette.dark { 0.84 } else { 0.88 }))
+                            .bg(home_running_card_bg(&palette).opacity(if palette.dark {
+                                0.88
+                            } else {
+                                0.92
+                            }))
                             .border_1()
                             .border_color(palette.border)
                             .font_family(sans_font())
-                            .text_size(px(13.0))
+                            .text_size(px(12.5))
                             .text_color(palette.muted)
                             .child("No active sessions."),
                     ),
@@ -4181,14 +4179,11 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                     row.machine_id, row.id
                 ))))
                 .w_full()
-                .h(px(34.0))
+                .h(px(28.0))
                 .px(px(10.0))
-                .rounded(px(RADIUS_SM))
-                .bg(palette.sheet)
-                .border_1()
-                .border_color(palette.border)
+                .rounded(px(RADIUS_XS))
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.hover))
+                .hover(move |s| s.bg(row_hover))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -4200,14 +4195,15 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .child(render_harness_badge(&row.agent, &palette))
+                        .gap(px(7.0))
+                        .child(render_bare_harness_icon(&row.agent, &palette))
                         .child(
                             div()
                                 .truncate()
                                 .font_family(sans_font())
+                                .font_weight(FontWeight::NORMAL)
                                 .text_size(px(12.5))
-                                .text_color(palette.fg)
+                                .text_color(palette.fg.opacity(0.92))
                                 .child(SharedString::from(row.title.clone())),
                         ),
                 )
@@ -4220,6 +4216,7 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                         .child(
                             div()
                                 .font_family(sans_font())
+                                .font_weight(FontWeight::NORMAL)
                                 .text_size(px(11.5))
                                 .text_color(palette.muted)
                                 .child(SharedString::from(proj.to_owned())),
@@ -4227,6 +4224,7 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                         .child(
                             div()
                                 .font_family(mono_font())
+                                .font_weight(FontWeight::NORMAL)
                                 .text_size(px(11.0))
                                 .text_color(palette.dim)
                                 .child(SharedString::from(session_time_label(row, now_ms))),
@@ -4239,7 +4237,7 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
         .flex_1()
         .min_w_0()
         .h_full()
-        .bg(palette.frame)
+        .bg(palette.bg_base)
         .flex()
         .flex_col()
         .child(header)
@@ -4258,10 +4256,12 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::{
-        BoardLayout, HomeTab, IdleOrder, NoticeFilter, ONE_HOUR_MS, TimeBucket, clamp_review_index,
-        classify_time_bucket, filter_forge_notices, format_disk_bytes, format_home_row_secondary,
-        format_machine_strip_stats, format_relative_time, format_unix_date, group_idle_by_bucket,
-        partition_home_sessions, pr_and_issue_count, sort_idle_sessions, step_review_index,
+        BoardLayout, HOME_MACHINE_STRIP_HEIGHT_PX, HOME_TAB_BAR_HEIGHT_PX,
+        HOME_TOP_HEADER_HEIGHT_PX, HomeTab, IdleOrder, NoticeFilter, ONE_HOUR_MS, TimeBucket,
+        clamp_review_index, classify_time_bucket, filter_forge_notices, format_disk_bytes,
+        format_home_row_secondary, format_machine_strip_stats, format_relative_time,
+        format_unix_date, group_idle_by_bucket, notice_button_spec, partition_home_sessions,
+        pr_and_issue_count, sort_idle_sessions, step_review_index,
     };
     use beep_app::RowStatus;
     use beep_app::state::{ForgeNotice, ForgeNoticeKind, MachineSummary, SessionRow};
@@ -4392,6 +4392,10 @@ mod tests {
 
     #[test]
     fn machine_strip_date_disk_and_notice_helpers_match_spec() {
+        assert_eq!(HOME_TOP_HEADER_HEIGHT_PX, 40.0);
+        assert_eq!(HOME_MACHINE_STRIP_HEIGHT_PX, 30.0);
+        assert_eq!(HOME_TAB_BAR_HEIGHT_PX, 36.0);
+
         // 2026-12-16 12:00:00 UTC -> Wednesday, December 16
         assert_eq!(format_unix_date(1_797_422_400), "Wednesday, December 16");
         assert_eq!(HomeTab::Board.label(), "BOARD");
@@ -4473,6 +4477,11 @@ mod tests {
             },
         ];
         assert_eq!(pr_and_issue_count(&notices), 1);
+        assert_eq!(
+            notice_button_spec(&notices[0]),
+            ("Review PR".to_owned(), true)
+        );
+        assert_eq!(notice_button_spec(&notices[1]), ("Allow".to_owned(), false));
         assert_eq!(filter_forge_notices(&notices, NoticeFilter::All).len(), 2);
         assert_eq!(
             filter_forge_notices(&notices, NoticeFilter::PullRequests).len(),

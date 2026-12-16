@@ -1,47 +1,57 @@
 //! Native project file explorer panel (`FileTreePane`) and bounded directory scanner.
 //!
 //! Scans project trees without polling or file watchers, skipping heavy build and VCS
-//! directories (`.git`, `target`, `node_modules`, `.worktrees`, `.firecrawl`) and capping
-//! results to `DEFAULT_MAX_FILE_ENTRIES` (`500`) so huge repositories open immediately.
+//! directories (`.git`, `target`, `node_modules`, `.worktrees`, `.firecrawl`) by default
+//! (with a live `Show ignored` toggle) and capping results to `DEFAULT_MAX_FILE_ENTRIES` (`500`)
+//! so huge repositories open immediately.
 
 use std::cmp::Ordering;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    AnyElement, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, FontWeight,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rgb, svg,
 };
 
-use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font};
 
 /// Default entry cap for project file scans so monorepos stay instant.
 pub const DEFAULT_MAX_FILE_ENTRIES: usize = 500;
 
-/// Fixed Calm + Diri toolbar height matching right-dock preview panes.
-pub const FILE_TREE_TOOLBAR_HEIGHT_PX: f32 = 36.0;
+/// Compact filter bar height inside the Files tab.
+pub const FILE_TREE_TOOLBAR_HEIGHT_PX: f32 = 34.0;
 
-/// Compact single-line height for each file or directory row.
-pub const FILE_TREE_ROW_HEIGHT_PX: f32 = 26.0;
+/// Compact single-line height for each file or directory row (`24px`).
+pub const FILE_TREE_ROW_HEIGHT_PX: f32 = 24.0;
 
 /// Safety bound on raw directory entries inspected in a single folder.
 const MAX_RAW_DIRENTS_PER_DIR: usize = 4_096;
 
-/// Directory and worktree metadata names skipped during project scans.
+/// Directory and worktree metadata names skipped during default project scans.
 pub const IGNORED_DIR_NAMES: &[&str] =
     &[".git", "target", "node_modules", ".worktrees", ".firecrawl"];
+
+const SVG_FOLDER_CLOSED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>"##;
+
+const SVG_FOLDER_OPEN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v2"/><path d="M3 19h15.5a2 2 0 0 0 1.9-1.4l1.6-5.6H6.2L4 19z"/></svg>"##;
+
+const SVG_FILE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>"##;
+
+const SVG_REFRESH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>"##;
+
+const SVG_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>"##;
 
 /// Events emitted by [`FileTreePane`] to the parent workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileTreeEvent {
     /// User clicked a file row to open in the appropriate native GPUI viewer or code pane.
     OpenFile(PathBuf),
-    /// User clicked the pane Close control.
+    /// User closed the pane.
     Close,
 }
 
@@ -167,7 +177,17 @@ pub fn is_ignored_dir_name(name: &str) -> bool {
 /// `.worktrees`, and `.firecrawl`, and ordering directories before alphabetical files
 /// at every directory level.
 pub fn scan_project_files(root: &Path, max_entries: usize) -> Vec<FileNode> {
-    scan_project_files_inner(root, max_entries).0
+    scan_project_files_inner(root, max_entries, false).0
+}
+
+/// Scans `root` up to `max_entries`, optionally including ignored build/vendor directories
+/// (while always skipping `.git` VCS metadata).
+pub fn scan_project_files_with_ignored(
+    root: &Path,
+    max_entries: usize,
+    show_ignored: bool,
+) -> Vec<FileNode> {
+    scan_project_files_inner(root, max_entries, show_ignored).0
 }
 
 struct ArenaNode {
@@ -186,7 +206,11 @@ struct RawDirEntry {
     is_dir: bool,
 }
 
-fn scan_project_files_inner(root: &Path, max_entries: usize) -> (Vec<FileNode>, bool) {
+fn scan_project_files_inner(
+    root: &Path,
+    max_entries: usize,
+    show_ignored: bool,
+) -> (Vec<FileNode>, bool) {
     if max_entries == 0 || !root.is_dir() {
         return (Vec::new(), false);
     }
@@ -208,7 +232,7 @@ fn scan_project_files_inner(root: &Path, max_entries: usize) -> (Vec<FileNode>, 
             ),
         };
 
-        let (entries, dir_overflowed) = read_sorted_dir_entries(&dir_path);
+        let (entries, dir_overflowed) = read_sorted_dir_entries(&dir_path, show_ignored);
         if dir_overflowed {
             truncated = true;
         }
@@ -221,9 +245,8 @@ fn scan_project_files_inner(root: &Path, max_entries: usize) -> (Vec<FileNode>, 
             continue;
         }
 
-        for (entry_pos, entry) in entries.into_iter().enumerate() {
+        for entry in entries {
             if arena.len() >= max_entries {
-                let _ = entry_pos;
                 truncated = true;
                 break;
             }
@@ -268,7 +291,7 @@ fn scan_project_files_inner(root: &Path, max_entries: usize) -> (Vec<FileNode>, 
 
     if !truncated {
         while let Some(Some(dir_idx)) = queue.pop_front() {
-            let (entries, _) = read_sorted_dir_entries(&arena[dir_idx].path);
+            let (entries, _) = read_sorted_dir_entries(&arena[dir_idx].path, show_ignored);
             if !entries.is_empty() {
                 truncated = true;
                 break;
@@ -298,7 +321,7 @@ fn scan_project_files_inner(root: &Path, max_entries: usize) -> (Vec<FileNode>, 
     (ordered, truncated)
 }
 
-fn read_sorted_dir_entries(dir: &Path) -> (Vec<RawDirEntry>, bool) {
+fn read_sorted_dir_entries(dir: &Path, show_ignored: bool) -> (Vec<RawDirEntry>, bool) {
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return (Vec::new(), false);
     };
@@ -315,8 +338,8 @@ fn read_sorted_dir_entries(dir: &Path) -> (Vec<RawDirEntry>, bool) {
             continue;
         }
 
-        // In linked Git worktrees `.git` is a regular file; skip metadata names unconditionally.
-        if is_ignored_dir_name(&name) {
+        // Always skip `.git` VCS metadata; skip build/worktree dirs unless `show_ignored` is on.
+        if name.eq_ignore_ascii_case(".git") || (!show_ignored && is_ignored_dir_name(&name)) {
             continue;
         }
 
@@ -330,7 +353,6 @@ fn read_sorted_dir_entries(dir: &Path) -> (Vec<RawDirEntry>, bool) {
         } else if ft.is_file() {
             false
         } else if ft.is_symlink() {
-            // Include symlinked files without recursing into symlinked directories.
             match std::fs::metadata(&path) {
                 Ok(meta) if meta.is_file() => false,
                 _ => continue,
@@ -444,15 +466,18 @@ fn node_matches_query(node: &FileNode, needle_lower: &str) -> bool {
             .is_some_and(|b| b.to_ascii_lowercase().contains(needle_lower))
 }
 
-/// Native GPUI project file explorer pane for the right dock or sidebar split.
+/// Native GPUI project file explorer pane inside the tabbed Right Dock.
 pub struct FileTreePane {
     open: bool,
     root: Option<PathBuf>,
     nodes: Vec<FileNode>,
     truncated: bool,
+    show_ignored: bool,
     max_entries: usize,
     collapsed_dirs: HashSet<PathBuf>,
     selected_path: Option<PathBuf>,
+    selected_paths: HashSet<PathBuf>,
+    anchor_path: Option<PathBuf>,
     search_input: Option<Entity<InputState>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -481,9 +506,12 @@ impl FileTreePane {
             root: None,
             nodes: Vec::new(),
             truncated: false,
+            show_ignored: false,
             max_entries: DEFAULT_MAX_FILE_ENTRIES,
             collapsed_dirs: HashSet::new(),
             selected_path: None,
+            selected_paths: HashSet::new(),
+            anchor_path: None,
             search_input: None,
             _subscriptions: Vec::new(),
         }
@@ -503,9 +531,12 @@ impl FileTreePane {
         if !same_root {
             self.collapsed_dirs.clear();
             self.selected_path = None;
+            self.selected_paths.clear();
+            self.anchor_path = None;
         }
 
-        let (nodes, truncated) = scan_project_files_inner(&root, self.max_entries);
+        let (nodes, truncated) =
+            scan_project_files_inner(&root, self.max_entries, self.show_ignored);
         self.open = true;
         self.root = Some(root);
         self.nodes = nodes;
@@ -518,9 +549,18 @@ impl FileTreePane {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let (nodes, truncated) = scan_project_files_inner(&root, self.max_entries);
+        let (nodes, truncated) =
+            scan_project_files_inner(&root, self.max_entries, self.show_ignored);
         self.nodes = nodes;
         self.truncated = truncated;
+        cx.notify();
+    }
+
+    /// Toggles whether ignored build/worktree folders (`target`, `node_modules`, `.worktrees`)
+    /// are included in the tree scan.
+    pub fn toggle_show_ignored(&mut self, cx: &mut Context<Self>) {
+        self.show_ignored = !self.show_ignored;
+        self.refresh(cx);
         cx.notify();
     }
 
@@ -553,7 +593,7 @@ impl FileTreePane {
         self.truncated
     }
 
-    /// Currently selected file path, if any.
+    /// Currently primary selected file path, if any.
     pub fn selected_path(&self) -> Option<&Path> {
         self.selected_path.as_deref()
     }
@@ -592,9 +632,73 @@ impl FileTreePane {
 
     /// Marks `path` as selected and emits [`FileTreeEvent::OpenFile`].
     pub fn select_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.selected_paths.clear();
+        self.selected_paths.insert(path.clone());
+        self.anchor_path = Some(path.clone());
         self.selected_path = Some(path.clone());
         cx.emit(FileTreeEvent::OpenFile(path));
         cx.notify();
+    }
+
+    fn handle_row_click(
+        &mut self,
+        target_path: PathBuf,
+        is_dir: bool,
+        filtering: bool,
+        event: &ClickEvent,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let mods = event.modifiers();
+        let cmd_or_ctrl = mods.platform || mods.control;
+
+        if mods.shift {
+            let visible_paths: Vec<PathBuf> =
+                visible_file_nodes(&self.nodes, &self.collapsed_dirs, query)
+                    .into_iter()
+                    .map(|n| n.path.clone())
+                    .collect();
+            let anchor = self
+                .anchor_path
+                .clone()
+                .unwrap_or_else(|| target_path.clone());
+            let start = visible_paths.iter().position(|p| p == &anchor);
+            let end = visible_paths.iter().position(|p| p == &target_path);
+            if let (Some(a), Some(b)) = (start, end) {
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                if !cmd_or_ctrl {
+                    self.selected_paths.clear();
+                }
+                for p in &visible_paths[lo..=hi] {
+                    self.selected_paths.insert(p.clone());
+                }
+                self.selected_path = Some(target_path);
+                cx.notify();
+                return;
+            }
+        }
+
+        if cmd_or_ctrl {
+            if !self.selected_paths.remove(&target_path) {
+                self.selected_paths.insert(target_path.clone());
+                self.selected_path = Some(target_path.clone());
+            }
+            self.anchor_path = Some(target_path);
+            cx.notify();
+            return;
+        }
+
+        if is_dir {
+            self.anchor_path = Some(target_path.clone());
+            if filtering {
+                self.collapsed_dirs.remove(&target_path);
+                cx.notify();
+            } else {
+                self.toggle_directory(&target_path, cx);
+            }
+        } else {
+            self.select_file(target_path, cx);
+        }
     }
 
     fn ensure_search_input(
@@ -629,23 +733,7 @@ impl Render for FileTreePane {
         let query = search_input.read(cx).value().to_string();
         let filtering = !query.trim().is_empty();
 
-        let header = self.render_toolbar(&palette, cx);
-
-        let search_bar = div()
-            .w_full()
-            .flex_shrink_0()
-            .px(px(10.0))
-            .py(px(8.0))
-            .bg(palette.sheet)
-            .border_b_1()
-            .border_color(palette.border)
-            .child(
-                Input::new(&search_input)
-                    .cleanable(true)
-                    .xsmall()
-                    .bg(palette.elevated)
-                    .border_color(palette.border),
-            );
+        let filter_bar = self.render_filter_bar(&search_input, &palette, cx);
 
         let visible = visible_file_nodes(&self.nodes, &self.collapsed_dirs, &query);
         let body = if self.nodes.is_empty() {
@@ -655,25 +743,43 @@ impl Render for FileTreePane {
         } else {
             let mut list = div()
                 .w_full()
-                .px(px(6.0))
-                .py(px(6.0))
+                .px(px(4.0))
+                .py(px(4.0))
                 .flex()
                 .flex_col()
-                .gap(px(1.0));
+                .gap(px(0.0));
 
             for (idx, node) in visible.into_iter().enumerate() {
                 let is_collapsed = !filtering && self.collapsed_dirs.contains(&node.path);
-                let is_selected =
-                    node.is_file() && self.selected_path.as_deref() == Some(node.path.as_path());
+                let is_selected = self.selected_paths.contains(&node.path)
+                    || (node.is_file()
+                        && self.selected_path.as_deref() == Some(node.path.as_path()));
                 list = list.child(self.render_row(
                     idx,
                     node,
                     is_collapsed,
                     is_selected,
                     filtering,
+                    query.clone(),
                     &palette,
                     cx,
                 ));
+            }
+
+            if self.truncated {
+                list = list.child(
+                    div()
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .font_family(mono_font())
+                        .text_size(px(10.5))
+                        .text_color(palette.dim)
+                        .child(SharedString::from(format!(
+                            "Showing first {} files",
+                            self.nodes.len()
+                        ))),
+                );
             }
 
             div()
@@ -686,23 +792,124 @@ impl Render for FileTreePane {
                 .into_any_element()
         };
 
+        let footer = self.render_footer(&palette);
+
         div()
             .flex()
             .flex_col()
             .size_full()
             .min_w_0()
             .bg(palette.sheet)
-            .border_l_1()
-            .border_color(palette.border)
-            .child(header)
-            .child(search_bar)
+            .child(filter_bar)
             .child(body)
+            .child(footer)
             .into_any_element()
     }
 }
 
 impl FileTreePane {
-    fn render_toolbar(&self, palette: &BeepPalette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_filter_bar(
+        &self,
+        search_input: &Entity<InputState>,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let checked = self.show_ignored;
+
+        let mut checkbox_box = div()
+            .w(px(13.0))
+            .h(px(13.0))
+            .flex_shrink_0()
+            .rounded(px(2.5))
+            .border_1()
+            .flex()
+            .items_center()
+            .justify_center();
+
+        if checked {
+            checkbox_box = checkbox_box
+                .bg(palette.accent)
+                .border_color(palette.accent)
+                .child(
+                    svg()
+                        .data(SVG_CHECK)
+                        .size(px(9.5))
+                        .flex_shrink_0()
+                        .text_color(Hsla::from(rgb(0xFFFFFF))),
+                );
+        } else {
+            checkbox_box = checkbox_box.bg(palette.bg_base).border_color(palette.dim);
+        }
+
+        let show_ignored_toggle = div()
+            .id("file-tree-show-ignored")
+            .h(px(24.0))
+            .px(px(4.0))
+            .rounded(px(RADIUS_XS))
+            .cursor_pointer()
+            .hover(move |s| s.text_color(palette.fg))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_show_ignored(cx)))
+            .child(checkbox_box)
+            .child(
+                div()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(if checked { palette.fg } else { palette.muted })
+                    .child("Show ignored"),
+            );
+
+        let refresh_btn = div()
+            .id("file-tree-refresh")
+            .w(px(24.0))
+            .h(px(24.0))
+            .flex_shrink_0()
+            .rounded(px(RADIUS_XS))
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+            .child(
+                svg()
+                    .data(SVG_REFRESH)
+                    .size(px(13.0))
+                    .flex_shrink_0()
+                    .text_color(palette.muted),
+            );
+
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .px(px(8.0))
+            .py(px(6.0))
+            .bg(palette.sheet)
+            .border_b_1()
+            .border_color(palette.border)
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(search_input)
+                        .cleanable(true)
+                        .xsmall()
+                        .bg(palette.elevated)
+                        .border_color(palette.border),
+                ),
+            )
+            .child(show_ignored_toggle)
+            .child(refresh_btn)
+            .into_any_element()
+    }
+
+    fn render_footer(&self, palette: &BeepPalette) -> AnyElement {
+        let palette = *palette;
         let root_label = self
             .root
             .as_deref()
@@ -711,82 +918,55 @@ impl FileTreePane {
                     .or_else(|| p.as_os_str().to_str().map(std::ffi::OsStr::new))
             })
             .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+            .unwrap_or("workspace");
 
-        let mut left = div().flex().items_center().gap(px(8.0)).min_w_0().child(
+        let mut left = div().flex().items_center().gap(px(6.0)).min_w_0().child(
             div()
-                .font_family(sans_font())
-                .text_size(px(12.5))
-                .text_color(palette.fg)
-                .child("Files"),
+                .min_w_0()
+                .truncate()
+                .font_family(mono_font())
+                .text_size(px(10.5))
+                .text_color(palette.muted)
+                .child(SharedString::from(root_label.to_owned())),
         );
 
-        if let Some(folder_name) = root_label {
+        if self.selected_paths.len() > 1 {
             left = left.child(
                 div()
-                    .min_w_0()
-                    .truncate()
-                    .px(px(6.0))
-                    .py(px(1.5))
-                    .rounded(px(RADIUS_SM))
-                    .bg(palette.elevated)
-                    .border_1()
-                    .border_color(palette.border)
+                    .flex_shrink_0()
                     .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.muted)
-                    .child(SharedString::from(folder_name.to_owned())),
+                    .text_size(px(10.5))
+                    .text_color(palette.accent)
+                    .child(SharedString::from(format!(
+                        "{} selected",
+                        self.selected_paths.len()
+                    ))),
             );
         }
 
-        let count_text = if self.truncated {
-            format!("{}+", self.nodes.len())
-        } else {
-            self.nodes.len().to_string()
-        };
-
-        let right = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .flex_shrink_0()
-            .child(
-                div()
-                    .pr(px(4.0))
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child(SharedString::from(count_text)),
-            )
-            .child(
-                Button::new("file-tree-refresh")
-                    .ghost()
-                    .xsmall()
-                    .label("Refresh")
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
-            .child(
-                Button::new("file-tree-close")
-                    .ghost()
-                    .xsmall()
-                    .label("Close")
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-            );
-
         div()
-            .h(px(FILE_TREE_TOOLBAR_HEIGHT_PX))
+            .h(px(26.0))
             .flex_shrink_0()
             .w_full()
-            .px(px(12.0))
-            .bg(palette.frame)
-            .border_b_1()
+            .px(px(8.0))
+            .bg(palette.sheet)
+            .border_t_1()
             .border_color(palette.border)
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.0))
             .child(left)
-            .child(right)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .text_size(px(10.5))
+                    .text_color(palette.dim)
+                    .child("Cmd-click to select, Shift-click for a range."),
+            )
             .into_any_element()
     }
 
@@ -798,11 +978,12 @@ impl FileTreePane {
         is_collapsed: bool,
         is_selected: bool,
         filtering: bool,
+        query: String,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
-        let indent_px = 8.0 + (node.depth.min(10) as f32) * 14.0;
+        let indent_px = 6.0 + (node.depth.min(10) as f32) * 14.0;
         let row_id = ElementId::Name(SharedString::from(format!(
             "file-tree-row-{idx}-{}",
             node.rel_path
@@ -814,16 +995,28 @@ impl FileTreePane {
             ""
         };
 
-        let display_name = if node.is_dir() {
-            format!("{}/", node.name)
+        let glyph_bytes = if node.is_dir() {
+            if is_collapsed {
+                SVG_FOLDER_CLOSED
+            } else {
+                SVG_FOLDER_OPEN
+            }
         } else {
-            node.name.clone()
+            SVG_FILE
         };
 
-        let name_color = if node.is_dir() {
+        let glyph_color = if is_selected {
+            palette.accent
+        } else if node.is_dir() {
             palette.muted
         } else {
+            palette.dim
+        };
+
+        let name_color = if is_selected || node.is_file() {
             palette.fg
+        } else {
+            palette.fg.opacity(0.88)
         };
 
         let hover_bg = if is_selected {
@@ -838,12 +1031,12 @@ impl FileTreePane {
             .h(px(FILE_TREE_ROW_HEIGHT_PX))
             .pl(px(indent_px))
             .pr(px(8.0))
-            .rounded(px(RADIUS_SM))
+            .rounded(px(RADIUS_XS))
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .flex()
             .items_center()
-            .gap(px(4.0));
+            .gap(px(5.0));
 
         if is_selected {
             row = row.bg(palette.active_pill);
@@ -852,62 +1045,56 @@ impl FileTreePane {
         row = row
             .child(
                 div()
-                    .w(px(12.0))
+                    .w(px(10.0))
                     .flex_shrink_0()
                     .font_family(mono_font())
-                    .text_size(px(11.0))
+                    .text_size(px(10.5))
                     .text_color(palette.dim)
                     .child(twistie),
+            )
+            .child(
+                svg()
+                    .data(glyph_bytes)
+                    .size(px(13.0))
+                    .flex_shrink_0()
+                    .text_color(glyph_color),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(12.0))
                     .text_color(name_color)
-                    .child(SharedString::from(display_name)),
+                    .child(SharedString::from(node.name.clone())),
             );
 
-        if let Some(badge) = node.badge {
-            let rich = node.viewer_kind().is_rich_preview();
-            let mut badge_el = div()
-                .flex_shrink_0()
-                .px(px(5.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
-                .font_family(mono_font())
-                .text_size(px(10.0))
-                .text_color(if rich { palette.muted } else { palette.dim })
-                .child(badge);
-
-            if rich {
-                badge_el = badge_el
+        if let Some(badge) = node.badge
+            && node.viewer_kind().is_rich_preview()
+        {
+            row = row.child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(4.0))
+                    .py(px(0.5))
+                    .rounded(px(3.5))
                     .bg(palette.elevated)
                     .border_1()
-                    .border_color(palette.border);
-            }
-
-            row = row.child(badge_el);
+                    .border_color(palette.border)
+                    .font_family(mono_font())
+                    .text_size(px(9.5))
+                    .text_color(palette.muted)
+                    .child(badge),
+            );
         }
 
         let target_path = node.path.clone();
-        if node.is_dir() {
-            row = row.on_click(cx.listener(move |this, _, _, cx| {
-                if filtering {
-                    this.collapsed_dirs.remove(&target_path);
-                    cx.notify();
-                } else {
-                    this.toggle_directory(&target_path, cx);
-                }
-            }));
-        } else {
-            row = row.on_click(cx.listener(move |this, _, _, cx| {
-                this.select_file(target_path.clone(), cx);
-            }));
-        }
+        let is_dir = node.is_dir();
+        row = row.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            this.handle_row_click(target_path.clone(), is_dir, filtering, event, &query, cx);
+        }));
 
         row.into_any_element()
     }
@@ -925,7 +1112,7 @@ fn render_empty_state(label: &'static str, palette: &BeepPalette) -> AnyElement 
         .child(
             div()
                 .font_family(sans_font())
-                .text_size(px(13.0))
+                .text_size(px(12.5))
                 .text_color(palette.muted)
                 .child(label),
         )
@@ -941,8 +1128,9 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        DEFAULT_MAX_FILE_ENTRIES, FileNodeKind, FileViewerKind, extension_badge,
-        scan_project_files, visible_file_nodes,
+        DEFAULT_MAX_FILE_ENTRIES, FILE_TREE_ROW_HEIGHT_PX, FileNodeKind, FileViewerKind, SVG_CHECK,
+        SVG_FILE, SVG_FOLDER_CLOSED, SVG_FOLDER_OPEN, SVG_REFRESH, extension_badge,
+        scan_project_files, scan_project_files_with_ignored, visible_file_nodes,
     };
 
     fn touch(path: &Path) {
@@ -953,7 +1141,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_git_target_node_modules_worktrees_and_firecrawl() {
+    fn skips_git_target_node_modules_worktrees_and_firecrawl_unless_show_ignored() {
         let dir = tempdir().expect("tempdir");
         let root = dir.path();
 
@@ -968,8 +1156,13 @@ mod tests {
 
         let nodes = scan_project_files(root, DEFAULT_MAX_FILE_ENTRIES);
         let rels: Vec<&str> = nodes.iter().map(|n| n.rel_path.as_str()).collect();
-
         assert_eq!(rels, vec!["src", "src/main.rs", "Cargo.toml"]);
+
+        let with_ignored = scan_project_files_with_ignored(root, DEFAULT_MAX_FILE_ENTRIES, true);
+        let ignored_rels: Vec<&str> = with_ignored.iter().map(|n| n.rel_path.as_str()).collect();
+        assert!(ignored_rels.contains(&"target"));
+        assert!(ignored_rels.contains(&"node_modules"));
+        assert!(!ignored_rels.contains(&".git"));
     }
 
     #[test]
@@ -1027,7 +1220,8 @@ mod tests {
     }
 
     #[test]
-    fn classifies_extension_badges_and_native_viewers() {
+    fn classifies_extension_badges_native_viewers_and_parses_svgs() {
+        assert_eq!(FILE_TREE_ROW_HEIGHT_PX, 24.0);
         assert_eq!(extension_badge(Path::new("spec.pdf")), Some("PDF"));
         assert_eq!(extension_badge(Path::new("part.GLB")), Some("3D"));
         assert_eq!(extension_badge(Path::new("diagram.svg")), Some("SVG"));
@@ -1055,6 +1249,17 @@ mod tests {
             FileViewerKind::for_path(Path::new("lib.rs")),
             FileViewerKind::Code
         );
+
+        let options = resvg::usvg::Options::default();
+        for bytes in [
+            SVG_FOLDER_CLOSED,
+            SVG_FOLDER_OPEN,
+            SVG_FILE,
+            SVG_REFRESH,
+            SVG_CHECK,
+        ] {
+            assert!(resvg::usvg::Tree::from_data(bytes, &options).is_ok());
+        }
     }
 
     #[test]
@@ -1080,7 +1285,6 @@ mod tests {
             vec!["apps", "crates", "crates/app", "crates/app/state.rs"]
         );
 
-        // Searching pierces collapsed folders and retains ancestor directories.
         let search_view: Vec<&str> = visible_file_nodes(&nodes, &collapsed, "pdf")
             .into_iter()
             .map(|n| n.rel_path.as_str())

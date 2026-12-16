@@ -1,10 +1,10 @@
-//! Native pixel-art and Monet brush-stroke scene renderer ported from `painted-art.tsx`.
+//! Native Monet brush-stroke and pixel-art scene renderer ported from `painted-art.tsx`.
 //!
-//! Embeds Beep's 23 signature vector and pixel-art scenes (`5` sidebar rail portraits,
-//! `5` daily Monet paintings, and `13` project horizon floors), rasterizes them onto
-//! low-resolution pixel grids with `resvg`, applies deterministic horizontal stroke/dither
-//! variation and smooth bottom-edge alpha fade-out, and upscales via nearest-neighbor into
-//! cached straight-alpha `BGRA8` [`RenderImage`] textures.
+//! Renders Beep's five Monet vector scenes (`sunrise`, `haze`, `haystacks`, `lilies`,
+//! `parliament`) using the exact `layStrokes()` + `draw()` round-cap brush algorithm at
+//! `PIXEL = 4` crisp blocks, and rasterizes the 13 `HorizonScene` (`640x360`) and 5 `RailScene`
+//! (`240x426`) pixel-art SVGs at native 2x Retina integer resolution (`1280x720` and `480x852`)
+//! into cached straight-alpha `BGRA8` [`RenderImage`] textures.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -15,23 +15,30 @@ use gpui_kit::{
     StyledImage as _, div, img, linear_color_stop, linear_gradient, px, rgb,
 };
 
-/// Height of the top-left sidebar rail painting backdrop (`124px`).
-pub const RAIL_BACKDROP_HEIGHT_PX: f32 = 124.0;
+/// Height of the top-left sidebar Monet dawn haze backdrop (`140px`, `280px` physical at 2x).
+pub const RAIL_BACKDROP_HEIGHT_PX: f32 = 140.0;
 
-/// Nearest-neighbor pixel block side in display pixels (`const PIXEL = 4` in `painted-art.tsx`).
+/// Nearest-neighbor pixel block side for Monet brush-stroke scenes (`const PIXEL = 4` in `painted-art.tsx`).
 const PIXEL_BLOCK: u32 = 4;
 
-/// Low-resolution pixel grid dimensions for sidebar rail portraits (`64x31` -> `256x124` at `4x`).
-const RAIL_GRID_W: u32 = 64;
-const RAIL_GRID_H: u32 = 31;
+/// Integer nearest-neighbor scale for native pixel-art SVGs (`rail-*.svg` and horizon `*.svg`).
+const NATIVE_PIXEL_ART_SCALE: u32 = 2;
 
-/// Low-resolution pixel grid dimensions for daily paintings (`160x64` -> `640x256` at `4x`).
-const DAILY_GRID_W: u32 = 160;
-const DAILY_GRID_H: u32 = 64;
+/// Native pixel-art dimensions of `rail-*.svg` (`RAIL_W = 240, RAIL_H = 426` in `painted-art.tsx`).
+const RAIL_NATIVE_W: u32 = 240;
+const RAIL_NATIVE_H: u32 = 426;
 
-/// Low-resolution pixel grid dimensions for project horizons (`160x64` -> `640x256` at `4x`).
-const HORIZON_GRID_W: u32 = 160;
-const HORIZON_GRID_H: u32 = 64;
+/// Native pixel-art dimensions of horizon `*.svg` (`HORIZON_W = 640, HORIZON_H = 360` in `painted-art.tsx`).
+const HORIZON_NATIVE_W: u32 = 640;
+const HORIZON_NATIVE_H: u32 = 360;
+
+/// 2x Retina canvas dimensions for the `246x140` sidebar `HazeArt` (`123x70` blocks * `4` = `492x280`).
+const HAZE_CANVAS_W: u32 = 492;
+const HAZE_CANVAS_H: u32 = 280;
+
+/// 2x Retina canvas dimensions for daily Monet paintings (`320x128` blocks * `4` = `1280x512`).
+const DAILY_CANVAS_W: u32 = 1280;
+const DAILY_CANVAS_H: u32 = 512;
 
 const RAIL_SUNRISE_SVG: &[u8] = include_bytes!("../assets/scenes/rail-sunrise.svg");
 const RAIL_HAYSTACKS_SVG: &[u8] = include_bytes!("../assets/scenes/rail-haystacks.svg");
@@ -59,7 +66,7 @@ const HORIZON_ROOFTOPS_SVG: &[u8] = include_bytes!("../assets/scenes/rooftops.sv
 const HORIZON_CAMPFIRE_SVG: &[u8] = include_bytes!("../assets/scenes/campfire.svg");
 const HORIZON_BRIDGE_SVG: &[u8] = include_bytes!("../assets/scenes/bridge.svg");
 
-/// Portrait pixel-art scenes after Monet and Friedrich for the sidebar rail backdrop.
+/// Portrait `240x426` pixel-art scenes after Monet and Friedrich (`ProjectArt` in `painted-art.tsx`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RailScene {
     Sunrise,
@@ -115,28 +122,6 @@ impl RailScene {
             Self::Wanderer => RAIL_WANDERER_SVG,
         }
     }
-
-    /// Focal vertical window `(y_offset, height)` inside the `240x426` rail portrait SVG,
-    /// centered on the sky, sun/towers/bridge/wanderer subject, and foreground water/fog.
-    const fn focal_window(self) -> (f32, f32) {
-        match self {
-            Self::Sunrise => (156.0, 154.0),
-            Self::Haystacks => (166.0, 158.0),
-            Self::Lilies => (174.0, 168.0),
-            Self::Parliament => (142.0, 158.0),
-            Self::Wanderer => (140.0, 162.0),
-        }
-    }
-
-    const fn seed(self) -> u32 {
-        match self {
-            Self::Sunrise => 101,
-            Self::Haystacks => 203,
-            Self::Lilies => 307,
-            Self::Parliament => 409,
-            Self::Wanderer => 503,
-        }
-    }
 }
 
 /// Monet brush-stroke scenes for daily empty states and dawn haze backdrops.
@@ -150,7 +135,7 @@ pub enum DailyScene {
 }
 
 impl DailyScene {
-    /// All daily/haze painted scenes.
+    /// All daily and haze Monet painted scenes.
     pub const ALL: [Self; 5] = [
         Self::Sunrise,
         Self::Haystacks,
@@ -194,8 +179,19 @@ impl DailyScene {
         }
     }
 
+    /// Scene brush scale matching `BRUSH` in `painted-art.tsx`.
+    const fn brush(self) -> f64 {
+        match self {
+            Self::Sunrise => 1.0,
+            Self::Haze => 0.55,
+            Self::Haystacks => 0.65,
+            Self::Lilies => 0.70,
+            Self::Parliament => 0.65,
+        }
+    }
+
     /// Normalized `data-level` horizon line where water or open ground begins (`0.0..=1.0`).
-    const fn water_level(self) -> f32 {
+    const fn water_level(self) -> f64 {
         match self {
             Self::Sunrise => 0.58,
             Self::Haystacks => 0.40,
@@ -205,22 +201,30 @@ impl DailyScene {
         }
     }
 
+    /// Normalized `data-rise` climb distance (`0.3` on `sunrise.svg`, `0.0` elsewhere).
+    const fn climb(self) -> f64 {
+        match self {
+            Self::Sunrise => 0.30,
+            Self::Haystacks | Self::Lilies | Self::Parliament | Self::Haze => 0.0,
+        }
+    }
+
+    /// Whether the SVG has `preserveAspectRatio="none"` (`true` for `haze.svg`).
     const fn stretch_aspect(self) -> bool {
         matches!(self, Self::Haze)
     }
 
-    const fn seed(self) -> u32 {
+    const fn canvas_dimensions(self) -> (u32, u32) {
         match self {
-            Self::Sunrise => 7,
-            Self::Haystacks => 19,
-            Self::Lilies => 31,
-            Self::Parliament => 43,
-            Self::Haze => 59,
+            Self::Haze => (HAZE_CANVAS_W, HAZE_CANVAS_H),
+            Self::Sunrise | Self::Haystacks | Self::Lilies | Self::Parliament => {
+                (DAILY_CANVAS_W, DAILY_CANVAS_H)
+            }
         }
     }
 }
 
-/// Pixel-art horizon scenes assigned deterministically per project name.
+/// Pixel-art `640x360` horizon scenes assigned deterministically per project name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HorizonScene {
     Harbor,
@@ -298,10 +302,6 @@ impl HorizonScene {
             Self::Bridge => HORIZON_BRIDGE_SVG,
         }
     }
-
-    const fn seed(self) -> u32 {
-        (self as u32 + 1) * 73
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -335,29 +335,35 @@ fn current_epoch_days() -> u64 {
         .unwrap_or(0)
 }
 
-/// Returns the cached pixel-art [`RenderImage`] for a sidebar [`RailScene`] and theme mode.
+/// Returns the cached 2x native pixel-art [`RenderImage`] (`480x852`) for a [`RailScene`].
 pub fn rail_art_image(scene: RailScene, dark: bool) -> Option<Arc<RenderImage>> {
     cached_or_render(ArtCacheKey::Rail(scene, dark), || {
         render_rail_scene(scene, dark)
     })
 }
 
-/// Returns the cached pixel-art [`RenderImage`] for a [`DailyScene`] painting and theme mode.
+/// Returns the cached Monet brush-stroke [`RenderImage`] for a [`DailyScene`] and theme mode.
 pub fn daily_art_image(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>> {
     cached_or_render(ArtCacheKey::Daily(scene, dark), || {
         render_daily_scene(scene, dark)
     })
 }
 
-/// Returns the cached pixel-art [`RenderImage`] for a project [`HorizonScene`] and theme mode.
+/// Returns the cached Monet dawn `HazeArt` [`RenderImage`] (`492x280`) for the sidebar top backdrop.
+pub fn haze_art_image(dark: bool) -> Option<Arc<RenderImage>> {
+    daily_art_image(DailyScene::Haze, dark)
+}
+
+/// Returns the cached 2x native pixel-art [`RenderImage`] (`1280x720`) for a project [`HorizonScene`].
 pub fn horizon_art_image(scene: HorizonScene, dark: bool) -> Option<Arc<RenderImage>> {
     cached_or_render(ArtCacheKey::Horizon(scene, dark), || {
         render_horizon_scene(scene, dark)
     })
 }
 
-/// Renders the subtle top-left sidebar rail pixel-art backdrop (`124px` tall, fading into `bg_sidebar`).
-pub fn render_rail_backdrop(scene: RailScene, dark: bool) -> AnyElement {
+/// Renders the Monet impressionist dawn `HazeArt` mosaic behind the top-left sidebar traffic lights
+/// and `"Beep"` brand row (`140px` tall, fading cleanly to 0 alpha over the bottom 45%).
+pub fn render_haze_backdrop(dark: bool) -> AnyElement {
     let mut layer = div()
         .absolute()
         .top_0()
@@ -366,44 +372,42 @@ pub fn render_rail_backdrop(scene: RailScene, dark: bool) -> AnyElement {
         .h(px(RAIL_BACKDROP_HEIGHT_PX))
         .overflow_hidden();
 
-    if let Some(image) = rail_art_image(scene, dark) {
+    if let Some(image) = haze_art_image(dark) {
         layer = layer.child(
             img(image)
                 .size_full()
-                .object_fit(ObjectFit::Cover)
-                .opacity(if dark { 0.36 } else { 0.24 }),
+                .object_fit(ObjectFit::Fill)
+                .opacity(if dark { 0.50 } else { 0.34 }),
         );
     }
 
     layer.into_any_element()
 }
 
-/// Renders a subtle pixel-art horizon strip positioned behind the single-project page header.
+/// Renders the top-left sidebar Monet `HazeArt` backdrop (`haze.svg` painted with 4px brush blocks,
+/// matching `.cc-side > .painted-art` in original Beep).
+pub fn render_rail_backdrop(_scene: RailScene, dark: bool) -> AnyElement {
+    render_haze_backdrop(dark)
+}
+
+/// Renders a crisp 2x native pixel-art horizon backdrop behind the single-project page header.
 pub fn render_horizon_banner(project_name: &str, dark: bool) -> AnyElement {
     let scene = HorizonScene::for_project(project_name);
     let mut layer = div().absolute().inset_0().overflow_hidden();
 
     if let Some(image) = horizon_art_image(scene, dark) {
         layer = layer.child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(px(156.0))
-                .child(
-                    img(image)
-                        .size_full()
-                        .object_fit(ObjectFit::Fill)
-                        .opacity(if dark { 0.34 } else { 0.22 }),
-                ),
+            img(image)
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .opacity(if dark { 0.46 } else { 0.26 }),
         );
     }
 
     layer.into_any_element()
 }
 
-/// Renders today's Monet pixel-art backdrop behind empty states in Home and Projects.
+/// Renders today's Monet brush-stroke backdrop behind empty states in Home and Projects.
 pub fn render_daily_backdrop(dark: bool) -> AnyElement {
     let scene = DailyScene::today();
     let surface = if dark {
@@ -420,7 +424,7 @@ pub fn render_daily_backdrop(dark: bool) -> AnyElement {
                 img(image)
                     .size_full()
                     .object_fit(ObjectFit::Cover)
-                    .opacity(if dark { 0.40 } else { 0.28 }),
+                    .opacity(if dark { 0.46 } else { 0.32 }),
             )
             .child(
                 div()
@@ -462,6 +466,7 @@ fn cached_or_render(
     Some(Arc::clone(entry))
 }
 
+/// Deterministic Mulberry32 PRNG matching `sequence(seed)` in `painted-art.tsx`.
 struct Mulberry32 {
     state: u32,
 }
@@ -471,12 +476,258 @@ impl Mulberry32 {
         Self { state: seed }
     }
 
-    fn next_f32(&mut self) -> f32 {
+    fn next_f64(&mut self) -> f64 {
         self.state = self.state.wrapping_add(0x6D2B_79F5);
         let mut t = (self.state ^ (self.state >> 15)).wrapping_mul(1 | self.state);
         t = t.wrapping_add((t ^ (t >> 7)).wrapping_mul(61 | t)) ^ t;
-        ((t ^ (t >> 14)) as f32) / 4_294_967_296.0
+        f64::from(t ^ (t >> 14)) / 4_294_967_296.0
     }
+}
+
+/// One brush stroke laid down by `lay_strokes`, matching `interface Stroke` in `painted-art.tsx`.
+#[derive(Debug, Clone, Copy)]
+struct BrushStroke {
+    x: f64,
+    y: f64,
+    length: f64,
+    width: f64,
+    tilt: f64,
+    tint: f64,
+    glint: f64,
+}
+
+/// Decoded and rasterized Monet scene layers matching `interface Picture` in `painted-art.tsx`.
+struct MonetPicture {
+    pic_w: u32,
+    pic_h: u32,
+    lit: Vec<[u8; 4]>,
+    plain: Vec<[u8; 4]>,
+    rise: Option<Vec<[u8; 4]>>,
+    ink: Option<Vec<[u8; 4]>>,
+    level: f64,
+    climb: f64,
+}
+
+/// Ports `layStrokes(width, height, scene, picture)` from `painted-art.tsx` using `sequence(7)`.
+fn lay_strokes(width: f64, height: f64, brush: f64, level: f64) -> Vec<BrushStroke> {
+    let mut rng = Mulberry32::new(7);
+    let mut strokes = Vec::new();
+
+    let mut add = |rng: &mut Mulberry32, x: f64, y: f64, length: f64, thick: f64| {
+        let len_rand = rng.next_f64();
+        let wid_rand = rng.next_f64();
+        let tilt_rand = rng.next_f64();
+        let tint = rng.next_f64();
+        let glint = rng.next_f64();
+        let tilt_span = if y / height > level { 0.12 } else { 0.5 };
+        strokes.push(BrushStroke {
+            x,
+            y,
+            length: length * brush * (0.7 + len_rand * 0.6),
+            width: thick * brush * (0.7 + wid_rand * 0.6),
+            tilt: (tilt_rand - 0.5) * tilt_span,
+            tint,
+            glint,
+        });
+    };
+
+    let y_step = 10.0 * brush;
+    let x_step = 26.0 * brush;
+    let mut y = 0.0;
+    while y < height + 10.0 {
+        let mut x = 0.0;
+        while x < width + 26.0 {
+            let jx = (rng.next_f64() - 0.5) * 20.0 * brush;
+            let jy = (rng.next_f64() - 0.5) * 8.0 * brush;
+            add(&mut rng, x + jx, y + jy, 40.0, 13.0);
+            x += x_step;
+        }
+        y += y_step;
+    }
+
+    let fine_count = (width * height / (260.0 * brush * brush)).round() as usize;
+    for _ in 0..fine_count {
+        let fx = rng.next_f64() * width;
+        let fy = rng.next_f64() * height;
+        add(&mut rng, fx, fy, 18.0, 5.0);
+    }
+
+    strokes
+}
+
+fn sample_picture_at(pixels: &[[u8; 4]], pic_w: u32, pic_h: u32, u: f64, v: f64) -> [u8; 4] {
+    let x = (u * f64::from(pic_w))
+        .floor()
+        .clamp(0.0, f64::from(pic_w.saturating_sub(1))) as usize;
+    let y = (v * f64::from(pic_h))
+        .floor()
+        .clamp(0.0, f64::from(pic_h.saturating_sub(1))) as usize;
+    pixels[y * (pic_w as usize) + x]
+}
+
+/// Ports `colourAt(picture, u, v, glint, lift)` from `painted-art.tsx`.
+fn colour_at(picture: &MonetPicture, u: f64, v: f64, glint: f64, lift: f64) -> [f64; 3] {
+    let base_buf = if glint > 0.5 {
+        &picture.lit
+    } else {
+        &picture.plain
+    };
+    let base_px = sample_picture_at(base_buf, picture.pic_w, picture.pic_h, u, v);
+    let mut colour = [
+        f64::from(base_px[0]),
+        f64::from(base_px[1]),
+        f64::from(base_px[2]),
+    ];
+
+    if let Some(rise_buf) = &picture.rise
+        && v < picture.level
+    {
+        let over = sample_picture_at(rise_buf, picture.pic_w, picture.pic_h, u, v - lift);
+        let alpha = f64::from(over[3]) / 255.0;
+        colour[0] += (f64::from(over[0]) - colour[0]) * alpha;
+        colour[1] += (f64::from(over[1]) - colour[1]) * alpha;
+        colour[2] += (f64::from(over[2]) - colour[2]) * alpha;
+    }
+
+    colour
+}
+
+/// Hides SVG elements belonging to any of `hidden_classes` by replacing `class="<name>"` with `display="none"`.
+fn svg_hide_classes(svg_str: &str, hidden_classes: &[&str]) -> String {
+    let mut out = svg_str.to_owned();
+    for cls in hidden_classes {
+        let needle = format!("class=\"{cls}\"");
+        if out.contains(&needle) {
+            out = out.replace(&needle, "display=\"none\"");
+        }
+    }
+    out
+}
+
+/// Extracts an SVG variant keeping `<defs>` and only root children carrying `class="<target_class>"`,
+/// matching `only(root, name)` in `painted-art.tsx`. Returns `None` if no root child has that class.
+fn svg_only_root_class(svg_str: &str, target_class: &str) -> Option<String> {
+    let class_attr = format!("class=\"{target_class}\"");
+    if !svg_str.contains(&class_attr) {
+        return None;
+    }
+
+    let svg_open_start = svg_str.find("<svg")?;
+    let svg_open_end = svg_open_start + svg_str[svg_open_start..].find('>')? + 1;
+    let svg_close_start = svg_str.rfind("</svg>")?;
+    if svg_close_start <= svg_open_end {
+        return None;
+    }
+
+    let body = &svg_str[svg_open_end..svg_close_start];
+    let bytes = body.as_bytes();
+    let mut kept = String::with_capacity(svg_str.len() / 2);
+    kept.push_str(&svg_str[..svg_open_end]);
+
+    let mut pos = 0usize;
+    let mut matched_target = false;
+
+    while pos < bytes.len() {
+        let Some(rel_lt) = body[pos..].find('<') else {
+            break;
+        };
+        let tag_start = pos + rel_lt;
+
+        if body[tag_start..].starts_with("<!--") {
+            let Some(rel_end) = body[tag_start + 4..].find("-->") else {
+                break;
+            };
+            pos = tag_start + 4 + rel_end + 3;
+            continue;
+        }
+
+        let Some(rel_gt) = body[tag_start..].find('>') else {
+            break;
+        };
+        let open_end = tag_start + rel_gt + 1;
+        let open_tag = &body[tag_start..open_end];
+
+        if open_tag.starts_with("</") || open_tag.starts_with("<?") || open_tag.starts_with("<!") {
+            pos = open_end;
+            continue;
+        }
+
+        let self_closing = open_tag.trim_end().ends_with("/>");
+        let name_slice = open_tag[1..open_tag.len() - 1].trim_start();
+        let tag_name_len = name_slice
+            .find(|c: char| c.is_ascii_whitespace() || c == '/')
+            .unwrap_or(name_slice.len());
+        let tag_name = &name_slice[..tag_name_len];
+
+        let elem_end = if self_closing {
+            open_end
+        } else {
+            find_matching_element_end(body, open_end, tag_name).unwrap_or(bytes.len())
+        };
+
+        let is_defs = tag_name.eq_ignore_ascii_case("defs");
+        let is_target = open_tag.contains(&class_attr);
+        if is_defs || is_target {
+            kept.push_str(&body[tag_start..elem_end]);
+            if is_target {
+                matched_target = true;
+            }
+        }
+
+        pos = elem_end;
+    }
+
+    if !matched_target {
+        return None;
+    }
+
+    kept.push_str("</svg>");
+    Some(kept)
+}
+
+fn find_matching_element_end(body: &str, after_open: usize, tag_name: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut cursor = after_open;
+
+    while cursor < body.len() {
+        let rel_lt = body[cursor..].find('<')?;
+        let lt = cursor + rel_lt;
+
+        if body[lt..].starts_with("<!--") {
+            let rel_end = body[lt + 4..].find("-->")?;
+            cursor = lt + 4 + rel_end + 3;
+            continue;
+        }
+
+        let rel_gt = body[lt..].find('>')?;
+        let gt_end = lt + rel_gt + 1;
+        let tag = &body[lt..gt_end];
+
+        if let Some(rest) = tag.strip_prefix("</") {
+            let close_name = rest[..rest.len() - 1].trim();
+            if close_name == tag_name {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(gt_end);
+                }
+            }
+        } else if !tag.starts_with("<?")
+            && !tag.starts_with("<!")
+            && !tag.trim_end().ends_with("/>")
+        {
+            let inner = tag[1..tag.len() - 1].trim_start();
+            let nlen = inner
+                .find(|c: char| c.is_ascii_whitespace() || c == '/')
+                .unwrap_or(inner.len());
+            if &inner[..nlen] == tag_name {
+                depth += 1;
+            }
+        }
+
+        cursor = gt_end;
+    }
+
+    None
 }
 
 fn parse_embedded_svg(svg_bytes: &[u8]) -> Option<resvg::usvg::Tree> {
@@ -548,130 +799,22 @@ fn adapt_rgb_for_mode(rgb_px: [u8; 3], dark: bool, painterly_pastel: bool) -> [u
     let b = f32::from(rgb_px[2]);
 
     if painterly_pastel {
-        // Soften deep twilight colors into a daylight watercolor wash over `#FAFAFA`.
+        // Soften deep dusk colors into a luminous daylight watercolor wash over light surfaces.
         let nr = (r * 0.72 + 246.0 * 0.28).round().clamp(0.0, 255.0) as u8;
         let ng = (g * 0.72 + 244.0 * 0.28).round().clamp(0.0, 255.0) as u8;
         let nb = (b * 0.74 + 242.0 * 0.26).round().clamp(0.0, 255.0) as u8;
         [nr, ng, nb]
     } else {
-        // Lift dark pixel-art silhouettes into soft slate/stone tones while preserving warm lamps/sun.
+        // Lift dark pixel-art silhouettes into crisp slate/stone tones while preserving warm lamps.
         let warmth = (r - b).max(0.0);
-        let nr = (146.0 + r * 0.43 + warmth * 0.14).round().clamp(0.0, 255.0) as u8;
-        let ng = (150.0 + g * 0.41 + warmth * 0.05).round().clamp(0.0, 255.0) as u8;
-        let nb = (162.0 + b * 0.37).round().clamp(0.0, 255.0) as u8;
+        let nr = (142.0 + r * 0.44 + warmth * 0.16).round().clamp(0.0, 255.0) as u8;
+        let ng = (146.0 + g * 0.42 + warmth * 0.06).round().clamp(0.0, 255.0) as u8;
+        let nb = (158.0 + b * 0.38).round().clamp(0.0, 255.0) as u8;
         [nr, ng, nb]
     }
 }
 
-fn apply_shade(rgb_px: [u8; 3], factor: f32) -> [u8; 3] {
-    [
-        (f32::from(rgb_px[0]) * factor).round().clamp(0.0, 255.0) as u8,
-        (f32::from(rgb_px[1]) * factor).round().clamp(0.0, 255.0) as u8,
-        (f32::from(rgb_px[2]) * factor).round().clamp(0.0, 255.0) as u8,
-    ]
-}
-
-fn pixel_salience(px_rgba: [u8; 4]) -> u32 {
-    let r = u32::from(px_rgba[0]);
-    let g = u32::from(px_rgba[1]);
-    let b = u32::from(px_rgba[2]);
-    let a = u32::from(px_rgba[3]);
-    let max_c = r.max(g).max(b);
-    let min_c = r.min(g).min(b);
-    let chroma = max_c - min_c;
-    let lum = (r * 30 + g * 59 + b * 11) / 100;
-    a * (lum + chroma * 2 + 16)
-}
-
-/// Downsamples a `2x` supersampled grid (`(grid_w*2) x (grid_h*2)`) onto `grid_w x grid_h`,
-/// preserving crisp single-pixel stars, warm lamps, and glints.
-fn downsample_2x_preserving_accents(
-    hi: &[[u8; 4]],
-    grid_w: u32,
-    grid_h: u32,
-    underpaint: Option<[u8; 3]>,
-) -> Vec<[u8; 4]> {
-    let hi_w = (grid_w * 2) as usize;
-    let mut grid = Vec::with_capacity((grid_w * grid_h) as usize);
-
-    for gy in 0..(grid_h as usize) {
-        for gx in 0..(grid_w as usize) {
-            let samples = [
-                hi[(gy * 2) * hi_w + (gx * 2)],
-                hi[(gy * 2) * hi_w + (gx * 2 + 1)],
-                hi[(gy * 2 + 1) * hi_w + (gx * 2)],
-                hi[(gy * 2 + 1) * hi_w + (gx * 2 + 1)],
-            ];
-
-            let mut best = samples[0];
-            let mut best_score = pixel_salience(samples[0]);
-            let mut sum_r = 0u32;
-            let mut sum_g = 0u32;
-            let mut sum_b = 0u32;
-            let mut sum_a = 0u32;
-
-            for s in samples {
-                let score = pixel_salience(s);
-                if score > best_score {
-                    best_score = score;
-                    best = s;
-                }
-                let a = u32::from(s[3]);
-                if let Some(bg) = underpaint {
-                    let inv = 255 - a;
-                    sum_r += (u32::from(s[0]) * a + u32::from(bg[0]) * inv + 127) / 255;
-                    sum_g += (u32::from(s[1]) * a + u32::from(bg[1]) * inv + 127) / 255;
-                    sum_b += (u32::from(s[2]) * a + u32::from(bg[2]) * inv + 127) / 255;
-                    sum_a += 255;
-                } else {
-                    sum_r += u32::from(s[0]) * a;
-                    sum_g += u32::from(s[1]) * a;
-                    sum_b += u32::from(s[2]) * a;
-                    sum_a += a;
-                }
-            }
-
-            let avg = if underpaint.is_some() {
-                [
-                    ((sum_r + 2) / 4) as u8,
-                    ((sum_g + 2) / 4) as u8,
-                    ((sum_b + 2) / 4) as u8,
-                    255,
-                ]
-            } else if let (Some(r), Some(g), Some(b)) = (
-                (sum_r + sum_a / 2).checked_div(sum_a),
-                (sum_g + sum_a / 2).checked_div(sum_a),
-                (sum_b + sum_a / 2).checked_div(sum_a),
-            ) {
-                [
-                    r.min(255) as u8,
-                    g.min(255) as u8,
-                    b.min(255) as u8,
-                    ((sum_a + 2) / 4) as u8,
-                ]
-            } else {
-                [0, 0, 0, 0]
-            };
-
-            let avg_score = pixel_salience(avg);
-            let chosen = if best[3] >= 180 && best_score > avg_score.saturating_mul(14) / 10 {
-                if underpaint.is_some() {
-                    [best[0], best[1], best[2], 255]
-                } else {
-                    best
-                }
-            } else {
-                avg
-            };
-
-            grid.push(chosen);
-        }
-    }
-
-    grid
-}
-
-/// Nearest-neighbor upscales a straight-RGBA low-res grid by `scale` into a straight-BGRA8 `RenderImage`.
+/// Nearest-neighbor upscales a straight-RGBA pixel grid by `scale` into a straight-BGRA8 `RenderImage`.
 fn upscale_nearest_to_render_image(
     grid: &[[u8; 4]],
     grid_w: u32,
@@ -696,7 +839,6 @@ fn upscale_nearest_to_render_image(
         let row_src = &grid[gy * (grid_w as usize)..(gy + 1) * (grid_w as usize)];
         let base_out_y = gy * scale_usize;
 
-        // Fill the first upscaled scanline for this grid row.
         let first_line_offset = base_out_y * out_stride;
         for (gx, &[r, g, b, a]) in row_src.iter().enumerate() {
             let px_bgra = if a == 0 { [0, 0, 0, 0] } else { [b, g, r, a] };
@@ -707,7 +849,6 @@ fn upscale_nearest_to_render_image(
             }
         }
 
-        // Duplicate the scanline `scale - 1` times for exact nearest-neighbor blocks.
         for sy in 1..scale_usize {
             let dst_offset = (base_out_y + sy) * out_stride;
             bgra.copy_within(
@@ -721,216 +862,360 @@ fn upscale_nearest_to_render_image(
     Some(Arc::new(RenderImage::new([image::Frame::new(rgba_img)])))
 }
 
-fn render_rail_scene(scene: RailScene, dark: bool) -> Option<Arc<RenderImage>> {
-    let tree = parse_embedded_svg(scene.svg_bytes())?;
-    let src_w = tree.size().width();
-    let (crop_y, crop_h) = scene.focal_window();
+/// Decodes and rasterizes a Monet SVG scene into `lit`, `plain`, `rise`, and `ink` layers,
+/// matching `decode()` + `rasterize()` in `painted-art.tsx`.
+fn build_monet_picture(scene: DailyScene, canvas_w: u32, canvas_h: u32) -> Option<MonetPicture> {
+    let svg_str = std::str::from_utf8(scene.svg_bytes()).ok()?;
+    let lit_svg = svg_hide_classes(svg_str, &["ink", "rise"]);
+    let plain_svg = svg_hide_classes(svg_str, &["ink", "rise", "glint"]);
 
-    let hi = rasterize_region_rgba(
-        &tree,
-        0.0,
-        crop_y,
-        src_w,
-        crop_h,
-        RAIL_GRID_W * 2,
-        RAIL_GRID_H * 2,
-    )?;
+    let lit_tree = parse_embedded_svg(lit_svg.as_bytes())?;
+    let plain_tree = parse_embedded_svg(plain_svg.as_bytes())?;
 
-    // Composite over the dark portrait ground before applying mode palette + bottom alpha fade.
-    let mut grid =
-        downsample_2x_preserving_accents(&hi, RAIL_GRID_W, RAIL_GRID_H, Some([0x15, 0x16, 0x18]));
-    let mut rng = Mulberry32::new(scene.seed());
-    let w = RAIL_GRID_W as usize;
-    let h = RAIL_GRID_H as usize;
-
-    for gy in 0..h {
-        let v = gy as f32 / (h.saturating_sub(1).max(1)) as f32;
-        // Full strength at the top behind traffic lights and "Beep", fading smoothly to 0 at bottom.
-        let bottom_fade = 1.0 - smoothstep(0.28, 1.0, v);
-
-        let mut gx = 0;
-        while gx < w {
-            let run_len = 2 + ((rng.next_f32() * 3.0) as usize);
-            let shade = 0.94 + rng.next_f32() * 0.12;
-            let end = (gx + run_len).min(w);
-
-            for cell in &mut grid[gy * w + gx..gy * w + end] {
-                let shaded = apply_shade([cell[0], cell[1], cell[2]], shade);
-                let themed = adapt_rgb_for_mode(shaded, dark, false);
-                let alpha = (255.0 * bottom_fade).round().clamp(0.0, 255.0) as u8;
-                *cell = [themed[0], themed[1], themed[2], alpha];
-            }
-            gx = end;
-        }
-    }
-
-    upscale_nearest_to_render_image(&grid, RAIL_GRID_W, RAIL_GRID_H, PIXEL_BLOCK)
-}
-
-fn render_daily_scene(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>> {
-    let tree = parse_embedded_svg(scene.svg_bytes())?;
-    let src_w = tree.size().width();
-    let src_h = tree.size().height();
-    if !(src_w > 0.0 && src_h > 0.0) {
+    let natural_w = lit_tree.size().width();
+    let natural_h = lit_tree.size().height();
+    if !(natural_w > 0.0 && natural_h > 0.0) {
         return None;
     }
 
+    let pic_w = (canvas_w / 2).max(1);
+    let pic_h = (canvas_h / 2).max(1);
+    let grid_w = (canvas_w / PIXEL_BLOCK).max(1);
+    let grid_h = (canvas_h / PIXEL_BLOCK).max(1);
+
     let (crop_x, crop_y, crop_w, crop_h) = if scene.stretch_aspect() {
-        (0.0, 0.0, src_w, src_h)
+        (0.0, 0.0, natural_w, natural_h)
     } else {
-        let target_aspect = DAILY_GRID_W as f32 / DAILY_GRID_H as f32;
-        let src_aspect = src_w / src_h;
-        if src_aspect > target_aspect {
-            let cw = src_h * target_aspect;
-            ((src_w - cw) * 0.5, 0.0, cw, src_h)
-        } else {
-            let ch = src_w / target_aspect;
-            (0.0, (src_h - ch) * 0.5, src_w, ch)
-        }
+        let cover_scale = (pic_w as f32 / natural_w).max(pic_h as f32 / natural_h);
+        let sw = pic_w as f32 / cover_scale;
+        let sh = pic_h as f32 / cover_scale;
+        ((natural_w - sw) * 0.5, (natural_h - sh) * 0.5, sw, sh)
     };
 
-    let base = rasterize_region_rgba(
-        &tree,
-        crop_x,
-        crop_y,
-        crop_w,
-        crop_h,
-        DAILY_GRID_W,
-        DAILY_GRID_H,
-    )?;
+    let lit = rasterize_region_rgba(&lit_tree, crop_x, crop_y, crop_w, crop_h, pic_w, pic_h)?;
+    let plain = rasterize_region_rgba(&plain_tree, crop_x, crop_y, crop_w, crop_h, pic_w, pic_h)?;
 
-    let w = DAILY_GRID_W as usize;
-    let h = DAILY_GRID_H as usize;
-    let level = scene.water_level();
-    let is_haze = scene == DailyScene::Haze;
-    let mut rng = Mulberry32::new(scene.seed());
-    let mut grid = vec![[0u8; 4]; w * h];
+    let rise = svg_only_root_class(svg_str, "rise")
+        .and_then(|s| parse_embedded_svg(s.as_bytes()))
+        .and_then(|tree| {
+            rasterize_region_rgba(&tree, crop_x, crop_y, crop_w, crop_h, pic_w, pic_h)
+        });
 
-    for gy in 0..h {
-        let v = gy as f32 / (h.saturating_sub(1).max(1)) as f32;
-        let on_water = v >= level;
-        let sway = if on_water && !is_haze {
-            ((gy as f32 * 0.62).sin() * 1.35).round() as isize
-        } else {
-            0
-        };
+    let ink = svg_only_root_class(svg_str, "ink")
+        .and_then(|s| parse_embedded_svg(s.as_bytes()))
+        .and_then(|tree| {
+            rasterize_region_rgba(&tree, crop_x, crop_y, crop_w, crop_h, grid_w, grid_h)
+        });
 
-        let top_feather = if is_haze {
-            1.0
-        } else {
-            0.55 + 0.45 * smoothstep(0.0, 0.14, v)
-        };
-        let bottom_fade = 1.0 - smoothstep(0.50, 1.0, v);
-        let row_fade = top_feather * bottom_fade;
+    Some(MonetPicture {
+        pic_w,
+        pic_h,
+        lit,
+        plain,
+        rise,
+        ink,
+        level: scene.water_level(),
+        climb: scene.climb(),
+    })
+}
 
-        let mut gx = 0;
-        while gx < w {
-            let base_run = if on_water { 4 } else { 3 };
-            let run_len = base_run + ((rng.next_f32() * 3.0) as usize);
-            let swing = if is_haze { 0.06 } else { 0.14 };
-            let shade = 1.0 + (rng.next_f32() - 0.5) * swing;
-            let end = (gx + run_len).min(w);
-            let mid_x = ((gx + end) / 2) as isize;
-            let stroke_sample_x = (mid_x + sway).clamp(0, (w - 1) as isize) as usize;
-            let stroke_rgb = base[gy * w + stroke_sample_x];
+/// Rasterizes a round-cap brush stroke segment `(ax, ay) -> (bx, by)` with half-width `radius`
+/// onto `canvas` (`grid_w x grid_h`) with subpixel edge anti-aliasing matching HTML5 Canvas 2D.
+fn paint_round_cap_stroke(
+    canvas: &mut [[f32; 3]],
+    grid_w: u32,
+    grid_h: u32,
+    a: (f32, f32),
+    b: (f32, f32),
+    radius: f32,
+    rgb_color: [f32; 3],
+) {
+    let (ax, ay) = a;
+    let (bx, by) = b;
+    let pad = radius + 0.5;
+    let max_fx = ax.max(bx) + pad;
+    let max_fy = ay.max(by) + pad;
+    let min_fx = ax.min(bx) - pad;
+    let min_fy = ay.min(by) - pad;
 
-            for x in gx..end {
-                let local = base[gy * w + x];
-                let local_lum =
-                    u32::from(local[0]) * 3 + u32::from(local[1]) * 6 + u32::from(local[2]);
-                let stroke_lum = u32::from(stroke_rgb[0]) * 3
-                    + u32::from(stroke_rgb[1]) * 6
-                    + u32::from(stroke_rgb[2]);
+    if max_fx < 0.0 || max_fy < 0.0 || min_fx >= grid_w as f32 || min_fy >= grid_h as f32 {
+        return;
+    }
 
-                // Preserve sharp dark ink strokes (boats, masts, towers) over broad brush runs.
-                let mixed = if local_lum + 380 < stroke_lum {
-                    [local[0], local[1], local[2]]
-                } else {
-                    [
-                        ((u16::from(local[0]) * 3 + u16::from(stroke_rgb[0]) * 2 + 2) / 5) as u8,
-                        ((u16::from(local[1]) * 3 + u16::from(stroke_rgb[1]) * 2 + 2) / 5) as u8,
-                        ((u16::from(local[2]) * 3 + u16::from(stroke_rgb[2]) * 2 + 2) / 5) as u8,
-                    ]
-                };
+    let min_x = min_fx.floor().max(0.0) as u32;
+    let max_x = (max_fx.ceil().max(0.0) as u32).min(grid_w);
+    let min_y = min_fy.floor().max(0.0) as u32;
+    let max_y = (max_fy.ceil().max(0.0) as u32).min(grid_h);
 
-                let shaded = apply_shade(mixed, shade);
-                let themed = adapt_rgb_for_mode(shaded, dark, true);
+    let vx = bx - ax;
+    let vy = by - ay;
+    let len_sq = vx * vx + vy * vy;
+    let thin_weight = if radius < 0.5 {
+        (radius * 2.0).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
 
-                let u = x as f32 / (w.saturating_sub(1).max(1)) as f32;
-                let side_fade = if is_haze {
-                    1.0
-                } else {
-                    (0.35 + 0.65 * smoothstep(0.0, 0.12, u))
-                        * (0.35 + 0.65 * (1.0 - smoothstep(0.88, 1.0, u)))
-                };
-                let alpha = (f32::from(local[3]) * row_fade * side_fade)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
-                grid[gy * w + x] = [themed[0], themed[1], themed[2], alpha];
+    let stride = grid_w as usize;
+    for gy in min_y..max_y {
+        let py = gy as f32 + 0.5;
+        let row = &mut canvas[(gy as usize) * stride..(gy as usize + 1) * stride];
+
+        for (dx_idx, cell) in row[min_x as usize..max_x as usize].iter_mut().enumerate() {
+            let px_c = (min_x as usize + dx_idx) as f32 + 0.5;
+            let t = if len_sq > 1e-6 {
+                (((px_c - ax) * vx + (py - ay) * vy) / len_sq).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let qx = ax + t * vx - px_c;
+            let qy = ay + t * vy - py;
+            let dist = (qx * qx + qy * qy).sqrt();
+            let cov = (radius + 0.5 - dist).clamp(0.0, 1.0) * thin_weight;
+
+            if cov > 0.0 {
+                cell[0] += (rgb_color[0] - cell[0]) * cov;
+                cell[1] += (rgb_color[1] - cell[1]) * cov;
+                cell[2] += (rgb_color[2] - cell[2]) * cov;
             }
+        }
+    }
+}
 
-            gx = end;
+/// Ports `draw(stage, strokes, done = 1, picture, width, height)` from `painted-art.tsx`
+/// onto a `(width / 4) x (height / 4)` buffer, applies smooth surface alpha fade, and upscales
+/// `4x` nearest-neighbor to a crisp 2x Retina `BGRA8` [`RenderImage`].
+fn render_daily_scene(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>> {
+    let (canvas_w, canvas_h) = scene.canvas_dimensions();
+    let grid_w = canvas_w / PIXEL_BLOCK;
+    let grid_h = canvas_h / PIXEL_BLOCK;
+    if grid_w == 0 || grid_h == 0 {
+        return None;
+    }
+
+    let picture = build_monet_picture(scene, canvas_w, canvas_h)?;
+    let width_f = f64::from(canvas_w);
+    let height_f = f64::from(canvas_h);
+    let strokes = lay_strokes(width_f, height_f, scene.brush(), picture.level);
+
+    let done = 1.0_f64;
+    let rise = 1.0 - (1.0 - done).powi(3);
+    let light = if picture.rise.is_some() {
+        0.5 + 0.5 * rise
+    } else {
+        0.95
+    };
+    let lift = picture.climb * (1.0 - rise);
+    let scale = 1.0 / f64::from(PIXEL_BLOCK);
+
+    let stride = grid_w as usize;
+    let mut canvas = vec![[0.0_f32; 3]; (grid_w * grid_h) as usize];
+
+    // 1. Underpainting (`for (let y = 0; y < height; y += 6)` in `painted-art.tsx`).
+    let mut band_y = 0u32;
+    while band_y < canvas_h {
+        let c = colour_at(&picture, 0.05, f64::from(band_y) / height_f, 0.0, lift);
+        let shade = light * 0.8;
+        let band_rgb = [
+            (c[0] * shade).round().clamp(0.0, 255.0) as f32,
+            (c[1] * shade).round().clamp(0.0, 255.0) as f32,
+            (c[2] * shade).round().clamp(0.0, 255.0) as f32,
+        ];
+
+        let y0 = (f64::from(band_y) * scale) as f32;
+        let y1 = (f64::from((band_y + 6).min(canvas_h)) * scale) as f32;
+        let gy_start = (y0.floor().max(0.0) as u32).min(grid_h);
+        let gy_end = (y1.ceil().max(0.0) as u32).min(grid_h);
+
+        for gy in gy_start..gy_end {
+            let row_top = gy as f32;
+            let row_bot = (gy + 1) as f32;
+            let cov = (y1.min(row_bot) - y0.max(row_top)).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                for cell in &mut canvas[(gy as usize) * stride..(gy as usize + 1) * stride] {
+                    cell[0] += band_rgb[0] * cov;
+                    cell[1] += band_rgb[1] * cov;
+                    cell[2] += band_rgb[2] * cov;
+                }
+            }
+        }
+
+        band_y += 6;
+    }
+
+    // 2. Broad + fine round-cap Monet brush strokes (`0.86 + s.tint * 0.28` luminance variation).
+    for s in &strokes {
+        let half_dx = s.tilt.cos() * s.length * 0.5;
+        let half_dy = s.tilt.sin() * s.length * 0.5;
+        let c = colour_at(&picture, s.x / width_f, s.y / height_f, s.glint, lift);
+        let shade = light * (0.86 + s.tint * 0.28);
+        let stroke_rgb = [
+            (c[0] * shade).round().clamp(0.0, 255.0) as f32,
+            (c[1] * shade).round().clamp(0.0, 255.0) as f32,
+            (c[2] * shade).round().clamp(0.0, 255.0) as f32,
+        ];
+
+        let ax = ((s.x - half_dx) * scale) as f32;
+        let ay = ((s.y - half_dy) * scale) as f32;
+        let bx = ((s.x + half_dx) * scale) as f32;
+        let by = ((s.y + half_dy) * scale) as f32;
+        let radius = ((s.width * scale) * 0.5) as f32;
+
+        paint_round_cap_stroke(
+            &mut canvas,
+            grid_w,
+            grid_h,
+            (ax, ay),
+            (bx, by),
+            radius,
+            stroke_rgb,
+        );
+    }
+
+    // 3. Sharp `.ink` overlay (masts and boats in `sunrise`, footbridge and lilies, Parliament skyline).
+    if let Some(ink_buf) = &picture.ink {
+        for (cell, ink_px) in canvas.iter_mut().zip(ink_buf.iter()) {
+            let ia = f32::from(ink_px[3]) / 255.0;
+            if ia > 0.0 {
+                cell[0] += (f32::from(ink_px[0]) - cell[0]) * ia;
+                cell[1] += (f32::from(ink_px[1]) - cell[1]) * ia;
+                cell[2] += (f32::from(ink_px[2]) - cell[2]) * ia;
+            }
         }
     }
 
-    upscale_nearest_to_render_image(&grid, DAILY_GRID_W, DAILY_GRID_H, PIXEL_BLOCK)
+    // 4. Theme adaptation + smooth alpha fade into sidebar or empty-state surface.
+    let is_haze = scene == DailyScene::Haze;
+    let max_y = (grid_h.saturating_sub(1).max(1)) as f32;
+    let max_x = (grid_w.saturating_sub(1).max(1)) as f32;
+    let mut grid = Vec::with_capacity(canvas.len());
+
+    for gy in 0..grid_h {
+        let v = gy as f32 / max_y;
+        let row_fade = if is_haze {
+            // Warm dawn mosaic at full strength behind traffic lights and "Beep",
+            // fading cleanly to 0 alpha over the bottom 45% (`v = 0.55..1.0`).
+            1.0 - smoothstep(0.55, 1.0, v)
+        } else {
+            let top_feather = 0.45 + 0.55 * smoothstep(0.0, 0.14, v);
+            let bottom_fade = 1.0 - smoothstep(0.62, 1.0, v);
+            top_feather * bottom_fade
+        };
+
+        for gx in 0..grid_w {
+            let cell = canvas[(gy as usize) * stride + (gx as usize)];
+            let raw_rgb = [
+                cell[0].round().clamp(0.0, 255.0) as u8,
+                cell[1].round().clamp(0.0, 255.0) as u8,
+                cell[2].round().clamp(0.0, 255.0) as u8,
+            ];
+            let themed = adapt_rgb_for_mode(raw_rgb, dark, true);
+
+            let side_fade = if is_haze {
+                1.0
+            } else {
+                let u = gx as f32 / max_x;
+                (0.35 + 0.65 * smoothstep(0.0, 0.12, u))
+                    * (0.35 + 0.65 * (1.0 - smoothstep(0.88, 1.0, u)))
+            };
+
+            let alpha = (255.0 * row_fade * side_fade).round().clamp(0.0, 255.0) as u8;
+            grid.push([themed[0], themed[1], themed[2], alpha]);
+        }
+    }
+
+    upscale_nearest_to_render_image(&grid, grid_w, grid_h, PIXEL_BLOCK)
 }
 
+/// Rasterizes a `240x426` `RailScene` portrait pixel-art SVG at native `1:1` pixel-art coordinates
+/// and upscales by `2x` integer nearest-neighbor (`480x852`) with smooth top and bottom edge fade.
+fn render_rail_scene(scene: RailScene, dark: bool) -> Option<Arc<RenderImage>> {
+    let tree = parse_embedded_svg(scene.svg_bytes())?;
+    let src_w = tree.size().width();
+    let src_h = tree.size().height();
+
+    let mut native =
+        rasterize_region_rgba(&tree, 0.0, 0.0, src_w, src_h, RAIL_NATIVE_W, RAIL_NATIVE_H)?;
+
+    let w = RAIL_NATIVE_W as usize;
+    let h = RAIL_NATIVE_H as usize;
+    let max_y = (h.saturating_sub(1).max(1)) as f32;
+
+    for gy in 0..h {
+        let v = gy as f32 / max_y;
+        let top_fade = smoothstep(0.0, 0.14, v);
+        let bottom_fade = 1.0 - smoothstep(0.78, 1.0, v);
+        let row_fade = top_fade * bottom_fade;
+
+        for cell in &mut native[gy * w..(gy + 1) * w] {
+            if cell[3] == 0 {
+                *cell = [0, 0, 0, 0];
+            } else {
+                let themed = adapt_rgb_for_mode([cell[0], cell[1], cell[2]], dark, false);
+                let alpha = (f32::from(cell[3]) * row_fade).round().clamp(0.0, 255.0) as u8;
+                *cell = [themed[0], themed[1], themed[2], alpha];
+            }
+        }
+    }
+
+    upscale_nearest_to_render_image(
+        &native,
+        RAIL_NATIVE_W,
+        RAIL_NATIVE_H,
+        NATIVE_PIXEL_ART_SCALE,
+    )
+}
+
+/// Rasterizes a `640x360` `HorizonScene` pixel-art SVG at native `1:1` pixel-art coordinates
+/// and upscales by `2x` integer nearest-neighbor (`1280x720`) with smooth edge alpha fade.
 fn render_horizon_scene(scene: HorizonScene, dark: bool) -> Option<Arc<RenderImage>> {
     let tree = parse_embedded_svg(scene.svg_bytes())?;
     let src_w = tree.size().width();
+    let src_h = tree.size().height();
 
-    // `y = 96..352` (`640x256`, exact 2.5:1 ratio matching `160x64`) captures the moon, stars,
-    // skyline silhouettes, warm glowing lamps, red beacons, and water reflections across all 13 SVGs.
-    let hi = rasterize_region_rgba(
+    let mut native = rasterize_region_rgba(
         &tree,
         0.0,
-        96.0,
+        0.0,
         src_w,
-        256.0,
-        HORIZON_GRID_W * 2,
-        HORIZON_GRID_H * 2,
+        src_h,
+        HORIZON_NATIVE_W,
+        HORIZON_NATIVE_H,
     )?;
 
-    let mut grid = downsample_2x_preserving_accents(&hi, HORIZON_GRID_W, HORIZON_GRID_H, None);
-    let mut rng = Mulberry32::new(scene.seed());
-    let w = HORIZON_GRID_W as usize;
-    let h = HORIZON_GRID_H as usize;
-    let sky_tint = if dark {
-        [0x1A, 0x20, 0x2C]
-    } else {
-        [0xCB, 0xD4, 0xE4]
-    };
+    let w = HORIZON_NATIVE_W as usize;
+    let h = HORIZON_NATIVE_H as usize;
+    let max_y = (h.saturating_sub(1).max(1)) as f32;
+    let max_x = (w.saturating_sub(1).max(1)) as f32;
 
     for gy in 0..h {
-        let v = gy as f32 / (h.saturating_sub(1).max(1)) as f32;
-        let top_feather = 0.25 + 0.75 * smoothstep(0.0, 0.20, v);
-        let bottom_fade = 1.0 - smoothstep(0.60, 1.0, v);
-        let row_fade = top_feather * bottom_fade;
+        let v = gy as f32 / max_y;
+        let top_fade = 0.25 + 0.75 * smoothstep(0.0, 0.16, v);
+        let bottom_fade = 1.0 - smoothstep(0.72, 1.0, v);
+        let row_fade = top_fade * bottom_fade;
 
-        let mut gx = 0;
-        while gx < w {
-            let run_len = 2 + ((rng.next_f32() * 3.0) as usize);
-            let shade = 0.95 + rng.next_f32() * 0.10;
-            let end = (gx + run_len).min(w);
-
-            for cell in &mut grid[gy * w + gx..gy * w + end] {
-                if cell[3] == 0 {
-                    // Subtle atmospheric wash in open sky so stars and silhouettes sit in soft dusk air.
-                    let sky_alpha = (72.0 * row_fade).round().clamp(0.0, 255.0) as u8;
-                    *cell = [sky_tint[0], sky_tint[1], sky_tint[2], sky_alpha];
-                } else {
-                    let shaded = apply_shade([cell[0], cell[1], cell[2]], shade);
-                    let themed = adapt_rgb_for_mode(shaded, dark, false);
-                    let alpha = (f32::from(cell[3]) * row_fade).round().clamp(0.0, 255.0) as u8;
-                    *cell = [themed[0], themed[1], themed[2], alpha];
-                }
+        for (gx, cell) in native[gy * w..(gy + 1) * w].iter_mut().enumerate() {
+            if cell[3] == 0 {
+                *cell = [0, 0, 0, 0];
+            } else {
+                let u = gx as f32 / max_x;
+                let side_fade = (0.35 + 0.65 * smoothstep(0.0, 0.06, u))
+                    * (0.35 + 0.65 * (1.0 - smoothstep(0.94, 1.0, u)));
+                let themed = adapt_rgb_for_mode([cell[0], cell[1], cell[2]], dark, false);
+                let alpha = (f32::from(cell[3]) * row_fade * side_fade)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                *cell = [themed[0], themed[1], themed[2], alpha];
             }
-            gx = end;
         }
     }
 
-    upscale_nearest_to_render_image(&grid, HORIZON_GRID_W, HORIZON_GRID_H, PIXEL_BLOCK)
+    upscale_nearest_to_render_image(
+        &native,
+        HORIZON_NATIVE_W,
+        HORIZON_NATIVE_H,
+        NATIVE_PIXEL_ART_SCALE,
+    )
 }
 
 #[cfg(test)]
@@ -940,15 +1225,18 @@ mod tests {
     use gpui_kit::RenderImage;
 
     use super::{
-        DAILY_GRID_H, DAILY_GRID_W, DailyScene, HORIZON_GRID_H, HORIZON_GRID_W, HorizonScene,
-        PIXEL_BLOCK, RAIL_BACKDROP_HEIGHT_PX, RAIL_GRID_H, RAIL_GRID_W, RailScene, daily_art_image,
-        horizon_art_image, project_hash, rail_art_image,
+        DAILY_CANVAS_H, DAILY_CANVAS_W, DailyScene, HAZE_CANVAS_H, HAZE_CANVAS_W, HORIZON_NATIVE_H,
+        HORIZON_NATIVE_W, HorizonScene, NATIVE_PIXEL_ART_SCALE, PIXEL_BLOCK,
+        RAIL_BACKDROP_HEIGHT_PX, RAIL_NATIVE_H, RAIL_NATIVE_W, RailScene, daily_art_image,
+        haze_art_image, horizon_art_image, lay_strokes, project_hash, rail_art_image,
     };
 
-    fn assert_valid_faded_pixel_art(
+    fn assert_valid_faded_art(
         image: &Arc<RenderImage>,
         expected_w: u32,
         expected_h: u32,
+        block_scale: u32,
+        min_coverage_divisor: usize,
         label: &str,
     ) {
         assert_eq!(image.frame_count(), 1, "{label}: expected 1 frame");
@@ -975,25 +1263,26 @@ mod tests {
             .filter(|px| px[3] > 0 && (px[0] > 0 || px[1] > 0 || px[2] > 0))
             .count();
         assert!(
-            non_transparent > (expected_w as usize) * (expected_h as usize) / 4,
-            "{label}: expected rich painted pixel coverage, got {non_transparent} pixels"
+            non_transparent > (expected_w as usize) * (expected_h as usize) / min_coverage_divisor,
+            "{label}: expected rich pixel coverage, got {non_transparent} pixels"
         );
 
-        // Upper/middle band must have visible alpha while the bottom-most row fades smoothly to 0.
-        let mid_y = (expected_h as usize) / 3;
-        let mid_row = &bytes[mid_y * stride..(mid_y + 1) * stride];
-        let mid_alpha_sum: u64 = mid_row
+        // Lower-middle band (60% down, across skyline/water/strokes) must be visible,
+        // while the bottom-most row fades smoothly to alpha 0.
+        let sample_y = ((expected_h as usize) * 3) / 5;
+        let sample_row = &bytes[sample_y * stride..(sample_y + 1) * stride];
+        let sample_alpha_sum: u64 = sample_row
             .as_chunks::<4>()
             .0
             .iter()
             .map(|px| u64::from(px[3]))
             .sum();
         assert!(
-            mid_alpha_sum > 0,
-            "{label}: upper-middle scanline should be visible"
+            sample_alpha_sum > 0,
+            "{label}: focal scanline should have visible alpha"
         );
 
-        let near_bottom_y = (expected_h as usize) - (PIXEL_BLOCK as usize) * 3;
+        let near_bottom_y = (expected_h as usize) - (block_scale as usize) * 2;
         let near_bottom_row = &bytes[near_bottom_y * stride..(near_bottom_y + 1) * stride];
         let near_bottom_alpha_sum: u64 = near_bottom_row
             .as_chunks::<4>()
@@ -1002,21 +1291,21 @@ mod tests {
             .map(|px| u64::from(px[3]))
             .sum();
         assert!(
-            near_bottom_alpha_sum < mid_alpha_sum,
-            "{label}: near-bottom row alpha ({near_bottom_alpha_sum}) must fade below upper-middle ({mid_alpha_sum})"
+            near_bottom_alpha_sum < sample_alpha_sum,
+            "{label}: near-bottom row alpha ({near_bottom_alpha_sum}) must fade below focal row ({sample_alpha_sum})"
         );
 
         let last_y = (expected_h as usize) - 1;
         let bottom_row = &bytes[last_y * stride..(last_y + 1) * stride];
         assert!(
             bottom_row.as_chunks::<4>().0.iter().all(|px| px[3] == 0),
-            "{label}: bottom edge row must fade completely to alpha 0 for seamless background blending"
+            "{label}: bottom edge row must fade completely to alpha 0"
         );
 
-        // Verify nearest-neighbor `PIXEL_BLOCK x PIXEL_BLOCK` (`4x4`) crisp pixel block uniformity.
-        let block = PIXEL_BLOCK as usize;
+        // Verify exact nearest-neighbor `block_scale x block_scale` pixel block uniformity.
+        let block = block_scale as usize;
         let sample_bx = (expected_w as usize / block) / 2;
-        let sample_by = (expected_h as usize / block) / 3;
+        let sample_by = ((expected_h as usize / block) * 3) / 5;
         let origin_idx = (sample_by * block) * stride + (sample_bx * block) * 4;
         let origin_px = &bytes[origin_idx..origin_idx + 4];
         for dy in 0..block {
@@ -1025,25 +1314,85 @@ mod tests {
                 assert_eq!(
                     &bytes[idx..idx + 4],
                     origin_px,
-                    "{label}: nearest-neighbor 4x4 block must have uniform BGRA pixels"
+                    "{label}: nearest-neighbor {block}x{block} block must have uniform BGRA pixels"
                 );
             }
         }
     }
 
     #[test]
-    fn all_five_rail_scenes_parse_rasterize_fade_and_cache() {
-        assert_eq!(RAIL_BACKDROP_HEIGHT_PX, 124.0);
-        let expected_w = RAIL_GRID_W * PIXEL_BLOCK;
-        let expected_h = RAIL_GRID_H * PIXEL_BLOCK;
-        assert_eq!(expected_h, 124);
+    fn monet_lay_strokes_is_deterministic_and_levels_out_on_water() {
+        let a = lay_strokes(492.0, 280.0, DailyScene::Haze.brush(), 1.0);
+        let b = lay_strokes(492.0, 280.0, DailyScene::Haze.brush(), 1.0);
+        assert_eq!(a.len(), b.len());
+        assert!(a.len() > 3_000, "expected thousands of Monet brush strokes");
+        for (sa, sb) in a.iter().zip(b.iter()) {
+            assert_eq!(sa.x.to_bits(), sb.x.to_bits());
+            assert_eq!(sa.y.to_bits(), sb.y.to_bits());
+            assert_eq!(sa.tilt.to_bits(), sb.tilt.to_bits());
+            assert_eq!(sa.tint.to_bits(), sb.tint.to_bits());
+        }
+
+        let sunrise_strokes = lay_strokes(1280.0, 512.0, DailyScene::Sunrise.brush(), 0.58);
+        for s in &sunrise_strokes {
+            if s.y / 512.0 > 0.58 {
+                assert!(
+                    s.tilt.abs() <= 0.060_001,
+                    "water strokes below data-level must lie nearly level, got tilt {}",
+                    s.tilt
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn haze_backdrop_renders_at_492x280_with_bottom_45_percent_fade() {
+        assert_eq!(RAIL_BACKDROP_HEIGHT_PX, 140.0);
+        for dark in [true, false] {
+            let label = format!("haze:dark={dark}");
+            let img_first = haze_art_image(dark).expect("haze image must render");
+            assert_valid_faded_art(
+                &img_first,
+                HAZE_CANVAS_W,
+                HAZE_CANVAS_H,
+                PIXEL_BLOCK,
+                3,
+                &label,
+            );
+
+            let bytes = img_first.as_bytes(0).expect("haze bytes");
+            let stride = (HAZE_CANVAS_W as usize) * 4;
+            // Top scanline behind traffic lights and "Beep" must be fully opaque (`alpha == 255`).
+            let top_row = &bytes[..stride];
+            assert!(
+                top_row.as_chunks::<4>().0.iter().all(|px| px[3] == 255),
+                "{label}: top haze scanline should have full 255 alpha before outer layer opacity"
+            );
+
+            let img_cached = haze_art_image(dark).expect("cached haze image");
+            assert!(Arc::ptr_eq(&img_first, &img_cached));
+        }
+    }
+
+    #[test]
+    fn all_five_rail_scenes_parse_rasterize_at_2x_native_and_cache() {
+        let expected_w = RAIL_NATIVE_W * NATIVE_PIXEL_ART_SCALE;
+        let expected_h = RAIL_NATIVE_H * NATIVE_PIXEL_ART_SCALE;
+        assert_eq!((expected_w, expected_h), (480, 852));
 
         for scene in RailScene::ALL {
             for dark in [true, false] {
                 let label = format!("rail:{}:dark={dark}", scene.slug());
                 let img_first =
                     rail_art_image(scene, dark).unwrap_or_else(|| panic!("{label} failed"));
-                assert_valid_faded_pixel_art(&img_first, expected_w, expected_h, &label);
+                assert_valid_faded_art(
+                    &img_first,
+                    expected_w,
+                    expected_h,
+                    NATIVE_PIXEL_ART_SCALE,
+                    20,
+                    &label,
+                );
 
                 let img_cached =
                     rail_art_image(scene, dark).expect("cached rail image must return Some");
@@ -1065,16 +1414,19 @@ mod tests {
     }
 
     #[test]
-    fn all_five_daily_scenes_parse_rasterize_fade_and_cache() {
-        let expected_w = DAILY_GRID_W * PIXEL_BLOCK;
-        let expected_h = DAILY_GRID_H * PIXEL_BLOCK;
-
+    fn all_five_daily_scenes_parse_paint_monet_strokes_fade_and_cache() {
         for scene in DailyScene::ALL {
+            let (expected_w, expected_h) = if scene == DailyScene::Haze {
+                (HAZE_CANVAS_W, HAZE_CANVAS_H)
+            } else {
+                (DAILY_CANVAS_W, DAILY_CANVAS_H)
+            };
+
             for dark in [true, false] {
                 let label = format!("daily:{}:dark={dark}", scene.slug());
                 let img_first =
                     daily_art_image(scene, dark).unwrap_or_else(|| panic!("{label} failed"));
-                assert_valid_faded_pixel_art(&img_first, expected_w, expected_h, &label);
+                assert_valid_faded_art(&img_first, expected_w, expected_h, PIXEL_BLOCK, 3, &label);
 
                 let img_cached =
                     daily_art_image(scene, dark).expect("cached daily image must return Some");
@@ -1091,16 +1443,24 @@ mod tests {
     }
 
     #[test]
-    fn all_thirteen_horizon_scenes_parse_rasterize_fade_and_cache() {
-        let expected_w = HORIZON_GRID_W * PIXEL_BLOCK;
-        let expected_h = HORIZON_GRID_H * PIXEL_BLOCK;
+    fn all_thirteen_horizon_scenes_parse_rasterize_at_2x_native_and_cache() {
+        let expected_w = HORIZON_NATIVE_W * NATIVE_PIXEL_ART_SCALE;
+        let expected_h = HORIZON_NATIVE_H * NATIVE_PIXEL_ART_SCALE;
+        assert_eq!((expected_w, expected_h), (1280, 720));
 
         for scene in HorizonScene::ALL {
             for dark in [true, false] {
                 let label = format!("horizon:{}:dark={dark}", scene.slug());
                 let img_first =
                     horizon_art_image(scene, dark).unwrap_or_else(|| panic!("{label} failed"));
-                assert_valid_faded_pixel_art(&img_first, expected_w, expected_h, &label);
+                assert_valid_faded_art(
+                    &img_first,
+                    expected_w,
+                    expected_h,
+                    NATIVE_PIXEL_ART_SCALE,
+                    25,
+                    &label,
+                );
 
                 let img_cached =
                     horizon_art_image(scene, dark).expect("cached horizon image must return Some");

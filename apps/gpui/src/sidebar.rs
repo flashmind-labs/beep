@@ -22,9 +22,9 @@ use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 pub const SIDEBAR_WIDTH_PX: f32 = 246.0;
 
 /// Empty draggable titlebar clearance above `"Beep"` on macOS so traffic lights never overlap text.
-pub const MACOS_TITLEBAR_SPACER_PX: f32 = 34.0;
+pub const MACOS_TITLEBAR_SPACER_PX: f32 = 36.0;
 
-/// Platform top drag strip height (`34px` on macOS for traffic lights, `10px` elsewhere).
+/// Platform top drag strip height (`36px` on macOS for traffic lights, `10px` elsewhere).
 pub const TITLEBAR_SPACER_HEIGHT_PX: f32 = if cfg!(target_os = "macos") {
     MACOS_TITLEBAR_SPACER_PX
 } else {
@@ -34,8 +34,11 @@ pub const TITLEBAR_SPACER_HEIGHT_PX: f32 = if cfg!(target_os = "macos") {
 /// Height of the subtle warm dawn haze tint at the top of the sidebar (`~110px`).
 pub const TOP_HAZE_HEIGHT_PX: f32 = 110.0;
 
-/// Fixed height of primary navigation and project/machine rows.
-pub const NAV_ROW_HEIGHT_PX: f32 = 27.0;
+/// Fixed height of primary navigation rows (`Search`, `Home`, `Terminals`, `Timeline`, `Settings`).
+pub const NAV_ROW_HEIGHT_PX: f32 = 28.0;
+
+/// Fixed height of project and machine rows (`26px`).
+pub const ITEM_ROW_HEIGHT_PX: f32 = 26.0;
 
 /// Fixed height of collapsible group heading rows (`> org/`).
 pub const GROUP_ROW_HEIGHT_PX: f32 = 25.0;
@@ -43,8 +46,8 @@ pub const GROUP_ROW_HEIGHT_PX: f32 = 25.0;
 /// Fixed height of session rows in scoped session lists.
 pub const SESSION_ROW_HEIGHT_PX: f32 = 34.0;
 
-/// Fixed height of the bordered bottom mesh status footer bar.
-pub const STATUS_BAR_HEIGHT_PX: f32 = 32.0;
+/// Fixed height of the bordered bottom mesh status footer bar (`34px`).
+pub const STATUS_BAR_HEIGHT_PX: f32 = 34.0;
 
 /// Keyboard shortcut hint shown on the `Search` row.
 pub const SHORTCUT_SEARCH: &str = "⌘K";
@@ -369,13 +372,7 @@ pub fn resolve_sidebar_rail_scene(
 /// Renders the complete `246px` original Beep left navigation sidebar.
 pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
     let palette = *props.palette;
-    let attention_count = props.attention_count.unwrap_or_else(|| {
-        props
-            .sessions
-            .iter()
-            .filter(|s| matches!(s.status, RowStatus::NeedsYou | RowStatus::Failed))
-            .count()
-    });
+    let _ = (props.sessions, props.attention_count);
     let (pinned, unpinned) = split_pinned_projects(props.projects);
     let project_tree = group_project_refs_tree(&unpinned);
 
@@ -394,7 +391,6 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
 
     let primary_nav = render_primary_nav(
         props.active_screen,
-        attention_count,
         props.terminals_count,
         &palette,
         Rc::clone(&props.handlers.on_open_palette),
@@ -408,7 +404,6 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
         .pb(px(12.0))
         .flex()
         .flex_col()
-        .gap(px(14.0))
         .child(primary_nav);
 
     if !pinned.is_empty() {
@@ -479,8 +474,35 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
         .into_any_element()
 }
 
+fn sidebar_active_fill(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0xFFFFFF)).opacity(0.06)
+    } else {
+        palette.bg_selected
+    }
+}
+
+fn sidebar_hover_fill(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0xFFFFFF)).opacity(0.04)
+    } else {
+        palette.bg_hover
+    }
+}
+
+fn render_sidebar_dot(color: Hsla) -> AnyElement {
+    div()
+        .w(px(6.0))
+        .h(px(6.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(color)
+        .into_any_element()
+}
+
 fn render_brand_row(palette: &BeepPalette, on_toggle_sidebar: SidebarAction) -> AnyElement {
     let palette = *palette;
+    let hover_bg = sidebar_hover_fill(&palette);
 
     let collapse_btn = div()
         .id("sidebar-collapse-btn")
@@ -489,7 +511,7 @@ fn render_brand_row(palette: &BeepPalette, on_toggle_sidebar: SidebarAction) -> 
         .flex_shrink_0()
         .rounded(px(RADIUS_XS))
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.bg_hover))
+        .hover(move |s| s.bg(hover_bg))
         .flex()
         .items_center()
         .justify_center()
@@ -497,7 +519,11 @@ fn render_brand_row(palette: &BeepPalette, on_toggle_sidebar: SidebarAction) -> 
             cx.stop_propagation();
             on_toggle_sidebar(window, cx);
         })
-        .child(icons::sidebar_toggle(palette.muted));
+        .child(icons::render_glyph(
+            icons::UiGlyph::SidebarToggle,
+            14.0,
+            palette.muted.opacity(0.75),
+        ));
 
     div()
         .w_full()
@@ -513,7 +539,7 @@ fn render_brand_row(palette: &BeepPalette, on_toggle_sidebar: SidebarAction) -> 
         .child(
             div()
                 .font_family(sans_font())
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(14.0))
                 .text_color(palette.fg)
                 .child("Beep"),
@@ -524,13 +550,13 @@ fn render_brand_row(palette: &BeepPalette, on_toggle_sidebar: SidebarAction) -> 
 
 fn render_primary_nav(
     active_screen: MainScreen,
-    attention_count: usize,
     terminals_count: usize,
     palette: &BeepPalette,
     on_open_palette: SidebarAction,
     on_navigate: NavigateAction,
 ) -> AnyElement {
     let palette = *palette;
+    let hover_bg = sidebar_hover_fill(&palette);
 
     let search_row = div()
         .id("sidebar-nav-search")
@@ -539,7 +565,7 @@ fn render_primary_nav(
         .px(px(8.0))
         .rounded(px(RADIUS_XS))
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.bg_hover))
+        .hover(move |s| s.bg(hover_bg))
         .flex()
         .items_center()
         .justify_between()
@@ -557,15 +583,13 @@ fn render_primary_nav(
                         .truncate()
                         .font_family(sans_font())
                         .font_weight(BeepPalette::sidebar_item_weight())
-                        .text_size(px(13.0))
+                        .text_size(px(12.5))
                         .text_color(palette.fg.opacity(0.86))
                         .child("Search"),
                 ),
         )
         .child(render_shortcut_chip(SHORTCUT_SEARCH, &palette));
 
-    let home_trailing =
-        (attention_count > 0).then(|| render_hot_count_pill(attention_count, &palette));
     let terms_trailing =
         (terminals_count > 0).then(|| render_muted_count(terminals_count, &palette));
 
@@ -573,14 +597,14 @@ fn render_primary_nav(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(1.5))
+        .gap(px(1.0))
         .child(search_row)
         .child(render_screen_nav_row(
             "sidebar-nav-home",
             MainScreen::Home,
             active_screen == MainScreen::Home,
             icons::home(nav_icon_color(active_screen == MainScreen::Home, &palette)),
-            home_trailing,
+            None,
             &palette,
             Rc::clone(&on_navigate),
         ))
@@ -621,6 +645,8 @@ fn render_screen_nav_row(
     on_navigate: NavigateAction,
 ) -> AnyElement {
     let palette = *palette;
+    let active_bg = sidebar_active_fill(&palette);
+    let hover_bg = sidebar_hover_fill(&palette);
     let text_color = if is_active {
         palette.fg
     } else {
@@ -652,16 +678,16 @@ fn render_screen_nav_row(
                         .truncate()
                         .font_family(sans_font())
                         .font_weight(BeepPalette::sidebar_item_weight())
-                        .text_size(px(13.0))
+                        .text_size(px(12.5))
                         .text_color(text_color)
                         .child(target.label()),
                 ),
         );
 
     if is_active {
-        row = row.bg(palette.bg_selected);
+        row = row.bg(active_bg);
     } else {
-        row = row.hover(move |s| s.bg(palette.bg_hover));
+        row = row.hover(move |s| s.bg(hover_bg));
     }
 
     if let Some(badge) = trailing {
@@ -680,9 +706,10 @@ fn render_pinned_section(
 ) -> AnyElement {
     let mut section = div()
         .w_full()
+        .mt(px(12.0))
         .flex()
         .flex_col()
-        .gap(px(1.5))
+        .gap(px(1.0))
         .child(render_section_header("PINNED", None, None, palette));
 
     for project in pinned {
@@ -718,9 +745,10 @@ fn render_projects_section(
 
     let mut section = div()
         .w_full()
+        .mt(px(12.0))
         .flex()
         .flex_col()
-        .gap(px(1.5))
+        .gap(px(1.0))
         .child(render_section_header(
             "PROJECTS",
             Some(("sidebar-section-projects", title_action)),
@@ -800,6 +828,9 @@ fn render_group_heading_row(
         palette.muted
     };
 
+    let active_bg = sidebar_active_fill(&palette);
+    let hover_bg = sidebar_hover_fill(&palette);
+
     let mut row = div()
         .id(row_id)
         .w_full()
@@ -832,9 +863,9 @@ fn render_group_heading_row(
         );
 
     if holds_selected {
-        row = row.bg(palette.bg_selected);
+        row = row.bg(active_bg);
     } else {
-        row = row.hover(move |s| s.bg(palette.bg_hover));
+        row = row.hover(move |s| s.bg(hover_bg));
     }
 
     if collapsed && group.total_active_count > 0 {
@@ -854,6 +885,8 @@ fn render_project_row(
     on_select_project: ProjectSelectAction,
 ) -> AnyElement {
     let palette = *palette;
+    let active_bg = sidebar_active_fill(&palette);
+    let hover_bg = sidebar_hover_fill(&palette);
     let project_id = project.id.clone();
     let row_id = ElementId::Name(SharedString::from(format!("{id_prefix}-{}", project.id)));
     let left_pad = if indented { 20.0 } else { 8.0 };
@@ -866,7 +899,7 @@ fn render_project_row(
     let mut row = div()
         .id(row_id)
         .w_full()
-        .h(px(NAV_ROW_HEIGHT_PX))
+        .h(px(ITEM_ROW_HEIGHT_PX))
         .pl(px(left_pad))
         .pr(px(8.0))
         .rounded(px(RADIUS_XS))
@@ -882,23 +915,23 @@ fn render_project_row(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(icons::render_project_swatch(project.color_index, false))
+                .child(render_sidebar_dot(BeepPalette::swatch(project.color_index)))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .font_family(sans_font())
                         .font_weight(BeepPalette::sidebar_item_weight())
-                        .text_size(px(13.0))
+                        .text_size(px(12.5))
                         .text_color(text_color)
                         .child(SharedString::from(label.to_owned())),
                 ),
         );
 
     if is_selected {
-        row = row.bg(palette.bg_selected);
+        row = row.bg(active_bg);
     } else {
-        row = row.hover(move |s| s.bg(palette.bg_hover));
+        row = row.hover(move |s| s.bg(hover_bg));
     }
 
     if project.active_count > 0 {
@@ -923,9 +956,10 @@ fn render_machines_section(
 
     let mut section = div()
         .w_full()
+        .mt(px(12.0))
         .flex()
         .flex_col()
-        .gap(px(1.5))
+        .gap(px(1.0))
         .child(render_section_header(
             "MACHINES",
             Some(("sidebar-section-machines", title_action)),
@@ -959,6 +993,8 @@ fn render_machine_row(
     on_select_machine: MachineSelectAction,
 ) -> AnyElement {
     let palette = *palette;
+    let active_bg = sidebar_active_fill(&palette);
+    let hover_bg = sidebar_hover_fill(&palette);
     let machine_id = machine.id.clone();
     let row_id = ElementId::Name(SharedString::from(format!(
         "sidebar-machine-{}",
@@ -975,7 +1011,7 @@ fn render_machine_row(
     let mut row = div()
         .id(row_id)
         .w_full()
-        .h(px(NAV_ROW_HEIGHT_PX))
+        .h(px(ITEM_ROW_HEIGHT_PX))
         .px(px(8.0))
         .rounded(px(RADIUS_XS))
         .cursor_pointer()
@@ -990,27 +1026,27 @@ fn render_machine_row(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(icons::render_machine_dot(
+                .child(render_sidebar_dot(icons::machine_dot_color(
                     machine.online,
                     machine.color_index,
                     &palette,
-                ))
+                )))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .font_family(sans_font())
                         .font_weight(BeepPalette::sidebar_item_weight())
-                        .text_size(px(13.0))
+                        .text_size(px(12.5))
                         .text_color(text_color)
                         .child(SharedString::from(machine.name.clone())),
                 ),
         );
 
     if is_selected {
-        row = row.bg(palette.bg_selected);
+        row = row.bg(active_bg);
     } else {
-        row = row.hover(move |s| s.bg(palette.bg_hover));
+        row = row.hover(move |s| s.bg(hover_bg));
     }
 
     if machine.running_sessions > 0 {
@@ -1030,9 +1066,10 @@ fn render_beep_section(
 
     div()
         .w_full()
+        .mt(px(12.0))
         .flex()
         .flex_col()
-        .gap(px(1.5))
+        .gap(px(1.0))
         .child(render_section_header("BEEP", None, None, palette))
         .child(render_screen_nav_row(
             "sidebar-nav-settings",
@@ -1053,6 +1090,7 @@ fn render_section_header(
     palette: &BeepPalette,
 ) -> AnyElement {
     let palette = *palette;
+    let hover_bg = sidebar_hover_fill(&palette);
 
     let title_el = if let Some((id, action)) = on_title {
         div()
@@ -1095,7 +1133,7 @@ fn render_section_header(
                 .flex_shrink_0()
                 .rounded(px(RADIUS_XS))
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.bg_hover))
+                .hover(move |s| s.bg(hover_bg))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1103,11 +1141,7 @@ fn render_section_header(
                     cx.stop_propagation();
                     plus_action(window, cx);
                 })
-                .child(icons::render_glyph(
-                    icons::UiGlyph::Plus,
-                    11.5,
-                    palette.muted,
-                )),
+                .child(icons::render_glyph(icons::UiGlyph::Plus, 11.0, palette.dim)),
         );
     }
 
@@ -1121,6 +1155,7 @@ fn render_footer_bar(
     on_new_session: SidebarAction,
 ) -> AnyElement {
     let palette = *palette;
+    let hover_bg = sidebar_hover_fill(&palette);
     let (status_label, dot_color) = mesh_status_summary(banner, machines, &palette);
 
     let add_btn = div()
@@ -1130,12 +1165,16 @@ fn render_footer_bar(
         .flex_shrink_0()
         .rounded(px(RADIUS_SM))
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.bg_hover))
+        .hover(move |s| s.bg(hover_bg))
         .flex()
         .items_center()
         .justify_center()
         .on_click(move |_, window, cx| on_new_session(window, cx))
-        .child(icons::plus(palette.muted));
+        .child(icons::render_glyph(
+            icons::UiGlyph::Plus,
+            12.0,
+            palette.muted,
+        ));
 
     div()
         .h(px(STATUS_BAR_HEIGHT_PX))
@@ -1155,20 +1194,14 @@ fn render_footer_bar(
                 .flex()
                 .items_center()
                 .gap(px(7.0))
-                .child(
-                    div()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(dot_color),
-                )
+                .child(render_sidebar_dot(dot_color))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .font_family(sans_font())
-                        .text_size(px(11.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(11.0))
                         .text_color(palette.muted)
                         .child(SharedString::from(status_label)),
                 ),
@@ -1178,17 +1211,29 @@ fn render_footer_bar(
 }
 
 fn render_shortcut_chip(label: &'static str, palette: &BeepPalette) -> AnyElement {
+    let chip_bg = if palette.dark {
+        Hsla::from(rgb(0xFFFFFF)).opacity(0.02)
+    } else {
+        palette.bg_elevated
+    };
+    let chip_border = if palette.dark {
+        Hsla::from(rgb(0x242529))
+    } else {
+        palette.border
+    };
+
     div()
         .flex_shrink_0()
         .px(px(4.5))
-        .py(px(1.0))
-        .rounded(px(RADIUS_XS))
-        .bg(palette.bg_elevated)
+        .py(px(0.5))
+        .rounded(px(3.5))
+        .bg(chip_bg)
         .border_1()
-        .border_color(palette.border)
+        .border_color(chip_border)
         .font_family(mono_font())
+        .font_weight(FontWeight::NORMAL)
         .text_size(px(10.0))
-        .text_color(palette.muted)
+        .text_color(palette.muted.opacity(0.85))
         .child(label)
         .into_any_element()
 }
@@ -1197,24 +1242,9 @@ fn render_muted_count(count: usize, palette: &BeepPalette) -> AnyElement {
     div()
         .flex_shrink_0()
         .font_family(mono_font())
+        .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
         .text_color(palette.muted)
-        .child(SharedString::from(count.to_string()))
-        .into_any_element()
-}
-
-fn render_hot_count_pill(count: usize, palette: &BeepPalette) -> AnyElement {
-    let on_hot = Hsla::from(rgb(0xFFFFFF));
-    div()
-        .flex_shrink_0()
-        .px(px(6.0))
-        .py(px(0.5))
-        .rounded_full()
-        .bg(palette.hot)
-        .font_family(mono_font())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(10.5))
-        .text_color(on_hot)
         .child(SharedString::from(count.to_string()))
         .into_any_element()
 }
@@ -1377,10 +1407,11 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        MACOS_TITLEBAR_SPACER_PX, MainScreen, ProjectTreeNode, SIDEBAR_WIDTH_PX,
-        TOP_HAZE_HEIGHT_PX, build_sidebar_groups, group_project_refs_tree, is_group_collapsed,
-        mesh_status_summary, project_group_key_and_repo, project_short_repo_name,
-        resolve_sidebar_rail_scene, session_row_trailing_timestamp, split_pinned_projects,
+        ITEM_ROW_HEIGHT_PX, MACOS_TITLEBAR_SPACER_PX, MainScreen, NAV_ROW_HEIGHT_PX,
+        ProjectTreeNode, SIDEBAR_WIDTH_PX, STATUS_BAR_HEIGHT_PX, TOP_HAZE_HEIGHT_PX,
+        build_sidebar_groups, group_project_refs_tree, is_group_collapsed, mesh_status_summary,
+        project_group_key_and_repo, project_short_repo_name, resolve_sidebar_rail_scene,
+        session_row_trailing_timestamp, split_pinned_projects,
     };
     use crate::painted_art::RailScene;
     use crate::theme::BeepPalette;
@@ -1435,7 +1466,10 @@ mod tests {
     #[test]
     fn splits_pinned_projects_and_groups_unpinned_by_group_or_org_prefix() {
         assert_eq!(SIDEBAR_WIDTH_PX, 246.0);
-        assert_eq!(MACOS_TITLEBAR_SPACER_PX, 34.0);
+        assert_eq!(MACOS_TITLEBAR_SPACER_PX, 36.0);
+        assert_eq!(NAV_ROW_HEIGHT_PX, 28.0);
+        assert_eq!(ITEM_ROW_HEIGHT_PX, 26.0);
+        assert_eq!(STATUS_BAR_HEIGHT_PX, 34.0);
         assert_eq!(TOP_HAZE_HEIGHT_PX, 110.0);
 
         let projects = vec![

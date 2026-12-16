@@ -13,24 +13,24 @@ use std::sync::Arc;
 use beep_app::diff::parse_unified_diff;
 use beep_app::state::{MeshBanner, SendPromptRequest, StartSessionRequest};
 use beep_app::{
-    AppEvent, ControllerHandle, DeviceAction, ForgeNotice, ProjectSummary, RowStatus, SessionRow,
-    VoiceState, VoiceStatus, WorktreeDiff,
+    AppEvent, ControllerHandle, DeviceAction, ForgeNotice, ProjectSummary, RowStatus,
+    SessionDetail, SessionRow, VoiceState, VoiceStatus, WorktreeDiff,
 };
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, RenderImage, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowControlArea, div,
-    img, px,
+    AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, WindowControlArea, div, img, px, rgb, svg,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::artifact_router::{
     ArtifactKind, classify_artifact_path, extract_artifact_links, strip_artifact_anchor,
 };
-use crate::chat_pane::{ChatPaneHandlers, ChatPaneProps, render_chat_pane};
+use crate::chat_pane::{ChatPaneHandlers, ChatPaneProps, infer_worktree_branch, render_chat_pane};
 use crate::composer::{Composer, ComposerEvent, ComposerTarget};
 use crate::device_view::{
     DeviceMirrorPane, DevicePaneEvent, DevicePaneItem, decode_frame_render_image,
@@ -56,10 +56,13 @@ use crate::sidebar::{
     MACOS_TITLEBAR_SPACER_PX, ProjectTreeNode, SidebarHandlers, SidebarProps,
     group_project_refs_tree, render_sidebar, split_pinned_projects,
 };
+use crate::status::render_status_indicator;
 use crate::svg_view::{SvgPreviewPane, qr_render_image};
 use crate::terminal::{TerminalPane, TerminalPaneEvent};
 use crate::terminals_view::{TerminalsViewHandlers, TerminalsViewProps, render_terminals_view};
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_XS, apply_beep_theme, mono_font, sans_font};
+use crate::theme::{
+    BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, apply_beep_theme, mono_font, sans_font,
+};
 use crate::timeline_view::{
     TimelineKeyOutcome, TimelineLayoutInput, TimelineSplit, TimelineViewHandlers,
     TimelineViewProps, TimelineViewState, build_timeline_layout, handle_timeline_key_down,
@@ -68,8 +71,13 @@ use crate::timeline_view::{
 use crate::viewer_3d::Viewer3dPane;
 use crate::webview::LazyHtmlPreview;
 
-/// Fixed width of the optional right dock (`Diff`, `Files`, `Devices`, `Terminal`, or previews).
-pub const RIGHT_DOCK_WIDTH_PX: f32 = 440.0;
+/// Fixed width of the optional right dock (`Files`, `Changes`, `Artifacts`, `Subagents`, `Terminal`, `Devices`, or previews).
+pub const RIGHT_DOCK_WIDTH_PX: f32 = 496.0;
+
+/// Fixed height of the Right Dock top tab bar (`34px`).
+pub const RIGHT_DOCK_TAB_BAR_HEIGHT_PX: f32 = 34.0;
+
+const SVG_DEVICE_PHONE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>"##;
 
 /// Width of the collapsed sidebar rail on non-macOS platforms.
 const COLLAPSED_SIDEBAR_RAIL_PX: f32 = 38.0;
@@ -90,6 +98,8 @@ pub enum RightDockMode {
     Closed,
     Diff,
     Files,
+    Artifacts,
+    Subagents,
     Devices,
     Terminal,
     HtmlPreview,
@@ -100,6 +110,10 @@ pub enum RightDockMode {
 }
 
 impl RightDockMode {
+    /// Alias matching original Beep's `Changes` dock tab name.
+    #[allow(non_upper_case_globals)]
+    pub const Changes: Self = Self::Diff;
+
     /// True when the right dock is displaying any artifact or file preview surface.
     pub const fn is_preview(self) -> bool {
         matches!(
@@ -111,6 +125,18 @@ impl RightDockMode {
                 | Self::FilePreview
         )
     }
+}
+
+/// Extracted artifact item from the active session's transcript for the `ARTIFACTS` dock tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionArtifactItem {
+    pub raw_path: PathBuf,
+    pub resolved_path: PathBuf,
+    pub display_name: String,
+    pub display_rel: String,
+    pub kind: ArtifactKind,
+    pub turn_number: usize,
+    pub timestamp_label: Option<String>,
 }
 
 enum LocalFilePreview {
@@ -142,6 +168,8 @@ pub struct BeepWorkspace {
     session_id: Option<String>,
     project_id: Option<String>,
     right_dock: RightDockMode,
+    right_dock_dismissed: bool,
+    preview_origin: RightDockMode,
     file_tree: Entity<FileTreePane>,
     device_pane: Entity<DeviceMirrorPane>,
     terminal: Entity<TerminalPane>,
@@ -248,7 +276,14 @@ impl BeepWorkspace {
             view.sync_snapshot(&initial_snapshot, None, None, cx);
             view
         });
-        let file_tree = cx.new(|cx| FileTreePane::new(window, cx));
+        let initial_tree_root = initial_cwd
+            .clone()
+            .unwrap_or_else(|| controller.paths().root().to_path_buf());
+        let file_tree = cx.new(|cx| {
+            let mut pane = FileTreePane::new(window, cx);
+            pane.open_root(initial_tree_root, cx);
+            pane
+        });
         let device_pane = cx.new(|cx| {
             let mut pane = DeviceMirrorPane::new();
             pane.set_devices(initial_devices, cx);
@@ -282,9 +317,13 @@ impl BeepWorkspace {
                         this.screen = MainScreen::Session;
                     }
                     this.new_session_mode = false;
+                    this.ensure_default_files_dock(cx);
                     this.sync_selection_from_controller(cx);
                     this.chat_scroll.scroll_to_bottom();
                     cx.notify();
+                }
+                ComposerEvent::AttachFiles => {
+                    this.open_files_dock(cx);
                 }
             },
         ));
@@ -308,12 +347,12 @@ impl BeepWorkspace {
             window,
             |this, _tree, event: &FileTreeEvent, window, cx| match event {
                 FileTreeEvent::OpenFile(path) => {
+                    this.preview_origin = RightDockMode::Files;
                     this.open_artifact_path(path, false, window, cx);
                 }
                 FileTreeEvent::Close => {
                     if this.right_dock == RightDockMode::Files {
-                        this.right_dock = RightDockMode::Closed;
-                        cx.notify();
+                        this.close_right_dock(cx);
                     }
                 }
             },
@@ -439,7 +478,9 @@ impl BeepWorkspace {
             machine_id: initial_machine,
             session_id: initial_session,
             project_id: initial_project,
-            right_dock: RightDockMode::Closed,
+            right_dock: RightDockMode::Files,
+            right_dock_dismissed: false,
+            preview_origin: RightDockMode::Files,
             file_tree,
             device_pane,
             terminal,
@@ -498,6 +539,9 @@ impl BeepWorkspace {
                     cx,
                 );
             });
+        }
+        if matches!(screen, MainScreen::Session | MainScreen::Timeline) {
+            self.ensure_default_files_dock(cx);
         }
         self.screen = screen;
         cx.notify();
@@ -752,10 +796,15 @@ impl BeepWorkspace {
         if let Some(cwd) = session_cwd.filter(|p| p.exists()) {
             self.terminal
                 .update(cx, |term, _| term.set_cwd(Some(cwd.clone())));
+            if !self.right_dock_dismissed && self.right_dock == RightDockMode::Closed {
+                self.switch_right_dock(RightDockMode::Files, cx);
+            }
             if self.right_dock == RightDockMode::Files {
                 self.file_tree
                     .update(cx, |pane, cx| pane.open_root(cwd, cx));
             }
+        } else {
+            self.ensure_default_files_dock(cx);
         }
         self.custom_diff = None;
 
@@ -791,11 +840,16 @@ impl BeepWorkspace {
         {
             self.terminal
                 .update(cx, |term, _| term.set_cwd(Some(dir.clone())));
+            if !self.right_dock_dismissed && self.right_dock == RightDockMode::Closed {
+                self.switch_right_dock(RightDockMode::Files, cx);
+            }
             if self.right_dock == RightDockMode::Files {
                 let root = dir.clone();
                 self.file_tree
                     .update(cx, |pane, cx| pane.open_root(root, cx));
             }
+        } else {
+            self.ensure_default_files_dock(cx);
         }
         self.composer.update(cx, |composer, cx| {
             composer.set_target(
@@ -834,6 +888,7 @@ impl BeepWorkspace {
 
         self.screen = MainScreen::Session;
         self.new_session_mode = false;
+        self.ensure_default_files_dock(cx);
         self.sync_selection_from_controller(cx);
         self.chat_scroll.scroll_to_bottom();
         cx.notify();
@@ -855,26 +910,37 @@ impl BeepWorkspace {
         cx.notify();
     }
 
-    /// Toggles the right Diff pane, dropping any open child webview first.
-    pub fn toggle_diff(&mut self, cx: &mut Context<Self>) {
-        self.custom_diff = None;
-        if self.right_dock == RightDockMode::Diff {
-            self.switch_right_dock(RightDockMode::Closed, cx);
-        } else {
-            self.switch_right_dock(RightDockMode::Diff, cx);
-            self.refresh_active_diff();
+    fn ensure_default_files_dock(&mut self, cx: &mut Context<Self>) {
+        if self.right_dock_dismissed {
+            return;
         }
+        if self.right_dock == RightDockMode::Closed {
+            let root = self.active_workspace_root();
+            self.switch_right_dock(RightDockMode::Files, cx);
+            self.file_tree
+                .update(cx, |pane, cx| pane.open_root(root, cx));
+        } else if self.right_dock == RightDockMode::Files && !self.file_tree.read(cx).is_open() {
+            let root = self.active_workspace_root();
+            self.file_tree
+                .update(cx, |pane, cx| pane.open_root(root, cx));
+        }
+    }
+
+    /// Explicitly closes the Right Dock until the user reopens a dock tab.
+    pub fn close_right_dock(&mut self, cx: &mut Context<Self>) {
+        self.right_dock_dismissed = true;
+        self.switch_right_dock(RightDockMode::Closed, cx);
         cx.notify();
     }
 
-    /// Toggles the project file explorer (`FileTreePane`) in the right dock.
-    pub fn toggle_files(&mut self, cx: &mut Context<Self>) {
-        if self.right_dock == RightDockMode::Files {
-            self.switch_right_dock(RightDockMode::Closed, cx);
-            cx.notify();
-            return;
-        }
+    /// Reopens the Right Dock to the `Files` tab from the session header button.
+    pub fn reopen_right_dock(&mut self, cx: &mut Context<Self>) {
+        self.open_files_dock(cx);
+    }
 
+    /// Activates the `Files` tab in the Right Dock (without closing if already on `Files`).
+    pub fn open_files_dock(&mut self, cx: &mut Context<Self>) {
+        self.right_dock_dismissed = false;
         let root = self.active_workspace_root();
         self.switch_right_dock(RightDockMode::Files, cx);
         self.file_tree
@@ -882,14 +948,74 @@ impl BeepWorkspace {
         cx.notify();
     }
 
+    /// Activates the `Changes` (`Diff`) tab in the Right Dock.
+    pub fn open_diff_dock(&mut self, cx: &mut Context<Self>) {
+        self.right_dock_dismissed = false;
+        self.custom_diff = None;
+        self.switch_right_dock(RightDockMode::Diff, cx);
+        self.refresh_active_diff();
+        cx.notify();
+    }
+
+    /// Activates the `Artifacts` tab in the Right Dock.
+    pub fn open_artifacts_dock(&mut self, cx: &mut Context<Self>) {
+        self.right_dock_dismissed = false;
+        self.switch_right_dock(RightDockMode::Artifacts, cx);
+        cx.notify();
+    }
+
+    /// Activates the `Subagents` tab in the Right Dock.
+    pub fn open_subagents_dock(&mut self, cx: &mut Context<Self>) {
+        self.right_dock_dismissed = false;
+        self.switch_right_dock(RightDockMode::Subagents, cx);
+        cx.notify();
+    }
+
+    /// Toggles the `Artifacts` tab (`Cmd+4`) in the Right Dock.
+    pub fn toggle_artifacts(&mut self, cx: &mut Context<Self>) {
+        if self.right_dock == RightDockMode::Artifacts {
+            self.close_right_dock(cx);
+        } else {
+            self.open_artifacts_dock(cx);
+        }
+    }
+
+    /// Toggles the `Subagents` tab in the Right Dock.
+    pub fn toggle_subagents(&mut self, cx: &mut Context<Self>) {
+        if self.right_dock == RightDockMode::Subagents {
+            self.close_right_dock(cx);
+        } else {
+            self.open_subagents_dock(cx);
+        }
+    }
+
+    /// Toggles the right Diff pane, dropping any open child webview first.
+    pub fn toggle_diff(&mut self, cx: &mut Context<Self>) {
+        self.custom_diff = None;
+        if self.right_dock == RightDockMode::Diff {
+            self.close_right_dock(cx);
+        } else {
+            self.open_diff_dock(cx);
+        }
+    }
+
+    /// Toggles the project file explorer (`FileTreePane`) in the right dock.
+    pub fn toggle_files(&mut self, cx: &mut Context<Self>) {
+        if self.right_dock == RightDockMode::Files {
+            self.close_right_dock(cx);
+            return;
+        }
+        self.open_files_dock(cx);
+    }
+
     /// Toggles the mobile simulator and emulator mirror (`DeviceMirrorPane`) in the right dock.
     pub fn toggle_devices(&mut self, cx: &mut Context<Self>) {
         if self.right_dock == RightDockMode::Devices {
-            self.switch_right_dock(RightDockMode::Closed, cx);
-            cx.notify();
+            self.close_right_dock(cx);
             return;
         }
 
+        self.right_dock_dismissed = false;
         let items: Vec<DevicePaneItem> = self
             .controller
             .devices()
@@ -944,12 +1070,12 @@ impl BeepWorkspace {
         }
 
         if self.right_dock == RightDockMode::Terminal {
-            self.switch_right_dock(RightDockMode::Closed, cx);
+            self.close_right_dock(cx);
             self.focus_handle.focus(window, cx);
-            cx.notify();
             return;
         }
 
+        self.right_dock_dismissed = false;
         let cwd = self.active_session_cwd();
         self.switch_right_dock(RightDockMode::Terminal, cx);
         self.terminal.update(cx, |term, cx| {
@@ -1054,6 +1180,7 @@ impl BeepWorkspace {
             candidate.to_path_buf()
         };
 
+        self.preview_origin = RightDockMode::Artifacts;
         self.open_artifact_path(&resolved, true, window, cx);
     }
 
@@ -1067,6 +1194,7 @@ impl BeepWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.right_dock_dismissed = false;
         let title = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -1271,7 +1399,11 @@ impl BeepWorkspace {
             RightDockMode::FilePreview => {
                 self.file_preview = None;
             }
-            RightDockMode::Closed | RightDockMode::Diff | RightDockMode::Terminal => {}
+            RightDockMode::Closed
+            | RightDockMode::Diff
+            | RightDockMode::Artifacts
+            | RightDockMode::Subagents
+            | RightDockMode::Terminal => {}
         }
     }
 
@@ -1380,6 +1512,12 @@ impl BeepWorkspace {
         }
     }
 
+    fn ensure_dock_host_screen(&mut self) {
+        if !matches!(self.screen, MainScreen::Session | MainScreen::Timeline) {
+            self.screen = MainScreen::Session;
+        }
+    }
+
     fn handle_root_key_capture(
         &mut self,
         event: &KeyDownEvent,
@@ -1398,6 +1536,28 @@ impl BeepWorkspace {
                 window.prevent_default();
                 cx.stop_propagation();
                 self.navigate(MainScreen::Settings, cx);
+            } else if ks.key == "2" {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.ensure_dock_host_screen();
+                self.toggle_files(cx);
+            } else if ks.key == "3" {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.ensure_dock_host_screen();
+                self.toggle_diff(cx);
+            } else if ks.key == "4" {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.ensure_dock_host_screen();
+                self.toggle_artifacts(cx);
+            } else if ks.key.eq_ignore_ascii_case("j") {
+                window.prevent_default();
+                cx.stop_propagation();
+                if self.screen != MainScreen::Terminals {
+                    self.ensure_dock_host_screen();
+                }
+                self.toggle_terminal(window, cx);
             }
         }
     }
@@ -1581,6 +1741,13 @@ impl Render for BeepWorkspace {
         let terminals = self.controller.terminals();
         let open_session = self.controller.open_session();
         let open_diff = self.controller.open_diff();
+
+        let (draft_machine_id, draft_agent_owned, _) =
+            self.composer.read(cx).new_session_defaults();
+        let draft_machine_name = machines
+            .iter()
+            .find(|m| m.id == draft_machine_id)
+            .map(|m| m.name.as_str());
 
         self.settings.active_section = self.settings_section;
         self.settings.machines_count = machines.len();
@@ -1820,7 +1987,10 @@ impl Render for BeepWorkspace {
                         let split_chat = render_chat_pane(ChatPaneProps {
                             detail: open_session.as_ref(),
                             draft_project_name,
+                            draft_machine_name,
+                            draft_agent: Some(draft_agent_owned.as_str()),
                             new_session_mode: false,
+                            dock_open: self.right_dock != RightDockMode::Closed,
                             diff_open: self.right_dock == RightDockMode::Diff,
                             files_open: self.right_dock == RightDockMode::Files,
                             devices_open: self.right_dock == RightDockMode::Devices,
@@ -1836,7 +2006,7 @@ impl Render for BeepWorkspace {
                         });
 
                         let dock_width = if split_mode == TimelineSplit::SplitRight {
-                            360.0
+                            380.0
                         } else {
                             RIGHT_DOCK_WIDTH_PX
                         };
@@ -1850,6 +2020,8 @@ impl Render for BeepWorkspace {
                             .child(split_chat);
 
                         if let Some(dock_el) = self.render_active_right_dock(
+                            open_session.as_ref(),
+                            &sessions,
                             open_diff.as_ref(),
                             dock_width,
                             &palette,
@@ -1981,111 +2153,26 @@ impl Render for BeepWorkspace {
                     })),
                 })
             }
-            MainScreen::Session => {
-                let chat_handlers = ChatPaneHandlers {
-                    on_toggle_diff: Rc::new({
-                        let workspace = workspace.clone();
-                        move |_, cx| {
-                            let _ = workspace.update(cx, |this, cx| this.toggle_diff(cx));
-                        }
-                    }),
-                    on_toggle_files: Rc::new({
-                        let workspace = workspace.clone();
-                        move |_, cx| {
-                            let _ = workspace.update(cx, |this, cx| this.toggle_files(cx));
-                        }
-                    }),
-                    on_toggle_devices: Rc::new({
-                        let workspace = workspace.clone();
-                        move |_, cx| {
-                            let _ = workspace.update(cx, |this, cx| this.toggle_devices(cx));
-                        }
-                    }),
-                    on_toggle_terminal: Rc::new({
-                        let workspace = workspace.clone();
-                        move |window, cx| {
-                            let _ =
-                                workspace.update(cx, |this, cx| this.toggle_terminal(window, cx));
-                        }
-                    }),
-                    on_toggle_preview: Rc::new({
-                        let workspace = workspace.clone();
-                        move |window, cx| {
-                            let _ =
-                                workspace.update(cx, |this, cx| this.toggle_preview(window, cx));
-                        }
-                    }),
-                    on_toggle_todos: Rc::new({
-                        let workspace = workspace.clone();
-                        move |_, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.todos_expanded = !this.todos_expanded;
-                                cx.notify();
-                            });
-                        }
-                    }),
-                    on_show_all_entries: Rc::new({
-                        let workspace = workspace.clone();
-                        move |_, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.show_all_entries = true;
-                                cx.notify();
-                            });
-                        }
-                    }),
-                    on_dismiss_error: Rc::new({
-                        let workspace = workspace.clone();
-                        move |_, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.last_error = None;
-                                cx.notify();
-                            });
-                        }
-                    }),
-                    on_answer_question: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |question_id, option_id, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.answer_active_question(question_id, option_id, cx);
-                            });
-                        }
-                    })),
-                    on_openui_action: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |action, _, cx| {
-                            let _ = workspace
-                                .update(cx, |this, cx| this.handle_openui_action(action, cx));
-                        }
-                    })),
-                    on_link_click: Some(Arc::new({
-                        let workspace = workspace.clone();
-                        move |url: &str, window, cx| {
-                            let target = url.to_owned();
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.open_markdown_link(&target, window, cx);
-                            });
-                        }
-                    })),
-                };
-
-                render_chat_pane(ChatPaneProps {
-                    detail: open_session.as_ref(),
-                    draft_project_name,
-                    new_session_mode: self.new_session_mode,
-                    diff_open: self.right_dock == RightDockMode::Diff,
-                    files_open: self.right_dock == RightDockMode::Files,
-                    devices_open: self.right_dock == RightDockMode::Devices,
-                    terminal_open: self.right_dock == RightDockMode::Terminal,
-                    preview_open: self.right_dock.is_preview(),
-                    todos_expanded: self.todos_expanded,
-                    show_all_entries: self.show_all_entries,
-                    last_error: self.last_error.as_deref(),
-                    scroll_handle: &self.chat_scroll,
-                    composer_element: self.composer.clone().into_any_element(),
-                    palette: &palette,
-                    handlers: chat_handlers,
-                })
-            }
+            MainScreen::Session => render_chat_pane(ChatPaneProps {
+                detail: open_session.as_ref(),
+                draft_project_name,
+                draft_machine_name,
+                draft_agent: Some(draft_agent_owned.as_str()),
+                new_session_mode: self.new_session_mode,
+                dock_open: self.right_dock != RightDockMode::Closed,
+                diff_open: self.right_dock == RightDockMode::Diff,
+                files_open: self.right_dock == RightDockMode::Files,
+                devices_open: self.right_dock == RightDockMode::Devices,
+                terminal_open: self.right_dock == RightDockMode::Terminal,
+                preview_open: self.right_dock.is_preview(),
+                todos_expanded: self.todos_expanded,
+                show_all_entries: self.show_all_entries,
+                last_error: self.last_error.as_deref(),
+                scroll_handle: &self.chat_scroll,
+                composer_element: self.composer.clone().into_any_element(),
+                palette: &palette,
+                handlers: Self::build_chat_handlers(&workspace),
+            }),
             MainScreen::Machines => render_machines_view(MachinesViewProps {
                 machines: &machines,
                 banner: Some(&banner),
@@ -2239,9 +2326,15 @@ impl Render for BeepWorkspace {
             panes = panes.child(sidebar).child(center_pane);
         }
 
-        if self.screen != MainScreen::Timeline
-            && let Some(dock_el) =
-                self.render_active_right_dock(open_diff.as_ref(), RIGHT_DOCK_WIDTH_PX, &palette, cx)
+        if self.screen == MainScreen::Session
+            && let Some(dock_el) = self.render_active_right_dock(
+                open_session.as_ref(),
+                &sessions,
+                open_diff.as_ref(),
+                RIGHT_DOCK_WIDTH_PX,
+                &palette,
+                cx,
+            )
         {
             panes = panes.child(dock_el);
         }
@@ -2294,6 +2387,9 @@ impl BeepWorkspace {
         if let Some(cwd) = session_cwd.filter(|p| p.exists()) {
             self.terminal
                 .update(cx, |term, _| term.set_cwd(Some(cwd.clone())));
+            if !self.right_dock_dismissed && self.right_dock == RightDockMode::Closed {
+                self.switch_right_dock(RightDockMode::Files, cx);
+            }
             if self.right_dock == RightDockMode::Files {
                 self.file_tree
                     .update(cx, |pane, cx| pane.open_root(cwd.clone(), cx));
@@ -2301,6 +2397,8 @@ impl BeepWorkspace {
             if self.right_dock == RightDockMode::Diff {
                 self.controller.refresh_diff(cwd);
             }
+        } else {
+            self.ensure_default_files_dock(cx);
         }
         self.custom_diff = None;
 
@@ -2381,6 +2479,12 @@ impl BeepWorkspace {
 
     fn build_chat_handlers(workspace: &gpui_kit::WeakEntity<Self>) -> ChatPaneHandlers {
         ChatPaneHandlers {
+            on_reopen_dock: Rc::new({
+                let workspace = workspace.clone();
+                move |_, cx| {
+                    let _ = workspace.update(cx, |this, cx| this.reopen_right_dock(cx));
+                }
+            }),
             on_toggle_diff: Rc::new({
                 let workspace = workspace.clone();
                 move |_, cx| {
@@ -2466,93 +2570,607 @@ impl BeepWorkspace {
 
     fn render_active_right_dock(
         &self,
+        open_session: Option<&SessionDetail>,
+        sessions: &[SessionRow],
         open_diff: Option<&WorktreeDiff>,
         width_px: f32,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        match self.right_dock {
-            RightDockMode::Closed => None,
-            RightDockMode::Terminal if self.screen == MainScreen::Terminals => None,
-            RightDockMode::Diff => {
-                let shown_diff = self.custom_diff.as_ref().or(open_diff);
-                Some(
-                    div()
-                        .w(px(width_px))
-                        .flex_shrink_0()
-                        .h_full()
-                        .child(render_diff_pane(shown_diff, palette))
-                        .into_any_element(),
-                )
+        if self.right_dock == RightDockMode::Closed {
+            return None;
+        }
+        if self.right_dock == RightDockMode::Terminal && self.screen == MainScreen::Terminals {
+            return None;
+        }
+
+        let active_detail = (!self.new_session_mode).then_some(open_session).flatten();
+        let shown_diff = self.custom_diff.as_ref().or(open_diff);
+        let base_cwd = self.active_session_cwd();
+        let artifacts = extract_session_artifacts(active_detail, base_cwd.as_deref());
+
+        let active_session_id = active_detail.map(|d| d.row.id.as_str());
+        let subagents: Vec<&SessionRow> = match active_session_id {
+            Some(parent_id) => sessions
+                .iter()
+                .filter(|row| row.parent_id.as_deref() == Some(parent_id))
+                .collect(),
+            None => Vec::new(),
+        };
+
+        let changes_count = shown_diff
+            .map(|d| d.files.len())
+            .filter(|&n| n > 0)
+            .or_else(|| active_detail.map(|d| d.row.changed_files))
+            .unwrap_or(0);
+
+        let inferred_branch = active_detail
+            .and_then(|d| infer_worktree_branch(d.row.cwd.as_deref()))
+            .or_else(|| infer_worktree_branch(base_cwd.as_deref()));
+        let branch_label = active_detail
+            .and_then(|d| d.row.branch.as_deref())
+            .filter(|b| !b.is_empty())
+            .or_else(|| {
+                shown_diff
+                    .and_then(|d| d.branch.as_deref())
+                    .filter(|b| !b.is_empty())
+            })
+            .or(inferred_branch.as_deref());
+
+        let tab_bar = self.render_right_dock_tab_bar(
+            changes_count,
+            artifacts.len(),
+            subagents.len(),
+            branch_label,
+            palette,
+            cx,
+        );
+
+        let body = match self.right_dock {
+            RightDockMode::Closed => return None,
+            RightDockMode::Files => self.file_tree.clone().into_any_element(),
+            RightDockMode::Diff => render_diff_pane(shown_diff, palette),
+            RightDockMode::Artifacts => self.render_artifacts_dock_body(&artifacts, palette, cx),
+            RightDockMode::Subagents => {
+                self.render_subagents_dock_body(active_detail, sessions, &subagents, palette, cx)
             }
-            RightDockMode::Files => Some(
+            RightDockMode::Devices => self.device_pane.clone().into_any_element(),
+            RightDockMode::Terminal => self.terminal.clone().into_any_element(),
+            RightDockMode::HtmlPreview => self.preview.clone().into_any_element(),
+            RightDockMode::PdfPreview => self.pdf_preview.clone().into_any_element(),
+            RightDockMode::Model3dPreview => self.model_3d_preview.clone().into_any_element(),
+            RightDockMode::SvgPreview => self.svg_preview.clone().into_any_element(),
+            RightDockMode::FilePreview => self.render_local_file_preview(palette, cx),
+        };
+
+        Some(
+            div()
+                .w(px(width_px))
+                .flex_shrink_0()
+                .h_full()
+                .bg(palette.sheet)
+                .border_l_1()
+                .border_color(palette.border)
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(tab_bar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(body),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_right_dock_tab_bar(
+        &self,
+        changes_count: usize,
+        artifacts_count: usize,
+        subagents_count: usize,
+        branch_label: Option<&str>,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let bar_bg = if palette.dark {
+            Hsla::from(rgb(0x111214))
+        } else {
+            palette.frame
+        };
+
+        let files_active = self.right_dock == RightDockMode::Files
+            || (self.right_dock.is_preview() && self.preview_origin == RightDockMode::Files);
+        let changes_active = self.right_dock == RightDockMode::Diff;
+        let artifacts_active = self.right_dock == RightDockMode::Artifacts
+            || (self.right_dock.is_preview() && self.preview_origin == RightDockMode::Artifacts);
+        let subagents_active = self.right_dock == RightDockMode::Subagents;
+        let terminal_active = self.right_dock == RightDockMode::Terminal;
+        let devices_active = self.right_dock == RightDockMode::Devices;
+
+        let files_tab = render_dock_tab_item(
+            "right-dock-tab-files",
+            "FILES",
+            None,
+            Some("⌘2"),
+            files_active,
+            &palette,
+            cx.listener(|this, _, _, cx| this.open_files_dock(cx)),
+        );
+
+        let changes_tab = render_dock_tab_item(
+            "right-dock-tab-changes",
+            "± CHANGES",
+            (changes_count > 0).then_some(changes_count),
+            Some("⌘3"),
+            changes_active,
+            &palette,
+            cx.listener(|this, _, _, cx| this.open_diff_dock(cx)),
+        );
+
+        let artifacts_tab = render_dock_tab_item(
+            "right-dock-tab-artifacts",
+            "ARTIFACTS",
+            (artifacts_count > 0).then_some(artifacts_count),
+            Some("⌘4"),
+            artifacts_active,
+            &palette,
+            cx.listener(|this, _, _, cx| this.open_artifacts_dock(cx)),
+        );
+
+        let subagents_tab = render_dock_tab_item(
+            "right-dock-tab-subagents",
+            "SUBAGENTS",
+            (subagents_count > 0).then_some(subagents_count),
+            None,
+            subagents_active,
+            &palette,
+            cx.listener(|this, _, _, cx| this.open_subagents_dock(cx)),
+        );
+
+        let left_tabs = div()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(px(1.0))
+            .child(files_tab)
+            .child(changes_tab)
+            .child(artifacts_tab)
+            .child(subagents_tab);
+
+        let mut right_actions = div().flex().items_center().gap(px(3.0)).flex_shrink_0();
+
+        if let Some(branch) = branch_label {
+            right_actions = right_actions.child(
                 div()
-                    .w(px(width_px))
+                    .id("right-dock-branch-chip")
+                    .h(px(22.0))
+                    .px(px(5.0))
+                    .rounded(px(RADIUS_XS))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
+                    .flex()
+                    .items_center()
+                    .on_click(cx.listener(|this, _, _, cx| this.open_diff_dock(cx)))
+                    .child(
+                        div()
+                            .max_w(px(82.0))
+                            .truncate()
+                            .font_family(mono_font())
+                            .text_size(px(10.5))
+                            .text_color(palette.muted)
+                            .child(SharedString::from(format!("{branch} ⌄"))),
+                    ),
+            );
+        }
+
+        let mut term_btn = div()
+            .id("right-dock-terminal-btn")
+            .h(px(22.0))
+            .px(px(6.0))
+            .rounded(px(RADIUS_XS))
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
+            .flex()
+            .items_center()
+            .font_family(mono_font())
+            .text_size(px(10.5))
+            .text_color(if terminal_active {
+                palette.fg
+            } else {
+                palette.muted
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))
+            .child("+ Terminal");
+        if terminal_active {
+            term_btn = term_btn.bg(palette.active_pill);
+        }
+        right_actions = right_actions.child(term_btn);
+
+        let mut devices_btn = div()
+            .id("right-dock-devices-btn")
+            .w(px(22.0))
+            .h(px(22.0))
+            .rounded(px(RADIUS_XS))
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx)))
+            .child(
+                svg()
+                    .data(SVG_DEVICE_PHONE)
+                    .size(px(12.5))
                     .flex_shrink_0()
-                    .h_full()
-                    .child(self.file_tree.clone())
-                    .into_any_element(),
-            ),
-            RightDockMode::Devices => Some(
+                    .text_color(if devices_active {
+                        palette.accent
+                    } else {
+                        palette.muted
+                    }),
+            );
+        if devices_active {
+            devices_btn = devices_btn.bg(palette.active_pill);
+        }
+        right_actions = right_actions.child(devices_btn);
+
+        let close_btn = div()
+            .id("right-dock-close-btn")
+            .w(px(22.0))
+            .h(px(22.0))
+            .rounded(px(RADIUS_XS))
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(sans_font())
+            .text_size(px(11.0))
+            .text_color(palette.muted)
+            .on_click(cx.listener(|this, _, _, cx| this.close_right_dock(cx)))
+            .child("✕");
+        right_actions = right_actions.child(close_btn);
+
+        div()
+            .h(px(RIGHT_DOCK_TAB_BAR_HEIGHT_PX))
+            .flex_shrink_0()
+            .w_full()
+            .px(px(6.0))
+            .bg(bar_bg)
+            .border_b_1()
+            .border_color(palette.border)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(4.0))
+            .child(left_tabs)
+            .child(right_actions)
+            .into_any_element()
+    }
+
+    fn render_artifacts_dock_body(
+        &self,
+        artifacts: &[SessionArtifactItem],
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+
+        if artifacts.is_empty() {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.0))
+                .child(
+                    div()
+                        .max_w(px(320.0))
+                        .font_family(sans_font())
+                        .text_size(px(12.5))
+                        .line_height(px(18.5))
+                        .text_color(palette.muted)
+                        .child(
+                            "Pages, diagrams, PDFs, 3D models, and images linked in the session transcript appear here. Repo files are in Files.",
+                        ),
+                )
+                .into_any_element();
+        }
+
+        let mut list = div().w_full().p(px(8.0)).flex().flex_col().gap(px(4.0));
+
+        for (idx, item) in artifacts.iter().enumerate() {
+            let row_id = ElementId::Name(SharedString::from(format!("dock-artifact-row-{idx}")));
+            let badge_text = match item.kind {
+                ArtifactKind::Pdf => "PDF",
+                ArtifactKind::Model3d => "3D",
+                ArtifactKind::Svg => "SVG",
+                ArtifactKind::Html => "HTML",
+                ArtifactKind::Image => "IMG",
+                ArtifactKind::Diff => "DIFF",
+                ArtifactKind::CodeText => "FILE",
+            };
+
+            let meta_text = match item.timestamp_label.as_deref() {
+                Some(ts) if !ts.is_empty() => format!("Turn {} · {ts}", item.turn_number),
+                _ => format!("Turn {}", item.turn_number),
+            };
+
+            let resolved = item.resolved_path.clone();
+            list = list.child(
                 div()
-                    .w(px(width_px))
-                    .flex_shrink_0()
-                    .h_full()
-                    .child(self.device_pane.clone())
-                    .into_any_element(),
-            ),
-            RightDockMode::Terminal => Some(
-                div()
-                    .w(px(width_px))
-                    .flex_shrink_0()
-                    .h_full()
-                    .border_l_1()
+                    .id(row_id)
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(palette.elevated)
+                    .border_1()
                     .border_color(palette.border)
-                    .child(self.terminal.clone())
-                    .into_any_element(),
-            ),
-            RightDockMode::HtmlPreview => Some(
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.preview_origin = RightDockMode::Artifacts;
+                        this.open_artifact_path(&resolved, true, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(5.0))
+                            .py(px(2.0))
+                            .rounded(px(RADIUS_XS))
+                            .bg(palette.active_pill)
+                            .border_1()
+                            .border_color(palette.border_strong)
+                            .font_family(mono_font())
+                            .text_size(px(10.0))
+                            .text_color(palette.accent)
+                            .child(badge_text),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(sans_font())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(px(12.5))
+                                    .text_color(palette.fg)
+                                    .child(SharedString::from(item.display_name.clone())),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(mono_font())
+                                    .text_size(px(11.0))
+                                    .text_color(palette.muted)
+                                    .child(SharedString::from(item.display_rel.clone())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(mono_font())
+                            .text_size(px(10.5))
+                            .text_color(palette.dim)
+                            .child(SharedString::from(meta_text)),
+                    ),
+            );
+        }
+
+        div()
+            .id("right-dock-artifacts-scroll")
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_subagents_dock_body(
+        &self,
+        active_detail: Option<&SessionDetail>,
+        all_sessions: &[SessionRow],
+        subagents: &[&SessionRow],
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+
+        let parent_row = active_detail
+            .and_then(|d| d.row.parent_id.as_deref())
+            .and_then(|pid| all_sessions.iter().find(|r| r.id == pid));
+
+        if subagents.is_empty() && parent_row.is_none() {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.0))
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .text_size(px(12.5))
+                        .text_color(palette.muted)
+                        .child("Subagents spawned by this session appear here."),
+                )
+                .into_any_element();
+        }
+
+        let mut list = div().w_full().p(px(8.0)).flex().flex_col().gap(px(5.0));
+
+        if let Some(parent) = parent_row {
+            let p_machine = parent.machine_id.clone();
+            let p_id = parent.id.clone();
+            list = list.child(
                 div()
-                    .w(px(width_px))
-                    .flex_shrink_0()
-                    .h_full()
-                    .child(self.preview.clone())
-                    .into_any_element(),
-            ),
-            RightDockMode::PdfPreview => Some(
+                    .id("dock-subagent-parent-link")
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(palette.elevated)
+                    .border_1()
+                    .border_color(palette.border)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.activate_session_preserving_screen(
+                            p_machine.clone(),
+                            p_id.clone(),
+                            cx,
+                        );
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(sans_font())
+                            .text_size(px(12.0))
+                            .text_color(palette.fg)
+                            .child(SharedString::from(format!("Parent: {}", parent.title))),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(mono_font())
+                            .text_size(px(10.5))
+                            .text_color(palette.accent)
+                            .child("Open"),
+                    ),
+            );
+        }
+
+        for (idx, sub) in subagents.iter().enumerate() {
+            let row_id = ElementId::Name(SharedString::from(format!(
+                "dock-subagent-row-{idx}-{}",
+                sub.id
+            )));
+            let subtitle = sub
+                .doing
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    sub.last_message_preview
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("@ {}", sub.machine_name));
+
+            let sub_machine = sub.machine_id.clone();
+            let sub_id = sub.id.clone();
+
+            list = list.child(
                 div()
-                    .w(px(width_px))
-                    .flex_shrink_0()
-                    .h_full()
-                    .child(self.pdf_preview.clone())
-                    .into_any_element(),
-            ),
-            RightDockMode::Model3dPreview => Some(
-                div()
-                    .w(px(width_px))
-                    .flex_shrink_0()
-                    .h_full()
-                    .child(self.model_3d_preview.clone())
-                    .into_any_element(),
-            ),
-            RightDockMode::SvgPreview => Some(
-                div()
-                    .w(px(width_px))
-                    .flex_shrink_0()
-                    .h_full()
-                    .child(self.svg_preview.clone())
-                    .into_any_element(),
-            ),
-            RightDockMode::FilePreview => Some(
-                div()
-                    .w(px(width_px))
-                    .flex_shrink_0()
-                    .h_full()
-                    .child(self.render_local_file_preview(palette, cx))
-                    .into_any_element(),
-            ),
+                    .id(row_id)
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(palette.elevated)
+                    .border_1()
+                    .border_color(palette.border)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.activate_session_preserving_screen(
+                            sub_machine.clone(),
+                            sub_id.clone(),
+                            cx,
+                        );
+                    }))
+                    .child(icons::render_harness_icon_sized(&sub.agent, 15.0, &palette))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(sans_font())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(px(12.5))
+                                    .text_color(palette.fg)
+                                    .child(SharedString::from(sub.title.clone())),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(sans_font())
+                                    .text_size(px(11.0))
+                                    .text_color(palette.muted)
+                                    .child(SharedString::from(subtitle)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(render_status_indicator(sub.status, &palette))
+                            .child(
+                                div()
+                                    .font_family(mono_font())
+                                    .text_size(px(10.5))
+                                    .text_color(palette.dim)
+                                    .child(SharedString::from(sub.updated_label.clone())),
+                            ),
+                    ),
+            );
+        }
+
+        div()
+            .id("right-dock-subagents-scroll")
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(list)
+            .into_any_element()
+    }
+
+    fn activate_session_preserving_screen(
+        &mut self,
+        machine_id: String,
+        session_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.screen == MainScreen::Timeline {
+            self.select_timeline_session(machine_id, session_id, None, None, cx);
+        } else {
+            self.select_session(machine_id, session_id, cx);
         }
     }
+
     fn render_local_file_preview(
         &self,
         palette: &BeepPalette,
@@ -2566,35 +3184,37 @@ impl BeepWorkspace {
             None => "Preview".to_owned(),
         };
 
+        let back_label = if self.preview_origin == RightDockMode::Artifacts {
+            "Back to Artifacts"
+        } else {
+            "Back to Files"
+        };
+
         let controls = div()
             .flex()
             .items_center()
             .gap(px(4.0))
             .flex_shrink_0()
             .child(
-                Button::new("local-file-preview-files")
+                Button::new("local-file-preview-back")
                     .ghost()
                     .xsmall()
-                    .label("Files")
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_files(cx))),
-            )
-            .child(
-                Button::new("local-file-preview-close")
-                    .ghost()
-                    .xsmall()
-                    .label("Close")
+                    .label(back_label)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.switch_right_dock(RightDockMode::Closed, cx);
-                        cx.notify();
+                        if this.preview_origin == RightDockMode::Artifacts {
+                            this.open_artifacts_dock(cx);
+                        } else {
+                            this.open_files_dock(cx);
+                        }
                     })),
             );
 
         let toolbar = div()
-            .h(px(36.0))
+            .h(px(30.0))
             .flex_shrink_0()
             .w_full()
-            .px(px(12.0))
-            .bg(palette.frame)
+            .px(px(10.0))
+            .bg(palette.sheet)
             .border_b_1()
             .border_color(palette.border)
             .flex()
@@ -2606,7 +3226,7 @@ impl BeepWorkspace {
                     .min_w_0()
                     .truncate()
                     .font_family(mono_font())
-                    .text_size(px(12.0))
+                    .text_size(px(11.5))
                     .text_color(palette.fg)
                     .child(SharedString::from(title)),
             )
@@ -2741,12 +3361,123 @@ impl BeepWorkspace {
             .size_full()
             .min_w_0()
             .bg(palette.sheet)
-            .border_l_1()
-            .border_color(palette.border)
             .child(toolbar)
             .child(body)
             .into_any_element()
     }
+}
+
+fn render_dock_tab_item(
+    id: &'static str,
+    label: &'static str,
+    count: Option<usize>,
+    shortcut: Option<&'static str>,
+    active: bool,
+    palette: &BeepPalette,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let palette = *palette;
+
+    let mut item = div()
+        .id(id)
+        .h_full()
+        .px(px(5.0))
+        .cursor_pointer()
+        .border_b_2()
+        .border_color(if active {
+            palette.accent
+        } else {
+            Hsla::from(rgb(0x000000)).opacity(0.0)
+        })
+        .hover(move |s| s.text_color(palette.fg))
+        .flex()
+        .items_center()
+        .gap(px(3.5))
+        .on_click(on_click)
+        .child(
+            div()
+                .font_family(mono_font())
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_size(px(10.5))
+                .text_color(if active { palette.fg } else { palette.muted })
+                .child(label),
+        );
+
+    if let Some(n) = count {
+        item = item.child(
+            div()
+                .font_family(mono_font())
+                .text_size(px(10.0))
+                .text_color(if active { palette.fg } else { palette.muted })
+                .child(SharedString::from(n.to_string())),
+        );
+    }
+
+    if let Some(key) = shortcut {
+        item = item.child(
+            div()
+                .font_family(mono_font())
+                .text_size(px(9.5))
+                .text_color(palette.dim)
+                .child(key),
+        );
+    }
+
+    item.into_any_element()
+}
+
+/// Extracts unique previewable artifacts linked across the active session's transcript entries.
+pub fn extract_session_artifacts(
+    detail: Option<&SessionDetail>,
+    base_cwd: Option<&Path>,
+) -> Vec<SessionArtifactItem> {
+    let Some(open) = detail else {
+        return Vec::new();
+    };
+
+    let mut items = Vec::new();
+    let mut seen_resolved = HashSet::new();
+
+    for (idx, entry) in open.entries.iter().enumerate() {
+        let turn_number = idx + 1;
+        for raw in extract_artifact_links(&entry.markdown) {
+            let resolved = if raw.is_absolute() {
+                raw.clone()
+            } else if let Some(base) = base_cwd {
+                base.join(&raw)
+            } else {
+                raw.clone()
+            };
+
+            if !seen_resolved.insert(resolved.clone()) {
+                continue;
+            }
+
+            let display_name = raw
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("artifact")
+                .to_owned();
+            let display_rel = raw.to_string_lossy().into_owned();
+            let kind = classify_artifact_path(&raw);
+
+            items.push(SessionArtifactItem {
+                raw_path: raw,
+                resolved_path: resolved,
+                display_name,
+                display_rel,
+                kind,
+                turn_number,
+                timestamp_label: entry.timestamp_label.clone(),
+            });
+        }
+    }
+
+    items
 }
 
 fn read_bounded_utf8(path: &Path, max_bytes: usize) -> std::io::Result<(String, bool)> {
@@ -2913,11 +3644,16 @@ fn render_macos_collapsed_sidebar_shell(
 mod tests {
     use std::collections::HashSet;
 
-    use beep_app::{ForgeNotice, ForgeNoticeKind, ProjectSummary, RowStatus, SessionRow};
+    use std::path::Path;
+
+    use beep_app::{
+        ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind, ProjectSummary, RowStatus,
+        SessionDetail, SessionRow, TranscriptLoad,
+    };
 
     use super::{
-        MainScreen, RightDockMode, compute_attention_count, populate_default_collapsed_groups,
-        strip_artifact_anchor,
+        MainScreen, RightDockMode, SVG_DEVICE_PHONE, compute_attention_count,
+        extract_session_artifacts, populate_default_collapsed_groups, strip_artifact_anchor,
     };
 
     #[test]
@@ -2934,10 +3670,71 @@ mod tests {
     fn navigation_and_dock_defaults_are_home_and_closed() {
         assert_eq!(MainScreen::default(), MainScreen::Home);
         assert_eq!(RightDockMode::default(), RightDockMode::Closed);
+        assert_eq!(RightDockMode::Changes, RightDockMode::Diff);
         assert!(!RightDockMode::Files.is_preview());
+        assert!(!RightDockMode::Artifacts.is_preview());
+        assert!(!RightDockMode::Subagents.is_preview());
         assert!(!RightDockMode::Devices.is_preview());
         assert!(RightDockMode::PdfPreview.is_preview());
         assert!(RightDockMode::FilePreview.is_preview());
+
+        let options = resvg::usvg::Options::default();
+        assert!(resvg::usvg::Tree::from_data(SVG_DEVICE_PHONE, &options).is_ok());
+    }
+
+    #[test]
+    fn extracts_unique_artifacts_from_session_transcript_entries() {
+        let detail = SessionDetail {
+            row: SessionRow {
+                id: "s-parent".into(),
+                machine_id: "m1".into(),
+                machine_name: "build-box".into(),
+                project_id: Some("p1".into()),
+                project_name: Some("acme/widget".into()),
+                parent_id: None,
+                title: "Generate report".into(),
+                agent: "claude".into(),
+                model: Some("claude-sonnet-4-6".into()),
+                status: RowStatus::Idle,
+                doing: None,
+                updated_label: "now".into(),
+                updated_ms: 100,
+                changed_files: 1,
+                cwd: None,
+                branch: Some("native-gpui".into()),
+                last_message_preview: None,
+                last_command: None,
+                is_running: false,
+            },
+            entries: vec![
+                ChatEntry {
+                    id: "e1".into(),
+                    kind: ChatEntryKind::User,
+                    markdown: "Render architecture diagram".into(),
+                    timestamp_label: Some("12:01".into()),
+                },
+                ChatEntry {
+                    id: "e2".into(),
+                    kind: ChatEntryKind::Assistant {
+                        agent: "claude".into(),
+                        model: None,
+                        tools: Vec::new(),
+                    },
+                    markdown: "Saved [diagram](artifacts/arch.svg) and `out/spec.pdf`.".into(),
+                    timestamp_label: Some("12:02".into()),
+                },
+            ],
+            todos: Vec::new(),
+            load: TranscriptLoad::Loaded,
+            can_reply: true,
+            pending_question: None,
+        };
+
+        let items = extract_session_artifacts(Some(&detail), Some(Path::new("/srv/project")));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].display_name, "arch.svg");
+        assert_eq!(items[0].turn_number, 2);
+        assert_eq!(items[1].display_name, "spec.pdf");
     }
 
     #[test]
