@@ -60,7 +60,11 @@ use crate::svg_view::{SvgPreviewPane, qr_render_image};
 use crate::terminal::{TerminalPane, TerminalPaneEvent};
 use crate::terminals_view::{TerminalsViewHandlers, TerminalsViewProps, render_terminals_view};
 use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_XS, apply_beep_theme, mono_font, sans_font};
-use crate::timeline_view::{TimelineViewHandlers, TimelineViewProps, render_timeline_view};
+use crate::timeline_view::{
+    TimelineKeyOutcome, TimelineLayoutInput, TimelineSplit, TimelineViewHandlers,
+    TimelineViewProps, TimelineViewState, build_timeline_layout, handle_timeline_key_down,
+    render_timeline_view,
+};
 use crate::viewer_3d::Viewer3dPane;
 use crate::webview::LazyHtmlPreview;
 
@@ -130,7 +134,7 @@ pub struct BeepWorkspace {
     project_tab: ProjectTab,
     selected_machine_id: Option<String>,
     selected_terminal_id: Option<String>,
-    timeline_machine_filter: Option<String>,
+    timeline_state: TimelineViewState,
     collapsed_groups: HashSet<String>,
     seen_project_groups: HashSet<String>,
     sidebar_collapsed: bool,
@@ -274,7 +278,9 @@ impl BeepWorkspace {
             &composer,
             |this, _composer, event: &ComposerEvent, cx| match event {
                 ComposerEvent::Submitted => {
-                    this.screen = MainScreen::Session;
+                    if this.screen != MainScreen::Timeline {
+                        this.screen = MainScreen::Session;
+                    }
                     this.new_session_mode = false;
                     this.sync_selection_from_controller(cx);
                     this.chat_scroll.scroll_to_bottom();
@@ -426,7 +432,7 @@ impl BeepWorkspace {
             project_tab: ProjectTab::Overview,
             selected_machine_id: None,
             selected_terminal_id: initial_terminal_id,
-            timeline_machine_filter: None,
+            timeline_state: TimelineViewState::new(cx),
             collapsed_groups,
             seen_project_groups,
             sidebar_collapsed: false,
@@ -478,6 +484,20 @@ impl BeepWorkspace {
             self.project_tab = ProjectTab::Overview;
         } else if screen == MainScreen::Terminals {
             self.prepare_terminals_screen(cx);
+        } else if screen == MainScreen::Timeline
+            && self.new_session_mode
+            && let Some(open) = self.controller.open_session()
+        {
+            self.new_session_mode = false;
+            self.composer.update(cx, |composer, cx| {
+                composer.set_target(
+                    ComposerTarget::Existing {
+                        machine_id: open.row.machine_id,
+                        session_id: open.row.id,
+                    },
+                    cx,
+                );
+            });
         }
         self.screen = screen;
         cx.notify();
@@ -1397,11 +1417,6 @@ impl BeepWorkspace {
                     home_needs_sync = true;
                     let machines = self.controller.machines();
                     self.settings.machines_count = machines.len();
-                    if let Some(ref target) = self.timeline_machine_filter
-                        && !machines.iter().any(|m| &m.id == target)
-                    {
-                        self.timeline_machine_filter = None;
-                    }
                 }
                 AppEvent::ProjectsChanged => {
                     catalog_changed = true;
@@ -1720,34 +1735,172 @@ impl Render for BeepWorkspace {
                 })
             }
             MainScreen::Timeline => {
-                let timeline_entries = self.controller.timeline();
-
-                render_timeline_view(TimelineViewProps {
-                    entries: &timeline_entries,
-                    machines: &machines,
-                    selected_machine_id: self.timeline_machine_filter.as_deref(),
+                let usage = self.controller.usage();
+                let timeline_pane = render_timeline_view(TimelineViewProps {
+                    sessions: &sessions,
+                    projects: &projects,
+                    open_session: open_session.as_ref(),
+                    usage: &usage,
+                    attention_count,
+                    filter: self.timeline_state.filter,
+                    density: self.timeline_state.density,
+                    split: self.timeline_state.split,
+                    selected_turn_key: self.timeline_state.selected_turn_key.as_deref(),
+                    window_anchor_ms: self.timeline_state.window_anchor_ms,
+                    v_scroll: &self.timeline_state.v_scroll,
+                    h_scroll: &self.timeline_state.h_scroll,
+                    focus_handle: Some(&self.timeline_state.focus_handle),
                     now_ms: None,
                     palette: &palette,
                     handlers: TimelineViewHandlers {
-                        on_select_machine: Rc::new({
+                        on_set_filter: Rc::new({
                             let workspace = workspace.clone();
-                            move |machine_id, _, cx| {
+                            move |filter, window, cx| {
                                 let _ = workspace.update(cx, |this, cx| {
-                                    this.timeline_machine_filter = machine_id;
+                                    this.timeline_state.filter = filter;
+                                    this.timeline_state.focus_handle.focus(window, cx);
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                        on_set_density: Rc::new({
+                            let workspace = workspace.clone();
+                            move |density, window, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.timeline_state.set_density(density);
+                                    this.timeline_state.focus_handle.focus(window, cx);
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                        on_set_split: Rc::new({
+                            let workspace = workspace.clone();
+                            move |split, window, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.timeline_state.split = split;
+                                    this.timeline_state.focus_handle.focus(window, cx);
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                        on_jump_now: Rc::new({
+                            let workspace = workspace.clone();
+                            move |window, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.timeline_state.jump_to_now();
+                                    this.timeline_state.focus_handle.focus(window, cx);
                                     cx.notify();
                                 });
                             }
                         }),
                         on_open_session: Rc::new({
                             let workspace = workspace.clone();
-                            move |machine_id, session_id, _, cx| {
+                            move |machine_id, session_id, turn_key, anchor_ms, _, cx| {
                                 let _ = workspace.update(cx, |this, cx| {
-                                    this.select_session(machine_id, session_id, cx);
+                                    this.select_timeline_session(
+                                        machine_id, session_id, turn_key, anchor_ms, cx,
+                                    );
                                 });
                             }
                         }),
+                        on_key_down: Some(Rc::new({
+                            let workspace = workspace.clone();
+                            move |event, window, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.dispatch_timeline_key(event, window, cx);
+                                });
+                            }
+                        })),
                     },
-                })
+                });
+
+                match (self.timeline_state.split, open_session.as_ref()) {
+                    (TimelineSplit::None, _) | (_, None) => timeline_pane,
+                    (split_mode, Some(_)) => {
+                        let split_chat = render_chat_pane(ChatPaneProps {
+                            detail: open_session.as_ref(),
+                            draft_project_name,
+                            new_session_mode: false,
+                            diff_open: self.right_dock == RightDockMode::Diff,
+                            files_open: self.right_dock == RightDockMode::Files,
+                            devices_open: self.right_dock == RightDockMode::Devices,
+                            terminal_open: self.right_dock == RightDockMode::Terminal,
+                            preview_open: self.right_dock.is_preview(),
+                            todos_expanded: self.todos_expanded,
+                            show_all_entries: self.show_all_entries,
+                            last_error: self.last_error.as_deref(),
+                            scroll_handle: &self.chat_scroll,
+                            composer_element: self.composer.clone().into_any_element(),
+                            palette: &palette,
+                            handlers: Self::build_chat_handlers(&workspace),
+                        });
+
+                        let dock_width = if split_mode == TimelineSplit::SplitRight {
+                            360.0
+                        } else {
+                            RIGHT_DOCK_WIDTH_PX
+                        };
+                        let mut inspector_pane = div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_row()
+                            .overflow_hidden()
+                            .child(split_chat);
+
+                        if let Some(dock_el) = self.render_active_right_dock(
+                            open_diff.as_ref(),
+                            dock_width,
+                            &palette,
+                            cx,
+                        ) {
+                            inspector_pane = inspector_pane.child(dock_el);
+                        }
+
+                        if split_mode == TimelineSplit::SplitBottom {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(gpui_kit::relative(0.48))
+                                        .min_h(px(200.0))
+                                        .flex_shrink_0()
+                                        .overflow_hidden()
+                                        .child(timeline_pane),
+                                )
+                                .child(div().w_full().h(px(1.0)).flex_shrink_0().bg(palette.border))
+                                .child(inspector_pane)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .flex_row()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui_kit::relative(0.52))
+                                        .min_w(px(340.0))
+                                        .flex_shrink_0()
+                                        .overflow_hidden()
+                                        .child(timeline_pane),
+                                )
+                                .child(div().h_full().w(px(1.0)).flex_shrink_0().bg(palette.border))
+                                .child(inspector_pane)
+                                .into_any_element()
+                        }
+                    }
+                }
             }
             MainScreen::Projects => {
                 let scoped_project = self
@@ -2086,93 +2239,11 @@ impl Render for BeepWorkspace {
             panes = panes.child(sidebar).child(center_pane);
         }
 
-        match self.right_dock {
-            RightDockMode::Closed => {}
-            RightDockMode::Terminal if self.screen == MainScreen::Terminals => {}
-            RightDockMode::Diff => {
-                let shown_diff = self.custom_diff.as_ref().or(open_diff.as_ref());
-                panes = panes.child(
-                    div()
-                        .w(px(RIGHT_DOCK_WIDTH_PX))
-                        .flex_shrink_0()
-                        .h_full()
-                        .child(render_diff_pane(shown_diff, &palette)),
-                );
-            }
-            RightDockMode::Files => {
-                panes = panes.child(
-                    div()
-                        .w(px(RIGHT_DOCK_WIDTH_PX))
-                        .flex_shrink_0()
-                        .h_full()
-                        .child(self.file_tree.clone()),
-                );
-            }
-            RightDockMode::Devices => {
-                panes = panes.child(
-                    div()
-                        .w(px(RIGHT_DOCK_WIDTH_PX))
-                        .flex_shrink_0()
-                        .h_full()
-                        .child(self.device_pane.clone()),
-                );
-            }
-            RightDockMode::Terminal => {
-                panes = panes.child(
-                    div()
-                        .w(px(RIGHT_DOCK_WIDTH_PX))
-                        .flex_shrink_0()
-                        .h_full()
-                        .border_l_1()
-                        .border_color(palette.border)
-                        .child(self.terminal.clone()),
-                );
-            }
-            RightDockMode::HtmlPreview => {
-                panes = panes.child(
-                    div()
-                        .w(px(RIGHT_DOCK_WIDTH_PX))
-                        .flex_shrink_0()
-                        .h_full()
-                        .child(self.preview.clone()),
-                );
-            }
-            RightDockMode::PdfPreview => {
-                panes = panes.child(
-                    div()
-                        .w(px(RIGHT_DOCK_WIDTH_PX))
-                        .flex_shrink_0()
-                        .h_full()
-                        .child(self.pdf_preview.clone()),
-                );
-            }
-            RightDockMode::Model3dPreview => {
-                panes = panes.child(
-                    div()
-                        .w(px(RIGHT_DOCK_WIDTH_PX))
-                        .flex_shrink_0()
-                        .h_full()
-                        .child(self.model_3d_preview.clone()),
-                );
-            }
-            RightDockMode::SvgPreview => {
-                panes = panes.child(
-                    div()
-                        .w(px(RIGHT_DOCK_WIDTH_PX))
-                        .flex_shrink_0()
-                        .h_full()
-                        .child(self.svg_preview.clone()),
-                );
-            }
-            RightDockMode::FilePreview => {
-                panes = panes.child(
-                    div()
-                        .w(px(RIGHT_DOCK_WIDTH_PX))
-                        .flex_shrink_0()
-                        .h_full()
-                        .child(self.render_local_file_preview(&palette, cx)),
-                );
-            }
+        if self.screen != MainScreen::Timeline
+            && let Some(dock_el) =
+                self.render_active_right_dock(open_diff.as_ref(), RIGHT_DOCK_WIDTH_PX, &palette, cx)
+        {
+            panes = panes.child(dock_el);
         }
 
         div()
@@ -2183,12 +2254,305 @@ impl Render for BeepWorkspace {
             .text_color(palette.fg)
             .track_focus(&self.focus_handle)
             .capture_key_down(cx.listener(Self::handle_root_key_capture))
+            .on_key_down(cx.listener(Self::handle_timeline_root_key_down))
             .child(panes)
             .child(self.palette_modal.clone())
     }
 }
 
 impl BeepWorkspace {
+    fn select_timeline_session(
+        &mut self,
+        machine_id: String,
+        session_id: String,
+        turn_key: Option<String>,
+        anchor_ms: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_session_mode = false;
+        self.show_all_entries = false;
+        self.todos_expanded = false;
+        self.machine_id = Some(machine_id.clone());
+        self.session_id = Some(session_id.clone());
+        self.timeline_state.selected_session = Some((machine_id.clone(), session_id.clone()));
+        self.timeline_state.selected_turn_key = turn_key;
+        if let Some(ms) = anchor_ms {
+            self.timeline_state.window_anchor_ms = Some(ms);
+        }
+
+        let mut session_cwd = None;
+        if let Some(row) = self
+            .controller
+            .sessions()
+            .into_iter()
+            .find(|s| s.machine_id == machine_id && s.id == session_id)
+        {
+            self.project_id = row.project_id;
+            session_cwd = row.cwd;
+        }
+
+        if let Some(cwd) = session_cwd.filter(|p| p.exists()) {
+            self.terminal
+                .update(cx, |term, _| term.set_cwd(Some(cwd.clone())));
+            if self.right_dock == RightDockMode::Files {
+                self.file_tree
+                    .update(cx, |pane, cx| pane.open_root(cwd.clone(), cx));
+            }
+            if self.right_dock == RightDockMode::Diff {
+                self.controller.refresh_diff(cwd);
+            }
+        }
+        self.custom_diff = None;
+
+        self.controller
+            .select_session(machine_id.clone(), session_id.clone());
+        self.composer.update(cx, |composer, cx| {
+            composer.set_target(
+                ComposerTarget::Existing {
+                    machine_id,
+                    session_id,
+                },
+                cx,
+            );
+        });
+        self.chat_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    fn handle_timeline_root_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.screen != MainScreen::Timeline || !self.focus_handle.is_focused(window) {
+            return;
+        }
+        self.dispatch_timeline_key(event, window, cx);
+    }
+
+    fn dispatch_timeline_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.screen != MainScreen::Timeline {
+            return;
+        }
+        let sessions = self.controller.sessions();
+        let projects = self.controller.projects();
+        let open_session = self.controller.open_session();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+        let layout = build_timeline_layout(TimelineLayoutInput {
+            sessions: &sessions,
+            projects: &projects,
+            open_session: open_session.as_ref(),
+            filter: self.timeline_state.filter,
+            density: self.timeline_state.density,
+            selected_turn_key: self.timeline_state.selected_turn_key.as_deref(),
+            window_anchor_ms: self.timeline_state.window_anchor_ms,
+            now_ms,
+        });
+
+        match handle_timeline_key_down(&mut self.timeline_state, &layout, event) {
+            TimelineKeyOutcome::Ignored => {}
+            TimelineKeyOutcome::MovedFocus => {
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            TimelineKeyOutcome::OpenSession {
+                machine_id,
+                session_id,
+                turn_key,
+                anchor_ms,
+            } => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.select_timeline_session(machine_id, session_id, Some(turn_key), anchor_ms, cx);
+            }
+        }
+    }
+
+    fn build_chat_handlers(workspace: &gpui_kit::WeakEntity<Self>) -> ChatPaneHandlers {
+        ChatPaneHandlers {
+            on_toggle_diff: Rc::new({
+                let workspace = workspace.clone();
+                move |_, cx| {
+                    let _ = workspace.update(cx, |this, cx| this.toggle_diff(cx));
+                }
+            }),
+            on_toggle_files: Rc::new({
+                let workspace = workspace.clone();
+                move |_, cx| {
+                    let _ = workspace.update(cx, |this, cx| this.toggle_files(cx));
+                }
+            }),
+            on_toggle_devices: Rc::new({
+                let workspace = workspace.clone();
+                move |_, cx| {
+                    let _ = workspace.update(cx, |this, cx| this.toggle_devices(cx));
+                }
+            }),
+            on_toggle_terminal: Rc::new({
+                let workspace = workspace.clone();
+                move |window, cx| {
+                    let _ = workspace.update(cx, |this, cx| this.toggle_terminal(window, cx));
+                }
+            }),
+            on_toggle_preview: Rc::new({
+                let workspace = workspace.clone();
+                move |window, cx| {
+                    let _ = workspace.update(cx, |this, cx| this.toggle_preview(window, cx));
+                }
+            }),
+            on_toggle_todos: Rc::new({
+                let workspace = workspace.clone();
+                move |_, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.todos_expanded = !this.todos_expanded;
+                        cx.notify();
+                    });
+                }
+            }),
+            on_show_all_entries: Rc::new({
+                let workspace = workspace.clone();
+                move |_, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.show_all_entries = true;
+                        cx.notify();
+                    });
+                }
+            }),
+            on_dismiss_error: Rc::new({
+                let workspace = workspace.clone();
+                move |_, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.last_error = None;
+                        cx.notify();
+                    });
+                }
+            }),
+            on_answer_question: Some(Rc::new({
+                let workspace = workspace.clone();
+                move |question_id, option_id, _, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.answer_active_question(question_id, option_id, cx);
+                    });
+                }
+            })),
+            on_openui_action: Some(Rc::new({
+                let workspace = workspace.clone();
+                move |action, _, cx| {
+                    let _ = workspace.update(cx, |this, cx| this.handle_openui_action(action, cx));
+                }
+            })),
+            on_link_click: Some(Arc::new({
+                let workspace = workspace.clone();
+                move |url: &str, window, cx| {
+                    let target = url.to_owned();
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.open_markdown_link(&target, window, cx);
+                    });
+                }
+            })),
+        }
+    }
+
+    fn render_active_right_dock(
+        &self,
+        open_diff: Option<&WorktreeDiff>,
+        width_px: f32,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        match self.right_dock {
+            RightDockMode::Closed => None,
+            RightDockMode::Terminal if self.screen == MainScreen::Terminals => None,
+            RightDockMode::Diff => {
+                let shown_diff = self.custom_diff.as_ref().or(open_diff);
+                Some(
+                    div()
+                        .w(px(width_px))
+                        .flex_shrink_0()
+                        .h_full()
+                        .child(render_diff_pane(shown_diff, palette))
+                        .into_any_element(),
+                )
+            }
+            RightDockMode::Files => Some(
+                div()
+                    .w(px(width_px))
+                    .flex_shrink_0()
+                    .h_full()
+                    .child(self.file_tree.clone())
+                    .into_any_element(),
+            ),
+            RightDockMode::Devices => Some(
+                div()
+                    .w(px(width_px))
+                    .flex_shrink_0()
+                    .h_full()
+                    .child(self.device_pane.clone())
+                    .into_any_element(),
+            ),
+            RightDockMode::Terminal => Some(
+                div()
+                    .w(px(width_px))
+                    .flex_shrink_0()
+                    .h_full()
+                    .border_l_1()
+                    .border_color(palette.border)
+                    .child(self.terminal.clone())
+                    .into_any_element(),
+            ),
+            RightDockMode::HtmlPreview => Some(
+                div()
+                    .w(px(width_px))
+                    .flex_shrink_0()
+                    .h_full()
+                    .child(self.preview.clone())
+                    .into_any_element(),
+            ),
+            RightDockMode::PdfPreview => Some(
+                div()
+                    .w(px(width_px))
+                    .flex_shrink_0()
+                    .h_full()
+                    .child(self.pdf_preview.clone())
+                    .into_any_element(),
+            ),
+            RightDockMode::Model3dPreview => Some(
+                div()
+                    .w(px(width_px))
+                    .flex_shrink_0()
+                    .h_full()
+                    .child(self.model_3d_preview.clone())
+                    .into_any_element(),
+            ),
+            RightDockMode::SvgPreview => Some(
+                div()
+                    .w(px(width_px))
+                    .flex_shrink_0()
+                    .h_full()
+                    .child(self.svg_preview.clone())
+                    .into_any_element(),
+            ),
+            RightDockMode::FilePreview => Some(
+                div()
+                    .w(px(width_px))
+                    .flex_shrink_0()
+                    .h_full()
+                    .child(self.render_local_file_preview(palette, cx))
+                    .into_any_element(),
+            ),
+        }
+    }
     fn render_local_file_preview(
         &self,
         palette: &BeepPalette,

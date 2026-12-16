@@ -14,6 +14,7 @@ pub mod icons;
 pub mod machines_view;
 pub mod markdown;
 pub mod openui_view;
+pub mod painted_art;
 pub mod palette_view;
 pub mod pdf_view;
 pub mod platform;

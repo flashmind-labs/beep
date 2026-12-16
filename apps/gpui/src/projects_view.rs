@@ -23,6 +23,7 @@ use gpui_kit::{
     px, rgb,
 };
 
+use crate::painted_art;
 use crate::status::render_status_indicator;
 use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
@@ -658,7 +659,9 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
     }
 
     div()
-        .min_h(px(52.0))
+        .relative()
+        .overflow_hidden()
+        .min_h(px(56.0))
         .flex_shrink_0()
         .w_full()
         .px(px(20.0))
@@ -670,6 +673,10 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
         .items_center()
         .justify_between()
         .gap(px(12.0))
+        .child(painted_art::render_horizon_banner(
+            &project.name,
+            palette.dark,
+        ))
         .child(left)
         .child(right)
         .into_any_element()
@@ -686,8 +693,11 @@ pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
 
     let header = render_overview_header(&palette, props.projects.len(), props.on_new_session);
 
-    let body = if props.projects.is_empty() {
-        div()
+    let body =
+        if props.projects.is_empty() {
+            div()
+            .relative()
+            .overflow_hidden()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -695,68 +705,83 @@ pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(6.0))
             .p(px(28.0))
+            .child(painted_art::render_daily_backdrop(palette.dark))
             .child(
                 div()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(14.5))
-                    .text_color(palette.fg)
-                    .child("No projects yet"),
-            )
-            .child(
-                div()
-                    .font_family(sans_font())
-                    .text_size(px(12.5))
-                    .text_color(palette.muted)
-                    .child("Shared folders and Git repositories across your mesh appear here."),
+                    .px(px(24.0))
+                    .py(px(20.0))
+                    .rounded(px(RADIUS_LG))
+                    .bg(palette.sheet.opacity(if palette.dark { 0.84 } else { 0.88 }))
+                    .border_1()
+                    .border_color(palette.border)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .font_family(sans_font())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(14.5))
+                            .text_color(palette.fg)
+                            .child("No projects yet"),
+                    )
+                    .child(
+                        div()
+                            .font_family(sans_font())
+                            .text_size(px(12.5))
+                            .text_color(palette.muted)
+                            .child(
+                                "Shared folders and Git repositories across your mesh appear here.",
+                            ),
+                    ),
             )
             .into_any_element()
-    } else {
-        let sections = group_projects_by_folder(props.projects);
-        let mut column = div()
-            .w_full()
-            .max_w(px(PROJECTS_MAX_WIDTH_PX))
-            .mx_auto()
-            .px(px(24.0))
-            .py(px(22.0))
-            .flex()
-            .flex_col()
-            .gap(px(26.0));
+        } else {
+            let sections = group_projects_by_folder(props.projects);
+            let mut column = div()
+                .w_full()
+                .max_w(px(PROJECTS_MAX_WIDTH_PX))
+                .mx_auto()
+                .px(px(24.0))
+                .py(px(22.0))
+                .flex()
+                .flex_col()
+                .gap(px(26.0));
 
-        if !sections.pinned.is_empty() {
-            column = column.child(render_project_section(
-                "projects-pinned",
-                "Pinned",
-                &sections.pinned,
-                &palette,
-                Rc::clone(&props.on_select_project),
-                props.on_toggle_pin.clone(),
-            ));
-        }
+            if !sections.pinned.is_empty() {
+                column = column.child(render_project_section(
+                    "projects-pinned",
+                    "Pinned",
+                    &sections.pinned,
+                    &palette,
+                    Rc::clone(&props.on_select_project),
+                    props.on_toggle_pin.clone(),
+                ));
+            }
 
-        for (idx, folder) in sections.folders.iter().enumerate() {
-            let prefix = format!("projects-folder-{idx}");
-            column = column.child(render_project_section(
-                &prefix,
-                &folder.name,
-                &folder.projects,
-                &palette,
-                Rc::clone(&props.on_select_project),
-                props.on_toggle_pin.clone(),
-            ));
-        }
+            for (idx, folder) in sections.folders.iter().enumerate() {
+                let prefix = format!("projects-folder-{idx}");
+                column = column.child(render_project_section(
+                    &prefix,
+                    &folder.name,
+                    &folder.projects,
+                    &palette,
+                    Rc::clone(&props.on_select_project),
+                    props.on_toggle_pin.clone(),
+                ));
+            }
 
-        div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_y_scrollbar()
-            .id("projects-overview-scroll")
-            .child(column)
-            .into_any_element()
-    };
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scrollbar()
+                .id("projects-overview-scroll")
+                .child(column)
+                .into_any_element()
+        };
 
     div()
         .flex_1()
@@ -1232,16 +1257,19 @@ fn render_project_sessions_body(
     let btn_fg = Hsla::from(rgb(BUTTON_FG_HEX));
 
     if project_sessions.is_empty() {
-        let mut empty = div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
+        let mut card = div()
+            .px(px(24.0))
+            .py(px(20.0))
+            .rounded(px(RADIUS_LG))
+            .bg(palette
+                .sheet
+                .opacity(if palette.dark { 0.84 } else { 0.88 }))
+            .border_1()
+            .border_color(palette.border)
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
             .gap(px(8.0))
-            .p(px(28.0))
             .child(
                 div()
                     .font_family(sans_font())
@@ -1260,7 +1288,7 @@ fn render_project_sessions_body(
 
         if let Some(on_new) = on_new_session {
             let pid = project.id.clone();
-            empty = empty.child(
+            card = card.child(
                 div()
                     .id("project-empty-new-session")
                     .mt(px(4.0))
@@ -1281,7 +1309,20 @@ fn render_project_sessions_body(
             );
         }
 
-        return empty.into_any_element();
+        return div()
+            .relative()
+            .overflow_hidden()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .p(px(28.0))
+            .child(painted_art::render_daily_backdrop(palette.dark))
+            .child(card)
+            .into_any_element();
     }
 
     let buckets = partition_project_sessions(project_sessions);

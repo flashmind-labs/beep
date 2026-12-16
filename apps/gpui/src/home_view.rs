@@ -28,6 +28,7 @@ use gpui_kit::{
     Styled as _, Subscription, Window, WindowControlArea, div, img, px, rgb,
 };
 
+use crate::painted_art;
 use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Height of the top Home window header bar (`42px`).
@@ -2860,16 +2861,19 @@ impl HomeView {
         let palette = *palette;
         let indigo = linear_indigo();
 
-        div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
+        let card = div()
+            .px(px(24.0))
+            .py(px(20.0))
+            .rounded(px(RADIUS_LG))
+            .bg(palette
+                .sheet
+                .opacity(if palette.dark { 0.84 } else { 0.88 }))
+            .border_1()
+            .border_color(palette.border)
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
             .gap(px(8.0))
-            .p(px(28.0))
             .child(
                 div()
                     .font_family(sans_font())
@@ -2905,7 +2909,21 @@ impl HomeView {
                         cx.emit(HomeViewEvent::NewSession { project_id: None });
                     }))
                     .child("Start an agent"),
-            )
+            );
+
+        div()
+            .relative()
+            .overflow_hidden()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .p(px(28.0))
+            .child(painted_art::render_daily_backdrop(palette.dark))
+            .child(card)
             .into_any_element()
     }
 
@@ -4109,84 +4127,112 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
         .gap(px(12.0));
 
     if running.is_empty() && idle.is_empty() {
-        list = list.child(
-            div()
-                .py(px(24.0))
-                .font_family(sans_font())
-                .text_size(px(13.0))
-                .text_color(palette.muted)
-                .child("No active sessions."),
-        );
-    } else {
-        for row in running.into_iter().chain(idle) {
-            let m_id = row.machine_id.clone();
-            let s_id = row.id.clone();
-            let open_cb = Rc::clone(&on_open);
-            let proj = row
-                .project_name
-                .as_deref()
-                .unwrap_or(row.machine_name.as_str());
-
-            list = list.child(
+        return div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(palette.frame)
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(
                 div()
-                    .id(ElementId::Name(SharedString::from(format!(
-                        "home-compat-row-{}-{}",
-                        row.machine_id, row.id
-                    ))))
+                    .relative()
+                    .overflow_hidden()
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .h(px(34.0))
-                    .px(px(10.0))
-                    .rounded(px(RADIUS_SM))
-                    .bg(palette.sheet)
-                    .border_1()
-                    .border_color(palette.border)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .on_click(move |_, window, cx| open_cb(m_id.clone(), s_id.clone(), window, cx))
+                    .justify_center()
+                    .p(px(28.0))
+                    .child(painted_art::render_daily_backdrop(palette.dark))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(render_harness_badge(&row.agent, &palette))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_family(sans_font())
-                                    .text_size(px(12.5))
-                                    .text_color(palette.fg)
-                                    .child(SharedString::from(row.title.clone())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .font_family(sans_font())
-                                    .text_size(px(11.5))
-                                    .text_color(palette.muted)
-                                    .child(SharedString::from(proj.to_owned())),
-                            )
-                            .child(
-                                div()
-                                    .font_family(mono_font())
-                                    .text_size(px(11.0))
-                                    .text_color(palette.dim)
-                                    .child(SharedString::from(session_time_label(row, now_ms))),
-                            ),
+                            .px(px(20.0))
+                            .py(px(16.0))
+                            .rounded(px(RADIUS_MD))
+                            .bg(palette
+                                .sheet
+                                .opacity(if palette.dark { 0.84 } else { 0.88 }))
+                            .border_1()
+                            .border_color(palette.border)
+                            .font_family(sans_font())
+                            .text_size(px(13.0))
+                            .text_color(palette.muted)
+                            .child("No active sessions."),
                     ),
-            );
-        }
+            )
+            .into_any_element();
+    }
+    for row in running.into_iter().chain(idle) {
+        let m_id = row.machine_id.clone();
+        let s_id = row.id.clone();
+        let open_cb = Rc::clone(&on_open);
+        let proj = row
+            .project_name
+            .as_deref()
+            .unwrap_or(row.machine_name.as_str());
+
+        list = list.child(
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "home-compat-row-{}-{}",
+                    row.machine_id, row.id
+                ))))
+                .w_full()
+                .h(px(34.0))
+                .px(px(10.0))
+                .rounded(px(RADIUS_SM))
+                .bg(palette.sheet)
+                .border_1()
+                .border_color(palette.border)
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .on_click(move |_, window, cx| open_cb(m_id.clone(), s_id.clone(), window, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(render_harness_badge(&row.agent, &palette))
+                        .child(
+                            div()
+                                .truncate()
+                                .font_family(sans_font())
+                                .text_size(px(12.5))
+                                .text_color(palette.fg)
+                                .child(SharedString::from(row.title.clone())),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .font_family(sans_font())
+                                .text_size(px(11.5))
+                                .text_color(palette.muted)
+                                .child(SharedString::from(proj.to_owned())),
+                        )
+                        .child(
+                            div()
+                                .font_family(mono_font())
+                                .text_size(px(11.0))
+                                .text_color(palette.dim)
+                                .child(SharedString::from(session_time_label(row, now_ms))),
+                        ),
+                ),
+        );
     }
 
     div()

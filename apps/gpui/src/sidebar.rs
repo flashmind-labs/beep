@@ -11,10 +11,11 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    WindowControlArea, div, linear_color_stop, linear_gradient, px, rgb,
+    WindowControlArea, div, px, rgb,
 };
 
 use crate::icons;
+use crate::painted_art::{self, RailScene};
 use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
 /// Fixed width of the Beep left navigation sidebar.
@@ -343,6 +344,28 @@ pub fn mesh_status_summary(
     }
 }
 
+/// Resolves the sidebar top rail pixel-art scene: deterministic per-project scene when a project
+/// is active outside `Home`, or today's Monet daily painting otherwise.
+pub fn resolve_sidebar_rail_scene(
+    active_screen: MainScreen,
+    selected_project: Option<&str>,
+    projects: &[ProjectSummary],
+) -> RailScene {
+    match selected_project
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && active_screen != MainScreen::Home)
+    {
+        Some(sel) => {
+            let key = projects
+                .iter()
+                .find(|p| p.id == sel)
+                .map_or(sel, |p| p.name.as_str());
+            RailScene::for_key(key)
+        }
+        None => RailScene::daily(),
+    }
+}
+
 /// Renders the complete `246px` original Beep left navigation sidebar.
 pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
     let palette = *props.palette;
@@ -356,22 +379,9 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
     let (pinned, unpinned) = split_pinned_projects(props.projects);
     let project_tree = group_project_refs_tree(&unpinned);
 
-    let haze_tint = if palette.dark {
-        Hsla::from(rgb(0xDE845C)).opacity(0.075)
-    } else {
-        Hsla::from(rgb(0xDE845C)).opacity(0.055)
-    };
-    let top_haze = div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .h(px(TOP_HAZE_HEIGHT_PX))
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(haze_tint, 0.0),
-            linear_color_stop(palette.bg_sidebar.opacity(0.0), 1.0),
-        ));
+    let rail_scene =
+        resolve_sidebar_rail_scene(props.active_screen, props.selected_project, props.projects);
+    let rail_backdrop = painted_art::render_rail_backdrop(rail_scene, palette.dark);
 
     let titlebar_spacer = div()
         .id("sidebar-macos-titlebar-spacer")
@@ -461,7 +471,7 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
         .overflow_hidden()
         .flex()
         .flex_col()
-        .child(top_haze)
+        .child(rail_backdrop)
         .child(titlebar_spacer)
         .child(brand_row)
         .child(scroll_area)
@@ -1370,8 +1380,9 @@ mod tests {
         MACOS_TITLEBAR_SPACER_PX, MainScreen, ProjectTreeNode, SIDEBAR_WIDTH_PX,
         TOP_HAZE_HEIGHT_PX, build_sidebar_groups, group_project_refs_tree, is_group_collapsed,
         mesh_status_summary, project_group_key_and_repo, project_short_repo_name,
-        session_row_trailing_timestamp, split_pinned_projects,
+        resolve_sidebar_rail_scene, session_row_trailing_timestamp, split_pinned_projects,
     };
+    use crate::painted_art::RailScene;
     use crate::theme::BeepPalette;
     use beep_app::state::MeshBanner;
     use beep_app::{MachineSummary, ProjectSummary, RowStatus, SessionRow};
@@ -1580,5 +1591,22 @@ mod tests {
         assert_eq!(session_row_trailing_timestamp(&row), Some("2m"));
         row.changed_files = 1;
         assert_eq!(session_row_trailing_timestamp(&row), None);
+
+        assert_eq!(
+            resolve_sidebar_rail_scene(MainScreen::Home, Some("p1"), &projects),
+            RailScene::daily()
+        );
+        assert_eq!(
+            resolve_sidebar_rail_scene(MainScreen::Projects, None, &projects),
+            RailScene::daily()
+        );
+        assert_eq!(
+            resolve_sidebar_rail_scene(MainScreen::Projects, Some("p1"), &projects),
+            RailScene::for_key("acme/widget")
+        );
+        assert_eq!(
+            resolve_sidebar_rail_scene(MainScreen::Session, Some("custom/repo"), &projects),
+            RailScene::for_key("custom/repo")
+        );
     }
 }
