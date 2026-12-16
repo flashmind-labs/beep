@@ -1,5 +1,5 @@
 import "./keys.ts";
-import { linkedPath } from "../../stores/agentpane/media-state.ts";
+import { baseName, linkedPath } from "../../stores/agentpane/media-state.ts";
 import { linkedSession } from "../../stores/agents/nesting-state.ts";
 import { bar, PANE } from "../../stores/bar/core.ts";
 import { openViewer } from "../../parts/session/media.tsx";
@@ -22,7 +22,13 @@ bar.addEventListener("click", e => {
   const img = t.closest<HTMLImageElement>(".dcoderen.agent img");
 
   if (img && !img.closest("a")) {
-    return openViewer([{ url: img.currentSrc || img.src, caption: img.alt }], 0);
+    const url = img.currentSrc || img.src;
+    if (!url) return;
+    e.stopImmediatePropagation();
+    const saves = url.startsWith("data:");
+    const file = img.dataset.name || (img.dataset.file ? baseName(img.dataset.file.split(/[?#]/, 1)[0]) : "");
+    const name = file || (saves ? img.alt : "") || undefined;
+    return openViewer([{ url, name, caption: name === img.alt ? "" : img.alt, saves }], 0);
   }
 
   const a = t.closest<HTMLAnchorElement>("a[href]");

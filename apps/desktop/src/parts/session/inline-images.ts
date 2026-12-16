@@ -96,7 +96,7 @@ export function fillInlineImages(root: HTMLElement, session: { machine_id: strin
 
     const key = JSON.stringify([session.machine_id, path]);
     const got = cache.get(key);
-    if (got?.url) { keep(key, got); img.src = got.url; continue; }
+    if (got?.url) { keep(key, got); img.src = got.url; img.dataset.name ||= baseName(path); continue; }
     if (got?.url === null) {
       const label = img.alt || baseName(path);
       const message = got.missing ? "The file is no longer on disk. Unable to load image." : label;

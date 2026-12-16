@@ -51,7 +51,7 @@ async function screenshot(page: Page) {
   });
 }
 
-async function openSession(page: Page, entries: { kind: string; text: string }[] = [], responses: Record<string, unknown> = {}) {
+async function openSession(page: Page, entries: { kind: string; text: string; html?: string }[] = [], responses: Record<string, unknown> = {}) {
   await openDesktop(page, false, {
     agent_view: { session, model: null, plan: [], earlier: 0, error: null, turns: entries.length, queued: 0, queued_messages: [], entries },
     agent_steer: [], agent_upload_send: path, ...responses,
@@ -178,3 +178,46 @@ for (const entry of ["link", "files", "preview"]) {
     expect(await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_tree_text" || call.command === "agent_artifact"))).toEqual([]);
   });
 }
+
+test("inline images in agent replies open in the viewer with copy and save actions", async ({ page }) => {
+  const dataUrl = `data:image/png;base64,${tiny}`;
+  await openSession(page, [
+    { kind: "agent", text: "![Prototype](renders/prototype.png)", html: '<p><img src="renders/prototype.png" alt="Prototype"></p>' },
+    { kind: "agent", text: "Embedded", html: `<p><img src="${dataUrl}" alt="Prototype"></p>` },
+  ], {
+    agent_file: { size: Buffer.from(tiny, "base64").length, mime: "image/png", data: tiny },
+    save_picture: "/srv/Downloads/prototype.png",
+  });
+
+  const localImage = page.locator('.dcoderen.agent img[data-file="renders/prototype.png"]');
+  await expect(localImage).toHaveAttribute("src", dataUrl);
+  await localImage.click();
+
+  const viewer = page.locator("#viewer");
+  await expect(viewer).toBeVisible();
+  await expect(viewer.locator(".vt .tt b")).toHaveText("prototype.png");
+  await expect(viewer.locator(".cap")).toHaveText("Prototype");
+  await expect(viewer.locator('[data-v="copy"]')).toBeVisible();
+  await expect(viewer.locator('[data-v="save"]')).toBeVisible();
+  await expect(page.locator(".agpstage.img")).toHaveCount(0);
+
+  await viewer.locator('[data-v="save"]').click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "save_picture"))).toMatchObject([
+    { args: { name: "prototype.png", url: dataUrl } },
+  ]);
+  await viewer.locator('[data-v="close"]').click();
+  await expect(viewer).toHaveCount(0);
+
+  await page.locator('.dcoderen.agent img:not([data-file])').click();
+  await expect(viewer).toBeVisible();
+  await expect(viewer.locator(".vt .tt b")).toHaveText("Prototype");
+  await expect(viewer.locator(".cap")).toBeHidden();
+  await expect(viewer.locator('[data-v="copy"]')).toBeVisible();
+  await expect(viewer.locator('[data-v="save"]')).toBeVisible();
+
+  await viewer.locator('[data-v="save"]').click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "save_picture"))).toMatchObject([
+    { args: { name: "prototype.png", url: dataUrl } },
+    { args: { name: "Prototype", url: dataUrl } },
+  ]);
+});
