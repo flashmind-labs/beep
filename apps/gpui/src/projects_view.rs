@@ -2114,12 +2114,18 @@ mod tests {
         status: RowStatus,
         is_running: bool,
     ) -> SessionRow {
+        let project_name = match project_id {
+            "p1" => "acme/api",
+            "p2" => "acme/web",
+            _ => "infra/deploy",
+        };
+
         SessionRow {
             id: id.to_owned(),
             machine_id: machine_id.to_owned(),
             machine_name: "build-box".to_owned(),
             project_id: Some(project_id.to_owned()),
-            project_name: Some("acme/api".to_owned()),
+            project_name: Some(project_name.to_owned()),
             parent_id: None,
             title: format!("Session {id}"),
             agent: "claude".to_owned(),
@@ -2187,7 +2193,7 @@ mod tests {
         p2.group = Some("Frontend".to_owned());
         let p3 = sample_project("p3", "infra/deploy", 1, 0);
 
-        let projects = vec![p1.clone(), p2, p3];
+        let projects = vec![p1.clone(), p2, p3.clone()];
         let sections = group_projects_by_folder(&projects);
         assert_eq!(sections.pinned.len(), 1);
         assert_eq!(sections.pinned[0].id, "p1");
@@ -2206,6 +2212,7 @@ mod tests {
         ];
         let scoped = filter_project_sessions(&p1, &sessions);
         assert_eq!(scoped.len(), 3);
+        assert_eq!(filter_project_sessions(&p3, &sessions).len(), 1);
         let buckets = partition_project_sessions(&scoped);
         assert_eq!(buckets.needs_you.len(), 1);
         assert_eq!(buckets.running.len(), 1);

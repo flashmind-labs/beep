@@ -1,6 +1,6 @@
 //! Native GPUI port of the original Beep Home screen:
 //! - Top header bar (`42px`, draggable) with date, live `UsageSnapshot` pills, and bell badge
-//! - Machine health strip (`34px`) across paired nodes
+//! - Machine health strip (`32px`) across paired nodes
 //! - Sub-navigation tabs (`BOARD`, `PRS AND ISSUES`, `MACHINES`) with `Review | Lanes` switch
 //! - `BOARD` `Review` mode: `NEEDS YOU` queue, `{idx+1} OF {total}` inline Quick Review deck with
 //!   `gpui_kit::component::input::Input` reply field, `RUNNING` cards, and collapsible time-bucketed
@@ -36,8 +36,8 @@ pub const HOME_TOP_HEADER_HEIGHT_PX: f32 = 42.0;
 /// Legacy alias kept so existing workspace callers compile without changes.
 pub const HOME_HEADER_HEIGHT_PX: f32 = HOME_TOP_HEADER_HEIGHT_PX;
 
-/// Height of the horizontal machine health strip (`34px`).
-pub const HOME_MACHINE_STRIP_HEIGHT_PX: f32 = 34.0;
+/// Height of the horizontal machine health strip (`32px`).
+pub const HOME_MACHINE_STRIP_HEIGHT_PX: f32 = 32.0;
 
 /// Height of the sub-navigation tab bar (`38px`).
 pub const HOME_TAB_BAR_HEIGHT_PX: f32 = 38.0;
@@ -403,7 +403,7 @@ pub fn format_disk_bytes(bytes: u64) -> String {
     }
 }
 
-/// Formats the mono status summary shown beside a machine name in the `34px` health strip.
+/// Formats the mono status summary shown beside a machine name in the `32px` health strip.
 pub fn format_machine_strip_stats(machine: &MachineSummary) -> String {
     if !machine.online {
         return "offline".to_owned();
@@ -1196,16 +1196,18 @@ impl HomeView {
 
         let mut row = div()
             .id("home-machine-strip")
-            .min_h(px(HOME_MACHINE_STRIP_HEIGHT_PX))
+            .h(px(HOME_MACHINE_STRIP_HEIGHT_PX))
             .flex_shrink_0()
             .w_full()
+            .px(px(16.0))
             .bg(strip_bg)
             .border_b_1()
             .border_color(palette.border)
+            .overflow_x_hidden()
             .flex()
             .flex_row()
-            .flex_wrap()
-            .items_center();
+            .items_center()
+            .gap(px(12.0));
 
         if self.machines.is_empty() {
             let banner_text = match &self.banner {
@@ -1215,9 +1217,9 @@ impl HomeView {
                 MeshBanner::Ready { .. } => "No paired machines",
             };
             return row
-                .px(px(16.0))
                 .child(
                     div()
+                        .whitespace_nowrap()
                         .font_family(mono_font())
                         .text_size(px(11.5))
                         .text_color(palette.muted)
@@ -1242,35 +1244,36 @@ impl HomeView {
                     machine.id
                 ))))
                 .h(px(HOME_MACHINE_STRIP_HEIGHT_PX))
-                .px(px(14.0))
-                .border_r_1()
-                .border_color(palette.border)
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.hover))
                 .flex()
                 .items_center()
-                .gap(px(7.0))
+                .gap(px(5.0))
                 .on_click(cx.listener(move |_this, _, _, cx| {
                     cx.emit(HomeViewEvent::OpenMachine(machine_id.clone()));
                 }))
                 .child(
                     div()
-                        .w(px(7.0))
-                        .h(px(7.0))
+                        .w(px(6.0))
+                        .h(px(6.0))
                         .rounded_full()
                         .flex_shrink_0()
                         .bg(dot_color),
                 )
                 .child(
                     div()
+                        .whitespace_nowrap()
                         .font_family(sans_font())
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(12.0))
+                        .text_size(px(11.5))
                         .text_color(if online { palette.fg } else { palette.muted })
                         .child(SharedString::from(machine.name.clone())),
                 )
                 .child(
                     div()
+                        .whitespace_nowrap()
                         .font_family(mono_font())
                         .text_size(px(11.0))
                         .text_color(if online { palette.muted } else { palette.dim })
