@@ -740,13 +740,31 @@ fn finalize_mesh(
     })
 }
 
+fn srgb_channel_to_linear(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 fn srgb_color_to_linear(srgb: Vec3) -> Vec3 {
-    let to_lin = |c: f32| c.clamp(0.0, 1.0).powf(2.2);
-    Vec3::new(to_lin(srgb.x), to_lin(srgb.y), to_lin(srgb.z))
+    Vec3::new(
+        srgb_channel_to_linear(srgb.x),
+        srgb_channel_to_linear(srgb.y),
+        srgb_channel_to_linear(srgb.z),
+    )
 }
 
 fn linear_to_srgb_u8(c: f32) -> u8 {
-    (c.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8
+    let c = c.clamp(0.0, 1.0);
+    let srgb = if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (srgb * 255.0).round() as u8
 }
 
 struct ThreadParkWaker(Thread);
@@ -1078,11 +1096,13 @@ impl WgpuContext {
             bail!("GPU render target missing after allocation");
         };
 
+        // Clear alpha to 0.0 while keeping IEC-linear `#0f1011` / `#fafafa` RGB so untouched
+        // background texels can be stamped to exact `clear_srgb_bgra` without 1-ULP GPU LUT drift.
         let clear = wgpu::Color {
             r: f64::from(lighting.clear_linear.x),
             g: f64::from(lighting.clear_linear.y),
             b: f64::from(lighting.clear_linear.z),
-            a: 1.0,
+            a: 0.0,
         };
 
         let mut encoder = self
@@ -1190,9 +1210,14 @@ impl WgpuContext {
         }
         target.staging_buffer.unmap();
 
-        // Swap straight RGBA8 -> straight BGRA8 expected by `gpui_kit::RenderImage`.
+        // Swap straight RGBA8 -> straight BGRA8 expected by `gpui_kit::RenderImage`, stamping
+        // untouched background pixels (`alpha == 0`) to exact `clear_srgb_bgra` (`#0f1011` / `#fafafa`).
         for pixel in bgra.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
+            if pixel[3] == 0 {
+                *pixel = lighting.clear_srgb_bgra;
+            } else {
+                pixel.swap(0, 2);
+            }
         }
 
         let buffer = image::RgbaImage::from_raw(width, height, bgra)
@@ -2266,8 +2291,9 @@ mod tests {
     use glam::Vec3;
 
     use super::{
-        OffscreenRenderer, OrbitCamera, RenderStyle, VIEWER_3D_TOOLBAR_HEIGHT_PX, Viewer3dPane,
-        load_mesh, load_obj_bytes, load_stl_bytes, render_mesh_software,
+        OffscreenRenderer, OrbitCamera, RenderStyle, SceneLighting, VIEWER_3D_TOOLBAR_HEIGHT_PX,
+        Viewer3dPane, linear_to_srgb_u8, load_mesh, load_obj_bytes, load_stl_bytes,
+        render_mesh_software, srgb_channel_to_linear,
     };
 
     fn synthetic_ascii_stl_pyramid() -> Vec<u8> {
@@ -2427,6 +2453,12 @@ mod tests {
             .render(&mesh, &camera, RenderStyle::Shaded, 160, 120, true)
             .expect("offscreen render should succeed");
         let bytes_a = out_a.as_bytes(0).expect("offscreen frame bytes").to_vec();
+        // Top-left corner pixel must clear seamlessly to Beep's `#0f1011` (`[17, 16, 15, 255]` BGRA8).
+        assert_eq!(
+            &bytes_a[0..4],
+            &[0x11, 0x10, 0x0F, 0xFF],
+            "dark offscreen clear pixel must match #0f1011 BGRA8"
+        );
         let lit_pixels = bytes_a
             .as_chunks::<4>()
             .0
@@ -2436,6 +2468,16 @@ mod tests {
         assert!(
             lit_pixels > 100,
             "offscreen render should contain lit mesh pixels"
+        );
+
+        let out_light = renderer
+            .render(&mesh, &camera, RenderStyle::Shaded, 160, 120, false)
+            .expect("light offscreen render should succeed");
+        let bytes_light = out_light.as_bytes(0).expect("light offscreen frame bytes");
+        assert_eq!(
+            &bytes_light[0..4],
+            &[0xFA, 0xFA, 0xFA, 0xFF],
+            "light offscreen clear pixel must match #fafafa BGRA8"
         );
 
         // Orbiting camera must produce a different frame.
@@ -2449,5 +2491,22 @@ mod tests {
         let pane = Viewer3dPane::from_mesh("tetra.obj", mesh);
         assert!(pane.is_open());
         assert!(pane.rendered_image().is_some());
+    }
+
+    #[test]
+    fn iec_srgb_clear_colors_match_beep_canvas_tokens_exactly() {
+        for byte in 0..=u8::MAX {
+            let lin = srgb_channel_to_linear(f32::from(byte) / 255.0);
+            assert_eq!(linear_to_srgb_u8(lin), byte);
+        }
+
+        let dark = SceneLighting::for_mode(true);
+        assert_eq!(dark.clear_srgb_bgra, [0x11, 0x10, 0x0F, 0xFF]);
+        assert!((dark.clear_linear.x - 0.0048).abs() < 1e-4);
+        assert!((dark.clear_linear.y - 0.0052).abs() < 1e-4);
+        assert!((dark.clear_linear.z - 0.0056).abs() < 1e-4);
+
+        let light = SceneLighting::for_mode(false);
+        assert_eq!(light.clear_srgb_bgra, [0xFA, 0xFA, 0xFA, 0xFF]);
     }
 }

@@ -17,8 +17,8 @@ use beep_app::{
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    linear_color_stop, linear_gradient, px, rgb, svg,
+    ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Window, div, img, linear_color_stop, linear_gradient, px, rgb, svg,
 };
 
 use crate::icons::{self, UiGlyph};
@@ -42,6 +42,15 @@ pub const DEFAULT_PROJECT_SESSIONS_LIMIT: usize = 40;
 
 /// Height of the bottom `HorizonArt` pixel-art floor in `ProjectTab::Overview` (`168px`).
 const OVERVIEW_HORIZON_FLOOR_HEIGHT_PX: f32 = 168.0;
+
+/// Height of the feathered top `HazeArt` backdrop on the Projects index (`180px`).
+pub const PROJECTS_INDEX_HAZE_HEIGHT_PX: f32 = 180.0;
+
+/// Subtle dark-mode opacity for the Projects index `HazeArt` backdrop (`0.42`).
+pub const PROJECTS_INDEX_HAZE_OPACITY_DARK: f32 = 0.42;
+
+/// Subtle light-mode opacity for the Projects index `HazeArt` backdrop (`0.30`).
+pub const PROJECTS_INDEX_HAZE_OPACITY_LIGHT: f32 = 0.30;
 
 /// Exact issue vector glyph (`circle r=8.5` + center dot `r=1.6`) from `icons.tsx`.
 const SVG_ISSUE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="1.8" fill="#000" stroke="none"/></svg>"##;
@@ -843,14 +852,12 @@ pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
     } else {
         let sections = group_projects_by_folder(props.projects);
         let mut column = div()
-            .relative()
             .w_full()
             .px(px(20.0))
             .py(px(16.0))
             .flex()
             .flex_col()
-            .gap(px(20.0))
-            .child(painted_art::render_haze_backdrop(palette.dark));
+            .gap(px(20.0));
 
         if !sections.pinned.is_empty() {
             column = column.child(render_project_card_section(
@@ -880,12 +887,22 @@ pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
         }
 
         div()
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scrollbar()
-            .id("projects-overview-scroll")
-            .child(column)
+            .flex()
+            .flex_col()
+            .child(render_projects_index_haze_backdrop(&palette))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .id("projects-overview-scroll")
+                    .child(column),
+            )
             .into_any_element()
     };
 
@@ -899,6 +916,36 @@ pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
         .child(header)
         .child(body)
         .into_any_element()
+}
+
+/// Renders the `180px` feathered Monet `HazeArt` top backdrop behind the Projects index with
+/// no opaque box or premature clip so it dissolves smoothly into `palette.bg_base` (`#0f1011`).
+fn render_projects_index_haze_backdrop(palette: &BeepPalette) -> AnyElement {
+    let mut layer = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(PROJECTS_INDEX_HAZE_HEIGHT_PX));
+
+    if let Some(image) = painted_art::haze_art_image(palette.dark) {
+        layer =
+            layer
+                .child(img(image).size_full().object_fit(ObjectFit::Fill).opacity(
+                    if palette.dark {
+                        PROJECTS_INDEX_HAZE_OPACITY_DARK
+                    } else {
+                        PROJECTS_INDEX_HAZE_OPACITY_LIGHT
+                    },
+                ))
+                .child(div().absolute().inset_0().bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(palette.bg_base.opacity(0.0), 0.0),
+                    linear_color_stop(palette.bg_base, 1.0),
+                )));
+    }
+
+    layer.into_any_element()
 }
 
 fn render_overview_header(
@@ -3179,8 +3226,9 @@ fn render_project_machines_detail(
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_PROJECT_SESSIONS_LIMIT, OVERVIEW_PAST_SESSIONS_CAP, ProjectTab, SVG_ISSUE, SVG_PIN,
-        extract_forge_number_and_meta, filter_project_machines, filter_project_notices,
+        DEFAULT_PROJECT_SESSIONS_LIMIT, OVERVIEW_PAST_SESSIONS_CAP, PROJECTS_INDEX_HAZE_HEIGHT_PX,
+        PROJECTS_INDEX_HAZE_OPACITY_DARK, PROJECTS_INDEX_HAZE_OPACITY_LIGHT, ProjectTab, SVG_ISSUE,
+        SVG_PIN, extract_forge_number_and_meta, filter_project_machines, filter_project_notices,
         filter_project_sessions, fold_project_sessions, format_disk_space, format_project_activity,
         group_projects, group_projects_by_folder, partition_folded_sessions,
         partition_project_sessions, project_repo_basename, project_row_status,
@@ -3249,6 +3297,9 @@ mod tests {
         assert!(resvg::usvg::Tree::from_data(SVG_PIN, &options).is_ok());
         assert_eq!(OVERVIEW_PAST_SESSIONS_CAP, 5);
         assert_eq!(DEFAULT_PROJECT_SESSIONS_LIMIT, 40);
+        assert_eq!(PROJECTS_INDEX_HAZE_HEIGHT_PX, 180.0);
+        assert_eq!(PROJECTS_INDEX_HAZE_OPACITY_DARK, 0.42);
+        assert_eq!(PROJECTS_INDEX_HAZE_OPACITY_LIGHT, 0.30);
         assert_eq!(project_repo_basename("flashmind-labs/beep"), "beep");
         assert_eq!(project_repo_basename("standalone"), "standalone");
     }

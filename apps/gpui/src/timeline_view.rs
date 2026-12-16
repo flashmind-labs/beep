@@ -26,8 +26,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div, point, px, rgb,
 };
 
-use crate::icons;
-use crate::theme::{BeepPalette, mono_font, sans_font, swatch_color};
+use crate::icons::UiGlyph;
+use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font, swatch_color};
 
 /// Fixed height of the Timeline top page header (`38px`).
 pub const TIMELINE_HEADER_HEIGHT_PX: f32 = 38.0;
@@ -1288,14 +1288,19 @@ fn render_top_header(
     } else {
         TimelineFilter::Attention
     };
+    let hover_bg = if palette.dark {
+        Hsla::from(rgb(0xFFFFFF)).opacity(0.035)
+    } else {
+        palette.bg_hover
+    };
     let mut bell = div()
         .id("timeline-header-bell")
         .relative()
-        .w(px(24.0))
-        .h(px(24.0))
-        .rounded(px(4.0))
+        .w(px(26.0))
+        .h(px(26.0))
+        .rounded(px(RADIUS_XS))
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.hover.opacity(0.6)))
+        .hover(move |s| s.bg(hover_bg))
         .flex()
         .items_center()
         .justify_center()
@@ -1303,37 +1308,22 @@ fn render_top_header(
             cx.stop_propagation();
             on_set_filter(next_bell_filter, window, cx);
         })
-        .child(icons::bell(if attention_count > 0 {
-            palette.fg
-        } else {
-            palette.muted
-        }));
+        .child(crate::icons::render_glyph(
+            UiGlyph::Bell,
+            14.0,
+            palette.muted,
+        ));
 
     if attention_count > 0 {
-        let amber_bg = if palette.dark {
-            Hsla::from(rgb(0xF2C94C))
-        } else {
-            palette.needs_you
-        };
         bell = bell.child(
             div()
                 .absolute()
-                .top(px(0.0))
-                .right(px(-1.0))
-                .min_w(px(12.0))
-                .h(px(12.0))
-                .px(px(2.5))
+                .top(px(4.0))
+                .right(px(4.0))
+                .w(px(6.0))
+                .h(px(6.0))
                 .rounded_full()
-                .bg(amber_bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(mono_font())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(9.0))
-                .line_height(px(10.0))
-                .text_color(Hsla::from(rgb(0x0F1011)))
-                .child(SharedString::from(attention_count.to_string())),
+                .bg(palette.needs_you),
         );
     }
 

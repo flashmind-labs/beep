@@ -2,12 +2,14 @@
 //!
 //! Renders a quiet `#151617` (`palette.bg_surface`) card with a `1px` `#212226` hairline
 //! border, `2px` amber `palette.needs_you` left accent, bare `10px` uppercase mono header,
-//! `FontWeight::NORMAL` prompt prose, optional `#0b0c0e` hairline mono command block,
-//! `26px` `#5e6ad2` primary allow button, and quiet `#1b1c1f` hairline secondary/deny buttons.
+//! `FontWeight::NORMAL` prompt prose, optional `#0b0c0e` hairline mono command block, and a
+//! compact horizontal `.bd-answers` button row (`28px` height, `12px` horizontal padding)
+//! with `#5e6ad2` primary allow, `#1b1c1f` hairline secondary, and `#eb5757` hairline deny tones.
 
 use std::rc::Rc;
 
 use beep_app::{PendingQuestion, QuestionOption};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -15,7 +17,16 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::theme::{BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+
+/// Compact horizontal `.bd-answers` option button height (`28px`).
+pub const APPROVAL_BUTTON_HEIGHT_PX: f32 = 28.0;
+
+/// Horizontal padding inside each compact `.bd-answers` option button (`12px`).
+pub const APPROVAL_BUTTON_PAD_X_PX: f32 = 12.0;
+
+/// Horizontal and wrapping gap between `.bd-answers` option buttons (`8px`).
+pub const APPROVAL_BUTTON_GAP_PX: f32 = 8.0;
 
 /// Maximum number of short, description-free options arranged on a single inline row.
 pub const MAX_INLINE_OPTIONS: usize = 4;
@@ -149,7 +160,6 @@ struct ButtonPaint {
     border: Hsla,
     hover_border: Hsla,
     fg: Hsla,
-    desc_fg: Hsla,
 }
 
 /// Selects the index of the single primary option, falling back to index `0` when
@@ -232,7 +242,7 @@ pub fn resolve_approval_options(
 
 /// Renders a quiet `#151617` (`palette.bg_surface`) Linear-dark approval card with a `1px`
 /// `#212226` border, `2px` amber left accent (`palette.needs_you`), `10px` uppercase mono
-/// header, `#0b0c0e` hairline command block, and `26px` option buttons.
+/// header, `#0b0c0e` hairline command block, and compact `28px` `.bd-answers` option buttons.
 pub fn render_approval_card(
     data: &ApprovalCardData,
     palette: &BeepPalette,
@@ -318,11 +328,10 @@ pub fn render_approval_card(
         );
     }
 
-    let (layout, resolved_options) = resolve_approval_options(&data.options);
+    let (_layout, resolved_options) = resolve_approval_options(&data.options);
     if !resolved_options.is_empty() {
         body = body.child(render_options(
             &data.id,
-            layout,
             &resolved_options,
             &palette,
             &on_answer,
@@ -458,7 +467,6 @@ fn button_paint(tone: ApprovalButtonTone, palette: &BeepPalette) -> ButtonPaint 
                 border: primary_bg,
                 hover_border: primary_bg,
                 fg: on_accent,
-                desc_fg: on_accent.opacity(0.8),
             }
         }
         ApprovalButtonTone::Secondary => ButtonPaint {
@@ -467,7 +475,6 @@ fn button_paint(tone: ApprovalButtonTone, palette: &BeepPalette) -> ButtonPaint 
             border: hairline,
             hover_border: palette.border_strong,
             fg: palette.fg,
-            desc_fg: palette.muted,
         },
         ApprovalButtonTone::Deny => {
             let deny_fg = if palette.dark {
@@ -481,52 +488,48 @@ fn button_paint(tone: ApprovalButtonTone, palette: &BeepPalette) -> ButtonPaint 
                 border: hairline,
                 hover_border: deny_fg.opacity(0.42),
                 fg: deny_fg,
-                desc_fg: deny_fg.opacity(0.78),
             }
         }
     }
 }
 
+fn option_tooltip_text(opt: &ResolvedApprovalOption) -> Option<String> {
+    if let Some(desc) = &opt.description {
+        return Some(desc.clone());
+    }
+    if opt.label.chars().count() > MAX_SINGLE_INLINE_LABEL_CHARS {
+        return Some(opt.label.clone());
+    }
+    None
+}
+
 fn render_options(
     card_id: &str,
-    layout: ApprovalOptionLayout,
     options: &[ResolvedApprovalOption],
     palette: &BeepPalette,
     on_answer: &ApprovalAnswerCallback,
 ) -> AnyElement {
     let palette = *palette;
 
-    match layout {
-        ApprovalOptionLayout::Inline => {
-            let mut row = div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0));
+    let mut row = div()
+        .id(ElementId::Name(SharedString::from(format!(
+            "approval-answers-{card_id}"
+        ))))
+        .w_full()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(APPROVAL_BUTTON_GAP_PX));
 
-            for (idx, opt) in options.iter().enumerate() {
-                row = row.child(render_inline_button(card_id, idx, opt, &palette, on_answer));
-            }
-
-            row.into_any_element()
-        }
-        ApprovalOptionLayout::Stacked => {
-            let mut stack = div().w_full().flex().flex_col().gap(px(5.0));
-
-            for (idx, opt) in options.iter().enumerate() {
-                stack = stack.child(render_stacked_button(
-                    card_id, idx, opt, &palette, on_answer,
-                ));
-            }
-
-            stack.into_any_element()
-        }
+    for (idx, opt) in options.iter().enumerate() {
+        row = row.child(render_option_button(card_id, idx, opt, &palette, on_answer));
     }
+
+    row.into_any_element()
 }
 
-fn render_inline_button(
+fn render_option_button(
     card_id: &str,
     idx: usize,
     opt: &ResolvedApprovalOption,
@@ -543,10 +546,10 @@ fn render_inline_button(
     let owned_card_id = card_id.to_owned();
     let owned_option_id = opt.id.clone();
 
-    div()
+    let mut btn = div()
         .id(btn_id)
-        .h(px(CTL_HEIGHT_PX))
-        .px(px(10.0))
+        .h(px(APPROVAL_BUTTON_HEIGHT_PX))
+        .px(px(APPROVAL_BUTTON_PAD_X_PX))
         .rounded(px(RADIUS_XS))
         .bg(paint.bg)
         .border_1()
@@ -555,72 +558,29 @@ fn render_inline_button(
         .hover(move |s| s.bg(paint.hover_bg).border_color(paint.hover_border))
         .flex()
         .items_center()
+        .justify_center()
+        .whitespace_nowrap()
         .font_family(sans_font())
-        .font_weight(FontWeight::NORMAL)
+        .font_weight(if opt.is_primary {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
         .text_size(px(12.0))
         .text_color(paint.fg)
         .on_click(move |_, window, cx| {
             cb(owned_card_id.clone(), owned_option_id.clone(), window, cx);
         })
-        .child(SharedString::from(opt.label.clone()))
-        .into_any_element()
-}
+        .child(SharedString::from(opt.label.clone()));
 
-fn render_stacked_button(
-    card_id: &str,
-    idx: usize,
-    opt: &ResolvedApprovalOption,
-    palette: &BeepPalette,
-    on_answer: &ApprovalAnswerCallback,
-) -> AnyElement {
-    let paint = button_paint(classify_button_tone(opt), palette);
-
-    let btn_id = ElementId::Name(SharedString::from(format!(
-        "approval-opt-{card_id}-{idx}-{}",
-        opt.id
-    )));
-    let cb = Rc::clone(on_answer);
-    let owned_card_id = card_id.to_owned();
-    let owned_option_id = opt.id.clone();
-
-    let mut content = div().w_full().flex().flex_col().gap(px(2.0)).child(
-        div()
-            .font_family(sans_font())
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(12.0))
-            .text_color(paint.fg)
-            .child(SharedString::from(opt.label.clone())),
-    );
-
-    if let Some(desc) = &opt.description {
-        content = content.child(
-            div()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.5))
-                .line_height(px(16.0))
-                .text_color(paint.desc_fg)
-                .child(SharedString::from(desc.clone())),
-        );
+    if let Some(tip) = option_tooltip_text(opt) {
+        let tip_str = SharedString::from(tip);
+        btn = btn
+            .aria_description(tip_str.clone())
+            .tooltip(move |window, cx| Tooltip::new(tip_str.clone()).build(window, cx));
     }
 
-    div()
-        .id(btn_id)
-        .w_full()
-        .min_h(px(CTL_HEIGHT_PX))
-        .px(px(10.0))
-        .py(px(6.0))
-        .rounded(px(RADIUS_XS))
-        .bg(paint.bg)
-        .border_1()
-        .border_color(paint.border)
-        .cursor_pointer()
-        .hover(move |s| s.bg(paint.hover_bg).border_color(paint.hover_border))
-        .on_click(move |_, window, cx| {
-            cb(owned_card_id.clone(), owned_option_id.clone(), window, cx);
-        })
-        .child(content)
-        .into_any_element()
+    btn.into_any_element()
 }
 
 #[cfg(test)]
@@ -628,9 +588,10 @@ mod tests {
     use gpui_kit::{Hsla, rgb};
 
     use super::{
+        APPROVAL_BUTTON_GAP_PX, APPROVAL_BUTTON_HEIGHT_PX, APPROVAL_BUTTON_PAD_X_PX,
         ApprovalButtonTone, ApprovalCardData, ApprovalOption, ApprovalOptionLayout, button_paint,
         card_header_label, card_surface_colors, classify_button_tone, option_layout_for,
-        primary_option_index, resolve_approval_options,
+        option_tooltip_text, primary_option_index, resolve_approval_options,
     };
     use crate::theme::{BeepPalette, CTL_HEIGHT_PX};
 
@@ -811,5 +772,38 @@ mod tests {
             allow_free_text: true,
         };
         assert_eq!(card_header_label(&question_card), "NEEDS YOU");
+    }
+
+    #[test]
+    fn compact_answer_row_metrics_and_hover_tooltips_match_beep_answers() {
+        assert_eq!(
+            (
+                APPROVAL_BUTTON_HEIGHT_PX,
+                APPROVAL_BUTTON_PAD_X_PX,
+                APPROVAL_BUTTON_GAP_PX,
+            ),
+            (28.0, 12.0, 8.0)
+        );
+
+        let options = vec![
+            ApprovalOption::new("allow_once", "Allow once", true)
+                .with_description("Run this command once"),
+            ApprovalOption::new("allow_always", "Always allow", false),
+            ApprovalOption::new(
+                "long_choice",
+                "Approve and persist this rule for every workspace peer",
+                false,
+            ),
+        ];
+        let (_, resolved) = resolve_approval_options(&options);
+        assert_eq!(
+            option_tooltip_text(&resolved[0]).as_deref(),
+            Some("Run this command once")
+        );
+        assert_eq!(option_tooltip_text(&resolved[1]), None);
+        assert_eq!(
+            option_tooltip_text(&resolved[2]).as_deref(),
+            Some("Approve and persist this rule for every workspace peer")
+        );
     }
 }
