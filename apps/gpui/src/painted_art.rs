@@ -949,7 +949,7 @@ pub fn render_project_rail_art(project_name: &str, dark: bool) -> AnyElement {
         .child(
             div()
                 .size_full()
-                .opacity(if dark { 0.42 } else { 0.28 })
+                .opacity(if dark { 0.24 } else { 0.22 })
                 .child(PaintedArtElement::new(
                     SharedString::from(format!("painted-art-project-rail-{}", scene.slug())),
                     PaintedArtKind::Rail(scene),
