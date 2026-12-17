@@ -49,3 +49,15 @@ fn updates_join_as_the_webview_joins_them() {
     // A page that does not end at its cursor is dropped.
     assert!(join(None, false, page(0, &["a"]), &cursor(0, 2)).is_none());
 }
+
+#[test]
+fn min_window_keeps_earlier_entries_when_a_live_cursor_shrinks() {
+    let held = join_with_window(None, false, page(0, &["a", "b", "c"]), &cursor(0, 3), 10)
+        .expect("initial snapshot");
+    let held = join_with_window(Some(held), true, page(3, &["d"]), &cursor(3, 4), 10)
+        .expect("short cursor delta");
+    assert_eq!(texts(&held), ["a", "b", "c", "d"]);
+    assert_eq!(held.page["earlier"], 0);
+    assert_eq!(held.cursor.start, 3);
+    assert_eq!(held.cursor.next, 4);
+}

@@ -301,3 +301,28 @@ test("a deferred redraw retries on focusout and selectionchange", () => {
     globalThis.cancelAnimationFrame = priorCancel;
   }
 });
+
+test("bottom-pinning partial state clears once older loading reaches start or gone", () => {
+  globalThis.getSelection = () => null;
+  globalThis.getComputedStyle = () => ({ rowGap: "0" }) as CSSStyleDeclaration;
+  const id = "partial-stop";
+  const page: AgentPage = {
+    session: { machine_id: "m1", machine_name: "build-box", id, agent: "codex", cwd: "/srv/project", status: "idle", external: false, question: null },
+    entries: [{ kind: "user", text: "Latest prompt" }, { kind: "agent", text: "Latest reply" }],
+    earlier: 120, plan: [], error: null, queued: 0, turns: 1, usage: null,
+  };
+  Object.assign(AG, { open: { machine_id: "m1", agent: "codex", session: id }, page, child: null, older: { stop: "", reading: null, all: false } });
+  showSessionBody();
+
+  drawAgentBody();
+  assert.equal(bar.querySelector(".dagmain")?.classList.contains("partial"), true);
+
+  AG.older.stop = "start";
+  drawAgentBody();
+  assert.equal(bar.querySelector(".dagmain")?.classList.contains("partial"), false);
+  assert.equal(bar.querySelector(".dolder"), null);
+
+  AG.older.stop = "gone";
+  drawAgentBody();
+  assert.equal(bar.querySelector(".dagmain")?.classList.contains("partial"), false);
+});

@@ -643,3 +643,68 @@ fn saved_codex_pi_and_flsh_start_agent_calls_keep_their_child_json() {
         format!("Beep: Start agy agent on build-box: Run audit\n{child_json}")
     );
 }
+
+#[test]
+fn codex_rollout_past_thirty_two_mib_keeps_early_turns_and_appends_incrementally() {
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let path = dir.path().join("rollout.jsonl");
+    let mut file = fs::File::create(&path).expect("create rollout");
+    writeln!(
+        file,
+        "{}",
+        json!({"type": "session_meta", "payload": {"id": "01900000-0000-7000-8000-000000000001", "source": "vscode"}})
+    )
+    .unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"type": "event_msg", "payload": {"type": "user_message", "message": "first prompt"}})
+    )
+    .unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "first reply"}]}})
+    )
+    .unwrap();
+
+    // Write 34 MiB of bulky tool event lines to exceed the old 32 MiB tail window.
+    let chunk = "A".repeat(256 * 1024);
+    let noise = json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "CommandExecution", "aggregated_output": chunk}}}).to_string();
+    for _ in 0..136 {
+        writeln!(file, "{noise}").unwrap();
+    }
+    writeln!(
+        file,
+        "{}",
+        json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "after bulk output"}]}})
+    )
+    .unwrap();
+    file.flush().unwrap();
+
+    let first = codex_since(&path, None).expect("initial full parse");
+    let texts: Vec<&str> = first.entries.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(texts, ["first prompt", "first reply", "after bulk output"]);
+
+    writeln!(
+        file,
+        "{}",
+        json!({"type": "event_msg", "payload": {"type": "user_message", "message": "follow-up prompt"}})
+    )
+    .unwrap();
+    file.flush().unwrap();
+
+    let second = codex_since(&path, Some(first)).expect("incremental append parse");
+    let texts: Vec<&str> = second.entries.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "first prompt",
+            "first reply",
+            "after bulk output",
+            "follow-up prompt",
+        ]
+    );
+}

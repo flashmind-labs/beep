@@ -16,6 +16,8 @@ use std::{
 
 /// How often, at most, a running session's page is written.
 const RUNNING_EVERY: Duration = Duration::from_secs(60);
+/// Minimum entries kept on disk even when an older node sends a short live-tail cursor.
+const MIN_KEPT_ENTRIES: u64 = 1000;
 
 /// A page with its updates joined, and where it ends.
 pub(super) struct Held {
@@ -75,7 +77,13 @@ impl Keeper {
                 return;
             }
         };
-        self.held = join(self.held.take(), append, page, &pushed.cursor);
+        self.held = join_with_window(
+            self.held.take(),
+            append,
+            page,
+            &pushed.cursor,
+            MIN_KEPT_ENTRIES,
+        );
         self.dirty = self.held.is_some();
 
         if !running(&pushed.view)
@@ -121,11 +129,22 @@ impl Drop for Keeper {
 /// `page`, ending at `cursor`, joined after `held` when it `append`s, as the
 /// webview's transcript cache joins it, then cut to start at `cursor.start`;
 /// `None` when it does not continue `held` or does not fit its cursor.
+#[cfg(test)]
 pub(super) fn join(
+    held: Option<Held>,
+    append: bool,
+    page: Value,
+    cursor: &SessionCursor,
+) -> Option<Held> {
+    join_with_window(held, append, page, cursor, 0)
+}
+
+pub(super) fn join_with_window(
     held: Option<Held>,
     append: bool,
     mut page: Value,
     cursor: &SessionCursor,
+    min_window: u64,
 ) -> Option<Held> {
     let at = page.get("earlier")?.as_u64()?;
     let Value::Array(fresh) = page.get_mut("entries")?.take() else {
@@ -155,7 +174,15 @@ pub(super) fn join(
         (fresh, at)
     };
 
-    let cut = usize::try_from(cursor.start.checked_sub(earlier)?).ok()?;
+    if cursor.start < earlier {
+        return None;
+    }
+
+    let retain_start = cursor
+        .start
+        .min(cursor.next.saturating_sub(min_window))
+        .max(earlier);
+    let cut = usize::try_from(retain_start.checked_sub(earlier)?).ok()?;
 
     if cut > entries.len() {
         return None;
@@ -163,7 +190,7 @@ pub(super) fn join(
 
     entries.drain(..cut);
     page["entries"] = Value::Array(entries);
-    page["earlier"] = cursor.start.into();
+    page["earlier"] = retain_start.into();
     Some(Held {
         page,
         cursor: cursor.clone(),

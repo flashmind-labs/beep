@@ -217,3 +217,35 @@ fn a_hidden_window_holds_only_what_the_cursor_covers() {
     assert_eq!(shown.view.earlier, 197);
     assert_eq!(texts(&shown), ["x", "x", "x"]);
 }
+
+#[test]
+fn off_screen_deltas_stay_contiguous_when_cursor_start_advances_past_prior_end() {
+    let mut pace = Pace::default();
+    let start = Instant::now();
+    // Initial snapshot already went to the webview at [0, 10).
+    let initial = pace.push(
+        pushed(UpdateKind::Snapshot, 0, &["a"; 10], WORKING),
+        true,
+        start,
+    );
+    assert_eq!(initial.len(), 1);
+
+    // Off-screen deltas arrive at 10..20 while the node's cursor.start moves to 15 (> 10).
+    for at in 10..20u32 {
+        let mut delta = pushed(UpdateKind::Delta, at, &["x"], WORKING);
+        delta.cursor.start = u64::from(at.saturating_sub(4));
+        assert!(
+            pace.push(delta, false, start + Duration::from_millis(100))
+                .is_empty()
+        );
+    }
+
+    let flushed = pace
+        .flush(start + Duration::from_secs(2))
+        .expect("coalesced delta flushes");
+    // Must still start at 10 so the webview cache (at cursor.next = 10) sees no gap.
+    assert_eq!(flushed.view.earlier, 10);
+    assert_eq!(flushed.view.entries.len(), 10);
+    assert_eq!(flushed.cursor.start, 15);
+    assert_eq!(flushed.cursor.next, 20);
+}

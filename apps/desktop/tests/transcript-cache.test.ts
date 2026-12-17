@@ -47,6 +47,16 @@ test("moving retained windows drop only the prefix outside the new cursor", () =
   assert.deepEqual(page?.entries.map(e => e.text), ["two", "three", "four"]);
 });
 
+test("minimum retained window preserves earlier entries across short live-tail cursors", () => {
+  const cache = new TranscriptCache<Run>(8, 10_000, {}, 10);
+  cache.receive("one", update("snapshot", 0, ["one", "two", "three"]));
+  const page = cache.receive("one", update("delta", 3, ["four"], 3));
+  assert.equal(page?.earlier, 0);
+  assert.deepEqual(page?.entries.map(e => e.text), ["one", "two", "three", "four"]);
+  assert.equal(cache.peek("one")?.cursor.start, 3);
+  assert.equal(cache.peek("one")?.cursor.next, 4);
+});
+
 test("cache eviction bounds inactive sessions and keys include machine and agent", () => {
   const cache = new TranscriptCache<Run>(2, 20);
   cache.receive("one", update("snapshot", 0, ["first"]));

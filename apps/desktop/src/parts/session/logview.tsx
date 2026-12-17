@@ -47,7 +47,7 @@ import { runs } from "../../stores/agents/transcript-cache-state.ts";
 import { COMPACTING, waitLine, type BackgroundWork } from "../../stores/agents/waiting-state.ts";
 import { drawQueue, sendPrompt } from "./messages.ts";
 import { questionKey } from "./open-state.ts";
-import { olderNote } from "../../stores/agents/older-state.ts";
+import { olderBefore, olderNote } from "../../stores/agents/older-state.ts";
 import type { ChatBody } from "../../ui/turn.ts";
 import { batchComposerUi, showAgentControl, showAgentControlFor, showAgentStop } from "./composer-ui.tsx";
 import { AgentStatus } from "./mode-view.tsx";
@@ -96,7 +96,7 @@ export function drawAgentBody(keep?: string, polled = false, older: boolean | "p
   const parent = parentSession(p.session);
   const crumb: ActivityRow | null = parent ? { kind: "crumb", id: "up", parent: parent.title || "Session", title: s.title || "Session" } : null;
   // Kept while earlier entries remain, empty when idle, so its coming and going moves nothing.
-  const olderRow: ActivityRow | null = p.earlier > 0 ? { kind: "older", id: "older", text: olderText } : null;
+  const olderRow: ActivityRow | null = p.earlier > 0 && AG.older.stop !== "start" ? { kind: "older", id: "older", text: olderText } : null;
   // The log goes in by turns, and only those near the view are drawn.
   const before = continuedFrom(s, sessions), after = continuedIn(s, sessions);
   const from: ActivityRow | null = s.continues ? { kind: "continued", id: "continued-from", way: "from", text: continuedLine("from", before, harnessName), open: !!before } : null;
@@ -111,7 +111,7 @@ export function drawAgentBody(keep?: string, polled = false, older: boolean | "p
     : AG.note ? { text: AG.note, tone: "error" }
     : !AG.sig && p.entries.length ? { text: connectingNote(s.machine_name || "the machine"), tone: "connecting" } : null;
   const retry = !!(AG.readError && AG.note === AG.readError && !AG.link.lost && AG.note !== "gone");
-  const shell = { why, starting: s.status === "starting", log: !!units, partial: !!units && p.earlier > 0,
+  const shell = { why, starting: s.status === "starting", log: !!units, partial: !!units && olderBefore(p, AG.older.stop) !== null,
     question: question ? { ...question, options: question.options.map(option => ({ ...option })) } : null,
     questionKey: question ? questionKey(question, openOf(s)) : null,
     answering: !!question && question.id === AG.answering,

@@ -17,6 +17,8 @@ pub(super) enum UpdateKind {
 
 /// How often a session off screen goes to the webview, at most.
 const OFF_SCREEN_EVERY: Duration = Duration::from_secs(1);
+/// Most delta entries buffered off screen before trimming to `cursor.start` as a full snapshot.
+const MAX_COALESCED_DELTA: usize = 1000;
 
 /// One update for the webview, before its view becomes a page.
 pub(super) struct Pushed {
@@ -73,7 +75,17 @@ impl Pushed {
             tasks,
         } = next;
 
-        if let Some(view) = join_view(&mut self.view, view, cursor.start) {
+        let full_snapshot = matches!(self.kind, UpdateKind::Snapshot) && !self.resumed;
+        let trim_start = if full_snapshot {
+            cursor.start
+        } else {
+            cursor
+                .start
+                .min(cursor.next.saturating_sub(MAX_COALESCED_DELTA as u64))
+        };
+        let was_earlier = self.view.earlier;
+
+        if let Some(view) = join_view(&mut self.view, view, trim_start) {
             return Some(Pushed {
                 kind,
                 cursor,
@@ -82,6 +94,14 @@ impl Pushed {
                 modes,
                 tasks,
             });
+        }
+
+        // If a long coalesced delta trimmed past its original start, it now
+        // spans `[cursor.start, cursor.next)` and must apply as a snapshot
+        // rather than a delta with a gap after the webview's prior cursor.
+        if !full_snapshot && self.view.earlier > was_earlier {
+            self.kind = UpdateKind::Snapshot;
+            self.resumed = false;
         }
 
         self.cursor = cursor;

@@ -122,8 +122,22 @@ pub(crate) struct Memos {
     pub(super) pi_launches: Memo<Arc<Launches>>,
     /// The file of a session by its id, for those found by a walk.
     parents: Mutex<HashMap<SessionId, PathBuf>>,
-    /// The entries of the few Codex or pi session files read last.
+    /// Incremental parse state for Codex session rollouts.
+    pub(super) codex_transcripts: Memo<CodexTranscript>,
+    /// The entries of the few pi or flsh session files read last.
     pub(super) transcripts: Memo<Arc<Vec<beep_proto::node::agent::Entry>>>,
+}
+
+/// Incremental parse checkpoint for a growing Codex JSONL rollout.
+#[derive(Debug, Clone, Default)]
+pub(super) struct CodexTranscript {
+    pub(super) offset: u64,
+    pub(super) head_hash: [u8; 32],
+    pub(super) line_count: u64,
+    pub(super) native: bool,
+    pub(super) skip: u64,
+    pub(super) calls: Arc<HashMap<String, usize>>,
+    pub(super) entries: Arc<Vec<beep_proto::node::agent::Entry>>,
 }
 
 impl Memos {
@@ -171,7 +185,7 @@ pub(super) struct Launch {
 }
 
 /// How many sessions' parsed transcripts are kept at once.
-const TRANSCRIPTS_KEPT: usize = 4;
+const TRANSCRIPTS_KEPT: usize = 8;
 
 impl Default for Memos {
     fn default() -> Self {
@@ -188,6 +202,7 @@ impl Default for Memos {
             agy_child_heads: Memo::new(MAX_FILES),
             pi_launches: Memo::new(TRANSCRIPTS_KEPT),
             parents: Mutex::default(),
+            codex_transcripts: Memo::new(TRANSCRIPTS_KEPT),
             transcripts: Memo::new(TRANSCRIPTS_KEPT),
         }
     }

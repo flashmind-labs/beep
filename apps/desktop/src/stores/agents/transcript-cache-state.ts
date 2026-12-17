@@ -42,6 +42,7 @@ export class TranscriptCache<T extends Run> {
   private readonly sessions = new Map<string, Cached<T>>();
   private readonly limit: number;
   private readonly characters: number;
+  private readonly minWindow: number;
   private readonly entrySizes = new WeakMap<object, number>();
   /// Each held page's size in characters, by key.
   private readonly sizes = new Map<string, number>();
@@ -57,10 +58,11 @@ export class TranscriptCache<T extends Run> {
   pin(key: string | null) { this.pinned = key; }
   onEviction(eviction: TranscriptEviction<T>) { this.eviction = eviction; }
 
-  constructor(limit = 8, characters = 8 * 1024 * 1024, eviction: TranscriptEviction<T> = {}) {
+  constructor(limit = 8, characters = 8 * 1024 * 1024, eviction: TranscriptEviction<T> = {}, minWindow = 0) {
     this.limit = limit;
     this.characters = characters;
     this.eviction = eviction;
+    this.minWindow = minWindow;
   }
 
   get(key: string): Cached<T> | undefined {
@@ -154,7 +156,8 @@ export class TranscriptCache<T extends Run> {
       return null;
     }
 
-    page = { ...page, earlier: cursor.start, entries: page.entries.slice(cursor.start - page.earlier) };
+    const retainStart = Math.max(page.earlier, Math.min(cursor.start, cursor.next - this.minWindow));
+    page = { ...page, earlier: retainStart, entries: page.entries.slice(retainStart - page.earlier) };
     const size = this.pageSize(key, append ? held ?? null : null, update.page.earlier, page);
     this.sessions.delete(key);
     this.sessions.set(key, { page, cursor });
@@ -248,6 +251,7 @@ export const transcriptKey = (session: OpenAgent) =>
   conversationKey({ machine_id: session.machine_id, agent: session.agent, id: session.session });
 
 export const TRANSCRIPT_CACHE_CHARS = 4 * 1024 * 1024;
+export const TRANSCRIPT_MIN_WINDOW = 1000;
 
 // Room for the open session, those followed off screen and a couple recent.
-export const transcripts = new TranscriptCache<AgentPage>(BACKGROUND_FOLLOWS + 2, TRANSCRIPT_CACHE_CHARS);
+export const transcripts = new TranscriptCache<AgentPage>(BACKGROUND_FOLLOWS + 2, TRANSCRIPT_CACHE_CHARS, {}, TRANSCRIPT_MIN_WINDOW);

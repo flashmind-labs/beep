@@ -6,19 +6,19 @@ use super::common::{Child, newest_files};
 use crate::logs::subagent::Conversation;
 use crate::logs::subagent::Run as SubagentRun;
 use crate::logs::subagent::RunStep;
-use crate::logs::window::{content_text, titled_call};
+use crate::logs::window::{
+    MAX_LINE_BYTES, contains_bytes, content_text, read_jsonl_line, titled_call,
+};
 use crate::text::cut;
 use beep_proto::SessionId;
 use serde_json::Value;
 use std::{
     collections::HashMap,
     fs::File,
-    io::{BufRead, BufReader, Read},
+    io::BufReader,
     path::{Path, PathBuf},
 };
 
-/// The most of a rollout read.
-const MAX_READ: u64 = 32 * 1024 * 1024;
 /// The most steps kept; all are counted.
 const MAX_STEPS: usize = 60;
 /// The longest step title.
@@ -73,23 +73,39 @@ pub(crate) fn rollout(root: &Path, thread: &str) -> Option<PathBuf> {
         .map(|(path, _)| path)
 }
 
+fn codex_run_relevant(line: &[u8]) -> bool {
+    contains_bytes(line, b"turn_context")
+        || contains_bytes(line, b"response_item")
+        || contains_bytes(line, b"task_started")
+        || contains_bytes(line, b"task_complete")
+        || contains_bytes(line, b"turn_aborted")
+}
+
 /// What the rollout at `path` says of the subagent's work.
 pub(crate) fn read(path: &Path) -> std::io::Result<SubagentRun> {
     let mut reader = Reader::default();
-    let file = File::open(path)?;
-    let mut skip = 0;
+    let mut stream = BufReader::new(File::open(path)?);
+    let mut buf = Vec::new();
+    let mut skip = 0usize;
+    let mut at = 0usize;
 
-    for (at, line) in BufReader::new(file.take(MAX_READ)).lines().enumerate() {
-        let line = line?;
-        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+    while let Some(raw) = read_jsonl_line(&mut stream, &mut buf, MAX_LINE_BYTES)? {
+        let index = at;
+        at += 1;
+
+        if raw.oversized || (index > 0 && !codex_run_relevant(&buf)) {
+            continue;
+        }
+
+        let Ok(value) = serde_json::from_slice::<Value>(&buf) else {
             continue;
         };
 
-        if at == 0 {
+        if index == 0 {
             skip = reader.header(&value["payload"]);
         }
 
-        if at >= skip {
+        if index >= skip {
             reader.line(&value);
         }
     }

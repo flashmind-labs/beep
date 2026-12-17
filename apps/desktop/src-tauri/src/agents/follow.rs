@@ -868,9 +868,9 @@ impl FollowState {
             }
         }
 
-        self.trim_to(patch.cursor.start);
-
-        if self.earlier.checked_add(self.entries.len() as u64) != Some(patch.cursor.next) {
+        if patch.cursor.start > patch.cursor.next
+            || self.earlier.checked_add(self.entries.len() as u64) != Some(patch.cursor.next)
+        {
             return Err(DesktopError::BadRequest(
                 "session patch length mismatch".into(),
             ));
@@ -882,6 +882,8 @@ impl FollowState {
             .min(patch.cursor.next);
         let start = usize::try_from(earlier - self.earlier).unwrap_or(self.entries.len());
         let entries = self.entries[start..].to_vec();
+
+        self.trim_to(patch.cursor.start);
         self.cursor = Some(patch.cursor.clone());
 
         Ok(SessionSnapshot {
