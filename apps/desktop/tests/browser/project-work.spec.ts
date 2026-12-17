@@ -13,25 +13,88 @@ const home = {
 test("the Projects page lists the active projects on top, and a row opens its session", async ({ page }) => {
   await openDesktop(page, false, { center_home: home });
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  const boxes = page.locator(".bd-projects > div"), box = boxes.filter({ hasText: projectName });
+  const boxes = page.locator(".pj-active"), box = boxes.filter({ hasText: projectName });
 
   // A project with nothing open has its card and no box.
   await expect(boxes).toHaveCount(1);
+  await expect(box.locator(".pj-fold")).toHaveAttribute("aria-expanded", "true");
   await expect(box.locator(".cc-line")).toHaveCount(2);
+  await expect(page.locator(".pj-open .cc-sec small")).toHaveText("1 working");
+  await expect(box.locator(".pj-fold b")).toHaveText("widget");
+  await expect(box.locator(".cc-line .t")).toHaveText(["Fix the login redirect", "Update the changelog"]);
+  await expect(box.getByRole("img", { name: "Working" })).toBeVisible();
+  const previews = page.getByRole("button", { name: "Previews" });
+  await expect(previews).toHaveAttribute("aria-pressed", "false");
+  await previews.click();
   await expect(box).toContainText("build-box · Edit src/login.ts");
   await expect(box).toContainText("Done. Tests pass.");
   await expect(page.locator(".pj-card")).toHaveCount(2);
   await expect(page.locator(".pj-card .cc-line")).toHaveCount(0);
 
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => window.__navigation?.ready())).toBe(true);
+  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
+  await expect(previews).toHaveAttribute("aria-pressed", "true");
+  await expect(box).toContainText("Done. Tests pass.");
+  await previews.click();
+  await expect(box).not.toContainText("Done. Tests pass.");
+
   // A search is for the cards.
   await page.getByRole("searchbox", { name: "Search projects" }).fill("gadget");
   await expect(boxes).toHaveCount(0);
+  await expect(previews).toBeHidden();
   await expect(page.locator(".pj-card")).toHaveCount(1);
   await page.getByRole("searchbox", { name: "Search projects" }).fill("");
 
   await box.getByRole("button", { name: "Update the changelog" }).click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_view").map(call => call.args.session))).toContain("two");
   await expect(page.locator(".pj-card")).toHaveCount(0);
+});
+
+test("project groups fold independently and stack on narrow screens", async ({ page }) => {
+  const others = Array.from({ length: 7 }, (_, i) => ({
+    ...row(`other-${i}`, `Task ${i}`, "idle", null, "/srv/example/gadget"), subagents: i === 0 ? 1 : 0,
+  }));
+  await openDesktop(page, false, { center_home: { ...home, running: [...home.running, ...others] } });
+  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
+  const widget = page.locator(".pj-active").filter({ hasText: projectName });
+  const gadget = page.locator(".pj-active").filter({ hasText: "example/gadget" });
+  const toggle = gadget.getByRole("button", { name: "example/gadget", exact: true });
+  await expect(toggle.locator("small")).toHaveText("7");
+  await expect(page.locator(".pj-open .cc-sec small")).toHaveText("2 working");
+  await expect(gadget.locator(".cc-line")).toHaveCount(7);
+  await expect(widget.locator(".cc-line")).toHaveCount(2);
+  const position = () => widget.evaluate(el => el.getBoundingClientRect().left);
+  const left = await position();
+  expect(await gadget.evaluate(el => el.getBoundingClientRect().left)).toBeGreaterThan(left);
+
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(gadget.locator(".cc-line")).toHaveCount(0);
+  await expect(widget.locator(".cc-line")).toHaveCount(2);
+  expect(await position()).toBe(left);
+  await page.getByRole("button", { name: "Previews" }).click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(gadget.locator(".cc-line").last()).toContainText("Task 6");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(position).toBe(await gadget.evaluate(el => el.getBoundingClientRect().left));
+  expect(await widget.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(await gadget.evaluate(el => el.getBoundingClientRect().top));
+});
+
+test("the project name stays visible beside a long owner on a phone", async ({ page }) => {
+  const name = "a-very-long-organization-name-for-a-small-screen/widget";
+  await page.setViewportSize({ width: 375, height: 812 });
+  await openDesktop(page, false, { center_home: { ...home, projects: [{ ...project(projectName), display_name: name }] } });
+  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
+
+  const heading = page.locator(".pj-active").getByRole("button", { name, exact: true });
+  await expect(heading.locator("b")).toHaveText("widget");
+  expect(await heading.locator("b").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.getByRole("button", { name: "Previews" }).click();
+  await expect(page.locator(".pj-active")).toContainText("Edit src/login.ts");
+  expect(await page.locator(".pj-active").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
 test("Home's review walks the idle sessions by time, and keeps the order", async ({ page }) => {

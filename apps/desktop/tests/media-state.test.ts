@@ -11,6 +11,7 @@ import {
   isCloseKey,
   leavesTerminal,
   moveTab,
+  paneSize,
   pinchStep,
   readLayout,
   reorderTabIds,
@@ -168,4 +169,11 @@ test("folding a dock leaves the layout it came from as it was", () => {
   assert.equal(tabDock(merged, "term:shell"), "bottom");
   assert.deepEqual(merged.hidden, { right: true, rightBottom: false, bottom: true });
   assert.deepEqual(sessionLayout.hidden, { right: false, rightBottom: false, bottom: false });
+});
+
+
+test("the right dock starts narrow and respects a saved width when space allows", () => {
+  assert.equal(paneSize("right", null, 1172), 340);
+  assert.equal(paneSize("right", 540, 1172), 540);
+  assert.equal(paneSize("right", 540, 800), 440);
 });

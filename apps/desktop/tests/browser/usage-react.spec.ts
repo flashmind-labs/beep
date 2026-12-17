@@ -67,7 +67,9 @@ test("a detached project keeps plan usage available beside its conversation @win
   for (const width of [1000, 640]) {
     await page.setViewportSize({ width, height: 700 });
     const pill = page.getByRole("button", { name: /^Plan usage:/ });
+    await expect(pill).toBeInViewport({ ratio: 1 });
     await expect(pill.locator(".us-plan").first()).toBeInViewport({ ratio: 1 });
+    await expect(pill.locator(".us-plan").first()).toContainText("76%");
     await pill.click();
     const pop = page.getByRole("dialog", { name: "Plan usage and cost" });
     await expect(pop.getByText("76% used")).toBeVisible();

@@ -77,7 +77,7 @@ body.cbody.mobile
       div.cc-top
         h2#title "Projects"
         span#scope
-        small#date "2 projects in 1 group and 1 org, no agents running"
+        small#date "2 projects in 1 group and 1 org, no open sessions"
         span#tools.tools
           button.dbtn.pj-tool.small [aria-label="New group" type="button"] "New group"
             span style(display)

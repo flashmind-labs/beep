@@ -367,7 +367,7 @@ export function projectRail(name: string, current: string | null) {
   const sessions = railSessions(name);
   if (!sessions) return null;
 
-  return <ProjectRail project={name} label={projectName(sessions.project)} running={sessions.running} past={sessions.past} current={current} card={railCard(sessions.project)} back={() => { if (!windowAlone) hideRail(); void openProjects(name); }} />;
+  return <ProjectRail project={name} index={sessions.index} label={projectName(sessions.project)} running={sessions.running} past={sessions.past} current={current} card={railCard(sessions.project)} back={() => { if (!windowAlone) hideRail(); void openProjects(name); }} />;
 }
 
 /// What the rail's card shows of a project, as its page's rows count them: open pull requests

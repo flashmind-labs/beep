@@ -338,8 +338,8 @@ test("overview cards keep local groups, pins and live agents", () => {
   ]);
   assert.equal(groups[0].cards[0].repo, "acme/widget");
   assert.equal(groups[1].cards[0].pinned, true);
-  assert.equal(overviewSub(groups), "4 projects in 1 group and 1 org, 3 agents running");
-  assert.equal(overviewSub(overviewGroups<{ name: string; agents: number }>([{ name: "notes", agents: 0 }], [], [])), "1 project, no agents running");
+  assert.equal(overviewSub(groups), "4 projects in 1 group and 1 org, 3 open sessions");
+  assert.equal(overviewSub(overviewGroups<{ name: string; agents: number }>([{ name: "notes", agents: 0 }], [], [])), "1 project, no open sessions");
 });
 
 test("project lists a moved conversation once with its target title and state", () => {

@@ -25,7 +25,10 @@ test("a project's session shows the project's sessions in the sidebar's column, 
   expect(await page.evaluate(() => localStorage.getItem("beep.sideWidth"))).toBe("316");
   await page.locator("#side-grip").press("ArrowLeft");
 
-  // Running rows keep the line for what the agent is doing while it is idle, so they do not jump.
+  await expect(rail.locator(".rail-back b")).toHaveText("widget");
+  const label = rail.locator(".pj-active-name");
+  await expect(label.locator("b")).toHaveCSS("font-size", await label.evaluate(el => getComputedStyle(el).fontSize));
+  await expect(rail).not.toContainText("Running the tests");
   const heights = await rail.locator(".rail-live > .pj-li").evaluateAll(rows => rows.map(row => Math.round(row.getBoundingClientRect().height)));
   expect(new Set(heights).size).toBe(1);
 
@@ -36,8 +39,14 @@ test("a project's session shows the project's sessions in the sidebar's column, 
   const current = rail.locator('.pj-li[aria-current="true"]');
   await page.keyboard.press("Control+Tab");
   await expect(current).toHaveText(/Busy session/);
+  const titleStyles = () => rail.locator(".rail-live .t b").evaluateAll(nodes => nodes.map(node => {
+    const style = getComputedStyle(node);
+    return [style.fontSize, style.fontWeight, node.scrollWidth];
+  }));
+  const beforeSwitch = await titleStyles();
   await page.keyboard.press("Control+Tab");
   await expect(current).toHaveText(/First notification/);
+  expect(await titleStyles()).toEqual(beforeSwitch);
   await page.keyboard.press("Control+Tab");
   await expect(current).toHaveText(/Second notification/);
   await page.keyboard.press("Control+Tab");
@@ -68,22 +77,25 @@ test("a project's session shows the project's sessions in the sidebar's column, 
   await expect(side).toBeVisible();
 });
 
-test("the project's sessions scroll under a header that stays put, and an idle one shows its last reply and changed lines", async ({ page }) => {
+test("the project sidebar groups single-line sessions under a fixed filter", async ({ page }) => {
   const sessions = Array.from({ length: 40 }, (_, i) => ({ machine_id: "build-box", machine_name: "build-box", id: `past-${i}`, agent: "codex", title: `Past session ${i}`, cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100 - i, external: false, question: null, assistant: false }));
-  const idle = { ...sessions[0], id: "idle", title: "Idle session", status: "idle", reply_html: "All <strong>42</strong> tests pass in <code>beep-node</code>.", started_at: 0, changes: { additions: 146, deletions: 21 } };
-  await openDesktop(page, false, { project_sessions: [...sessions, idle] });
+  const idle = { ...sessions[0], id: "idle", title: "Idle session", status: "idle", reply_html: "All <strong>42</strong> tests pass in <code>beep-node</code>.", started_at: 50, changes: { additions: 146, deletions: 21 } };
+  const parent = { ...idle, id: "parent", title: "Active children", subagents: 1 };
+  await openDesktop(page, false, { project_sessions: [...sessions, idle, parent] });
   await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
   await page.locator(".pj-det .pv-row").filter({ hasText: "Past session 1" }).first().click();
   const rail = page.locator("#rail"), list = rail.locator(".rail-scroll"), filter = rail.getByPlaceholder("Filter sessions");
   await expect(rail).toBeVisible();
   await expect(list).toHaveCSS("scrollbar-width", "none");
-  // An idle running session shows the first line of its last reply.
+  await expect(list.locator("h4")).toHaveText(["Working3", "Idle1", "Past40"]);
+  await expect(rail.locator(".rail-live > .pj-li .t b")).toHaveText(["Active children", "First notification", "Second notification", "Idle session"]);
   const idleRow = rail.locator(".rail-live > .pj-li").filter({ hasText: "Idle session" });
-  await expect(idleRow.locator(".rail-reply")).toHaveText("All 42 tests pass in beep-node.");
-  await expect(idleRow.locator(".rail-reply code")).toHaveText("beep-node");
-  // Its checkout's changed lines sit under its time, added then removed.
-  await expect(idleRow.locator(".rail-diff i")).toHaveText(["+146", "-21"]);
-  await expect(rail.locator(".rail-live > .pj-li").filter({ hasText: "First notification" }).locator(".rail-diff")).toHaveCount(0);
+  await expect(idleRow).not.toContainText("tests pass");
+  await expect(idleRow.locator(".rail-diff")).toHaveCount(0);
+  expect((await idleRow.boundingBox())?.height).toBeLessThan(40);
+  await filter.fill("Idle session");
+  await expect(list.locator("h4")).toHaveText(["Idle1"]);
+  await filter.clear();
   const before = await filter.boundingBox();
 
   await list.hover();

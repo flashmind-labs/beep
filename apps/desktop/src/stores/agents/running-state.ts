@@ -63,6 +63,9 @@ export function runningActiveSince(
 export const sessionRuns = (s: { status: string; subagents?: number }) =>
   s.status === "working" || s.status === "running" || s.status === "starting" || (s.status === "idle" && (s.subagents ?? 0) > 0);
 
+/// An idle parent stays with the working sessions until its subagents finish.
+export const sessionIdle = (row: Pick<RunningAgent, "status" | "subagents">) => row.status === "idle" && !sessionRuns(row);
+
 /// Idle sessions show how long ago they were last active.
 export function runningWhen(r: Parameters<typeof runningAt>[0]) {
   const time = formatAgo(runningAt(r), "short");

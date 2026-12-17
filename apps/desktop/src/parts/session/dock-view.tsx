@@ -6,6 +6,7 @@ import { memo, useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "zustand";
 import { onPhone, primaryModifier } from "../../ui/platform.ts";
+import { Button } from "../../ui/kit.tsx";
 import { dragHandle } from "../../ui/drag.ts";
 import type { Dock } from "../../stores/agentpane/media-state.ts";
 import { type DockView, type DropIconKind, dockOf, mainRef, openTabs, paneModel, paneRefs, rightRef, shellRef, stripRefs } from "./media-layout.ts";
@@ -163,7 +164,7 @@ export function PaneDock({ dock }: { dock: Dock }) {
       <div className="agpane-content"><div className={`agphead${stripOver ? " strip-over" : ""}`} data-strip-dock={dock}>
         {model ? <PaneTabStrip tabs={model.tabs} selected={on} dragging={dragging} actions={ACTIONS[dock]} /> : <div className="agtabs" role="tablist" />}
         <span className="agwtw" hidden={!model?.worktrees}>{model?.worktrees && <WorktreeMenu {...model.worktrees} />}</span>
-        <button className="agpbtn agaddterm" data-pact="term" title="New terminal in this folder (⌃`)" onClick={() => newTerminal(dock)}>+ Terminal</button>
+        <Button look="plain" className="agpbtn agaddterm" aria-label="+ Terminal" data-pact="term" title="New terminal in this folder (⌃`)" onClick={() => newTerminal(dock)}><span>+<span> Terminal</span></span></Button>
         {canSplit && <button className="agpbtn" data-pact="split" title="Split active tab down" onClick={splitActiveDown}><span style={{ display: "contents" }}>{SPLIT_DOWN}</span></button>}
         {canMerge && <button className="agpbtn" data-pact="merge" title="Merge into top pane" onClick={mergeRightDocks}><span style={{ display: "contents" }}>{MERGE_UP}</span></button>}
         <button className="agpbtn" data-pact="dock" title={model ? bottom ? "Dock these tabs on the right" : "Dock these tabs at the bottom" : undefined} onClick={() => moveDock(dock)}>{model && <span style={{ display: "contents" }}>{bottom ? DOCK_RIGHT : DOCK_BOTTOM}</span>}</button>

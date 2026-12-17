@@ -28,6 +28,15 @@ export function useHtml(html: string) {
   }, [html]);
 }
 
+/// Truncate a long owner separately so the repository stays readable.
+export function ProjectLabel({ name, color }: { name: string; color: string | null }) {
+  const split = name.endsWith("/") ? 0 : name.lastIndexOf("/") + 1;
+  return <>
+    {color && <span className="cc-pdot" style={{ background: color }}/>}
+    <span className="pj-active-name">{split > 0 && <span>{name.slice(0, split)}</span>}<b>{name.slice(split)}</b></span>
+  </>;
+}
+
 /// A section: its head (title, count, then `action`) over a panel of `children`.
 export function Section({ id, title, count = 0, action, children }: { id?: string; title: ReactNode; count?: number | string; action?: ReactNode; children: ReactNode }) {
   return <div id={id}><SectionHead title={title} count={count}>{action}</SectionHead><div className="cc-panel">{children}</div></div>;

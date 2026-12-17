@@ -117,7 +117,12 @@ for (const width of [1280, 390]) {
     const card = page.locator(".kidreply");
     await expect(card.locator(".kt b")).toHaveText("Second notification");
     await expect(card.locator(".ks")).toHaveText("Done");
-    await expect(card.locator(".kl")).toHaveText("example/widget");
+    const summary = card.locator("summary");
+    await expect(summary).toHaveAttribute("title", "example/widget");
+    await expect(card.getByRole("button", { name: "Open Second notification" })).toBeVisible();
+    await expect(card.locator(".sessionbody")).toBeHidden();
+    await summary.press("Enter");
+    await expect(card.locator(".sessionbody")).toBeVisible();
     await expect(card.locator(".kh")).not.toContainText("notice-two");
     await expect(card.locator(".sessionbody strong")).toHaveText("Updated the login tests.");
     await expect(card.locator(".kh")).not.toContainText("<from-session");
@@ -129,6 +134,8 @@ for (const width of [1280, 390]) {
     await table.evaluate(element => { element.scrollLeft = 0; });
     await card.locator(".kh").evaluate(element => { if (element instanceof HTMLElement) element.blur(); });
     await card.screenshot({ path: `test-results/session-message-${width}.png` });
+    await summary.click();
+    await expect(card.locator(".sessionbody")).toBeHidden();
   });
 }
 

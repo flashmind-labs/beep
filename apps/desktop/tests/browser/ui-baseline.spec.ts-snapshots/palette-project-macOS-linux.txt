@@ -5,13 +5,17 @@ body.cbody.pw
       canvas.lilies.painted-art [aria-hidden="true" height="426" width="240"]
       div.cc-head
       div.cc-brand
-        button.dbtn.quiet.rail-back [title="Back to example/widget" type="button"] "example/widget"
+        button.dbtn.quiet.rail-back [aria-label="example/widget" title="Back to example/widget" type="button"]
+          span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
+          span.pj-active-name
+            span "example/"
+            b "widget"
         button.cc-side-toggle [aria-expanded="true" aria-label="Show the sidebar" title="Show the sidebar" type="button"]
           span
             svg [aria-hidden="true" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24"]
       input.ip-field.rail-filter [aria-label="Filter sessions" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Filter sessions" spellcheck="false" type="search" value] value=""
       div.rail-scroll [data-clear="true"]
-        h4 "Running"
+        h4 "Working"
           span.n "2"
         div.rail-live
           button.pj-li [draggable="true" title="Fix the login redirect" type="button"]
@@ -20,7 +24,7 @@ body.cbody.pw
                 svg [aria-hidden="true" viewBox="0 0 24 24"]
             span.t
               b "Fix the login redirect"
-              span "cargo test -p beep-node --workspace --all-features -- --nocapture --test-threads 8 2>&1 | tail -40"
+              span
             span.r
               span.cc-running "now"
                 span.drun [aria-label="Working" role="img"]

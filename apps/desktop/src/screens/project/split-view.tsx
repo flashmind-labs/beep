@@ -1,15 +1,15 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { moveLabel } from "../../stores/agents/move-store.ts";
 import { closingNote } from "../../stores/agents/closing.ts";
-import { agentName, runningKey, runningWhen, sessionRuns, type RunningAgent } from "../../stores/agents/running-state.ts";
+import { agentName, runningKey, runningWhen, sessionIdle, sessionRuns, type RunningAgent } from "../../stores/agents/running-state.ts";
 import { formatAgo } from "../../ui/format.ts";
 import type { TerminalRow } from "../../stores/terminals/terminal-state.ts";
 import { terminalNote, terminalWhere } from "../../stores/terminals/terminal-list.ts";
 import type { Freshness } from "../../ui/pagecache.ts";
 import type { TileData } from "./board.ts";
 import type { LabelFilter, SplitGroup, SplitItem } from "./split.tsx";
-import { Button, EmptyPanel, LineRow, NO_AUTO, Section, SectionHead, Spinner, workLine } from "../../ui/kit.tsx";
-import { HarnessIcon, Icon } from "../../ui/icons.tsx";
+import { Button, EmptyPanel, LineRow, NO_AUTO, Section, SectionHead, Spinner, ProjectLabel } from "../../ui/kit.tsx";
+import { HarnessIcon, Icon, PROJECT_COLORS } from "../../ui/icons.tsx";
 import { ProjectArt } from "../../ui/painted-art.tsx";
 import { SideToggle } from "../../parts/center/side-toggle.tsx";
 import { sessionMenu } from "../../parts/session/sessionmenu.ts";
@@ -76,23 +76,20 @@ export function RunningStatus({ row, doing = false }: { row: RunningAgent; doing
 /// sidebar's: the project's name, which goes back to its page, and the toggle back to the
 /// sidebar. Then its `RailList`. `current` is the running key of the session on screen. At the foot, over the project's
 /// painting, a card with its branch, pull requests, issues and machines.
-export function ProjectRail({ project, label, running, past, current, card, back }: {
-  project: string; label: string; running: RunningAgent[]; past: SessionRow[]; current: string | null; card: RailCard | null; back(): void;
+export function ProjectRail({ project, index, label, running, past, current, card, back }: {
+  project: string; index: number; label: string; running: RunningAgent[]; past: SessionRow[]; current: string | null; card: RailCard | null; back(): void;
 }) {
   return <>
     <ProjectArt project={project} />
     <div className="cc-head" data-tauri-drag-region="" />
-    <div className="cc-brand"><Button look="quiet" className="rail-back" title={`Back to ${label}`} onClick={back}>{label}</Button><SideToggle /></div>
+    <div className="cc-brand"><Button look="quiet" className="rail-back" title={`Back to ${label}`} aria-label={label} onClick={back}><ProjectLabel name={label} color={PROJECT_COLORS[index % PROJECT_COLORS.length]}/></Button><SideToggle /></div>
     <RailList running={running} past={past} current={current} more={() => go("projects", { project, tile: "agents" })} />
     {card && <ProjectCard project={project} card={card} />}
   </>;
 }
 
-/// A rail's filter and its sessions: the running ones, roomier, with what each is doing, then
-/// the latest past ones, one line each, and `more` to see them all. A `head`, such as a chat,
-/// leads the running ones, which are its subitems.
-export function RailList({ head = null, running, past, current, more, noun = "sessions" }: {
-  head?: RunningAgent | null; running: readonly RunningAgent[]; past: readonly (AgentRow & Pick<AgentSession, "last_activity">)[]; current: string | null; more: () => void; noun?: string;
+function RailList({ running, past, current, more }: {
+  running: readonly RunningAgent[]; past: readonly SessionRow[]; current: string | null; more(): void;
 }) {
   const [filter, setFilter] = useState("");
   const needle = filter.trim().toLowerCase();
@@ -112,24 +109,30 @@ export function RailList({ head = null, running, past, current, more, noun = "se
     return () => sized.disconnect();
   }, [checkClear]);
   const matches = (row: AgentRow) => !needle || (row.title || agentName(row.agent)).toLowerCase().includes(needle);
-  const live = running.filter(matches), ended = past.filter(matches);
+  const working: RunningAgent[] = [], idle: RunningAgent[] = [];
+  for (const session of running) {
+    if (matches(session)) (sessionIdle(session) ? idle : working).push(session);
+  }
+  const ended = past.filter(matches);
   const shownPast = ended.slice(0, RAIL_PAST);
-  useLayoutEffect(checkClear, [checkClear, live.length, shownPast.length, head !== null]);
+  useLayoutEffect(checkClear, [checkClear, working.length, idle.length, shownPast.length]);
+
+  const group = (title: string, rows: RunningAgent[]) => rows.length > 0 && <>
+    <h4>{title}<span className="n">{rows.length}</span></h4>
+    <div className="rail-live">{rows.map(session => <RailLiveRow key={runningKey(session)} session={session} current={runningKey(session) === current} />)}</div>
+  </>;
 
   return <>
-    <input className="ip-field rail-filter" type="search" placeholder={`Filter ${noun}`} aria-label={`Filter ${noun}`} {...NO_AUTO} value={filter} onChange={e => setFilter(e.currentTarget.value)} />
+    <input className="ip-field rail-filter" type="search" placeholder="Filter sessions" aria-label="Filter sessions" {...NO_AUTO} value={filter} onChange={e => setFilter(e.currentTarget.value)} />
     <div className="rail-scroll" ref={list} data-clear={clear || undefined}>
-    {(!!head || !!live.length) && <h4>Running<span className="n">{live.length + (head ? 1 : 0)}</span></h4>}
-    {(!!head || !!live.length) && <div className="rail-live">{head && <RailLiveRow session={head} current={runningKey(head) === current} />}{head ? !!live.length && <div className="rail-live rail-threads">{live.map(session => <RailLiveRow key={runningKey(session)} session={session} current={runningKey(session) === current} />)}</div> : live.map(session => <RailLiveRow key={runningKey(session)} session={session} current={runningKey(session) === current} />)}</div>}
-    {!!ended.length && <h4>Past<span className="n">{ended.length}</span></h4>}
-    {shownPast.map(session => <RailPastRow key={runningKey(session)} session={session} current={runningKey(session) === current} />)}
-    {ended.length > RAIL_PAST && <Button look="quiet" className="rail-all" onClick={more}>All {ended.length} {noun}</Button>}
+      {group("Working", working)}
+      {group("Idle", idle)}
+      {!!ended.length && <h4>Past<span className="n">{ended.length}</span></h4>}
+      {shownPast.map(session => <RailPastRow key={runningKey(session)} session={session} current={runningKey(session) === current} />)}
+      {ended.length > RAIL_PAST && <Button look="quiet" className="rail-all" onClick={more}>All {ended.length} sessions</Button>}
     </div>
   </>;
 }
-
-const sameChanges = (a: RunningAgent["changes"], b: RunningAgent["changes"]) =>
-  (a?.additions ?? 0) === (b?.additions ?? 0) && (a?.deletions ?? 0) === (b?.deletions ?? 0);
 
 const samePersona = (a: AgentRow["persona"], b: AgentRow["persona"]) =>
   a === b || (!!a && !!b && a.name === b.name && a.color === b.color);
@@ -138,11 +141,11 @@ const noopTile = () => {};
 
 const RailLiveRow = memo(function RailLiveRow({ session, current }: { session: RunningAgent; current: boolean }) {
   const key = runningKey(session);
-  const close = session.status === "idle" && !sessionRuns(session) && sessionOffers(session).close ? () => void closeAgentSession(session) : undefined;
+  const close = sessionIdle(session) && sessionOffers(session).close ? () => void closeAgentSession(session) : undefined;
   return <Row picked={current ? key : null} nav={false} openTile={noopTile} onMiddleClick={close} item={{
     key, chat: session, lead: <HarnessIcon agent={session.agent} />, title: session.title || agentName(session.agent),
-    sub: <><PersonaTag persona={session.persona} />{workLine(session)}</>,
-    right: <><RunningStatus row={session} /><LineCounts changes={session.changes} /></>,
+    mark: <PersonaTag persona={session.persona} />, sub: null,
+    right: <RunningStatus row={session} />,
     open: () => go("pane", { agent: session }),
     menu: event => void sessionMenu(event, session, picked => go("pane", { agent: picked }), true),
   }} />;
@@ -150,15 +153,15 @@ const RailLiveRow = memo(function RailLiveRow({ session, current }: { session: R
   if (prev.current !== next.current) return false;
   const a = prev.session, b = next.session;
   return a === b || (a.machine_id === b.machine_id && a.id === b.id && a.agent === b.agent && a.title === b.title
-    && a.status === b.status && (a.subagents ?? 0) === (b.subagents ?? 0) && a.doing === b.doing && a.reply_html === b.reply_html && a.last_activity === b.last_activity
-    && a.started_at === b.started_at && a.external === b.external && samePersona(a.persona, b.persona) && sameChanges(a.changes, b.changes));
+    && a.status === b.status && (a.subagents ?? 0) === (b.subagents ?? 0) && a.last_activity === b.last_activity
+    && a.started_at === b.started_at && a.external === b.external && samePersona(a.persona, b.persona));
 });
 
 const RailPastRow = memo(function RailPastRow({ session, current }: { session: AgentRow & Pick<AgentSession, "last_activity">; current: boolean }) {
   const key = runningKey(session);
   return <Row picked={current ? key : null} nav={false} openTile={noopTile} item={{
     key, chat: session, lead: <HarnessIcon agent={session.agent} />, title: session.title || agentName(session.agent),
-    sub: <PersonaTag persona={session.persona} />,
+    mark: <PersonaTag persona={session.persona} />, sub: null,
     right: formatAgo(session.last_activity, "short"),
     open: () => go("pane", { agent: session }),
     menu: event => void sessionMenu(event, session, picked => go("pane", { agent: picked }), true),

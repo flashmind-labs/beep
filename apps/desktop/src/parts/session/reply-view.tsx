@@ -3,7 +3,8 @@
 // message, a child's reply). Their bodies are sanitized Markdown HTML.
 import { conversationBlocked } from "./turnrows.ts";
 import { memo, type MouseEvent } from "react";
-import { HarnessIcon } from "../../ui/icons.tsx";
+import { onPhone } from "../../ui/platform.ts";
+import { HarnessIcon, Icon } from "../../ui/icons.tsx";
 import { Button, CopyButton } from "../../ui/kit.tsx";
 import { needsRichHtml, useRichHtml } from "../../ui/openui.tsx";
 import { sessionMessageTitle, type PromptPart } from "../../stores/agents/promptparts-state.ts";
@@ -65,8 +66,25 @@ export const AgentContext = memo(function AgentContext({ row }: { row: ContextRo
   if (row.type === "child") {
     const title = sessionMessageTitle(row.name) || "Child session";
     const state = row.part.state === "asking" ? "Waiting on you" : row.part.state === "closed" ? "Session ended" : row.part.state === "stopped" ? "Stopped" : row.part.state === "adopted" ? "Given to you" : "Done";
-    // The header opens the child's session; its reply stays selectable.
-    return <div className="dcoderen kidreply sessioncard" role="group" aria-label={`Reply from ${title}`}><button className="kh" type="button" data-kid={row.part.id} title={`Open ${title}`}>{row.agent ? <HarnessIcon agent={row.agent} className="dapp dcoderav" /> : <SubIcon />}<span className="kt"><span className="kl">{row.project || "Session reply"}</span><b>{title}</b></span><span className="ks" data-state={row.part.state}>{state}</span></button><div className="dcoderen agent md sessionbody" dangerouslySetInnerHTML={{ __html: row.body }} /></div>;
+    const body = <div className="dcoderen agent md sessionbody" dangerouslySetInnerHTML={{ __html: row.body }} />;
+    const mark = row.agent ? <HarnessIcon agent={row.agent} className="dapp dcoderav" /> : <SubIcon />;
+    const status = <span className="ks" data-state={row.part.state}>{state}</span>;
+    const source = row.project || "Session reply";
+
+    if (row.part.state === "finished" && !onPhone()) {
+      return <div className="dcoderen kidreply sessioncard folded-reply" role="group" aria-label={`Reply from ${title}`}>
+        <details>
+          <summary className="kh" title={source}><Icon name="chev"/>{mark}<span className="kt"><b>{title}</b></span>{status}</summary>
+          {body}
+        </details>
+        <Button look="quiet" small data-kid={row.part.id} title={`Open ${title}`} aria-label={`Open ${title}`}><Icon name="openWindow" size={13}/></Button>
+      </div>;
+    }
+
+    return <div className="dcoderen kidreply sessioncard" role="group" aria-label={`Reply from ${title}`}>
+      <Button look="plain" className="kh" data-kid={row.part.id} title={`Open ${title}`}>{mark}<span className="kt"><span className="kl">{source}</span><b>{title}</b></span>{status}</Button>
+      {body}
+    </div>;
   }
   const title = sessionMessageTitle(row.name) || "Other session";
   return <div className="dcoderen fromsession sessioncard" role="group" aria-label={`Message from ${title}`}><div className="kh"><SubIcon /><span className="kt"><span className="kl">{row.project ? `From ${row.project}` : "Message from session"}</span><b>{title}</b></span></div><div className="sessionbody" dangerouslySetInnerHTML={{ __html: row.html }} /></div>;

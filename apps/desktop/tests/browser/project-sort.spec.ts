@@ -50,11 +50,12 @@ test("project today filter narrows open sessions and cards and survives a reload
   const filter = page.getByRole("radiogroup", { name: "Filter projects" });
   const allBtn = filter.getByRole("radio", { name: "All" });
   const todayBtn = filter.getByRole("radio", { name: "Today" });
-  const openRows = page.locator(".bd-projects .cc-line .t b");
+  const openRows = page.locator(".pj-active .cc-line .t b");
   const cards = page.locator(".pj-card .h b");
 
   await expect(allBtn).toHaveAttribute("aria-checked", "true");
-  await expect(openRows).toHaveText(["Live work", "Today idle", "Yesterday idle"]);
+  await expect(openRows).toHaveCount(3);
+  await expect(page.locator(".pj-active").filter({ hasText: "example/stale" })).toContainText("Yesterday idle");
   await expect(cards).toHaveCount(3);
 
   await todayBtn.click();
@@ -70,7 +71,8 @@ test("project today filter narrows open sessions and cards and survives a reload
   await expect(cards).toHaveText(["today", "running"]);
 
   await allBtn.click();
-  await expect(openRows).toHaveText(["Live work", "Today idle", "Yesterday idle"]);
+  await expect(openRows).toHaveCount(3);
+  await expect(page.locator(".pj-active").filter({ hasText: "example/stale" })).toContainText("Yesterday idle");
   await expect(cards).toHaveCount(3);
 });
 

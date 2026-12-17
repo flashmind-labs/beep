@@ -301,9 +301,10 @@ function effectiveDock(dock: Dock, width: number): Dock {
 export function paneSize(dock: Dock, kept: number | null, total: number) {
   const min = dock === "right" ? RIGHT_MIN : dock === "rightBottom" ? RIGHT_SPLIT_MIN : BOTTOM_MIN;
   const reserve = dock === "right" ? CONV_MIN_WIDTH : dock === "rightBottom" ? RIGHT_SPLIT_MIN : CONV_MIN_HEIGHT;
-  const ratio = dock === "right" ? 0.42 : dock === "rightBottom" ? 0.48 : 0.4;
+  // Keep the right column steady when switching between Files and its other tabs.
+  const initial = dock === "right" ? 340 : total * (dock === "rightBottom" ? 0.48 : 0.4);
   const room = total - reserve;
-  const wanted = kept ?? Math.round(total * ratio);
+  const wanted = kept ?? initial;
   return Math.round(Math.max(min, Math.min(wanted, Math.max(min, room))));
 }
 

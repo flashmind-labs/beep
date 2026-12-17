@@ -108,8 +108,7 @@ export function searchOverview<T extends { name: string; display_name?: string |
   return groups.map(g => ({ ...g, cards: g.cards.filter(hit) })).filter(g => g.cards.length);
 }
 
-/// The heading's line: "3 projects in 2 orgs, 3 agents running", or
-/// "4 projects in 1 group and 2 orgs, ..." with groups.
+/// Project totals include idle sessions as well as sessions still working.
 export function overviewSub(groups: readonly { group?: unknown; org: string | null; cards: readonly { agents?: number }[] }[]) {
   const cards = groups.flatMap(g => g.cards);
   const orgs = groups.filter(g => g.org).length;
@@ -118,5 +117,5 @@ export function overviewSub(groups: readonly { group?: unknown; org: string | nu
   const projects = plural(cards.length, "project", "projects");
   const parts = [named && plural(named, "group", "groups"), orgs && plural(orgs, "org", "orgs")].filter(Boolean);
   const where = parts.length ? ` in ${parts.join(" and ")}` : "";
-  return `${projects}${where}, ${agents ? `${plural(agents, "agent", "agents")} running` : "no agents running"}`;
+  return `${projects}${where}, ${agents ? plural(agents, "open session", "open sessions") : "no open sessions"}`;
 }

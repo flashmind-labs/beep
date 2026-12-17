@@ -154,9 +154,7 @@ export async function sessionSettled(page: Page): Promise<void> {
 
     const pane = document.querySelector<HTMLElement>("#agpane-right");
     const right = document.querySelector<HTMLElement>("#agright") ?? pane;
-    const shell = document.querySelector<HTMLElement>(".agshell");
-    const wanted = shell && pane && !pane.hidden ? `${Math.round(shell.clientWidth * 0.42)}px` : null;
-    const sized = wanted === null || right?.style.flexBasis === `var(--drag-size, ${wanted})`;
+    const sized = !pane || pane.hidden || right?.style.flexBasis === "var(--drag-size, 340px)";
 
     return Boolean(agent && toolsKept && sized);
   }), { message: "the session's layout settles" }).toBe(true);

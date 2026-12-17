@@ -1,4 +1,5 @@
 // The project a coding session runs in, read from the projects the window knows.
+import type { AgentRow } from "../../stores/agents/agents-state.ts";
 import { state } from "../../stores/center/state.ts";
 import { go } from "../center/nav.ts";
 import { projectOf, repoOf } from "../../stores/agents/running-state.ts";
@@ -10,7 +11,7 @@ interface SessionProject {
   label: string;
   name: string;
   open(): void;
-  afterClose(s: { machine_id: string; id: string; started_at?: number }): void;
+  afterClose(s: AgentRow): void;
 }
 
 export function sessionProject(s: { machine_id: string; cwd: string; main?: string | null; place?: { main?: string | null } | null }): SessionProject | null {
@@ -20,7 +21,7 @@ export function sessionProject(s: { machine_id: string; cwd: string; main?: stri
   if (!p) return null;
   const open = () => void openProjects(p.name);
   // A closed session hands over to the project's next running one, else to the project.
-  const afterClose = (closed: { machine_id: string; id: string; started_at?: number }) => {
+  const afterClose = (closed: AgentRow) => {
     const next = nextRunning(p.name, closed);
     if (next) go("pane", { agent: next }); else open();
   };

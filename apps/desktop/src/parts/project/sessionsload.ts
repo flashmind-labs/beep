@@ -2,7 +2,8 @@
 import { retitled, type Retitled } from "../../stores/agents/conversation-state.ts";
 import { moveStore } from "../../stores/agents/move-store.ts";
 import { sessionVisible } from "../../stores/agents/closing.ts";
-import { runningKey } from "../../stores/agents/running-state.ts";
+import type { AgentRow } from "../../stores/agents/agents-state.ts";
+import { runningKey, sessionIdle } from "../../stores/agents/running-state.ts";
 import { Changes } from "../../ui/pagecache.ts";
 import { invoke, listen } from "../../ui/tauri.ts";
 import { projectRunning, projectPastSessions, nextSessions, type SessionList, type SessionRow } from "../../stores/project/projects-state.ts";
@@ -14,28 +15,30 @@ import { railProject, shell } from "../center/window-shell.tsx";
 /// Whether the sessions of each project changed since they were read.
 export const sessionChanges = new Changes();
 
-/// Project `name`'s running sessions in the order the rail lists them, newest started first,
-/// which activity never reorders, then its past ones.
+/// The sidebar and keyboard navigation use the same order within each group.
 export function railSessions(name: string) {
-  const p = projectRows()?.find(row => row.name === name);
+  const rows = projectRows();
+  const index = rows?.findIndex(row => row.name === name) ?? -1;
+  const p = rows?.[index];
   if (!p) return null;
   const sessions = sessionsOf(name), moves = [...moveStore.getState().records.values()];
   if ((sessions === undefined || sessionsDue.has(name)) && p.imported) loadSessions(name);
   const running = projectRunning(p, state.home?.running, sessions, moves).filter(sessionVisible);
   const past = projectPastSessions(sessions, running, moves).filter(sessionVisible);
 
-  return { project: p, running: running.toSorted(railOrder), past };
+  return { project: p, index, running: running.toSorted(railOrder), past };
 }
 
-/// The rail's order for running sessions: newest start first, so activity never reshuffles them.
-const railOrder = (a: RailPlace, b: RailPlace) => b.started_at - a.started_at || runningKey(a).localeCompare(runningKey(b));
-type RailPlace = { machine_id: string; id: string; started_at: number };
+type RailPlace = Pick<AgentRow, "machine_id" | "id" | "started_at" | "status" | "subagents">;
 
-/// The running session after `s` in the rail's order, round to the first; null when none other runs.
-export function nextRunning(name: string, s: { machine_id: string; id: string; started_at?: number }) {
+function railOrder(a: RailPlace, b: RailPlace) {
+  return Number(sessionIdle(a)) - Number(sessionIdle(b)) || (b.started_at ?? 0) - (a.started_at ?? 0) || runningKey(a).localeCompare(runningKey(b));
+}
+
+/// The next open session in the rail, wrapping around after the last.
+export function nextRunning(name: string, s: RailPlace) {
   const running = railSessions(name)?.running.filter(row => runningKey(row) !== runningKey(s)) ?? [];
-  const at = { machine_id: s.machine_id, id: s.id, started_at: s.started_at ?? 0 };
-  return running.find(row => railOrder(at, row) < 0) ?? running[0] ?? null;
+  return running.find(row => railOrder(s, row) < 0) ?? running[0] ?? null;
 }
 
 /// The projects whose sessions are being read, and those to read again on the

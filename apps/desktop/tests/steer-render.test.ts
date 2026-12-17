@@ -75,13 +75,25 @@ test("child message headers unwrap session prompts and preserve formatted replie
   drawAgentBody();
   const card = bar.querySelector(".kidreply"); assert.ok(card);
   const action = card.querySelector("[data-kid]"); assert.ok(action);
-  assert.equal(action.querySelector("b")?.textContent, "Review login");
-  assert.equal(action.querySelector(".kl")?.textContent, "Session reply");
-  assert.equal(action.querySelector(".ks")?.textContent, "Done");
+  const summary = card.querySelector("summary"); assert.ok(summary);
+  assert.equal(summary.querySelector("b")?.textContent, "Review login");
+  assert.equal(summary.getAttribute("title"), "Session reply");
+  assert.equal(summary.querySelector(".ks")?.textContent, "Done");
   assert.equal(action.getAttribute("title"), "Open Review login");
-  assert.equal(action.textContent.includes("<from-session"), false);
+  assert.equal(summary.textContent.includes("<from-session"), false);
   assert.equal(card.querySelector(".sessionbody strong")?.textContent, "Passed");
   assert.equal(card.querySelector("table td")?.textContent, "Login");
+});
+
+test("questions from child sessions stay expanded", t => {
+  const { page } = setup();
+  t.after(() => { disposeQueue(); forgetAgentFollows(); });
+  page.entries = [{ kind: "user", text: '<beep-child id="child@build-box" name="Review login" state="asking">Which branch?</beep-child>', child_html: ["<p>Which branch?</p>"] }];
+  drawAgentBody();
+  const card = bar.querySelector(".kidreply"); assert.ok(card);
+  assert.equal(card.querySelector("details"), null);
+  assert.equal(card.querySelector(".ks")?.textContent, "Waiting on you");
+  assert.equal(card.querySelector(".sessionbody")?.textContent, "Which branch?");
 });
 
 test("session status shows the latest state for writable and read-only sessions", t => {

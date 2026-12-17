@@ -574,7 +574,7 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 /* A plugin in a session header gives way before the title, usage and state do, and leaves when the row is too narrow to show it. */
 .dhead.ag-head { container: aghead / inline-size }
 .dhead .pluginhere { min-width: 10em }
-@container aghead (max-width: 700px) { .pluginhere { display: none } }
+@container aghead (max-width: 660px) { .pluginhere { display: none } }
 .pluginhere .pluginrow { align-items: center }
 .plugintext.dim { color: var(--muted) }
 .pluginin { width: 160px; min-width: 0; min-height: 24px; padding: 0 8px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface); color: var(--fg); font: inherit; font-size: 12px; outline: 0; caret-color: var(--accent) }
@@ -788,6 +788,20 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .sessioncard .ks { flex: none; font-size: 12px; line-height: 16px; border: 1px solid var(--border); border-radius: 9999px; padding: 2px 8px }
 .sessioncard .ks[data-state="asking"] { color: var(--warn); border-color: currentColor }
 .sessioncard .sessionbody { min-width: 0; padding: 4px 16px 16px; font-size: 14px; line-height: 20px; overflow-wrap: anywhere }
+.folded-reply { position: relative; grid-template-columns: minmax(0, 1fr); border-color: transparent }
+.folded-reply:has(details[open]) { border-color: var(--border) }
+.folded-reply > .dbtn { position: absolute; right: 4px; top: 5px }
+.folded-reply summary.kh { list-style: none; gap: 8px; padding: 6px 40px 6px 4px }
+.folded-reply summary::-webkit-details-marker { display: none }
+.folded-reply details[open] > summary > svg:first-child { transform: rotate(90deg) }
+.folded-reply .kh > .dcoderav { width: 16px; height: 16px }
+.folded-reply .kt { flex: 0 1 auto }
+.folded-reply .kt b { font-size: 13px; font-weight: 500 }
+.folded-reply .ks { border: 0; padding: 0; font: 11px var(--mono) }
+.folded-reply summary:focus-visible { outline: 2px solid var(--accent) }
+@media (hover: hover) and (pointer: fine) {
+  .folded-reply summary:hover { background: var(--ctl-fill) }
+}
 .fromsession .sessionbody { white-space: pre-wrap }
 .kidreply .md :is(p, ul, ol) { margin: 0 0 12px }
 .kidreply .md > :last-child { margin-bottom: 0 }

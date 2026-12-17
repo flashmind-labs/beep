@@ -221,9 +221,9 @@ test("items whose project already has a window open show an open-window icon and
 
   // Projects overview marks the active project group, its session row, and its overview card, and hands off card clicks.
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  const activeWidget = page.locator(".bd-projects > div").filter({ hasText: projectName });
-  const activeOther = page.locator(".bd-projects > div").filter({ hasText: otherProject });
-  await expect(activeWidget.locator(".cc-sec .cc-win-ic")).toBeVisible();
+  const activeWidget = page.locator(".pj-active").filter({ hasText: projectName });
+  const activeOther = page.locator(".pj-active").filter({ hasText: otherProject });
+  await expect(activeWidget.locator(".pj-visit .cc-win-ic")).toBeVisible();
   await expect(activeWidget.locator(".cc-line .cc-win-ic")).toBeVisible();
   await expect(activeOther.locator(".cc-win-ic")).toHaveCount(0);
 

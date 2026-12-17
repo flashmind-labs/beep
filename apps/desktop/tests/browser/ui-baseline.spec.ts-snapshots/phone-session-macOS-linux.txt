@@ -223,7 +223,9 @@ body.cbody.mb-full.mobile
                           span "Running"
                           small "3"
                           kbd.agtab-key [aria-hidden="true" data-key="⌘4"]
-                      button.agaddterm.agpbtn [data-pact="term" title="New terminal in this folder"] "+ Terminal"
+                      button.agaddterm.agpbtn [aria-label="+ Terminal" data-pact="term" title="New terminal in this folder" type="button"]
+                        span "+"
+                          span "Terminal"
                       button.agpbtn [data-pact="dock" title="Dock these tabs on the right"]
                         span style(display)
                           svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]

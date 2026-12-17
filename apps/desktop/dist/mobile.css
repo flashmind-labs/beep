@@ -102,10 +102,12 @@ body.mobile .pj-cols, body.mobile .pj-cols.pj-half, body.mobile .pj-ov, body.mob
 /* The Projects overview stays inside the screen: headings and outside items wrap, the
    header's buttons are icons and the search takes the full width. */
 body.mobile .pj-toolbar .pj-find { flex: 1 0 100%; max-width: none }
-body.mobile .pj-toolbar .pj-tools { width: 100%; justify-content: space-between }
+body.mobile .pj-toolbar .pj-tools { width: 100%; justify-content: space-between; gap: 4px }
+body.mobile .pj-tools .dbtn { padding: 0 6px; font-size: 12px; border-radius: var(--radius-sm) }
 body.mobile .pj-org h3.gp { display: block }
 body.mobile .pj-org h3.gp svg { display: inline; vertical-align: -1px; margin-right: 6px }
 body.mobile .pj-fold { min-height: 44px; align-items: center }
+body.mobile .pj-active .pj-visit { width: 44px; min-height: 44px }
 body.mobile .pl-head { min-height: 44px; flex-wrap: wrap; row-gap: 0 }
 body.mobile .daccounts .dline { flex-wrap: wrap }
 body.mobile .daccounts :is(.dname, .dsecret) { flex: 1 0 100% }

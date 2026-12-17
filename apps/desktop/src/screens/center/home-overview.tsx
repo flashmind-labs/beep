@@ -4,7 +4,7 @@ import { closeSession, sessionVisible, visibleRunning } from "../../stores/agent
 import { openOf, where } from "../../stores/agents/conversation-state.ts";
 import { moveLabel } from "../../stores/agents/move-store.ts";
 import { runningLineAt } from "../../stores/agents/place.ts";
-import { agentName, byRecent, projectOf, runningActiveSince, runningKey, runningLine, type RunningAgent } from "../../stores/agents/running-state.ts";
+import { agentName, byRecent, projectOf, runningActiveSince, runningKey, runningLine, sessionRuns, type RunningAgent } from "../../stores/agents/running-state.ts";
 import { transcriptKey, transcripts } from "../../stores/agents/transcript-cache-state.ts";
 import { Board, Card, CardRow, type BoardCard } from "./lanes-view.tsx";
 import { LANES, STRETCHES, byLane, endedToday, laneOf, stretchOf, type Stretch } from "../../stores/center/lanes-state.ts";
@@ -19,6 +19,7 @@ import { homeSessions } from "./homesessions.ts";
 import { itemChips, newestFirst, projectsWithOpen, waitsOnYou } from "../../stores/center/openitems-state.ts";
 import { continueButton, reviewButton } from "../../parts/center/openitems.ts";
 import { addProject, importFromPage, loadFound } from "../../parts/project/addflow.ts";
+import { projectName } from "../../stores/project/projects-state.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { projectWindowProps } from "../../parts/project/projectops.ts";
 import { useOpenProjectWindows } from "../../stores/project/projectwindow.ts";
@@ -28,7 +29,7 @@ import { go, openFromMain } from "../../parts/center/nav.ts";
 import { formatAgo, linkified, reason } from "../../ui/format.ts";
 import { conflicted, invoke, openUrl } from "../../ui/tauri.ts";
 import { machinesReach } from "../../parts/machines/machine-state.ts";
-import { Button, LineRow, NO_AUTO, workLine, Section, SectionHead, EmptyPanel, Spinner, WindowMark, onRowKey } from "../../ui/kit.tsx";
+import { Button, ChipToggle, LineRow, ProjectLabel, NO_AUTO, workLine, Section, SectionHead, EmptyPanel, Spinner, WindowMark, onRowKey } from "../../ui/kit.tsx";
 import { useRichHtml } from "../../ui/openui.tsx";
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { Dropdown } from "../../ui/dropdown.tsx";
@@ -113,14 +114,20 @@ function needsCards(home: HomeView, managers: ReadonlySet<string>, openWindows: 
   return cards;
 }
 
-/// Everything that runs, the latest first. A `grouped` card says where
-/// it runs and what it does: its step, or the first line of its last reply.
-function runningCards(home: HomeView, managers: ReadonlySet<string>, grouped: boolean, openWindows: ReadonlySet<string>, since = 0, now = Date.now()): BoardCard[] {
+/// Home shows the session location. Projects optionally shows the current step or last reply.
+function runningCards(home: HomeView, managers: ReadonlySet<string>, view: "home" | "compact" | "previews", openWindows: ReadonlySet<string>, since = 0, now = Date.now()): BoardCard[] {
   const projects = home.projects || [];
+  const grouped = view !== "home";
   return byRecent(visibleRunning(home.running).filter(row => runningActiveSince(row, since, now))).map(row => {
-    const line = runningLineAt(row, projects), work = grouped ? workLine(row) : "";
-    const title = line.title, sub = !grouped ? line.sub : work ? <>{row.machine_name} · {work}</> : row.machine_name;
-    const status = runningStatus(row, home, !grouped), lane = laneOf(row.status), project = sessionProject(row, home);
+    const { title, sub: location } = grouped ? runningLine(row, projects) : runningLineAt(row, projects);
+    let sub: ReactNode = grouped ? null : location;
+    if (view === "previews") {
+      const work = workLine(row);
+      sub = work ? <>{row.machine_name} · {work}</> : row.machine_name;
+    }
+
+    const status = runningStatus(row, home, !grouped), project = sessionProject(row, home);
+    const lane = grouped && sessionRuns(row) ? "working" : laneOf(row.status);
     // A finished turn can be closed from its lane's card, so Ready to review empties.
     const close = () => { closeAsking(row, () => closeSession(row)).catch(error => console.warn("close:", error)); };
     return { key: runningKey(row), lane, project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, chat: row, mark: sessionMark(row.machine_id, row.id, managers), lead: <HarnessIcon agent={row.agent} />,
@@ -167,7 +174,7 @@ export function HomeOverview({ home, review }: { home: HomeView; review: boolean
   const managers = new Set(sessions.filter(s => isManagerChat(s, home.projects || [])).map(runningKey));
   const openWindows = useOpenProjectWindows();
   const invites = useInvites();
-  const cards = boardCards(home, [...invites.map(inviteCard), ...needsCards(home, managers, openWindows)], runningCards(home, managers, false, openWindows), managers, openWindows);
+  const cards = boardCards(home, [...invites.map(inviteCard), ...needsCards(home, managers, openWindows)], runningCards(home, managers, "home", openWindows), managers, openWindows);
   // The review is of the open sessions: the ended ones are in the lanes.
   const queue = cards.filter(card => card.lane === "needs"), lanes = cards.filter(card => card.lane !== "needs" && !(review && card.lane === "done"));
 
@@ -392,44 +399,80 @@ export function openProjectSessions(home: HomeView, since = 0, now = Date.now())
   return visibleRunning(home.running).filter(row => runningActiveSince(row, since, now));
 }
 
-/// Every project with open sessions as Home lists them, for the Projects page; null when
-/// nothing is open.
-export function OpenProjects({ home, since = 0 }: { home: HomeView; since?: number }) {
-  const openWindows = useOpenProjectWindows();
-  const managers = new Set(sessions.filter(s => isManagerChat(s, home.projects || [])).map(runningKey));
-  const cards = runningCards(home, managers, true, openWindows, since);
-  return cards.length ? <ByProject cards={cards} openWindows={openWindows}/> : null;
+const PREVIEWS_KEY = "beep.projects.previews";
+function readPreviews() {
+  try { return localStorage.getItem(PREVIEWS_KEY) === "true"; } catch { return false; }
 }
 
-/// The open sessions as rows under their projects, in two columns: a project by its latest
-/// session, with the sessions in no project last. A project lists its first `ROWS_SHOWN`.
-function ByProject({ cards, openWindows }: { cards: readonly BoardCard[]; openWindows: ReadonlySet<string> }) {
-  const groups = new Map<string | null, BoardCard[]>();
+/// Group open sessions by project, with sessions outside projects last.
+export function OpenProjects({ home, since }: { home: HomeView; since: number }) {
+  const [previews, setPreviews] = useState(readPreviews);
+  const togglePreviews = () => {
+    setPreviews(!previews);
+    try { localStorage.setItem(PREVIEWS_KEY, String(!previews)); } catch { /* kept while mounted */ }
+  };
+  const openWindows = useOpenProjectWindows();
+  const managers = new Set(sessions.filter(s => isManagerChat(s, home.projects || [])).map(runningKey));
+  const cards = runningCards(home, managers, previews ? "previews" : "compact", openWindows, since);
+  const [folded, setFolded] = useState(new Set<string | null>());
+  const fold = (project: string | null) => {
+    const next = new Set(folded);
+    if (!next.delete(project)) next.add(project);
+    setFolded(next);
+  };
+  if (!cards.length) return null;
 
+  const groups = new Map<string | null, BoardCard[]>();
+  let working = 0;
   for (const card of cards) {
+    if (card.lane === "working") working++;
     const group = groups.get(card.project);
     if (group) group.push(card);
     else groups.set(card.project, [card]);
   }
 
-  const boxes = [...groups].sort(([a], [b]) => Number(a === null) - Number(b === null));
+  const names = new Map(projectRows()?.map(row => [row.name, projectName(row)]));
+  const projects = [...groups].sort(([a], [b]) => Number(a === null) - Number(b === null));
+  // Balance by expanded height so folding a group never moves another across the page.
+  const columns: ReactNode[][] = [[], []];
+  const heights = [0, 0];
+  projects.forEach(([project, rows], order) => {
+    const column = heights[0] <= heights[1] ? 0 : 1;
+    heights[column] += rows.length + 1;
+    const color = rows[0].color;
+    const name = project === null ? "Other folders" : names.get(project) ?? project;
+    const links = project !== null && color !== null ? projectWindowProps(project) : null;
+    const inWindow = project !== null && openWindows.has(project);
+    const shut = folded.has(project);
 
-  return <div className="bd-projects">{boxes.map(([project, rows]) => {
-    // A listed project has its colour, and its name opens its page, where the rest of it is.
-    const color = rows[0].color, listed = project !== null && color !== null;
-    const inWindow = listed && openWindows.has(project);
-    const all = listed ? () => openFromMain({ view: "projects", arg: { project } }, project) : () => go("pane", "agents");
-    const title = !listed ? project ?? "Other folders"
-      : <Button look="quiet" small {...projectWindowProps(project).clicks} {...projectWindowProps(project).menu} onClick={all}><span className="pj-swatch" style={{ "--c": color } as CSSProperties}/>{project}{inWindow && <WindowMark />}</Button>;
+    columns[column].push(<section className="pj-active" key={project ?? ""} style={{ order }}>
+      <h4>
+        <Button look="plain" className="pj-fold" aria-expanded={!shut} aria-label={name}
+          title={project ?? name} {...links?.clicks} {...links?.menu} onClick={() => fold(project)}>
+          <span className={shut ? "twist" : "twist open"}><Icon name="chev"/></span>
+          <ProjectLabel name={name} color={color}/>
+          <small>{rows.length}</small>
+        </Button>
+        {project !== null && links && <Button look="quiet" small className="pj-visit" title={`Open ${name}`} aria-label={`Open ${name}`}
+          {...links.clicks} {...links.menu} onClick={() => openFromMain({ view: "projects", arg: { project } }, project)}>
+          {inWindow ? <WindowMark/> : <Icon name="folder" size={13}/>}
+        </Button>}
+      </h4>
+      {!shut && rows.map(card => <CardRow key={card.key} card={{ ...card, color: null }}/>)}
+    </section>);
+  });
 
-    return <Section key={project ?? ""} title={title} action={rows.length > ROWS_SHOWN ? <Button look="quiet" small onClick={all}>All {rows.length}{inWindow && <WindowMark />}</Button> : null}>
-      {rows.slice(0, ROWS_SHOWN).map(card => <CardRow key={card.key} card={{ ...card, color: null }}/>)}
-    </Section>;
-  })}</div>;
+  return <div className="pj-open">
+    <SectionHead title="Open sessions">
+      {working > 0 && <small>{working} working</small>}
+      <ChipToggle label="Previews" icon="layers" selected={previews} onToggle={togglePreviews}/>
+    </SectionHead>
+    <div className="bd-projects">
+      <div>{columns[0]}</div>
+      {columns[1].length > 0 && <div>{columns[1]}</div>}
+    </div>
+  </div>;
 }
-
-/// The sessions a project lists.
-const ROWS_SHOWN = 5;
 
 /// Nothing to show: nothing runs, or no machine has answered yet. Before any
 /// project, offer adding a project and show the found projects.
