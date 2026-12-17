@@ -7,6 +7,18 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.21] - 2026-12-17
+
+### Fixed
+
+- Desktop: Prompt composers now scroll to keep dictated words in view when voice dictation exceeds the field's maximum height.
+- Desktop: Clicking an inline image in an agent reply now shows its title along with Copy and Save buttons in the full-size viewer.
+
+### Performance
+
+- Desktop checks running agents faster and reduces background window activity.
+- Desktop: Folded file panes defer folder watches until shown, and leaving a session or opening one outside a Git repository drops background folder watches. Editing project files also skips Git worktree checks when Git metadata has not changed.
+
 ## [0.11.20] - 2026-12-16
 
 ### Added

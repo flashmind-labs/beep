@@ -2,6 +2,13 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.14] - 2026-12-17
+
+### Performance
+
+- Node checks running agents faster.
+- Node: Sessions started in the home folder or outside a Git repository no longer watch or scan the home folder recursively or run repeated Git checks.
+
 ## [0.9.13] - 2026-12-16
 
 ### Added
