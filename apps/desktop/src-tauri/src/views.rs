@@ -227,7 +227,8 @@ fn files_heard(app: &AppHandle, machine: EndpointId, update: Update) {
 /// meanwhile.
 async fn files_read(app: AppHandle, machine: EndpointId, mut update: Update) {
     loop {
-        let views = files_live::read(&app, machine, &update.topic).await;
+        let changed = changed_paths(&update);
+        let views = files_live::read(&app, machine, &update.topic, &changed).await;
         let events = app.state::<WindowOutbox>();
 
         if !views.is_empty() {
@@ -235,7 +236,7 @@ async fn files_read(app: AppHandle, machine: EndpointId, mut update: Update) {
                 machine,
                 update.topic.clone(),
                 update.revision,
-                json!({ "views": views, "changed": changed_paths(&update) }),
+                json!({ "views": views, "changed": changed }),
             );
         } else if !update.initial {
             // Nothing to read: the windows still hear that the folder changed.

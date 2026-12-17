@@ -133,3 +133,47 @@ fn a_change_reads_again_only_the_places_of_sessions_working_in_its_folder() {
     held.forget_placed();
     assert!(!held.placed.contains_key(&(machine, "here".into())));
 }
+
+#[test]
+fn working_tree_edits_skip_worktrees_and_places_until_git_metadata_changes() {
+    let (machine, topic) = key("/srv/one");
+    let live = FilesLive::default();
+    let ask: PlaceAsk =
+        serde_json::from_value(json!({ "agent": "codex", "session": "here", "external": true }))
+            .expect("a place ask");
+    let asks = vec![ask];
+
+    live.follow_tree("main", machine, "/srv/one", "", false, false);
+    live.follow_worktrees("main", machine, "/srv/one", None);
+    live.follow_places("main", machine, &asks);
+    live.placed(
+        machine,
+        &asks,
+        &Places::Found {
+            places: vec![Some(beep_proto::node::agent::WorkPlace {
+                linked: false,
+                folder: "/srv/one".into(),
+                main: "/srv/one".into(),
+                branch: Some("main".into()),
+                origin: String::new(),
+            })],
+        },
+    );
+
+    let (_, work_only, places) = live.followed(machine, &topic, &["src/main.rs".to_owned()]);
+    assert_eq!(work_only.trees.len(), 1);
+    assert!(work_only.worktrees.is_empty());
+    assert!(places.is_empty());
+
+    for git_change in [
+        Vec::new(),
+        vec![".git".to_owned()],
+        vec![".git/HEAD".to_owned()],
+        vec!["sub/.git/index".to_owned()],
+    ] {
+        let (_, both, places) = live.followed(machine, &topic, &git_change);
+        assert_eq!(both.trees.len(), 1);
+        assert_eq!(both.worktrees.len(), 1);
+        assert_eq!(places.len(), 1);
+    }
+}

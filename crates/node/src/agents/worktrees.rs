@@ -34,6 +34,10 @@ pub(super) fn list(
         return list(&checkout, created, makers);
     }
 
+    if git_dir(folder).is_none() {
+        return Ok(Vec::new());
+    }
+
     let text = match git(folder, &["worktree", "list", "--porcelain"]) {
         Ok(text) => text,
         Err(e) if format!("{e:#}").contains("not a git repository") => return Ok(Vec::new()),

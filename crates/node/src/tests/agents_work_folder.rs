@@ -564,3 +564,55 @@ fn a_blob_takes_a_free_name_through_begin_and_finish() {
     assert!(begin(&root, "../out.txt").is_err());
     assert!(begin(&root, "x.beep-part").is_err());
 }
+
+#[test]
+fn outside_a_checkout_skips_git_and_ignore_walks() {
+    let dir = TempDir::new().unwrap();
+    assert!(crate::fs::git_read::git_dir(dir.path()).is_none());
+    fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
+    fs::write(dir.path().join("app.log"), b"kept").unwrap();
+    fs::write(dir.path().join("notes.txt"), b"hi").unwrap();
+
+    assert!(git_status(dir.path()).is_none());
+    assert!(not_ignored(dir.path()).is_none());
+    assert!(
+        crate::agents::worktrees::list(dir.path(), &[], &[])
+            .unwrap()
+            .is_empty()
+    );
+    let ask = beep_proto::node::agent::DiffAsk {
+        root: String::new(),
+        base: String::new(),
+        head: String::new(),
+        only: Vec::new(),
+        lockfiles: false,
+        context: 3,
+    };
+    assert!(crate::agents::work_diff::read(dir.path(), &ask).is_err());
+
+    let root = root_in(&dir);
+    let listed = list(&root, "", false, None).unwrap();
+    assert!(!listed.git);
+    assert_eq!(names_of(&listed), [".gitignore", "app.log", "notes.txt"]);
+    assert!(listed.entries.iter().all(|entry| !entry.ignored));
+}
+
+#[test]
+fn a_home_root_reads_one_level_at_the_top_and_expands_subfolders() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join("projects/app/src")).unwrap();
+    fs::create_dir_all(dir.path().join("Library/Caches")).unwrap();
+    fs::write(dir.path().join("notes.md"), b"ok").unwrap();
+
+    let root = root_in(&dir);
+    let is_home = |at: &Path| at == root.root;
+    let top = tree_with_home(&root, "", false, 3, None, is_home).unwrap();
+    assert_eq!(paths_of(&top), [""]);
+    assert_eq!(
+        names_of(&top.folders[0]),
+        ["Library", "projects", "notes.md"]
+    );
+
+    let sub = tree_with_home(&root, "projects", false, 2, None, is_home).unwrap();
+    assert_eq!(paths_of(&sub), ["projects", "projects/app"]);
+}

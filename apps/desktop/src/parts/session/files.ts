@@ -68,7 +68,7 @@ const view = {
   clipboard: null as FileClipboard | null,
   fresh: false,
   generation: 0,
-  made: false,
+  visible: false,
   reveal: null as string | null,
 };
 
@@ -126,11 +126,11 @@ const WALK_AT_ONCE = 8;
 export const WALK_ENTRIES = 50_000;
 
 /// The pane drew the Files tab: `on` when it is the dock's tab on screen,
-/// `visible` when it can be seen. It shows the tree of the folder the pane reads.
+/// `visible` when it can be seen. It shows the tree of the folder the pane reads
+/// once the tab is visible, or at once when the folder's tree is already kept.
 export function filesTab(on: boolean, visible: boolean) {
-  view.made = true;
-  const key = treeKey();
-  if (key !== current.key) showTree(key);
+  view.visible = visible;
+  pointFilesAt();
   if (!on) closeFilesMenu();
   revalidateFiles(visible);
 }
@@ -152,7 +152,11 @@ export function closeFilesMenu() {
 /// tabs are not touched.
 export function pointFilesAt() {
   const key = treeKey();
-  if (view.made && key !== current.key) showTree(key);
+  if (view.visible || kept.has(key)) {
+    if (key !== current.key) showTree(key);
+  } else if (current.key) {
+    showTree("");
+  }
 }
 
 const treeKey = () => {

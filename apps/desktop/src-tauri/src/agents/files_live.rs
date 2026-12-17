@@ -286,24 +286,35 @@ impl FilesLive {
         }
     }
 
-    /// What is followed for `topic`: the listings and worktrees of its folder, and the places
-    /// of the machine's sessions that work in it.
+    /// What is followed for `topic`: the listings of its folder, and when `changed` touches Git
+    /// metadata (or does not say what changed), its worktrees and the places of the machine's
+    /// sessions that work in it.
     fn followed(
         &self,
         machine: EndpointId,
         topic: &Topic,
+        changed: &[String],
     ) -> (String, Followed, Vec<Vec<PlaceAsk>>) {
         let held = lock(&self.0);
         let root = topic.key().unwrap_or_default().to_owned();
+        let git = touches_git(changed);
         let folder = held
             .folders
             .get(&(machine, root.clone()))
             .map(|folder| Followed {
                 trees: distinct(&folder.trees),
-                worktrees: distinct(&folder.worktrees),
+                worktrees: if git {
+                    distinct(&folder.worktrees)
+                } else {
+                    Vec::new()
+                },
             })
             .unwrap_or_default();
-        let places = held.places_in(machine, &root);
+        let places = if git {
+            held.places_in(machine, &root)
+        } else {
+            Vec::new()
+        };
 
         (root, folder, places)
     }
@@ -366,10 +377,27 @@ pub(crate) async fn follow(app: AppHandle) {
     }
 }
 
+/// Whether `changed` (empty when the node did not say) touches Git metadata, which is what
+/// alters a folder's worktree list or its sessions' checkouts and branches.
+fn touches_git(changed: &[String]) -> bool {
+    changed.is_empty()
+        || changed.iter().any(|path| {
+            path == ".git"
+                || path.starts_with(".git/")
+                || path.ends_with("/.git")
+                || path.contains("/.git/")
+        })
+}
+
 /// The views of everything followed for `topic`, each as the command it answers.
-pub(crate) async fn read(app: &AppHandle, machine: EndpointId, topic: &Topic) -> Vec<View> {
+pub(crate) async fn read(
+    app: &AppHandle,
+    machine: EndpointId,
+    topic: &Topic,
+    changed: &[String],
+) -> Vec<View> {
     let fleet = app.state::<Arc<Fleet>>();
-    let (root, folder, places) = app.state::<FilesLive>().followed(machine, topic);
+    let (root, folder, places) = app.state::<FilesLive>().followed(machine, topic, changed);
     let machine_id = machine.to_string();
     let trees = folder.trees.into_iter().map(|read| {
         let args = json!({

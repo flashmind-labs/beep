@@ -185,7 +185,7 @@ function syncDock(d: Dock, ids: string[]) {
   // The Changes view is made the first time it shows, as it runs git; shown
   // again, it reads only when the folder changed.
   if (ids.includes(CHANGES)) {
-    const changes = changesTab(on === CHANGES, on === CHANGES && !folded);
+    const changes = changesTab(on === CHANGES && !folded);
     if (changes !== paneModel.getState().changes) paneModel.setState({ changes });
   }
   if (ids.includes(ARTS)) {

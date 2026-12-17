@@ -58,18 +58,17 @@ const sessionKey = () => {
   return s?.cwd ? `${s.machine_id}\n${s.id}\n${s.cwd}` : "";
 };
 
-/// The pane drew the Changes tab: `on` when it is the dock's tab on screen,
-/// `visible` when it can be seen. Its view is made the first time it shows,
-/// and kept for the session after that. True when a view draws.
-export function changesTab(on: boolean, visible: boolean) {
+/// The pane drew the Changes tab: `visible` when it can be seen. Its view is
+/// made the first time it shows, and kept for the session after that. True when a view draws.
+export function changesTab(visible: boolean) {
   const key = sessionKey(), have = kept.get(key);
 
   if (have) pick(have);
-  else if (key && on) make(key);
+  else if (key && visible) make(key);
   else hide();
 
   publish();
-  const drawn = !!shown || (!key && on);
+  const drawn = !!shown || (!key && visible);
   if (drawn) revalidateChanges(visible);
   return drawn;
 }

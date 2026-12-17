@@ -12,7 +12,7 @@ import { artifactCount, pickArtifact } from "./artifacts.ts";
 import { changeListeners, PANE, S } from "../../stores/bar/core.ts";
 import { revalidateChanges, writingComment } from "./changes.ts";
 import { pointFilesAt } from "./files.ts";
-import { paneRoot, startWorktrees } from "../../stores/agentpane/worktree.ts";
+import { paneRoot, startWorktrees, stopWorktrees } from "../../stores/agentpane/worktree.ts";
 import { unfollowFiles } from "./reload.ts";
 import { type TermPlace } from "./terminal.ts";
 import type { TerminalRow } from "../../stores/terminals/terminal-state.ts";
@@ -125,6 +125,8 @@ export function restorePane() {
 export function closePaneTabs() {
   rememberPane();
   memory.released = true;
+  unfollowFiles();
+  stopWorktrees();
   for (const t of openTabs()) {
     dropTab(t);
     t.term = undefined;
@@ -291,4 +293,4 @@ function readWorktrees(s: PaneSession) {
 
 // Leaving the session view lets go of what its tabs hold. Files and Changes
 // keep their views of the last few folders, to show again as they were.
-changeListeners.push(() => { if (S.view !== "agent") { closePaneTabs(); unfollowFiles(); P.watch?.disconnect(); P.watch = null; watchedShellEl = null; watchShell(null); } });
+changeListeners.push(() => { if (S.view !== "agent") { closePaneTabs(); P.watch?.disconnect(); P.watch = null; watchedShellEl = null; watchShell(null); } });

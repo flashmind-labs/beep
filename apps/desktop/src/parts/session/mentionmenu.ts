@@ -5,7 +5,7 @@
 // until their folder says it changed. What opens a menu, what it lists
 // and what its keys do is in mention-state.ts.
 import { type Tree, isTree, mergeTree, unreadFolders, type Listing } from "../../stores/agentpane/files-state.ts";
-import { paneRoot, watchRoot } from "../../stores/agentpane/worktree.ts";
+import { onLeaveWorktrees, paneRoot, watchRoot } from "../../stores/agentpane/worktree.ts";
 import { mentioned } from "../../stores/agentpane/worktree-state.ts";
 import { showAgentMenu } from "./composer-ui.tsx";
 import { S } from "../../stores/bar/core.ts";
@@ -39,8 +39,16 @@ let askedCommands = "";
 let files: (Cached<FileIndex> & { stale: boolean }) | null = null;
 /// The folder listings behind `files`, kept for the updates that push them.
 let walked: { key: string; listings: Map<string, Listing> } | null = null;
-/// The watch of the folder `files` is of.
-let watched: { key: string; stop: () => void } | null = null;
+/// The watch of the folder `files` is of, and whether it belongs to the session pane.
+let watched: { key: string; session: boolean; stop: () => void } | null = null;
+
+onLeaveWorktrees(() => {
+  if (!watched?.session) return;
+  watched.stop();
+  watched = null;
+  walking = "";
+  if (files) files.stale = true;
+});
 /// Where the last commands each harness reported are kept between launches.
 const REMEMBERED_KEY = "beep.agentCommands";
 let remembered: Map<string, AgentCommand[]> | null = null;
@@ -80,12 +88,12 @@ async function readCommands(key: string, from: MenuCommands & { session: string 
 }
 
 /// Reads the session's tree to its files, showing what is read so far through `again`.
-async function readFiles(key: string, machine: string, root: string, again: () => void) {
+async function readFiles(key: string, machine: string, root: string, session: boolean, again: () => void) {
   if (walking === key) return;
   walking = key;
   const listings = new Map<string, Listing>();
   walked = { key, listings };
-  watchFiles(key, machine, root, again);
+  watchFiles(key, machine, root, session, again);
   let next = [""];
 
   try {
@@ -107,10 +115,10 @@ async function readFiles(key: string, machine: string, root: string, again: () =
 
 /// Follows the folder `files` is of: an update that pushes its listings is merged into the index,
 /// any other marks it for a read at the next menu.
-function watchFiles(key: string, machine: string, root: string, again: () => void) {
-  if (watched?.key === key) return;
+function watchFiles(key: string, machine: string, root: string, session: boolean, again: () => void) {
+  if (watched?.key === key) { watched.session = session; return; }
   watched?.stop();
-  watched = { key, stop: watchRoot(machine, root, data => {
+  watched = { key, session, stop: watchRoot(machine, root, data => {
     if (walked?.key !== key || !files || files.key !== key) return;
     let merged = false;
 
@@ -221,7 +229,7 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
 
     const { machine, root, cwd } = at;
     const key = `${machine}\n${root}`;
-    if (opening && (files?.key !== key || files.stale)) void readFiles(key, machine, root, update);
+    if (opening && (files?.key !== key || files.stale)) void readFiles(key, machine, root, place === sessionPlace, update);
     const found = files?.key === key ? filterFiles(files.value, t.query, path => mentioned(root, cwd, path)) : [];
     return found.length ? draw(found, t) : close();
   };

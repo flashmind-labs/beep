@@ -145,10 +145,26 @@ export function watchRoot(machine: string, root: string, changed: (data: unknown
 
 /// Follows the shown session's folder: each update of it carries the worktree list when it changed.
 let followed: { place: Place; stop: () => void } | null = null;
+const leaveListeners = new Set<() => void>();
+
+export function onLeaveWorktrees(stop: () => void) {
+  leaveListeners.add(stop);
+}
+
+function unfollowWorktreeFiles() {
+  followed?.stop();
+  followed = null;
+}
+
+/// Lets go of the open session's folder watch when leaving the session view.
+export function stopWorktrees() {
+  unfollowWorktreeFiles();
+  for (const stop of leaveListeners) stop();
+}
 
 function followFiles(place: Place) {
   if (followed?.place.id === place.id && followed.place.machine_id === place.machine_id && followed.place.cwd === place.cwd) return;
-  followed?.stop();
+  unfollowWorktreeFiles();
   followed = place.cwd ? { place, stop: subscribeEach(topic("files", place.cwd), event => { takeWorktrees(event.data); takePlaces(event.data); }, { machine: place.machine_id }) } : null;
 }
 
@@ -203,7 +219,10 @@ async function readTrees() {
   }
 
   if (view.place?.id !== p.id || current !== session) return;
-  if (pushes === at) listTrees(p, session, got ?? session.trees);
+  if (pushes === at) {
+    listTrees(p, session, got ?? session.trees);
+    if (got && !got.length && followed?.place === p) unfollowWorktreeFiles();
+  }
   if (view.again) { view.again = false; void readTrees(); }
 }
 
