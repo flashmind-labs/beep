@@ -7,6 +7,18 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.22] - 2026-12-17
+
+### Added
+
+- Desktop: The session Artifacts tab can minimize the top artifacts folder bar so the preview uses the full pane height, and drag or keyboard-resize the artifacts list height with double-click reset (#1520).
+
+### Fixed
+
+- Desktop: Long agent sessions with many large tool outputs keep their earlier messages in the chat instead of dropping them while following live (#1519).
+- Desktop: The chat no longer leaves a blank gap above the newest turn after older messages finish loading (#1519).
+- Desktop: Local agent transcripts longer than 32 MiB load in full instead of being cut short (#1519).
+
 ## [0.11.21] - 2026-12-17
 
 ### Fixed
