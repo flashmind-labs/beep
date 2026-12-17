@@ -6237,6 +6237,7 @@ impl BeepWorkspace {
         let mut left_tabs = div()
             .id(tabs_id)
             .track_scroll(&scroll.handle)
+            .flex_1()
             .h_full()
             .min_w(px(84.0))
             .overflow_x_scroll()
@@ -6299,8 +6300,8 @@ impl BeepWorkspace {
         let drop_spacer = div()
             .id(spacer_id)
             .h_full()
-            .flex_1()
-            .min_w(px(2.0))
+            .w(px(8.0))
+            .flex_shrink_0()
             .drag_over::<DraggedDockTab>(move |style, _, _, _| style.bg(accent.opacity(0.10)))
             .on_drop(cx.listener(move |this, drag: &DraggedDockTab, _, cx| {
                 this.drop_dock_tab(*drag, slot, None, cx);
@@ -6322,7 +6323,7 @@ impl BeepWorkspace {
                     let mut chip = div()
                         .id("right-dock-branch-chip")
                         .min_w_0()
-                        .max_w(px(110.0))
+                        .max_w(px(78.0))
                         .bg(palette.dark_tint(0.035, palette.elevated))
                         .h(px(24.0))
                         .px(px(5.0))
