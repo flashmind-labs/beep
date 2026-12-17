@@ -1673,6 +1673,121 @@ impl AppController {
         self.inner.cancel_prewarm();
     }
 
+    /// Cancels any active prewarm and stops the running turn on `(machine_id, session_id)`,
+    /// sending `Request::Cancel {}` to the hosting mesh node when live.
+    pub fn stop_session(&self, machine_id: String, session_id: String) {
+        self.cancel_prewarm();
+
+        if machine_id.trim().is_empty() || session_id.trim().is_empty() {
+            return;
+        }
+
+        if self.inner.offline_preview {
+            let now_ms = transcript::now_epoch_ms();
+            let notices_changed = {
+                let mut snap = self.inner.write_snapshot();
+                snap.pending_questions_mut()
+                    .remove(&(machine_id.clone(), session_id.clone()));
+
+                let mut affected_project_id = None;
+                let mut was_needs_you = false;
+                let mut was_active = false;
+
+                snap.mutate_sessions(|sessions| {
+                    if let Some(row) = sessions
+                        .iter_mut()
+                        .find(|s| s.machine_id == machine_id && s.id == session_id)
+                    {
+                        was_needs_you = row.status == RowStatus::NeedsYou;
+                        was_active = row.is_running || row.status != RowStatus::Idle;
+                        affected_project_id = row.project_id.clone();
+                        row.status = RowStatus::Idle;
+                        row.is_running = false;
+                        row.doing = None;
+                        row.updated_ms = now_ms;
+                        row.updated_label = "just now".to_owned();
+                        true
+                    } else {
+                        false
+                    }
+                });
+
+                if let Some(pid) = affected_project_id
+                    && (was_active || was_needs_you)
+                {
+                    snap.mutate_projects(|projects| {
+                        if let Some(proj) = projects.iter_mut().find(|p| p.id == pid) {
+                            let next_active = if was_active {
+                                proj.active_count.saturating_sub(1)
+                            } else {
+                                proj.active_count
+                            };
+                            let next_needs = if was_needs_you {
+                                proj.needs_you_count.saturating_sub(1)
+                            } else {
+                                proj.needs_you_count
+                            };
+                            if proj.active_count != next_active
+                                || proj.needs_you_count != next_needs
+                            {
+                                proj.active_count = next_active;
+                                proj.needs_you_count = next_needs;
+                                return true;
+                            }
+                        }
+                        false
+                    });
+                }
+
+                snap.update_open_session_if(
+                    |open| open.row.machine_id == machine_id && open.row.id == session_id,
+                    |open| {
+                        open.pending_question = None;
+                        open.row.status = RowStatus::Idle;
+                        open.row.is_running = false;
+                        open.row.doing = None;
+                        open.row.updated_ms = now_ms;
+                        open.row.updated_label = "just now".to_owned();
+                    },
+                );
+
+                snap.recompute_derived(now_ms)
+            };
+
+            self.inner.sink.emit(AppEvent::SessionsChanged);
+            if notices_changed {
+                self.inner.sink.emit(AppEvent::NoticesChanged);
+            }
+            self.inner.sink.emit(AppEvent::TranscriptUpdated {
+                machine_id,
+                session_id,
+            });
+            return;
+        }
+
+        let known_agent = {
+            let snap = self.inner.read_snapshot();
+            snap.sessions
+                .iter()
+                .find(|s| s.machine_id == machine_id && s.id == session_id)
+                .map(|s| s.agent.clone())
+                .or_else(|| {
+                    snap.open_session
+                        .as_ref()
+                        .filter(|open| {
+                            open.row.machine_id == machine_id && open.row.id == session_id
+                        })
+                        .map(|open| open.row.agent.clone())
+                })
+        };
+
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            stop_session_live(inner, machine_id, session_id, known_agent).await;
+        });
+        self.inner.track_task(handle.abort_handle());
+    }
+
     /// Mints a five-minute single-use phone/observer pairing ticket (`ShortTicket`) asynchronously.
     pub fn mint_pairing_ticket(&self) -> tokio::sync::oneshot::Receiver<Result<String>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -4101,6 +4216,75 @@ async fn answer_question_live(
     }
 }
 
+async fn stop_session_live(
+    inner: Arc<Inner>,
+    machine_id: String,
+    session_id: String,
+    known_agent: Option<String>,
+) {
+    let result: Result<()> = async {
+        let core = inner
+            .live_core()
+            .ok_or_else(|| anyhow!("Mesh is not open yet."))?;
+        let machine: EndpointId = machine_id
+            .parse()
+            .with_context(|| format!("invalid machine id {machine_id}"))?;
+        let client = core.machines.client(machine).await?;
+        let sid: SessionId = Into::<SessionId>::into(session_id.as_str());
+
+        let agent = match known_agent {
+            Some(agent) if !agent.is_empty() => agent,
+            _ => {
+                let listed = timeout(MACHINE_READ_LIMIT, sessions::list_all(&client))
+                    .await
+                    .context("timed out listing sessions")??;
+                listed
+                    .into_iter()
+                    .find(|info| info.id == sid)
+                    .map(|info| info.agent)
+                    .ok_or_else(|| anyhow!("Session {session_id} was not found on machine."))?
+            }
+        };
+
+        let mut opened = open_agent(
+            &client,
+            &agent,
+            Request::Attach {
+                session: sid.clone(),
+            },
+        )
+        .await
+        .map_err(|err| anyhow!("{err:#}"))?;
+
+        order(&mut opened, Request::Cancel {}, ORDER_WAIT).await?;
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            if let Some(core) = inner.live_core() {
+                refresh_sessions(Arc::clone(&inner), core).await;
+            }
+            let maybe_row = {
+                let snap = inner.read_snapshot();
+                snap.open_session
+                    .as_ref()
+                    .filter(|s| s.row.machine_id == machine_id && s.row.id == session_id)
+                    .map(|s| s.row.clone())
+            };
+            if let Some(row) = maybe_row {
+                load_live_session(inner, row).await;
+            }
+        }
+        Err(err) => {
+            inner
+                .sink
+                .emit(AppEvent::Error(format!("Could not stop session: {err:#}")));
+        }
+    }
+}
+
 async fn refresh_devices_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
     let targets = online_code_hosts(&core);
     let slots = Arc::new(Semaphore::new(LIST_CONCURRENCY));
@@ -4560,3 +4744,90 @@ fn first_line_title(prompt: &str) -> String {
 #[cfg(test)]
 #[path = "tests/controller.rs"]
 mod tests;
+
+#[cfg(test)]
+mod stop_session_tests {
+    use super::*;
+    use crate::events::UiSink;
+    use tempfile::TempDir;
+
+    #[derive(Default)]
+    struct EventCollector {
+        events: Mutex<Vec<AppEvent>>,
+    }
+
+    impl EventCollector {
+        fn clear(&self) {
+            self.events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+        }
+
+        fn take(&self) -> Vec<AppEvent> {
+            self.events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+    }
+
+    impl UiSink for EventCollector {
+        fn emit(&self, event: AppEvent) {
+            self.events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(event);
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_stop_session_transitions_working_session_to_idle() {
+        let dir = TempDir::new().expect("temp dir");
+        let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+        let sink = Arc::new(EventCollector::default());
+        let ctrl = AppController::start_offline_preview(
+            paths,
+            sink.clone(),
+            tokio::runtime::Handle::current(),
+        )
+        .expect("offline preview starts");
+
+        let working = ctrl
+            .sessions()
+            .into_iter()
+            .find(|s| s.status == RowStatus::Working)
+            .expect("preview seed includes a Working session");
+        let machine_id = working.machine_id.clone();
+        let session_id = working.id.clone();
+
+        ctrl.select_session(machine_id.clone(), session_id.clone());
+        assert_eq!(
+            ctrl.open_session().map(|open| open.row.status),
+            Some(RowStatus::Working)
+        );
+
+        sink.clear();
+        ctrl.stop_session(machine_id.clone(), session_id.clone());
+
+        let stopped_row = ctrl
+            .sessions()
+            .into_iter()
+            .find(|s| s.machine_id == machine_id && s.id == session_id)
+            .expect("stopped session remains in sessions list");
+        assert_eq!(stopped_row.status, RowStatus::Idle);
+        assert!(!stopped_row.is_running);
+
+        let open = ctrl.open_session().expect("open session remains selected");
+        assert_eq!(open.row.id, session_id);
+        assert_eq!(open.row.status, RowStatus::Idle);
+        assert!(!open.row.is_running);
+
+        let events = sink.take();
+        assert!(events.contains(&AppEvent::SessionsChanged));
+        assert!(events.contains(&AppEvent::TranscriptUpdated {
+            machine_id,
+            session_id,
+        }));
+    }
+}

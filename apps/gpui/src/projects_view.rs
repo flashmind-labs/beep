@@ -3178,21 +3178,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
     let active_bg = rail_active_fill(&palette);
     let hover_bg = rail_hover_fill(&palette);
 
-    let mut rail_backdrop = div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .h(px(painted_art::RAIL_BACKDROP_HEIGHT_PX))
-        .overflow_hidden();
-    if let Some(image) = painted_art::haze_art_image(palette.dark) {
-        rail_backdrop = rail_backdrop.child(
-            img(image)
-                .size_full()
-                .object_fit(ObjectFit::Fill)
-                .opacity(if palette.dark { 0.45 } else { 0.30 }),
-        );
-    }
+    let rail_backdrop = painted_art::render_project_rail_art(&project.name, palette.dark);
 
     #[cfg(target_os = "macos")]
     let top_spacer = div()

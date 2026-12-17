@@ -7,19 +7,46 @@
 //! into cached straight-alpha `BGRA8` [`RenderImage`] textures.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
-    AnyElement, Hsla, IntoElement as _, ObjectFit, ParentElement as _, RenderImage, Styled as _,
-    StyledImage as _, div, img, linear_color_stop, linear_gradient, px, rgb,
+    AnyElement, App, Bounds, Corners, Element, ElementId, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement as _, LayoutId, ObjectFit, ParentElement as _, Pixels,
+    RenderImage, SharedString, Style, Styled as _, Window, div, linear_color_stop, linear_gradient,
+    point, px, relative, rgb, size,
 };
 
 /// Height of the top-left sidebar Monet dawn haze backdrop (`140px`, `280px` physical at 2x).
 pub const RAIL_BACKDROP_HEIGHT_PX: f32 = 140.0;
 
+/// Height of the bottom-anchored portrait `RailScene` pixel-art backdrop in the `268px` Project Rail
+/// (`476px`, matching the `240:426` portrait aspect ratio at `268px` width, clamped to rail height).
+pub const PROJECT_RAIL_ART_HEIGHT_PX: f32 = 476.0;
+
 /// Height of the full-bleed bottom-right `HorizonArt` backdrop on the single-project board (`520px`).
 pub const PROJECT_HORIZON_BACKDROP_HEIGHT_PX: f32 = 520.0;
+
+/// Duration of the one-shot pixel-by-pixel dissolve-in for `ProjectArt` (`RailScene`), in milliseconds.
+const RAIL_LAND_MS: u64 = 1_800;
+
+/// Duration of the one-shot pixel-by-pixel dissolve-in for `HorizonArt` (`HorizonScene`), in milliseconds.
+const HORIZON_LAND_MS: u64 = 2_200;
+
+/// Duration of the one-shot brush-stroke reveal for `DailyScene::Sunrise`, in milliseconds.
+const DAILY_SUNRISE_PLAY_MS: u64 = 3_600;
+
+/// Duration of the one-shot brush-stroke reveal for other animated `DailyScene`s, in milliseconds.
+const DAILY_DEFAULT_PLAY_MS: u64 = 2_400;
+
+/// Number of discrete one-shot reveal steps (`0..12`) before transitioning to the resting/loop image.
+const REVEAL_STEPS: usize = 12;
+
+/// Number of cyclic periodic frames in the seamless `~2.4s` ambient loop (`24 * 100ms`).
+pub const AMBIENT_LOOP_FRAMES: usize = 24;
+
+/// Milliseconds per ambient loop frame (`100ms`, `2.4s` full seamless cycle).
+const AMBIENT_FRAME_MS: u64 = 100;
 
 /// Nearest-neighbor pixel block side for Monet brush-stroke scenes (`const PIXEL = 4` in `painted-art.tsx`).
 const PIXEL_BLOCK: u32 = 4;
@@ -116,6 +143,16 @@ impl RailScene {
         }
     }
 
+    /// Whether this scene animates on screen (one-shot pixel dissolve-in on first view, then still).
+    pub const fn is_animated(self) -> bool {
+        true
+    }
+
+    /// Whether this scene runs a continuous ambient loop after its initial reveal (`false` for rail art).
+    pub const fn has_ambient_loop(self) -> bool {
+        false
+    }
+
     const fn svg_bytes(self) -> &'static [u8] {
         match self {
             Self::Sunrise => RAIL_SUNRISE_SVG,
@@ -169,6 +206,24 @@ impl DailyScene {
             Self::Lilies => "lilies",
             Self::Parliament => "parliament",
             Self::Haze => "haze",
+        }
+    }
+
+    /// Whether this scene animates (`false` for `HazeArt`, which stays completely still).
+    pub const fn is_animated(self) -> bool {
+        !matches!(self, Self::Haze)
+    }
+
+    /// Whether this scene runs a live cyclic ambient shimmer after its initial stroke reveal.
+    pub const fn has_ambient_loop(self) -> bool {
+        !matches!(self, Self::Haze)
+    }
+
+    const fn play_ms(self) -> u64 {
+        match self {
+            Self::Sunrise => DAILY_SUNRISE_PLAY_MS,
+            Self::Haystacks | Self::Lilies | Self::Parliament => DAILY_DEFAULT_PLAY_MS,
+            Self::Haze => 0,
         }
     }
 
@@ -288,6 +343,16 @@ impl HorizonScene {
         }
     }
 
+    /// Whether this horizon scene animates (one-shot pixel dissolve-in followed by live ambient loop).
+    pub const fn is_animated(self) -> bool {
+        true
+    }
+
+    /// Whether this horizon scene runs a live cyclic ambient loop while visible.
+    pub const fn has_ambient_loop(self) -> bool {
+        true
+    }
+
     const fn svg_bytes(self) -> &'static [u8] {
         match self {
             Self::Harbor => HORIZON_HARBOR_SVG,
@@ -307,6 +372,45 @@ impl HorizonScene {
     }
 }
 
+/// Discriminated painted-art backdrop kind driven by [`PaintedArtElement`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PaintedArtKind {
+    Haze,
+    Rail(RailScene),
+    Horizon(HorizonScene),
+    Daily(DailyScene),
+}
+
+impl PaintedArtKind {
+    /// Returns whether this scene performs any animation (`false` for `HazeArt`).
+    pub const fn is_animated(self) -> bool {
+        match self {
+            Self::Haze => false,
+            Self::Rail(scene) => scene.is_animated(),
+            Self::Horizon(scene) => scene.is_animated(),
+            Self::Daily(scene) => scene.is_animated(),
+        }
+    }
+
+    /// Returns whether this scene runs a continuous cyclic ambient loop after reveal.
+    pub const fn has_ambient_loop(self) -> bool {
+        match self {
+            Self::Haze | Self::Rail(_) => false,
+            Self::Horizon(scene) => scene.has_ambient_loop(),
+            Self::Daily(scene) => scene.has_ambient_loop(),
+        }
+    }
+
+    const fn reveal_duration_ms(self) -> u64 {
+        match self {
+            Self::Haze => 0,
+            Self::Rail(_) => RAIL_LAND_MS,
+            Self::Horizon(_) => HORIZON_LAND_MS,
+            Self::Daily(scene) => scene.play_ms(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ArtCacheKey {
     Rail(RailScene, bool),
@@ -314,13 +418,110 @@ enum ArtCacheKey {
     Horizon(HorizonScene, bool),
 }
 
+type RgbaGrid = Vec<[u8; 4]>;
+type RgbCanvas = Vec<[f32; 3]>;
+type LoopFrameArray = [Option<Arc<RenderImage>>; AMBIENT_LOOP_FRAMES];
+type RailGridMap = HashMap<(RailScene, bool), Arc<RgbaGrid>>;
+type HorizonGridMap = HashMap<(HorizonScene, bool), Arc<RgbaGrid>>;
+type MonetCanvasMap = HashMap<DailyScene, Arc<RgbCanvas>>;
+type HorizonLoopMap = HashMap<(HorizonScene, bool), Box<LoopFrameArray>>;
+type DailyLoopMap = HashMap<(DailyScene, bool), Box<LoopFrameArray>>;
+
 static ART_CACHE: OnceLock<RwLock<HashMap<ArtCacheKey, Arc<RenderImage>>>> = OnceLock::new();
+static RAIL_GRID_CACHE: OnceLock<RwLock<RailGridMap>> = OnceLock::new();
+static HORIZON_THEMED_GRID_CACHE: OnceLock<RwLock<HorizonGridMap>> = OnceLock::new();
+static STUDIED_HORIZON_CACHE: OnceLock<RwLock<HashMap<HorizonScene, Arc<StudiedHorizon>>>> =
+    OnceLock::new();
+static MONET_PLAN_CACHE: OnceLock<RwLock<HashMap<DailyScene, Arc<MonetScenePlan>>>> =
+    OnceLock::new();
+static MONET_BASE_CANVAS_CACHE: OnceLock<RwLock<MonetCanvasMap>> = OnceLock::new();
+
+static HORIZON_LOOP_CACHE: OnceLock<Mutex<HorizonLoopMap>> = OnceLock::new();
+static DAILY_LOOP_CACHE: OnceLock<Mutex<DailyLoopMap>> = OnceLock::new();
+
+static RAIL_BEGAN: OnceLock<Mutex<HashMap<RailScene, Instant>>> = OnceLock::new();
+static HORIZON_BEGAN: OnceLock<Mutex<HashMap<HorizonScene, Instant>>> = OnceLock::new();
+static DAILY_BEGAN: OnceLock<Mutex<HashMap<DailyScene, Instant>>> = OnceLock::new();
+
+static STALE_REVEAL_IMAGES: OnceLock<Mutex<Vec<Arc<RenderImage>>>> = OnceLock::new();
 
 #[cfg(test)]
 static ART_SVG_PARSE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn art_cache() -> &'static RwLock<HashMap<ArtCacheKey, Arc<RenderImage>>> {
     ART_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn rail_grid_cache() -> &'static RwLock<RailGridMap> {
+    RAIL_GRID_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn horizon_themed_grid_cache() -> &'static RwLock<HorizonGridMap> {
+    HORIZON_THEMED_GRID_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn studied_horizon_cache() -> &'static RwLock<HashMap<HorizonScene, Arc<StudiedHorizon>>> {
+    STUDIED_HORIZON_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn monet_plan_cache() -> &'static RwLock<HashMap<DailyScene, Arc<MonetScenePlan>>> {
+    MONET_PLAN_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn monet_base_canvas_cache() -> &'static RwLock<MonetCanvasMap> {
+    MONET_BASE_CANVAS_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn horizon_loop_cache() -> &'static Mutex<HorizonLoopMap> {
+    HORIZON_LOOP_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn daily_loop_cache() -> &'static Mutex<DailyLoopMap> {
+    DAILY_LOOP_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn rail_began_map() -> &'static Mutex<HashMap<RailScene, Instant>> {
+    RAIL_BEGAN.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn horizon_began_map() -> &'static Mutex<HashMap<HorizonScene, Instant>> {
+    HORIZON_BEGAN.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn daily_began_map() -> &'static Mutex<HashMap<DailyScene, Instant>> {
+    DAILY_BEGAN.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn stale_reveal_images() -> &'static Mutex<Vec<Arc<RenderImage>>> {
+    STALE_REVEAL_IMAGES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn scene_began_at(kind: PaintedArtKind, now: Instant) -> Instant {
+    match kind {
+        PaintedArtKind::Haze => now,
+        PaintedArtKind::Rail(scene) => {
+            let mut guard = rail_began_map()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard.entry(scene).or_insert(now)
+        }
+        PaintedArtKind::Horizon(scene) => {
+            let mut guard = horizon_began_map()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard.entry(scene).or_insert(now)
+        }
+        PaintedArtKind::Daily(scene) => {
+            let mut guard = daily_began_map()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard.entry(scene).or_insert(now)
+        }
+    }
+}
+
+fn still_art_enabled(cx: &App) -> bool {
+    std::env::var_os("BEEP_STILL_ART").is_some() || cx.reduce_motion()
 }
 
 /// Deterministic rolling hash matching `projectHash` in `painted-art.tsx`.
@@ -367,27 +568,355 @@ pub fn horizon_art_image(scene: HorizonScene, dark: bool) -> Option<Arc<RenderIm
     })
 }
 
+/// Returns a cached frame `frame_idx` (`0..24`) of a [`HorizonScene`]'s seamless cyclic ambient loop,
+/// rendering and caching that single frame on demand on first access.
+pub fn horizon_ambient_frame(
+    scene: HorizonScene,
+    dark: bool,
+    frame_idx: usize,
+) -> Option<Arc<RenderImage>> {
+    let slot = frame_idx % AMBIENT_LOOP_FRAMES;
+    {
+        let guard = horizon_loop_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(frames) = guard.get(&(scene, dark))
+            && let Some(existing) = &frames[slot]
+        {
+            return Some(Arc::clone(existing));
+        }
+    }
+
+    let rendered = render_horizon_ambient_frame(scene, dark, slot)?;
+
+    let mut guard = horizon_loop_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let frames = guard
+        .entry((scene, dark))
+        .or_insert_with(|| Box::new(std::array::from_fn(|_| None)));
+    let entry = frames[slot].get_or_insert_with(|| Arc::clone(&rendered));
+    Some(Arc::clone(entry))
+}
+
+/// Returns a cached frame `frame_idx` (`0..24`) of a [`DailyScene`]'s seamless cyclic ambient shimmer,
+/// rendering and caching that single frame on demand on first access.
+pub fn daily_ambient_frame(
+    scene: DailyScene,
+    dark: bool,
+    frame_idx: usize,
+) -> Option<Arc<RenderImage>> {
+    if !scene.has_ambient_loop() {
+        return daily_art_image(scene, dark);
+    }
+
+    let slot = frame_idx % AMBIENT_LOOP_FRAMES;
+    {
+        let guard = daily_loop_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(frames) = guard.get(&(scene, dark))
+            && let Some(existing) = &frames[slot]
+        {
+            return Some(Arc::clone(existing));
+        }
+    }
+
+    let rendered = render_daily_ambient_frame(scene, dark, slot)?;
+
+    let mut guard = daily_loop_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let frames = guard
+        .entry((scene, dark))
+        .or_insert_with(|| Box::new(std::array::from_fn(|_| None)));
+    let entry = frames[slot].get_or_insert_with(|| Arc::clone(&rendered));
+    Some(Arc::clone(entry))
+}
+
+/// Renders a Monet [`DailyScene`] at normalized brush-stroke reveal `progress` (`0.0..=1.0`).
+pub fn daily_reveal_image(
+    scene: DailyScene,
+    dark: bool,
+    progress: f32,
+) -> Option<Arc<RenderImage>> {
+    if !scene.is_animated() || progress >= 1.0 {
+        return daily_art_image(scene, dark);
+    }
+    render_daily_scene_progress(scene, dark, progress.clamp(0.0, 1.0))
+}
+
+struct RevealFrameSlot {
+    kind: PaintedArtKind,
+    dark: bool,
+    step: usize,
+    image: Arc<RenderImage>,
+}
+
+#[derive(Default)]
+struct PaintedArtElementState {
+    reveal: Option<RevealFrameSlot>,
+}
+
+impl Drop for PaintedArtElementState {
+    fn drop(&mut self) {
+        if let Some(slot) = self.reveal.take()
+            && let Ok(mut queue) = stale_reveal_images().lock()
+        {
+            queue.push(slot.image);
+        }
+    }
+}
+
+/// Custom GPUI [`Element`] that drives one-shot pixel/stroke reveals and O(1) cached 24-frame
+/// cyclic ambient loops without background timers, sleeps, or GPU sprite-atlas texture leaks.
+pub struct PaintedArtElement {
+    id: ElementId,
+    kind: PaintedArtKind,
+    dark: bool,
+    object_fit: ObjectFit,
+    align_x: f32,
+    align_y: f32,
+}
+
+impl PaintedArtElement {
+    pub fn new(
+        id: impl Into<SharedString>,
+        kind: PaintedArtKind,
+        dark: bool,
+        object_fit: ObjectFit,
+        align_x: f32,
+        align_y: f32,
+    ) -> Self {
+        Self {
+            id: ElementId::Name(id.into()),
+            kind,
+            dark,
+            object_fit,
+            align_x,
+            align_y,
+        }
+    }
+
+    fn resting_image(&self) -> Option<Arc<RenderImage>> {
+        match self.kind {
+            PaintedArtKind::Haze => haze_art_image(self.dark),
+            PaintedArtKind::Rail(scene) => rail_art_image(scene, self.dark),
+            PaintedArtKind::Horizon(scene) => horizon_art_image(scene, self.dark),
+            PaintedArtKind::Daily(scene) => daily_art_image(scene, self.dark),
+        }
+    }
+
+    fn render_reveal_step(&self, step: usize) -> Option<Arc<RenderImage>> {
+        let clamped_step = step.min(REVEAL_STEPS.saturating_sub(1));
+        let denom = (REVEAL_STEPS.saturating_sub(1).max(1)) as f32;
+        let done = 0.24 + 0.72 * (clamped_step as f32 / denom);
+
+        match self.kind {
+            PaintedArtKind::Haze => haze_art_image(self.dark),
+            PaintedArtKind::Rail(scene) => render_rail_dissolve_frame(scene, self.dark, done),
+            PaintedArtKind::Horizon(scene) => render_horizon_dissolve_frame(scene, self.dark, done),
+            PaintedArtKind::Daily(scene) => render_daily_scene_progress(scene, self.dark, done),
+        }
+    }
+
+    fn ambient_frame(&self, frame_idx: usize) -> Option<Arc<RenderImage>> {
+        match self.kind {
+            PaintedArtKind::Haze => haze_art_image(self.dark),
+            PaintedArtKind::Rail(scene) => rail_art_image(scene, self.dark),
+            PaintedArtKind::Horizon(scene) => horizon_ambient_frame(scene, self.dark, frame_idx),
+            PaintedArtKind::Daily(scene) => daily_ambient_frame(scene, self.dark, frame_idx),
+        }
+    }
+
+    fn compute_image_bounds(&self, bounds: Bounds<Pixels>, image: &RenderImage) -> Bounds<Pixels> {
+        match &self.object_fit {
+            ObjectFit::Fill => bounds,
+            ObjectFit::Cover => {
+                let frame_size = image.size(0);
+                let img_w = i32::from(frame_size.width) as f32;
+                let img_h = i32::from(frame_size.height) as f32;
+                let bw = f32::from(bounds.size.width);
+                let bh = f32::from(bounds.size.height);
+                if !(img_w > 0.0 && img_h > 0.0 && bw > 0.0 && bh > 0.0) {
+                    return bounds;
+                }
+                let scale = (bw / img_w).max(bh / img_h);
+                let sw = img_w * scale;
+                let sh = img_h * scale;
+                let ox = f32::from(bounds.origin.x) - (sw - bw) * self.align_x;
+                let oy = f32::from(bounds.origin.y) - (sh - bh) * self.align_y;
+                Bounds {
+                    origin: point(px(ox), px(oy)),
+                    size: size(px(sw), px(sh)),
+                }
+            }
+            other => other.get_bounds(bounds, image.size(0)),
+        }
+    }
+}
+
+impl Element for PaintedArtElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.0).into();
+        style.size.height = relative(1.0).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Ok(mut queue) = stale_reveal_images().lock() {
+            for stale in queue.drain(..) {
+                let _ = window.drop_image(stale);
+            }
+        }
+
+        if bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
+            return;
+        }
+
+        let still = !self.kind.is_animated() || still_art_enabled(cx);
+        let now = Instant::now();
+        let reveal_ms = self.kind.reveal_duration_ms();
+        let elapsed = if still || reveal_ms == 0 {
+            Duration::from_millis(reveal_ms)
+        } else {
+            now.saturating_duration_since(scene_began_at(self.kind, now))
+        };
+        let reveal_dur = Duration::from_millis(reveal_ms);
+        let in_reveal = !still && reveal_ms > 0 && elapsed < reveal_dur;
+
+        let (selected_image, request_next_frame) =
+            window.with_optional_element_state(id, |prev_state, window| {
+                let mut state = prev_state
+                    .flatten()
+                    .unwrap_or_else(PaintedArtElementState::default);
+
+                if in_reveal {
+                    let ratio =
+                        (elapsed.as_secs_f32() / reveal_dur.as_secs_f32()).clamp(0.0, 0.999_9);
+                    let step = ((ratio * REVEAL_STEPS as f32).floor() as usize)
+                        .min(REVEAL_STEPS.saturating_sub(1));
+
+                    let reuse = state.reveal.as_ref().and_then(|slot| {
+                        (slot.kind == self.kind && slot.dark == self.dark && slot.step == step)
+                            .then(|| Arc::clone(&slot.image))
+                    });
+
+                    let img = if let Some(cached_step) = reuse {
+                        Some(cached_step)
+                    } else {
+                        if let Some(old) = state.reveal.take() {
+                            let _ = window.drop_image(old.image);
+                        }
+                        let next_img = self
+                            .render_reveal_step(step)
+                            .or_else(|| self.resting_image());
+                        if let Some(ref built) = next_img {
+                            state.reveal = Some(RevealFrameSlot {
+                                kind: self.kind,
+                                dark: self.dark,
+                                step,
+                                image: Arc::clone(built),
+                            });
+                        }
+                        next_img
+                    };
+
+                    ((img, true), Some(state))
+                } else {
+                    if let Some(old) = state.reveal.take() {
+                        let _ = window.drop_image(old.image);
+                    }
+
+                    if !still && self.kind.has_ambient_loop() {
+                        let post_reveal = elapsed.saturating_sub(reveal_dur);
+                        let frame_idx = ((post_reveal.as_millis() / u128::from(AMBIENT_FRAME_MS))
+                            % (AMBIENT_LOOP_FRAMES as u128))
+                            as usize;
+                        let img = self
+                            .ambient_frame(frame_idx)
+                            .or_else(|| self.resting_image());
+                        let keep_ticking = window.is_window_active();
+                        ((img, keep_ticking), Some(state))
+                    } else {
+                        ((self.resting_image(), false), Some(state))
+                    }
+                }
+            });
+
+        if let Some(image) = selected_image {
+            let image_bounds = self.compute_image_bounds(bounds, &image);
+            let _ = window.paint_image(bounds, image_bounds, Corners::default(), image, 0, false);
+        }
+
+        if request_next_frame {
+            window.request_animation_frame();
+        }
+    }
+}
+
 /// Renders the Monet impressionist dawn `HazeArt` mosaic behind the top-left sidebar traffic lights
-/// and `"Beep"` brand row (`140px` tall, fading cleanly to 0 alpha over the bottom 45%).
+/// and `"Beep"` brand row (`140px` tall, fading cleanly to 0 alpha over the bottom 45%, always still).
 pub fn render_haze_backdrop(dark: bool) -> AnyElement {
-    let mut layer = div()
+    div()
         .absolute()
         .top_0()
         .left_0()
         .right_0()
         .h(px(RAIL_BACKDROP_HEIGHT_PX))
-        .overflow_hidden();
-
-    if let Some(image) = haze_art_image(dark) {
-        layer = layer.child(
-            img(image)
+        .overflow_hidden()
+        .child(
+            div()
                 .size_full()
-                .object_fit(ObjectFit::Fill)
-                .opacity(if dark { 0.50 } else { 0.34 }),
-        );
-    }
-
-    layer.into_any_element()
+                .opacity(if dark { 0.50 } else { 0.34 })
+                .child(PaintedArtElement::new(
+                    "painted-art-sidebar-haze",
+                    PaintedArtKind::Haze,
+                    dark,
+                    ObjectFit::Fill,
+                    0.5,
+                    0.0,
+                )),
+        )
+        .into_any_element()
 }
 
 /// Renders the top-left sidebar Monet `HazeArt` backdrop (`haze.svg` painted with 4px brush blocks,
@@ -396,21 +925,77 @@ pub fn render_rail_backdrop(_scene: RailScene, dark: bool) -> AnyElement {
     render_haze_backdrop(dark)
 }
 
+/// Renders a project's portrait pixel-art [`RailScene`] (`240x426` at 2x `480x852`, matching
+/// `ProjectArt` and `.cc-rail > .painted-art` in original Beep) anchored to the bottom of the
+/// Project Rail with a soft top-to-bottom fade into `#131416` (dark) / `#f4f4f6` (light).
+///
+/// Dissolves in pixel-by-pixel once per launch over `1.8s` and then rests completely still.
+pub fn render_project_rail_art(project_name: &str, dark: bool) -> AnyElement {
+    let scene = RailScene::for_key(project_name);
+    let sidebar_bg = if dark {
+        Hsla::from(rgb(0x131416))
+    } else {
+        Hsla::from(rgb(0xF4F4F6))
+    };
+
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(PROJECT_RAIL_ART_HEIGHT_PX))
+        .max_h_full()
+        .overflow_hidden()
+        .child(
+            div()
+                .size_full()
+                .opacity(if dark { 0.42 } else { 0.28 })
+                .child(PaintedArtElement::new(
+                    SharedString::from(format!("painted-art-project-rail-{}", scene.slug())),
+                    PaintedArtKind::Rail(scene),
+                    dark,
+                    ObjectFit::Cover,
+                    0.5,
+                    1.0,
+                )),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(220.0))
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(sidebar_bg, 0.0),
+                    linear_color_stop(sidebar_bg.opacity(0.0), 1.0),
+                )),
+        )
+        .into_any_element()
+}
+
 /// Renders a crisp 2x native pixel-art horizon backdrop behind the single-project page header.
 pub fn render_horizon_banner(project_name: &str, dark: bool) -> AnyElement {
     let scene = HorizonScene::for_project(project_name);
-    let mut layer = div().absolute().inset_0().overflow_hidden();
-
-    if let Some(image) = horizon_art_image(scene, dark) {
-        layer = layer.child(
-            img(image)
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .child(
+            div()
                 .size_full()
-                .object_fit(ObjectFit::Cover)
-                .opacity(if dark { 0.46 } else { 0.26 }),
-        );
-    }
-
-    layer.into_any_element()
+                .opacity(if dark { 0.46 } else { 0.26 })
+                .child(PaintedArtElement::new(
+                    SharedString::from(format!("painted-art-horizon-banner-{}", scene.slug())),
+                    PaintedArtKind::Horizon(scene),
+                    dark,
+                    ObjectFit::Cover,
+                    0.62,
+                    1.0,
+                )),
+        )
+        .into_any_element()
 }
 
 /// Renders the 2x crisp pixel-art [`HorizonScene`] (`1280x720`, nearest-neighbor crisp blocks)
@@ -424,33 +1009,40 @@ pub fn render_project_horizon_backdrop(project_name: &str, dark: bool) -> AnyEle
         Hsla::from(rgb(0xFAFAFA))
     };
 
-    let mut layer = div()
+    div()
         .absolute()
         .bottom_0()
         .right_0()
         .w_full()
         .h(px(PROJECT_HORIZON_BACKDROP_HEIGHT_PX))
-        .overflow_hidden();
-
-    if let Some(image) = horizon_art_image(scene, dark) {
-        layer =
-            layer
-                .child(
-                    img(image)
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .opacity(if dark { 0.36 } else { 0.24 }),
-                )
-                .child(div().absolute().top_0().left_0().right_0().h(px(160.0)).bg(
-                    linear_gradient(
-                        180.0,
-                        linear_color_stop(surface, 0.0),
-                        linear_color_stop(surface.opacity(0.0), 1.0),
-                    ),
-                ));
-    }
-
-    layer.into_any_element()
+        .overflow_hidden()
+        .child(
+            div()
+                .size_full()
+                .opacity(if dark { 0.36 } else { 0.24 })
+                .child(PaintedArtElement::new(
+                    SharedString::from(format!("painted-art-project-horizon-{}", scene.slug())),
+                    PaintedArtKind::Horizon(scene),
+                    dark,
+                    ObjectFit::Cover,
+                    0.62,
+                    1.0,
+                )),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(160.0))
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(surface, 0.0),
+                    linear_color_stop(surface.opacity(0.0), 1.0),
+                )),
+        )
+        .into_any_element()
 }
 
 /// Renders today's Monet brush-stroke backdrop behind empty states in Home and Projects.
@@ -462,32 +1054,37 @@ pub fn render_daily_backdrop(dark: bool) -> AnyElement {
         Hsla::from(rgb(0xFAFAFA))
     };
 
-    let mut layer = div().absolute().inset_0().overflow_hidden();
-
-    if let Some(image) = daily_art_image(scene, dark) {
-        layer = layer
-            .child(
-                img(image)
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .opacity(if dark { 0.46 } else { 0.32 }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(56.0))
-                    .bg(linear_gradient(
-                        180.0,
-                        linear_color_stop(surface.opacity(0.0), 0.0),
-                        linear_color_stop(surface, 1.0),
-                    )),
-            );
-    }
-
-    layer.into_any_element()
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .child(
+            div()
+                .size_full()
+                .opacity(if dark { 0.46 } else { 0.32 })
+                .child(PaintedArtElement::new(
+                    SharedString::from(format!("painted-art-daily-{}", scene.slug())),
+                    PaintedArtKind::Daily(scene),
+                    dark,
+                    ObjectFit::Cover,
+                    0.5,
+                    0.5,
+                )),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(56.0))
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(surface.opacity(0.0), 0.0),
+                    linear_color_stop(surface, 1.0),
+                )),
+        )
+        .into_any_element()
 }
 
 fn cached_or_render(
@@ -1030,10 +1627,69 @@ fn paint_round_cap_stroke(
     }
 }
 
-/// Ports `draw(stage, strokes, done = 1, picture, width, height)` from `painted-art.tsx`
-/// onto a `(width / 4) x (height / 4)` buffer, applies smooth surface alpha fade, and upscales
-/// `4x` nearest-neighbor to a crisp 2x Retina `BGRA8` [`RenderImage`].
-fn render_daily_scene(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>> {
+struct MonetScenePlan {
+    canvas_w: u32,
+    canvas_h: u32,
+    grid_w: u32,
+    grid_h: u32,
+    picture: MonetPicture,
+    strokes: Vec<BrushStroke>,
+}
+
+const HORIZON_FLAG_MIST: u8 = 0x40;
+const HORIZON_FLAG_SIGNAL: u8 = 0x20;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct HorizonPixelMask {
+    lamp_group: u8,
+    star_seed: u8,
+    flags: u8,
+}
+
+struct StudiedHorizon {
+    base_rgba: Vec<[u8; 4]>,
+    masks: Vec<HorizonPixelMask>,
+    sky_y: u32,
+    water_y: Option<u32>,
+}
+
+fn pixel_hash_u32(x: u32, y: u32) -> u32 {
+    let mut h = x
+        .wrapping_mul(0x9E37_79B1)
+        .wrapping_add(y.wrapping_mul(0x85EB_CA77))
+        .wrapping_add(0xC2B2_AE3D);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7FEB_352D);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846C_A68B);
+    h ^ (h >> 16)
+}
+
+fn pixel_hash_f32(x: u32, y: u32) -> f32 {
+    (pixel_hash_u32(x, y) >> 8) as f32 / 16_777_216.0
+}
+
+fn svg_root_i32_attr(svg_str: &str, attr_name: &str) -> Option<i32> {
+    let open_start = svg_str.find("<svg")?;
+    let open_end = open_start + svg_str[open_start..].find('>')?;
+    let open_tag = &svg_str[open_start..open_end];
+    let needle = format!("{attr_name}=\"");
+    let val_start = open_tag.find(&needle)? + needle.len();
+    let rest = &open_tag[val_start..];
+    let val_end = rest.find('"')?;
+    rest[..val_end].trim().parse::<i32>().ok()
+}
+
+fn monet_scene_plan(scene: DailyScene) -> Option<Arc<MonetScenePlan>> {
+    {
+        let guard = monet_plan_cache()
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = guard.get(&scene) {
+            return Some(Arc::clone(existing));
+        }
+    }
+
     let (canvas_w, canvas_h) = scene.canvas_dimensions();
     let grid_w = canvas_w / PIXEL_BLOCK;
     let grid_h = canvas_h / PIXEL_BLOCK;
@@ -1042,27 +1698,54 @@ fn render_daily_scene(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>>
     }
 
     let picture = build_monet_picture(scene, canvas_w, canvas_h)?;
-    let width_f = f64::from(canvas_w);
-    let height_f = f64::from(canvas_h);
-    let strokes = lay_strokes(width_f, height_f, scene.brush(), picture.level);
+    let strokes = lay_strokes(
+        f64::from(canvas_w),
+        f64::from(canvas_h),
+        scene.brush(),
+        picture.level,
+    );
+    let plan = Arc::new(MonetScenePlan {
+        canvas_w,
+        canvas_h,
+        grid_w,
+        grid_h,
+        picture,
+        strokes,
+    });
 
-    let done = 1.0_f64;
-    let rise = 1.0 - (1.0 - done).powi(3);
-    let light = if picture.rise.is_some() {
-        0.5 + 0.5 * rise
+    let mut guard = monet_plan_cache()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = guard.entry(scene).or_insert_with(|| Arc::clone(&plan));
+    Some(Arc::clone(entry))
+}
+
+fn monet_finished_base_canvas(scene: DailyScene) -> Option<Arc<Vec<[f32; 3]>>> {
+    {
+        let guard = monet_base_canvas_cache()
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = guard.get(&scene) {
+            return Some(Arc::clone(existing));
+        }
+    }
+
+    let plan = monet_scene_plan(scene)?;
+    let width_f = f64::from(plan.canvas_w);
+    let height_f = f64::from(plan.canvas_h);
+    let light = if plan.picture.rise.is_some() {
+        1.0_f64
     } else {
-        0.95
+        0.95_f64
     };
-    let lift = picture.climb * (1.0 - rise);
+    let lift = 0.0_f64;
     let scale = 1.0 / f64::from(PIXEL_BLOCK);
+    let stride = plan.grid_w as usize;
+    let mut canvas = vec![[0.0_f32; 3]; (plan.grid_w * plan.grid_h) as usize];
 
-    let stride = grid_w as usize;
-    let mut canvas = vec![[0.0_f32; 3]; (grid_w * grid_h) as usize];
-
-    // 1. Underpainting (`for (let y = 0; y < height; y += 6)` in `painted-art.tsx`).
     let mut band_y = 0u32;
-    while band_y < canvas_h {
-        let c = colour_at(&picture, 0.05, f64::from(band_y) / height_f, 0.0, lift);
+    while band_y < plan.canvas_h {
+        let c = colour_at(&plan.picture, 0.05, f64::from(band_y) / height_f, 0.0, lift);
         let shade = light * 0.8;
         let band_rgb = [
             (c[0] * shade).round().clamp(0.0, 255.0) as f32,
@@ -1071,9 +1754,9 @@ fn render_daily_scene(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>>
         ];
 
         let y0 = (f64::from(band_y) * scale) as f32;
-        let y1 = (f64::from((band_y + 6).min(canvas_h)) * scale) as f32;
-        let gy_start = (y0.floor().max(0.0) as u32).min(grid_h);
-        let gy_end = (y1.ceil().max(0.0) as u32).min(grid_h);
+        let y1 = (f64::from((band_y + 6).min(plan.canvas_h)) * scale) as f32;
+        let gy_start = (y0.floor().max(0.0) as u32).min(plan.grid_h);
+        let gy_end = (y1.ceil().max(0.0) as u32).min(plan.grid_h);
 
         for gy in gy_start..gy_end {
             let row_top = gy as f32;
@@ -1091,11 +1774,10 @@ fn render_daily_scene(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>>
         band_y += 6;
     }
 
-    // 2. Broad + fine round-cap Monet brush strokes (`0.86 + s.tint * 0.28` luminance variation).
-    for s in &strokes {
+    for s in &plan.strokes {
         let half_dx = s.tilt.cos() * s.length * 0.5;
         let half_dy = s.tilt.sin() * s.length * 0.5;
-        let c = colour_at(&picture, s.x / width_f, s.y / height_f, s.glint, lift);
+        let c = colour_at(&plan.picture, s.x / width_f, s.y / height_f, s.glint, lift);
         let shade = light * (0.86 + s.tint * 0.28);
         let stroke_rgb = [
             (c[0] * shade).round().clamp(0.0, 255.0) as f32,
@@ -1111,8 +1793,8 @@ fn render_daily_scene(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>>
 
         paint_round_cap_stroke(
             &mut canvas,
-            grid_w,
-            grid_h,
+            plan.grid_w,
+            plan.grid_h,
             (ax, ay),
             (bx, by),
             radius,
@@ -1120,8 +1802,7 @@ fn render_daily_scene(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>>
         );
     }
 
-    // 3. Sharp `.ink` overlay (masts and boats in `sunrise`, footbridge and lilies, Parliament skyline).
-    if let Some(ink_buf) = &picture.ink {
+    if let Some(ink_buf) = &plan.picture.ink {
         for (cell, ink_px) in canvas.iter_mut().zip(ink_buf.iter()) {
             let ia = f32::from(ink_px[3]) / 255.0;
             if ia > 0.0 {
@@ -1132,23 +1813,113 @@ fn render_daily_scene(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>>
         }
     }
 
-    // 4. Theme adaptation + smooth alpha fade into sidebar or empty-state surface.
+    let built = Arc::new(canvas);
+    let mut guard = monet_base_canvas_cache()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = guard.entry(scene).or_insert_with(|| Arc::clone(&built));
+    Some(Arc::clone(entry))
+}
+
+fn paint_round_cap_stroke_premul(
+    canvas: &mut [[f32; 4]],
+    grid_w: u32,
+    grid_h: u32,
+    a: (f32, f32),
+    b: (f32, f32),
+    radius: f32,
+    rgb_color: [f32; 3],
+) {
+    let (ax, ay) = a;
+    let (bx, by) = b;
+    let pad = radius + 0.5;
+    let max_fx = ax.max(bx) + pad;
+    let max_fy = ay.max(by) + pad;
+    let min_fx = ax.min(bx) - pad;
+    let min_fy = ay.min(by) - pad;
+
+    if max_fx < 0.0 || max_fy < 0.0 || min_fx >= grid_w as f32 || min_fy >= grid_h as f32 {
+        return;
+    }
+
+    let min_x = min_fx.floor().max(0.0) as u32;
+    let max_x = (max_fx.ceil().max(0.0) as u32).min(grid_w);
+    let min_y = min_fy.floor().max(0.0) as u32;
+    let max_y = (max_fy.ceil().max(0.0) as u32).min(grid_h);
+
+    let vx = bx - ax;
+    let vy = by - ay;
+    let len_sq = vx * vx + vy * vy;
+    let thin_weight = if radius < 0.5 {
+        (radius * 2.0).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+
+    let stride = grid_w as usize;
+    for gy in min_y..max_y {
+        let py = gy as f32 + 0.5;
+        let row = &mut canvas[(gy as usize) * stride..(gy as usize + 1) * stride];
+
+        for (dx_idx, cell) in row[min_x as usize..max_x as usize].iter_mut().enumerate() {
+            let px_c = (min_x as usize + dx_idx) as f32 + 0.5;
+            let t = if len_sq > 1e-6 {
+                (((px_c - ax) * vx + (py - ay) * vy) / len_sq).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let qx = ax + t * vx - px_c;
+            let qy = ay + t * vy - py;
+            let dist = (qx * qx + qy * qy).sqrt();
+            let cov = (radius + 0.5 - dist).clamp(0.0, 1.0) * thin_weight;
+
+            if cov > 0.0 {
+                let inv = 1.0 - cov;
+                cell[0] = rgb_color[0] * cov + cell[0] * inv;
+                cell[1] = rgb_color[1] * cov + cell[1] * inv;
+                cell[2] = rgb_color[2] * cov + cell[2] * inv;
+                cell[3] = cov + cell[3] * inv;
+            }
+        }
+    }
+}
+
+fn monet_row_fade(is_haze: bool, v: f32) -> f32 {
+    if is_haze {
+        1.0 - smoothstep(0.55, 1.0, v)
+    } else {
+        let top_feather = 0.45 + 0.55 * smoothstep(0.0, 0.14, v);
+        let bottom_fade = 1.0 - smoothstep(0.62, 1.0, v);
+        top_feather * bottom_fade
+    }
+}
+
+fn monet_side_fade(is_haze: bool, u: f32) -> f32 {
+    if is_haze {
+        1.0
+    } else {
+        (0.35 + 0.65 * smoothstep(0.0, 0.12, u)) * (0.35 + 0.65 * (1.0 - smoothstep(0.88, 1.0, u)))
+    }
+}
+
+/// Ports `draw(stage, strokes, done = 1, picture, width, height)` from `painted-art.tsx`
+/// onto a `(width / 4) x (height / 4)` buffer, applies smooth surface alpha fade, and upscales
+/// `4x` nearest-neighbor to a crisp 2x Retina `BGRA8` [`RenderImage`].
+fn render_daily_scene(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>> {
+    let plan = monet_scene_plan(scene)?;
+    let canvas = monet_finished_base_canvas(scene)?;
+
     let is_haze = scene == DailyScene::Haze;
+    let grid_w = plan.grid_w;
+    let grid_h = plan.grid_h;
+    let stride = grid_w as usize;
     let max_y = (grid_h.saturating_sub(1).max(1)) as f32;
     let max_x = (grid_w.saturating_sub(1).max(1)) as f32;
     let mut grid = Vec::with_capacity(canvas.len());
 
     for gy in 0..grid_h {
         let v = gy as f32 / max_y;
-        let row_fade = if is_haze {
-            // Warm dawn mosaic at full strength behind traffic lights and "Beep",
-            // fading cleanly to 0 alpha over the bottom 45% (`v = 0.55..1.0`).
-            1.0 - smoothstep(0.55, 1.0, v)
-        } else {
-            let top_feather = 0.45 + 0.55 * smoothstep(0.0, 0.14, v);
-            let bottom_fade = 1.0 - smoothstep(0.62, 1.0, v);
-            top_feather * bottom_fade
-        };
+        let row_fade = monet_row_fade(is_haze, v);
 
         for gx in 0..grid_w {
             let cell = canvas[(gy as usize) * stride + (gx as usize)];
@@ -1158,15 +1929,7 @@ fn render_daily_scene(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>>
                 cell[2].round().clamp(0.0, 255.0) as u8,
             ];
             let themed = adapt_rgb_for_mode(raw_rgb, dark, true);
-
-            let side_fade = if is_haze {
-                1.0
-            } else {
-                let u = gx as f32 / max_x;
-                (0.35 + 0.65 * smoothstep(0.0, 0.12, u))
-                    * (0.35 + 0.65 * (1.0 - smoothstep(0.88, 1.0, u)))
-            };
-
+            let side_fade = monet_side_fade(is_haze, gx as f32 / max_x);
             let alpha = (255.0 * row_fade * side_fade).round().clamp(0.0, 255.0) as u8;
             grid.push([themed[0], themed[1], themed[2], alpha]);
         }
@@ -1175,9 +1938,268 @@ fn render_daily_scene(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>>
     upscale_nearest_to_render_image(&grid, grid_w, grid_h, PIXEL_BLOCK)
 }
 
-/// Rasterizes a `240x426` `RailScene` portrait pixel-art SVG at native `1:1` pixel-art coordinates
-/// and upscales by `2x` integer nearest-neighbor (`480x852`) with smooth top and bottom edge fade.
-fn render_rail_scene(scene: RailScene, dark: bool) -> Option<Arc<RenderImage>> {
+/// Renders progressive brush-stroke reveal (`0.0 <= progress < 1.0`) for [`DailyScene`].
+fn render_daily_scene_progress(
+    scene: DailyScene,
+    dark: bool,
+    progress: f32,
+) -> Option<Arc<RenderImage>> {
+    if progress >= 1.0 || !scene.is_animated() {
+        return daily_art_image(scene, dark);
+    }
+
+    let plan = monet_scene_plan(scene)?;
+    let done = f64::from(progress.clamp(0.0, 1.0));
+    let rise = 1.0 - (1.0 - done).powi(3);
+    let light = if plan.picture.rise.is_some() {
+        0.5 + 0.5 * rise
+    } else {
+        0.95
+    };
+    let lift = plan.picture.climb * (1.0 - rise);
+    let scale = 1.0 / f64::from(PIXEL_BLOCK);
+    let width_f = f64::from(plan.canvas_w);
+    let height_f = f64::from(plan.canvas_h);
+
+    let grid_w = plan.grid_w;
+    let grid_h = plan.grid_h;
+    let stride = grid_w as usize;
+    let mut canvas = vec![[0.0_f32; 4]; (grid_w * grid_h) as usize];
+
+    let under_alpha = smoothstep(0.80, 1.0, progress);
+    if under_alpha > 0.0 {
+        let mut band_y = 0u32;
+        while band_y < plan.canvas_h {
+            let c = colour_at(&plan.picture, 0.05, f64::from(band_y) / height_f, 0.0, lift);
+            let shade = light * 0.8;
+            let band_rgb = [
+                (c[0] * shade).round().clamp(0.0, 255.0) as f32,
+                (c[1] * shade).round().clamp(0.0, 255.0) as f32,
+                (c[2] * shade).round().clamp(0.0, 255.0) as f32,
+            ];
+
+            let y0 = (f64::from(band_y) * scale) as f32;
+            let y1 = (f64::from((band_y + 6).min(plan.canvas_h)) * scale) as f32;
+            let gy_start = (y0.floor().max(0.0) as u32).min(grid_h);
+            let gy_end = (y1.ceil().max(0.0) as u32).min(grid_h);
+
+            for gy in gy_start..gy_end {
+                let row_top = gy as f32;
+                let row_bot = (gy + 1) as f32;
+                let cov = (y1.min(row_bot) - y0.max(row_top)).clamp(0.0, 1.0) * under_alpha;
+                if cov > 0.0 {
+                    for cell in &mut canvas[(gy as usize) * stride..(gy as usize + 1) * stride] {
+                        cell[0] += band_rgb[0] * cov;
+                        cell[1] += band_rgb[1] * cov;
+                        cell[2] += band_rgb[2] * cov;
+                        cell[3] = (cell[3] + cov).min(1.0);
+                    }
+                }
+            }
+
+            band_y += 6;
+        }
+    }
+
+    let shown = if done <= 0.0 {
+        0
+    } else {
+        ((plan.strokes.len() as f64 * done).round() as usize).clamp(1, plan.strokes.len())
+    };
+
+    for s in &plan.strokes[..shown] {
+        let half_dx = s.tilt.cos() * s.length * 0.5;
+        let half_dy = s.tilt.sin() * s.length * 0.5;
+        let c = colour_at(&plan.picture, s.x / width_f, s.y / height_f, s.glint, lift);
+        let shade = light * (0.86 + s.tint * 0.28);
+        let stroke_rgb = [
+            (c[0] * shade).round().clamp(0.0, 255.0) as f32,
+            (c[1] * shade).round().clamp(0.0, 255.0) as f32,
+            (c[2] * shade).round().clamp(0.0, 255.0) as f32,
+        ];
+
+        let ax = ((s.x - half_dx) * scale) as f32;
+        let ay = ((s.y - half_dy) * scale) as f32;
+        let bx = ((s.x + half_dx) * scale) as f32;
+        let by = ((s.y + half_dy) * scale) as f32;
+        let radius = ((s.width * scale) * 0.5) as f32;
+
+        paint_round_cap_stroke_premul(
+            &mut canvas,
+            grid_w,
+            grid_h,
+            (ax, ay),
+            (bx, by),
+            radius,
+            stroke_rgb,
+        );
+    }
+
+    let ink_reveal = smoothstep(0.55, 1.0, progress);
+    if ink_reveal > 0.0
+        && let Some(ink_buf) = &plan.picture.ink
+    {
+        for (cell, ink_px) in canvas.iter_mut().zip(ink_buf.iter()) {
+            let ia = (f32::from(ink_px[3]) / 255.0) * ink_reveal;
+            if ia > 0.0 {
+                let inv = 1.0 - ia;
+                cell[0] = f32::from(ink_px[0]) * ia + cell[0] * inv;
+                cell[1] = f32::from(ink_px[1]) * ia + cell[1] * inv;
+                cell[2] = f32::from(ink_px[2]) * ia + cell[2] * inv;
+                cell[3] = ia + cell[3] * inv;
+            }
+        }
+    }
+
+    let is_haze = scene == DailyScene::Haze;
+    let max_y = (grid_h.saturating_sub(1).max(1)) as f32;
+    let max_x = (grid_w.saturating_sub(1).max(1)) as f32;
+    let mut grid = Vec::with_capacity(canvas.len());
+
+    for gy in 0..grid_h {
+        let v = gy as f32 / max_y;
+        let row_fade = monet_row_fade(is_haze, v);
+
+        for gx in 0..grid_w {
+            let cell = canvas[(gy as usize) * stride + (gx as usize)];
+            let cov = cell[3].clamp(0.0, 1.0);
+            if cov <= 1e-3 {
+                grid.push([0, 0, 0, 0]);
+                continue;
+            }
+
+            let inv_cov = 1.0 / cov;
+            let raw_rgb = [
+                (cell[0] * inv_cov).round().clamp(0.0, 255.0) as u8,
+                (cell[1] * inv_cov).round().clamp(0.0, 255.0) as u8,
+                (cell[2] * inv_cov).round().clamp(0.0, 255.0) as u8,
+            ];
+            let themed = adapt_rgb_for_mode(raw_rgb, dark, true);
+            let side_fade = monet_side_fade(is_haze, gx as f32 / max_x);
+            let alpha = (255.0 * cov * row_fade * side_fade)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            if alpha == 0 {
+                grid.push([0, 0, 0, 0]);
+            } else {
+                grid.push([themed[0], themed[1], themed[2], alpha]);
+            }
+        }
+    }
+
+    upscale_nearest_to_render_image(&grid, grid_w, grid_h, PIXEL_BLOCK)
+}
+
+/// Renders one periodic frame `frame_idx` (`0..24`) of a [`DailyScene`]'s live ambient shimmer
+/// (lower-half water reflection ripple + breathing sunlit highlights + drifting mist).
+fn render_daily_ambient_frame(
+    scene: DailyScene,
+    dark: bool,
+    frame_idx: usize,
+) -> Option<Arc<RenderImage>> {
+    if !scene.has_ambient_loop() {
+        return daily_art_image(scene, dark);
+    }
+
+    let plan = monet_scene_plan(scene)?;
+    let base_canvas = monet_finished_base_canvas(scene)?;
+    let grid_w = plan.grid_w;
+    let grid_h = plan.grid_h;
+    let stride = grid_w as usize;
+    let max_y = (grid_h.saturating_sub(1).max(1)) as f32;
+    let max_x = (grid_w.saturating_sub(1).max(1)) as f32;
+    let level = plan.picture.level as f32;
+    let shore_y = ((level * grid_h as f32).round() as u32).min(grid_h);
+    let theta = std::f32::consts::TAU
+        * ((frame_idx % AMBIENT_LOOP_FRAMES) as f32 / AMBIENT_LOOP_FRAMES as f32);
+
+    let mut grid = Vec::with_capacity(base_canvas.len());
+
+    for gy in 0..grid_h {
+        let v = gy as f32 / max_y;
+        let row_fade = monet_row_fade(false, v);
+        let in_water = gy >= shore_y;
+
+        let row_shift = if in_water {
+            let depth = ((gy - shore_y) as f32 / (grid_h as f32 * 0.34).max(1.0)).clamp(0.0, 1.0);
+            let reach = 0.5 + 1.8 * depth;
+            let wave = reach * (gy as f32 * 0.58 + theta + 0.4).sin()
+                + 0.55 * (gy as f32 * 0.15 - 2.0 * theta + 0.2).sin();
+            (wave.round() as i32).clamp(-2, 2)
+        } else {
+            0
+        };
+
+        let horizon_band = (1.0 - (v - level).abs() / 0.18).clamp(0.0, 1.0);
+
+        for gx in 0..grid_w {
+            let sx = if row_shift != 0 {
+                (gx as i32 + row_shift).clamp(0, grid_w as i32 - 1) as usize
+            } else {
+                gx as usize
+            };
+
+            let src = base_canvas[(gy as usize) * stride + sx];
+            let r = src[0];
+            let g = src[1];
+            let b = src[2];
+            let lum = (0.30 * r + 0.59 * g + 0.11 * b) / 255.0;
+            let warm = ((r - b) / 255.0).max(0.0);
+            let spread = (r.max(g).max(b) - r.min(g).min(b)) / 255.0;
+
+            let mut light = 1.0_f32;
+
+            if in_water {
+                let run_seed = pixel_hash_f32(gx / 2, gy) * std::f32::consts::TAU;
+                let ripple_glint =
+                    0.045 * (theta + run_seed).cos() + 0.025 * (3.0 * theta + run_seed * 1.3).sin();
+                light *= 1.0 + ripple_glint;
+
+                if (warm > 0.14 && lum > 0.35) || lum > 0.58 {
+                    light *= 1.0 + 0.075 * (theta + run_seed * 0.7).cos();
+                }
+            } else if warm > 0.06 {
+                let sun_weight = (warm * 2.4).clamp(0.0, 1.0);
+                light *= 1.0 + 0.065 * theta.cos() * sun_weight;
+            }
+
+            if (spread < 0.20 && lum > 0.24) || horizon_band > 0.0 {
+                let mist_wave =
+                    (gx as f32 * 0.045 - theta + (gy as f32 * 0.12 + theta).sin() * 1.5).sin()
+                        * (gx as f32 * 0.015 + gy as f32 * 0.04 + theta).cos();
+                let mist_strength = if spread < 0.20 && lum > 0.24 {
+                    0.055
+                } else {
+                    0.04 * horizon_band
+                };
+                light *= 1.0 + mist_strength * mist_wave;
+            }
+
+            let raw_rgb = [
+                (r * light).round().clamp(0.0, 255.0) as u8,
+                (g * light).round().clamp(0.0, 255.0) as u8,
+                (b * light).round().clamp(0.0, 255.0) as u8,
+            ];
+            let themed = adapt_rgb_for_mode(raw_rgb, dark, true);
+            let side_fade = monet_side_fade(false, gx as f32 / max_x);
+            let alpha = (255.0 * row_fade * side_fade).round().clamp(0.0, 255.0) as u8;
+            grid.push([themed[0], themed[1], themed[2], alpha]);
+        }
+    }
+
+    upscale_nearest_to_render_image(&grid, grid_w, grid_h, PIXEL_BLOCK)
+}
+
+fn rail_themed_grid(scene: RailScene, dark: bool) -> Option<Arc<Vec<[u8; 4]>>> {
+    {
+        let guard = rail_grid_cache()
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = guard.get(&(scene, dark)) {
+            return Some(Arc::clone(existing));
+        }
+    }
+
     let tree = parse_embedded_svg(scene.svg_bytes())?;
     let src_w = tree.size().width();
     let src_h = tree.size().height();
@@ -1192,7 +2214,7 @@ fn render_rail_scene(scene: RailScene, dark: bool) -> Option<Arc<RenderImage>> {
     for gy in 0..h {
         let v = gy as f32 / max_y;
         let top_fade = smoothstep(0.0, 0.14, v);
-        let bottom_fade = 1.0 - smoothstep(0.78, 1.0, v);
+        let bottom_fade = 1.0 - smoothstep(0.84, 1.0, v);
         let row_fade = top_fade * bottom_fade;
 
         for cell in &mut native[gy * w..(gy + 1) * w] {
@@ -1206,6 +2228,20 @@ fn render_rail_scene(scene: RailScene, dark: bool) -> Option<Arc<RenderImage>> {
         }
     }
 
+    let built = Arc::new(native);
+    let mut guard = rail_grid_cache()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = guard
+        .entry((scene, dark))
+        .or_insert_with(|| Arc::clone(&built));
+    Some(Arc::clone(entry))
+}
+
+/// Rasterizes a `240x426` `RailScene` portrait pixel-art SVG at native `1:1` pixel-art coordinates
+/// and upscales by `2x` integer nearest-neighbor (`480x852`) with smooth top and bottom edge fade.
+fn render_rail_scene(scene: RailScene, dark: bool) -> Option<Arc<RenderImage>> {
+    let native = rail_themed_grid(scene, dark)?;
     upscale_nearest_to_render_image(
         &native,
         RAIL_NATIVE_W,
@@ -1214,9 +2250,69 @@ fn render_rail_scene(scene: RailScene, dark: bool) -> Option<Arc<RenderImage>> {
     )
 }
 
-/// Rasterizes a `640x360` `HorizonScene` pixel-art SVG at native `1:1` pixel-art coordinates
-/// and upscales by `2x` integer nearest-neighbor (`1280x720`) with smooth edge alpha fade.
-fn render_horizon_scene(scene: HorizonScene, dark: bool) -> Option<Arc<RenderImage>> {
+fn render_pixel_dissolve_grid(
+    native: &[[u8; 4]],
+    grid_w: u32,
+    grid_h: u32,
+    scale: u32,
+    done: f32,
+) -> Option<Arc<RenderImage>> {
+    let d = done.clamp(0.20, 1.0);
+    let reach = d * d * (3.0 - 2.0 * d);
+    let w = grid_w as usize;
+    let h = grid_h as usize;
+    let max_y = (h.saturating_sub(1).max(1)) as f32;
+    let mut frame = vec![[0u8; 4]; native.len()];
+
+    for gy in 0..h {
+        let bottom_bias = 0.28 * (1.0 - (gy as f32 / max_y));
+        let src_row = &native[gy * w..(gy + 1) * w];
+        let dst_row = &mut frame[gy * w..(gy + 1) * w];
+
+        for (gx, (src, dst)) in src_row.iter().zip(dst_row.iter_mut()).enumerate() {
+            if src[3] == 0 {
+                continue;
+            }
+            let threshold = 0.72 * pixel_hash_f32(gx as u32, gy as u32) + bottom_bias;
+            if threshold <= reach {
+                if (reach - threshold) < 0.045 {
+                    *dst = [
+                        (f32::from(src[0]) * 1.45).round().min(255.0) as u8,
+                        (f32::from(src[1]) * 1.45).round().min(255.0) as u8,
+                        (f32::from(src[2]) * 1.45).round().min(255.0) as u8,
+                        src[3],
+                    ];
+                } else {
+                    *dst = *src;
+                }
+            }
+        }
+    }
+
+    upscale_nearest_to_render_image(&frame, grid_w, grid_h, scale)
+}
+
+fn render_rail_dissolve_frame(scene: RailScene, dark: bool, done: f32) -> Option<Arc<RenderImage>> {
+    let native = rail_themed_grid(scene, dark)?;
+    render_pixel_dissolve_grid(
+        &native,
+        RAIL_NATIVE_W,
+        RAIL_NATIVE_H,
+        NATIVE_PIXEL_ART_SCALE,
+        done,
+    )
+}
+
+fn horizon_themed_grid(scene: HorizonScene, dark: bool) -> Option<Arc<Vec<[u8; 4]>>> {
+    {
+        let guard = horizon_themed_grid_cache()
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = guard.get(&(scene, dark)) {
+            return Some(Arc::clone(existing));
+        }
+    }
+
     let tree = parse_embedded_svg(scene.svg_bytes())?;
     let src_w = tree.size().width();
     let src_h = tree.size().height();
@@ -1258,6 +2354,279 @@ fn render_horizon_scene(scene: HorizonScene, dark: bool) -> Option<Arc<RenderIma
         }
     }
 
+    let built = Arc::new(native);
+    let mut guard = horizon_themed_grid_cache()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = guard
+        .entry((scene, dark))
+        .or_insert_with(|| Arc::clone(&built));
+    Some(Arc::clone(entry))
+}
+
+fn render_horizon_dissolve_frame(
+    scene: HorizonScene,
+    dark: bool,
+    done: f32,
+) -> Option<Arc<RenderImage>> {
+    let native = horizon_themed_grid(scene, dark)?;
+    render_pixel_dissolve_grid(
+        &native,
+        HORIZON_NATIVE_W,
+        HORIZON_NATIVE_H,
+        NATIVE_PIXEL_ART_SCALE,
+        done,
+    )
+}
+
+/// Rasterizes a `640x360` `HorizonScene` pixel-art SVG at native `1:1` pixel-art coordinates
+/// and upscales by `2x` integer nearest-neighbor (`1280x720`) with smooth edge alpha fade.
+fn render_horizon_scene(scene: HorizonScene, dark: bool) -> Option<Arc<RenderImage>> {
+    let native = horizon_themed_grid(scene, dark)?;
+    upscale_nearest_to_render_image(
+        &native,
+        HORIZON_NATIVE_W,
+        HORIZON_NATIVE_H,
+        NATIVE_PIXEL_ART_SCALE,
+    )
+}
+
+/// Decodes a [`HorizonScene`] SVG and builds its per-pixel animation mask (`lamp` connected patches,
+/// `star` seeds, `signal` beacons, `mist` bands, `data-sky`, and `data-water`), matching
+/// `studyHorizon()` in `painted-art.tsx`.
+fn study_horizon(scene: HorizonScene) -> Option<Arc<StudiedHorizon>> {
+    {
+        let guard = studied_horizon_cache()
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = guard.get(&scene) {
+            return Some(Arc::clone(existing));
+        }
+    }
+
+    let svg_bytes = scene.svg_bytes();
+    let svg_str = std::str::from_utf8(svg_bytes).ok()?;
+    let tree = parse_embedded_svg(svg_bytes)?;
+    let src_w = tree.size().width();
+    let src_h = tree.size().height();
+
+    let base_rgba = rasterize_region_rgba(
+        &tree,
+        0.0,
+        0.0,
+        src_w,
+        src_h,
+        HORIZON_NATIVE_W,
+        HORIZON_NATIVE_H,
+    )?;
+
+    let rasterize_class = |cls: &str| -> Option<Vec<[u8; 4]>> {
+        let sub_svg = svg_only_root_class(svg_str, cls)?;
+        let sub_tree = parse_embedded_svg(sub_svg.as_bytes())?;
+        rasterize_region_rgba(
+            &sub_tree,
+            0.0,
+            0.0,
+            src_w,
+            src_h,
+            HORIZON_NATIVE_W,
+            HORIZON_NATIVE_H,
+        )
+    };
+
+    let lamps = rasterize_class("lamp");
+    let stars = rasterize_class("star");
+    let signals = rasterize_class("signal");
+    let mists = rasterize_class("mist");
+
+    let w = HORIZON_NATIVE_W as usize;
+    let h = HORIZON_NATIVE_H as usize;
+    let count = w * h;
+
+    let mut lamp_group_ids = vec![-1_i32; count];
+    if let Some(ref lamp_buf) = lamps {
+        let mut groups = 0_i32;
+        let mut stack = Vec::new();
+        for p in 0..count {
+            if lamp_group_ids[p] != -1 || lamp_buf[p][3] == 0 {
+                continue;
+            }
+            lamp_group_ids[p] = groups;
+            stack.push(p);
+            while let Some(q) = stack.pop() {
+                let qx = (q % w) as i32;
+                let qy = (q / w) as i32;
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let nx = qx + dx;
+                        let ny = qy + dy;
+                        if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                            continue;
+                        }
+                        let n = (ny as usize) * w + (nx as usize);
+                        if lamp_group_ids[n] == -1 && lamp_buf[n][3] > 0 {
+                            lamp_group_ids[n] = groups;
+                            stack.push(n);
+                        }
+                    }
+                }
+            }
+            groups += 1;
+        }
+    }
+
+    let sky_y = svg_root_i32_attr(svg_str, "data-sky")
+        .filter(|&v| v > 0)
+        .map(|v| (v as u32).min(HORIZON_NATIVE_H))
+        .unwrap_or(HORIZON_NATIVE_H / 2);
+    let water_y = svg_root_i32_attr(svg_str, "data-water")
+        .filter(|&v| v >= 0 && (v as u32) < HORIZON_NATIVE_H)
+        .map(|v| v as u32);
+
+    let mut masks = vec![HorizonPixelMask::default(); count];
+    let mut star_count = 0_u32;
+
+    for (idx, mask) in masks.iter_mut().enumerate() {
+        let gid = lamp_group_ids[idx];
+        if gid >= 0 {
+            mask.lamp_group = (((gid as u32) * 37) % 253 + 1) as u8;
+        }
+        if stars.as_ref().is_some_and(|buf| buf[idx][3] > 0) {
+            star_count = star_count.wrapping_add(1);
+            mask.star_seed = ((star_count.wrapping_mul(53)) % 253 + 1) as u8;
+        }
+        let mut flags = 0_u8;
+        if mists.as_ref().is_some_and(|buf| buf[idx][3] > 0) {
+            flags |= HORIZON_FLAG_MIST;
+        }
+        if signals.as_ref().is_some_and(|buf| buf[idx][3] > 0) {
+            flags |= HORIZON_FLAG_SIGNAL;
+        }
+        mask.flags = flags;
+    }
+
+    let studied = Arc::new(StudiedHorizon {
+        base_rgba,
+        masks,
+        sky_y,
+        water_y,
+    });
+
+    let mut guard = studied_horizon_cache()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = guard.entry(scene).or_insert_with(|| Arc::clone(&studied));
+    Some(Arc::clone(entry))
+}
+
+/// Renders one periodic frame `frame_idx` (`0..24`) of a [`HorizonScene`]'s live pixel-art ambient
+/// loop (water ripples, twinkling stars, flickering warm lights, blinking red signal beacons,
+/// and drifting horizon mist wisps).
+fn render_horizon_ambient_frame(
+    scene: HorizonScene,
+    dark: bool,
+    frame_idx: usize,
+) -> Option<Arc<RenderImage>> {
+    let studied = study_horizon(scene)?;
+    let w = HORIZON_NATIVE_W as usize;
+    let h = HORIZON_NATIVE_H as usize;
+    let max_y = (h.saturating_sub(1).max(1)) as f32;
+    let max_x = (w.saturating_sub(1).max(1)) as f32;
+    let theta = std::f32::consts::TAU
+        * ((frame_idx % AMBIENT_LOOP_FRAMES) as f32 / AMBIENT_LOOP_FRAMES as f32);
+    let beacon_on = smoothstep(0.25, 0.55, theta.cos());
+
+    let mut native = vec![[0u8; 4]; w * h];
+
+    for gy in 0..h {
+        let v = gy as f32 / max_y;
+        let top_fade = 0.25 + 0.75 * smoothstep(0.0, 0.16, v);
+        let bottom_fade = 1.0 - smoothstep(0.72, 1.0, v);
+        let row_fade = top_fade * bottom_fade;
+
+        let is_water_row = studied.water_y.is_some_and(|wy| (gy as u32) >= wy);
+        let row_shift = if let Some(wy) = studied.water_y
+            && (gy as u32) >= wy
+        {
+            let depth = ((gy as f32 - wy as f32) / 60.0).clamp(0.0, 1.0);
+            let wave = (1.1 + 1.5 * depth) * (gy as f32 * 0.45 + theta + 0.6).sin()
+                + 0.65 * (gy as f32 * 0.17 - 2.0 * theta + 0.3).sin();
+            (wave.round() as i32).clamp(-2, 2)
+        } else {
+            0
+        };
+
+        let horizon_band = (1.0 - (gy as f32 - studied.sky_y as f32).abs() / 22.0).clamp(0.0, 1.0);
+        let dst_row = &mut native[gy * w..(gy + 1) * w];
+
+        for (gx, dst) in dst_row.iter_mut().enumerate() {
+            let sx = if row_shift != 0 {
+                (gx as i32 + row_shift).clamp(0, w as i32 - 1) as usize
+            } else {
+                gx
+            };
+            let src_idx = gy * w + sx;
+            let base_px = studied.base_rgba[src_idx];
+            if base_px[3] == 0 {
+                continue;
+            }
+
+            let mask = studied.masks[src_idx];
+            let mut light = 1.0_f32;
+
+            if is_water_row {
+                let cell_phase = pixel_hash_f32((gx as u32) / 5, gy as u32) * std::f32::consts::TAU;
+                light *= 1.0 + 0.085 * (theta + cell_phase).cos();
+            }
+
+            if mask.lamp_group > 0 {
+                let gseed = pixel_hash_f32(u32::from(mask.lamp_group), 137);
+                let phase = gseed * std::f32::consts::TAU;
+                let flicker =
+                    0.90 + 0.16 * (theta + phase).cos() + 0.05 * (3.0 * theta + phase * 1.7).sin();
+                light *= flicker;
+            }
+
+            if (mask.flags & HORIZON_FLAG_MIST) != 0 || horizon_band > 0.0 {
+                let wisp = (gx as f32 * 0.024 - theta + (gy as f32 * 0.08 + theta).sin() * 1.4)
+                    .sin()
+                    * (gx as f32 * 0.009 + gy as f32 * 0.03 + theta).cos();
+                if (mask.flags & HORIZON_FLAG_MIST) != 0 {
+                    light *= 1.0 + (wisp * 4.0).round() * 0.04;
+                } else {
+                    light *= 1.0 + horizon_band * wisp * 0.045;
+                }
+            }
+
+            if mask.star_seed > 0 {
+                let sseed = pixel_hash_f32(u32::from(mask.star_seed), 73);
+                let harmonic = if (mask.star_seed & 1) == 0 { 1.0 } else { 3.0 };
+                let raw_twinkle =
+                    0.5 + 0.5 * (harmonic * theta + sseed * std::f32::consts::TAU).cos();
+                let stepped = (raw_twinkle * 3.0).round() / 3.0;
+                light *= 0.36 + 0.68 * stepped;
+            }
+
+            if (mask.flags & HORIZON_FLAG_SIGNAL) != 0 {
+                light *= 0.22 + (1.16 - 0.22) * beacon_on;
+            }
+
+            let lit_rgb = [
+                (f32::from(base_px[0]) * light).round().clamp(0.0, 255.0) as u8,
+                (f32::from(base_px[1]) * light).round().clamp(0.0, 255.0) as u8,
+                (f32::from(base_px[2]) * light).round().clamp(0.0, 255.0) as u8,
+            ];
+            let themed = adapt_rgb_for_mode(lit_rgb, dark, false);
+            let u = gx as f32 / max_x;
+            let side_fade = (0.35 + 0.65 * smoothstep(0.0, 0.06, u))
+                * (0.35 + 0.65 * (1.0 - smoothstep(0.94, 1.0, u)));
+            let alpha = (f32::from(base_px[3]) * row_fade * side_fade)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            *dst = [themed[0], themed[1], themed[2], alpha];
+        }
+    }
+
     upscale_nearest_to_render_image(
         &native,
         HORIZON_NATIVE_W,
@@ -1273,11 +2642,12 @@ mod tests {
     use gpui_kit::RenderImage;
 
     use super::{
-        ART_SVG_PARSE_CALLS, DAILY_CANVAS_H, DAILY_CANVAS_W, DailyScene, HAZE_CANVAS_H,
-        HAZE_CANVAS_W, HORIZON_NATIVE_H, HORIZON_NATIVE_W, HorizonScene, NATIVE_PIXEL_ART_SCALE,
-        PIXEL_BLOCK, RAIL_BACKDROP_HEIGHT_PX, RAIL_NATIVE_H, RAIL_NATIVE_W, RailScene,
-        daily_art_image, haze_art_image, horizon_art_image, lay_strokes, project_hash,
-        rail_art_image,
+        AMBIENT_LOOP_FRAMES, ART_SVG_PARSE_CALLS, DAILY_CANVAS_H, DAILY_CANVAS_W, DailyScene,
+        HAZE_CANVAS_H, HAZE_CANVAS_W, HORIZON_NATIVE_H, HORIZON_NATIVE_W, HorizonScene,
+        NATIVE_PIXEL_ART_SCALE, PIXEL_BLOCK, PaintedArtKind, RAIL_BACKDROP_HEIGHT_PX,
+        RAIL_NATIVE_H, RAIL_NATIVE_W, RailScene, daily_ambient_frame, daily_art_image,
+        daily_reveal_image, haze_art_image, horizon_ambient_frame, horizon_art_image, lay_strokes,
+        project_hash, rail_art_image, render_rail_dissolve_frame,
     };
 
     fn assert_valid_faded_art(
@@ -1574,5 +2944,174 @@ mod tests {
             ));
         }
         assert_eq!(ART_SVG_PARSE_CALLS.load(Ordering::Relaxed), before);
+    }
+
+    fn count_painted_pixels(image: &RenderImage) -> usize {
+        image
+            .as_bytes(0)
+            .expect("frame 0 bytes")
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0 && (px[0] > 0 || px[1] > 0 || px[2] > 0))
+            .count()
+    }
+
+    #[test]
+    fn project_rail_scene_for_beep_renders_rich_portrait_pixel_art() {
+        let scene = RailScene::for_key("flashmind-labs/beep");
+        let img = rail_art_image(scene, true).expect("project rail art must render");
+        let size = img.size(0);
+        let w = i32::from(size.width);
+        let h = i32::from(size.height);
+        assert_eq!(
+            (w, h),
+            (480, 852),
+            "expected 2x portrait pixel-art dimensions"
+        );
+        assert!(h > w, "rail art must be portrait");
+
+        let bytes = img.as_bytes(0).expect("rail art pixel bytes");
+        let mut distinct_rgb = std::collections::HashSet::new();
+        let mut min_lum = u32::MAX;
+        let mut max_lum = 0_u32;
+        let mut non_empty = 0_usize;
+
+        for &[b, g, r, a] in bytes.as_chunks::<4>().0 {
+            if a >= 32 {
+                non_empty += 1;
+                distinct_rgb.insert([r / 8, g / 8, b / 8]);
+                let lum = u32::from(r) * 3 + u32::from(g) * 6 + u32::from(b);
+                min_lum = min_lum.min(lum);
+                max_lum = max_lum.max(lum);
+            }
+        }
+
+        assert!(non_empty > 40_000, "expected non-empty portrait pixel art");
+        assert!(
+            distinct_rgb.len() >= 12,
+            "expected rich multi-color palette variance, got {} quantized colors",
+            distinct_rgb.len()
+        );
+        assert!(
+            max_lum.saturating_sub(min_lum) > 800,
+            "expected wide tonal contrast across portrait scene"
+        );
+
+        let dissolve_start =
+            render_rail_dissolve_frame(scene, true, 0.24).expect("initial dissolve frame");
+        let dissolve_mid =
+            render_rail_dissolve_frame(scene, true, 0.60).expect("mid dissolve frame");
+        let c_start = count_painted_pixels(&dissolve_start);
+        let c_mid = count_painted_pixels(&dissolve_mid);
+        let c_full = count_painted_pixels(&img);
+        assert!(
+            c_start > 0 && c_start < c_mid && c_mid < c_full,
+            "rail pixel dissolve must progress monotonically: {c_start} -> {c_mid} -> {c_full}"
+        );
+    }
+
+    #[test]
+    fn horizon_ambient_loop_frames_animate_water_stars_lights_and_beacons() {
+        let expected_w = (HORIZON_NATIVE_W * NATIVE_PIXEL_ART_SCALE) as i32;
+        let expected_h = (HORIZON_NATIVE_H * NATIVE_PIXEL_ART_SCALE) as i32;
+
+        for scene in [
+            HorizonScene::Harbor,
+            HorizonScene::Bridge,
+            HorizonScene::for_project("flashmind-labs/beep"),
+        ] {
+            let f0 = horizon_ambient_frame(scene, true, 0).expect("horizon frame 0");
+            let f12 = horizon_ambient_frame(scene, true, 12).expect("horizon frame 12");
+            let f0_cached =
+                horizon_ambient_frame(scene, true, AMBIENT_LOOP_FRAMES).expect("wrapped frame 0");
+
+            assert!(
+                Arc::ptr_eq(&f0, &f0_cached),
+                "24-frame cyclic loop must wrap and hit cached frame 0 in O(1)"
+            );
+            assert_eq!(f0.size(0), f12.size(0));
+            assert_eq!(i32::from(f0.size(0).width), expected_w);
+            assert_eq!(i32::from(f0.size(0).height), expected_h);
+
+            assert!(count_painted_pixels(&f0) > 40_000);
+            assert!(count_painted_pixels(&f12) > 40_000);
+
+            let b0 = f0.as_bytes(0).expect("f0 bytes");
+            let b12 = f12.as_bytes(0).expect("f12 bytes");
+            let differing_pixels = b0
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b12.as_chunks::<4>().0.iter())
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(
+                differing_pixels > 200,
+                "horizon {} frame 0 vs frame 12 must animate water/stars/lights/beacons, got {differing_pixels} changed pixels",
+                scene.slug()
+            );
+        }
+    }
+
+    #[test]
+    fn daily_scene_stroke_reveal_progresses_monotonically_to_full_painting() {
+        for scene in DailyScene::ROTATION {
+            let p25 = daily_reveal_image(scene, true, 0.25).expect("reveal 0.25");
+            let p60 = daily_reveal_image(scene, true, 0.60).expect("reveal 0.60");
+            let p100 = daily_reveal_image(scene, true, 1.0).expect("reveal 1.0");
+
+            let c25 = count_painted_pixels(&p25);
+            let c60 = count_painted_pixels(&p60);
+            let c100 = count_painted_pixels(&p100);
+
+            assert!(
+                c25 > 0 && c25 < c60 && c60 < c100,
+                "daily:{} stroke reveal must increase painted pixels monotonically: 0.25={c25}, 0.60={c60}, 1.0={c100}",
+                scene.slug()
+            );
+
+            let amb0 = daily_ambient_frame(scene, true, 0).expect("daily ambient 0");
+            let amb12 = daily_ambient_frame(scene, true, 12).expect("daily ambient 12");
+            assert_eq!(amb0.size(0), amb12.size(0));
+            assert_eq!(i32::from(amb0.size(0).width), DAILY_CANVAS_W as i32);
+            assert_eq!(i32::from(amb0.size(0).height), DAILY_CANVAS_H as i32);
+            assert_ne!(
+                amb0.as_bytes(0),
+                amb12.as_bytes(0),
+                "daily:{} ambient shimmer frames 0 and 12 must differ",
+                scene.slug()
+            );
+        }
+    }
+
+    #[test]
+    fn haze_art_stays_completely_static() {
+        assert!(!DailyScene::Haze.is_animated());
+        assert!(!DailyScene::Haze.has_ambient_loop());
+        assert!(!PaintedArtKind::Haze.is_animated());
+        assert!(!PaintedArtKind::Haze.has_ambient_loop());
+        assert!(!PaintedArtKind::Daily(DailyScene::Haze).is_animated());
+
+        for scene in RailScene::ALL {
+            assert!(scene.is_animated());
+            assert!(!scene.has_ambient_loop());
+            assert!(PaintedArtKind::Rail(scene).is_animated());
+            assert!(!PaintedArtKind::Rail(scene).has_ambient_loop());
+        }
+
+        for scene in HorizonScene::ALL {
+            assert!(scene.is_animated());
+            assert!(scene.has_ambient_loop());
+            assert!(PaintedArtKind::Horizon(scene).is_animated());
+            assert!(PaintedArtKind::Horizon(scene).has_ambient_loop());
+        }
+
+        for scene in DailyScene::ROTATION {
+            assert!(scene.is_animated());
+            assert!(scene.has_ambient_loop());
+            assert!(PaintedArtKind::Daily(scene).is_animated());
+            assert!(PaintedArtKind::Daily(scene).has_ambient_loop());
+        }
     }
 }

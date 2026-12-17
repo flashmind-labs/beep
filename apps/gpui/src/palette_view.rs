@@ -82,12 +82,13 @@ pub enum PaletteEvent {
     Dismissed,
 }
 
-/// Source category of a ranked palette row.
+/// Source category of a ranked palette row, ordered by original Beep's `TOP_ORDER`
+/// (`Project` -> `Session` -> `Action`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PaletteEntryKind {
-    Action,
     Project,
     Session,
+    Action,
 }
 
 impl PaletteEntryKind {
@@ -128,31 +129,31 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
         action_entry(
             "Open Home",
             Some("Overview of sessions needing you and active work"),
-            Some("Cmd+1"),
+            None,
             PaletteCommand::OpenHome,
         ),
         action_entry(
             "Open Terminals",
             Some("Browse and open interactive terminals across machines"),
-            Some("Cmd+2"),
+            None,
             PaletteCommand::OpenTerminals,
         ),
         action_entry(
             "Open Timeline",
             Some("Chronological stream of agent turns, sessions, and forge activity"),
-            Some("Cmd+3"),
+            None,
             PaletteCommand::OpenTimeline,
         ),
         action_entry(
             "Open Projects",
             Some("Browse active and shared projects"),
-            Some("Cmd+4"),
+            None,
             PaletteCommand::OpenProjects,
         ),
         action_entry(
             "Open Machines",
             Some("Inspect paired mesh machines and phone pairing QR"),
-            Some("Cmd+5"),
+            None,
             PaletteCommand::OpenMachines,
         ),
         action_entry(
@@ -164,13 +165,13 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
         action_entry(
             "Toggle Changes",
             Some("Show or hide the unified worktree diff dock"),
-            Some("Cmd+D"),
+            Some("Cmd+3"),
             PaletteCommand::ToggleChanges,
         ),
         action_entry(
             "Toggle Files",
             Some("Show or hide the project file explorer dock"),
-            None,
+            Some("Cmd+2"),
             PaletteCommand::ToggleFiles,
         ),
         action_entry(
@@ -295,10 +296,11 @@ pub fn split_shortcut_keys(shortcut: &str) -> Vec<&str> {
 
 /// Ranks built-in actions, projects, and sessions against `query`.
 ///
-/// An empty query returns the default built-in actions first, followed by
-/// attention/active sessions and projects. Non-empty queries keep the top
-/// matches grouped into contiguous `SESSIONS`, `PROJECTS`, and `ACTIONS`
-/// sections ordered by each section's strongest match.
+/// An empty query returns balanced per-group quotas ordered `PROJECTS`,
+/// `SESSIONS`, and `ACTIONS` so projects and recent/active sessions are both
+/// visible immediately above the fold. Non-empty queries score each group
+/// independently with balanced quotas and keep contiguous sections ordered by
+/// each group's strongest match (`Project` beating `Session` on equal tier).
 pub fn rank_palette_items(
     query: &str,
     projects: &[ProjectSummary],
@@ -306,6 +308,10 @@ pub fn rank_palette_items(
 ) -> Vec<PaletteEntry> {
     rank_palette_catalog(query, projects, sessions, PALETTE_MAX_RESULTS).0
 }
+
+/// Same-tier tie-break bonus for direct `Project` title matches, mirroring original
+/// Beep's `TOP_ORDER` where `project` outranks `agent_session` and `action`.
+const PROJECT_TITLE_TOP_ORDER_BONUS: i32 = 60;
 
 enum ScoredPaletteSource<'a> {
     Action(PaletteEntry),
@@ -317,7 +323,6 @@ enum ScoredPaletteSource<'a> {
 }
 
 struct ScoredPaletteCandidate<'a> {
-    kind: PaletteEntryKind,
     score: i32,
     source: ScoredPaletteSource<'a>,
 }
@@ -337,41 +342,111 @@ impl<'a> ScoredPaletteCandidate<'a> {
                 entry.score = self.score;
                 entry
             }
-            ScoredPaletteSource::Project { project, status } => PaletteEntry {
-                kind: PaletteEntryKind::Project,
-                title: project.name.clone(),
-                subtitle: project
-                    .local_path
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .or_else(|| project.group.clone()),
-                subtitle_is_path: project.local_path.is_some(),
-                shortcut: None,
-                status,
-                agent: None,
-                color_index: project.color_index,
-                command: PaletteCommand::SelectProject {
-                    project_id: project.id.clone(),
-                },
-                score: self.score,
-            },
-            ScoredPaletteSource::Session(session) => PaletteEntry {
-                kind: PaletteEntryKind::Session,
-                title: session.title.clone(),
-                subtitle: Some(format_session_subtitle(session)),
-                subtitle_is_path: false,
-                shortcut: None,
-                status: session.status,
-                agent: Some(session.agent.clone()),
-                color_index: 0,
-                command: PaletteCommand::SelectSession {
-                    machine_id: session.machine_id.clone(),
-                    session_id: session.id.clone(),
-                },
-                score: self.score,
-            },
+            ScoredPaletteSource::Project { project, status } => {
+                project_to_palette_entry(project, status, self.score)
+            }
+            ScoredPaletteSource::Session(session) => session_to_palette_entry(session, self.score),
         }
     }
+}
+
+fn project_row_status(project: &ProjectSummary) -> RowStatus {
+    if project.needs_you_count > 0 {
+        RowStatus::NeedsYou
+    } else if project.active_count > 0 {
+        RowStatus::Working
+    } else {
+        RowStatus::Idle
+    }
+}
+
+fn project_to_palette_entry(
+    project: &ProjectSummary,
+    status: RowStatus,
+    score: i32,
+) -> PaletteEntry {
+    PaletteEntry {
+        kind: PaletteEntryKind::Project,
+        title: project.name.clone(),
+        subtitle: project
+            .local_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .or_else(|| project.group.clone()),
+        subtitle_is_path: project.local_path.is_some(),
+        shortcut: None,
+        status,
+        agent: None,
+        color_index: project.color_index,
+        command: PaletteCommand::SelectProject {
+            project_id: project.id.clone(),
+        },
+        score,
+    }
+}
+
+fn session_to_palette_entry(session: &SessionRow, score: i32) -> PaletteEntry {
+    PaletteEntry {
+        kind: PaletteEntryKind::Session,
+        title: session.title.clone(),
+        subtitle: Some(format_session_subtitle(session)),
+        subtitle_is_path: false,
+        shortcut: None,
+        status: session.status,
+        agent: Some(session.agent.clone()),
+        color_index: 0,
+        command: PaletteCommand::SelectSession {
+            machine_id: session.machine_id.clone(),
+            session_id: session.id.clone(),
+        },
+        score,
+    }
+}
+
+/// Allocates reserved per-group quotas `[proj_base, sess_base, act_base]` first so no single
+/// group can crowd out the others, then distributes any unused capacity up to `limit`
+/// following `fill_priority`.
+fn allocate_group_quotas(
+    available: [usize; 3],
+    base_quotas: [usize; 3],
+    fill_priority: [usize; 3],
+    limit: usize,
+) -> [usize; 3] {
+    if limit == 0 {
+        return [0, 0, 0];
+    }
+
+    let base_sum = base_quotas[0] + base_quotas[1] + base_quotas[2];
+    let scaled = if limit >= base_sum && base_sum > 0 {
+        base_quotas
+    } else {
+        let p = (limit / 3).max(1);
+        let rem = limit.saturating_sub(p);
+        let s = rem / 2;
+        let a = rem.saturating_sub(s);
+        [p, s, a]
+    };
+
+    let mut takes = [0usize; 3];
+    let mut used = 0usize;
+    for idx in 0..3 {
+        let room = limit.saturating_sub(used);
+        let take = available[idx].min(scaled[idx]).min(room);
+        takes[idx] = take;
+        used += take;
+    }
+
+    let mut rem = limit.saturating_sub(used);
+    for &idx in &fill_priority {
+        if rem == 0 {
+            break;
+        }
+        let extra = available[idx].saturating_sub(takes[idx]).min(rem);
+        takes[idx] += extra;
+        rem -= extra;
+    }
+
+    takes
 }
 
 /// Ranks the catalog up to `limit` items while also returning the full uncapped match count.
@@ -388,24 +463,11 @@ fn rank_palette_catalog(
 
     let needle = trimmed.to_ascii_lowercase();
     let builtins = builtin_palette_entries();
-    let mut matched: Vec<ScoredPaletteCandidate<'_>> = Vec::with_capacity(builtins.len() + 32);
-
-    for (idx, entry) in builtins.into_iter().enumerate() {
-        let title_score = score_text(&needle, &entry.title);
-        let sub_score = entry
-            .subtitle
-            .as_deref()
-            .and_then(|s| score_text(&needle, s))
-            .map(|s| s - 140);
-
-        if let Some(best) = max_opt(title_score, sub_score) {
-            matched.push(ScoredPaletteCandidate {
-                kind: PaletteEntryKind::Action,
-                score: best + 25 - (idx as i32),
-                source: ScoredPaletteSource::Action(entry),
-            });
-        }
-    }
+    let mut matched_projects: Vec<ScoredPaletteCandidate<'_>> =
+        Vec::with_capacity(projects.len().min(32));
+    let mut matched_sessions: Vec<ScoredPaletteCandidate<'_>> =
+        Vec::with_capacity(sessions.len().min(64));
+    let mut matched_actions: Vec<ScoredPaletteCandidate<'_>> = Vec::with_capacity(builtins.len());
 
     for project in projects {
         let path_cow: Option<Cow<'_, str>> = project.local_path.as_deref().map(|p| {
@@ -413,7 +475,15 @@ fn rank_palette_catalog(
                 .map(Cow::Borrowed)
                 .unwrap_or_else(|| p.to_string_lossy())
         });
-        let title_score = score_text(&needle, &project.name);
+        let full_title_score = score_text(&needle, &project.name);
+        let basename_score = project
+            .name
+            .rsplit('/')
+            .next()
+            .filter(|base| !base.is_empty() && base.len() < project.name.len())
+            .and_then(|base| score_text(&needle, base))
+            .map(|s| s - 10);
+        let title_score = max_opt(full_title_score, basename_score);
         let group_score = project
             .group
             .as_deref()
@@ -425,16 +495,19 @@ fn rank_palette_catalog(
             .map(|s| s - 150);
 
         if let Some(best) = max_opt(max_opt(title_score, group_score), path_score) {
-            let (activity_boost, status) = if project.needs_you_count > 0 {
-                (18, RowStatus::NeedsYou)
-            } else if project.active_count > 0 {
-                (10, RowStatus::Working)
-            } else {
-                (0, RowStatus::Idle)
+            let status = project_row_status(project);
+            let activity_boost = match status {
+                RowStatus::NeedsYou => 18,
+                RowStatus::Working => 10,
+                _ => 0,
             };
-            matched.push(ScoredPaletteCandidate {
-                kind: PaletteEntryKind::Project,
-                score: best + activity_boost,
+            let top_order_bonus = if title_score.is_some() {
+                PROJECT_TITLE_TOP_ORDER_BONUS
+            } else {
+                0
+            };
+            matched_projects.push(ScoredPaletteCandidate {
+                score: best + top_order_bonus + activity_boost,
                 source: ScoredPaletteSource::Project { project, status },
             });
         }
@@ -456,49 +529,113 @@ fn rank_palette_catalog(
 
         let best_aux = max_opt(max_opt(proj_score, branch_score), machine_score);
         if let Some(best) = max_opt(title_score, best_aux) {
-            matched.push(ScoredPaletteCandidate {
-                kind: PaletteEntryKind::Session,
+            matched_sessions.push(ScoredPaletteCandidate {
                 score: best + status_priority_bonus(session.status),
                 source: ScoredPaletteSource::Session(session),
             });
         }
     }
 
-    let total_matches = matched.len();
-    matched.sort_by(|a, b| {
-        b.score
-            .cmp(&a.score)
-            .then_with(|| a.kind.cmp(&b.kind))
-            .then_with(|| a.title().cmp(b.title()))
-    });
-    matched.truncate(limit);
+    for (idx, entry) in builtins.into_iter().enumerate() {
+        let title_score = score_text(&needle, &entry.title);
+        let sub_score = entry
+            .subtitle
+            .as_deref()
+            .and_then(|s| score_text(&needle, s))
+            .map(|s| s - 140);
 
-    let materialized: Vec<PaletteEntry> = matched
-        .into_iter()
-        .map(ScoredPaletteCandidate::into_entry)
-        .collect();
-    (group_entries_by_top_kind(materialized), total_matches)
-}
-
-fn group_entries_by_top_kind(sorted_entries: Vec<PaletteEntry>) -> Vec<PaletteEntry> {
-    let cap = sorted_entries.len();
-    let mut actions = Vec::new();
-    let mut projects = Vec::new();
-    let mut sessions = Vec::new();
-
-    for entry in sorted_entries {
-        match entry.kind {
-            PaletteEntryKind::Action => actions.push(entry),
-            PaletteEntryKind::Project => projects.push(entry),
-            PaletteEntryKind::Session => sessions.push(entry),
+        if let Some(best) = max_opt(title_score, sub_score) {
+            matched_actions.push(ScoredPaletteCandidate {
+                score: best + 25 - (idx as i32),
+                source: ScoredPaletteSource::Action(entry),
+            });
         }
     }
 
+    let total_matches = matched_projects.len() + matched_sessions.len() + matched_actions.len();
+    if limit == 0 || total_matches == 0 {
+        return (Vec::new(), total_matches);
+    }
+
+    matched_projects.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| {
+                let pin_a = matches!(
+                    a.source,
+                    ScoredPaletteSource::Project { project, .. } if project.pinned
+                );
+                let pin_b = matches!(
+                    b.source,
+                    ScoredPaletteSource::Project { project, .. } if project.pinned
+                );
+                pin_b.cmp(&pin_a)
+            })
+            .then_with(|| a.title().cmp(b.title()))
+    });
+    matched_sessions.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| {
+                let ts_a = match a.source {
+                    ScoredPaletteSource::Session(s) => s.updated_ms,
+                    _ => 0,
+                };
+                let ts_b = match b.source {
+                    ScoredPaletteSource::Session(s) => s.updated_ms,
+                    _ => 0,
+                };
+                ts_b.cmp(&ts_a)
+            })
+            .then_with(|| a.title().cmp(b.title()))
+    });
+    matched_actions.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title().cmp(b.title())));
+
+    let [proj_take, sess_take, act_take] = allocate_group_quotas(
+        [
+            matched_projects.len(),
+            matched_sessions.len(),
+            matched_actions.len(),
+        ],
+        [10, 12, 8],
+        [0, 1, 2],
+        limit,
+    );
+
+    matched_projects.truncate(proj_take);
+    matched_sessions.truncate(sess_take);
+    matched_actions.truncate(act_take);
+
+    let proj_entries: Vec<PaletteEntry> = matched_projects
+        .into_iter()
+        .map(ScoredPaletteCandidate::into_entry)
+        .collect();
+    let sess_entries: Vec<PaletteEntry> = matched_sessions
+        .into_iter()
+        .map(ScoredPaletteCandidate::into_entry)
+        .collect();
+    let act_entries: Vec<PaletteEntry> = matched_actions
+        .into_iter()
+        .map(ScoredPaletteCandidate::into_entry)
+        .collect();
+
+    (
+        order_section_groups(proj_entries, sess_entries, act_entries),
+        total_matches,
+    )
+}
+
+fn order_section_groups(
+    projects: Vec<PaletteEntry>,
+    sessions: Vec<PaletteEntry>,
+    actions: Vec<PaletteEntry>,
+) -> Vec<PaletteEntry> {
+    let cap = projects.len() + sessions.len() + actions.len();
     let mut groups: Vec<(PaletteEntryKind, i32, Vec<PaletteEntry>)> = Vec::with_capacity(3);
     for (kind, group) in [
-        (PaletteEntryKind::Action, actions),
         (PaletteEntryKind::Project, projects),
         (PaletteEntryKind::Session, sessions),
+        (PaletteEntryKind::Action, actions),
     ] {
         if let Some(first) = group.first() {
             groups.push((kind, first.score, group));
@@ -522,79 +659,150 @@ fn default_empty_query_entries(
     limit: usize,
 ) -> (Vec<PaletteEntry>, usize) {
     let builtins = builtin_palette_entries();
-    let mut active_sessions: Vec<&SessionRow> = sessions
-        .iter()
-        .filter(|s| s.status != RowStatus::Idle)
-        .collect();
-    active_sessions.sort_by(|a, b| {
+
+    let mut sorted_projects: Vec<&ProjectSummary> = projects.iter().collect();
+    sorted_projects.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let mut sorted_sessions: Vec<&SessionRow> = sessions.iter().collect();
+    sorted_sessions.sort_by(|a, b| {
         status_priority_bonus(b.status)
             .cmp(&status_priority_bonus(a.status))
             .then_with(|| b.updated_ms.cmp(&a.updated_ms))
+            .then_with(|| a.title.cmp(&b.title))
     });
 
-    let total_matches = builtins.len() + active_sessions.len() + projects.len();
-    let mut out = Vec::with_capacity(total_matches.min(limit));
+    let total_matches = sorted_projects.len() + sorted_sessions.len() + builtins.len();
+    if limit == 0 || total_matches == 0 {
+        return (Vec::new(), total_matches);
+    }
 
-    for (idx, mut item) in builtins.into_iter().enumerate() {
-        if out.len() >= limit {
-            return (out, total_matches);
-        }
-        item.score = 1_000 - (idx as i32);
+    // Reserve balanced per-group quotas (up to 8 Projects, 10 Sessions, 8 Actions) so
+    // PROJECTS and SESSIONS are both immediately visible in the top 10 rows above the
+    // fold, then fill any spare capacity up to `limit` (Actions -> Sessions -> Projects).
+    let [proj_take, sess_take, act_take] = allocate_group_quotas(
+        [sorted_projects.len(), sorted_sessions.len(), builtins.len()],
+        [8, 10, 8],
+        [2, 1, 0],
+        limit,
+    );
+
+    let mut out = Vec::with_capacity(proj_take + sess_take + act_take);
+
+    for (idx, project) in sorted_projects.into_iter().take(proj_take).enumerate() {
+        let status = project_row_status(project);
+        out.push(project_to_palette_entry(
+            project,
+            status,
+            1_000 - (idx as i32),
+        ));
+    }
+
+    for (idx, session) in sorted_sessions.into_iter().take(sess_take).enumerate() {
+        out.push(session_to_palette_entry(
+            session,
+            600 + status_priority_bonus(session.status) - (idx as i32),
+        ));
+    }
+
+    for (idx, mut item) in builtins.into_iter().take(act_take).enumerate() {
+        item.score = 300 - (idx as i32);
         out.push(item);
     }
 
-    for session in active_sessions {
-        if out.len() >= limit {
-            return (out, total_matches);
-        }
-        out.push(PaletteEntry {
-            kind: PaletteEntryKind::Session,
-            title: session.title.clone(),
-            subtitle: Some(format_session_subtitle(session)),
-            subtitle_is_path: false,
-            shortcut: None,
-            status: session.status,
-            agent: Some(session.agent.clone()),
-            color_index: 0,
-            command: PaletteCommand::SelectSession {
-                machine_id: session.machine_id.clone(),
-                session_id: session.id.clone(),
-            },
-            score: 500 + status_priority_bonus(session.status),
-        });
-    }
-
-    for project in projects {
-        if out.len() >= limit {
-            return (out, total_matches);
-        }
-        out.push(PaletteEntry {
-            kind: PaletteEntryKind::Project,
-            title: project.name.clone(),
-            subtitle: project
-                .local_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .or_else(|| project.group.clone()),
-            subtitle_is_path: project.local_path.is_some(),
-            shortcut: None,
-            status: if project.needs_you_count > 0 {
-                RowStatus::NeedsYou
-            } else if project.active_count > 0 {
-                RowStatus::Working
-            } else {
-                RowStatus::Idle
-            },
-            agent: None,
-            color_index: project.color_index,
-            command: PaletteCommand::SelectProject {
-                project_id: project.id.clone(),
-            },
-            score: 300,
-        });
-    }
-
     (out, total_matches)
+}
+
+fn session_belongs_to_project(
+    session: &SessionRow,
+    project_id: &str,
+    project_name: Option<&str>,
+) -> bool {
+    if session.project_id.as_deref() == Some(project_id) {
+        return true;
+    }
+    if session.project_id.is_none()
+        && let Some(expected_name) = project_name
+    {
+        return session
+            .project_name
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(expected_name));
+    }
+    false
+}
+
+/// Resolves the human-readable project label for a `project_drilldown` ID.
+pub fn resolve_drilldown_project_label(
+    project_id: &str,
+    projects: &[ProjectSummary],
+    sessions: &[SessionRow],
+) -> String {
+    if let Some(proj) = projects.iter().find(|p| p.id == project_id) {
+        return proj.name.clone();
+    }
+    if let Some(name) = sessions
+        .iter()
+        .find(|s| s.project_id.as_deref() == Some(project_id))
+        .and_then(|s| s.project_name.as_deref())
+        .filter(|n| !n.trim().is_empty())
+    {
+        return name.to_owned();
+    }
+    project_id.to_owned()
+}
+
+/// Formats the drilldown header chip (`"Sessions · <project>"`) shown when filtering by project.
+pub fn format_drilldown_header_chip(project_label: &str) -> String {
+    format!("Sessions · {project_label}")
+}
+
+/// Filters and orders all sessions belonging to `project_id` for `Right`-arrow project drilldown.
+pub fn rank_project_drilldown_entries(
+    project_id: &str,
+    projects: &[ProjectSummary],
+    sessions: &[SessionRow],
+    limit: usize,
+) -> (Vec<PaletteEntry>, usize) {
+    let project_name = projects
+        .iter()
+        .find(|p| p.id == project_id)
+        .map(|p| p.name.as_str());
+
+    let mut matching: Vec<&SessionRow> = sessions
+        .iter()
+        .filter(|s| session_belongs_to_project(s, project_id, project_name))
+        .collect();
+
+    matching.sort_by(|a, b| {
+        status_priority_bonus(b.status)
+            .cmp(&status_priority_bonus(a.status))
+            .then_with(|| b.updated_ms.cmp(&a.updated_ms))
+            .then_with(|| a.title.cmp(&b.title))
+    });
+
+    let total = matching.len();
+    let entries = matching
+        .into_iter()
+        .take(limit)
+        .enumerate()
+        .map(|(idx, session)| {
+            session_to_palette_entry(
+                session,
+                1_000 + status_priority_bonus(session.status) - (idx as i32),
+            )
+        })
+        .collect();
+
+    (entries, total)
 }
 
 fn format_session_subtitle(session: &SessionRow) -> String {
@@ -817,6 +1025,7 @@ fn prepare_palette_rows(entries: &[PaletteEntry]) -> Vec<PreparedPaletteRow> {
         .collect()
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn sync_palette_results_cache(
     cached_query: &mut String,
@@ -828,17 +1037,171 @@ fn sync_palette_results_cache(
     projects: &[ProjectSummary],
     sessions: &[SessionRow],
 ) -> bool {
-    if *cached_catalog_rev == catalog_rev && cached_query == query {
+    let mut no_drilldown = None;
+    sync_palette_results_cache_scoped(
+        cached_query,
+        cached_catalog_rev,
+        &mut no_drilldown,
+        cached_results,
+        cached_total_matches,
+        query,
+        catalog_rev,
+        None,
+        projects,
+        sessions,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_palette_results_cache_scoped(
+    cached_query: &mut String,
+    cached_catalog_rev: &mut u64,
+    cached_drilldown: &mut Option<String>,
+    cached_results: &mut Vec<PaletteEntry>,
+    cached_total_matches: &mut usize,
+    query: &str,
+    catalog_rev: u64,
+    project_drilldown: Option<&str>,
+    projects: &[ProjectSummary],
+    sessions: &[SessionRow],
+) -> bool {
+    if *cached_catalog_rev == catalog_rev
+        && cached_query == query
+        && cached_drilldown.as_deref() == project_drilldown
+    {
         return false;
     }
 
     cached_query.clear();
     cached_query.push_str(query);
     *cached_catalog_rev = catalog_rev;
-    let (results, total) = rank_palette_catalog(query, projects, sessions, PALETTE_VISIBLE_CAP);
+    *cached_drilldown = project_drilldown.map(str::to_owned);
+    let (results, total) = match project_drilldown {
+        Some(project_id) => {
+            rank_project_drilldown_entries(project_id, projects, sessions, PALETTE_VISIBLE_CAP)
+        }
+        None => rank_palette_catalog(query, projects, sessions, PALETTE_VISIBLE_CAP),
+    };
     *cached_results = results;
     *cached_total_matches = total;
     true
+}
+
+/// Pure navigation state helper supporting `Right` drilldown into a project's sessions
+/// and `Left` return to full search results.
+#[derive(Debug, Clone)]
+pub struct PaletteDrilldownNavigator {
+    query: String,
+    catalog_rev: u64,
+    project_drilldown: Option<String>,
+    cached_query: String,
+    cached_catalog_rev: u64,
+    cached_drilldown: Option<String>,
+    results: Vec<PaletteEntry>,
+    total_matches: usize,
+    selected_index: usize,
+}
+
+impl PaletteDrilldownNavigator {
+    pub fn new(query: &str, projects: &[ProjectSummary], sessions: &[SessionRow]) -> Self {
+        let mut nav = Self {
+            query: query.to_owned(),
+            catalog_rev: 1,
+            project_drilldown: None,
+            cached_query: String::new(),
+            cached_catalog_rev: 0,
+            cached_drilldown: None,
+            results: Vec::new(),
+            total_matches: 0,
+            selected_index: 0,
+        };
+        nav.sync(projects, sessions, true);
+        nav
+    }
+
+    pub fn entries(&self) -> &[PaletteEntry] {
+        &self.results
+    }
+
+    pub fn selected_index(&self) -> usize {
+        self.selected_index
+    }
+
+    pub fn set_selected_index(&mut self, index: usize) {
+        self.selected_index = clamp_selection_index(index, self.results.len());
+    }
+
+    pub fn project_drilldown(&self) -> Option<&str> {
+        self.project_drilldown.as_deref()
+    }
+
+    pub fn header_chip(
+        &self,
+        projects: &[ProjectSummary],
+        sessions: &[SessionRow],
+    ) -> Option<String> {
+        self.project_drilldown.as_deref().map(|pid| {
+            let label = resolve_drilldown_project_label(pid, projects, sessions);
+            format_drilldown_header_chip(&label)
+        })
+    }
+
+    /// Handles `Right` arrow on a highlighted `Project` row, drilling into its sessions.
+    pub fn press_right(&mut self, projects: &[ProjectSummary], sessions: &[SessionRow]) -> bool {
+        if self.project_drilldown.is_some() || self.results.is_empty() {
+            return false;
+        }
+        let idx = clamp_selection_index(self.selected_index, self.results.len());
+        let Some(PaletteCommand::SelectProject { project_id }) =
+            self.results.get(idx).map(|e| &e.command)
+        else {
+            return false;
+        };
+        self.project_drilldown = Some(project_id.clone());
+        self.sync(projects, sessions, true);
+        true
+    }
+
+    /// Handles `Left` arrow inside project drilldown, returning to full search results
+    /// with the previously drilled project re-selected.
+    pub fn press_left(&mut self, projects: &[ProjectSummary], sessions: &[SessionRow]) -> bool {
+        let Some(prev_project_id) = self.project_drilldown.take() else {
+            return false;
+        };
+        self.sync(projects, sessions, true);
+        if let Some(pos) = self.results.iter().position(|e| {
+            matches!(
+                &e.command,
+                PaletteCommand::SelectProject { project_id } if project_id == &prev_project_id
+            )
+        }) {
+            self.selected_index = pos;
+        }
+        true
+    }
+
+    fn sync(&mut self, projects: &[ProjectSummary], sessions: &[SessionRow], reset_sel: bool) {
+        let changed = sync_palette_results_cache_scoped(
+            &mut self.cached_query,
+            &mut self.cached_catalog_rev,
+            &mut self.cached_drilldown,
+            &mut self.results,
+            &mut self.total_matches,
+            &self.query,
+            self.catalog_rev,
+            self.project_drilldown.as_deref(),
+            projects,
+            sessions,
+        );
+        if changed {
+            if reset_sel {
+                self.selected_index = 0;
+            } else {
+                self.selected_index =
+                    clamp_selection_index(self.selected_index, self.results.len());
+            }
+        }
+    }
 }
 
 /// Instant `Cmd+K` Command Palette GPUI entity.
@@ -848,9 +1211,11 @@ pub struct CommandPalette {
     open: bool,
     projects: Vec<ProjectSummary>,
     sessions: Vec<SessionRow>,
+    project_drilldown: Option<String>,
     catalog_rev: u64,
     cached_query: String,
     cached_catalog_rev: u64,
+    cached_drilldown: Option<String>,
     cached_results: Vec<PaletteEntry>,
     cached_total_matches: usize,
     cached_rows: Vec<PreparedPaletteRow>,
@@ -875,6 +1240,9 @@ impl CommandPalette {
             |this, state, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let q = state.read(cx).value().to_string();
+                    if this.project_drilldown.is_some() && q != this.cached_query {
+                        this.project_drilldown = None;
+                    }
                     if this.refresh_cache(&q, true) {
                         cx.notify();
                     }
@@ -899,9 +1267,11 @@ impl CommandPalette {
             open: false,
             projects: Vec::new(),
             sessions: Vec::new(),
+            project_drilldown: None,
             catalog_rev: 1,
             cached_query: String::new(),
             cached_catalog_rev: 1,
+            cached_drilldown: None,
             cached_results,
             cached_total_matches,
             cached_rows,
@@ -915,6 +1285,54 @@ impl CommandPalette {
     /// Returns whether the modal palette is currently visible.
     pub const fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Active project ID when drilled into a project's sessions via `Right` arrow.
+    pub fn project_drilldown(&self) -> Option<&str> {
+        self.project_drilldown.as_deref()
+    }
+
+    /// Formatted `"Sessions · <project>"` chip label when `project_drilldown` is active.
+    pub fn drilldown_header_chip(&self) -> Option<String> {
+        self.project_drilldown.as_deref().map(|project_id| {
+            let label = resolve_drilldown_project_label(project_id, &self.projects, &self.sessions);
+            format_drilldown_header_chip(&label)
+        })
+    }
+
+    /// Drills into the highlighted `Project` row's sessions (`Right` arrow).
+    pub fn drill_into_selected_project(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.project_drilldown.is_some() {
+            return false;
+        }
+        let Some(PaletteCommand::SelectProject { project_id }) = self.selected_command() else {
+            return false;
+        };
+        self.project_drilldown = Some(project_id);
+        let query = self.input.read(cx).value().to_string();
+        let _ = self.refresh_cache(&query, true);
+        cx.notify();
+        true
+    }
+
+    /// Exits project session drilldown (`Left` arrow), returning to full search results.
+    pub fn exit_project_drilldown(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(prev_project_id) = self.project_drilldown.take() else {
+            return false;
+        };
+        let query = self.input.read(cx).value().to_string();
+        let _ = self.refresh_cache(&query, true);
+        if let Some(pos) = self.visible_entries().iter().position(|e| {
+            matches!(
+                &e.command,
+                PaletteCommand::SelectProject { project_id } if project_id == &prev_project_id
+            )
+        }) {
+            self.selected_index = pos;
+            self.scroll_selected_into_view();
+        }
+        cx.notify();
+        true
     }
 
     /// Updates the searchable projects and sessions snapshot while keeping current selection bounded.
@@ -944,6 +1362,7 @@ impl CommandPalette {
     ) {
         self.projects = projects;
         self.sessions = sessions;
+        self.project_drilldown = None;
         self.catalog_rev = self.catalog_rev.wrapping_add(1);
         self.open = true;
         self.selected_index = 0;
@@ -1047,13 +1466,15 @@ impl CommandPalette {
     }
 
     fn refresh_cache(&mut self, query: &str, reset_selection: bool) -> bool {
-        let changed = sync_palette_results_cache(
+        let changed = sync_palette_results_cache_scoped(
             &mut self.cached_query,
             &mut self.cached_catalog_rev,
+            &mut self.cached_drilldown,
             &mut self.cached_results,
             &mut self.cached_total_matches,
             query,
             self.catalog_rev,
+            self.project_drilldown.as_deref(),
             &self.projects,
             &self.sessions,
         );
@@ -1120,6 +1541,35 @@ impl CommandPalette {
                 cx.stop_propagation();
                 self.select_next(cx);
             }
+            "right" | "arrowright"
+                if !m.platform
+                    && !m.control
+                    && !m.alt
+                    && !m.shift
+                    && self.project_drilldown.is_none() =>
+            {
+                let caret_at_end = {
+                    let state = self.input.read(cx);
+                    let val = state.value();
+                    let sel = state.selected_range();
+                    sel.start == val.len() && sel.end == val.len()
+                };
+                if caret_at_end && self.drill_into_selected_project(cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }
+            "left" | "arrowleft"
+                if !m.platform
+                    && !m.control
+                    && !m.alt
+                    && !m.shift
+                    && self.project_drilldown.is_some() =>
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                let _ = self.exit_project_drilldown(cx);
+            }
             "enter" => {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -1151,13 +1601,16 @@ impl Render for CommandPalette {
             let raw_query = self.input.read(cx).value();
             if self.cached_catalog_rev != self.catalog_rev
                 || self.cached_query != raw_query.as_ref()
+                || self.cached_drilldown != self.project_drilldown
             {
                 let owned_query = raw_query.to_string();
                 let _ = self.refresh_cache(&owned_query, false);
             }
         }
 
-        let search_row = div()
+        let drilldown_chip = self.drilldown_header_chip();
+
+        let mut search_row = div()
             .w_full()
             .h(px(PALETTE_SEARCH_HEIGHT_PX))
             .px(px(14.0))
@@ -1170,27 +1623,61 @@ impl Render for CommandPalette {
                 UiGlyph::Search,
                 PALETTE_GLYPH_SIZE_PX,
                 palette.muted,
-            ))
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.input)
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .cleanable(true)
-                        .w_full()
-                        .font_family(sans_font())
-                        .text_size(px(15.0))
-                        .text_color(palette.fg),
-                ),
+            ));
+
+        if let Some(ref chip_label) = drilldown_chip {
+            let chip_bg = palette_kbd_bg(&palette);
+            let chip_border = palette_kbd_border(&palette, true);
+            search_row = search_row.child(
+                div()
+                    .id("command-palette-drilldown-chip")
+                    .flex_shrink_0()
+                    .max_w(px(220.0))
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(RADIUS_XS))
+                    .bg(chip_bg)
+                    .border_1()
+                    .border_color(chip_border)
+                    .cursor_pointer()
+                    .truncate()
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(11.5))
+                    .text_color(palette.fg)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let _ = this.exit_project_drilldown(cx);
+                    }))
+                    .child(SharedString::from(chip_label.clone())),
             );
+        }
+
+        search_row = search_row.child(
+            div().flex_1().min_w_0().child(
+                Input::new(&self.input)
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .cleanable(true)
+                    .w_full()
+                    .font_family(sans_font())
+                    .text_size(px(15.0))
+                    .text_color(palette.fg),
+            ),
+        );
 
         let visible_len = self.visible_len();
         let selected_idx = clamp_selection_index(self.selected_index, visible_len);
+        let selected_is_project = self
+            .cached_results
+            .get(selected_idx)
+            .is_some_and(|entry| entry.kind == PaletteEntryKind::Project);
 
         let results: AnyElement = if visible_len == 0 {
             let trimmed_query = self.cached_query.trim();
-            let empty_message = if trimmed_query.is_empty() {
+            let empty_message = if let Some(ref chip_label) = drilldown_chip {
+                SharedString::from(format!("No sessions in {chip_label}."))
+            } else if trimmed_query.is_empty() {
                 SharedString::from("No matching commands, projects, or sessions.")
             } else {
                 SharedString::from(format!("Nothing matches \"{trimmed_query}\"."))
@@ -1220,11 +1707,11 @@ impl Render for CommandPalette {
                 let entry = &self.cached_results[idx];
                 let show_header = idx == 0 || self.cached_results[idx - 1].kind != entry.kind;
                 if show_header {
-                    list = list.child(render_section_label(
-                        entry.kind.section_label(),
-                        idx == 0,
-                        &palette,
-                    ));
+                    let header_text = match &drilldown_chip {
+                        Some(chip) => SharedString::from(chip.clone()),
+                        None => SharedString::from(entry.kind.section_label()),
+                    };
+                    list = list.child(render_section_label(header_text, idx == 0, &palette));
                 }
 
                 let is_selected = idx == selected_idx;
@@ -1261,7 +1748,7 @@ impl Render for CommandPalette {
                 .into_any_element()
         };
 
-        let footer = div()
+        let mut footer = div()
             .w_full()
             .px(px(14.0))
             .py(px(6.0))
@@ -1271,8 +1758,15 @@ impl Render for CommandPalette {
             .items_center()
             .gap(px(14.0))
             .child(render_footer_pair(&["Up", "Down"], "move", &palette))
-            .child(render_footer_pair(&["Enter"], "open", &palette))
-            .child(render_footer_pair(&["Esc"], "close", &palette));
+            .child(render_footer_pair(&["Enter"], "open", &palette));
+
+        if drilldown_chip.is_some() {
+            footer = footer.child(render_footer_pair(&["Left"], "back", &palette));
+        } else if selected_is_project {
+            footer = footer.child(render_footer_pair(&["Right"], "sessions", &palette));
+        }
+
+        footer = footer.child(render_footer_pair(&["Esc"], "close", &palette));
 
         let dialog = div()
             .id("command-palette-dialog")
@@ -1438,12 +1932,13 @@ fn palette_panel_shadows(palette: &BeepPalette) -> Vec<BoxShadow> {
     ]
 }
 
-fn render_section_label(label: &'static str, is_first: bool, palette: &BeepPalette) -> AnyElement {
+fn render_section_label(label: SharedString, is_first: bool, palette: &BeepPalette) -> AnyElement {
     let mut header = div()
         .w_full()
         .px(px(10.0))
         .flex()
         .items_center()
+        .truncate()
         .font_family(mono_font())
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(11.5))
@@ -1619,11 +2114,12 @@ fn render_footer_pair(
 mod tests {
     use super::{
         PALETTE_ACCENT_BAR_WIDTH_PX, PALETTE_ROW_HEIGHT_PX, PALETTE_SEARCH_HEIGHT_PX,
-        PALETTE_VISIBLE_CAP, PALETTE_WIDTH_PX, PaletteCommand, PaletteEntry, PaletteEntryKind,
-        action_glyph, builtin_palette_entries, clamp_selection_index, entry_vertical_bounds,
-        format_truncation_footer, palette_kbd_bg, palette_kbd_border, palette_panel_bg,
-        palette_panel_border, palette_row_selected_bg, rank_palette_items, split_shortcut_keys,
-        step_selection_index, sync_palette_results_cache,
+        PALETTE_VISIBLE_CAP, PALETTE_WIDTH_PX, PaletteCommand, PaletteDrilldownNavigator,
+        PaletteEntry, PaletteEntryKind, action_glyph, builtin_palette_entries,
+        clamp_selection_index, entry_vertical_bounds, format_truncation_footer, palette_kbd_bg,
+        palette_kbd_border, palette_panel_bg, palette_panel_border, palette_row_selected_bg,
+        rank_palette_catalog, rank_palette_items, split_shortcut_keys, step_selection_index,
+        sync_palette_results_cache,
     };
     use crate::icons::UiGlyph;
     use crate::theme::BeepPalette;
@@ -1706,21 +2202,59 @@ mod tests {
     }
 
     #[test]
-    fn empty_query_returns_all_required_builtin_actions_first() {
+    fn empty_query_orders_projects_sessions_and_builtin_actions_with_real_shortcut_hints() {
         let projects = sample_projects();
         let sessions = sample_sessions();
         let ranked = rank_palette_items("   ", &projects, &sessions);
 
-        let builtin_count = builtin_palette_entries().len();
-        assert!(ranked.len() >= builtin_count);
+        let builtins = builtin_palette_entries();
+        assert_eq!(
+            ranked.len(),
+            projects.len() + sessions.len() + builtins.len()
+        );
+
+        // Projects come first (pinned `acme/widget` before unpinned `acme/docs-site`),
+        // followed by Sessions (`NeedsYou` before `Idle`), then built-in Actions.
+        assert_eq!(ranked[0].kind, PaletteEntryKind::Project);
+        assert_eq!(
+            ranked[0].command,
+            PaletteCommand::SelectProject {
+                project_id: "p-widget".into()
+            }
+        );
+        assert_eq!(ranked[1].kind, PaletteEntryKind::Project);
+        assert_eq!(
+            ranked[1].command,
+            PaletteCommand::SelectProject {
+                project_id: "p-docs".into()
+            }
+        );
+
+        assert_eq!(ranked[2].kind, PaletteEntryKind::Session);
+        assert_eq!(
+            ranked[2].command,
+            PaletteCommand::SelectSession {
+                machine_id: "m-local".into(),
+                session_id: "s-1".into(),
+            }
+        );
+        assert_eq!(ranked[3].kind, PaletteEntryKind::Session);
+        assert_eq!(
+            ranked[3].command,
+            PaletteCommand::SelectSession {
+                machine_id: "m-gpu".into(),
+                session_id: "s-2".into(),
+            }
+        );
+
+        let action_slice = &ranked[4..];
         assert!(
-            ranked[..builtin_count]
+            action_slice
                 .iter()
                 .all(|e| e.kind == PaletteEntryKind::Action)
         );
 
-        let commands: Vec<&PaletteCommand> =
-            ranked[..builtin_count].iter().map(|e| &e.command).collect();
+        let commands: Vec<&PaletteCommand> = action_slice.iter().map(|e| &e.command).collect();
         assert!(commands.contains(&&PaletteCommand::NewSession));
         assert!(commands.contains(&&PaletteCommand::ToggleTheme));
         assert!(commands.contains(&&PaletteCommand::OpenHome));
@@ -1734,21 +2268,242 @@ mod tests {
         assert!(commands.contains(&&PaletteCommand::ToggleFiles));
         assert!(commands.contains(&&PaletteCommand::ToggleDevices));
 
-        // Active NeedsYou session follows built-in actions while idle sessions are omitted from empty query.
-        assert!(ranked[builtin_count..].iter().any(|e| {
-            e.command
-                == PaletteCommand::SelectSession {
-                    machine_id: "m-local".into(),
-                    session_id: "s-1".into(),
-                }
-        }));
-        assert!(!ranked.iter().any(|e| {
-            e.command
-                == PaletteCommand::SelectSession {
-                    machine_id: "m-gpu".into(),
-                    session_id: "s-2".into(),
-                }
-        }));
+        // Verify built-in shortcut hints match real WorkspaceShortcut bindings.
+        let find_shortcut = |cmd: PaletteCommand| -> Option<&'static str> {
+            builtins
+                .iter()
+                .find(|entry| entry.command == cmd)
+                .and_then(|entry| entry.shortcut)
+        };
+        assert_eq!(find_shortcut(PaletteCommand::NewSession), Some("Cmd+N"));
+        assert_eq!(find_shortcut(PaletteCommand::OpenSettings), Some("Cmd+,"));
+        assert_eq!(find_shortcut(PaletteCommand::ToggleFiles), Some("Cmd+2"));
+        assert_eq!(find_shortcut(PaletteCommand::ToggleChanges), Some("Cmd+3"));
+        assert_eq!(find_shortcut(PaletteCommand::ToggleTerminal), Some("Cmd+J"));
+        assert_eq!(find_shortcut(PaletteCommand::OpenHome), None);
+        assert_eq!(find_shortcut(PaletteCommand::OpenProjects), None);
+    }
+
+    #[test]
+    fn empty_query_with_50_active_sessions_and_10_projects_shows_projects_immediately() {
+        let projects: Vec<ProjectSummary> = (0..10)
+            .map(|idx| ProjectSummary {
+                id: format!("p-{idx}"),
+                name: format!("acme/repo-{:02}", 9 - idx),
+                local_path: Some(PathBuf::from(format!("/srv/work/repo-{idx}"))),
+                group: None,
+                active_count: 2,
+                needs_you_count: usize::from(idx == 3),
+                pinned: idx == 7,
+                color_index: (idx % 8) as u8,
+                machine_count: 1,
+            })
+            .collect();
+
+        let active_sessions: Vec<SessionRow> = (0..50)
+            .map(|idx| SessionRow {
+                id: format!("s-{idx}"),
+                machine_id: "m-local".into(),
+                machine_name: "build-box".into(),
+                project_id: Some(format!("p-{}", idx % 10)),
+                project_name: Some(format!("acme/repo-{:02}", idx % 10)),
+                parent_id: None,
+                title: format!("Active coding session {idx}"),
+                agent: "claude".into(),
+                model: None,
+                status: if idx % 5 == 0 {
+                    RowStatus::NeedsYou
+                } else {
+                    RowStatus::Working
+                },
+                doing: Some("Running checks".into()),
+                updated_label: "1m".into(),
+                updated_ms: 5_000 - i64::from(idx),
+                changed_files: 1,
+                cwd: None,
+                branch: None,
+                last_message_preview: None,
+                last_command: None,
+                is_running: true,
+            })
+            .collect();
+
+        let (visible, total) =
+            rank_palette_catalog("", &projects, &active_sessions, PALETTE_VISIBLE_CAP);
+        assert_eq!(visible.len(), PALETTE_VISIBLE_CAP);
+        assert_eq!(
+            total,
+            projects.len() + active_sessions.len() + builtin_palette_entries().len()
+        );
+
+        // Projects appear immediately in the first 15 rows (and in the top 10 above the fold),
+        // with pinned project first, alongside both Sessions and Actions in the 30-row cap.
+        let first_15 = &visible[..15];
+        let project_rows_in_first_15 = first_15
+            .iter()
+            .filter(|entry| entry.kind == PaletteEntryKind::Project)
+            .count();
+        assert!(
+            project_rows_in_first_15 >= 8,
+            "expected projects immediately in first 15 rows, got {project_rows_in_first_15}"
+        );
+        assert_eq!(
+            visible[0].command,
+            PaletteCommand::SelectProject {
+                project_id: "p-7".into(),
+            }
+        );
+
+        let first_10 = &visible[..10];
+        assert!(first_10.iter().any(|e| e.kind == PaletteEntryKind::Project));
+        assert!(first_10.iter().any(|e| e.kind == PaletteEntryKind::Session));
+        assert!(visible.iter().any(|e| e.kind == PaletteEntryKind::Action));
+    }
+
+    #[test]
+    fn searching_project_name_with_50_sessions_puts_project_row_at_top() {
+        let mut projects = sample_projects();
+        projects.push(ProjectSummary {
+            id: "p-beep".into(),
+            name: "flashmind-labs/beep".into(),
+            local_path: Some(PathBuf::from("/srv/work/beep")),
+            group: Some("Core".into()),
+            active_count: 10,
+            needs_you_count: 0,
+            pinned: false,
+            color_index: 2,
+            machine_count: 2,
+        });
+
+        let sessions: Vec<SessionRow> = (0..50)
+            .map(|idx| SessionRow {
+                id: format!("s-beep-{idx}"),
+                machine_id: "m-local".into(),
+                machine_name: "build-box".into(),
+                project_id: Some("p-beep".into()),
+                project_name: Some("flashmind-labs/beep".into()),
+                parent_id: None,
+                title: format!("Fix beep command palette issue {idx}"),
+                agent: "claude".into(),
+                model: None,
+                status: if idx < 15 {
+                    RowStatus::NeedsYou
+                } else {
+                    RowStatus::Working
+                },
+                doing: Some("Working".into()),
+                updated_label: "1m".into(),
+                updated_ms: 10_000 - i64::from(idx),
+                changed_files: 3,
+                cwd: None,
+                branch: Some("fix/beep-palette".into()),
+                last_message_preview: None,
+                last_command: None,
+                is_running: true,
+            })
+            .collect();
+
+        let (hits, _total) =
+            rank_palette_catalog("beep", &projects, &sessions, PALETTE_VISIBLE_CAP);
+        assert!(!hits.is_empty());
+
+        // `flashmind-labs/beep` Project row outranks all 50 matching sessions in that project.
+        assert_eq!(hits[0].kind, PaletteEntryKind::Project);
+        assert_eq!(
+            hits[0].command,
+            PaletteCommand::SelectProject {
+                project_id: "p-beep".into(),
+            }
+        );
+        assert!(hits.iter().any(|e| e.kind == PaletteEntryKind::Session));
+    }
+
+    #[test]
+    fn right_arrow_drills_into_project_sessions_and_left_arrow_exits_drilldown() {
+        let projects = sample_projects();
+        let mut sessions = sample_sessions();
+        sessions.push(SessionRow {
+            id: "s-3".into(),
+            machine_id: "m-local".into(),
+            machine_name: "build-box".into(),
+            project_id: Some("p-widget".into()),
+            project_name: Some("acme/widget".into()),
+            parent_id: None,
+            title: "Optimize widget virtual list".into(),
+            agent: "codex".into(),
+            model: None,
+            status: RowStatus::Working,
+            doing: Some("Profiling".into()),
+            updated_label: "3m".into(),
+            updated_ms: 90,
+            changed_files: 1,
+            cwd: None,
+            branch: None,
+            last_message_preview: None,
+            last_command: None,
+            is_running: true,
+        });
+
+        let mut nav = PaletteDrilldownNavigator::new("", &projects, &sessions);
+        assert_eq!(nav.project_drilldown(), None);
+        assert_eq!(nav.header_chip(&projects, &sessions), None);
+
+        // Select the second project (`p-docs`) or first project (`p-widget`).
+        assert_eq!(
+            nav.entries()[0].command,
+            PaletteCommand::SelectProject {
+                project_id: "p-widget".into(),
+            }
+        );
+
+        // `Right` drills into `p-widget` and shows ONLY `p-widget` sessions (`s-1`, `s-3`), excluding `p-docs` (`s-2`).
+        assert!(nav.press_right(&projects, &sessions));
+        assert_eq!(nav.project_drilldown(), Some("p-widget"));
+        assert_eq!(
+            nav.header_chip(&projects, &sessions).as_deref(),
+            Some("Sessions · acme/widget")
+        );
+        assert_eq!(nav.entries().len(), 2);
+        assert!(
+            nav.entries()
+                .iter()
+                .all(|e| e.kind == PaletteEntryKind::Session)
+        );
+        assert_eq!(
+            nav.entries()[0].command,
+            PaletteCommand::SelectSession {
+                machine_id: "m-local".into(),
+                session_id: "s-1".into(),
+            }
+        );
+        assert_eq!(
+            nav.entries()[1].command,
+            PaletteCommand::SelectSession {
+                machine_id: "m-local".into(),
+                session_id: "s-3".into(),
+            }
+        );
+
+        // `Left` exits drilldown back to full search results with `p-widget` still selected.
+        assert!(nav.press_left(&projects, &sessions));
+        assert_eq!(nav.project_drilldown(), None);
+        assert_eq!(nav.header_chip(&projects, &sessions), None);
+        assert!(
+            nav.entries()
+                .iter()
+                .any(|e| e.kind == PaletteEntryKind::Project)
+        );
+        assert!(
+            nav.entries()
+                .iter()
+                .any(|e| e.kind == PaletteEntryKind::Action)
+        );
+        assert_eq!(
+            nav.entries()[nav.selected_index()].command,
+            PaletteCommand::SelectProject {
+                project_id: "p-widget".into(),
+            }
+        );
     }
 
     #[test]

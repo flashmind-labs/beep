@@ -10,10 +10,10 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred,
-    div, px, rgb,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    deferred, div, px, rgb,
 };
 
 use crate::icons::{self, HarnessKind, classify_harness};
@@ -358,6 +358,21 @@ impl Composer {
         cx.notify();
     }
 
+    /// Toggles the Linear-dark model picker dropdown above the composer (`⇧⌘M`).
+    pub fn toggle_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_menu(ComposerMenu::Model, window, cx);
+    }
+
+    /// Focuses the composer's prompt text input.
+    pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// Returns `true` when the composer's prompt text input currently holds window focus.
+    pub fn is_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     /// Closes any open composer dropdown popover, returning `true` when one was open.
     pub fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
         if self.picker.close_menu() {
@@ -524,12 +539,62 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.picker.handle_keystroke(&event.keystroke) {
+        let ks = &event.keystroke;
+        if self.picker.handle_keystroke(ks) {
             self.input.update(cx, |state, cx| state.focus(window, cx));
             window.prevent_default();
             cx.stop_propagation();
             cx.notify();
+            return;
         }
+
+        if self.picker.open_menu == Some(ComposerMenu::Model)
+            && !ks.modifiers.platform
+            && !ks.modifiers.control
+            && !ks.modifiers.alt
+            && !ks.modifiers.shift
+        {
+            let key = ks.key.as_str();
+            if key.eq_ignore_ascii_case("down") || key.eq_ignore_ascii_case("arrowdown") {
+                self.step_open_model_selection(1, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            } else if key.eq_ignore_ascii_case("up") || key.eq_ignore_ascii_case("arrowup") {
+                self.step_open_model_selection(-1, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            } else if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
+                self.picker.close_menu();
+                self.input.update(cx, |state, cx| state.focus(window, cx));
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }
+    }
+
+    fn step_open_model_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let all_models = self.controller.models();
+        if all_models.is_empty() {
+            return;
+        }
+        let visible = self.visible_model_choices(&all_models);
+        if visible.is_empty() {
+            return;
+        }
+        let active_idx = self.active_model_catalog_index(&all_models, &visible);
+        let cur_pos = active_idx
+            .and_then(|idx| visible.iter().position(|(c_idx, _)| *c_idx == idx))
+            .unwrap_or(0);
+        let len = visible.len() as isize;
+        let next_pos = (cur_pos as isize + delta).rem_euclid(len) as usize;
+        self.picker.selected_model_idx = visible[next_pos].0;
+        self.picker.user_cycled_model = true;
+        if self.prewarmed {
+            self.controller.cancel_prewarm();
+            self.prewarmed = false;
+        }
+        cx.notify();
     }
 
     fn existing_session_agent_and_model(&self) -> Option<(String, Option<String>, bool)> {

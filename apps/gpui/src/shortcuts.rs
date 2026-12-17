@@ -467,18 +467,30 @@ pub enum WorkspaceShortcut {
     PrevProjectSession,
     ToggleNotifications,
     FocusChat,
-    ToggleFiles,
-    ToggleDiff,
-    ToggleArtifacts,
-    ToggleAgents,
+    SelectDockTab(usize),
     ToggleTerminal,
     OpenInExternal,
+    ZoomPane,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    FindInView,
+    FindNext,
+    FindPrev,
+    CloseSession,
+    OpenModelPicker,
     ApprovePending,
     DenyPending,
     StopTurn,
     ScrollChatTop,
     ScrollChatBottom,
-    ToggleToolDetails,
+    ToggleThoughts,
+    ToggleCommands,
+    ToggleLastCommand,
+    ReviewNextFile,
+    ReviewPrevFile,
+    ReviewFoldFile,
+    FilterFiles,
     Escape,
 }
 
@@ -488,26 +500,27 @@ pub struct ShortcutContext {
     pub overlay_open: bool,
     pub has_pending_question: bool,
     pub on_session: bool,
+    pub input_focused: bool,
+    pub on_diff: bool,
+    pub on_files: bool,
+    pub on_terminals: bool,
+    pub find_open: bool,
 }
 
 /// Resolves a GPUI [`Keystroke`] against [`ShortcutContext`] into a [`WorkspaceShortcut`].
 ///
 /// Accepts `platform` (`Cmd` on macOS) or `control` (`Ctrl` on Linux/Windows) for
-/// primary app shortcuts while keeping `Alt+Tab`, `Ctrl+Tab`, and `Ctrl+\`` distinct
-/// and leaving unmodified typing keys untouched.
+/// primary app shortcuts while keeping `Alt+Tab`, `Ctrl+Tab`, `Ctrl+\``, and `Shift+Esc`
+/// distinct and gating unmodified navigation/review keys on `!ctx.input_focused`.
 pub fn resolve_workspace_shortcut(
     ks: &Keystroke,
     ctx: ShortcutContext,
 ) -> Option<WorkspaceShortcut> {
     let m = ks.modifiers;
     let key = ks.key.as_str();
+    let unmodified = !m.platform && !m.control && !m.alt && !m.shift;
 
-    if !m.platform
-        && !m.control
-        && !m.alt
-        && !m.shift
-        && (key.eq_ignore_ascii_case("escape") || key.eq_ignore_ascii_case("esc"))
-    {
+    if unmodified && (key.eq_ignore_ascii_case("escape") || key.eq_ignore_ascii_case("esc")) {
         return Some(WorkspaceShortcut::Escape);
     }
 
@@ -526,6 +539,15 @@ pub fn resolve_workspace_shortcut(
             }
         }
         return None;
+    }
+
+    if m.shift
+        && !m.platform
+        && !m.control
+        && !m.alt
+        && (key.eq_ignore_ascii_case("escape") || key.eq_ignore_ascii_case("esc"))
+    {
+        return Some(WorkspaceShortcut::ZoomPane);
     }
 
     if m.alt && !m.platform && !m.control && key.eq_ignore_ascii_case("tab") {
@@ -553,10 +575,74 @@ pub fn resolve_workspace_shortcut(
         return Some(WorkspaceShortcut::NewTerminal);
     }
 
-    if !cmd_or_ctrl || m.alt || m.shift {
+    if unmodified && !ctx.input_focused && !ctx.on_terminals {
+        if ctx.on_session {
+            if key.eq_ignore_ascii_case("home") {
+                return Some(WorkspaceShortcut::ScrollChatTop);
+            }
+            if key.eq_ignore_ascii_case("end") {
+                return Some(WorkspaceShortcut::ScrollChatBottom);
+            }
+        }
+        if ctx.on_diff {
+            if key.eq_ignore_ascii_case("j") {
+                return Some(WorkspaceShortcut::ReviewNextFile);
+            }
+            if key.eq_ignore_ascii_case("k") {
+                return Some(WorkspaceShortcut::ReviewPrevFile);
+            }
+            if key.eq_ignore_ascii_case("x") {
+                return Some(WorkspaceShortcut::ReviewFoldFile);
+            }
+        }
+        if (ctx.on_files || ctx.on_diff) && (key == "/" || key.eq_ignore_ascii_case("slash")) {
+            return Some(WorkspaceShortcut::FilterFiles);
+        }
         return None;
     }
 
+    if !cmd_or_ctrl || m.alt {
+        return None;
+    }
+
+    if key == "="
+        || key == "+"
+        || key.eq_ignore_ascii_case("equal")
+        || key.eq_ignore_ascii_case("plus")
+    {
+        return Some(WorkspaceShortcut::ZoomIn);
+    }
+
+    if m.shift {
+        if ctx.find_open && key.eq_ignore_ascii_case("g") {
+            return Some(WorkspaceShortcut::FindPrev);
+        }
+        if key.eq_ignore_ascii_case("m") {
+            return Some(WorkspaceShortcut::OpenModelPicker);
+        }
+        if ctx.on_session {
+            if key.eq_ignore_ascii_case("w") {
+                return Some(WorkspaceShortcut::CloseSession);
+            }
+            if key.eq_ignore_ascii_case("y") {
+                return Some(WorkspaceShortcut::ToggleLastCommand);
+            }
+        }
+        return None;
+    }
+
+    if key == "-" || key.eq_ignore_ascii_case("minus") {
+        return Some(WorkspaceShortcut::ZoomOut);
+    }
+    if key == "0" {
+        return Some(WorkspaceShortcut::ZoomReset);
+    }
+    if key.eq_ignore_ascii_case("f") {
+        return Some(WorkspaceShortcut::FindInView);
+    }
+    if ctx.find_open && key.eq_ignore_ascii_case("g") {
+        return Some(WorkspaceShortcut::FindNext);
+    }
     if key.eq_ignore_ascii_case("k") {
         return Some(WorkspaceShortcut::TogglePalette);
     }
@@ -570,7 +656,11 @@ pub fn resolve_workspace_shortcut(
         return Some(WorkspaceShortcut::ToggleSidebar);
     }
     if key.eq_ignore_ascii_case("n") {
-        return Some(WorkspaceShortcut::NewSession);
+        return Some(if ctx.on_terminals {
+            WorkspaceShortcut::NewTerminal
+        } else {
+            WorkspaceShortcut::NewSession
+        });
     }
     if key.eq_ignore_ascii_case("t") {
         return Some(WorkspaceShortcut::NewTerminal);
@@ -587,17 +677,18 @@ pub fn resolve_workspace_shortcut(
     if key == "1" {
         return Some(WorkspaceShortcut::FocusChat);
     }
-    if key == "2" {
-        return Some(WorkspaceShortcut::ToggleFiles);
-    }
-    if key == "3" {
-        return Some(WorkspaceShortcut::ToggleDiff);
-    }
-    if key == "4" {
-        return Some(WorkspaceShortcut::ToggleArtifacts);
-    }
-    if key == "5" {
-        return Some(WorkspaceShortcut::ToggleAgents);
+    if let Some(slot) = match key {
+        "2" => Some(0),
+        "3" => Some(1),
+        "4" => Some(2),
+        "5" => Some(3),
+        "6" => Some(4),
+        "7" => Some(5),
+        "8" => Some(6),
+        "9" => Some(7),
+        _ => None,
+    } {
+        return Some(WorkspaceShortcut::SelectDockTab(slot));
     }
     if key.eq_ignore_ascii_case("j") {
         return Some(WorkspaceShortcut::ToggleTerminal);
@@ -625,8 +716,11 @@ pub fn resolve_workspace_shortcut(
         if key.eq_ignore_ascii_case("down") || key.eq_ignore_ascii_case("arrowdown") {
             return Some(WorkspaceShortcut::ScrollChatBottom);
         }
-        if key.eq_ignore_ascii_case("u") || key.eq_ignore_ascii_case("y") {
-            return Some(WorkspaceShortcut::ToggleToolDetails);
+        if key.eq_ignore_ascii_case("u") {
+            return Some(WorkspaceShortcut::ToggleThoughts);
+        }
+        if key.eq_ignore_ascii_case("y") {
+            return Some(WorkspaceShortcut::ToggleCommands);
         }
     }
 
@@ -1612,22 +1706,21 @@ mod tests {
                 resolve_workspace_shortcut(&make("1"), ctx),
                 Some(WorkspaceShortcut::FocusChat)
             );
-            assert_eq!(
-                resolve_workspace_shortcut(&make("2"), ctx),
-                Some(WorkspaceShortcut::ToggleFiles)
-            );
-            assert_eq!(
-                resolve_workspace_shortcut(&make("3"), ctx),
-                Some(WorkspaceShortcut::ToggleDiff)
-            );
-            assert_eq!(
-                resolve_workspace_shortcut(&make("4"), ctx),
-                Some(WorkspaceShortcut::ToggleArtifacts)
-            );
-            assert_eq!(
-                resolve_workspace_shortcut(&make("5"), ctx),
-                Some(WorkspaceShortcut::ToggleAgents)
-            );
+            for (digit, slot) in [
+                ("2", 0),
+                ("3", 1),
+                ("4", 2),
+                ("5", 3),
+                ("6", 4),
+                ("7", 5),
+                ("8", 6),
+                ("9", 7),
+            ] {
+                assert_eq!(
+                    resolve_workspace_shortcut(&make(digit), ctx),
+                    Some(WorkspaceShortcut::SelectDockTab(slot))
+                );
+            }
             assert_eq!(
                 resolve_workspace_shortcut(&make("j"), ctx),
                 Some(WorkspaceShortcut::ToggleTerminal)
@@ -1635,6 +1728,38 @@ mod tests {
             assert_eq!(
                 resolve_workspace_shortcut(&make("o"), ctx),
                 Some(WorkspaceShortcut::OpenInExternal)
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&make("f"), ctx),
+                Some(WorkspaceShortcut::FindInView)
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&make("="), ctx),
+                Some(WorkspaceShortcut::ZoomIn)
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&make("+"), ctx),
+                Some(WorkspaceShortcut::ZoomIn)
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&make("equal"), ctx),
+                Some(WorkspaceShortcut::ZoomIn)
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&make("plus"), ctx),
+                Some(WorkspaceShortcut::ZoomIn)
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&make("-"), ctx),
+                Some(WorkspaceShortcut::ZoomOut)
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&make("minus"), ctx),
+                Some(WorkspaceShortcut::ZoomOut)
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&make("0"), ctx),
+                Some(WorkspaceShortcut::ZoomReset)
             );
         }
     }
@@ -1704,25 +1829,21 @@ mod tests {
 
     #[test]
     fn resolves_session_pending_and_overlay_contexts_cleanly() {
-        let idle_ctx = ShortcutContext {
-            overlay_open: false,
-            has_pending_question: false,
-            on_session: false,
-        };
+        let idle_ctx = ShortcutContext::default();
         let session_ctx = ShortcutContext {
-            overlay_open: false,
-            has_pending_question: false,
             on_session: true,
+            ..ShortcutContext::default()
         };
         let pending_ctx = ShortcutContext {
-            overlay_open: false,
             has_pending_question: true,
             on_session: true,
+            ..ShortcutContext::default()
         };
         let overlay_ctx = ShortcutContext {
             overlay_open: true,
             has_pending_question: true,
             on_session: true,
+            ..ShortcutContext::default()
         };
 
         // Pending approval bindings activate only when a question is pending.
@@ -1761,11 +1882,11 @@ mod tests {
             );
             assert_eq!(
                 resolve_workspace_shortcut(&make("u"), session_ctx),
-                Some(WorkspaceShortcut::ToggleToolDetails)
+                Some(WorkspaceShortcut::ToggleThoughts)
             );
             assert_eq!(
                 resolve_workspace_shortcut(&make("y"), session_ctx),
-                Some(WorkspaceShortcut::ToggleToolDetails)
+                Some(WorkspaceShortcut::ToggleCommands)
             );
         }
 
@@ -1792,11 +1913,227 @@ mod tests {
     }
 
     #[test]
+    fn resolves_zoom_find_shifted_session_home_end_and_review_shortcuts() {
+        let cmd_shift = |key: &str| {
+            ks_with(
+                key,
+                Modifiers {
+                    platform: true,
+                    shift: true,
+                    ..Modifiers::none()
+                },
+            )
+        };
+        let ctrl_shift = |key: &str| {
+            ks_with(
+                key,
+                Modifiers {
+                    control: true,
+                    shift: true,
+                    ..Modifiers::none()
+                },
+            )
+        };
+        let shift_only = |key: &str| {
+            ks_with(
+                key,
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::none()
+                },
+            )
+        };
+
+        // Shift+Esc resolves ZoomPane even when input_focused or on_terminals is true,
+        // and yields to an open modal overlay.
+        for key in ["escape", "esc"] {
+            assert_eq!(
+                resolve_workspace_shortcut(
+                    &shift_only(key),
+                    ShortcutContext {
+                        input_focused: true,
+                        on_session: true,
+                        ..ShortcutContext::default()
+                    }
+                ),
+                Some(WorkspaceShortcut::ZoomPane)
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(
+                    &shift_only(key),
+                    ShortcutContext {
+                        on_terminals: true,
+                        input_focused: true,
+                        ..ShortcutContext::default()
+                    }
+                ),
+                Some(WorkspaceShortcut::ZoomPane)
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(
+                    &shift_only(key),
+                    ShortcutContext {
+                        overlay_open: true,
+                        ..ShortcutContext::default()
+                    }
+                ),
+                None
+            );
+        }
+
+        // Shifted ZoomIn (`⇧⌘+` and `⇧⌘=`) resolves ZoomIn, while shifted `-` and `0` do not zoom.
+        let base_ctx = ShortcutContext::default();
+        for make_shift in [cmd_shift, ctrl_shift] {
+            for plus_key in ["=", "+", "equal", "plus"] {
+                assert_eq!(
+                    resolve_workspace_shortcut(&make_shift(plus_key), base_ctx),
+                    Some(WorkspaceShortcut::ZoomIn)
+                );
+            }
+            assert_eq!(resolve_workspace_shortcut(&make_shift("-"), base_ctx), None);
+            assert_eq!(resolve_workspace_shortcut(&make_shift("0"), base_ctx), None);
+            assert_eq!(resolve_workspace_shortcut(&make_shift("f"), base_ctx), None);
+
+            // ⇧⌘M opens model picker everywhere (start form and session).
+            assert_eq!(
+                resolve_workspace_shortcut(&make_shift("m"), base_ctx),
+                Some(WorkspaceShortcut::OpenModelPicker)
+            );
+        }
+
+        // FindNext (`⌘G`) and FindPrev (`⇧⌘G`) require `find_open`.
+        let find_ctx = ShortcutContext {
+            find_open: true,
+            ..ShortcutContext::default()
+        };
+        assert_eq!(resolve_workspace_shortcut(&ks_cmd("g"), base_ctx), None);
+        assert_eq!(resolve_workspace_shortcut(&cmd_shift("g"), base_ctx), None);
+        assert_eq!(
+            resolve_workspace_shortcut(&ks_cmd("g"), find_ctx),
+            Some(WorkspaceShortcut::FindNext)
+        );
+        assert_eq!(
+            resolve_workspace_shortcut(&ks_ctrl("g"), find_ctx),
+            Some(WorkspaceShortcut::FindNext)
+        );
+        assert_eq!(
+            resolve_workspace_shortcut(&cmd_shift("g"), find_ctx),
+            Some(WorkspaceShortcut::FindPrev)
+        );
+        assert_eq!(
+            resolve_workspace_shortcut(&ctrl_shift("g"), find_ctx),
+            Some(WorkspaceShortcut::FindPrev)
+        );
+
+        // CloseSession (`⇧⌘W`) and ToggleLastCommand (`⇧⌘Y`) require `on_session`.
+        let session_ctx = ShortcutContext {
+            on_session: true,
+            ..ShortcutContext::default()
+        };
+        assert_eq!(resolve_workspace_shortcut(&cmd_shift("w"), base_ctx), None);
+        assert_eq!(resolve_workspace_shortcut(&cmd_shift("y"), base_ctx), None);
+        for make_shift in [cmd_shift, ctrl_shift] {
+            assert_eq!(
+                resolve_workspace_shortcut(&make_shift("w"), session_ctx),
+                Some(WorkspaceShortcut::CloseSession)
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&make_shift("y"), session_ctx),
+                Some(WorkspaceShortcut::ToggleLastCommand)
+            );
+        }
+
+        // Unmodified Home / End scroll chat only when on_session and !input_focused.
+        assert_eq!(
+            resolve_workspace_shortcut(&ks_plain("home"), session_ctx),
+            Some(WorkspaceShortcut::ScrollChatTop)
+        );
+        assert_eq!(
+            resolve_workspace_shortcut(&ks_plain("end"), session_ctx),
+            Some(WorkspaceShortcut::ScrollChatBottom)
+        );
+        let session_input_ctx = ShortcutContext {
+            on_session: true,
+            input_focused: true,
+            ..ShortcutContext::default()
+        };
+        assert_eq!(
+            resolve_workspace_shortcut(&ks_plain("home"), session_input_ctx),
+            None
+        );
+        assert_eq!(
+            resolve_workspace_shortcut(&ks_plain("end"), session_input_ctx),
+            None
+        );
+        assert_eq!(
+            resolve_workspace_shortcut(&shift_only("home"), session_ctx),
+            None
+        );
+
+        // Review shortcuts (`j`, `k`, `x`, `/`) resolve on diff/files only when `!input_focused`.
+        let diff_ctx = ShortcutContext {
+            on_diff: true,
+            ..ShortcutContext::default()
+        };
+        assert_eq!(
+            resolve_workspace_shortcut(&ks_plain("j"), diff_ctx),
+            Some(WorkspaceShortcut::ReviewNextFile)
+        );
+        assert_eq!(
+            resolve_workspace_shortcut(&ks_plain("k"), diff_ctx),
+            Some(WorkspaceShortcut::ReviewPrevFile)
+        );
+        assert_eq!(
+            resolve_workspace_shortcut(&ks_plain("x"), diff_ctx),
+            Some(WorkspaceShortcut::ReviewFoldFile)
+        );
+        assert_eq!(
+            resolve_workspace_shortcut(&ks_plain("/"), diff_ctx),
+            Some(WorkspaceShortcut::FilterFiles)
+        );
+
+        let files_ctx = ShortcutContext {
+            on_files: true,
+            ..ShortcutContext::default()
+        };
+        assert_eq!(
+            resolve_workspace_shortcut(&ks_plain("/"), files_ctx),
+            Some(WorkspaceShortcut::FilterFiles)
+        );
+        assert_eq!(resolve_workspace_shortcut(&ks_plain("j"), files_ctx), None);
+
+        let diff_input_ctx = ShortcutContext {
+            on_diff: true,
+            on_files: true,
+            input_focused: true,
+            ..ShortcutContext::default()
+        };
+        for key in ["j", "k", "x", "/"] {
+            assert_eq!(
+                resolve_workspace_shortcut(&ks_plain(key), diff_input_ctx),
+                None,
+                "review key {key:?} must not fire while input_focused is true"
+            );
+        }
+
+        // On Terminals screen, ⌘N spawns a new terminal like the current one.
+        let terminals_ctx = ShortcutContext {
+            on_terminals: true,
+            ..ShortcutContext::default()
+        };
+        assert_eq!(
+            resolve_workspace_shortcut(&ks_cmd("n"), terminals_ctx),
+            Some(WorkspaceShortcut::NewTerminal)
+        );
+    }
+
+    #[test]
     fn never_swallows_plain_typing_keys_or_conflicting_modifiers() {
         let active_ctx = ShortcutContext {
             overlay_open: false,
             has_pending_question: true,
             on_session: true,
+            ..ShortcutContext::default()
         };
 
         for key in [

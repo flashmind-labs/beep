@@ -12,7 +12,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, EventEmitter, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
+    IntoElement, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString, Size,
     StatefulInteractiveElement as _, Styled as _, Window, div, point, px, rgb, size,
 };
 
@@ -48,6 +48,9 @@ const EXTRA_DIGIT_WIDTH_PX: f32 = 7.5;
 
 /// Width of the `+` / `-` / ` ` diff sign column (`18px`).
 const SIGN_COLUMN_WIDTH_PX: f32 = 18.0;
+
+/// Width of the subtle left accent indicator on a keyboard-focused file header (`2px`).
+const FOCUSED_FILE_BORDER_WIDTH_PX: f32 = 2.0;
 
 /// Tab stop width matching `diff.css` (`tab-size: 4`).
 const TAB_STOP_SPACES: usize = 4;
@@ -276,6 +279,13 @@ pub fn flatten_diff_rows(
     (rows, Rc::new(sizes))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FocusedFoldOutcome {
+    Toggled,
+    LoadFile(String),
+    Noop,
+}
+
 /// Virtualized Changes diff viewer entity rendering only visible rows via `v_virtual_list`.
 pub struct DiffPane {
     has_synced: bool,
@@ -287,6 +297,7 @@ pub struct DiffPane {
     summary: DiffSummary,
     file_metas: Vec<CachedFileMeta>,
     folded_files: HashSet<String>,
+    focused_file_idx: Option<usize>,
     rows: Vec<DiffRow>,
     item_sizes: Rc<Vec<Size<Pixels>>>,
     scroll_handle: VirtualListScrollHandle,
@@ -318,6 +329,7 @@ impl DiffPane {
             summary: DiffSummary::default(),
             file_metas: Vec::new(),
             folded_files: HashSet::new(),
+            focused_file_idx: None,
             rows: Vec::new(),
             item_sizes: Rc::new(Vec::new()),
             scroll_handle: VirtualListScrollHandle::new(),
@@ -383,6 +395,46 @@ impl DiffPane {
         cx.notify();
     }
 
+    /// Currently keyboard-focused file index (`j`/`k` review navigation), if any.
+    pub fn focused_file_index(&self) -> Option<usize> {
+        self.focused_file_idx
+    }
+
+    /// Advances `focused_file_idx` (starting at `0`, clamping at `files.len() - 1`),
+    /// scrolls its `DiffRow::FileHeader` to the top of the viewport, and notifies GPUI.
+    pub fn focus_next_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(row_idx) = self.apply_focus_next_file() {
+            self.scroll_handle
+                .scroll_to_item(row_idx, ScrollStrategy::Top);
+            cx.notify();
+        }
+    }
+
+    /// Steps `focused_file_idx` backward (starting at `0`, clamping at `0`),
+    /// scrolls its `DiffRow::FileHeader` to the top of the viewport, and notifies GPUI.
+    pub fn focus_prev_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(row_idx) = self.apply_focus_prev_file() {
+            self.scroll_handle
+                .scroll_to_item(row_idx, ScrollStrategy::Top);
+            cx.notify();
+        }
+    }
+
+    /// Folds or unfolds `focused_file_idx.unwrap_or(0)` (or emits [`DiffPaneEvent::LoadFile`]
+    /// when the focused file is a loadable `left_out` file).
+    pub fn toggle_focused_file_fold(&mut self, cx: &mut Context<Self>) {
+        match self.apply_toggle_focused_file_fold() {
+            FocusedFoldOutcome::Toggled => {
+                cx.notify();
+            }
+            FocusedFoldOutcome::LoadFile(path) => {
+                cx.emit(DiffPaneEvent::LoadFile(path));
+                cx.notify();
+            }
+            FocusedFoldOutcome::Noop => {}
+        }
+    }
+
     fn apply_sync(
         &mut self,
         diff: Option<Arc<WorktreeDiff>>,
@@ -423,6 +475,7 @@ impl DiffPane {
 
         if diff_changed {
             self.diff = diff;
+            self.focused_file_idx = None;
             if let Some(worktree) = self.diff.as_deref() {
                 if !self.folded_files.is_empty() && !worktree.files.is_empty() {
                     self.folded_files
@@ -453,6 +506,70 @@ impl DiffPane {
             self.folded_files.insert(path.to_owned());
         }
         self.rebuild_rows();
+    }
+
+    fn file_header_row_index(&self, target_file_idx: usize) -> Option<usize> {
+        self.rows.iter().position(
+            |row| matches!(row, DiffRow::FileHeader { file_idx } if *file_idx == target_file_idx),
+        )
+    }
+
+    fn apply_focus_next_file(&mut self) -> Option<usize> {
+        let file_count = self.diff.as_deref().map_or(0, |d| d.files.len());
+        if file_count == 0 {
+            self.focused_file_idx = None;
+            return None;
+        }
+        let next_idx = match self.focused_file_idx {
+            Some(cur) => (cur + 1).min(file_count - 1),
+            None => 0,
+        };
+        self.focused_file_idx = Some(next_idx);
+        self.file_header_row_index(next_idx)
+    }
+
+    fn apply_focus_prev_file(&mut self) -> Option<usize> {
+        let file_count = self.diff.as_deref().map_or(0, |d| d.files.len());
+        if file_count == 0 {
+            self.focused_file_idx = None;
+            return None;
+        }
+        let prev_idx = match self.focused_file_idx {
+            Some(cur) => cur.saturating_sub(1),
+            None => 0,
+        };
+        self.focused_file_idx = Some(prev_idx);
+        self.file_header_row_index(prev_idx)
+    }
+
+    fn apply_toggle_focused_file_fold(&mut self) -> FocusedFoldOutcome {
+        let target_idx = self.focused_file_idx.unwrap_or(0);
+        let Some((path, loadable_left_out, binary_left_out)) = self
+            .diff
+            .as_deref()
+            .and_then(|d| d.files.get(target_idx))
+            .map(|file| {
+                (
+                    file.path.clone(),
+                    is_loadable_left_out(file),
+                    is_binary_left_out(file),
+                )
+            })
+        else {
+            return FocusedFoldOutcome::Noop;
+        };
+
+        self.focused_file_idx = Some(target_idx);
+
+        if loadable_left_out {
+            self.folded_files.remove(&path);
+            return FocusedFoldOutcome::LoadFile(path);
+        }
+        if binary_left_out {
+            return FocusedFoldOutcome::Toggled;
+        }
+        self.apply_toggle_file_fold(&path);
+        FocusedFoldOutcome::Toggled
     }
 
     fn toggle_fold_by_index(&mut self, file_idx: usize, cx: &mut Context<Self>) {
@@ -704,10 +821,13 @@ impl DiffPane {
             ))
             .child(render_diffstat_bar(file.additions, file.deletions, palette));
 
+        let is_focused = self.focused_file_idx == Some(file_idx);
+
         let mut header = div()
             .id(ElementId::Name(SharedString::from(format!(
                 "diff-file-header-{file_idx}"
             ))))
+            .relative()
             .h(px(FILE_HEADER_HEIGHT_PX))
             .w_full()
             .px(px(10.0))
@@ -721,6 +841,18 @@ impl DiffPane {
             .gap(px(8.0))
             .child(left)
             .child(right);
+
+        if is_focused {
+            header = header.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(FOCUSED_FILE_BORDER_WIDTH_PX))
+                    .bg(palette.accent),
+            );
+        }
 
         if !binary_left_out {
             header = header
@@ -2456,5 +2588,138 @@ diff --git a/src/lib.rs b/src/lib.rs
             pane.item_sizes[first_omitted_spacer + 2].height,
             px(FOLDED_NOTICE_HEIGHT_PX)
         );
+    }
+
+    #[test]
+    fn keyboard_review_j_k_x_steps_files_toggles_folds_and_resets_on_diff_change() {
+        use std::sync::Arc;
+
+        use super::{DiffPane, DiffRow, FocusedFoldOutcome};
+        use beep_app::WorktreeDiff;
+
+        let make_hydrated = |path: &str| DiffFile {
+            path: path.to_owned(),
+            additions: 2,
+            deletions: 1,
+            lines: vec![
+                DiffLine {
+                    kind: DiffLineKind::HunkHeader,
+                    old_line: None,
+                    new_line: None,
+                    text: "@@ -1,1 +1,2 @@".to_owned(),
+                },
+                DiffLine {
+                    kind: DiffLineKind::Removed,
+                    old_line: Some(1),
+                    new_line: None,
+                    text: "old()".to_owned(),
+                },
+                DiffLine {
+                    kind: DiffLineKind::Added,
+                    old_line: None,
+                    new_line: Some(1),
+                    text: "new_one()".to_owned(),
+                },
+                DiffLine {
+                    kind: DiffLineKind::Added,
+                    old_line: None,
+                    new_line: Some(2),
+                    text: "new_two()".to_owned(),
+                },
+            ],
+            left_out_reason: None,
+        };
+
+        let omitted = DiffFile {
+            path: "src/large_omitted.rs".to_owned(),
+            additions: 400,
+            deletions: 20,
+            lines: Vec::new(),
+            left_out_reason: Some("Large file hidden, click to load".to_owned()),
+        };
+
+        let worktree = Arc::new(WorktreeDiff {
+            branch: Some("native-gpui".to_owned()),
+            base: Some("main".to_owned()),
+            files: vec![
+                make_hydrated("src/first.rs"),
+                make_hydrated("src/second.rs"),
+                omitted,
+            ],
+            total_additions: 404,
+            total_deletions: 22,
+        });
+
+        let mut pane = DiffPane::new_idle();
+        assert_eq!(pane.focused_file_index(), None);
+
+        pane.apply_sync(
+            Some(Arc::clone(&worktree)),
+            1,
+            false,
+            DiffScope::Branch,
+            None,
+        );
+        assert_eq!(pane.focused_file_index(), None);
+
+        // First `j` focuses file 0 at row 0 (`DiffRow::FileHeader { file_idx: 0 }`).
+        let row_0 = pane.apply_focus_next_file();
+        assert_eq!(pane.focused_file_index(), Some(0));
+        assert_eq!(row_0, Some(0));
+        assert_eq!(pane.rows()[0], DiffRow::FileHeader { file_idx: 0 });
+
+        // `k` at file 0 clamps cleanly at 0.
+        let clamped_top = pane.apply_focus_prev_file();
+        assert_eq!(pane.focused_file_index(), Some(0));
+        assert_eq!(clamped_top, Some(0));
+
+        // Next `j` steps to file 1 (after file 0's header + 4 lines + 1 spacer = row 6).
+        let row_1 = pane.apply_focus_next_file();
+        assert_eq!(pane.focused_file_index(), Some(1));
+        assert_eq!(row_1, Some(6));
+        assert_eq!(pane.rows()[6], DiffRow::FileHeader { file_idx: 1 });
+
+        // `x` folds focused file 1, shrinking file 1's 4 lines to 1 `FoldedNotice`.
+        assert_eq!(
+            pane.apply_toggle_focused_file_fold(),
+            FocusedFoldOutcome::Toggled
+        );
+        assert!(pane.is_file_folded("src/second.rs"));
+
+        // Next `j` steps to file 2 (now at row 6 + header + folded notice + spacer = row 9) and clamps there.
+        let row_2 = pane.apply_focus_next_file();
+        assert_eq!(pane.focused_file_index(), Some(2));
+        assert_eq!(row_2, Some(9));
+        assert_eq!(pane.rows()[9], DiffRow::FileHeader { file_idx: 2 });
+
+        let clamped_end = pane.apply_focus_next_file();
+        assert_eq!(pane.focused_file_index(), Some(2));
+        assert_eq!(clamped_end, Some(9));
+
+        // `x` on a loadable `left_out` file requests on-demand loading via `LoadFile`.
+        assert_eq!(
+            pane.apply_toggle_focused_file_fold(),
+            FocusedFoldOutcome::LoadFile("src/large_omitted.rs".to_owned())
+        );
+
+        // `k` steps back to file 1, and `x` unfolds it.
+        assert_eq!(pane.apply_focus_prev_file(), Some(6));
+        assert_eq!(pane.focused_file_index(), Some(1));
+        assert_eq!(
+            pane.apply_toggle_focused_file_fold(),
+            FocusedFoldOutcome::Toggled
+        );
+        assert!(!pane.is_file_folded("src/second.rs"));
+
+        // Syncing a new diff revision resets `focused_file_idx` cleanly to `None`.
+        let next_worktree = Arc::new(WorktreeDiff {
+            branch: Some("native-gpui".to_owned()),
+            base: Some("main".to_owned()),
+            files: vec![make_hydrated("src/only.rs")],
+            total_additions: 2,
+            total_deletions: 1,
+        });
+        pane.apply_sync(Some(next_worktree), 2, false, DiffScope::Branch, None);
+        assert_eq!(pane.focused_file_index(), None);
     }
 }

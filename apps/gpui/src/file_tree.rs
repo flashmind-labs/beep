@@ -17,10 +17,10 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::{
-    AnyElement, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    Size, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, point, px, rgb,
-    size,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
+    Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, point, px, rgb, size,
 };
 
 use crate::icons::{self, UiGlyph};
@@ -969,6 +969,20 @@ impl FileTreePane {
         self.selected_path = Some(path.clone());
         cx.emit(FileTreeEvent::OpenFile(path));
         cx.notify();
+    }
+
+    /// Ensures the file filter input exists, focuses it, and schedules a redraw.
+    pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.ensure_search_input(window, cx);
+        input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Returns `true` when the file filter input currently holds window focus.
+    pub fn is_filter_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search_input
+            .as_ref()
+            .is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window))
     }
 
     fn mark_visible_cache_dirty(&mut self) {
