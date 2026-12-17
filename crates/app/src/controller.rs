@@ -50,10 +50,11 @@ use iroh::{EndpointId, protocol::Router};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
+    ops::Deref,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -94,28 +95,30 @@ struct MeshPinRecord {
 
 impl StateValue for MeshPinRecord {}
 
+type PreviewTranscriptMap = HashMap<(String, String), (Vec<ChatEntry>, Vec<TodoItem>)>;
+
 #[derive(Default)]
 struct Snapshot {
     banner: MeshBanner,
-    machines: Vec<MachineSummary>,
-    projects: Vec<ProjectSummary>,
+    machines: Arc<[MachineSummary]>,
+    projects: Arc<[ProjectSummary]>,
     /// `(project_id, machine_id, folder)` places learned from the mesh.
     project_places: Vec<(String, String, String)>,
-    sessions: Vec<SessionRow>,
-    open_session: Option<SessionDetail>,
-    open_diff: Option<WorktreeDiff>,
+    sessions: Arc<[SessionRow]>,
+    open_session: Option<Arc<SessionDetail>>,
+    open_diff: Option<Arc<WorktreeDiff>>,
     diff_scope: DiffScope,
     open_files: Vec<RemoteFileEntry>,
     open_files_root: Option<PathBuf>,
     manual_worktrees: HashMap<(String, String), PathBuf>,
-    models: Vec<ModelChoice>,
-    usage: UsageSnapshot,
+    models: Arc<[ModelChoice]>,
+    usage: Arc<UsageSnapshot>,
     git_notices: Vec<ForgeNotice>,
-    forge_notices: Vec<ForgeNotice>,
+    forge_notices: Arc<[ForgeNotice]>,
     git_kept: Option<GitKept>,
-    terminals: Vec<TerminalSummary>,
-    timeline: Vec<TimelineEntry>,
-    preview_transcripts: HashMap<(String, String), (Vec<ChatEntry>, Vec<TodoItem>)>,
+    terminals: Arc<[TerminalSummary]>,
+    timeline: Arc<[TimelineEntry]>,
+    preview_transcripts: PreviewTranscriptMap,
     pending_questions: HashMap<(String, String), PendingQuestion>,
     devices: Vec<DeviceSummary>,
     last_device_frames: HashMap<String, (u32, u32)>,
@@ -124,19 +127,283 @@ struct Snapshot {
 
 impl Snapshot {
     /// Recomputes merged `forge_notices` (including live `NeedsYou` session approvals) and
-    /// `timeline`, returning whether `forge_notices` changed.
-    fn recompute_derived(&mut self, now_ms: i64) -> bool {
+    /// `timeline`, returning `(notices_changed, timeline_changed)`.
+    fn recompute_derived_raw(&mut self, now_ms: i64) -> (bool, bool) {
         let next_notices = notices::merge_forge_notices(
             &self.git_notices,
             &self.sessions,
             &self.pending_questions,
             &self.projects,
         );
-        let notices_changed = self.forge_notices != next_notices;
-        self.forge_notices = next_notices;
-        self.timeline =
+        let notices_changed = self.forge_notices.as_ref() != next_notices.as_slice();
+        if notices_changed {
+            self.forge_notices = Arc::from(next_notices);
+        }
+        let next_timeline =
             notices::build_timeline(&self.sessions, &self.git_notices, &self.projects, now_ms);
+        let timeline_changed = self.timeline.as_ref() != next_timeline.as_slice();
+        if timeline_changed {
+            self.timeline = Arc::from(next_timeline);
+        }
+        (notices_changed, timeline_changed)
+    }
+}
+
+/// Write guard over [`Snapshot`] that updates `Arc` fields and bumps monotonic revision counters
+/// before releasing the underlying `RwLockWriteGuard`.
+struct SnapshotGuard<'a> {
+    guard: RwLockWriteGuard<'a, Snapshot>,
+    inner: &'a Inner,
+    diff_dirty: bool,
+    session_dirty: bool,
+    snapshot_dirty: bool,
+}
+
+impl Deref for SnapshotGuard<'_> {
+    type Target = Snapshot;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl Drop for SnapshotGuard<'_> {
+    fn drop(&mut self) {
+        if self.diff_dirty {
+            self.inner.diff_rev.fetch_add(1, Ordering::AcqRel);
+        }
+        if self.session_dirty {
+            self.inner.session_rev.fetch_add(1, Ordering::AcqRel);
+        }
+        if self.snapshot_dirty {
+            self.inner.snapshot_rev.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+impl SnapshotGuard<'_> {
+    fn set_open_diff(&mut self, diff: Option<WorktreeDiff>) {
+        match diff {
+            Some(diff) => {
+                self.guard.open_diff = Some(Arc::new(diff));
+                self.diff_dirty = true;
+            }
+            None => {
+                if self.guard.open_diff.take().is_some() {
+                    self.diff_dirty = true;
+                }
+            }
+        }
+    }
+
+    fn set_diff_scope(&mut self, scope: DiffScope) {
+        if self.guard.diff_scope != scope {
+            self.guard.diff_scope = scope;
+            self.diff_dirty = true;
+        }
+    }
+
+    fn set_diff_loading(&mut self, loading: bool) {
+        if self.inner.diff_loading.swap(loading, Ordering::AcqRel) != loading {
+            self.diff_dirty = true;
+        }
+    }
+
+    fn bump_diff_revision(&mut self) {
+        self.diff_dirty = true;
+    }
+
+    fn set_open_session(&mut self, session: Option<SessionDetail>) {
+        match (&self.guard.open_session, session) {
+            (None, None) => {}
+            (_, next) => {
+                self.guard.open_session = next.map(Arc::new);
+                self.session_dirty = true;
+            }
+        }
+    }
+
+    fn update_open_session_if(
+        &mut self,
+        pred: impl FnOnce(&SessionDetail) -> bool,
+        mutate: impl FnOnce(&mut SessionDetail),
+    ) -> bool {
+        let matches = self.guard.open_session.as_deref().is_some_and(pred);
+        if matches && let Some(arc) = self.guard.open_session.as_mut() {
+            mutate(Arc::make_mut(arc));
+            self.session_dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn set_machines(&mut self, next: Vec<MachineSummary>) -> bool {
+        if self.guard.machines.as_ref() == next.as_slice() {
+            false
+        } else {
+            self.guard.machines = Arc::from(next);
+            self.snapshot_dirty = true;
+            true
+        }
+    }
+
+    fn mutate_machines(&mut self, mutate: impl FnOnce(&mut Vec<MachineSummary>) -> bool) -> bool {
+        let mut items = self.guard.machines.to_vec();
+        if mutate(&mut items) {
+            self.guard.machines = Arc::from(items);
+            self.snapshot_dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn set_projects(&mut self, next: Vec<ProjectSummary>) -> bool {
+        if self.guard.projects.as_ref() == next.as_slice() {
+            false
+        } else {
+            self.guard.projects = Arc::from(next);
+            self.snapshot_dirty = true;
+            true
+        }
+    }
+
+    fn mutate_projects(&mut self, mutate: impl FnOnce(&mut Vec<ProjectSummary>) -> bool) -> bool {
+        let mut items = self.guard.projects.to_vec();
+        if mutate(&mut items) {
+            self.guard.projects = Arc::from(items);
+            self.snapshot_dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn set_sessions(&mut self, next: Vec<SessionRow>) -> bool {
+        if self.guard.sessions.as_ref() == next.as_slice() {
+            false
+        } else {
+            self.guard.sessions = Arc::from(next);
+            self.snapshot_dirty = true;
+            true
+        }
+    }
+
+    fn mutate_sessions(&mut self, mutate: impl FnOnce(&mut Vec<SessionRow>) -> bool) -> bool {
+        let mut items = self.guard.sessions.to_vec();
+        if mutate(&mut items) {
+            self.guard.sessions = Arc::from(items);
+            self.snapshot_dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn set_models(&mut self, next: Vec<ModelChoice>) -> bool {
+        if self.guard.models.as_ref() == next.as_slice() {
+            false
+        } else {
+            self.guard.models = Arc::from(next);
+            self.snapshot_dirty = true;
+            true
+        }
+    }
+
+    fn set_usage(&mut self, next: UsageSnapshot) -> bool {
+        if *self.guard.usage == next {
+            false
+        } else {
+            self.guard.usage = Arc::new(next);
+            self.snapshot_dirty = true;
+            true
+        }
+    }
+
+    fn set_terminals(&mut self, next: Vec<TerminalSummary>) -> bool {
+        if self.guard.terminals.as_ref() == next.as_slice() {
+            false
+        } else {
+            self.guard.terminals = Arc::from(next);
+            self.snapshot_dirty = true;
+            true
+        }
+    }
+
+    fn recompute_derived(&mut self, now_ms: i64) -> bool {
+        let (notices_changed, timeline_changed) = self.guard.recompute_derived_raw(now_ms);
+        if notices_changed || timeline_changed {
+            self.snapshot_dirty = true;
+        }
         notices_changed
+    }
+
+    fn set_banner(&mut self, banner: MeshBanner) -> bool {
+        if self.guard.banner == banner {
+            false
+        } else {
+            self.guard.banner = banner;
+            true
+        }
+    }
+
+    fn set_project_places(&mut self, places: Vec<(String, String, String)>) -> bool {
+        if self.guard.project_places == places {
+            false
+        } else {
+            self.guard.project_places = places;
+            true
+        }
+    }
+
+    fn set_open_files(&mut self, root: Option<PathBuf>, files: Vec<RemoteFileEntry>) {
+        self.guard.open_files_root = root;
+        self.guard.open_files = files;
+    }
+
+    fn clear_open_files(&mut self) {
+        self.guard.open_files.clear();
+        self.guard.open_files_root = None;
+    }
+
+    fn manual_worktrees_mut(&mut self) -> &mut HashMap<(String, String), PathBuf> {
+        &mut self.guard.manual_worktrees
+    }
+
+    fn set_git_notices(&mut self, notices: Vec<ForgeNotice>, kept: Option<GitKept>) {
+        if let Some(saved_kept) = kept {
+            self.guard.git_kept = Some(saved_kept);
+        }
+        self.guard.git_notices = notices;
+    }
+
+    fn preview_transcripts_mut(&mut self) -> &mut PreviewTranscriptMap {
+        &mut self.guard.preview_transcripts
+    }
+
+    fn pending_questions_mut(&mut self) -> &mut HashMap<(String, String), PendingQuestion> {
+        &mut self.guard.pending_questions
+    }
+
+    fn set_pending_questions(&mut self, next: HashMap<(String, String), PendingQuestion>) {
+        self.guard.pending_questions = next;
+    }
+
+    fn set_devices(&mut self, next: Vec<DeviceSummary>) {
+        self.guard.devices = next;
+    }
+
+    fn devices_mut(&mut self) -> &mut Vec<DeviceSummary> {
+        &mut self.guard.devices
+    }
+
+    fn last_device_frames_mut(&mut self) -> &mut HashMap<String, (u32, u32)> {
+        &mut self.guard.last_device_frames
+    }
+
+    fn voice_mut(&mut self) -> &mut VoiceState {
+        &mut self.guard.voice
     }
 }
 
@@ -165,6 +432,10 @@ struct Inner {
     prewarm: Mutex<Option<AbortHandle>>,
     diff_seq: AtomicU64,
     files_seq: AtomicU64,
+    diff_loading: AtomicBool,
+    diff_rev: AtomicU64,
+    session_rev: AtomicU64,
+    snapshot_rev: AtomicU64,
     offline_preview: bool,
 }
 
@@ -212,6 +483,10 @@ impl AppController {
             prewarm: Mutex::new(None),
             diff_seq: AtomicU64::new(0),
             files_seq: AtomicU64::new(0),
+            diff_loading: AtomicBool::new(false),
+            diff_rev: AtomicU64::new(1),
+            session_rev: AtomicU64::new(1),
+            snapshot_rev: AtomicU64::new(1),
             offline_preview: false,
         });
 
@@ -244,30 +519,30 @@ impl AppController {
 
         let mut snapshot = Snapshot {
             banner: seed.banner,
-            machines: seed.machines,
-            projects: seed.projects,
+            machines: Arc::from(seed.machines),
+            projects: Arc::from(seed.projects),
             project_places: Vec::new(),
-            sessions: seed.sessions,
-            open_session: seed.open_session,
-            open_diff: seed.open_diff,
+            sessions: Arc::from(seed.sessions),
+            open_session: seed.open_session.map(Arc::new),
+            open_diff: seed.open_diff.map(Arc::new),
             diff_scope: DiffScope::Branch,
             open_files: Vec::new(),
             open_files_root: None,
             manual_worktrees: HashMap::new(),
-            models: seed.models,
-            usage: seed.usage,
+            models: Arc::from(seed.models),
+            usage: Arc::new(seed.usage),
             git_notices: seed.git_notices,
-            forge_notices: Vec::new(),
+            forge_notices: Arc::default(),
             git_kept: None,
-            terminals: seed.terminals,
-            timeline: Vec::new(),
+            terminals: Arc::from(seed.terminals),
+            timeline: Arc::default(),
             preview_transcripts: seed.transcripts,
             pending_questions: seed.pending_questions,
             devices: seed.devices,
             last_device_frames: HashMap::new(),
             voice: VoiceState::for_data_root(paths.root()),
         };
-        let _ = snapshot.recompute_derived(transcript::now_epoch_ms());
+        let _ = snapshot.recompute_derived_raw(transcript::now_epoch_ms());
 
         let inner = Arc::new(Inner {
             paths,
@@ -279,6 +554,10 @@ impl AppController {
             prewarm: Mutex::new(None),
             diff_seq: AtomicU64::new(0),
             files_seq: AtomicU64::new(0),
+            diff_loading: AtomicBool::new(false),
+            diff_rev: AtomicU64::new(1),
+            session_rev: AtomicU64::new(1),
+            snapshot_rev: AtomicU64::new(1),
             offline_preview: true,
         });
 
@@ -312,15 +591,15 @@ impl AppController {
         let snap = self.inner.read_snapshot();
         AppSnapshot {
             banner: snap.banner.clone(),
-            machines: snap.machines.clone(),
-            projects: snap.projects.clone(),
-            sessions: snap.sessions.clone(),
-            open_session: snap.open_session.clone(),
-            models: snap.models.clone(),
-            usage: snap.usage.clone(),
-            forge_notices: snap.forge_notices.clone(),
-            terminals: snap.terminals.clone(),
-            timeline: snap.timeline.clone(),
+            machines: snap.machines.to_vec(),
+            projects: snap.projects.to_vec(),
+            sessions: snap.sessions.to_vec(),
+            open_session: snap.open_session.as_deref().cloned(),
+            models: snap.models.to_vec(),
+            usage: (*snap.usage).clone(),
+            forge_notices: snap.forge_notices.to_vec(),
+            terminals: snap.terminals.to_vec(),
+            timeline: snap.timeline.to_vec(),
             open_files: snap.open_files.clone(),
             open_files_root: snap.open_files_root.clone(),
         }
@@ -331,23 +610,59 @@ impl AppController {
     }
 
     pub fn machines(&self) -> Vec<MachineSummary> {
-        self.inner.read_snapshot().machines.clone()
+        self.inner.read_snapshot().machines.to_vec()
+    }
+
+    pub fn machines_arc(&self) -> Arc<[MachineSummary]> {
+        Arc::clone(&self.inner.read_snapshot().machines)
     }
 
     pub fn projects(&self) -> Vec<ProjectSummary> {
-        self.inner.read_snapshot().projects.clone()
+        self.inner.read_snapshot().projects.to_vec()
+    }
+
+    pub fn projects_arc(&self) -> Arc<[ProjectSummary]> {
+        Arc::clone(&self.inner.read_snapshot().projects)
     }
 
     pub fn sessions(&self) -> Vec<SessionRow> {
-        self.inner.read_snapshot().sessions.clone()
+        self.inner.read_snapshot().sessions.to_vec()
+    }
+
+    pub fn sessions_arc(&self) -> Arc<[SessionRow]> {
+        Arc::clone(&self.inner.read_snapshot().sessions)
     }
 
     pub fn open_session(&self) -> Option<SessionDetail> {
+        self.inner.read_snapshot().open_session.as_deref().cloned()
+    }
+
+    pub fn open_session_arc(&self) -> Option<Arc<SessionDetail>> {
         self.inner.read_snapshot().open_session.clone()
     }
 
     pub fn open_diff(&self) -> Option<WorktreeDiff> {
+        self.inner.read_snapshot().open_diff.as_deref().cloned()
+    }
+
+    pub fn open_diff_arc(&self) -> Option<Arc<WorktreeDiff>> {
         self.inner.read_snapshot().open_diff.clone()
+    }
+
+    pub fn is_diff_loading(&self) -> bool {
+        self.inner.diff_loading.load(Ordering::Acquire)
+    }
+
+    pub fn diff_revision(&self) -> u64 {
+        self.inner.diff_rev.load(Ordering::Acquire)
+    }
+
+    pub fn session_revision(&self) -> u64 {
+        self.inner.session_rev.load(Ordering::Acquire)
+    }
+
+    pub fn snapshot_revision(&self) -> u64 {
+        self.inner.snapshot_rev.load(Ordering::Acquire)
     }
 
     pub fn open_files(&self) -> Vec<RemoteFileEntry> {
@@ -359,23 +674,43 @@ impl AppController {
     }
 
     pub fn models(&self) -> Vec<ModelChoice> {
-        self.inner.read_snapshot().models.clone()
+        self.inner.read_snapshot().models.to_vec()
+    }
+
+    pub fn models_arc(&self) -> Arc<[ModelChoice]> {
+        Arc::clone(&self.inner.read_snapshot().models)
     }
 
     pub fn usage(&self) -> UsageSnapshot {
-        self.inner.read_snapshot().usage.clone()
+        (*self.inner.read_snapshot().usage).clone()
+    }
+
+    pub fn usage_arc(&self) -> Arc<UsageSnapshot> {
+        Arc::clone(&self.inner.read_snapshot().usage)
     }
 
     pub fn forge_notices(&self) -> Vec<ForgeNotice> {
-        self.inner.read_snapshot().forge_notices.clone()
+        self.inner.read_snapshot().forge_notices.to_vec()
+    }
+
+    pub fn forge_notices_arc(&self) -> Arc<[ForgeNotice]> {
+        Arc::clone(&self.inner.read_snapshot().forge_notices)
     }
 
     pub fn terminals(&self) -> Vec<TerminalSummary> {
-        self.inner.read_snapshot().terminals.clone()
+        self.inner.read_snapshot().terminals.to_vec()
+    }
+
+    pub fn terminals_arc(&self) -> Arc<[TerminalSummary]> {
+        Arc::clone(&self.inner.read_snapshot().terminals)
     }
 
     pub fn timeline(&self) -> Vec<TimelineEntry> {
-        self.inner.read_snapshot().timeline.clone()
+        self.inner.read_snapshot().timeline.to_vec()
+    }
+
+    pub fn timeline_arc(&self) -> Arc<[TimelineEntry]> {
+        Arc::clone(&self.inner.read_snapshot().timeline)
     }
 
     pub fn devices(&self) -> Vec<DeviceSummary> {
@@ -404,16 +739,17 @@ impl AppController {
                 return;
             };
 
-            let next_pinned = !snap.projects[idx].pinned;
-            let project_name = snap.projects[idx].name.clone();
-            snap.projects[idx].pinned = next_pinned;
+            let mut all_projects = snap.projects.to_vec();
+            let next_pinned = !all_projects[idx].pinned;
+            let project_name = all_projects[idx].name.clone();
+            all_projects[idx].pinned = next_pinned;
 
             // Keep existing pinned projects in their relative order, place newly pinned at the
             // end of the pinned block, and sort unpinned projects alphabetically.
-            let toggled_item = snap.projects.remove(idx);
+            let toggled_item = all_projects.remove(idx);
             let mut pinned: Vec<ProjectSummary> = Vec::new();
             let mut unpinned: Vec<ProjectSummary> = Vec::new();
-            for proj in snap.projects.drain(..) {
+            for proj in all_projects {
                 if proj.pinned {
                     pinned.push(proj);
                 } else {
@@ -432,7 +768,7 @@ impl AppController {
                     .then_with(|| a.name.cmp(&b.name))
             });
             pinned.extend(unpinned);
-            snap.projects = pinned;
+            snap.set_projects(pinned);
 
             Some((project_name, next_pinned))
         };
@@ -483,11 +819,12 @@ impl AppController {
     pub fn toggle_dictation(&self) {
         let next = {
             let mut snap = self.inner.write_snapshot();
+            let voice = snap.voice_mut();
             if let Some(installed) = LocalVoiceModel::detect_installed(self.inner.paths.root()) {
-                snap.voice.model_label = installed.label().to_owned();
+                voice.model_label = installed.label().to_owned();
             }
-            snap.voice.toggle();
-            snap.voice.clone()
+            voice.toggle();
+            voice.clone()
         };
         self.inner.emit_voice_changed(next);
     }
@@ -544,7 +881,7 @@ impl AppController {
                 let mut changed = false;
                 {
                     let mut snap = self.inner.write_snapshot();
-                    for dev in &mut snap.devices {
+                    for dev in snap.devices_mut() {
                         if dev.machine_id == machine_id
                             && dev.id == device_id
                             && dev.booted != target_booted
@@ -572,7 +909,7 @@ impl AppController {
                     };
                     {
                         let mut snap = self.inner.write_snapshot();
-                        snap.last_device_frames.insert(device_id, (360, 780));
+                        snap.last_device_frames_mut().insert(device_id, (360, 780));
                     }
                     self.inner.emit_device_frame(frame);
                     return;
@@ -618,53 +955,64 @@ impl AppController {
 
         let (known_agent, notices_changed) = {
             let mut snap = self.inner.write_snapshot();
-            snap.pending_questions
+            snap.pending_questions_mut()
                 .remove(&(machine_id.clone(), session_id.clone()));
 
             let mut agent = None;
             let mut cleared_project_id = None;
 
-            if let Some(row) = snap
-                .sessions
-                .iter_mut()
-                .find(|s| s.machine_id == machine_id && s.id == session_id)
-            {
-                if row.status == RowStatus::NeedsYou {
-                    cleared_project_id = row.project_id.clone();
+            snap.mutate_sessions(|sessions| {
+                if let Some(row) = sessions
+                    .iter_mut()
+                    .find(|s| s.machine_id == machine_id && s.id == session_id)
+                {
+                    if row.status == RowStatus::NeedsYou {
+                        cleared_project_id = row.project_id.clone();
+                    }
+                    row.status = RowStatus::from_facts(RowStatusFacts {
+                        working: true,
+                        ..Default::default()
+                    });
+                    row.is_running = true;
+                    row.updated_ms = now_ms;
+                    row.updated_label = "just now".to_owned();
+                    agent = Some(row.agent.clone());
+                    true
+                } else {
+                    false
                 }
-                row.status = RowStatus::from_facts(RowStatusFacts {
-                    working: true,
-                    ..Default::default()
+            });
+
+            if let Some(pid) = cleared_project_id {
+                snap.mutate_projects(|projects| {
+                    if let Some(proj) = projects.iter_mut().find(|p| p.id == pid) {
+                        let next = proj.needs_you_count.saturating_sub(1);
+                        if proj.needs_you_count != next {
+                            proj.needs_you_count = next;
+                            return true;
+                        }
+                    }
+                    false
                 });
-                row.is_running = true;
-                row.updated_ms = now_ms;
-                row.updated_label = "just now".to_owned();
-                agent = Some(row.agent.clone());
             }
 
-            if let Some(pid) = cleared_project_id
-                && let Some(proj) = snap.projects.iter_mut().find(|p| p.id == pid)
-            {
-                proj.needs_you_count = proj.needs_you_count.saturating_sub(1);
-            }
-
-            if let Some(open) = snap.open_session.as_mut()
-                && open.row.machine_id == machine_id
-                && open.row.id == session_id
-            {
-                if agent.is_none() {
-                    agent = Some(open.row.agent.clone());
-                }
-                open.pending_question = None;
-                open.row.status = RowStatus::Working;
-                open.row.is_running = true;
-                open.row.updated_ms = now_ms;
-                open.row.updated_label = "just now".to_owned();
-                open.entries.push(note.clone());
-            }
+            snap.update_open_session_if(
+                |open| open.row.machine_id == machine_id && open.row.id == session_id,
+                |open| {
+                    if agent.is_none() {
+                        agent = Some(open.row.agent.clone());
+                    }
+                    open.pending_question = None;
+                    open.row.status = RowStatus::Working;
+                    open.row.is_running = true;
+                    open.row.updated_ms = now_ms;
+                    open.row.updated_label = "just now".to_owned();
+                    open.entries.push(note.clone());
+                },
+            );
 
             if self.inner.offline_preview {
-                snap.preview_transcripts
+                snap.preview_transcripts_mut()
                     .entry((machine_id.clone(), session_id.clone()))
                     .or_default()
                     .0
@@ -706,7 +1054,7 @@ impl AppController {
     /// Selects `(machine_id, session_id)` as the active open session, loading its transcript
     /// entries and worktree diff asynchronously.
     pub fn select_session(&self, machine_id: String, session_id: String) {
-        let (row, cwd, preview_data, scope) = {
+        let (row, cwd, preview_data, scope, will_refresh_diff, cleared_diff_without_fetch) = {
             let mut snap = self.inner.write_snapshot();
             let switching = snap
                 .open_session
@@ -731,10 +1079,28 @@ impl AppController {
                 None
             };
 
-            if preview_data.is_none() && switching {
-                snap.open_diff = None;
-                snap.open_files.clear();
-                snap.open_files_root = None;
+            let will_refresh_diff = match (&preview_data, &cwd) {
+                (Some(_), Some(dir)) => has_git_marker(dir),
+                (Some(_), None) => false,
+                (None, Some(_)) => true,
+                (None, None) => false,
+            };
+
+            let mut cleared_without_fetch = false;
+            if switching {
+                if preview_data.is_none() || will_refresh_diff {
+                    snap.set_open_diff(None);
+                }
+                if preview_data.is_none() {
+                    snap.clear_open_files();
+                }
+                if will_refresh_diff {
+                    snap.set_diff_loading(true);
+                } else if preview_data.is_none() {
+                    self.inner.diff_seq.fetch_add(1, Ordering::AcqRel);
+                    snap.set_diff_loading(false);
+                    cleared_without_fetch = true;
+                }
             }
 
             let (entries, todos, load) = match &preview_data {
@@ -763,7 +1129,7 @@ impl AppController {
                     (Vec::new(), active, manual)
                 };
 
-            snap.open_session = Some(SessionDetail {
+            snap.set_open_session(Some(SessionDetail {
                 row: row.clone(),
                 entries,
                 todos,
@@ -773,8 +1139,15 @@ impl AppController {
                 worktrees,
                 active_worktree,
                 manual_worktree,
-            });
-            (row, cwd, preview_data, snap.diff_scope)
+            }));
+            (
+                row,
+                cwd,
+                preview_data,
+                snap.diff_scope,
+                will_refresh_diff,
+                cleared_without_fetch,
+            )
         };
 
         self.inner.sink.emit(AppEvent::TranscriptUpdated {
@@ -782,16 +1155,17 @@ impl AppController {
             session_id: session_id.clone(),
         });
 
+        if cleared_diff_without_fetch {
+            self.inner.sink.emit(AppEvent::DiffUpdated {
+                machine_id: machine_id.clone(),
+                session_id: session_id.clone(),
+            });
+        }
+
         if preview_data.is_some() {
-            if let Some(ref dir) = cwd
-                && has_git_marker(dir)
-            {
-                self.inner.refresh_diff_for(
-                    dir.clone(),
-                    machine_id.clone(),
-                    session_id.clone(),
-                    scope,
-                );
+            if will_refresh_diff && let Some(dir) = cwd {
+                self.inner
+                    .refresh_diff_for(dir, machine_id, session_id, scope);
             }
             return;
         }
@@ -829,7 +1203,7 @@ impl AppController {
         cwd: PathBuf,
         scope: DiffScope,
     ) {
-        self.inner.write_snapshot().diff_scope = scope;
+        self.inner.write_snapshot().set_diff_scope(scope);
         self.inner
             .refresh_diff_for(cwd, machine_id, session_id, scope);
     }
@@ -857,12 +1231,12 @@ impl AppController {
 
             let (active, manual) = match path {
                 Some(picked) => {
-                    snap.manual_worktrees
+                    snap.manual_worktrees_mut()
                         .insert((machine_id.clone(), session_id.clone()), picked.clone());
                     (Some(picked), true)
                 }
                 None => {
-                    snap.manual_worktrees
+                    snap.manual_worktrees_mut()
                         .remove(&(machine_id.clone(), session_id.clone()));
                     let resolved = cwd.as_deref().map(|base_cwd| {
                         worktree::resolve_active_worktree(
@@ -877,10 +1251,13 @@ impl AppController {
                 }
             };
 
-            if let Some(open) = snap.open_session.as_mut() {
-                open.active_worktree = active.clone();
-                open.manual_worktree = manual;
-            }
+            snap.update_open_session_if(
+                |open| open.active_worktree != active || open.manual_worktree != manual,
+                |open| {
+                    open.active_worktree = active.clone();
+                    open.manual_worktree = manual;
+                },
+            );
 
             let base_cwd = cwd.or_else(|| active.clone());
             active.map(|active_root| {
@@ -959,37 +1336,41 @@ impl AppController {
             let mut snap = self.inner.write_snapshot();
             let mut agent = None;
 
-            if let Some(row) = snap
-                .sessions
-                .iter_mut()
-                .find(|s| s.machine_id == machine_id && s.id == session_id)
-            {
-                row.status = RowStatus::from_facts(RowStatusFacts {
-                    working: true,
-                    ..Default::default()
-                });
-                row.is_running = true;
-                row.updated_ms = now_ms;
-                row.updated_label = "just now".to_owned();
-                agent = Some(row.agent.clone());
-            }
-
-            if let Some(open) = snap.open_session.as_mut()
-                && open.row.machine_id == machine_id
-                && open.row.id == session_id
-            {
-                if agent.is_none() {
-                    agent = Some(open.row.agent.clone());
+            snap.mutate_sessions(|sessions| {
+                if let Some(row) = sessions
+                    .iter_mut()
+                    .find(|s| s.machine_id == machine_id && s.id == session_id)
+                {
+                    row.status = RowStatus::from_facts(RowStatusFacts {
+                        working: true,
+                        ..Default::default()
+                    });
+                    row.is_running = true;
+                    row.updated_ms = now_ms;
+                    row.updated_label = "just now".to_owned();
+                    agent = Some(row.agent.clone());
+                    true
+                } else {
+                    false
                 }
-                open.row.status = RowStatus::Working;
-                open.row.is_running = true;
-                open.row.updated_ms = now_ms;
-                open.row.updated_label = "just now".to_owned();
-                open.entries.push(optimistic.clone());
-            }
+            });
+
+            snap.update_open_session_if(
+                |open| open.row.machine_id == machine_id && open.row.id == session_id,
+                |open| {
+                    if agent.is_none() {
+                        agent = Some(open.row.agent.clone());
+                    }
+                    open.row.status = RowStatus::Working;
+                    open.row.is_running = true;
+                    open.row.updated_ms = now_ms;
+                    open.row.updated_label = "just now".to_owned();
+                    open.entries.push(optimistic.clone());
+                },
+            );
 
             if self.inner.offline_preview {
-                snap.preview_transcripts
+                snap.preview_transcripts_mut()
                     .entry((machine_id.clone(), session_id.clone()))
                     .or_default()
                     .0
@@ -1111,8 +1492,11 @@ impl AppController {
 
         {
             let mut snap = self.inner.write_snapshot();
-            snap.sessions.insert(0, row.clone());
-            snap.open_session = Some(SessionDetail {
+            snap.mutate_sessions(|sessions| {
+                sessions.insert(0, row.clone());
+                true
+            });
+            snap.set_open_session(Some(SessionDetail {
                 row: row.clone(),
                 entries: vec![first_entry.clone()],
                 todos: Vec::new(),
@@ -1126,9 +1510,9 @@ impl AppController {
                 worktrees: Vec::new(),
                 active_worktree: resolved_cwd.clone(),
                 manual_worktree: false,
-            });
+            }));
             if self.inner.offline_preview {
-                snap.preview_transcripts.insert(
+                snap.preview_transcripts_mut().insert(
                     (resolved_machine_id.clone(), pending_id.clone()),
                     (vec![first_entry], Vec::new()),
                 );
@@ -1191,7 +1575,7 @@ impl AppController {
             {
                 let (m_id, s_id) = {
                     let mut snap = inner.write_snapshot();
-                    snap.open_diff = Some(diff);
+                    snap.set_open_diff(Some(diff));
                     snap.open_session
                         .as_ref()
                         .map(|s| (s.row.machine_id.clone(), s.row.id.clone()))
@@ -1266,10 +1650,17 @@ impl Inner {
         self.snapshot.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn write_snapshot(&self) -> RwLockWriteGuard<'_, Snapshot> {
-        self.snapshot
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn write_snapshot(&self) -> SnapshotGuard<'_> {
+        SnapshotGuard {
+            guard: self
+                .snapshot
+                .write()
+                .unwrap_or_else(PoisonError::into_inner),
+            inner: self,
+            diff_dirty: false,
+            session_dirty: false,
+            snapshot_dirty: false,
+        }
     }
 
     fn live_core(&self) -> Option<Arc<LiveCore>> {
@@ -1293,15 +1684,7 @@ impl Inner {
     }
 
     fn set_banner(&self, banner: MeshBanner) {
-        let changed = {
-            let mut snap = self.write_snapshot();
-            if snap.banner == banner {
-                false
-            } else {
-                snap.banner = banner.clone();
-                true
-            }
-        };
+        let changed = self.write_snapshot().set_banner(banner.clone());
         if changed {
             self.sink.emit(AppEvent::MeshStatusChanged(banner));
         }
@@ -1392,8 +1775,7 @@ impl Inner {
 
             {
                 let mut snap = inner.write_snapshot();
-                snap.open_files = entries;
-                snap.open_files_root = Some(root);
+                snap.set_open_files(Some(root), entries);
             }
             inner.sink.emit(AppEvent::FilesUpdated);
         });
@@ -1410,7 +1792,16 @@ impl Inner {
         if self.offline_preview && !has_git_marker(&cwd) {
             return;
         }
-        let seq = self.diff_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let seq = self.diff_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        {
+            let mut snap = self.write_snapshot();
+            snap.set_diff_loading(true);
+            snap.bump_diff_revision();
+        }
+        self.sink.emit(AppEvent::DiffUpdated {
+            machine_id: machine_id.clone(),
+            session_id: session_id.clone(),
+        });
         let inner = Arc::clone(self);
         let handle = self.runtime.spawn(async move {
             let mut client_opt = None;
@@ -1516,24 +1907,40 @@ impl Inner {
                 .and_then(|wt| wt.branch.clone())
                 .filter(|b| !b.trim().is_empty());
 
-            if inner.diff_seq.load(Ordering::Relaxed) == seq {
+            if inner.diff_seq.load(Ordering::Acquire) == seq {
                 let mut emit_worktrees = false;
                 let mut refresh_active_files = false;
                 {
                     let mut snap = inner.write_snapshot();
-                    if !manual_still_valid {
-                        snap.manual_worktrees
-                            .remove(&(machine_id.clone(), session_id.clone()));
-                    }
-                    if let Some(open) = snap.open_session.as_mut()
-                        && session_row_matches(&open.row, &machine_id, &session_id, &cwd)
-                    {
-                        open.worktrees = worktrees;
-                        open.active_worktree = Some(active_worktree.clone());
-                        open.manual_worktree = manual_still_valid;
-                        emit_worktrees = true;
-                        if snap.open_files_root.as_ref() != Some(&active_worktree) {
-                            refresh_active_files = true;
+                    if inner.diff_seq.load(Ordering::Acquire) == seq {
+                        if !manual_still_valid {
+                            snap.manual_worktrees_mut()
+                                .remove(&(machine_id.clone(), session_id.clone()));
+                        }
+                        let matched_open = snap.open_session.as_ref().is_some_and(|open| {
+                            session_row_matches(&open.row, &machine_id, &session_id, &cwd)
+                        });
+                        if matched_open {
+                            emit_worktrees = true;
+                            if snap.open_files_root.as_ref() != Some(&active_worktree) {
+                                refresh_active_files = true;
+                            }
+                            let active_opt = Some(active_worktree.clone());
+                            let wt_changed = snap.open_session.as_ref().is_some_and(|open| {
+                                open.worktrees != worktrees
+                                    || open.active_worktree != active_opt
+                                    || open.manual_worktree != manual_still_valid
+                            });
+                            if wt_changed {
+                                snap.update_open_session_if(
+                                    |_| true,
+                                    |open| {
+                                        open.worktrees = worktrees;
+                                        open.active_worktree = active_opt;
+                                        open.manual_worktree = manual_still_valid;
+                                    },
+                                );
+                            }
                         }
                     }
                 }
@@ -1617,7 +2024,7 @@ impl Inner {
                 )),
             };
 
-            if inner.diff_seq.load(Ordering::Relaxed) != seq {
+            if inner.diff_seq.load(Ordering::Acquire) != seq {
                 return;
             }
 
@@ -1625,41 +2032,79 @@ impl Inner {
                 Ok(diff) => {
                     let changed_files = diff.files.len();
                     let branch = diff.branch.clone();
-                    {
+                    let applied = {
                         let mut snap = inner.write_snapshot();
-                        snap.open_diff = Some(diff);
-                        if let Some(open) = snap.open_session.as_mut()
-                            && session_row_matches(&open.row, &machine_id, &session_id, &cwd)
-                        {
-                            if scope == DiffScope::Branch {
-                                open.row.changed_files = changed_files;
-                            }
-                            if branch.is_some() {
-                                open.row.branch = branch.clone();
-                            }
-                        }
-                        for row in &mut snap.sessions {
-                            if session_row_matches(row, &machine_id, &session_id, &cwd) {
-                                if scope == DiffScope::Branch {
-                                    row.changed_files = changed_files;
+                        if inner.diff_seq.load(Ordering::Acquire) != seq {
+                            false
+                        } else {
+                            snap.set_diff_loading(false);
+                            snap.set_open_diff(Some(diff));
+                            snap.update_open_session_if(
+                                |open| {
+                                    session_row_matches(&open.row, &machine_id, &session_id, &cwd)
+                                        && ((scope == DiffScope::Branch
+                                            && open.row.changed_files != changed_files)
+                                            || (branch.is_some() && open.row.branch != branch))
+                                },
+                                |open| {
+                                    if scope == DiffScope::Branch {
+                                        open.row.changed_files = changed_files;
+                                    }
+                                    if branch.is_some() {
+                                        open.row.branch = branch.clone();
+                                    }
+                                },
+                            );
+                            snap.mutate_sessions(|sessions| {
+                                let mut any = false;
+                                for row in sessions {
+                                    if session_row_matches(row, &machine_id, &session_id, &cwd) {
+                                        if scope == DiffScope::Branch
+                                            && row.changed_files != changed_files
+                                        {
+                                            row.changed_files = changed_files;
+                                            any = true;
+                                        }
+                                        if branch.is_some() && row.branch != branch {
+                                            row.branch = branch.clone();
+                                            any = true;
+                                        }
+                                    }
                                 }
-                                if branch.is_some() {
-                                    row.branch = branch.clone();
-                                }
-                            }
+                                any
+                            });
+                            true
                         }
+                    };
+                    if applied {
+                        inner.sink.emit(AppEvent::DiffUpdated {
+                            machine_id,
+                            session_id,
+                        });
                     }
-                    inner.sink.emit(AppEvent::DiffUpdated {
-                        machine_id,
-                        session_id,
-                    });
                 }
                 Err(err) => {
-                    tracing::debug!(
-                        "worktree diff failed for {}: {err:#}",
-                        active_worktree.display()
-                    );
-                    inner.sink.emit(AppEvent::Error(format!("{err}")));
+                    let cleared_loading = {
+                        let mut snap = inner.write_snapshot();
+                        if inner.diff_seq.load(Ordering::Acquire) != seq {
+                            false
+                        } else {
+                            snap.set_diff_loading(false);
+                            snap.bump_diff_revision();
+                            true
+                        }
+                    };
+                    if cleared_loading {
+                        tracing::debug!(
+                            "worktree diff failed for {}: {err:#}",
+                            active_worktree.display()
+                        );
+                        inner.sink.emit(AppEvent::DiffUpdated {
+                            machine_id,
+                            session_id,
+                        });
+                        inner.sink.emit(AppEvent::Error(format!("{err}")));
+                    }
                 }
             }
         });
@@ -1700,14 +2145,11 @@ impl Inner {
                 }
             }
 
-            let b_changed = snap.banner != banner;
-            let m_changed = snap.machines != machines;
-            let p_changed = snap.projects != projects || snap.project_places != places;
-
-            snap.banner = banner.clone();
-            snap.machines = machines;
-            snap.projects = projects;
-            snap.project_places = places;
+            let b_changed = snap.set_banner(banner.clone());
+            let m_changed = snap.set_machines(machines);
+            let proj_changed = snap.set_projects(projects);
+            let places_changed = snap.set_project_places(places);
+            let p_changed = proj_changed || places_changed;
 
             let n_changed = snap.recompute_derived(now_ms);
             (b_changed, m_changed, p_changed, n_changed)
@@ -1744,15 +2186,7 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
     if let Ok(Some(cached_usage)) =
         tokio::task::spawn_blocking(move || usage::load_cached_usage_file(&cached_usage_path)).await
     {
-        let changed = {
-            let mut snap = inner.write_snapshot();
-            if snap.usage == cached_usage {
-                false
-            } else {
-                snap.usage = cached_usage;
-                true
-            }
-        };
+        let changed = inner.write_snapshot().set_usage(cached_usage);
         if changed {
             inner.sink.emit(AppEvent::UsageChanged);
         }
@@ -1960,6 +2394,28 @@ fn local_node_disabled() -> bool {
 }
 
 #[cfg(feature = "desktop")]
+const LATER_NODE_PROTOCOLS: [&str; 4] = [
+    beep_proto::node::sync::PROTOCOL,
+    beep_proto::node::sync::CONTROLS,
+    beep_proto::node::sync::RESCAN,
+    beep_proto::node::transfer::PROTOCOL,
+];
+
+#[cfg(feature = "desktop")]
+struct SettleLocalTransfers<'a> {
+    late: &'a beep_node::files::transfer::Late,
+    peers: &'a beep_node::link::peers::Peers,
+}
+
+#[cfg(feature = "desktop")]
+impl Drop for SettleLocalTransfers<'_> {
+    fn drop(&mut self) {
+        self.late.fail();
+        self.peers.settle();
+    }
+}
+
+#[cfg(feature = "desktop")]
 async fn start_local_node(
     inner: &Arc<Inner>,
     endpoint: &iroh::Endpoint,
@@ -1967,7 +2423,10 @@ async fn start_local_node(
 ) -> Result<(beep_mesh::SessionFn, beep_node::link::peers::Peers, Router)> {
     use beep_node::{
         agents::{Parts, detect, skills::Skills},
-        files::Folders,
+        files::{
+            Folders,
+            transfer::{Late, Transfers},
+        },
         link::{self, Offers, peers::Peers},
         machine::provision::{self, Provision},
         tools,
@@ -2000,6 +2459,7 @@ async fn start_local_node(
     }
 
     let peers = Peers::new(offers.clone()).await;
+    peers.expect(&LATER_NODE_PROTOCOLS);
     let home_dirs: Vec<PathBuf> = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(Into::into)
@@ -2007,11 +2467,54 @@ async fn start_local_node(
         .collect();
     let folders = Folders::new(&home_dirs);
     if !folders.is_empty() {
-        peers.offer(Arc::new(folders));
+        peers.offer(Arc::new(folders.clone()));
     }
 
-    let router = link::mount(&peers, beep_mesh::router(endpoint)).spawn();
+    let late = Arc::new(Late::default());
+    let router = late
+        .add_to(link::mount(&peers, beep_mesh::router(endpoint)))
+        .spawn();
     let local_session = link::local_session(&peers);
+
+    let xfer_endpoint = endpoint.clone();
+    let xfer_blobs_dir = node_dir.join("blobs");
+    let xfer_peers = peers.clone();
+    let xfer_late = Arc::clone(&late);
+    let xfer_handle = inner.runtime.spawn(async move {
+        let mut _kept_transfers = None;
+        {
+            let _settle = SettleLocalTransfers {
+                late: &xfer_late,
+                peers: &xfer_peers,
+            };
+            if !folders.is_empty() {
+                match Transfers::start_shared(
+                    &xfer_endpoint,
+                    &xfer_blobs_dir,
+                    folders,
+                    xfer_peers.membership(),
+                    xfer_peers.occupancy(),
+                )
+                .await
+                {
+                    Ok((transfers, served)) => {
+                        xfer_late.serve(served);
+                        xfer_peers.offer(Arc::new(transfers.syncs()));
+                        xfer_peers.offer(Arc::new(transfers.clone()));
+                        xfer_peers.serve_transfers(transfers.clone());
+                        _kept_transfers = Some(transfers);
+                    }
+                    Err(err) => {
+                        tracing::warn!("not offering transfers: {err:#}");
+                    }
+                }
+            }
+        }
+        if _kept_transfers.is_some() {
+            std::future::pending::<()>().await;
+        }
+    });
+    inner.track_task(xfer_handle.abort_handle());
 
     let bg_offers = offers.clone();
     let bg_provision = provision;
@@ -2266,15 +2769,17 @@ async fn follow_machine_status(inner: Arc<Inner>, core: Arc<LiveCore>, machine: 
                 core.machines.set_env(machine, env);
                 let changed = {
                     let mut snap = inner.write_snapshot();
-                    if let Some(summary) = snap.machines.iter_mut().find(|m| m.id == machine_id_str)
-                        && summary.platform != next_platform
-                        && next_platform.is_some()
-                    {
-                        summary.platform = next_platform;
-                        true
-                    } else {
-                        false
-                    }
+                    snap.mutate_machines(|machines| {
+                        if let Some(summary) = machines.iter_mut().find(|m| m.id == machine_id_str)
+                            && summary.platform != next_platform
+                            && next_platform.is_some()
+                        {
+                            summary.platform = next_platform;
+                            true
+                        } else {
+                            false
+                        }
+                    })
                 };
                 if changed {
                     inner.sink.emit(AppEvent::MachinesChanged);
@@ -2287,16 +2792,18 @@ async fn follow_machine_status(inner: Arc<Inner>, core: Arc<LiveCore>, machine: 
                 };
                 let changed = {
                     let mut snap = inner.write_snapshot();
-                    if let Some(summary) = snap.machines.iter_mut().find(|m| m.id == machine_id_str)
-                        && (summary.free_disk_bytes != free_bytes
-                            || summary.total_disk_bytes != total_bytes)
-                    {
-                        summary.free_disk_bytes = free_bytes;
-                        summary.total_disk_bytes = total_bytes;
-                        true
-                    } else {
-                        false
-                    }
+                    snap.mutate_machines(|machines| {
+                        if let Some(summary) = machines.iter_mut().find(|m| m.id == machine_id_str)
+                            && (summary.free_disk_bytes != free_bytes
+                                || summary.total_disk_bytes != total_bytes)
+                        {
+                            summary.free_disk_bytes = free_bytes;
+                            summary.total_disk_bytes = total_bytes;
+                            true
+                        } else {
+                            false
+                        }
+                    })
                 };
                 if changed {
                     inner.sink.emit(AppEvent::MachinesChanged);
@@ -2392,15 +2899,7 @@ async fn refresh_usage_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
         return;
     }
 
-    let changed = {
-        let mut snap = inner.write_snapshot();
-        if snap.usage == next_usage {
-            false
-        } else {
-            snap.usage = next_usage;
-            true
-        }
-    };
+    let changed = inner.write_snapshot().set_usage(next_usage);
     if changed {
         inner.sink.emit(AppEvent::UsageChanged);
     }
@@ -2434,10 +2933,8 @@ fn apply_opened_git_items(inner: &Inner, items: &[beep_proto::GitItem], kept: Op
     let now_ms = transcript::now_epoch_ms();
     let notices_changed = {
         let mut snap = inner.write_snapshot();
-        if let Some(saved_kept) = kept {
-            snap.git_kept = Some(saved_kept);
-        }
-        snap.git_notices = notices::git_items_to_notices(items, &snap.projects);
+        let git_notices = notices::git_items_to_notices(items, &snap.projects);
+        snap.set_git_notices(git_notices, kept);
         snap.recompute_derived(now_ms)
     };
     if notices_changed {
@@ -2578,15 +3075,7 @@ async fn refresh_terminals_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    let changed = {
-        let mut snap = inner.write_snapshot();
-        if snap.terminals == summaries {
-            false
-        } else {
-            snap.terminals = summaries;
-            true
-        }
-    };
+    let changed = inner.write_snapshot().set_terminals(summaries);
     if changed {
         inner.sink.emit(AppEvent::TerminalsChanged);
     }
@@ -2747,36 +3236,60 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
             }
         }
 
-        for machine in &mut snap.machines {
-            machine.running_sessions = running_by_machine
-                .get(machine.id.as_str())
-                .copied()
-                .unwrap_or(0);
-        }
-        for project in &mut snap.projects {
-            project.active_count = active_by_project
-                .get(project.id.as_str())
-                .copied()
-                .unwrap_or(0);
-            project.needs_you_count = needs_by_project
-                .get(project.id.as_str())
-                .copied()
-                .unwrap_or(0);
-        }
+        snap.mutate_machines(|machines| {
+            let mut any = false;
+            for machine in machines {
+                let next = running_by_machine
+                    .get(machine.id.as_str())
+                    .copied()
+                    .unwrap_or(0);
+                if machine.running_sessions != next {
+                    machine.running_sessions = next;
+                    any = true;
+                }
+            }
+            any
+        });
+        snap.mutate_projects(|projects| {
+            let mut any = false;
+            for project in projects {
+                let next_active = active_by_project
+                    .get(project.id.as_str())
+                    .copied()
+                    .unwrap_or(0);
+                let next_needs = needs_by_project
+                    .get(project.id.as_str())
+                    .copied()
+                    .unwrap_or(0);
+                if project.active_count != next_active || project.needs_you_count != next_needs {
+                    project.active_count = next_active;
+                    project.needs_you_count = next_needs;
+                    any = true;
+                }
+            }
+            any
+        });
 
-        if let Some(open) = snap.open_session.as_mut()
-            && let Some(fresh) = rows
+        if let Some((fresh_row, fresh_q)) = snap.open_session.as_ref().and_then(|open| {
+            let fresh = rows
                 .iter()
-                .find(|r| r.machine_id == open.row.machine_id && r.id == open.row.id)
-        {
-            open.row = fresh.clone();
-            open.pending_question = fresh_questions
+                .find(|r| r.machine_id == open.row.machine_id && r.id == open.row.id)?;
+            let next_q = fresh_questions
                 .get(&(fresh.machine_id.clone(), fresh.id.clone()))
                 .cloned();
+            (&open.row != fresh || open.pending_question != next_q).then(|| (fresh.clone(), next_q))
+        }) {
+            snap.update_open_session_if(
+                |_| true,
+                |open| {
+                    open.row = fresh_row;
+                    open.pending_question = fresh_q;
+                },
+            );
         }
 
-        snap.pending_questions = fresh_questions;
-        snap.sessions = rows;
+        snap.set_pending_questions(fresh_questions);
+        snap.set_sessions(rows);
         snap.recompute_derived(now_ms)
     };
 
@@ -2965,16 +3478,16 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
 
     let session_cwd = row.cwd.clone();
 
-    let notices_changed = {
+    let (notices_changed, still_selected) = {
         let mut snap = inner.write_snapshot();
         transcript::enrich_row_from_entries(&mut row, &entries);
         match &pending_question {
             Some(q) => {
-                snap.pending_questions
+                snap.pending_questions_mut()
                     .insert((machine_id.clone(), session_id.clone()), q.clone());
             }
             None => {
-                snap.pending_questions
+                snap.pending_questions_mut()
                     .remove(&(machine_id.clone(), session_id.clone()));
             }
         }
@@ -3009,7 +3522,7 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
                 )),
                 None => prev_active,
             };
-            snap.open_session = Some(SessionDetail {
+            snap.set_open_session(Some(SessionDetail {
                 row: row.clone(),
                 entries,
                 todos,
@@ -3019,17 +3532,22 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
                 worktrees: prev_worktrees,
                 active_worktree,
                 manual_worktree: manual_pick.is_some() || prev_manual,
-            });
+            }));
         }
-        if let Some(existing) = snap
-            .sessions
-            .iter_mut()
-            .find(|s| s.machine_id == machine_id && s.id == session_id)
-        {
-            row.changed_files = existing.changed_files;
-            *existing = row.clone();
-        }
-        snap.recompute_derived(now_ms)
+        snap.mutate_sessions(|sessions| {
+            if let Some(existing) = sessions
+                .iter_mut()
+                .find(|s| s.machine_id == machine_id && s.id == session_id)
+            {
+                row.changed_files = existing.changed_files;
+                if *existing != row {
+                    *existing = row.clone();
+                    return true;
+                }
+            }
+            false
+        });
+        (snap.recompute_derived(now_ms), still_selected)
     };
 
     if notices_changed {
@@ -3041,7 +3559,7 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
         session_id: session_id.clone(),
     });
 
-    if let Some(cwd) = session_cwd {
+    if still_selected && let Some(cwd) = session_cwd {
         let scope = inner.read_snapshot().diff_scope;
         inner.refresh_diff_for(cwd, machine_id, session_id, scope);
     }
@@ -3050,12 +3568,12 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
 fn set_open_load_failed(inner: &Inner, machine_id: &str, session_id: &str, msg: &str) {
     {
         let mut snap = inner.write_snapshot();
-        if let Some(open) = snap.open_session.as_mut()
-            && open.row.machine_id == machine_id
-            && open.row.id == session_id
-        {
-            open.load = TranscriptLoad::Failed(msg.to_owned());
-        }
+        snap.update_open_session_if(
+            |open| open.row.machine_id == machine_id && open.row.id == session_id,
+            |open| {
+                open.load = TranscriptLoad::Failed(msg.to_owned());
+            },
+        );
     }
     inner.sink.emit(AppEvent::TranscriptUpdated {
         machine_id: machine_id.to_owned(),
@@ -3203,15 +3721,18 @@ async fn start_session_live(
             let now_ms = transcript::now_epoch_ms();
             let notices_changed = {
                 let mut snap = inner.write_snapshot();
-                snap.sessions
-                    .retain(|s| s.id != pending_id && s.id != real_id);
-                snap.sessions.insert(0, row.clone());
-                if let Some(open) = snap.open_session.as_mut()
-                    && open.row.id == pending_id
-                {
-                    open.row = row.clone();
-                    open.load = TranscriptLoad::Loaded;
-                }
+                snap.mutate_sessions(|sessions| {
+                    sessions.retain(|s| s.id != pending_id && s.id != real_id);
+                    sessions.insert(0, row.clone());
+                    true
+                });
+                snap.update_open_session_if(
+                    |open| open.row.id == pending_id,
+                    |open| {
+                        open.row = row.clone();
+                        open.load = TranscriptLoad::Loaded;
+                    },
+                );
                 snap.recompute_derived(now_ms)
             };
             let session_cwd = row.cwd.clone();
@@ -3233,21 +3754,27 @@ async fn start_session_live(
             let now_ms = transcript::now_epoch_ms();
             let notices_changed = {
                 let mut snap = inner.write_snapshot();
-                if let Some(row) = snap.sessions.iter_mut().find(|s| s.id == pending_id) {
-                    row.status = RowStatus::from_facts(RowStatusFacts {
-                        failed: true,
-                        ..Default::default()
-                    });
-                    row.is_running = false;
-                    row.doing = Some("Failed to start".to_owned());
-                }
-                if let Some(open) = snap.open_session.as_mut()
-                    && open.row.id == pending_id
-                {
-                    open.row.status = RowStatus::Failed;
-                    open.row.is_running = false;
-                    open.load = TranscriptLoad::Failed(msg.clone());
-                }
+                snap.mutate_sessions(|sessions| {
+                    if let Some(row) = sessions.iter_mut().find(|s| s.id == pending_id) {
+                        row.status = RowStatus::from_facts(RowStatusFacts {
+                            failed: true,
+                            ..Default::default()
+                        });
+                        row.is_running = false;
+                        row.doing = Some("Failed to start".to_owned());
+                        true
+                    } else {
+                        false
+                    }
+                });
+                snap.update_open_session_if(
+                    |open| open.row.id == pending_id,
+                    |open| {
+                        open.row.status = RowStatus::Failed;
+                        open.row.is_running = false;
+                        open.load = TranscriptLoad::Failed(msg.clone());
+                    },
+                );
                 snap.recompute_derived(now_ms)
             };
             inner.sink.emit(AppEvent::SessionsChanged);
@@ -3391,7 +3918,7 @@ async fn refresh_devices_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
 
     {
         let mut snap = inner.write_snapshot();
-        snap.devices = collected;
+        snap.set_devices(collected);
     }
     inner.emit_devices_changed();
 }
@@ -3424,7 +3951,7 @@ async fn run_device_action_live(
             if let Some(frame) = maybe_frame {
                 {
                     let mut snap = inner.write_snapshot();
-                    snap.last_device_frames
+                    snap.last_device_frames_mut()
                         .insert(frame.device_id.clone(), (frame.width, frame.height));
                 }
                 inner.emit_device_frame(frame);
@@ -3480,8 +4007,10 @@ async fn fetch_models_for_agent(inner: &Inner, core: &LiveCore, agent: &str) -> 
     }
 
     let mut snap = inner.write_snapshot();
-    snap.models.retain(|existing| existing.agent != agent);
-    snap.models.extend(new_choices);
+    let mut models = snap.models.to_vec();
+    models.retain(|existing| existing.agent != agent);
+    models.extend(new_choices);
+    snap.set_models(models);
     Ok(())
 }
 
@@ -3551,7 +4080,7 @@ async fn read_remote_file_live(
             }
             push_unique(open.row.cwd.as_ref());
         }
-        for row in &snap.sessions {
+        for row in snap.sessions.iter() {
             if machine_id.is_empty() || machine_id == "local" || row.machine_id == machine_id {
                 push_unique(row.cwd.as_ref());
             }

@@ -4,7 +4,9 @@
 //!
 //! Renders with zero entrance or exit animation per `AGENTS.md`.
 
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -409,15 +411,22 @@ fn squash(s: &str) -> String {
         .collect()
 }
 
+fn unfiltered_shortcuts() -> &'static [(&'static str, Vec<ShortcutRow>)] {
+    static ALL_SHORTCUTS: OnceLock<Vec<(&'static str, Vec<ShortcutRow>)>> = OnceLock::new();
+    ALL_SHORTCUTS.get_or_init(|| {
+        SHORTCUTS
+            .iter()
+            .map(|section| (section.title, section.rows.to_vec()))
+            .collect()
+    })
+}
+
 /// Filters [`SHORTCUTS`] case- and space-insensitively across section titles,
 /// action descriptions, and key notations, matching `filterShortcuts` in `shortcuts.ts`.
 pub fn filter_shortcuts(query: &str) -> Vec<(&'static str, Vec<ShortcutRow>)> {
     let q = squash(query);
     if q.is_empty() {
-        return SHORTCUTS
-            .iter()
-            .map(|section| (section.title, section.rows.to_vec()))
-            .collect();
+        return unfiltered_shortcuts().to_vec();
     }
 
     let mut out = Vec::new();
@@ -762,12 +771,27 @@ pub enum ShortcutsSheetEvent {
     Dismissed,
 }
 
+fn sync_shortcuts_filter_cache(
+    cached_query: &mut String,
+    filtered_sections: &mut Vec<(&'static str, Vec<ShortcutRow>)>,
+    query: &str,
+) -> bool {
+    if cached_query == query {
+        return false;
+    }
+    cached_query.clear();
+    cached_query.push_str(query);
+    *filtered_sections = filter_shortcuts(query);
+    true
+}
+
 /// Instant `Cmd+/` (`Ctrl+/`) Keyboard Shortcuts modal GPUI entity.
 pub struct ShortcutsSheet {
     input: Entity<InputState>,
     list_scroll: ScrollHandle,
     open: bool,
-    filtered: Vec<(&'static str, Vec<ShortcutRow>)>,
+    cached_query: String,
+    filtered_sections: Vec<(&'static str, Vec<ShortcutRow>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -783,10 +807,23 @@ impl ShortcutsSheet {
             window,
             |this, state, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    let q = state.read(cx).value().to_string();
-                    this.filtered = filter_shortcuts(&q);
-                    this.list_scroll.set_offset(point(px(0.0), px(0.0)));
-                    cx.notify();
+                    let changed = {
+                        let raw = state.read(cx).value();
+                        if this.cached_query == raw.as_ref() {
+                            false
+                        } else {
+                            let owned = raw.to_string();
+                            sync_shortcuts_filter_cache(
+                                &mut this.cached_query,
+                                &mut this.filtered_sections,
+                                &owned,
+                            )
+                        }
+                    };
+                    if changed {
+                        this.list_scroll.set_offset(point(px(0.0), px(0.0)));
+                        cx.notify();
+                    }
                 }
             },
         );
@@ -795,7 +832,8 @@ impl ShortcutsSheet {
             input,
             list_scroll: ScrollHandle::new(),
             open: false,
-            filtered: filter_shortcuts(""),
+            cached_query: String::new(),
+            filtered_sections: filter_shortcuts(""),
             _subscriptions: vec![sub],
         }
     }
@@ -807,13 +845,14 @@ impl ShortcutsSheet {
 
     /// Returns the currently filtered `(section_title, rows)` pairs.
     pub fn filtered_sections(&self) -> &[(&'static str, Vec<ShortcutRow>)] {
-        &self.filtered
+        &self.filtered_sections
     }
 
     /// Opens the shortcuts sheet immediately, resets the filter, and focuses the filter input.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = true;
-        self.filtered = filter_shortcuts("");
+        let _ =
+            sync_shortcuts_filter_cache(&mut self.cached_query, &mut self.filtered_sections, "");
         self.list_scroll.set_offset(point(px(0.0), px(0.0)));
         self.input.update(cx, |state, cx| {
             state.clean(window, cx);
@@ -921,6 +960,17 @@ impl Render for ShortcutsSheet {
         }
 
         let palette = BeepPalette::current(cx);
+        {
+            let raw_query = self.input.read(cx).value();
+            if self.cached_query != raw_query.as_ref() {
+                let owned_query = raw_query.to_string();
+                let _ = sync_shortcuts_filter_cache(
+                    &mut self.cached_query,
+                    &mut self.filtered_sections,
+                    &owned_query,
+                );
+            }
+        }
 
         let header = div()
             .w_full()
@@ -946,7 +996,7 @@ impl Render for ShortcutsSheet {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.dismiss(cx);
                     }))
-                    .child(render_kbd_cap("esc", true, &palette)),
+                    .child(render_kbd_cap(SharedString::from("esc"), true, &palette)),
             );
 
         let filter_row = div()
@@ -979,7 +1029,7 @@ impl Render for ShortcutsSheet {
             );
 
         let body = render_sections_scroll_body(
-            &self.filtered,
+            &self.filtered_sections,
             Some(&self.list_scroll),
             "shortcuts-sheet-scroll",
             &palette,
@@ -1045,7 +1095,7 @@ pub fn render_shortcuts_sheet(
         return div().into_any_element();
     }
 
-    let sections = filter_shortcuts("");
+    let sections = unfiltered_shortcuts();
     let close_for_esc = Rc::clone(&on_close);
     let close_for_key = Rc::clone(&on_close);
     let close_for_backdrop = on_close;
@@ -1073,10 +1123,10 @@ pub fn render_shortcuts_sheet(
                 .id("shortcuts-sheet-stateless-esc")
                 .cursor_pointer()
                 .on_click(move |_, window, cx| close_for_esc(window, cx))
-                .child(render_kbd_cap("esc", true, palette)),
+                .child(render_kbd_cap(SharedString::from("esc"), true, palette)),
         );
 
-    let body = render_sections_scroll_body(&sections, None, "shortcuts-sheet-stateless", palette);
+    let body = render_sections_scroll_body(sections, None, "shortcuts-sheet-stateless", palette);
 
     let dialog = div()
         .id("shortcuts-sheet-stateless-dialog")
@@ -1135,6 +1185,58 @@ pub fn render_shortcuts_sheet(
         .into_any_element()
 }
 
+enum PreparedKeycapToken {
+    Cap(SharedString),
+    Or,
+}
+
+struct PreparedShortcutsRenderCache {
+    upper_titles: HashMap<&'static str, SharedString>,
+    key_tokens: HashMap<&'static str, Box<[PreparedKeycapToken]>>,
+    section_ids: Vec<ElementId>,
+}
+
+fn prepared_shortcuts_render_cache() -> &'static PreparedShortcutsRenderCache {
+    static CACHE: OnceLock<PreparedShortcutsRenderCache> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let is_macos = cfg!(target_os = "macos");
+        let mut upper_titles = HashMap::with_capacity(SHORTCUTS.len());
+        let mut key_tokens = HashMap::with_capacity(72);
+        let mut section_ids = Vec::with_capacity(SHORTCUTS.len());
+
+        for (idx, section) in SHORTCUTS.iter().enumerate() {
+            section_ids.push(ElementId::Name(SharedString::from(format!(
+                "shortcuts-sec-{idx}"
+            ))));
+            upper_titles.insert(
+                section.title,
+                SharedString::from(section.title.to_ascii_uppercase()),
+            );
+            for row in section.rows {
+                key_tokens.entry(row.keys).or_insert_with(|| {
+                    let display = format_keys_for_platform(row.keys, is_macos);
+                    parse_keycap_tokens(&display)
+                        .into_iter()
+                        .map(|tok| match tok {
+                            KeycapToken::Cap(label) => {
+                                PreparedKeycapToken::Cap(SharedString::from(label))
+                            }
+                            KeycapToken::Or => PreparedKeycapToken::Or,
+                        })
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice()
+                });
+            }
+        }
+
+        PreparedShortcutsRenderCache {
+            upper_titles,
+            key_tokens,
+            section_ids,
+        }
+    })
+}
+
 fn render_sections_scroll_body(
     sections: &[(&'static str, Vec<ShortcutRow>)],
     scroll_handle: Option<&ScrollHandle>,
@@ -1157,14 +1259,14 @@ fn render_sections_scroll_body(
             .into_any_element();
     }
 
-    let is_macos = cfg!(target_os = "macos");
+    let prepared = prepared_shortcuts_render_cache();
     let split_idx = split_sections_two_columns(sections);
     let (left_slice, right_slice) = sections.split_at(split_idx);
 
     let mut left_col = div().flex_1().min_w_0().flex().flex_col().gap(px(14.0));
     for (sec_idx, (title, rows)) in left_slice.iter().enumerate() {
         left_col = left_col.child(render_shortcut_section(
-            sec_idx, title, rows, is_macos, palette,
+            sec_idx, title, rows, prepared, palette,
         ));
     }
 
@@ -1174,7 +1276,7 @@ fn render_sections_scroll_body(
             split_idx + offset,
             title,
             rows,
-            is_macos,
+            prepared,
             palette,
         ));
     }
@@ -1219,9 +1321,22 @@ fn render_shortcut_section(
     section_index: usize,
     title: &'static str,
     rows: &[ShortcutRow],
-    is_macos: bool,
+    prepared: &PreparedShortcutsRenderCache,
     palette: &BeepPalette,
 ) -> AnyElement {
+    let upper_title = prepared
+        .upper_titles
+        .get(title)
+        .cloned()
+        .unwrap_or_else(|| SharedString::from(title.to_ascii_uppercase()));
+    let section_id = prepared
+        .section_ids
+        .get(section_index)
+        .cloned()
+        .unwrap_or_else(|| {
+            ElementId::Name(SharedString::from(format!("shortcuts-sec-{section_index}")))
+        });
+
     let heading = div()
         .w_full()
         .pb(px(3.0))
@@ -1229,12 +1344,10 @@ fn render_shortcut_section(
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(11.0))
         .text_color(palette.dim)
-        .child(SharedString::from(title.to_ascii_uppercase()));
+        .child(upper_title);
 
     let mut block = div()
-        .id(ElementId::Name(SharedString::from(format!(
-            "shortcuts-sec-{section_index}"
-        ))))
+        .id(section_id)
         .w_full()
         .flex()
         .flex_col()
@@ -1242,33 +1355,56 @@ fn render_shortcut_section(
         .child(heading);
 
     for row in rows {
-        block = block.child(render_shortcut_row(row, is_macos, palette));
+        block = block.child(render_shortcut_row(row, prepared, palette));
     }
 
     block.into_any_element()
 }
 
-fn render_shortcut_row(row: &ShortcutRow, is_macos: bool, palette: &BeepPalette) -> AnyElement {
-    let display_keys = format_keys_for_platform(row.keys, is_macos);
-    let tokens = parse_keycap_tokens(&display_keys);
-
+fn render_shortcut_row(
+    row: &ShortcutRow,
+    prepared: &PreparedShortcutsRenderCache,
+    palette: &BeepPalette,
+) -> AnyElement {
     let mut caps = div().flex_shrink_0().flex().items_center().gap(px(4.0));
 
-    for token in &tokens {
-        match token {
-            KeycapToken::Cap(label) => {
-                caps = caps.child(render_kbd_cap(label, false, palette));
+    if let Some(tokens) = prepared.key_tokens.get(row.keys) {
+        for token in tokens.iter() {
+            match token {
+                PreparedKeycapToken::Cap(label) => {
+                    caps = caps.child(render_kbd_cap(label.clone(), false, palette));
+                }
+                PreparedKeycapToken::Or => {
+                    caps = caps.child(
+                        div()
+                            .px(px(1.5))
+                            .font_family(sans_font())
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(11.0))
+                            .text_color(palette.dim)
+                            .child("or"),
+                    );
+                }
             }
-            KeycapToken::Or => {
-                caps = caps.child(
-                    div()
-                        .px(px(1.5))
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(11.0))
-                        .text_color(palette.dim)
-                        .child("or"),
-                );
+        }
+    } else {
+        let display_keys = format_keys_for_platform(row.keys, cfg!(target_os = "macos"));
+        for token in parse_keycap_tokens(&display_keys) {
+            match token {
+                KeycapToken::Cap(label) => {
+                    caps = caps.child(render_kbd_cap(SharedString::from(label), false, palette));
+                }
+                KeycapToken::Or => {
+                    caps = caps.child(
+                        div()
+                            .px(px(1.5))
+                            .font_family(sans_font())
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(11.0))
+                            .text_color(palette.dim)
+                            .child("or"),
+                    );
+                }
             }
         }
     }
@@ -1288,13 +1424,13 @@ fn render_shortcut_row(row: &ShortcutRow, is_macos: bool, palette: &BeepPalette)
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.5))
                 .text_color(palette.fg)
-                .child(SharedString::from(row.does)),
+                .child(row.does),
         )
         .child(caps)
         .into_any_element()
 }
 
-fn render_kbd_cap(label: &str, subtle: bool, palette: &BeepPalette) -> AnyElement {
+fn render_kbd_cap(label: SharedString, subtle: bool, palette: &BeepPalette) -> AnyElement {
     let text_color = if subtle {
         palette.muted
     } else if palette.dark {
@@ -1315,17 +1451,17 @@ fn render_kbd_cap(label: &str, subtle: bool, palette: &BeepPalette) -> AnyElemen
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
         .text_color(text_color)
-        .child(SharedString::from(label.to_owned()))
+        .child(label)
         .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        KeycapToken, SHORTCUTS, ShortcutContext, WorkspaceShortcut, filter_shortcuts,
+        KeycapToken, SHORTCUTS, ShortcutContext, ShortcutRow, WorkspaceShortcut, filter_shortcuts,
         format_keys_for_platform, parse_keycap_tokens, resolve_workspace_shortcut,
         shortcuts_kbd_bg, shortcuts_kbd_border, shortcuts_panel_bg, shortcuts_panel_border,
-        split_sections_two_columns,
+        split_sections_two_columns, sync_shortcuts_filter_cache,
     };
     use crate::theme::BeepPalette;
     use gpui_kit::{Hsla, Keystroke, Modifiers, rgb};
@@ -1721,5 +1857,44 @@ mod tests {
         let all = filter_shortcuts("");
         let split = split_sections_two_columns(&all);
         assert!(split > 0 && split < all.len());
+    }
+
+    #[test]
+    fn shortcuts_filter_cache_recomputes_only_when_query_changes() {
+        let mut cached_query = String::new();
+        let mut filtered: Vec<(&'static str, Vec<ShortcutRow>)> = filter_shortcuts("");
+        assert_eq!(filtered.len(), SHORTCUTS.len());
+
+        // Cursor blink / scroll frames with unchanged empty query perform zero recomputation.
+        assert!(!sync_shortcuts_filter_cache(
+            &mut cached_query,
+            &mut filtered,
+            ""
+        ));
+
+        // Changing query updates cached_query and filtered sections.
+        assert!(sync_shortcuts_filter_cache(
+            &mut cached_query,
+            &mut filtered,
+            "quit beep"
+        ));
+        assert_eq!(cached_query, "quit beep");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].0, "Window");
+
+        // Repeated frames with the same non-empty query hit cache.
+        assert!(!sync_shortcuts_filter_cache(
+            &mut cached_query,
+            &mut filtered,
+            "quit beep"
+        ));
+
+        // Clearing back to empty query invalidates and restores full catalog.
+        assert!(sync_shortcuts_filter_cache(
+            &mut cached_query,
+            &mut filtered,
+            ""
+        ));
+        assert_eq!(filtered.len(), SHORTCUTS.len());
     }
 }

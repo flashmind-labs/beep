@@ -10,8 +10,12 @@
 //!   vertical playhead hairline, inter-turn connectors, and flat translucent `20px` turn bars)
 //! - `24px` `#0d0e10` bottom mono keyboard hints bar.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use beep_app::RowStatus;
@@ -22,7 +26,7 @@ use beep_app::state::{
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement as _, KeyDownEvent, ParentElement as _, ScrollHandle, SharedString,
+    IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div, point, px, rgb,
 };
 
@@ -56,6 +60,9 @@ pub const HARD_MIN_TURN_PILL_WIDTH_PX: f32 = 36.0;
 /// Width threshold at which a turn bar renders its right-aligned `"{tools} tools · {dur}"` label.
 pub const TURN_DETAIL_MIN_WIDTH_PX: f32 = 136.0;
 
+/// Default initial and step count of visible session swimlane rows mounted in the Gantt grid (`50`).
+pub const DEFAULT_TIMELINE_VISIBLE_ROWS: usize = 50;
+
 /// Height of each horizontal turn bar inside a `34px` swimlane row (`20px`).
 const TURN_BAR_HEIGHT_PX: f32 = 20.0;
 
@@ -76,9 +83,292 @@ const SCROLL_TO_RIGHT_SENTINEL_PX: f32 = -200_000.0;
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
+const TIMELINE_LIVE_NOW_QUANTUM_MS: i64 = 1_000;
+const TIMELINE_CACHE_CAPACITY: usize = 32;
 
 /// Bright selection ring color (`#e3e4e6`) used on the active turn pill in dark mode.
 const SELECTED_RING_DARK_HEX: u32 = 0xE3E4E6;
+
+struct FastHasher {
+    state: u64,
+}
+
+impl FastHasher {
+    const SEED: u64 = 0x517c_c1b7_2722_0a95;
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+
+    #[inline]
+    fn new() -> Self {
+        Self { state: Self::SEED }
+    }
+
+    #[inline]
+    fn mix(&mut self, word: u64) {
+        self.state = (self.state.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+
+    #[inline]
+    fn write_u8(&mut self, v: u8) {
+        self.mix(u64::from(v));
+    }
+
+    #[inline]
+    fn write_bool(&mut self, v: bool) {
+        self.mix(u64::from(v));
+    }
+
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.mix(v as u64);
+    }
+
+    #[inline]
+    fn write_i64(&mut self, v: i64) {
+        self.mix(v as u64);
+    }
+
+    #[inline]
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.mix(bytes.len() as u64);
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            self.mix(u64::from_le_bytes(chunk));
+        }
+        if !rem.is_empty() {
+            let mut tail = 0u64;
+            for (idx, &b) in rem.iter().enumerate() {
+                tail |= u64::from(b) << (idx * 8);
+            }
+            self.mix(tail);
+        }
+    }
+
+    #[inline]
+    fn write_str(&mut self, s: &str) {
+        self.write_bytes(s.as_bytes());
+    }
+
+    #[inline]
+    fn write_opt_str(&mut self, opt: Option<&str>) {
+        match opt {
+            Some(s) => {
+                self.write_u8(1);
+                self.write_str(s);
+            }
+            None => self.write_u8(0),
+        }
+    }
+
+    #[inline]
+    fn finish(self) -> u64 {
+        self.state ^ (self.state >> 32)
+    }
+}
+
+struct BoundedLruCache<K, V> {
+    capacity: usize,
+    clock: u64,
+    entries: HashMap<K, (V, u64)>,
+}
+
+impl<K, V> BoundedLruCache<K, V>
+where
+    K: Copy + Eq + Hash,
+    V: Clone,
+{
+    fn with_capacity(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            capacity: cap,
+            clock: 0,
+            entries: HashMap::with_capacity(cap),
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn get(&mut self, key: &K) -> Option<V> {
+        let tick = self.next_tick();
+        let (value, last_used) = self.entries.get_mut(key)?;
+        *last_used = tick;
+        Some(value.clone())
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        let tick = self.next_tick();
+        if let Some((slot, last_used)) = self.entries.get_mut(&key) {
+            *slot = value;
+            *last_used = tick;
+            return;
+        }
+
+        if self.entries.len() >= self.capacity
+            && let Some(evict_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(k, _)| *k)
+        {
+            self.entries.remove(&evict_key);
+        }
+
+        self.entries.insert(key, (value, tick));
+    }
+}
+
+#[inline]
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    let needle = needle_lower.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    let hay = haystack.as_bytes();
+    if needle.len() > hay.len() {
+        return false;
+    }
+    hay.windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+#[inline]
+fn row_status_tag(status: RowStatus) -> u8 {
+    match status {
+        RowStatus::NeedsYou => 0,
+        RowStatus::Working => 1,
+        RowStatus::Unread => 2,
+        RowStatus::Failed => 3,
+        RowStatus::Idle => 4,
+    }
+}
+
+fn fingerprint_timeline_sessions(sessions: &[SessionRow]) -> (usize, u64, u64) {
+    let mut h = FastHasher::new();
+    let mut machine_h = FastHasher::new();
+    h.write_usize(sessions.len());
+    for row in sessions {
+        h.write_str(&row.id);
+        h.write_str(&row.machine_id);
+        machine_h.write_str(&row.machine_id);
+        h.write_str(&row.machine_name);
+        h.write_opt_str(row.project_id.as_deref());
+        h.write_opt_str(row.project_name.as_deref());
+        h.write_str(&row.title);
+        h.write_str(&row.agent);
+        h.write_u8(row_status_tag(row.status));
+        h.write_bool(row.is_running);
+        h.write_i64(row.updated_ms);
+        h.write_usize(row.changed_files);
+        h.write_opt_str(row.doing.as_deref());
+        h.write_opt_str(row.last_message_preview.as_deref());
+        h.write_opt_str(row.last_command.as_deref());
+        match &row.cwd {
+            Some(path) => {
+                h.write_u8(1);
+                h.write_bytes(path.as_os_str().as_encoded_bytes());
+            }
+            None => h.write_u8(0),
+        }
+    }
+    (sessions.len(), h.finish(), machine_h.finish())
+}
+
+fn fingerprint_timeline_projects(projects: &[ProjectSummary]) -> (usize, u64) {
+    let mut h = FastHasher::new();
+    h.write_usize(projects.len());
+    for proj in projects {
+        h.write_str(&proj.id);
+        h.write_str(&proj.name);
+        h.write_u8(proj.color_index);
+    }
+    (projects.len(), h.finish())
+}
+
+fn fingerprint_open_session(open_session: Option<&SessionDetail>) -> u64 {
+    let Some(detail) = open_session else {
+        return 0;
+    };
+    let mut h = FastHasher::new();
+    h.write_u8(1);
+    h.write_str(&detail.row.machine_id);
+    h.write_str(&detail.row.id);
+    h.write_str(&detail.row.title);
+    h.write_u8(row_status_tag(detail.row.status));
+    h.write_bool(detail.row.is_running);
+    h.write_i64(detail.row.updated_ms);
+    h.write_usize(detail.row.changed_files);
+    h.write_opt_str(detail.row.doing.as_deref());
+    h.write_opt_str(detail.row.last_message_preview.as_deref());
+    h.write_opt_str(detail.row.last_command.as_deref());
+    h.write_bool(detail.pending_question.is_some());
+    h.write_usize(detail.entries.len());
+    for entry in &detail.entries {
+        h.write_str(&entry.id);
+        h.write_opt_str(entry.timestamp_label.as_deref());
+        h.write_str(&entry.markdown);
+        match &entry.kind {
+            ChatEntryKind::User => h.write_u8(1),
+            ChatEntryKind::Assistant { tools, .. } => {
+                h.write_u8(2);
+                h.write_usize(tools.len());
+                h.write_bool(tools.iter().any(|t| t.failed));
+            }
+            ChatEntryKind::Error => h.write_u8(3),
+            ChatEntryKind::SystemNote => h.write_u8(4),
+        }
+    }
+    h.finish()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct TimelineCacheKey {
+    filter: TimelineFilter,
+    machine_filter_fp: u64,
+    window_start_ms: i64,
+    window_end_ms: i64,
+    now_ms: i64,
+    density: TimelineDensity,
+    selected_turn_key_fp: u64,
+    open_session_fp: u64,
+    projects_len: usize,
+    projects_fp: u64,
+    sessions_len: usize,
+    sessions_fp: u64,
+}
+
+struct CachedTimelineBarMeta {
+    pill_id: ElementId,
+    snippet: SharedString,
+    meta_label: SharedString,
+    anchor_ms: Option<i64>,
+}
+
+struct CachedTimelineRowMeta {
+    left_cell_id: ElementId,
+    track_id: ElementId,
+    title: SharedString,
+    subtitle: SharedString,
+    is_selected: bool,
+    latest_turn_action: Option<(String, Option<i64>)>,
+    bars_meta: Vec<CachedTimelineBarMeta>,
+}
+
+struct CachedTimelineModel {
+    layout: TimelineLayout,
+    any_open: bool,
+    selected_row_index: Option<usize>,
+    filter_button_labels: [SharedString; 3],
+    tick_labels: Vec<SharedString>,
+    rows_meta: Vec<CachedTimelineRowMeta>,
+}
+
+thread_local! {
+    static TIMELINE_MODEL_CACHE: RefCell<
+        BoundedLruCache<TimelineCacheKey, Arc<CachedTimelineModel>>,
+    > = RefCell::new(BoundedLruCache::with_capacity(TIMELINE_CACHE_CAPACITY));
+}
 
 /// Maps a `0..8` color slot index to its deterministic Beep swatch [`Hsla`].
 pub fn timeline_swatch_color(color_index: u8) -> Hsla {
@@ -103,6 +393,22 @@ impl TimelineFilter {
             Self::All => "All",
             Self::Active => "Active",
             Self::Attention => "Attention",
+        }
+    }
+
+    const fn element_id(self) -> &'static str {
+        match self {
+            Self::All => "timeline-filter-all",
+            Self::Active => "timeline-filter-active",
+            Self::Attention => "timeline-filter-attention",
+        }
+    }
+
+    const fn limit_state_id(self) -> &'static str {
+        match self {
+            Self::All => "timeline-visible-rows-all",
+            Self::Active => "timeline-visible-rows-active",
+            Self::Attention => "timeline-visible-rows-attention",
         }
     }
 }
@@ -150,6 +456,14 @@ impl TimelineDensity {
     pub fn canvas_width_px(self) -> f32 {
         (self.window_minutes() as f32 * self.px_per_min()).max(1_200.0)
     }
+
+    const fn element_id(self) -> &'static str {
+        match self {
+            Self::Tight => "timeline-density-tight",
+            Self::Normal => "timeline-density-normal",
+            Self::Wide => "timeline-density-wide",
+        }
+    }
 }
 
 /// Split layout positioning the live Session Inspector relative to the Timeline Gantt pane.
@@ -170,6 +484,14 @@ impl TimelineSplit {
             Self::SplitBottom => "Split bottom",
             Self::SplitRight => "Split right",
             Self::None => "None",
+        }
+    }
+
+    const fn element_id(self) -> &'static str {
+        match self {
+            Self::SplitBottom => "timeline-split-split-bottom",
+            Self::SplitRight => "timeline-split-split-right",
+            Self::None => "timeline-split-none",
         }
     }
 }
@@ -1071,6 +1393,142 @@ pub fn build_timeline_layout(input: TimelineLayoutInput<'_>) -> TimelineLayout {
     }
 }
 
+#[inline]
+fn quantize_timeline_now_ms(now_ms: i64) -> i64 {
+    if now_ms <= 0 {
+        0
+    } else {
+        (now_ms / TIMELINE_LIVE_NOW_QUANTUM_MS) * TIMELINE_LIVE_NOW_QUANTUM_MS
+    }
+}
+
+fn cached_timeline_model(input: TimelineLayoutInput<'_>) -> Arc<CachedTimelineModel> {
+    let span_ms = input.density.window_minutes() * MINUTE_MS;
+    let window_end_ms = input.window_anchor_ms.unwrap_or(input.now_ms) + DEFAULT_NOW_HEADROOM_MS;
+    let window_start_ms = window_end_ms - span_ms;
+
+    let (sessions_len, sessions_fp, machine_filter_fp) =
+        fingerprint_timeline_sessions(input.sessions);
+    let (projects_len, projects_fp) = fingerprint_timeline_projects(input.projects);
+    let open_session_fp = fingerprint_open_session(input.open_session);
+    let selected_turn_key_fp = {
+        let mut h = FastHasher::new();
+        h.write_opt_str(input.selected_turn_key);
+        h.finish()
+    };
+
+    let key = TimelineCacheKey {
+        filter: input.filter,
+        machine_filter_fp,
+        window_start_ms,
+        window_end_ms,
+        now_ms: input.now_ms,
+        density: input.density,
+        selected_turn_key_fp,
+        open_session_fp,
+        projects_len,
+        projects_fp,
+        sessions_len,
+        sessions_fp,
+    };
+
+    if let Some(hit) = TIMELINE_MODEL_CACHE.with(|cache| cache.borrow_mut().get(&key)) {
+        return hit;
+    }
+
+    let layout = build_timeline_layout(input);
+    let filter_button_labels = [
+        SharedString::from(format!("All {}", layout.counts.total)),
+        SharedString::from(format!("Active {}", layout.counts.active)),
+        SharedString::from(format!("Attention {}", layout.counts.attention)),
+    ];
+    let tick_labels: Vec<SharedString> = layout
+        .ticks
+        .iter()
+        .map(|t| SharedString::from(t.label.clone()))
+        .collect();
+
+    let mut any_open = false;
+    let mut selected_row_index = None;
+    let mut rows_meta = Vec::with_capacity(layout.rows.len());
+
+    for (r_idx, row) in layout.rows.iter().enumerate() {
+        let is_selected = row.is_open || row.bars.iter().any(|b| b.selected);
+        if is_selected {
+            any_open = true;
+            if selected_row_index.is_none() {
+                selected_row_index = Some(r_idx);
+            }
+        }
+
+        let latest_turn_action = row.bars.last().map(|b| {
+            let anchor = b
+                .clamped_before_window
+                .then_some(b.turn.ended_ms.max(row.updated_ms));
+            (b.turn.key.clone(), anchor)
+        });
+
+        let bars_meta = row
+            .bars
+            .iter()
+            .enumerate()
+            .map(|(b_idx, bar)| {
+                let snippet = if bar.clamped_before_window {
+                    SharedString::from(format!("< {}", bar.turn.prompt_preview))
+                } else {
+                    SharedString::from(bar.turn.prompt_preview.clone())
+                };
+                CachedTimelineBarMeta {
+                    pill_id: ElementId::Name(SharedString::from(format!(
+                        "timeline-pill-{r_idx}-{b_idx}"
+                    ))),
+                    snippet,
+                    meta_label: SharedString::from(bar.turn.meta_label()),
+                    anchor_ms: bar
+                        .clamped_before_window
+                        .then_some(bar.turn.ended_ms.max(row.updated_ms)),
+                }
+            })
+            .collect();
+
+        rows_meta.push(CachedTimelineRowMeta {
+            left_cell_id: ElementId::Name(SharedString::from(format!(
+                "timeline-srow-{r_idx}-{}",
+                row.session_id
+            ))),
+            track_id: ElementId::Name(SharedString::from(format!(
+                "timeline-track-{r_idx}-{}",
+                row.session_id
+            ))),
+            title: SharedString::from(row.title.clone()),
+            subtitle: SharedString::from(row.subtitle.clone()),
+            is_selected,
+            latest_turn_action,
+            bars_meta,
+        });
+    }
+
+    let computed = Arc::new(CachedTimelineModel {
+        layout,
+        any_open,
+        selected_row_index,
+        filter_button_labels,
+        tick_labels,
+        rows_meta,
+    });
+
+    TIMELINE_MODEL_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, Arc::clone(&computed));
+    });
+    computed
+}
+
+/// Returns the thread-local cached [`TimelineLayout`] matching [`build_timeline_layout`] without
+/// per-frame sorting, filter count scanning, or turn extraction when inputs are unchanged.
+pub fn cached_timeline_layout(input: TimelineLayoutInput<'_>) -> TimelineLayout {
+    cached_timeline_model(input).layout.clone()
+}
+
 /// Processes `Up`, `Down`, `Left`, `Right`, and `Enter` navigation keys against `state` and `layout`.
 pub fn handle_timeline_key_down(
     state: &mut TimelineViewState,
@@ -1150,9 +1608,11 @@ pub fn handle_timeline_key_down(
 /// Renders the complete Beep Horizontal Gantt Timeline pane.
 pub fn render_timeline_view(props: TimelineViewProps<'_>) -> AnyElement {
     let palette = *props.palette;
-    let now_ms = props.now_ms.unwrap_or_else(current_epoch_ms);
+    let now_ms = props
+        .now_ms
+        .unwrap_or_else(|| quantize_timeline_now_ms(current_epoch_ms()));
 
-    let layout = build_timeline_layout(TimelineLayoutInput {
+    let cached = cached_timeline_model(TimelineLayoutInput {
         sessions: props.sessions,
         projects: props.projects,
         open_session: props.open_session,
@@ -1172,7 +1632,7 @@ pub fn render_timeline_view(props: TimelineViewProps<'_>) -> AnyElement {
     );
 
     let toolbar = render_toolbar(
-        &layout.counts,
+        &cached.filter_button_labels,
         props.filter,
         props.density,
         props.split,
@@ -1183,21 +1643,23 @@ pub fn render_timeline_view(props: TimelineViewProps<'_>) -> AnyElement {
         Rc::clone(&props.handlers.on_jump_now),
     );
 
-    let grid = if layout.rows.is_empty() {
+    let grid = if cached.layout.rows.is_empty() {
         render_empty_state(
             !props.sessions.is_empty(),
             &palette,
             Rc::clone(&props.handlers.on_set_filter),
         )
     } else {
-        render_gantt_grid(
-            &layout,
-            props.v_scroll,
-            props.h_scroll,
-            props.focus_handle.cloned(),
-            &palette,
-            Rc::clone(&props.handlers.on_open_session),
-        )
+        TimelineGanttGridElement {
+            cached: Arc::clone(&cached),
+            filter: props.filter,
+            v_scroll: props.v_scroll.clone(),
+            h_scroll: props.h_scroll.clone(),
+            focus_handle: props.focus_handle.cloned(),
+            palette,
+            on_open_session: Rc::clone(&props.handlers.on_open_session),
+        }
+        .into_any_element()
     };
 
     let footer = render_keyboard_hints_footer(&palette);
@@ -1350,7 +1812,7 @@ fn render_top_header(
 
 #[allow(clippy::too_many_arguments)]
 fn render_toolbar(
-    counts: &TimelineFilterCounts,
+    filter_labels: &[SharedString; 3],
     active_filter: TimelineFilter,
     active_density: TimelineDensity,
     active_split: TimelineSplit,
@@ -1368,21 +1830,12 @@ fn render_toolbar(
         .items_center()
         .gap(px(2.0))
         .flex_shrink_0();
-    for mode in TimelineFilter::ALL {
-        let count = match mode {
-            TimelineFilter::All => counts.total,
-            TimelineFilter::Active => counts.active,
-            TimelineFilter::Attention => counts.attention,
-        };
-        let label = format!("{} {count}", mode.label());
+    for (idx, mode) in TimelineFilter::ALL.into_iter().enumerate() {
         let cb = Rc::clone(&on_set_filter);
-        let id = ElementId::Name(SharedString::from(format!(
-            "timeline-filter-{}",
-            mode.label().to_ascii_lowercase()
-        )));
+        let id = ElementId::Name(SharedString::from(mode.element_id()));
         filter_group = filter_group.child(render_segment_button(
             id,
-            &label,
+            filter_labels[idx].clone(),
             active_filter == mode,
             &palette,
             Rc::new(move |window, cx| cb(mode, window, cx)),
@@ -1392,13 +1845,10 @@ fn render_toolbar(
     let mut density_group = render_segment_container(&palette);
     for mode in TimelineDensity::ALL {
         let cb = Rc::clone(&on_set_density);
-        let id = ElementId::Name(SharedString::from(format!(
-            "timeline-density-{}",
-            mode.label().to_ascii_lowercase()
-        )));
+        let id = ElementId::Name(SharedString::from(mode.element_id()));
         density_group = density_group.child(render_segment_button(
             id,
-            mode.label(),
+            SharedString::from(mode.label()),
             active_density == mode,
             &palette,
             Rc::new(move |window, cx| cb(mode, window, cx)),
@@ -1408,11 +1858,10 @@ fn render_toolbar(
     let mut split_group = render_segment_container(&palette);
     for mode in TimelineSplit::ALL {
         let cb = Rc::clone(&on_set_split);
-        let slug = mode.label().to_ascii_lowercase().replace(' ', "-");
-        let id = ElementId::Name(SharedString::from(format!("timeline-split-{slug}")));
+        let id = ElementId::Name(SharedString::from(mode.element_id()));
         split_group = split_group.child(render_segment_button(
             id,
-            mode.label(),
+            SharedString::from(mode.label()),
             active_split == mode,
             &palette,
             Rc::new(move |window, cx| cb(mode, window, cx)),
@@ -1508,7 +1957,7 @@ type SegmentClick = Rc<dyn Fn(&mut Window, &mut App)>;
 
 fn render_segment_button(
     id: ElementId,
-    label: &str,
+    label: SharedString,
     active: bool,
     palette: &BeepPalette,
     on_click: SegmentClick,
@@ -1550,12 +1999,55 @@ fn render_segment_button(
         .text_size(px(11.0))
         .text_color(if active { palette.fg } else { palette.muted })
         .on_click(move |_, window, cx| on_click(window, cx))
-        .child(SharedString::from(label.to_owned()))
+        .child(label)
         .into_any_element()
 }
 
+#[derive(IntoElement)]
+struct TimelineGanttGridElement {
+    cached: Arc<CachedTimelineModel>,
+    filter: TimelineFilter,
+    v_scroll: ScrollHandle,
+    h_scroll: ScrollHandle,
+    focus_handle: Option<FocusHandle>,
+    palette: BeepPalette,
+    on_open_session: TimelineSelectTurnCallback,
+}
+
+impl RenderOnce for TimelineGanttGridElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = self.palette;
+        let limit_state = window.use_keyed_state(
+            ElementId::Name(SharedString::from(self.filter.limit_state_id())),
+            cx,
+            |_, _| DEFAULT_TIMELINE_VISIBLE_ROWS,
+        );
+        let raw_limit = (*limit_state.read(cx)).max(DEFAULT_TIMELINE_VISIBLE_ROWS);
+        let total_rows = self.cached.layout.rows.len();
+        let min_for_selected = self.cached.selected_row_index.map_or(0, |idx| idx + 1);
+        let shown_rows = raw_limit.max(min_for_selected).min(total_rows);
+        let remaining = total_rows.saturating_sub(shown_rows);
+
+        render_gantt_grid(
+            &self.cached,
+            shown_rows,
+            remaining,
+            limit_state,
+            &self.v_scroll,
+            &self.h_scroll,
+            self.focus_handle,
+            &palette,
+            self.on_open_session,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_gantt_grid(
-    layout: &TimelineLayout,
+    cached: &CachedTimelineModel,
+    shown_rows: usize,
+    remaining: usize,
+    limit_state: gpui_kit::Entity<usize>,
     v_scroll: &ScrollHandle,
     h_scroll: &ScrollHandle,
     focus_handle: Option<FocusHandle>,
@@ -1563,10 +2055,8 @@ fn render_gantt_grid(
     on_open_session: TimelineSelectTurnCallback,
 ) -> AnyElement {
     let palette = *palette;
-    let any_open = layout
-        .rows
-        .iter()
-        .any(|r| r.is_open || r.bars.iter().any(|b| b.selected));
+    let layout = &cached.layout;
+    let any_open = cached.any_open;
 
     let corner_header = div()
         .h(px(TIMELINE_AXIS_HEADER_HEIGHT_PX))
@@ -1596,10 +2086,10 @@ fn render_gantt_grid(
         .flex_col()
         .child(corner_header);
 
-    for (idx, row) in layout.rows.iter().enumerate() {
+    for idx in 0..shown_rows {
         left_col = left_col.child(render_left_session_cell(
-            idx,
-            row,
+            &layout.rows[idx],
+            &cached.rows_meta[idx],
             any_open,
             focus_handle.clone(),
             &palette,
@@ -1607,7 +2097,7 @@ fn render_gantt_grid(
         ));
     }
 
-    let axis_header = render_time_axis_header(layout, &palette);
+    let axis_header = render_time_axis_header(layout, &cached.tick_labels, &palette);
 
     let mut canvas = div()
         .w(px(layout.canvas_width_px))
@@ -1618,11 +2108,27 @@ fn render_gantt_grid(
         .flex_col()
         .child(axis_header);
 
-    for (idx, row) in layout.rows.iter().enumerate() {
+    let gridline_color = if palette.dark {
+        Hsla::from(rgb(0xFFFFFF)).opacity(0.03)
+    } else {
+        Hsla::from(rgb(0x000000)).opacity(0.035)
+    };
+    for tick in &layout.ticks {
+        canvas = canvas.child(
+            div()
+                .absolute()
+                .top(px(TIMELINE_AXIS_HEADER_HEIGHT_PX))
+                .bottom_0()
+                .left(px(tick.x_px))
+                .w(px(1.0))
+                .bg(gridline_color),
+        );
+    }
+
+    for idx in 0..shown_rows {
         canvas = canvas.child(render_swimlane_track(
-            idx,
-            row,
-            layout,
+            &layout.rows[idx],
+            &cached.rows_meta[idx],
             any_open,
             focus_handle.clone(),
             &palette,
@@ -1658,12 +2164,54 @@ fn render_gantt_grid(
 
     let grid_row = div()
         .w_full()
-        .min_h_full()
+        .flex_1()
         .flex()
         .flex_row()
         .items_stretch()
         .child(left_col)
         .child(right_scroll);
+
+    let mut v_content = div()
+        .w_full()
+        .min_h_full()
+        .flex()
+        .flex_col()
+        .child(grid_row);
+
+    if remaining > 0 {
+        let more_label = format!(
+            "Show {} more sessions ({remaining} remaining)",
+            DEFAULT_TIMELINE_VISIBLE_ROWS
+        );
+        let next_limit = shown_rows.saturating_add(DEFAULT_TIMELINE_VISIBLE_ROWS);
+        v_content = v_content.child(
+            div()
+                .id("timeline-show-more-sessions")
+                .w_full()
+                .h(px(TIMELINE_ROW_HEIGHT_PX))
+                .flex_shrink_0()
+                .px(px(12.0))
+                .bg(palette.sheet)
+                .border_t_1()
+                .border_b_1()
+                .border_color(palette.border.opacity(0.55))
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover.opacity(0.65)).text_color(palette.fg))
+                .flex()
+                .items_center()
+                .font_family(mono_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.0))
+                .text_color(palette.muted)
+                .on_click(move |_, _, cx| {
+                    limit_state.update(cx, |cur, cx| {
+                        *cur = next_limit;
+                        cx.notify();
+                    });
+                })
+                .child(SharedString::from(more_label)),
+        );
+    }
 
     div()
         .id("timeline-gantt-v-scroll")
@@ -1673,11 +2221,15 @@ fn render_gantt_grid(
         .overflow_y_scroll()
         .track_scroll(v_scroll)
         .vertical_scrollbar(v_scroll)
-        .child(grid_row)
+        .child(v_content)
         .into_any_element()
 }
 
-fn render_time_axis_header(layout: &TimelineLayout, palette: &BeepPalette) -> AnyElement {
+fn render_time_axis_header(
+    layout: &TimelineLayout,
+    tick_labels: &[SharedString],
+    palette: &BeepPalette,
+) -> AnyElement {
     let palette = *palette;
     let notch_color = if palette.dark {
         Hsla::from(rgb(0xFFFFFF)).opacity(0.08)
@@ -1693,7 +2245,7 @@ fn render_time_axis_header(layout: &TimelineLayout, palette: &BeepPalette) -> An
         .border_color(palette.border.opacity(0.55))
         .relative();
 
-    for tick in &layout.ticks {
+    for (idx, tick) in layout.ticks.iter().enumerate() {
         let collides_with_now = layout
             .now_x_px
             .is_some_and(|nx| (tick.x_px - nx).abs() < 28.0);
@@ -1720,7 +2272,7 @@ fn render_time_axis_header(layout: &TimelineLayout, palette: &BeepPalette) -> An
                     .text_size(px(10.0))
                     .line_height(px(13.0))
                     .text_color(palette.dim)
-                    .child(SharedString::from(tick.label.clone())),
+                    .child(tick_labels[idx].clone()),
             );
         }
     }
@@ -1764,8 +2316,8 @@ fn render_time_axis_header(layout: &TimelineLayout, palette: &BeepPalette) -> An
 }
 
 fn render_left_session_cell(
-    idx: usize,
     row: &TimelineSwimlaneRow,
+    row_meta: &CachedTimelineRowMeta,
     any_open: bool,
     focus_handle: Option<FocusHandle>,
     palette: &BeepPalette,
@@ -1773,19 +2325,10 @@ fn render_left_session_cell(
 ) -> AnyElement {
     let palette = *palette;
     let accent_color = swatch_color(row.project_color_index);
-    let is_selected = row.is_open || row.bars.iter().any(|b| b.selected);
+    let is_selected = row_meta.is_selected;
     let faint = any_open && !is_selected;
-    let cell_id = ElementId::Name(SharedString::from(format!(
-        "timeline-srow-{idx}-{}",
-        row.session_id
-    )));
 
-    let latest_turn = row.bars.last().map(|b| {
-        let anchor = b
-            .clamped_before_window
-            .then_some(b.turn.ended_ms.max(row.updated_ms));
-        (b.turn.key.clone(), anchor)
-    });
+    let latest_turn = row_meta.latest_turn_action.clone();
     let machine_id = row.machine_id.clone();
     let session_id = row.session_id.clone();
 
@@ -1816,7 +2359,7 @@ fn render_left_session_cell(
                 } else {
                     palette.fg
                 })
-                .child(SharedString::from(row.title.clone())),
+                .child(row_meta.title.clone()),
         )
         .child(
             div()
@@ -1826,7 +2369,7 @@ fn render_left_session_cell(
                 .text_size(px(10.5))
                 .line_height(px(13.0))
                 .text_color(palette.dim)
-                .child(SharedString::from(row.subtitle.clone())),
+                .child(row_meta.subtitle.clone()),
         );
 
     let badge = render_row_state_pill(row.state, &palette);
@@ -1838,7 +2381,7 @@ fn render_left_session_cell(
     };
 
     div()
-        .id(cell_id)
+        .id(row_meta.left_cell_id.clone())
         .w(px(TIMELINE_LEFT_COL_WIDTH_PX))
         .h(px(TIMELINE_ROW_HEIGHT_PX))
         .pr(px(9.0))
@@ -1932,9 +2475,8 @@ fn render_row_state_pill(state: TimelineRowState, palette: &BeepPalette) -> AnyE
 }
 
 fn render_swimlane_track(
-    idx: usize,
     row: &TimelineSwimlaneRow,
-    layout: &TimelineLayout,
+    row_meta: &CachedTimelineRowMeta,
     any_open: bool,
     focus_handle: Option<FocusHandle>,
     palette: &BeepPalette,
@@ -1942,45 +2484,19 @@ fn render_swimlane_track(
 ) -> AnyElement {
     let palette = *palette;
     let swatch = swatch_color(row.project_color_index);
-    let is_selected = row.is_open || row.bars.iter().any(|b| b.selected);
+    let is_selected = row_meta.is_selected;
     let faint = any_open && !is_selected;
-    let track_id = ElementId::Name(SharedString::from(format!(
-        "timeline-track-{idx}-{}",
-        row.session_id
-    )));
 
     let row_machine = row.machine_id.clone();
     let row_session = row.session_id.clone();
-    let row_latest = row.bars.last().map(|b| {
-        let anchor = b
-            .clamped_before_window
-            .then_some(b.turn.ended_ms.max(row.updated_ms));
-        (b.turn.key.clone(), anchor)
-    });
+    let row_latest = row_meta.latest_turn_action.clone();
     let row_focus = focus_handle.clone();
     let on_row_click = Rc::clone(&on_open_session);
 
-    let track_bg = if is_selected {
-        if palette.dark {
-            Hsla::from(rgb(0xFFFFFF)).opacity(0.018)
-        } else {
-            palette.fg.opacity(0.025)
-        }
-    } else {
-        palette.sheet
-    };
-
-    let gridline_color = if palette.dark {
-        Hsla::from(rgb(0xFFFFFF)).opacity(0.03)
-    } else {
-        Hsla::from(rgb(0x000000)).opacity(0.035)
-    };
-
     let mut track = div()
-        .id(track_id)
+        .id(row_meta.track_id.clone())
         .w_full()
         .h(px(TIMELINE_ROW_HEIGHT_PX))
-        .bg(track_bg)
         .border_b_1()
         .border_color(palette.border.opacity(0.45))
         .relative()
@@ -2003,16 +2519,13 @@ fn render_swimlane_track(
             );
         });
 
-    for tick in &layout.ticks {
-        track = track.child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(tick.x_px))
-                .w(px(1.0))
-                .bg(gridline_color),
-        );
+    if is_selected {
+        let selected_track_bg = if palette.dark {
+            Hsla::from(rgb(0xFFFFFF)).opacity(0.018)
+        } else {
+            palette.fg.opacity(0.025)
+        };
+        track = track.bg(selected_track_bg);
     }
 
     let connector_y = (TIMELINE_ROW_HEIGHT_PX - 1.0) * 0.5;
@@ -2034,10 +2547,9 @@ fn render_swimlane_track(
 
     for (bar_idx, bar) in row.bars.iter().enumerate() {
         track = track.child(render_turn_pill(
-            idx,
-            bar_idx,
             row,
             bar,
+            &row_meta.bars_meta[bar_idx],
             swatch,
             faint,
             focus_handle.clone(),
@@ -2051,10 +2563,9 @@ fn render_swimlane_track(
 
 #[allow(clippy::too_many_arguments)]
 fn render_turn_pill(
-    row_idx: usize,
-    bar_idx: usize,
     row: &TimelineSwimlaneRow,
     bar: &PlacedTimelineTurn,
+    bar_meta: &CachedTimelineBarMeta,
     swatch: Hsla,
     faint: bool,
     focus_handle: Option<FocusHandle>,
@@ -2078,15 +2589,10 @@ fn render_turn_pill(
         0.11
     };
 
-    let pill_id = ElementId::Name(SharedString::from(format!(
-        "timeline-pill-{row_idx}-{bar_idx}"
-    )));
     let machine_id = row.machine_id.clone();
     let session_id = row.session_id.clone();
     let turn_key = bar.turn.key.clone();
-    let anchor_ms = bar
-        .clamped_before_window
-        .then_some(bar.turn.ended_ms.max(row.updated_ms));
+    let anchor_ms = bar_meta.anchor_ms;
 
     let dot_color = if bar.turn.running {
         palette.ok
@@ -2100,15 +2606,9 @@ fn render_turn_pill(
         .rounded_full()
         .bg(dot_color);
 
-    let snippet = if bar.clamped_before_window {
-        format!("< {}", bar.turn.prompt_preview)
-    } else {
-        bar.turn.prompt_preview.clone()
-    };
-
     let bar_top = (TIMELINE_ROW_HEIGHT_PX - TURN_BAR_HEIGHT_PX) * 0.5;
     let mut bar_el = div()
-        .id(pill_id)
+        .id(bar_meta.pill_id.clone())
         .absolute()
         .top(px(bar_top))
         .left(px(bar.left_px))
@@ -2187,23 +2687,20 @@ fn render_turn_pill(
             } else {
                 prompt_fg
             })
-            .child(SharedString::from(snippet)),
+            .child(bar_meta.snippet.clone()),
     );
 
-    if bar.width_px >= TURN_DETAIL_MIN_WIDTH_PX {
-        let meta = bar.turn.meta_label();
-        if !meta.is_empty() {
-            bar_el = bar_el.child(
-                div()
-                    .flex_shrink_0()
-                    .font_family(mono_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(10.0))
-                    .line_height(px(13.0))
-                    .text_color(palette.dim)
-                    .child(SharedString::from(meta)),
-            );
-        }
+    if bar.width_px >= TURN_DETAIL_MIN_WIDTH_PX && !bar_meta.meta_label.is_empty() {
+        bar_el = bar_el.child(
+            div()
+                .flex_shrink_0()
+                .font_family(mono_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(10.0))
+                .line_height(px(13.0))
+                .text_color(palette.dim)
+                .child(bar_meta.meta_label.clone()),
+        );
     }
 
     bar_el.into_any_element()
@@ -2366,7 +2863,10 @@ fn usage_provider_mark(
     label: &str,
     palette: &BeepPalette,
 ) -> (&'static str, Hsla, Option<String>) {
-    let lower = format!("{} {}", id.to_ascii_lowercase(), label.to_ascii_lowercase());
+    let matches_any = |needle: &str| {
+        contains_ascii_case_insensitive(id, needle)
+            || contains_ascii_case_insensitive(label, needle)
+    };
     let account = label
         .split_once('(')
         .and_then(|(_, rest)| rest.strip_suffix(')'))
@@ -2374,24 +2874,27 @@ fn usage_provider_mark(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
-    if lower.contains("claude") || lower.contains("anthropic") {
+    if matches_any("claude") || matches_any("anthropic") {
         ("*", Hsla::from(rgb(0xD97757)), account)
-    } else if lower.contains("agy") || lower.contains("antigravity") || lower.contains("gemini") {
+    } else if matches_any("agy") || matches_any("antigravity") || matches_any("gemini") {
         ("^", Hsla::from(rgb(0x7C86F5)), account)
-    } else if lower.contains("codex") || lower.contains("openai") {
+    } else if matches_any("codex") || matches_any("openai") {
         ("o", palette.fg, account)
-    } else if lower.contains("openrouter") {
+    } else if matches_any("openrouter") {
         ("+", Hsla::from(rgb(0xBB6BD9)), account)
-    } else if lower.contains("eleven") || lower.contains("voice") {
+    } else if matches_any("eleven") || matches_any("voice") {
         ("||", Hsla::from(rgb(0xF2994A)), account)
-    } else if lower.contains("flsh") {
+    } else if matches_any("flsh") {
         ("/", Hsla::from(rgb(0x56CCF2)), account)
     } else {
-        let generic_kind = matches!(
-            label.trim().to_ascii_lowercase().as_str(),
-            "agent" | "plan" | "credits" | "balance" | "spend" | "today"
-        );
-        let custom = (!label.trim().is_empty() && !generic_kind).then(|| label.trim().to_owned());
+        let trimmed = label.trim();
+        let generic_kind = trimmed.eq_ignore_ascii_case("agent")
+            || trimmed.eq_ignore_ascii_case("plan")
+            || trimmed.eq_ignore_ascii_case("credits")
+            || trimmed.eq_ignore_ascii_case("balance")
+            || trimmed.eq_ignore_ascii_case("spend")
+            || trimmed.eq_ignore_ascii_case("today");
+        let custom = (!trimmed.is_empty() && !generic_kind).then(|| trimmed.to_owned());
         ("·", palette.muted, custom)
     }
 }
@@ -2599,6 +3102,7 @@ fn current_epoch_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     use beep_app::RowStatus;
     use beep_app::state::{
@@ -2607,10 +3111,11 @@ mod tests {
     };
 
     use super::{
-        HARD_MIN_TURN_PILL_WIDTH_PX, HOUR_MS, MIN_TURN_PILL_WIDTH_PX, MINUTE_MS, TimelineDensity,
-        TimelineFilter, TimelineLayoutInput, TimelineRowState, TimelineTurn, build_timeline_layout,
-        compute_filter_counts, extract_turns_from_session_detail, filter_sessions,
-        generate_time_axis_ticks, place_turns_on_axis, select_tick_step_minutes,
+        DEFAULT_TIMELINE_VISIBLE_ROWS, HARD_MIN_TURN_PILL_WIDTH_PX, HOUR_MS,
+        MIN_TURN_PILL_WIDTH_PX, MINUTE_MS, TimelineDensity, TimelineFilter, TimelineLayoutInput,
+        TimelineRowState, TimelineTurn, build_timeline_layout, cached_timeline_layout,
+        cached_timeline_model, compute_filter_counts, extract_turns_from_session_detail,
+        filter_sessions, generate_time_axis_ticks, place_turns_on_axis, select_tick_step_minutes,
     };
 
     fn sample_session(
@@ -2959,5 +3464,196 @@ mod tests {
         assert_eq!(layout.rows[0].subtitle, "acme/widget · claude · build-box");
         assert_eq!(layout.rows[0].bars.len(), 2);
         assert!(layout.rows[0].baseline.is_some());
+    }
+
+    #[test]
+    fn cached_timeline_model_matches_uncached_for_one_thousand_synthetic_sessions() {
+        assert_eq!(DEFAULT_TIMELINE_VISIBLE_ROWS, 50);
+
+        let now = 14 * HOUR_MS + 25 * MINUTE_MS;
+        let projects = vec![
+            ProjectSummary {
+                id: "p1".to_owned(),
+                name: "acme/widget".to_owned(),
+                local_path: None,
+                group: None,
+                active_count: 10,
+                needs_you_count: 3,
+                pinned: true,
+                color_index: 2,
+                machine_count: 2,
+            },
+            ProjectSummary {
+                id: "p2".to_owned(),
+                name: "infra/mesh".to_owned(),
+                local_path: None,
+                group: None,
+                active_count: 4,
+                needs_you_count: 1,
+                pinned: false,
+                color_index: 6,
+                machine_count: 1,
+            },
+        ];
+
+        let mut sessions = Vec::with_capacity(1_000);
+        for i in 0..1_000usize {
+            let (status, is_running) = match i % 20 {
+                0 => (RowStatus::NeedsYou, false),
+                1 | 2 => (RowStatus::Working, true),
+                3 => (RowStatus::Failed, false),
+                4 => (RowStatus::Unread, true),
+                _ => (RowStatus::Idle, false),
+            };
+            let mut s = sample_session(
+                &format!("gantt-{i:04}"),
+                status,
+                is_running,
+                now - (i as i64 * 45_000),
+            );
+            s.machine_id = if i % 3 == 0 {
+                "m-local".to_owned()
+            } else {
+                "m-gpu".to_owned()
+            };
+            s.machine_name = if i % 3 == 0 {
+                "build-box".to_owned()
+            } else {
+                "gpu-box".to_owned()
+            };
+            s.project_id = Some(if i % 2 == 0 { "p1" } else { "p2" }.to_owned());
+            s.project_name = Some(
+                if i % 2 == 0 {
+                    "acme/widget"
+                } else {
+                    "infra/mesh"
+                }
+                .to_owned(),
+            );
+            sessions.push(s);
+        }
+
+        let open_detail = SessionDetail {
+            row: sessions[1].clone(),
+            entries: vec![
+                ChatEntry {
+                    id: "u1".to_owned(),
+                    kind: ChatEntryKind::User,
+                    markdown: "Profile 1000-row Gantt frame budget.".to_owned(),
+                    timestamp_label: Some("14:10".to_owned()),
+                },
+                ChatEntry {
+                    id: "a1".to_owned(),
+                    kind: ChatEntryKind::Assistant {
+                        agent: "claude".to_owned(),
+                        model: Some("claude-sonnet-4-6".to_owned()),
+                        tools: vec![ToolStep {
+                            id: "tool-1".to_owned(),
+                            label: "cargo test".to_owned(),
+                            detail: None,
+                            running: true,
+                            failed: false,
+                        }],
+                    },
+                    markdown: "Profiling timeline layout.".to_owned(),
+                    timestamp_label: Some("14:22".to_owned()),
+                },
+            ],
+            todos: Vec::new(),
+            load: TranscriptLoad::Loaded,
+            can_reply: true,
+            pending_question: None,
+            worktrees: Vec::new(),
+            active_worktree: None,
+            manual_worktree: false,
+        };
+
+        for filter in TimelineFilter::ALL {
+            for density in TimelineDensity::ALL {
+                let expected = build_timeline_layout(TimelineLayoutInput {
+                    sessions: &sessions,
+                    projects: &projects,
+                    open_session: Some(&open_detail),
+                    filter,
+                    density,
+                    selected_turn_key: None,
+                    window_anchor_ms: None,
+                    now_ms: now,
+                });
+                let actual = cached_timeline_layout(TimelineLayoutInput {
+                    sessions: &sessions,
+                    projects: &projects,
+                    open_session: Some(&open_detail),
+                    filter,
+                    density,
+                    selected_turn_key: None,
+                    window_anchor_ms: None,
+                    now_ms: now,
+                });
+                assert_eq!(actual, expected);
+
+                let model_a = cached_timeline_model(TimelineLayoutInput {
+                    sessions: &sessions,
+                    projects: &projects,
+                    open_session: Some(&open_detail),
+                    filter,
+                    density,
+                    selected_turn_key: None,
+                    window_anchor_ms: None,
+                    now_ms: now,
+                });
+                let model_b = cached_timeline_model(TimelineLayoutInput {
+                    sessions: &sessions,
+                    projects: &projects,
+                    open_session: Some(&open_detail),
+                    filter,
+                    density,
+                    selected_turn_key: None,
+                    window_anchor_ms: None,
+                    now_ms: now,
+                });
+                assert!(Arc::ptr_eq(&model_a, &model_b));
+                assert_eq!(model_a.rows_meta.len(), expected.rows.len());
+            }
+        }
+
+        let all_cached = cached_timeline_layout(TimelineLayoutInput {
+            sessions: &sessions,
+            projects: &projects,
+            open_session: Some(&open_detail),
+            filter: TimelineFilter::All,
+            density: TimelineDensity::Normal,
+            selected_turn_key: None,
+            window_anchor_ms: None,
+            now_ms: now,
+        });
+        assert_eq!(all_cached.rows.len(), 1_000);
+        assert_eq!(all_cached.rows[0].state, TimelineRowState::NeedsYou);
+
+        // Mutating session status invalidates cache and matches fresh uncached layout
+        sessions[999].status = RowStatus::NeedsYou;
+        sessions[999].updated_ms = now + MINUTE_MS;
+        let expected_after = build_timeline_layout(TimelineLayoutInput {
+            sessions: &sessions,
+            projects: &projects,
+            open_session: Some(&open_detail),
+            filter: TimelineFilter::Attention,
+            density: TimelineDensity::Normal,
+            selected_turn_key: None,
+            window_anchor_ms: None,
+            now_ms: now,
+        });
+        let actual_after = cached_timeline_layout(TimelineLayoutInput {
+            sessions: &sessions,
+            projects: &projects,
+            open_session: Some(&open_detail),
+            filter: TimelineFilter::Attention,
+            density: TimelineDensity::Normal,
+            selected_turn_key: None,
+            window_anchor_ms: None,
+            now_ms: now,
+        });
+        assert_eq!(actual_after, expected_after);
+        assert_eq!(actual_after.rows[0].session_id, "gantt-0999");
     }
 }

@@ -2,14 +2,18 @@
 //! from original Beep (`diff.css`, `diff-summary.tsx`, `diff-file-header.tsx`,
 //! `diff-chunk.tsx`, and `diff-status.tsx`).
 
+use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use beep_app::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::{
-    AnyElement, App, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px, rgb,
+    AnyElement, App, Context, ElementId, EventEmitter, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, Window, div, point, px, rgb, size,
 };
 
 use crate::icons::{self, UiGlyph};
@@ -24,11 +28,17 @@ const TOOLBAR_CONTROL_HEIGHT_PX: f32 = 20.0;
 /// Height of each per-file header strip (`32px`).
 const FILE_HEADER_HEIGHT_PX: f32 = 32.0;
 
-/// Height of each `@@ ... @@` hunk separator strip (`22px`).
-const HUNK_ROW_HEIGHT_PX: f32 = 22.0;
+/// Height of each `@@ ... @@` hunk separator strip (`24px`).
+const HUNK_ROW_HEIGHT_PX: f32 = 24.0;
 
 /// Crisp single-line height for unified diff code rows (`20px`).
 const DIFF_ROW_HEIGHT_PX: f32 = 20.0;
+
+/// Height of a folded-file or empty-file notice row (`24px`).
+const FOLDED_NOTICE_HEIGHT_PX: f32 = 24.0;
+
+/// Vertical gap row inserted between consecutive files in the virtualized diff list (`10px`).
+const FILE_SPACER_HEIGHT_PX: f32 = 10.0;
 
 /// Base width of each (`old` and `new`) line-number gutter column (`38px`).
 const BASE_GUTTER_CELL_WIDTH_PX: f32 = 38.0;
@@ -128,6 +138,703 @@ enum DiffStatBlock {
     Neutral,
 }
 
+/// Events emitted by [`DiffPane`] when the user changes scope or clicks Refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffPaneEvent {
+    SetScope(DiffScope),
+    Refresh,
+}
+
+/// Cached file and line totals precomputed once per diff revision.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiffSummary {
+    pub file_count: usize,
+    pub added: usize,
+    pub removed: usize,
+}
+
+impl DiffSummary {
+    fn from_diff(diff: Option<&WorktreeDiff>) -> Self {
+        let Some(worktree) = diff else {
+            return Self::default();
+        };
+        let sum_added: usize = worktree.files.iter().map(|f| f.additions).sum();
+        let sum_removed: usize = worktree.files.iter().map(|f| f.deletions).sum();
+        Self {
+            file_count: worktree.files.len(),
+            added: worktree.total_additions.max(sum_added),
+            removed: worktree.total_deletions.max(sum_removed),
+        }
+    }
+}
+
+/// Flattened row inside [`DiffPane`]'s virtualized list, each with an exact pixel height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffRow {
+    FileHeader { file_idx: usize },
+    HunkHeader { file_idx: usize, line_idx: usize },
+    CodeLine { file_idx: usize, line_idx: usize },
+    FoldedNotice { file_idx: usize, line_count: usize },
+    FileSpacer,
+}
+
+impl DiffRow {
+    /// Fixed layout height in pixels matching `item_sizes` passed to `v_virtual_list`.
+    pub const fn height_px(self) -> f32 {
+        match self {
+            Self::FileHeader { .. } => FILE_HEADER_HEIGHT_PX,
+            Self::HunkHeader { .. } => HUNK_ROW_HEIGHT_PX,
+            Self::CodeLine { .. } => DIFF_ROW_HEIGHT_PX,
+            Self::FoldedNotice { .. } => FOLDED_NOTICE_HEIGHT_PX,
+            Self::FileSpacer => FILE_SPACER_HEIGHT_PX,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CachedFileMeta {
+    status: FileChangeStatus,
+    gutter_cell_px: f32,
+}
+
+impl CachedFileMeta {
+    fn for_file(file: &DiffFile) -> Self {
+        Self {
+            status: FileChangeStatus::for_file(file),
+            gutter_cell_px: gutter_cell_width_px(file),
+        }
+    }
+}
+
+/// Flattens a [`WorktreeDiff`] into virtualized [`DiffRow`] entries and their fixed `Size<Pixels>`.
+pub fn flatten_diff_rows(
+    diff: &WorktreeDiff,
+    folded_files: &HashSet<String>,
+) -> (Vec<DiffRow>, Rc<Vec<Size<Pixels>>>) {
+    if diff.files.is_empty() {
+        return (Vec::new(), Rc::new(Vec::new()));
+    }
+
+    let estimated_rows: usize = diff
+        .files
+        .iter()
+        .map(|f| {
+            if folded_files.contains(&f.path) || f.lines.is_empty() {
+                2
+            } else {
+                1 + f.lines.len()
+            }
+        })
+        .sum::<usize>()
+        + diff.files.len().saturating_sub(1);
+
+    let mut rows = Vec::with_capacity(estimated_rows);
+    let mut sizes = Vec::with_capacity(estimated_rows);
+    let push_row = |row: DiffRow, rows: &mut Vec<DiffRow>, sizes: &mut Vec<Size<Pixels>>| {
+        rows.push(row);
+        sizes.push(size(px(0.0), px(row.height_px())));
+    };
+
+    for (file_idx, file) in diff.files.iter().enumerate() {
+        if file_idx > 0 {
+            push_row(DiffRow::FileSpacer, &mut rows, &mut sizes);
+        }
+
+        push_row(DiffRow::FileHeader { file_idx }, &mut rows, &mut sizes);
+
+        if folded_files.contains(&file.path) {
+            push_row(
+                DiffRow::FoldedNotice {
+                    file_idx,
+                    line_count: file.lines.len(),
+                },
+                &mut rows,
+                &mut sizes,
+            );
+        } else if file.lines.is_empty() {
+            push_row(
+                DiffRow::FoldedNotice {
+                    file_idx,
+                    line_count: 0,
+                },
+                &mut rows,
+                &mut sizes,
+            );
+        } else {
+            for (line_idx, line) in file.lines.iter().enumerate() {
+                let row = if line.kind == DiffLineKind::HunkHeader {
+                    DiffRow::HunkHeader { file_idx, line_idx }
+                } else {
+                    DiffRow::CodeLine { file_idx, line_idx }
+                };
+                push_row(row, &mut rows, &mut sizes);
+            }
+        }
+    }
+
+    (rows, Rc::new(sizes))
+}
+
+/// Virtualized Changes diff viewer entity rendering only visible rows via `v_virtual_list`.
+pub struct DiffPane {
+    has_synced: bool,
+    diff: Option<Arc<WorktreeDiff>>,
+    revision: u64,
+    loading: bool,
+    scope: DiffScope,
+    fallback_branch: Option<String>,
+    summary: DiffSummary,
+    file_metas: Vec<CachedFileMeta>,
+    folded_files: HashSet<String>,
+    rows: Vec<DiffRow>,
+    item_sizes: Rc<Vec<Size<Pixels>>>,
+    scroll_handle: VirtualListScrollHandle,
+}
+
+impl EventEmitter<DiffPaneEvent> for DiffPane {}
+
+impl Default for DiffPane {
+    fn default() -> Self {
+        Self::new_idle()
+    }
+}
+
+impl DiffPane {
+    /// Creates an empty virtualized `DiffPane`.
+    pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
+        Self::new_idle()
+    }
+
+    /// Creates an empty `DiffPane` without requiring a `Window` upfront.
+    pub fn new_idle() -> Self {
+        Self {
+            has_synced: false,
+            diff: None,
+            revision: 0,
+            loading: false,
+            scope: DiffScope::Branch,
+            fallback_branch: None,
+            summary: DiffSummary::default(),
+            file_metas: Vec::new(),
+            folded_files: HashSet::new(),
+            rows: Vec::new(),
+            item_sizes: Rc::new(Vec::new()),
+            scroll_handle: VirtualListScrollHandle::new(),
+        }
+    }
+
+    /// Synchronizes the pane with the latest worktree diff snapshot.
+    ///
+    /// Returns immediately in O(1) with zero work and zero `cx.notify()` when
+    /// `(revision, loading, scope, fallback_branch)` match the already-synced state.
+    pub fn sync(
+        &mut self,
+        diff: Option<Arc<WorktreeDiff>>,
+        revision: u64,
+        loading: bool,
+        scope: DiffScope,
+        fallback_branch: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.apply_sync(diff, revision, loading, scope, fallback_branch) {
+            cx.notify();
+        }
+    }
+
+    /// Current diff scope (`Branch` or `Uncommitted`).
+    pub const fn scope(&self) -> DiffScope {
+        self.scope
+    }
+
+    /// True while a diff refresh RPC/command is in flight.
+    pub const fn loading(&self) -> bool {
+        self.loading
+    }
+
+    /// Last synced diff revision number.
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Cached summary counts for the active diff snapshot.
+    pub const fn summary(&self) -> DiffSummary {
+        self.summary
+    }
+
+    /// Total number of flattened virtual rows currently active.
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Flattened virtual row slice for O(1) indexing.
+    pub fn rows(&self) -> &[DiffRow] {
+        &self.rows
+    }
+
+    /// True when `path` is currently collapsed in the diff list.
+    pub fn is_file_folded(&self, path: &str) -> bool {
+        self.folded_files.contains(path)
+    }
+
+    /// Toggles the folded state of `path` and rebuilds the virtualized row table.
+    pub fn toggle_file_fold(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.apply_toggle_file_fold(path);
+        cx.notify();
+    }
+
+    fn apply_sync(
+        &mut self,
+        diff: Option<Arc<WorktreeDiff>>,
+        revision: u64,
+        loading: bool,
+        scope: DiffScope,
+        fallback_branch: Option<String>,
+    ) -> bool {
+        if self.has_synced
+            && self.diff.is_some() == diff.is_some()
+            && revision == self.revision
+            && loading == self.loading
+            && scope == self.scope
+            && fallback_branch == self.fallback_branch
+        {
+            return false;
+        }
+
+        let scope_changed = self.has_synced && self.scope != scope;
+        let same_arc = match (&self.diff, &diff) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        let diff_changed = !self.has_synced || revision != self.revision || !same_arc;
+
+        self.has_synced = true;
+        self.revision = revision;
+        self.loading = loading;
+        self.scope = scope;
+        self.fallback_branch = fallback_branch;
+
+        if scope_changed {
+            self.scroll_handle
+                .base_handle()
+                .set_offset(point(px(0.0), px(0.0)));
+        }
+
+        if diff_changed {
+            self.diff = diff;
+            if let Some(worktree) = self.diff.as_deref() {
+                if !self.folded_files.is_empty() && !worktree.files.is_empty() {
+                    self.folded_files
+                        .retain(|path| worktree.files.iter().any(|f| &f.path == path));
+                }
+                self.summary = DiffSummary::from_diff(Some(worktree));
+                self.file_metas = worktree
+                    .files
+                    .iter()
+                    .map(CachedFileMeta::for_file)
+                    .collect();
+                let (rows, sizes) = flatten_diff_rows(worktree, &self.folded_files);
+                self.rows = rows;
+                self.item_sizes = sizes;
+            } else {
+                self.summary = DiffSummary::default();
+                self.file_metas.clear();
+                self.rows.clear();
+                self.item_sizes = Rc::new(Vec::new());
+            }
+        }
+
+        true
+    }
+
+    fn apply_toggle_file_fold(&mut self, path: &str) {
+        if !self.folded_files.remove(path) {
+            self.folded_files.insert(path.to_owned());
+        }
+        self.rebuild_rows();
+    }
+
+    fn toggle_fold_by_index(&mut self, file_idx: usize, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .diff
+            .as_ref()
+            .and_then(|d| d.files.get(file_idx))
+            .map(|f| f.path.clone())
+        else {
+            return;
+        };
+        self.apply_toggle_file_fold(&path);
+        cx.notify();
+    }
+
+    fn rebuild_rows(&mut self) {
+        if let Some(worktree) = self.diff.as_deref() {
+            let (rows, sizes) = flatten_diff_rows(worktree, &self.folded_files);
+            self.rows = rows;
+            self.item_sizes = sizes;
+        } else {
+            self.rows.clear();
+            self.item_sizes = Rc::new(Vec::new());
+        }
+    }
+
+    fn render_visible_rows(
+        &self,
+        visible_range: Range<usize>,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(worktree) = self.diff.as_deref() else {
+            return Vec::new();
+        };
+
+        let end = visible_range.end.min(self.rows.len());
+        let start = visible_range.start.min(end);
+        let slice = &self.rows[start..end];
+        let mut elements = Vec::with_capacity(slice.len());
+
+        for &row in slice {
+            let element = match row {
+                DiffRow::FileHeader { file_idx } => {
+                    let Some(file) = worktree.files.get(file_idx) else {
+                        elements.push(div().h(px(FILE_HEADER_HEIGHT_PX)).into_any_element());
+                        continue;
+                    };
+                    let meta = self
+                        .file_metas
+                        .get(file_idx)
+                        .copied()
+                        .unwrap_or_else(|| CachedFileMeta::for_file(file));
+                    let is_folded = self.folded_files.contains(&file.path);
+                    self.render_virtual_file_header(
+                        file,
+                        file_idx,
+                        meta.status,
+                        is_folded,
+                        palette,
+                        cx,
+                    )
+                }
+                DiffRow::HunkHeader { file_idx, line_idx } => {
+                    let Some(file) = worktree.files.get(file_idx) else {
+                        elements.push(div().h(px(HUNK_ROW_HEIGHT_PX)).into_any_element());
+                        continue;
+                    };
+                    let Some(line) = file.lines.get(line_idx) else {
+                        elements.push(div().h(px(HUNK_ROW_HEIGHT_PX)).into_any_element());
+                        continue;
+                    };
+                    let gutter_px = self
+                        .file_metas
+                        .get(file_idx)
+                        .map_or(BASE_GUTTER_CELL_WIDTH_PX, |m| m.gutter_cell_px);
+                    render_hunk_header_row(&line.text, gutter_px, palette)
+                }
+                DiffRow::CodeLine { file_idx, line_idx } => {
+                    let Some(file) = worktree.files.get(file_idx) else {
+                        elements.push(div().h(px(DIFF_ROW_HEIGHT_PX)).into_any_element());
+                        continue;
+                    };
+                    let Some(line) = file.lines.get(line_idx) else {
+                        elements.push(div().h(px(DIFF_ROW_HEIGHT_PX)).into_any_element());
+                        continue;
+                    };
+                    let gutter_px = self
+                        .file_metas
+                        .get(file_idx)
+                        .map_or(BASE_GUTTER_CELL_WIDTH_PX, |m| m.gutter_cell_px);
+                    render_diff_line(line, gutter_px, palette)
+                }
+                DiffRow::FoldedNotice {
+                    file_idx,
+                    line_count,
+                } => {
+                    let status = self
+                        .file_metas
+                        .get(file_idx)
+                        .map_or(FileChangeStatus::Modified, |m| m.status);
+                    let is_folded = worktree
+                        .files
+                        .get(file_idx)
+                        .is_some_and(|f| self.folded_files.contains(&f.path));
+                    self.render_virtual_folded_notice(
+                        file_idx, line_count, status, is_folded, palette, cx,
+                    )
+                }
+                DiffRow::FileSpacer => div()
+                    .w_full()
+                    .h(px(FILE_SPACER_HEIGHT_PX))
+                    .bg(palette.bg_base)
+                    .into_any_element(),
+            };
+            elements.push(element);
+        }
+
+        elements
+    }
+
+    fn render_virtual_file_header(
+        &self,
+        file: &DiffFile,
+        file_idx: usize,
+        status: FileChangeStatus,
+        is_folded: bool,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette_copy = *palette;
+        let header_bg = if palette.dark {
+            palette.bg_surface
+        } else {
+            Hsla::from(rgb(0xF4F5F8))
+        };
+        let fold_glyph = if is_folded { "▸" } else { "▾" };
+        let (dir_prefix, basename) = split_file_path(&file.path);
+
+        let mut path_row = div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .overflow_hidden()
+            .font_family(mono_font())
+            .text_size(px(12.5))
+            .font_weight(FontWeight::NORMAL);
+
+        if dir_prefix.is_empty() {
+            path_row = path_row.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(palette.fg)
+                    .child(SharedString::from(basename.to_owned())),
+            );
+        } else {
+            path_row = path_row
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(palette.muted)
+                        .child(SharedString::from(dir_prefix.to_owned())),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(palette.fg)
+                        .child(SharedString::from(basename.to_owned())),
+                );
+        }
+
+        let left = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .w(px(10.0))
+                    .flex_shrink_0()
+                    .text_center()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
+                    .child(fold_glyph),
+            )
+            .child(
+                div()
+                    .w(px(13.0))
+                    .flex_shrink_0()
+                    .text_center()
+                    .font_family(mono_font())
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(status.color(palette))
+                    .child(status.letter()),
+            )
+            .child(path_row);
+
+        let right = div()
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .flex_shrink_0()
+            .child(render_stat_counts(
+                file.additions,
+                file.deletions,
+                false,
+                palette,
+            ))
+            .child(render_diffstat_bar(file.additions, file.deletions, palette));
+
+        let mut header = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "diff-file-header-{file_idx}"
+            ))))
+            .h(px(FILE_HEADER_HEIGHT_PX))
+            .w_full()
+            .px(px(10.0))
+            .bg(header_bg)
+            .border_b_1()
+            .border_color(palette.border)
+            .overflow_hidden()
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette_copy.bg_hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_fold_by_index(file_idx, cx);
+            }))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(left)
+            .child(right);
+
+        if file_idx > 0 {
+            header = header.border_t_1();
+        }
+
+        header.into_any_element()
+    }
+
+    fn render_virtual_folded_notice(
+        &self,
+        file_idx: usize,
+        line_count: usize,
+        status: FileChangeStatus,
+        is_folded: bool,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette_copy = *palette;
+        let note = if is_folded && line_count > 0 {
+            let noun = if line_count == 1 { "line" } else { "lines" };
+            format!(
+                "{} diff {noun} collapsed, click to expand",
+                format_grouped_usize(line_count)
+            )
+        } else if status == FileChangeStatus::Renamed {
+            "Renamed without line changes.".to_owned()
+        } else {
+            "No line changes shown.".to_owned()
+        };
+
+        let mut row = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "diff-folded-notice-{file_idx}"
+            ))))
+            .w_full()
+            .h(px(FOLDED_NOTICE_HEIGHT_PX))
+            .px(px(12.0))
+            .bg(palette.bg_base)
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .font_family(sans_font())
+            .text_size(px(11.5))
+            .text_color(palette.muted)
+            .child(SharedString::from(note));
+
+        if is_folded {
+            row = row
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette_copy.bg_hover).text_color(palette_copy.fg))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_fold_by_index(file_idx, cx);
+                }));
+        }
+
+        row.into_any_element()
+    }
+}
+
+impl Render for DiffPane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = BeepPalette::current(cx);
+        let worktree = self.diff.as_deref();
+
+        let branch = worktree
+            .and_then(|d| d.branch.as_deref())
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .or_else(|| {
+                self.fallback_branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|b| !b.is_empty())
+            });
+        let base = worktree
+            .and_then(|d| d.base.as_deref())
+            .map(str::trim)
+            .filter(|b| !b.is_empty());
+        let comparison_label = format_branch_comparison_label(branch, base);
+
+        let entity_for_scope = cx.entity().downgrade();
+        let entity_for_refresh = entity_for_scope.clone();
+        let on_select_scope: SelectDiffScopeHandler = Rc::new(move |next_scope, _window, cx| {
+            let _ = entity_for_scope.update(cx, |_this, cx| {
+                cx.emit(DiffPaneEvent::SetScope(next_scope));
+            });
+        });
+        let on_refresh: RefreshDiffHandler = Rc::new(move |_window, cx| {
+            let _ = entity_for_refresh.update(cx, |_this, cx| {
+                cx.emit(DiffPaneEvent::Refresh);
+            });
+        });
+
+        let summary = self.summary;
+        let header = render_summary_header_with_loading(
+            summary.file_count,
+            summary.added,
+            summary.removed,
+            comparison_label.as_deref(),
+            self.scope,
+            self.loading,
+            &on_select_scope,
+            &on_refresh,
+            &palette,
+        );
+
+        let has_files = worktree.is_some_and(|d| !d.files.is_empty());
+        let body = if has_files && !self.rows.is_empty() {
+            let list = v_virtual_list(
+                cx.entity(),
+                "diff-virtual-list",
+                Rc::clone(&self.item_sizes),
+                move |this, range, _window, cx| this.render_visible_rows(range, &palette, cx),
+            )
+            .track_scroll(&self.scroll_handle);
+
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(list)
+                .vertical_scrollbar(&self.scroll_handle)
+                .into_any_element()
+        } else if self.loading {
+            render_loading_state(&palette)
+        } else {
+            render_empty_state(self.scope, base, &on_refresh, &palette)
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0()
+            .bg(palette.bg_base)
+            .child(header)
+            .child(body)
+    }
+}
+
 /// Callback invoked when the user switches between [`DiffScope::Branch`] and [`DiffScope::Uncommitted`].
 pub type SelectDiffScopeHandler = Rc<dyn Fn(DiffScope, &mut Window, &mut App)>;
 
@@ -221,6 +928,31 @@ fn render_summary_header(
     on_refresh: &RefreshDiffHandler,
     palette: &BeepPalette,
 ) -> AnyElement {
+    render_summary_header_with_loading(
+        file_count,
+        additions,
+        deletions,
+        comparison_label,
+        scope,
+        false,
+        on_select_scope,
+        on_refresh,
+        palette,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_summary_header_with_loading(
+    file_count: usize,
+    additions: usize,
+    deletions: usize,
+    comparison_label: Option<&str>,
+    scope: DiffScope,
+    loading: bool,
+    on_select_scope: &SelectDiffScopeHandler,
+    on_refresh: &RefreshDiffHandler,
+    palette: &BeepPalette,
+) -> AnyElement {
     let has_files = file_count > 0;
     let icon_color = if has_files {
         palette.muted
@@ -228,7 +960,11 @@ fn render_summary_header(
         palette.dim
     };
 
-    let summary_text = format_changed_files_label(file_count);
+    let summary_text = if !has_files && loading {
+        "Loading...".to_owned()
+    } else {
+        format_changed_files_label(file_count)
+    };
     let summary_color = if has_files { palette.fg } else { palette.muted };
     let summary_weight = if has_files {
         FontWeight::MEDIUM
@@ -503,6 +1239,34 @@ fn render_diffstat_bar(additions: usize, deletions: usize, palette: &BeepPalette
     }
 
     bar.into_any_element()
+}
+
+fn render_loading_state(palette: &BeepPalette) -> AnyElement {
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(24.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.0))
+                .child(icons::render_glyph(UiGlyph::Changes, 15.0, palette.dim))
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(palette.muted)
+                        .child("Loading changes..."),
+                ),
+        )
+        .into_any_element()
 }
 
 fn render_empty_state(
@@ -792,13 +1556,14 @@ fn render_diff_line(line: &DiffLine, gutter_cell_px: f32, palette: &BeepPalette)
         .pr(px(12.0))
         .line_height(px(DIFF_ROW_HEIGHT_PX))
         .text_color(code_color)
-        .overflow_hidden()
+        .overflow_x_hidden()
         .whitespace_nowrap()
         .child(expand_tabs(&line.text));
 
     let mut row = div()
         .w_full()
         .h(px(DIFF_ROW_HEIGHT_PX))
+        .overflow_hidden()
         .flex()
         .items_center()
         .font_family(mono_font())
@@ -880,6 +1645,7 @@ fn render_hunk_header_row(text: &str, gutter_cell_px: f32, palette: &BeepPalette
         .w_full()
         .h(px(HUNK_ROW_HEIGHT_PX))
         .bg(hunk_bg)
+        .overflow_hidden()
         .flex()
         .items_center()
         .font_family(mono_font())
@@ -1293,5 +2059,172 @@ diff --git a/src/lib.rs b/src/lib.rs
             format_empty_state_subtitle(DiffScope::Uncommitted, Some("HEAD")),
             "Working tree has no uncommitted changes."
         );
+    }
+
+    #[test]
+    fn flattens_100k_line_diff_with_cached_summary_fold_toggle_and_o1_slice_indexing() {
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        use super::{
+            DIFF_ROW_HEIGHT_PX, DiffPane, DiffRow, DiffSummary, FILE_HEADER_HEIGHT_PX,
+            FILE_SPACER_HEIGHT_PX, FOLDED_NOTICE_HEIGHT_PX, HUNK_ROW_HEIGHT_PX,
+        };
+        use beep_app::WorktreeDiff;
+        use gpui_kit::px;
+
+        const FILE_COUNT: usize = 200;
+        const LINES_PER_FILE: usize = 500;
+        const ADDITIONS_PER_FILE: usize = 250;
+        const DELETIONS_PER_FILE: usize = 249;
+
+        let mut files = Vec::with_capacity(FILE_COUNT);
+        for file_idx in 0..FILE_COUNT {
+            let mut lines = Vec::with_capacity(LINES_PER_FILE);
+            lines.push(DiffLine {
+                kind: DiffLineKind::HunkHeader,
+                old_line: None,
+                new_line: None,
+                text: "@@ -1,249 +1,250 @@ fn hot_loop()".to_owned(),
+            });
+            for line_idx in 1..LINES_PER_FILE {
+                if line_idx <= ADDITIONS_PER_FILE {
+                    lines.push(DiffLine {
+                        kind: DiffLineKind::Added,
+                        old_line: None,
+                        new_line: Some(line_idx as u32),
+                        text: format!("let added_{line_idx} = {file_idx};"),
+                    });
+                } else {
+                    let old_ln = (line_idx - ADDITIONS_PER_FILE) as u32;
+                    lines.push(DiffLine {
+                        kind: DiffLineKind::Removed,
+                        old_line: Some(old_ln),
+                        new_line: None,
+                        text: format!("let removed_{old_ln} = {file_idx};"),
+                    });
+                }
+            }
+            files.push(DiffFile {
+                path: format!(
+                    "crates/module_{:03}/src/file_{file_idx:03}.rs",
+                    file_idx % 20
+                ),
+                additions: ADDITIONS_PER_FILE,
+                deletions: DELETIONS_PER_FILE,
+                lines,
+            });
+        }
+
+        let total_additions = FILE_COUNT * ADDITIONS_PER_FILE;
+        let total_deletions = FILE_COUNT * DELETIONS_PER_FILE;
+        let worktree = Arc::new(WorktreeDiff {
+            branch: Some("native-gpui".to_owned()),
+            base: Some("main".to_owned()),
+            files,
+            total_additions,
+            total_deletions,
+        });
+
+        let mut pane = DiffPane::new_idle();
+
+        let sync_start = Instant::now();
+        let did_update = pane.apply_sync(
+            Some(Arc::clone(&worktree)),
+            1,
+            false,
+            DiffScope::Branch,
+            Some("native-gpui".to_owned()),
+        );
+        let sync_elapsed = sync_start.elapsed();
+        assert!(did_update);
+        assert!(
+            sync_elapsed.as_millis() < 250,
+            "100k-line diff sync should finish in milliseconds, took {sync_elapsed:?}"
+        );
+
+        assert_eq!(
+            pane.summary(),
+            DiffSummary {
+                file_count: FILE_COUNT,
+                added: total_additions,
+                removed: total_deletions,
+            }
+        );
+
+        // 200 headers + 100,000 lines + 199 inter-file spacers = 100,399 rows.
+        let expected_unfolded_rows = FILE_COUNT * (1 + LINES_PER_FILE) + (FILE_COUNT - 1);
+        assert_eq!(pane.row_count(), expected_unfolded_rows);
+        assert_eq!(pane.item_sizes.len(), expected_unfolded_rows);
+
+        assert_eq!(pane.rows()[0], DiffRow::FileHeader { file_idx: 0 });
+        assert_eq!(pane.item_sizes[0].height, px(FILE_HEADER_HEIGHT_PX));
+        assert_eq!(
+            pane.rows()[1],
+            DiffRow::HunkHeader {
+                file_idx: 0,
+                line_idx: 0,
+            }
+        );
+        assert_eq!(pane.item_sizes[1].height, px(HUNK_ROW_HEIGHT_PX));
+        assert_eq!(
+            pane.rows()[2],
+            DiffRow::CodeLine {
+                file_idx: 0,
+                line_idx: 1,
+            }
+        );
+        assert_eq!(pane.item_sizes[2].height, px(DIFF_ROW_HEIGHT_PX));
+        assert_eq!(pane.rows()[1 + LINES_PER_FILE], DiffRow::FileSpacer);
+        assert_eq!(
+            pane.item_sizes[1 + LINES_PER_FILE].height,
+            px(FILE_SPACER_HEIGHT_PX)
+        );
+
+        // O(1) fast-path repeat sync does zero work and skips notification.
+        let noop_start = Instant::now();
+        let noop_update = pane.apply_sync(
+            Some(Arc::clone(&worktree)),
+            1,
+            false,
+            DiffScope::Branch,
+            Some("native-gpui".to_owned()),
+        );
+        assert!(!noop_update);
+        assert!(noop_start.elapsed().as_micros() < 1_000);
+
+        // O(1) visible-window slice indexing for a 50-row viewport deep inside the 100k diff.
+        let viewport_start = Instant::now();
+        let viewport_slice = &pane.rows()[50_000..50_050];
+        assert_eq!(viewport_slice.len(), 50);
+        assert!(viewport_start.elapsed().as_micros() < 500);
+
+        // Folding file 0 replaces its 500 lines with 1 FoldedNotice (net -499 rows).
+        let first_path = worktree.files[0].path.clone();
+        let fold_start = Instant::now();
+        pane.apply_toggle_file_fold(&first_path);
+        let fold_elapsed = fold_start.elapsed();
+        assert!(pane.is_file_folded(&first_path));
+        assert_eq!(
+            pane.row_count(),
+            expected_unfolded_rows - (LINES_PER_FILE - 1)
+        );
+        assert_eq!(
+            pane.rows()[1],
+            DiffRow::FoldedNotice {
+                file_idx: 0,
+                line_count: LINES_PER_FILE,
+            }
+        );
+        assert_eq!(pane.item_sizes[1].height, px(FOLDED_NOTICE_HEIGHT_PX));
+        assert!(
+            fold_elapsed.as_millis() < 250,
+            "folding 100k diff should finish in milliseconds, took {fold_elapsed:?}"
+        );
+
+        // Unfolding restores all 100,399 rows.
+        pane.apply_toggle_file_fold(&first_path);
+        assert!(!pane.is_file_folded(&first_path));
+        assert_eq!(pane.row_count(), expected_unfolded_rows);
     }
 }

@@ -7,17 +7,20 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use beep_app::RemoteFileEntry;
 
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{Sizable as _, VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rgb, svg,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    Size, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, point, px, rgb,
+    size, svg,
 };
 
 use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font};
@@ -683,6 +686,11 @@ pub struct FileTreePane {
     selected_path: Option<PathBuf>,
     selected_paths: HashSet<PathBuf>,
     anchor_path: Option<PathBuf>,
+    visible_cache: Vec<FileNode>,
+    item_sizes: Rc<Vec<Size<Pixels>>>,
+    cache_dirty: bool,
+    search_query: String,
+    scroll_handle: VirtualListScrollHandle,
     search_input: Option<Entity<InputState>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -718,6 +726,11 @@ impl FileTreePane {
             selected_path: None,
             selected_paths: HashSet::new(),
             anchor_path: None,
+            visible_cache: Vec::new(),
+            item_sizes: Rc::new(Vec::new()),
+            cache_dirty: true,
+            search_query: String::new(),
+            scroll_handle: VirtualListScrollHandle::new(),
             search_input: None,
             _subscriptions: Vec::new(),
         }
@@ -739,6 +752,9 @@ impl FileTreePane {
             self.selected_path = None;
             self.selected_paths.clear();
             self.anchor_path = None;
+            self.scroll_handle
+                .base_handle()
+                .set_offset(point(px(0.0), px(0.0)));
         }
 
         let (nodes, truncated) =
@@ -748,6 +764,7 @@ impl FileTreePane {
         self.remote_entries = None;
         self.nodes = nodes;
         self.truncated = truncated;
+        self.mark_visible_cache_dirty();
         cx.notify();
     }
 
@@ -765,6 +782,9 @@ impl FileTreePane {
             self.selected_path = None;
             self.selected_paths.clear();
             self.anchor_path = None;
+            self.scroll_handle
+                .base_handle()
+                .set_offset(point(px(0.0), px(0.0)));
         }
 
         let (nodes, truncated) =
@@ -786,6 +806,7 @@ impl FileTreePane {
         self.remote_entries = Some(entries.to_vec());
         self.nodes = nodes;
         self.truncated = truncated;
+        self.mark_visible_cache_dirty();
         cx.notify();
     }
 
@@ -807,6 +828,7 @@ impl FileTreePane {
             );
             self.nodes = nodes;
             self.truncated = truncated;
+            self.mark_visible_cache_dirty();
             cx.notify();
             return;
         }
@@ -814,6 +836,7 @@ impl FileTreePane {
             scan_project_files_inner(&root, self.max_entries, self.show_ignored);
         self.nodes = nodes;
         self.truncated = truncated;
+        self.mark_visible_cache_dirty();
         cx.notify();
     }
 
@@ -830,6 +853,7 @@ impl FileTreePane {
             );
             self.nodes = nodes;
             self.truncated = truncated;
+            self.mark_visible_cache_dirty();
             cx.notify();
             return;
         }
@@ -842,6 +866,9 @@ impl FileTreePane {
         self.open = false;
         self.remote_entries = None;
         self.nodes.clear();
+        self.visible_cache.clear();
+        self.item_sizes = Rc::new(Vec::new());
+        self.cache_dirty = false;
         self.truncated = false;
         cx.emit(FileTreeEvent::Close);
         cx.notify();
@@ -882,6 +909,7 @@ impl FileTreePane {
         if !self.collapsed_dirs.remove(path) {
             self.collapsed_dirs.insert(path.to_path_buf());
         }
+        self.mark_visible_cache_dirty();
         cx.notify();
     }
 
@@ -889,6 +917,7 @@ impl FileTreePane {
     pub fn expand_all(&mut self, cx: &mut Context<Self>) {
         if !self.collapsed_dirs.is_empty() {
             self.collapsed_dirs.clear();
+            self.mark_visible_cache_dirty();
             cx.notify();
         }
     }
@@ -901,6 +930,7 @@ impl FileTreePane {
             .filter(|node| node.is_dir())
             .map(|node| node.path.clone())
             .collect();
+        self.mark_visible_cache_dirty();
         cx.notify();
     }
 
@@ -914,37 +944,67 @@ impl FileTreePane {
         cx.notify();
     }
 
+    fn mark_visible_cache_dirty(&mut self) {
+        self.cache_dirty = true;
+        self.rebuild_visible_cache();
+    }
+
+    fn sync_search_query(&mut self, query: &str) -> bool {
+        if !self.cache_dirty && self.search_query == query {
+            return false;
+        }
+        if self.search_query != query {
+            self.search_query.clear();
+            self.search_query.push_str(query);
+        }
+        self.rebuild_visible_cache();
+        true
+    }
+
+    fn rebuild_visible_cache(&mut self) {
+        self.visible_cache =
+            visible_file_nodes(&self.nodes, &self.collapsed_dirs, &self.search_query)
+                .into_iter()
+                .cloned()
+                .collect();
+        if self.item_sizes.len() != self.visible_cache.len() {
+            let row_size = size(px(0.0), px(FILE_TREE_ROW_HEIGHT_PX));
+            self.item_sizes = Rc::new(vec![row_size; self.visible_cache.len()]);
+        }
+        self.cache_dirty = false;
+    }
+
     fn handle_row_click(
         &mut self,
         target_path: PathBuf,
         is_dir: bool,
         filtering: bool,
         event: &ClickEvent,
-        query: &str,
         cx: &mut Context<Self>,
     ) {
         let mods = event.modifiers();
         let cmd_or_ctrl = mods.platform || mods.control;
 
         if mods.shift {
-            let visible_paths: Vec<PathBuf> =
-                visible_file_nodes(&self.nodes, &self.collapsed_dirs, query)
-                    .into_iter()
-                    .map(|n| n.path.clone())
-                    .collect();
+            if self.cache_dirty {
+                self.rebuild_visible_cache();
+            }
             let anchor = self
                 .anchor_path
                 .clone()
                 .unwrap_or_else(|| target_path.clone());
-            let start = visible_paths.iter().position(|p| p == &anchor);
-            let end = visible_paths.iter().position(|p| p == &target_path);
+            let start = self.visible_cache.iter().position(|n| n.path == anchor);
+            let end = self
+                .visible_cache
+                .iter()
+                .position(|n| n.path == target_path);
             if let (Some(a), Some(b)) = (start, end) {
                 let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
                 if !cmd_or_ctrl {
                     self.selected_paths.clear();
                 }
-                for p in &visible_paths[lo..=hi] {
-                    self.selected_paths.insert(p.clone());
+                for node in &self.visible_cache[lo..=hi] {
+                    self.selected_paths.insert(node.path.clone());
                 }
                 self.selected_path = Some(target_path);
                 cx.notify();
@@ -965,7 +1025,9 @@ impl FileTreePane {
         if is_dir {
             self.anchor_path = Some(target_path.clone());
             if filtering {
-                self.collapsed_dirs.remove(&target_path);
+                if self.collapsed_dirs.remove(&target_path) {
+                    self.mark_visible_cache_dirty();
+                }
                 cx.notify();
             } else {
                 self.toggle_directory(&target_path, cx);
@@ -985,8 +1047,14 @@ impl FileTreePane {
         }
 
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files..."));
-        let sub = cx.subscribe(&input, |_this, _state, event: &InputEvent, cx| {
+        let sub = cx.subscribe(&input, |this, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                let next_query = state.read(cx).value().to_string();
+                if this.sync_search_query(&next_query) {
+                    this.scroll_handle
+                        .base_handle()
+                        .set_offset(point(px(0.0), px(0.0)));
+                }
                 cx.notify();
             }
         });
@@ -1004,65 +1072,37 @@ impl Render for FileTreePane {
 
         let palette = BeepPalette::current(cx);
         let search_input = self.ensure_search_input(window, cx);
-        let query = search_input.read(cx).value().to_string();
-        let filtering = !query.trim().is_empty();
+        {
+            let current_query = search_input.read(cx).value();
+            if self.cache_dirty || self.search_query != current_query.as_ref() {
+                let owned = current_query.to_string();
+                self.sync_search_query(&owned);
+            }
+        }
 
         let filter_bar = self.render_filter_bar(&search_input, &palette, cx);
 
-        let visible = visible_file_nodes(&self.nodes, &self.collapsed_dirs, &query);
         let body = if self.nodes.is_empty() {
             render_empty_state("No project files", &palette)
-        } else if visible.is_empty() {
+        } else if self.visible_cache.is_empty() {
             render_empty_state("No matching files", &palette)
         } else {
-            let mut list = div()
-                .w_full()
-                .px(px(4.0))
-                .py(px(4.0))
-                .flex()
-                .flex_col()
-                .gap(px(0.0));
-
-            for (idx, node) in visible.into_iter().enumerate() {
-                let is_collapsed = !filtering && self.collapsed_dirs.contains(&node.path);
-                let is_selected = self.selected_paths.contains(&node.path)
-                    || (node.is_file()
-                        && self.selected_path.as_deref() == Some(node.path.as_path()));
-                list = list.child(self.render_row(
-                    idx,
-                    node,
-                    is_collapsed,
-                    is_selected,
-                    filtering,
-                    query.clone(),
-                    &palette,
-                    cx,
-                ));
-            }
-
-            if self.truncated {
-                list = list.child(
-                    div()
-                        .w_full()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .font_family(mono_font())
-                        .text_size(px(10.5))
-                        .text_color(palette.dim)
-                        .child(SharedString::from(format!(
-                            "Showing first {} files",
-                            self.nodes.len()
-                        ))),
-                );
-            }
+            let list = v_virtual_list(
+                cx.entity(),
+                "file-tree-virtual-list",
+                Rc::clone(&self.item_sizes),
+                move |this, range, _window, cx| this.render_visible_rows(range, &palette, cx),
+            )
+            .track_scroll(&self.scroll_handle);
 
             div()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .overflow_y_scrollbar()
-                .id("file-tree-scroll")
+                .overflow_hidden()
                 .child(list)
+                .vertical_scrollbar(&self.scroll_handle)
                 .into_any_element()
         };
 
@@ -1205,6 +1245,17 @@ impl FileTreePane {
                 .child(SharedString::from(root_label.to_owned())),
         );
 
+        if self.truncated && !self.nodes.is_empty() {
+            left = left.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .text_size(px(10.5))
+                    .text_color(palette.dim)
+                    .child(SharedString::from(format!("first {}", self.nodes.len()))),
+            );
+        }
+
         if self.selected_paths.len() > 1 {
             left = left.child(
                 div()
@@ -1244,6 +1295,37 @@ impl FileTreePane {
             .into_any_element()
     }
 
+    fn render_visible_rows(
+        &self,
+        visible_range: Range<usize>,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let filtering = !self.search_query.trim().is_empty();
+        let end = visible_range.end.min(self.visible_cache.len());
+        let start = visible_range.start.min(end);
+        let slice = &self.visible_cache[start..end];
+        let mut rows = Vec::with_capacity(slice.len());
+
+        for (offset, node) in slice.iter().enumerate() {
+            let idx = start + offset;
+            let is_collapsed = !filtering && self.collapsed_dirs.contains(&node.path);
+            let is_selected = self.selected_paths.contains(&node.path)
+                || (node.is_file() && self.selected_path.as_deref() == Some(node.path.as_path()));
+            rows.push(self.render_row(
+                idx,
+                node,
+                is_collapsed,
+                is_selected,
+                filtering,
+                palette,
+                cx,
+            ));
+        }
+
+        rows
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_row(
         &self,
@@ -1252,7 +1334,6 @@ impl FileTreePane {
         is_collapsed: bool,
         is_selected: bool,
         filtering: bool,
-        query: String,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1301,8 +1382,7 @@ impl FileTreePane {
 
         let mut row = div()
             .id(row_id)
-            .w_full()
-            .h(px(FILE_TREE_ROW_HEIGHT_PX))
+            .size_full()
             .pl(px(indent_px))
             .pr(px(8.0))
             .rounded(px(RADIUS_XS))
@@ -1367,10 +1447,16 @@ impl FileTreePane {
         let target_path = node.path.clone();
         let is_dir = node.is_dir();
         row = row.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            this.handle_row_click(target_path.clone(), is_dir, filtering, event, &query, cx);
+            this.handle_row_click(target_path.clone(), is_dir, filtering, event, cx);
         }));
 
-        row.into_any_element()
+        div()
+            .w_full()
+            .h(px(FILE_TREE_ROW_HEIGHT_PX))
+            .px(px(4.0))
+            .overflow_hidden()
+            .child(row)
+            .into_any_element()
     }
 }
 
@@ -1662,5 +1748,50 @@ mod tests {
 
         let capped = remote_entries_to_file_nodes(root, &entries, 4, false);
         assert_eq!(capped.len(), 4);
+    }
+
+    #[test]
+    fn caches_visible_nodes_and_uniform_item_sizes_across_frames_until_inputs_change() {
+        use std::rc::Rc;
+
+        use super::FileTreePane;
+        use gpui_kit::px;
+
+        let root = Path::new("/srv/project");
+        let entries: Vec<RemoteFileEntry> = (0..120)
+            .map(|idx| RemoteFileEntry {
+                path: format!("crates/mod_{:02}/file_{idx:03}.rs", idx / 10),
+                is_dir: false,
+            })
+            .collect();
+
+        let mut pane = FileTreePane::new_idle();
+        pane.nodes = remote_entries_to_file_nodes(root, &entries, DEFAULT_MAX_FILE_ENTRIES, false);
+        pane.mark_visible_cache_dirty();
+
+        let total_visible = pane.visible_cache.len();
+        assert_eq!(total_visible, 1 + 12 + 120);
+        assert_eq!(pane.item_sizes.len(), total_visible);
+        assert!(
+            pane.item_sizes
+                .iter()
+                .all(|sz| sz.height == px(FILE_TREE_ROW_HEIGHT_PX))
+        );
+
+        // Steady-state frame check with unchanged query does zero work and keeps `Rc` identity.
+        let sizes_ptr_before = Rc::clone(&pane.item_sizes);
+        assert!(!pane.sync_search_query(""));
+        assert!(Rc::ptr_eq(&sizes_ptr_before, &pane.item_sizes));
+
+        // Filtering rebuilds visible_cache and resizes item_sizes to exact filtered length.
+        assert!(pane.sync_search_query("file_042"));
+        assert_eq!(
+            pane.visible_cache
+                .iter()
+                .map(|n| n.rel_path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["crates", "crates/mod_04", "crates/mod_04/file_042.rs",]
+        );
+        assert_eq!(pane.item_sizes.len(), 3);
     }
 }

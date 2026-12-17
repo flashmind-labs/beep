@@ -2,7 +2,7 @@
 //! and compact disk/time formatters ported from `icons.tsx` and `antigravity.svg`.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use gpui_kit::{
     AnyElement, Hsla, IntoElement as _, ParentElement as _, RenderImage, Rgba, Styled as _, div,
@@ -124,52 +124,71 @@ impl HarnessKind {
     const fn uses_native_colors(self) -> bool {
         matches!(self, Self::OpenCode)
     }
+
+    fn brand_color(self, palette: &BeepPalette) -> Hsla {
+        match self {
+            Self::Claude => Hsla::from(rgb(0xD97757)),
+            Self::Codex => {
+                if palette.dark {
+                    Hsla::from(rgb(0xD4D6DC))
+                } else {
+                    palette.fg
+                }
+            }
+            Self::Antigravity => Hsla::from(rgb(0x7C86F5)),
+            Self::Hermes => {
+                if palette.dark {
+                    Hsla::from(rgb(0xE9A84A))
+                } else {
+                    Hsla::from(rgb(0xC88418))
+                }
+            }
+            Self::Pi => Hsla::from(rgb(0xB18CE0)),
+            Self::Flsh => Hsla::from(rgb(0x3B9B7A)),
+            Self::OpenCode => {
+                if palette.dark {
+                    Hsla::from(rgb(0xF1ECEC))
+                } else {
+                    Hsla::from(rgb(0x2C2A2A))
+                }
+            }
+            Self::Other => palette.muted,
+        }
+    }
 }
 
 /// Normalizes an agent/harness identifier (`"claude"`, `"codex"`, `"agy"`, etc.) to [`HarnessKind`].
 pub fn classify_harness(agent: &str) -> HarnessKind {
-    match agent.trim().to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" | "claude_code" => HarnessKind::Claude,
-        "codex" | "openai" => HarnessKind::Codex,
-        "agy" | "antigravity" => HarnessKind::Antigravity,
-        "hermes" => HarnessKind::Hermes,
-        "pi" => HarnessKind::Pi,
-        "flsh" | "flashmind" | "beep" => HarnessKind::Flsh,
-        "opencode" | "open-code" => HarnessKind::OpenCode,
-        _ => HarnessKind::Other,
+    let trimmed = agent.trim();
+    if trimmed.eq_ignore_ascii_case("claude")
+        || trimmed.eq_ignore_ascii_case("claude-code")
+        || trimmed.eq_ignore_ascii_case("claude_code")
+    {
+        HarnessKind::Claude
+    } else if trimmed.eq_ignore_ascii_case("codex") || trimmed.eq_ignore_ascii_case("openai") {
+        HarnessKind::Codex
+    } else if trimmed.eq_ignore_ascii_case("agy") || trimmed.eq_ignore_ascii_case("antigravity") {
+        HarnessKind::Antigravity
+    } else if trimmed.eq_ignore_ascii_case("hermes") {
+        HarnessKind::Hermes
+    } else if trimmed.eq_ignore_ascii_case("pi") {
+        HarnessKind::Pi
+    } else if trimmed.eq_ignore_ascii_case("flsh")
+        || trimmed.eq_ignore_ascii_case("flashmind")
+        || trimmed.eq_ignore_ascii_case("beep")
+    {
+        HarnessKind::Flsh
+    } else if trimmed.eq_ignore_ascii_case("opencode") || trimmed.eq_ignore_ascii_case("open-code")
+    {
+        HarnessKind::OpenCode
+    } else {
+        HarnessKind::Other
     }
 }
 
 /// Brand color associated with a coding-agent harness mark.
 pub fn harness_color(agent: &str, palette: &BeepPalette) -> Hsla {
-    match classify_harness(agent) {
-        HarnessKind::Claude => Hsla::from(rgb(0xD97757)),
-        HarnessKind::Codex => {
-            if palette.dark {
-                Hsla::from(rgb(0xD4D6DC))
-            } else {
-                palette.fg
-            }
-        }
-        HarnessKind::Antigravity => Hsla::from(rgb(0x7C86F5)),
-        HarnessKind::Hermes => {
-            if palette.dark {
-                Hsla::from(rgb(0xE9A84A))
-            } else {
-                Hsla::from(rgb(0xC88418))
-            }
-        }
-        HarnessKind::Pi => Hsla::from(rgb(0xB18CE0)),
-        HarnessKind::Flsh => Hsla::from(rgb(0x3B9B7A)),
-        HarnessKind::OpenCode => {
-            if palette.dark {
-                Hsla::from(rgb(0xF1ECEC))
-            } else {
-                Hsla::from(rgb(0x2C2A2A))
-            }
-        }
-        HarnessKind::Other => palette.muted,
-    }
+    classify_harness(agent).brand_color(palette)
 }
 
 /// Returns the cached 2x HiDPI [`RenderImage`] for a bare coding-agent harness vector mark.
@@ -180,7 +199,7 @@ pub fn harness_icon_image(
 ) -> Option<Arc<RenderImage>> {
     let kind = classify_harness(agent);
     let svg_bytes = kind.svg_bytes(palette.dark)?;
-    let color = harness_color(agent, palette);
+    let color = kind.brand_color(palette);
     cached_raster_svg(
         RasterIconKey::Harness(kind, palette.dark),
         svg_bytes,
@@ -366,10 +385,13 @@ struct IconCacheKey {
     color_rgba: u32,
 }
 
-static ICON_CACHE: OnceLock<Mutex<HashMap<IconCacheKey, Arc<RenderImage>>>> = OnceLock::new();
+static ICON_CACHE: OnceLock<RwLock<HashMap<IconCacheKey, Arc<RenderImage>>>> = OnceLock::new();
 
-fn icon_cache() -> &'static Mutex<HashMap<IconCacheKey, Arc<RenderImage>>> {
-    ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+#[cfg(test)]
+static ICON_RASTER_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn icon_cache() -> &'static RwLock<HashMap<IconCacheKey, Arc<RenderImage>>> {
+    ICON_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
 fn quantize_hsla_rgba(color: Hsla) -> ([u8; 4], u32) {
@@ -411,7 +433,7 @@ fn cached_raster_svg(
 
     {
         let guard = icon_cache()
-            .lock()
+            .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(existing) = guard.get(&cache_key) {
             return Some(Arc::clone(existing));
@@ -421,7 +443,7 @@ fn cached_raster_svg(
     let rendered = rasterize_svg_2x(svg_bytes, raster_px, tint_rgba, preserve_native_colors)?;
 
     let mut guard = icon_cache()
-        .lock()
+        .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let entry = guard
         .entry(cache_key)
@@ -439,6 +461,9 @@ fn rasterize_svg_2x(
     if svg_bytes.is_empty() || raster_px == 0 {
         return None;
     }
+
+    #[cfg(test)]
+    ICON_RASTER_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
     let options = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_data(svg_bytes, &options).ok()?;
@@ -691,10 +716,10 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        HarnessKind, PROJECT_SQUARE_SIZE_PX, STATUS_DOT_SIZE_PX, SVG_HARNESS_AGY,
-        SVG_HARNESS_CLAUDE, SVG_HARNESS_CODEX, SVG_HARNESS_FLSH, SVG_HARNESS_HERMES,
-        SVG_HARNESS_OPENCODE_DARK, SVG_HARNESS_OPENCODE_LIGHT, SVG_HARNESS_PI, UiGlyph,
-        classify_harness, format_bytes_compact, format_relative_time_compact, glyph_image,
+        HarnessKind, ICON_RASTER_CALLS, PROJECT_SQUARE_SIZE_PX, STATUS_DOT_SIZE_PX,
+        SVG_HARNESS_AGY, SVG_HARNESS_CLAUDE, SVG_HARNESS_CODEX, SVG_HARNESS_FLSH,
+        SVG_HARNESS_HERMES, SVG_HARNESS_OPENCODE_DARK, SVG_HARNESS_OPENCODE_LIGHT, SVG_HARNESS_PI,
+        UiGlyph, classify_harness, format_bytes_compact, format_relative_time_compact, glyph_image,
         harness_color, harness_icon_image, machine_dot_color,
     };
     use crate::theme::{BeepPalette, swatch_color};
@@ -848,5 +873,24 @@ mod tests {
             format_relative_time_compact(now - 86_400_000, now),
             "1d ago"
         );
+    }
+
+    #[test]
+    fn rwlock_icon_cache_serves_repeated_frames_without_rerasterizing() {
+        use std::sync::atomic::Ordering;
+
+        let palette = BeepPalette::dark();
+        let first_glyph = glyph_image(UiGlyph::Search, 14.0, palette.muted).expect("search glyph");
+        let first_harness =
+            harness_icon_image("claude", 15.0, &palette).expect("claude harness icon");
+
+        let before = ICON_RASTER_CALLS.load(Ordering::Relaxed);
+        for _ in 0..64 {
+            let g = glyph_image(UiGlyph::Search, 14.0, palette.muted).expect("cached search");
+            let h = harness_icon_image("Claude", 15.0, &palette).expect("cached claude");
+            assert!(Arc::ptr_eq(&first_glyph, &g));
+            assert!(Arc::ptr_eq(&first_harness, &h));
+        }
+        assert_eq!(ICON_RASTER_CALLS.load(Ordering::Relaxed), before);
     }
 }

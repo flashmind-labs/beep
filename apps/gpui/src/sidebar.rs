@@ -2,6 +2,7 @@
 //! subtle warm top haze, `Search` (`⌘K`) + primary nav (`Home`, `Terminals`, `Timeline`),
 //! `PINNED`, collapsible `PROJECTS` tree, `MACHINES`, `BEEP` (`Settings` `⌘,`), and mesh footer.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -311,7 +312,15 @@ pub fn mesh_status_summary(
 ) -> (String, Hsla) {
     let total = machines.len();
     let online_from_list = machines.iter().filter(|m| m.online).count();
+    mesh_status_summary_counts(banner, total, online_from_list, palette)
+}
 
+fn mesh_status_summary_counts(
+    banner: &MeshBanner,
+    total: usize,
+    online_from_list: usize,
+    palette: &BeepPalette,
+) -> (String, Hsla) {
     match banner {
         MeshBanner::Opening => ("Mesh connecting...".to_owned(), palette.warn),
         MeshBanner::Failed(_) => ("Mesh offline".to_owned(), palette.err),
@@ -347,6 +356,399 @@ pub fn mesh_status_summary(
     }
 }
 
+struct DualSidebarHasher {
+    lo: u64,
+    hi: u64,
+}
+
+impl DualSidebarHasher {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    const FX_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+    const FX_MUL: u64 = 0x517c_c1b7_2722_0a95;
+
+    const fn new() -> Self {
+        Self {
+            lo: Self::FNV_OFFSET,
+            hi: Self::FX_SEED,
+        }
+    }
+
+    fn write_u8(&mut self, byte: u8) {
+        self.lo ^= byte as u64;
+        self.lo = self.lo.wrapping_mul(Self::FNV_PRIME);
+        self.hi = (self.hi.rotate_left(5) ^ (byte as u64)).wrapping_mul(Self::FX_MUL);
+    }
+
+    fn write_bool(&mut self, flag: bool) {
+        self.write_u8(u8::from(flag));
+    }
+
+    fn write_u64(&mut self, val: u64) {
+        for b in val.to_le_bytes() {
+            self.write_u8(b);
+        }
+        self.hi = (self.hi.rotate_left(13) ^ val).wrapping_mul(Self::FX_MUL);
+    }
+
+    fn write_usize(&mut self, val: usize) {
+        self.write_u64(val as u64);
+    }
+
+    fn write_str(&mut self, s: &str) {
+        self.write_usize(s.len());
+        for &b in s.as_bytes() {
+            self.write_u8(b);
+        }
+    }
+
+    fn write_opt_str(&mut self, opt: Option<&str>) {
+        match opt {
+            Some(s) => {
+                self.write_u8(1);
+                self.write_str(s);
+            }
+            None => self.write_u8(0),
+        }
+    }
+
+    const fn finish(self) -> (u64, u64) {
+        (self.lo, self.hi)
+    }
+}
+
+fn sidebar_status_tag(status: RowStatus) -> u8 {
+    match status {
+        RowStatus::NeedsYou => 1,
+        RowStatus::Failed => 2,
+        RowStatus::Working => 3,
+        RowStatus::Unread => 4,
+        RowStatus::Idle => 5,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SidebarFingerprint {
+    projects_len: usize,
+    sessions_len: usize,
+    machines_len: usize,
+    hash_lo: u64,
+    hash_hi: u64,
+}
+
+impl SidebarFingerprint {
+    fn compute(
+        projects: &[ProjectSummary],
+        sessions: &[SessionRow],
+        machines: &[MachineSummary],
+    ) -> Self {
+        let mut h = DualSidebarHasher::new();
+        h.write_usize(projects.len());
+        h.write_usize(sessions.len());
+        h.write_usize(machines.len());
+
+        if let Some(first) = projects.first() {
+            h.write_str(&first.id);
+        }
+        if let Some(last) = projects.last() {
+            h.write_str(&last.id);
+        }
+        if let Some(first) = sessions.first() {
+            h.write_str(&first.id);
+        }
+        if let Some(mid) = sessions.get(sessions.len() / 2) {
+            h.write_str(&mid.id);
+        }
+        if let Some(last) = sessions.last() {
+            h.write_str(&last.id);
+        }
+        if let Some(first) = machines.first() {
+            h.write_str(&first.id);
+        }
+        if let Some(last) = machines.last() {
+            h.write_str(&last.id);
+        }
+
+        for p in projects {
+            h.write_str(&p.id);
+            h.write_str(&p.name);
+            h.write_bool(p.pinned);
+            h.write_opt_str(p.group.as_deref());
+            h.write_usize(p.active_count);
+            h.write_usize(p.needs_you_count);
+            h.write_u8(p.color_index);
+            h.write_usize(p.machine_count);
+        }
+
+        for s in sessions {
+            h.write_str(&s.id);
+            h.write_opt_str(s.project_id.as_deref());
+            h.write_str(&s.machine_id);
+            h.write_bool(s.is_running);
+            h.write_u8(sidebar_status_tag(s.status));
+        }
+
+        for m in machines {
+            h.write_str(&m.id);
+            h.write_str(&m.name);
+            h.write_bool(m.online);
+            h.write_usize(m.running_sessions);
+            h.write_u8(m.color_index);
+        }
+
+        let (hash_lo, hash_hi) = h.finish();
+        Self {
+            projects_len: projects.len(),
+            sessions_len: sessions.len(),
+            machines_len: machines.len(),
+            hash_lo,
+            hash_hi,
+        }
+    }
+}
+
+struct CachedSidebarProject {
+    id: String,
+    display_label: SharedString,
+    element_id: ElementId,
+    color_index: u8,
+    active_count_label: Option<SharedString>,
+}
+
+struct CachedSidebarGroup {
+    key: String,
+    key_with_slash: String,
+    label: SharedString,
+    element_id: ElementId,
+    items: Vec<CachedSidebarProject>,
+    total_active_count: usize,
+    total_active_label: Option<SharedString>,
+}
+
+enum CachedProjectTreeNode {
+    Group(CachedSidebarGroup),
+    Ungrouped(CachedSidebarProject),
+}
+
+struct CachedSidebarMachine {
+    id: String,
+    name: SharedString,
+    element_id: ElementId,
+    online: bool,
+    color_index: u8,
+    running_label: Option<SharedString>,
+}
+
+struct CachedSidebarModel {
+    fingerprint: SidebarFingerprint,
+    generation: u64,
+    no_projects_at_all: bool,
+    pinned: Vec<CachedSidebarProject>,
+    project_tree: Vec<CachedProjectTreeNode>,
+    machines: Vec<CachedSidebarMachine>,
+    online_machines_count: usize,
+    project_name_by_id: HashMap<String, String>,
+    #[allow(dead_code)]
+    project_session_counts: HashMap<String, usize>,
+    #[allow(dead_code)]
+    machine_session_counts: HashMap<String, usize>,
+}
+
+impl CachedSidebarModel {
+    fn build(
+        fingerprint: SidebarFingerprint,
+        generation: u64,
+        projects: &[ProjectSummary],
+        sessions: &[SessionRow],
+        machines: &[MachineSummary],
+    ) -> Self {
+        let mut pinned = Vec::new();
+        let mut project_tree: Vec<CachedProjectTreeNode> = Vec::new();
+        let mut group_indices: HashMap<String, usize> = HashMap::new();
+        let mut project_name_by_id: HashMap<String, String> =
+            HashMap::with_capacity(projects.len());
+
+        for project in projects {
+            project_name_by_id
+                .entry(project.id.clone())
+                .or_insert_with(|| project.name.clone());
+
+            let active_count_label = (project.active_count > 0)
+                .then(|| SharedString::from(project.active_count.to_string()));
+
+            if project.pinned {
+                pinned.push(CachedSidebarProject {
+                    id: project.id.clone(),
+                    display_label: SharedString::from(project.name.clone()),
+                    element_id: ElementId::Name(SharedString::from(format!(
+                        "sidebar-pinned-{}",
+                        project.id
+                    ))),
+                    color_index: project.color_index,
+                    active_count_label,
+                });
+                continue;
+            }
+
+            let (group_key, short_name) = project_group_key_and_repo(project);
+            if let Some(key) = group_key {
+                let item = CachedSidebarProject {
+                    id: project.id.clone(),
+                    display_label: SharedString::from(short_name.to_owned()),
+                    element_id: ElementId::Name(SharedString::from(format!(
+                        "sidebar-project-{}",
+                        project.id
+                    ))),
+                    color_index: project.color_index,
+                    active_count_label,
+                };
+
+                if let Some(&node_idx) = group_indices.get(&key) {
+                    if let CachedProjectTreeNode::Group(ref mut group) = project_tree[node_idx] {
+                        group.total_active_count += project.active_count;
+                        group.items.push(item);
+                    }
+                } else {
+                    let node_idx = project_tree.len();
+                    let key_with_slash = format!("{key}/");
+                    let label = SharedString::from(key_with_slash.clone());
+                    let element_id =
+                        ElementId::Name(SharedString::from(format!("sidebar-group-{key}")));
+                    group_indices.insert(key.clone(), node_idx);
+                    project_tree.push(CachedProjectTreeNode::Group(CachedSidebarGroup {
+                        key,
+                        key_with_slash,
+                        label,
+                        element_id,
+                        items: vec![item],
+                        total_active_count: project.active_count,
+                        total_active_label: None,
+                    }));
+                }
+            } else {
+                project_tree.push(CachedProjectTreeNode::Ungrouped(CachedSidebarProject {
+                    id: project.id.clone(),
+                    display_label: SharedString::from(project.name.clone()),
+                    element_id: ElementId::Name(SharedString::from(format!(
+                        "sidebar-project-{}",
+                        project.id
+                    ))),
+                    color_index: project.color_index,
+                    active_count_label,
+                }));
+            }
+        }
+
+        for node in &mut project_tree {
+            if let CachedProjectTreeNode::Group(group) = node
+                && group.total_active_count > 0
+            {
+                group.total_active_label =
+                    Some(SharedString::from(group.total_active_count.to_string()));
+            }
+        }
+
+        let mut project_session_counts: HashMap<String, usize> =
+            HashMap::with_capacity(projects.len());
+        let mut machine_session_counts: HashMap<String, usize> =
+            HashMap::with_capacity(machines.len());
+
+        for session in sessions {
+            if let Some(ref pid) = session.project_id {
+                *project_session_counts.entry(pid.clone()).or_insert(0) += 1;
+            }
+            if session.is_running || session.status == RowStatus::Working {
+                *machine_session_counts
+                    .entry(session.machine_id.clone())
+                    .or_insert(0) += 1;
+            }
+        }
+
+        let mut online_machines_count = 0usize;
+        let mut cached_machines = Vec::with_capacity(machines.len());
+        for machine in machines {
+            if machine.online {
+                online_machines_count += 1;
+            }
+            let running_label = (machine.running_sessions > 0)
+                .then(|| SharedString::from(machine.running_sessions.to_string()));
+            cached_machines.push(CachedSidebarMachine {
+                id: machine.id.clone(),
+                name: SharedString::from(machine.name.clone()),
+                element_id: ElementId::Name(SharedString::from(format!(
+                    "sidebar-machine-{}",
+                    machine.id
+                ))),
+                online: machine.online,
+                color_index: machine.color_index,
+                running_label,
+            });
+        }
+
+        Self {
+            fingerprint,
+            generation,
+            no_projects_at_all: projects.is_empty(),
+            pinned,
+            project_tree,
+            machines: cached_machines,
+            online_machines_count,
+            project_name_by_id,
+            project_session_counts,
+            machine_session_counts,
+        }
+    }
+
+    fn resolve_rail_scene(
+        &self,
+        active_screen: MainScreen,
+        selected_project: Option<&str>,
+    ) -> RailScene {
+        match selected_project
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && active_screen != MainScreen::Home)
+        {
+            Some(sel) => {
+                let key = self.project_name_by_id.get(sel).map_or(sel, String::as_str);
+                RailScene::for_key(key)
+            }
+            None => RailScene::daily(),
+        }
+    }
+}
+
+thread_local! {
+    static SIDEBAR_MODEL_CACHE: RefCell<Option<CachedSidebarModel>> = const { RefCell::new(None) };
+}
+
+fn with_cached_sidebar_model<R>(
+    projects: &[ProjectSummary],
+    sessions: &[SessionRow],
+    machines: &[MachineSummary],
+    f: impl FnOnce(&CachedSidebarModel) -> R,
+) -> R {
+    let fp = SidebarFingerprint::compute(projects, sessions, machines);
+    SIDEBAR_MODEL_CACHE.with(|cell| {
+        let hit = cell
+            .borrow()
+            .as_ref()
+            .is_some_and(|cached| cached.fingerprint == fp);
+        if !hit {
+            let next_gen = cell
+                .borrow()
+                .as_ref()
+                .map_or(1, |cached| cached.generation.wrapping_add(1));
+            let built = CachedSidebarModel::build(fp, next_gen, projects, sessions, machines);
+            *cell.borrow_mut() = Some(built);
+        }
+        let borrow = cell.borrow();
+        let model = borrow
+            .as_ref()
+            .expect("sidebar model cache populated before borrow");
+        f(model)
+    })
+}
+
 /// Resolves the sidebar top rail pixel-art scene: deterministic per-project scene when a project
 /// is active outside `Home`, or today's Monet daily painting otherwise.
 pub fn resolve_sidebar_rail_scene(
@@ -372,106 +774,106 @@ pub fn resolve_sidebar_rail_scene(
 /// Renders the complete `246px` original Beep left navigation sidebar.
 pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
     let palette = *props.palette;
-    let _ = (props.sessions, props.attention_count);
-    let (pinned, unpinned) = split_pinned_projects(props.projects);
-    let project_tree = group_project_refs_tree(&unpinned);
+    let _ = props.attention_count;
 
-    let rail_scene =
-        resolve_sidebar_rail_scene(props.active_screen, props.selected_project, props.projects);
-    let rail_backdrop = painted_art::render_rail_backdrop(rail_scene, palette.dark);
+    with_cached_sidebar_model(props.projects, props.sessions, props.machines, |model| {
+        let rail_scene = model.resolve_rail_scene(props.active_screen, props.selected_project);
+        let rail_backdrop = painted_art::render_rail_backdrop(rail_scene, palette.dark);
 
-    let titlebar_spacer = div()
-        .id("sidebar-macos-titlebar-spacer")
-        .w_full()
-        .h(px(TITLEBAR_SPACER_HEIGHT_PX))
-        .flex_shrink_0()
-        .window_control_area(WindowControlArea::Drag);
+        let titlebar_spacer = div()
+            .id("sidebar-macos-titlebar-spacer")
+            .w_full()
+            .h(px(TITLEBAR_SPACER_HEIGHT_PX))
+            .flex_shrink_0()
+            .window_control_area(WindowControlArea::Drag);
 
-    let brand_row = render_brand_row(&palette, Rc::clone(&props.handlers.on_toggle_sidebar));
+        let brand_row = render_brand_row(&palette, Rc::clone(&props.handlers.on_toggle_sidebar));
 
-    let primary_nav = render_primary_nav(
-        props.active_screen,
-        props.terminals_count,
-        &palette,
-        Rc::clone(&props.handlers.on_open_palette),
-        Rc::clone(&props.handlers.on_navigate),
-    );
-
-    let mut scroll_content = div()
-        .w_full()
-        .px(px(8.0))
-        .pt(px(4.0))
-        .pb(px(12.0))
-        .flex()
-        .flex_col()
-        .child(primary_nav);
-
-    if !pinned.is_empty() {
-        scroll_content = scroll_content.child(render_pinned_section(
-            &pinned,
+        let primary_nav = render_primary_nav(
             props.active_screen,
-            props.selected_project,
+            props.terminals_count,
             &palette,
-            Rc::clone(&props.handlers.on_select_project),
-        ));
-    }
-
-    scroll_content = scroll_content
-        .child(render_projects_section(
-            props.projects.is_empty(),
-            &project_tree,
-            props.active_screen,
-            props.selected_project,
-            props.collapsed_groups,
-            &palette,
-            &props.handlers,
-        ))
-        .child(render_machines_section(
-            props.machines,
-            props.active_screen,
-            props.selected_machine,
-            &palette,
-            &props.handlers,
-        ))
-        .child(render_beep_section(
-            props.active_screen,
-            &palette,
+            Rc::clone(&props.handlers.on_open_palette),
             Rc::clone(&props.handlers.on_navigate),
-        ));
+        );
 
-    let scroll_area = div()
-        .id("sidebar-scroll")
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .overflow_y_scrollbar()
-        .child(scroll_content);
+        let mut scroll_content = div()
+            .w_full()
+            .px(px(8.0))
+            .pt(px(4.0))
+            .pb(px(12.0))
+            .flex()
+            .flex_col()
+            .child(primary_nav);
 
-    let footer = render_footer_bar(
-        props.banner,
-        props.machines,
-        &palette,
-        Rc::clone(&props.handlers.on_new_session),
-    );
+        if !model.pinned.is_empty() {
+            scroll_content = scroll_content.child(render_pinned_section(
+                &model.pinned,
+                props.active_screen,
+                props.selected_project,
+                &palette,
+                Rc::clone(&props.handlers.on_select_project),
+            ));
+        }
 
-    div()
-        .id("beep-sidebar")
-        .relative()
-        .w(px(SIDEBAR_WIDTH_PX))
-        .flex_shrink_0()
-        .h_full()
-        .bg(palette.bg_sidebar)
-        .border_r_1()
-        .border_color(palette.border)
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(rail_backdrop)
-        .child(titlebar_spacer)
-        .child(brand_row)
-        .child(scroll_area)
-        .child(footer)
-        .into_any_element()
+        scroll_content = scroll_content
+            .child(render_projects_section(
+                model.no_projects_at_all,
+                &model.project_tree,
+                props.active_screen,
+                props.selected_project,
+                props.collapsed_groups,
+                &palette,
+                &props.handlers,
+            ))
+            .child(render_machines_section(
+                &model.machines,
+                props.active_screen,
+                props.selected_machine,
+                &palette,
+                &props.handlers,
+            ))
+            .child(render_beep_section(
+                props.active_screen,
+                &palette,
+                Rc::clone(&props.handlers.on_navigate),
+            ));
+
+        let scroll_area = div()
+            .id("sidebar-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scrollbar()
+            .child(scroll_content);
+
+        let footer = render_footer_bar(
+            props.banner,
+            model.machines.len(),
+            model.online_machines_count,
+            &palette,
+            Rc::clone(&props.handlers.on_new_session),
+        );
+
+        div()
+            .id("beep-sidebar")
+            .relative()
+            .w(px(SIDEBAR_WIDTH_PX))
+            .flex_shrink_0()
+            .h_full()
+            .bg(palette.bg_sidebar)
+            .border_r_1()
+            .border_color(palette.border)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(rail_backdrop)
+            .child(titlebar_spacer)
+            .child(brand_row)
+            .child(scroll_area)
+            .child(footer)
+            .into_any_element()
+    })
 }
 
 fn sidebar_active_fill(palette: &BeepPalette) -> Hsla {
@@ -698,7 +1100,7 @@ fn render_screen_nav_row(
 }
 
 fn render_pinned_section(
-    pinned: &[&ProjectSummary],
+    pinned: &[CachedSidebarProject],
     active_screen: MainScreen,
     selected_project: Option<&str>,
     palette: &BeepPalette,
@@ -715,9 +1117,7 @@ fn render_pinned_section(
     for project in pinned {
         let is_selected = is_project_selected(active_screen, selected_project, &project.id);
         section = section.child(render_project_row(
-            "sidebar-pinned",
             project,
-            &project.name,
             false,
             is_selected,
             palette,
@@ -730,7 +1130,7 @@ fn render_pinned_section(
 
 fn render_projects_section(
     no_projects_at_all: bool,
-    tree: &[ProjectTreeNode<'_>],
+    tree: &[CachedProjectTreeNode],
     active_screen: MainScreen,
     selected_project: Option<&str>,
     collapsed_groups: &HashSet<String>,
@@ -763,11 +1163,12 @@ fn render_projects_section(
 
     for node in tree {
         match node {
-            ProjectTreeNode::Group(group) => {
-                let collapsed = is_group_collapsed(collapsed_groups, &group.key);
+            CachedProjectTreeNode::Group(group) => {
+                let collapsed = collapsed_groups.contains(&group.key)
+                    || collapsed_groups.contains(&group.key_with_slash);
                 let holds_selected = collapsed
                     && selected_project
-                        .is_some_and(|sel| group.items.iter().any(|item| item.project.id == sel))
+                        .is_some_and(|sel| group.items.iter().any(|item| item.id == sel))
                     && matches!(active_screen, MainScreen::Projects | MainScreen::Session);
 
                 section = section.child(render_group_heading_row(
@@ -781,11 +1182,9 @@ fn render_projects_section(
                 if !collapsed {
                     for item in &group.items {
                         let is_selected =
-                            is_project_selected(active_screen, selected_project, &item.project.id);
+                            is_project_selected(active_screen, selected_project, &item.id);
                         section = section.child(render_project_row(
-                            "sidebar-project",
-                            item.project,
-                            item.short_name,
+                            item,
                             true,
                             is_selected,
                             palette,
@@ -794,12 +1193,10 @@ fn render_projects_section(
                     }
                 }
             }
-            ProjectTreeNode::Ungrouped(project) => {
+            CachedProjectTreeNode::Ungrouped(project) => {
                 let is_selected = is_project_selected(active_screen, selected_project, &project.id);
                 section = section.child(render_project_row(
-                    "sidebar-project",
                     project,
-                    &project.name,
                     false,
                     is_selected,
                     palette,
@@ -813,7 +1210,7 @@ fn render_projects_section(
 }
 
 fn render_group_heading_row(
-    group: &SidebarProjectTreeGroup<'_>,
+    group: &CachedSidebarGroup,
     collapsed: bool,
     holds_selected: bool,
     palette: &BeepPalette,
@@ -821,7 +1218,7 @@ fn render_group_heading_row(
 ) -> AnyElement {
     let palette = *palette;
     let group_key = group.key.clone();
-    let row_id = ElementId::Name(SharedString::from(format!("sidebar-group-{}", group.key)));
+    let row_id = group.element_id.clone();
     let label_color = if holds_selected {
         palette.fg
     } else {
@@ -858,7 +1255,7 @@ fn render_group_heading_row(
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(13.0))
                         .text_color(label_color)
-                        .child(SharedString::from(group.label.clone())),
+                        .child(group.label.clone()),
                 ),
         );
 
@@ -868,17 +1265,15 @@ fn render_group_heading_row(
         row = row.hover(move |s| s.bg(hover_bg));
     }
 
-    if collapsed && group.total_active_count > 0 {
-        row = row.child(render_muted_count(group.total_active_count, &palette));
+    if collapsed && let Some(ref count_label) = group.total_active_label {
+        row = row.child(render_muted_count_label(count_label.clone(), &palette));
     }
 
     row.into_any_element()
 }
 
 fn render_project_row(
-    id_prefix: &'static str,
-    project: &ProjectSummary,
-    label: &str,
+    project: &CachedSidebarProject,
     indented: bool,
     is_selected: bool,
     palette: &BeepPalette,
@@ -888,7 +1283,7 @@ fn render_project_row(
     let active_bg = sidebar_active_fill(&palette);
     let hover_bg = sidebar_hover_fill(&palette);
     let project_id = project.id.clone();
-    let row_id = ElementId::Name(SharedString::from(format!("{id_prefix}-{}", project.id)));
+    let row_id = project.element_id.clone();
     let left_pad = if indented { 20.0 } else { 8.0 };
     let text_color = if is_selected {
         palette.fg
@@ -924,7 +1319,7 @@ fn render_project_row(
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(13.0))
                         .text_color(text_color)
-                        .child(SharedString::from(label.to_owned())),
+                        .child(project.display_label.clone()),
                 ),
         );
 
@@ -934,15 +1329,15 @@ fn render_project_row(
         row = row.hover(move |s| s.bg(hover_bg));
     }
 
-    if project.active_count > 0 {
-        row = row.child(render_muted_count(project.active_count, &palette));
+    if let Some(ref count_label) = project.active_count_label {
+        row = row.child(render_muted_count_label(count_label.clone(), &palette));
     }
 
     row.into_any_element()
 }
 
 fn render_machines_section(
-    machines: &[MachineSummary],
+    machines: &[CachedSidebarMachine],
     active_screen: MainScreen,
     selected_machine: Option<&str>,
     palette: &BeepPalette,
@@ -987,7 +1382,7 @@ fn render_machines_section(
 }
 
 fn render_machine_row(
-    machine: &MachineSummary,
+    machine: &CachedSidebarMachine,
     is_selected: bool,
     palette: &BeepPalette,
     on_select_machine: MachineSelectAction,
@@ -996,10 +1391,7 @@ fn render_machine_row(
     let active_bg = sidebar_active_fill(&palette);
     let hover_bg = sidebar_hover_fill(&palette);
     let machine_id = machine.id.clone();
-    let row_id = ElementId::Name(SharedString::from(format!(
-        "sidebar-machine-{}",
-        machine.id
-    )));
+    let row_id = machine.element_id.clone();
     let text_color = if is_selected {
         palette.fg
     } else if machine.online {
@@ -1039,7 +1431,7 @@ fn render_machine_row(
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(13.0))
                         .text_color(text_color)
-                        .child(SharedString::from(machine.name.clone())),
+                        .child(machine.name.clone()),
                 ),
         );
 
@@ -1049,8 +1441,8 @@ fn render_machine_row(
         row = row.hover(move |s| s.bg(hover_bg));
     }
 
-    if machine.running_sessions > 0 {
-        row = row.child(render_muted_count(machine.running_sessions, &palette));
+    if let Some(ref count_label) = machine.running_label {
+        row = row.child(render_muted_count_label(count_label.clone(), &palette));
     }
 
     row.into_any_element()
@@ -1150,13 +1542,15 @@ fn render_section_header(
 
 fn render_footer_bar(
     banner: &MeshBanner,
-    machines: &[MachineSummary],
+    total_machines: usize,
+    online_machines: usize,
     palette: &BeepPalette,
     on_new_session: SidebarAction,
 ) -> AnyElement {
     let palette = *palette;
     let hover_bg = sidebar_hover_fill(&palette);
-    let (status_label, dot_color) = mesh_status_summary(banner, machines, &palette);
+    let (status_label, dot_color) =
+        mesh_status_summary_counts(banner, total_machines, online_machines, &palette);
 
     let add_btn = div()
         .id("sidebar-footer-add-btn")
@@ -1239,13 +1633,17 @@ fn render_shortcut_chip(label: &'static str, palette: &BeepPalette) -> AnyElemen
 }
 
 fn render_muted_count(count: usize, palette: &BeepPalette) -> AnyElement {
+    render_muted_count_label(SharedString::from(count.to_string()), palette)
+}
+
+fn render_muted_count_label(label: SharedString, palette: &BeepPalette) -> AnyElement {
     div()
         .flex_shrink_0()
         .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
         .text_color(palette.muted)
-        .child(SharedString::from(count.to_string()))
+        .child(label)
         .into_any_element()
 }
 
@@ -1407,11 +1805,12 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        ITEM_ROW_HEIGHT_PX, MACOS_TITLEBAR_SPACER_PX, MainScreen, NAV_ROW_HEIGHT_PX,
-        ProjectTreeNode, SIDEBAR_WIDTH_PX, STATUS_BAR_HEIGHT_PX, TOP_HAZE_HEIGHT_PX,
-        build_sidebar_groups, group_project_refs_tree, is_group_collapsed, mesh_status_summary,
-        project_group_key_and_repo, project_short_repo_name, resolve_sidebar_rail_scene,
-        session_row_trailing_timestamp, split_pinned_projects,
+        CachedProjectTreeNode, ITEM_ROW_HEIGHT_PX, MACOS_TITLEBAR_SPACER_PX, MainScreen,
+        NAV_ROW_HEIGHT_PX, ProjectTreeNode, SIDEBAR_WIDTH_PX, STATUS_BAR_HEIGHT_PX,
+        TOP_HAZE_HEIGHT_PX, build_sidebar_groups, group_project_refs_tree, is_group_collapsed,
+        mesh_status_summary, project_group_key_and_repo, project_short_repo_name,
+        resolve_sidebar_rail_scene, session_row_trailing_timestamp, split_pinned_projects,
+        with_cached_sidebar_model,
     };
     use crate::painted_art::RailScene;
     use crate::theme::BeepPalette;
@@ -1642,5 +2041,132 @@ mod tests {
             resolve_sidebar_rail_scene(MainScreen::Session, Some("custom/repo"), &projects),
             RailScene::for_key("custom/repo")
         );
+    }
+
+    #[test]
+    fn cached_sidebar_model_matches_uncached_tree_and_invalidates_on_mutations() {
+        let mut projects = vec![
+            sample_project("p1", "acme/widget", Some("Core"), true, 2, 0),
+            sample_project("p2", "platform/engine", Some("platform"), false, 3, 4),
+            sample_project("p3", "platform/router", None, false, 1, 5),
+            sample_project("p4", "scratchpad", None, false, 0, 7),
+        ];
+
+        let mut s1 = sample_row("s1", Some("p1"), None);
+        s1.is_running = true;
+        s1.status = RowStatus::Working;
+        let mut s2 = sample_row("s2", Some("p2"), None);
+        s2.is_running = true;
+        s2.status = RowStatus::Working;
+        let s3 = sample_row("s3", Some("p2"), None);
+        let mut sessions = vec![s1, s2, s3];
+
+        let mut machines = vec![
+            MachineSummary {
+                id: "m1".into(),
+                name: "build-box".into(),
+                online: true,
+                is_local: true,
+                running_sessions: 2,
+                free_disk_bytes: None,
+                total_disk_bytes: None,
+                platform: Some("linux".into()),
+                color_index: 0,
+            },
+            MachineSummary {
+                id: "m2".into(),
+                name: "mac-studio".into(),
+                online: false,
+                is_local: false,
+                running_sessions: 0,
+                free_disk_bytes: None,
+                total_disk_bytes: None,
+                platform: Some("macos".into()),
+                color_index: 1,
+            },
+        ];
+
+        let (uncached_pinned, uncached_unpinned) = split_pinned_projects(&projects);
+        let uncached_tree = group_project_refs_tree(&uncached_unpinned);
+
+        let initial_gen = with_cached_sidebar_model(&projects, &sessions, &machines, |model| {
+            assert_eq!(model.pinned.len(), uncached_pinned.len());
+            assert_eq!(model.pinned[0].id, uncached_pinned[0].id);
+            assert_eq!(
+                model.pinned[0].display_label.as_ref(),
+                uncached_pinned[0].name
+            );
+            assert_eq!(model.pinned[0].active_count_label.as_deref(), Some("2"));
+
+            assert_eq!(model.project_tree.len(), uncached_tree.len());
+            match (&model.project_tree[0], &uncached_tree[0]) {
+                (CachedProjectTreeNode::Group(cg), ProjectTreeNode::Group(ug)) => {
+                    assert_eq!(cg.key, ug.key);
+                    assert_eq!(cg.label.as_ref(), ug.label);
+                    assert_eq!(cg.total_active_count, ug.total_active_count);
+                    assert_eq!(cg.total_active_label.as_deref(), Some("4"));
+                    let cached_short: Vec<&str> =
+                        cg.items.iter().map(|i| i.display_label.as_ref()).collect();
+                    let uncached_short: Vec<&str> = ug.items.iter().map(|i| i.short_name).collect();
+                    assert_eq!(cached_short, uncached_short);
+                }
+                _ => panic!("expected matching platform group"),
+            }
+            match (&model.project_tree[1], &uncached_tree[1]) {
+                (CachedProjectTreeNode::Ungrouped(cp), ProjectTreeNode::Ungrouped(up)) => {
+                    assert_eq!(cp.id, up.id);
+                    assert_eq!(cp.display_label.as_ref(), up.name);
+                }
+                _ => panic!("expected matching ungrouped project"),
+            }
+
+            assert_eq!(model.online_machines_count, 1);
+            assert_eq!(model.project_session_counts.get("p1"), Some(&1));
+            assert_eq!(model.project_session_counts.get("p2"), Some(&2));
+            assert_eq!(model.machine_session_counts.get("m1"), Some(&2));
+            assert_eq!(
+                model.resolve_rail_scene(MainScreen::Projects, Some("p2")),
+                resolve_sidebar_rail_scene(MainScreen::Projects, Some("p2"), &projects)
+            );
+            model.generation
+        });
+
+        // Fresh clones with identical content must hit the cache without rebuilding.
+        let hit_gen = with_cached_sidebar_model(
+            &projects.clone(),
+            &sessions.clone(),
+            &machines.clone(),
+            |model| model.generation,
+        );
+        assert_eq!(hit_gen, initial_gen);
+
+        // Mutating a session's running status invalidates and updates machine running counts.
+        sessions[2].is_running = true;
+        sessions[2].status = RowStatus::Working;
+        let after_session_gen =
+            with_cached_sidebar_model(&projects, &sessions, &machines, |model| {
+                assert_eq!(model.machine_session_counts.get("m1"), Some(&3));
+                model.generation
+            });
+        assert_ne!(after_session_gen, hit_gen);
+
+        // Mutating a project's pin state invalidates and regroups pinned vs tree items.
+        projects[3].pinned = true;
+        let after_project_gen =
+            with_cached_sidebar_model(&projects, &sessions, &machines, |model| {
+                assert_eq!(model.pinned.len(), 2);
+                assert_eq!(model.project_tree.len(), 1);
+                model.generation
+            });
+        assert_ne!(after_project_gen, after_session_gen);
+
+        // Mutating machine online status invalidates and updates online count.
+        machines[1].online = true;
+        let after_machine_gen =
+            with_cached_sidebar_model(&projects, &sessions, &machines, |model| {
+                assert_eq!(model.online_machines_count, 2);
+                model.generation
+            });
+        assert_ne!(after_machine_gen, after_project_gen);
     }
 }

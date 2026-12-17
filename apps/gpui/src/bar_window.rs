@@ -18,7 +18,9 @@ use gpui_kit::{
 };
 
 use crate::icons::{self, UiGlyph, render_harness_icon_sized};
-use crate::palette_view::{score_text, step_selection_index};
+use crate::palette_view::{
+    clamp_selection_index, format_truncation_footer, score_text, step_selection_index,
+};
 use crate::status::render_status_indicator;
 use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
@@ -28,8 +30,11 @@ pub const QUICK_BAR_WIDTH_PX: f32 = 640.0;
 /// Fixed height of the floating Quick Bar window (`420px`).
 pub const QUICK_BAR_HEIGHT_PX: f32 = 420.0;
 
-/// Maximum number of ranked rows displayed in the Quick Bar list.
+/// Maximum number of ranked rows returned by [`rank_quick_bar_entries`].
 pub const QUICK_BAR_MAX_RESULTS: usize = 24;
+
+/// Maximum number of result rows mounted and navigable in [`QuickBar`] (`30`).
+pub const QUICK_BAR_VISIBLE_CAP: usize = 30;
 
 /// Size of bare 2x HiDPI harness vector marks inside Quick Bar session rows (`15px`).
 const HARNESS_ROW_ICON_PX: f32 = 15.0;
@@ -116,13 +121,58 @@ pub fn quick_bar_window_options(cx: &App) -> WindowOptions {
 /// - Non-empty query: ranks matching sessions via `score_text` and appends a `"Start new session"`
 ///   prompt row (which becomes index `0` whenever no existing session matches `query`).
 pub fn rank_quick_bar_entries(query: &str, sessions: &[SessionRow]) -> Vec<QuickBarEntry> {
+    rank_quick_bar_catalog(query, sessions, QUICK_BAR_MAX_RESULTS).0
+}
+
+struct QuickBarRowMeta {
+    row_id: ElementId,
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    agent: SharedString,
+    updated_label: SharedString,
+}
+
+fn build_row_meta(
+    idx: usize,
+    entry: &QuickBarEntry,
+    session: Option<&SessionRow>,
+) -> QuickBarRowMeta {
+    let agent = session
+        .map(|s| s.agent.trim())
+        .filter(|a| !a.is_empty())
+        .map(|a| SharedString::from(a.to_owned()))
+        .unwrap_or_else(|| SharedString::from("claude"));
+    let updated_label = session
+        .map(|s| s.updated_label.trim())
+        .filter(|u| !u.is_empty())
+        .map(|u| SharedString::from(u.to_owned()))
+        .unwrap_or_else(|| SharedString::from(""));
+
+    QuickBarRowMeta {
+        row_id: ElementId::Name(SharedString::from(format!("quick-bar-row-{idx}"))),
+        title: SharedString::from(entry.title.clone()),
+        subtitle: entry
+            .subtitle
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| SharedString::from(s.to_owned())),
+        agent,
+        updated_label,
+    }
+}
+
+fn rank_quick_bar_catalog(
+    query: &str,
+    sessions: &[SessionRow],
+    max_results: usize,
+) -> (Vec<QuickBarEntry>, Vec<QuickBarRowMeta>, usize) {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        return default_quick_bar_entries(sessions);
+        return default_quick_bar_catalog(sessions, max_results);
     }
 
     let needle = trimmed.to_ascii_lowercase();
-    let mut matched = Vec::new();
+    let mut scored: Vec<(i32, &SessionRow)> = Vec::new();
 
     for session in sessions {
         let title_score = score_text(&needle, &session.title);
@@ -155,26 +205,45 @@ pub fn rank_quick_bar_entries(query: &str, sessions: &[SessionRow]) -> Vec<Quick
         .max();
 
         if let Some(base_score) = best {
-            matched.push(session_to_bar_entry(
-                session,
-                base_score + status_priority_bonus(session.status),
-            ));
+            scored.push((base_score + status_priority_bonus(session.status), session));
         }
     }
 
-    matched.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
-    matched.truncate(QUICK_BAR_MAX_RESULTS.saturating_sub(1));
-
-    matched.push(QuickBarEntry {
-        title: format!("Start new session: {trimmed}"),
-        subtitle: Some("Dispatch as a new coding session prompt".to_owned()),
-        badge: "Prompt",
-        status: RowStatus::Idle,
-        action: QuickBarAction::StartPrompt(trimmed.to_owned()),
-        score: -1,
+    let total_matches = scored.len() + 1;
+    scored.sort_by(|(score_a, sess_a), (score_b, sess_b)| {
+        score_b
+            .cmp(score_a)
+            .then_with(|| sess_a.title.cmp(&sess_b.title))
     });
 
-    matched
+    let session_limit = max_results.saturating_sub(1);
+    let out_cap = scored.len().min(session_limit) + 1;
+    let mut entries = Vec::with_capacity(out_cap);
+    let mut metas = Vec::with_capacity(out_cap);
+
+    for (idx, (score, session)) in scored.into_iter().take(session_limit).enumerate() {
+        let entry = session_to_bar_entry(session, score);
+        let meta = build_row_meta(idx, &entry, Some(session));
+        entries.push(entry);
+        metas.push(meta);
+    }
+
+    if entries.len() < max_results.max(1) {
+        let prompt_idx = entries.len();
+        let prompt_entry = QuickBarEntry {
+            title: format!("Start new session: {trimmed}"),
+            subtitle: Some("Dispatch as a new coding session prompt".to_owned()),
+            badge: "Prompt",
+            status: RowStatus::Idle,
+            action: QuickBarAction::StartPrompt(trimmed.to_owned()),
+            score: -1,
+        };
+        let prompt_meta = build_row_meta(prompt_idx, &prompt_entry, None);
+        entries.push(prompt_entry);
+        metas.push(prompt_meta);
+    }
+
+    (entries, metas, total_matches)
 }
 
 /// Resolves the event emitted when `Enter` is pressed in [`QuickBar`].
@@ -183,8 +252,11 @@ pub fn resolve_quick_bar_enter(
     entries: &[QuickBarEntry],
     selected_index: usize,
 ) -> Option<QuickBarEvent> {
-    if let Some(entry) = entries.get(selected_index) {
-        return Some(entry.action.clone().into_event());
+    if !entries.is_empty() {
+        let clamped = clamp_selection_index(selected_index, entries.len());
+        if let Some(entry) = entries.get(clamped) {
+            return Some(entry.action.clone().into_event());
+        }
     }
 
     let trimmed = query.trim();
@@ -195,7 +267,10 @@ pub fn resolve_quick_bar_enter(
     None
 }
 
-fn default_quick_bar_entries(sessions: &[SessionRow]) -> Vec<QuickBarEntry> {
+fn default_quick_bar_catalog(
+    sessions: &[SessionRow],
+    max_results: usize,
+) -> (Vec<QuickBarEntry>, Vec<QuickBarRowMeta>, usize) {
     let mut ordered: Vec<&SessionRow> = sessions.iter().collect();
     ordered.sort_by(|a, b| {
         status_priority_bonus(b.status)
@@ -204,24 +279,36 @@ fn default_quick_bar_entries(sessions: &[SessionRow]) -> Vec<QuickBarEntry> {
             .then_with(|| a.title.cmp(&b.title))
     });
 
-    let limit = QUICK_BAR_MAX_RESULTS.saturating_sub(1);
-    let mut out = Vec::with_capacity(ordered.len().min(limit) + 1);
+    let total_matches = ordered.len() + 1;
+    let limit = max_results.saturating_sub(1);
+    let out_cap = ordered.len().min(limit) + 1;
+    let mut entries = Vec::with_capacity(out_cap);
+    let mut metas = Vec::with_capacity(out_cap);
 
     for (idx, session) in ordered.into_iter().take(limit).enumerate() {
         let score = 1_000 + status_priority_bonus(session.status) - (idx as i32);
-        out.push(session_to_bar_entry(session, score));
+        let entry = session_to_bar_entry(session, score);
+        let meta = build_row_meta(idx, &entry, Some(session));
+        entries.push(entry);
+        metas.push(meta);
     }
 
-    out.push(QuickBarEntry {
-        title: "Open main Beep window".to_owned(),
-        subtitle: Some("Bring the primary workspace window to the front".to_owned()),
-        badge: "Window",
-        status: RowStatus::Idle,
-        action: QuickBarAction::OpenMainWindow,
-        score: 0,
-    });
+    if entries.len() < max_results.max(1) {
+        let open_idx = entries.len();
+        let open_entry = QuickBarEntry {
+            title: "Open main Beep window".to_owned(),
+            subtitle: Some("Bring the primary workspace window to the front".to_owned()),
+            badge: "Window",
+            status: RowStatus::Idle,
+            action: QuickBarAction::OpenMainWindow,
+            score: 0,
+        };
+        let open_meta = build_row_meta(open_idx, &open_entry, None);
+        entries.push(open_entry);
+        metas.push(open_meta);
+    }
 
-    out
+    (entries, metas, total_matches)
 }
 
 fn session_to_bar_entry(session: &SessionRow, score: i32) -> QuickBarEntry {
@@ -306,6 +393,7 @@ fn send_control_colors(has_text: bool, palette: &BeepPalette) -> (Hsla, Hsla, Hs
     }
 }
 
+#[cfg(test)]
 fn find_session<'a>(
     sessions: &'a [SessionRow],
     machine_id: &str,
@@ -316,11 +404,51 @@ fn find_session<'a>(
         .find(|s| s.id == session_id && s.machine_id == machine_id)
 }
 
+fn format_active_sessions_label(sessions: &[SessionRow]) -> SharedString {
+    let active_count = sessions
+        .iter()
+        .filter(|s| s.status != RowStatus::Idle)
+        .count();
+    SharedString::from(format!("{active_count} active"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_quick_bar_results_cache(
+    cached_query: &mut String,
+    cached_catalog_rev: &mut u64,
+    cached_results: &mut Vec<QuickBarEntry>,
+    cached_row_meta: &mut Vec<QuickBarRowMeta>,
+    cached_total_matches: &mut usize,
+    query: &str,
+    catalog_rev: u64,
+    sessions: &[SessionRow],
+) -> bool {
+    if *cached_catalog_rev == catalog_rev && cached_query == query {
+        return false;
+    }
+
+    cached_query.clear();
+    cached_query.push_str(query);
+    *cached_catalog_rev = catalog_rev;
+    let (results, metas, total) = rank_quick_bar_catalog(query, sessions, QUICK_BAR_VISIBLE_CAP);
+    *cached_results = results;
+    *cached_row_meta = metas;
+    *cached_total_matches = total;
+    true
+}
+
 /// Floating `640x420` Quick Bar GPUI entity for instant session switching and prompt dispatch.
 pub struct QuickBar {
     input: Entity<InputState>,
     sessions: Vec<SessionRow>,
-    entries: Vec<QuickBarEntry>,
+    catalog_rev: u64,
+    cached_query: String,
+    cached_catalog_rev: u64,
+    cached_results: Vec<QuickBarEntry>,
+    cached_row_meta: Vec<QuickBarRowMeta>,
+    cached_total_matches: usize,
+    cached_truncation_note: Option<SharedString>,
+    cached_active_label: SharedString,
     selected_index: usize,
     _subscriptions: Vec<Subscription>,
 }
@@ -342,8 +470,9 @@ impl QuickBar {
             |this, state, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let q = state.read(cx).value().to_string();
-                    this.recompute_entries(&q);
-                    cx.notify();
+                    if this.refresh_cache(&q, true) {
+                        cx.notify();
+                    }
                 }
                 InputEvent::PressEnter { .. } => {
                     let _ = this.confirm(window, cx);
@@ -352,12 +481,24 @@ impl QuickBar {
             },
         );
 
-        let entries = rank_quick_bar_entries("", &sessions);
+        let (cached_results, cached_row_meta, cached_total_matches) =
+            rank_quick_bar_catalog("", &sessions, QUICK_BAR_VISIBLE_CAP);
+        let visible_len = cached_results.len().min(QUICK_BAR_VISIBLE_CAP);
+        let cached_truncation_note =
+            format_truncation_footer(visible_len, cached_total_matches).map(SharedString::from);
+        let cached_active_label = format_active_sessions_label(&sessions);
 
         Self {
             input,
             sessions,
-            entries,
+            catalog_rev: 1,
+            cached_query: String::new(),
+            cached_catalog_rev: 1,
+            cached_results,
+            cached_row_meta,
+            cached_total_matches,
+            cached_truncation_note,
+            cached_active_label,
             selected_index: 0,
             _subscriptions: vec![sub],
         }
@@ -370,13 +511,17 @@ impl QuickBar {
 
     /// Replaces the session snapshot and recomputes ranked entries for the active query.
     pub fn set_sessions(&mut self, sessions: Vec<SessionRow>, cx: &mut Context<Self>) {
+        self.cached_active_label = format_active_sessions_label(&sessions);
         self.sessions = sessions;
+        self.catalog_rev = self.catalog_rev.wrapping_add(1);
         let query = self.input.read(cx).value().to_string();
-        self.entries = rank_quick_bar_entries(&query, &self.sessions);
-        if self.selected_index >= self.entries.len() {
-            self.selected_index = 0;
-        }
+        let _ = self.refresh_cache(&query, false);
         cx.notify();
+    }
+
+    /// Synchronizes the session catalog and invalidates cached Quick Bar rankings.
+    pub fn sync_sessions(&mut self, sessions: Vec<SessionRow>, cx: &mut Context<Self>) {
+        self.set_sessions(sessions, cx);
     }
 
     /// Clears the input field, loads fresh `sessions`, resets selection to row 0, and focuses input.
@@ -386,13 +531,15 @@ impl QuickBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cached_active_label = format_active_sessions_label(&sessions);
         self.sessions = sessions;
+        self.catalog_rev = self.catalog_rev.wrapping_add(1);
         self.selected_index = 0;
         self.input.update(cx, |state, cx| {
             state.clean(window, cx);
             state.focus(window, cx);
         });
-        self.entries = rank_quick_bar_entries("", &self.sessions);
+        let _ = self.refresh_cache("", true);
         cx.notify();
     }
 
@@ -406,9 +553,9 @@ impl QuickBar {
         self.input.read(cx).value().to_string()
     }
 
-    /// Current ranked list of Quick Bar rows.
+    /// Current visible ranked list of Quick Bar rows (capped at `30`).
     pub fn entries(&self) -> &[QuickBarEntry] {
-        &self.entries
+        &self.cached_results[..self.visible_len()]
     }
 
     /// Zero-based index of the currently highlighted row.
@@ -416,15 +563,19 @@ impl QuickBar {
         self.selected_index
     }
 
-    /// Moves selection down by one row with wraparound.
+    /// Moves selection down by one row with wraparound across the visible rows.
     pub fn select_next(&mut self, cx: &mut Context<Self>) {
-        self.selected_index = step_selection_index(self.selected_index, self.entries.len(), true);
+        let len = self.visible_len();
+        let clamped = clamp_selection_index(self.selected_index, len);
+        self.selected_index = step_selection_index(clamped, len, true);
         cx.notify();
     }
 
-    /// Moves selection up by one row with wraparound.
+    /// Moves selection up by one row with wraparound across the visible rows.
     pub fn select_prev(&mut self, cx: &mut Context<Self>) {
-        self.selected_index = step_selection_index(self.selected_index, self.entries.len(), false);
+        let len = self.visible_len();
+        let clamped = clamp_selection_index(self.selected_index, len);
+        self.selected_index = step_selection_index(clamped, len, false);
         cx.notify();
     }
 
@@ -435,9 +586,11 @@ impl QuickBar {
         cx: &mut Context<Self>,
     ) -> Option<QuickBarEvent> {
         let query = self.input.read(cx).value().to_string();
-        let event = resolve_quick_bar_enter(&query, &self.entries, self.selected_index)?;
+        let visible = self.entries();
+        let idx = clamp_selection_index(self.selected_index, visible.len());
+        let event = resolve_quick_bar_enter(&query, visible, idx)?;
         self.input.update(cx, |state, cx| state.clean(window, cx));
-        self.recompute_entries("");
+        let _ = self.refresh_cache("", true);
         cx.emit(event.clone());
         cx.notify();
         Some(event)
@@ -455,7 +608,7 @@ impl QuickBar {
         }
         let event = QuickBarEvent::StartPrompt(trimmed);
         self.input.update(cx, |state, cx| state.clean(window, cx));
-        self.recompute_entries("");
+        let _ = self.refresh_cache("", true);
         cx.emit(event.clone());
         cx.notify();
         Some(event)
@@ -473,16 +626,40 @@ impl QuickBar {
         cx.notify();
     }
 
+    fn visible_len(&self) -> usize {
+        self.cached_results.len().min(QUICK_BAR_VISIBLE_CAP)
+    }
+
     fn execute_index(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if idx < self.entries.len() {
+        if idx < self.visible_len() {
             self.selected_index = idx;
             let _ = self.confirm(window, cx);
         }
     }
 
-    fn recompute_entries(&mut self, query: &str) {
-        self.entries = rank_quick_bar_entries(query, &self.sessions);
-        self.selected_index = 0;
+    fn refresh_cache(&mut self, query: &str, reset_selection: bool) -> bool {
+        let changed = sync_quick_bar_results_cache(
+            &mut self.cached_query,
+            &mut self.cached_catalog_rev,
+            &mut self.cached_results,
+            &mut self.cached_row_meta,
+            &mut self.cached_total_matches,
+            query,
+            self.catalog_rev,
+            &self.sessions,
+        );
+        if changed {
+            let visible_len = self.visible_len();
+            self.cached_truncation_note =
+                format_truncation_footer(visible_len, self.cached_total_matches)
+                    .map(SharedString::from);
+            if reset_selection {
+                self.selected_index = 0;
+            } else {
+                self.selected_index = clamp_selection_index(self.selected_index, visible_len);
+            }
+        }
+        changed
     }
 
     fn handle_key_capture(
@@ -532,27 +709,29 @@ impl QuickBar {
         &self,
         idx: usize,
         entry: &QuickBarEntry,
+        meta: Option<&QuickBarRowMeta>,
         is_selected: bool,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
-        let row_id = ElementId::Name(SharedString::from(format!("quick-bar-row-{idx}")));
-
-        let matched_session = match &entry.action {
-            QuickBarAction::OpenSession {
-                machine_id,
-                session_id,
-            } => find_session(&self.sessions, machine_id, session_id),
-            QuickBarAction::StartPrompt(_) | QuickBarAction::OpenMainWindow => None,
-        };
+        let row_id = meta
+            .map(|m| m.row_id.clone())
+            .unwrap_or_else(|| ElementId::Name(SharedString::from(format!("quick-bar-row-{idx}"))));
+        let title_text = meta
+            .map(|m| m.title.clone())
+            .unwrap_or_else(|| SharedString::from(entry.title.clone()));
+        let subtitle_text = meta.and_then(|m| m.subtitle.clone()).or_else(|| {
+            entry
+                .subtitle
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|s| SharedString::from(s.to_owned()))
+        });
 
         let leading = match &entry.action {
             QuickBarAction::OpenSession { .. } => {
-                let agent = matched_session
-                    .map(|s| s.agent.as_str())
-                    .filter(|a| !a.trim().is_empty())
-                    .unwrap_or("claude");
+                let agent = meta.map_or("claude", |m| m.agent.as_ref());
                 render_harness_icon_sized(agent, HARNESS_ROW_ICON_PX, &palette)
             }
             QuickBarAction::StartPrompt(_) => div()
@@ -593,10 +772,10 @@ impl QuickBar {
                     .text_size(px(13.0))
                     .line_height(px(18.0))
                     .text_color(palette.fg)
-                    .child(SharedString::from(entry.title.clone())),
+                    .child(title_text),
             );
 
-        if let Some(sub) = entry.subtitle.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(sub) = subtitle_text {
             text_col = text_col.child(
                 div()
                     .truncate()
@@ -605,11 +784,14 @@ impl QuickBar {
                     .text_size(px(11.5))
                     .line_height(px(16.0))
                     .text_color(palette.muted)
-                    .child(SharedString::from(sub.to_owned())),
+                    .child(sub),
             );
         }
 
-        let trailing = render_row_trailing(entry, matched_session, &palette);
+        let updated_label = meta
+            .map(|m| m.updated_label.clone())
+            .unwrap_or_else(|| SharedString::from(""));
+        let trailing = render_row_trailing(entry, updated_label, &palette);
 
         let mut row = div()
             .id(row_id)
@@ -643,14 +825,18 @@ impl Render for QuickBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = BeepPalette::current(cx);
         let (bar_bg, outer_border, divider_border) = bar_surface_colors(&palette);
-        let has_text = !self.input.read(cx).value().trim().is_empty();
+        let has_text = {
+            let raw_query = self.input.read(cx).value();
+            let non_empty = !raw_query.trim().is_empty();
+            if self.cached_catalog_rev != self.catalog_rev
+                || self.cached_query != raw_query.as_ref()
+            {
+                let owned_query = raw_query.to_string();
+                let _ = self.refresh_cache(&owned_query, false);
+            }
+            non_empty
+        };
         let (send_bg, send_hover_bg, send_fg) = send_control_colors(has_text, &palette);
-
-        let active_count = self
-            .sessions
-            .iter()
-            .filter(|s| s.status != RowStatus::Idle)
-            .count();
 
         let mut send_btn = div()
             .id("quick-bar-send")
@@ -697,10 +883,28 @@ impl Render for QuickBar {
             )
             .child(send_btn);
 
+        let visible_len = self.visible_len();
+        let selected_idx = clamp_selection_index(self.selected_index, visible_len);
         let mut list = div().w_full().p(px(6.0)).flex().flex_col().gap(px(2.0));
-        for (idx, entry) in self.entries.iter().enumerate() {
-            let is_selected = idx == self.selected_index;
-            list = list.child(self.render_entry_row(idx, entry, is_selected, &palette, cx));
+        for idx in 0..visible_len {
+            let entry = &self.cached_results[idx];
+            let meta = self.cached_row_meta.get(idx);
+            let is_selected = idx == selected_idx;
+            list = list.child(self.render_entry_row(idx, entry, meta, is_selected, &palette, cx));
+        }
+
+        if let Some(note) = &self.cached_truncation_note {
+            list = list.child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.5))
+                    .text_color(palette.dim)
+                    .child(note.clone()),
+            );
         }
 
         let body = div()
@@ -711,7 +915,7 @@ impl Render for QuickBar {
             .overflow_y_scrollbar()
             .child(list);
 
-        let count_label = format!("{active_count} active");
+        let count_label = self.cached_active_label.clone();
 
         let open_window_link = div()
             .id("quick-bar-open-main")
@@ -771,7 +975,7 @@ impl Render for QuickBar {
                             .font_weight(FontWeight::NORMAL)
                             .text_size(px(10.5))
                             .text_color(palette.dim)
-                            .child(SharedString::from(count_label)),
+                            .child(count_label),
                     ),
             );
 
@@ -800,7 +1004,7 @@ impl Render for QuickBar {
 
 fn render_row_trailing(
     entry: &QuickBarEntry,
-    matched_session: Option<&SessionRow>,
+    updated_label: SharedString,
     palette: &BeepPalette,
 ) -> AnyElement {
     match &entry.action {
@@ -815,20 +1019,14 @@ fn render_row_trailing(
                 render_bare_status(RowStatus::Working, "working", palette.ok, palette)
             }
             RowStatus::Unread => render_bare_status(RowStatus::Unread, "done", palette.ok, palette),
-            RowStatus::Idle => {
-                let updated = matched_session
-                    .map(|s| s.updated_label.trim())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("");
-                div()
-                    .flex_shrink_0()
-                    .font_family(mono_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child(SharedString::from(updated.to_owned()))
-                    .into_any_element()
-            }
+            RowStatus::Idle => div()
+                .flex_shrink_0()
+                .font_family(mono_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(11.0))
+                .text_color(palette.dim)
+                .child(updated_label)
+                .into_any_element(),
         },
         QuickBarAction::StartPrompt(_) => div()
             .flex_shrink_0()
@@ -872,7 +1070,7 @@ fn render_bare_status(
         .into_any_element()
 }
 
-fn render_hint_pair(keys: &str, action: &str, palette: &BeepPalette) -> AnyElement {
+fn render_hint_pair(keys: &'static str, action: &'static str, palette: &BeepPalette) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -883,7 +1081,7 @@ fn render_hint_pair(keys: &str, action: &str, palette: &BeepPalette) -> AnyEleme
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(10.5))
                 .text_color(palette.muted)
-                .child(SharedString::from(keys.to_owned())),
+                .child(keys),
         )
         .child(
             div()
@@ -891,7 +1089,7 @@ fn render_hint_pair(keys: &str, action: &str, palette: &BeepPalette) -> AnyEleme
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
                 .text_color(palette.dim)
-                .child(SharedString::from(action.to_owned())),
+                .child(action),
         )
         .into_any_element()
 }
@@ -902,9 +1100,12 @@ mod tests {
     use gpui_kit::{Hsla, rgb};
 
     use super::{
-        QUICK_BAR_HEIGHT_PX, QUICK_BAR_WIDTH_PX, QuickBarAction, QuickBarEvent, bar_surface_colors,
-        find_session, rank_quick_bar_entries, resolve_quick_bar_enter, send_control_colors,
+        QUICK_BAR_HEIGHT_PX, QUICK_BAR_VISIBLE_CAP, QUICK_BAR_WIDTH_PX, QuickBarAction,
+        QuickBarEntry, QuickBarEvent, QuickBarRowMeta, bar_surface_colors, find_session,
+        rank_quick_bar_entries, resolve_quick_bar_enter, send_control_colors,
+        sync_quick_bar_results_cache,
     };
+    use crate::palette_view::format_truncation_footer;
     use crate::theme::BeepPalette;
 
     fn sample_sessions() -> Vec<SessionRow> {
@@ -1071,5 +1272,118 @@ mod tests {
         assert_eq!(idle.agent, "codex");
         let needs_you = find_session(&sessions, "m-2", "s-needs-you").expect("needs_you session");
         assert_eq!(needs_you.agent, "claude");
+    }
+
+    #[test]
+    fn caches_quick_bar_results_caps_at_30_rows_and_clamps_enter_selection() {
+        assert_eq!(QUICK_BAR_VISIBLE_CAP, 30);
+
+        let many_sessions: Vec<SessionRow> = (0..90)
+            .map(|idx| SessionRow {
+                id: format!("qb-{idx}"),
+                machine_id: "m-1".into(),
+                machine_name: "build-box".into(),
+                project_id: Some("p-1".into()),
+                project_name: Some("acme/core".into()),
+                parent_id: None,
+                title: format!("Deploy worker shard {idx}"),
+                agent: "codex".into(),
+                model: None,
+                status: if idx == 0 {
+                    RowStatus::NeedsYou
+                } else {
+                    RowStatus::Idle
+                },
+                doing: None,
+                updated_label: "5m".into(),
+                updated_ms: 5_000 - i64::from(idx),
+                changed_files: 0,
+                cwd: None,
+                branch: None,
+                last_message_preview: None,
+                last_command: None,
+                is_running: false,
+            })
+            .collect();
+
+        let mut cached_query = String::new();
+        let mut cached_rev = 0u64;
+        let mut cached_results: Vec<QuickBarEntry> = Vec::new();
+        let mut cached_meta: Vec<QuickBarRowMeta> = Vec::new();
+        let mut cached_total = 0usize;
+
+        // Empty query computes once, caps at 30 rows (29 sessions + Open main window), and records 91 total.
+        assert!(sync_quick_bar_results_cache(
+            &mut cached_query,
+            &mut cached_rev,
+            &mut cached_results,
+            &mut cached_meta,
+            &mut cached_total,
+            "",
+            1,
+            &many_sessions,
+        ));
+        assert_eq!(cached_results.len(), QUICK_BAR_VISIBLE_CAP);
+        assert_eq!(cached_meta.len(), QUICK_BAR_VISIBLE_CAP);
+        assert_eq!(cached_total, 91);
+        assert_eq!(cached_results[29].action, QuickBarAction::OpenMainWindow);
+        assert_eq!(
+            format_truncation_footer(cached_results.len(), cached_total),
+            Some("Showing top 30 of 91 matches, type to filter".to_owned())
+        );
+
+        // Repeated render frames with unchanged query and catalog_rev skip recomputation.
+        assert!(!sync_quick_bar_results_cache(
+            &mut cached_query,
+            &mut cached_rev,
+            &mut cached_results,
+            &mut cached_meta,
+            &mut cached_total,
+            "",
+            1,
+            &many_sessions,
+        ));
+
+        // Out-of-bounds selection index clamps to the last visible row (index 29).
+        assert_eq!(
+            resolve_quick_bar_enter("", &cached_results, 75),
+            Some(QuickBarEvent::OpenMainWindow)
+        );
+
+        // Query change invalidates cache and caps at 30 rows (29 matched sessions + StartPrompt).
+        assert!(sync_quick_bar_results_cache(
+            &mut cached_query,
+            &mut cached_rev,
+            &mut cached_results,
+            &mut cached_meta,
+            &mut cached_total,
+            "worker shard",
+            1,
+            &many_sessions,
+        ));
+        assert_eq!(cached_results.len(), QUICK_BAR_VISIBLE_CAP);
+        assert_eq!(cached_total, 91);
+        assert_eq!(
+            cached_results[29].action,
+            QuickBarAction::StartPrompt("worker shard".into())
+        );
+
+        // Catalog rev bump (sync_sessions / set_sessions) invalidates even with same query.
+        assert!(sync_quick_bar_results_cache(
+            &mut cached_query,
+            &mut cached_rev,
+            &mut cached_results,
+            &mut cached_meta,
+            &mut cached_total,
+            "worker shard",
+            2,
+            &many_sessions[..4],
+        ));
+        assert_eq!(cached_results.len(), 5);
+        assert_eq!(cached_total, 5);
+        assert_eq!(
+            format_truncation_footer(cached_results.len(), cached_total),
+            None
+        );
     }
 }

@@ -1,6 +1,10 @@
 //! Transcript message rendering with native GPUI Markdown, native OpenUI blocks,
 //! and compact collapsible tool steps.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -19,6 +23,160 @@ use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
 /// Original Beep `--deep` (`#0b0c0e`) fenced code block surface in dark mode (`.pj-md pre`).
 const FENCED_CODE_DARK_BG_HEX: u32 = 0x0B0C0E;
+
+/// Maximum entries retained per thread-local transcript Markdown/prompt parse cache.
+const MARKDOWN_CACHE_CAPACITY: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct TranscriptCacheKey {
+    entry_id_hash: u64,
+    text_len: usize,
+    text_hash: u64,
+}
+
+impl TranscriptCacheKey {
+    fn new(entry_id: &str, text: &str) -> Self {
+        Self {
+            entry_id_hash: hash_str_u64(entry_id),
+            text_len: text.len(),
+            text_hash: hash_str_u64(text),
+        }
+    }
+}
+
+fn hash_str_u64(s: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+struct BoundedLruCache<K, V> {
+    capacity: usize,
+    clock: u64,
+    entries: HashMap<K, (V, u64)>,
+}
+
+impl<K, V> BoundedLruCache<K, V>
+where
+    K: Copy + Eq + Hash,
+    V: Clone,
+{
+    fn with_capacity(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            capacity: cap,
+            clock: 0,
+            entries: HashMap::with_capacity(cap),
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn get(&mut self, key: &K) -> Option<V> {
+        let tick = self.next_tick();
+        let (value, last_used) = self.entries.get_mut(key)?;
+        *last_used = tick;
+        Some(value.clone())
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        let tick = self.next_tick();
+        if let Some((slot, last_used)) = self.entries.get_mut(&key) {
+            *slot = value;
+            *last_used = tick;
+            return;
+        }
+
+        if self.entries.len() >= self.capacity
+            && let Some(evict_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(k, _)| *k)
+        {
+            self.entries.remove(&evict_key);
+        }
+
+        self.entries.insert(key, (value, tick));
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+thread_local! {
+    static ASSISTANT_SEGMENTS_CACHE: RefCell<
+        BoundedLruCache<TranscriptCacheKey, Arc<[AssistantMarkdownSegment]>>,
+    > = RefCell::new(BoundedLruCache::with_capacity(MARKDOWN_CACHE_CAPACITY));
+    static PROMPT_PARTS_CACHE: RefCell<BoundedLruCache<TranscriptCacheKey, Arc<[PromptPart]>>> =
+        RefCell::new(BoundedLruCache::with_capacity(MARKDOWN_CACHE_CAPACITY));
+    static PREPROCESSED_MD_CACHE: RefCell<BoundedLruCache<TranscriptCacheKey, SharedString>> =
+        RefCell::new(BoundedLruCache::with_capacity(MARKDOWN_CACHE_CAPACITY));
+}
+
+/// Returns cached [`AssistantMarkdownSegment`] items with `preprocess_beep_markdown` already
+/// applied to every `Markdown` segment, computing once per `(entry_id, markdown)` snapshot and
+/// returning an O(1) `Arc::clone` on subsequent frames.
+pub fn cached_assistant_segments(
+    entry_id: &str,
+    markdown: &str,
+) -> Arc<[AssistantMarkdownSegment]> {
+    let key = TranscriptCacheKey::new(entry_id, markdown);
+    if let Some(hit) = ASSISTANT_SEGMENTS_CACHE.with(|cache| cache.borrow_mut().get(&key)) {
+        return hit;
+    }
+
+    let computed: Arc<[AssistantMarkdownSegment]> = split_assistant_markdown(markdown)
+        .into_iter()
+        .map(|segment| match segment {
+            AssistantMarkdownSegment::Markdown(md_text) => {
+                AssistantMarkdownSegment::Markdown(preprocess_beep_markdown(&md_text))
+            }
+            AssistantMarkdownSegment::OpenUi(doc) => AssistantMarkdownSegment::OpenUi(doc),
+        })
+        .collect::<Vec<_>>()
+        .into();
+
+    ASSISTANT_SEGMENTS_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, Arc::clone(&computed));
+    });
+    computed
+}
+
+/// Returns cached [`PromptPart`] items for a user prompt entry, parsing XML protocol tags once
+/// per `(entry_id, text)` snapshot and returning an O(1) `Arc::clone` on subsequent frames.
+pub fn cached_prompt_parts(entry_id: &str, text: &str) -> Arc<[PromptPart]> {
+    let key = TranscriptCacheKey::new(entry_id, text);
+    if let Some(hit) = PROMPT_PARTS_CACHE.with(|cache| cache.borrow_mut().get(&key)) {
+        return hit;
+    }
+
+    let computed: Arc<[PromptPart]> = split_prompt_parts(text).into();
+    PROMPT_PARTS_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, Arc::clone(&computed));
+    });
+    computed
+}
+
+/// Returns cached `preprocess_beep_markdown` output as a [`SharedString`] for secondary Markdown
+/// bodies (such as expanded `<beep-child>` and `<from-session>` rows).
+pub fn cached_preprocessed_markdown(entry_id: &str, markdown: &str) -> SharedString {
+    let key = TranscriptCacheKey::new(entry_id, markdown);
+    if let Some(hit) = PREPROCESSED_MD_CACHE.with(|cache| cache.borrow_mut().get(&key)) {
+        return hit;
+    }
+
+    let computed = SharedString::from(preprocess_beep_markdown(markdown));
+    PREPROCESSED_MD_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, computed.clone());
+    });
+    computed
+}
 
 /// Optional callback invoked when a Markdown hyperlink is clicked inside an assistant turn.
 pub type MarkdownLinkCallback = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
@@ -974,21 +1132,20 @@ fn render_assistant_entry(
         });
     }
 
-    let segments = split_assistant_markdown(&entry.markdown);
+    let segments = cached_assistant_segments(&entry.id, &entry.markdown);
     if !segments.is_empty() {
         let openui_cb: OpenUiActionCallback = on_openui_action.unwrap_or_else(|| {
             Rc::new(|_: crate::openui_view::OpenUiAction, _: &mut Window, _: &mut App| {})
         });
 
-        for (seg_idx, segment) in segments.into_iter().enumerate() {
+        for (seg_idx, segment) in segments.iter().enumerate() {
             match segment {
-                AssistantMarkdownSegment::Markdown(md_text) => {
+                AssistantMarkdownSegment::Markdown(processed) => {
                     let md_id = ElementId::Name(SharedString::from(format!(
                         "chat-md-{}-{seg_idx}",
                         entry.id
                     )));
-                    let processed = preprocess_beep_markdown(&md_text);
-                    let mut view = TextView::markdown(md_id, processed)
+                    let mut view = TextView::markdown(md_id, processed.clone())
                         .selectable(true)
                         .style(beep_markdown_style(palette))
                         .inline_code_style(beep_inline_code_style(palette))
@@ -1007,7 +1164,7 @@ fn render_assistant_entry(
                     root = root.child(view);
                 }
                 AssistantMarkdownSegment::OpenUi(doc) => {
-                    root = root.child(render_openui_doc(&doc, palette, Rc::clone(&openui_cb)));
+                    root = root.child(render_openui_doc(doc, palette, Rc::clone(&openui_cb)));
                 }
             }
         }
@@ -1460,5 +1617,92 @@ let p = `.worktrees/native-gpui/apps/gpui/src/projects_view.rs:1781`;
         let nested = split_assistant_markdown(nested_in_four_backticks);
         assert_eq!(nested.len(), 1);
         assert!(matches!(&nested[0], AssistantMarkdownSegment::Markdown(_)));
+    }
+
+    #[test]
+    fn preserves_comma_and_punctuation_spacing_between_consecutive_file_links() {
+        assert_eq!(
+            preprocess_beep_markdown("(`a/foo.rs:1`, `b/bar.rs:2`)"),
+            "([foo.rs:1](a/foo.rs:1), [bar.rs:2](b/bar.rs:2))"
+        );
+        assert_eq!(
+            preprocess_beep_markdown("`a/foo.rs:1`, `b/bar.rs:2`, `c/baz.rs:3`"),
+            "[foo.rs:1](a/foo.rs:1), [bar.rs:2](b/bar.rs:2), [baz.rs:3](c/baz.rs:3)"
+        );
+        assert_eq!(
+            preprocess_beep_markdown("See `a/foo.rs:1`; `b/bar.rs:2`: `c/baz.rs:3`."),
+            "See [foo.rs:1](a/foo.rs:1); [bar.rs:2](b/bar.rs:2): [baz.rs:3](c/baz.rs:3)."
+        );
+    }
+
+    #[test]
+    fn caches_assistant_segments_and_prompt_parts_with_lru_eviction() {
+        use std::sync::Arc;
+
+        use super::{
+            ASSISTANT_SEGMENTS_CACHE, MARKDOWN_CACHE_CAPACITY, PROMPT_PARTS_CACHE,
+            cached_assistant_segments, cached_preprocessed_markdown, cached_prompt_parts,
+        };
+
+        let md =
+            "Touched (`a/foo.rs:1`, `b/bar.rs:2`)\n```openui\nroot = Callout(\"ok\", \"ok\")\n```";
+        let first = cached_assistant_segments("assistant-1", md);
+        let second = cached_assistant_segments("assistant-1", md);
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "repeat frame lookup should return identical Arc pointer"
+        );
+        assert_eq!(first.len(), 2);
+        assert_eq!(
+            first[0],
+            AssistantMarkdownSegment::Markdown(
+                "Touched ([foo.rs:1](a/foo.rs:1), [bar.rs:2](b/bar.rs:2))".to_owned()
+            )
+        );
+        assert!(matches!(first[1], AssistantMarkdownSegment::OpenUi(_)));
+
+        // Streaming update with same entry_id but different markdown misses and updates cleanly.
+        let updated = cached_assistant_segments("assistant-1", "Updated `a/foo.rs:9`");
+        assert!(!Arc::ptr_eq(&first, &updated));
+        assert_eq!(
+            updated.as_ref(),
+            &[AssistantMarkdownSegment::Markdown(
+                "Updated [foo.rs:9](a/foo.rs:9)".to_owned()
+            )]
+        );
+
+        let prompt = "<system-reminder>\nRules\n</system-reminder>\nShip `a/foo.rs:1`";
+        let parts_a = cached_prompt_parts("user-1", prompt);
+        let parts_b = cached_prompt_parts("user-1", prompt);
+        assert!(Arc::ptr_eq(&parts_a, &parts_b));
+        assert_eq!(
+            parts_a.as_ref(),
+            &[
+                PromptPart::Context("Rules".to_owned()),
+                PromptPart::User("Ship `a/foo.rs:1`".to_owned()),
+            ]
+        );
+
+        let pre_a = cached_preprocessed_markdown("child-1", "Fixed `a/foo.rs:1`, `b/bar.rs:2`");
+        let pre_b = cached_preprocessed_markdown("child-1", "Fixed `a/foo.rs:1`, `b/bar.rs:2`");
+        assert_eq!(
+            pre_a.as_ref(),
+            "Fixed [foo.rs:1](a/foo.rs:1), [bar.rs:2](b/bar.rs:2)"
+        );
+        assert_eq!(pre_a.as_ptr(), pre_b.as_ptr());
+
+        // Inserting > MARKDOWN_CACHE_CAPACITY entries enforces the cap and evicts LRU entries.
+        for idx in 0..(MARKDOWN_CACHE_CAPACITY + 32) {
+            let id = format!("evict-entry-{idx}");
+            let body = format!("Line {idx} in `src/file_{idx}.rs:1`");
+            let _ = cached_assistant_segments(&id, &body);
+            let _ = cached_prompt_parts(&id, &body);
+        }
+        ASSISTANT_SEGMENTS_CACHE.with(|cache| {
+            assert_eq!(cache.borrow().len(), MARKDOWN_CACHE_CAPACITY);
+        });
+        PROMPT_PARTS_CACHE.with(|cache| {
+            assert_eq!(cache.borrow().len(), MARKDOWN_CACHE_CAPACITY);
+        });
     }
 }

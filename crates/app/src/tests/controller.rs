@@ -222,11 +222,12 @@ async fn refresh_diff_parses_real_temp_git_repo_and_emits_diff_updated() {
 
     let event = timeout(
         Duration::from_secs(5),
-        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. })),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. }) && !ctrl.is_diff_loading()),
     )
     .await
     .expect("DiffUpdated delivered in time");
     assert!(matches!(event, AppEvent::DiffUpdated { .. }));
+    assert!(!ctrl.is_diff_loading());
 
     let diff = ctrl.open_diff().expect("open_diff populated");
     assert_eq!(diff.branch.as_deref(), Some("feat/native-diff"));
@@ -295,7 +296,7 @@ async fn refresh_session_diff_compares_feature_branch_against_main_and_includes_
     );
     timeout(
         Duration::from_secs(5),
-        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. })),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. }) && !ctrl.is_diff_loading()),
     )
     .await
     .expect("Branch DiffUpdated delivered");
@@ -321,7 +322,7 @@ async fn refresh_session_diff_compares_feature_branch_against_main_and_includes_
     );
     timeout(
         Duration::from_secs(5),
-        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. })),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. }) && !ctrl.is_diff_loading()),
     )
     .await
     .expect("Uncommitted DiffUpdated delivered");
@@ -351,7 +352,7 @@ async fn refresh_session_diff_compares_feature_branch_against_main_and_includes_
     );
     timeout(
         Duration::from_secs(5),
-        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. })),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. }) && !ctrl.is_diff_loading()),
     )
     .await
     .expect("Untracked DiffUpdated delivered");
@@ -1076,8 +1077,11 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
         let mut row = placeholder_row("build-box", "s-branch");
         row.cwd = Some(repo.clone());
         row.branch = Some("feat-ui".to_owned());
-        snap.sessions.insert(0, row.clone());
-        snap.open_session = Some(SessionDetail {
+        snap.mutate_sessions(|sessions| {
+            sessions.insert(0, row.clone());
+            true
+        });
+        snap.set_open_session(Some(SessionDetail {
             row,
             entries: Vec::new(),
             todos: Vec::new(),
@@ -1087,8 +1091,8 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
             worktrees: Vec::new(),
             active_worktree: Some(repo.clone()),
             manual_worktree: false,
-        });
-        snap.open_diff = None;
+        }));
+        snap.set_open_diff(None);
     }
 
     sink.events
@@ -1105,9 +1109,10 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
 
     timeout(
         Duration::from_secs(5),
-        sink.wait_for(
-            |e| matches!(e, AppEvent::DiffUpdated { session_id, .. } if session_id == "s-branch"),
-        ),
+        sink.wait_for(|e| {
+            matches!(e, AppEvent::DiffUpdated { session_id, .. } if session_id == "s-branch")
+                && !ctrl.is_diff_loading()
+        }),
     )
     .await
     .expect("DiffUpdated delivered for branch-matched worktree");
@@ -1147,8 +1152,11 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
             markdown: "Work in `.worktrees/feat-ui` and add `src/panel.rs`.".to_owned(),
             timestamp_label: None,
         };
-        snap.sessions.insert(0, row.clone());
-        snap.open_session = Some(SessionDetail {
+        snap.mutate_sessions(|sessions| {
+            sessions.insert(0, row.clone());
+            true
+        });
+        snap.set_open_session(Some(SessionDetail {
             row,
             entries: vec![entry],
             todos: Vec::new(),
@@ -1158,10 +1166,9 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
             worktrees: Vec::new(),
             active_worktree: Some(repo.clone()),
             manual_worktree: false,
-        });
-        snap.open_diff = None;
-        snap.open_files.clear();
-        snap.open_files_root = None;
+        }));
+        snap.set_open_diff(None);
+        snap.clear_open_files();
     }
 
     sink.events
@@ -1178,7 +1185,10 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
 
     timeout(
         Duration::from_secs(5),
-        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { session_id, .. } if session_id == "s-transcript")),
+        sink.wait_for(|e| {
+            matches!(e, AppEvent::DiffUpdated { session_id, .. } if session_id == "s-transcript")
+                && !ctrl.is_diff_loading()
+        }),
     )
     .await
     .expect("DiffUpdated delivered for transcript-matched worktree");
@@ -1236,7 +1246,7 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
     assert!(ctrl.open_session().expect("open").manual_worktree);
     timeout(
         Duration::from_secs(5),
-        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. })),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. }) && !ctrl.is_diff_loading()),
     )
     .await
     .expect("DiffUpdated after manual worktree switch");
@@ -1250,9 +1260,188 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
     assert!(!ctrl.open_session().expect("open").manual_worktree);
     timeout(
         Duration::from_secs(5),
-        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. })),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. }) && !ctrl.is_diff_loading()),
     )
     .await
     .expect("DiffUpdated after returning to automatic worktree follow");
     assert_eq!(ctrl.open_diff().expect("feat-ui diff").files.len(), 2);
+}
+
+#[tokio::test]
+async fn arc_getters_share_identity_and_revisions_bump_with_diff_loading_transitions() {
+    let dir = TempDir::new().expect("temp dir");
+    let repo_a = dir.path().join("repo-a");
+    let repo_b = dir.path().join("repo-b");
+    std::fs::create_dir_all(&repo_a).expect("create repo-a");
+    std::fs::create_dir_all(&repo_b).expect("create repo-b");
+
+    let git_in = |cwd: &Path, args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .expect("spawn git");
+        assert!(status.success(), "git {args:?} failed in {}", cwd.display());
+    };
+
+    git_in(&repo_a, &["init", "-b", "feat/alpha"]);
+    std::fs::write(repo_a.join("a.rs"), "pub fn a() -> u32 {\n    1\n}\n").expect("write a.rs");
+    git_in(&repo_a, &["add", "a.rs"]);
+    git_in(&repo_a, &["commit", "-m", "initial a"]);
+    std::fs::write(repo_a.join("a.rs"), "pub fn a() -> u32 {\n    2\n}\n").expect("edit a.rs");
+
+    git_in(&repo_b, &["init", "-b", "feat/beta"]);
+    std::fs::write(repo_b.join("b.rs"), "pub fn b() -> u32 {\n    10\n}\n").expect("write b.rs");
+    git_in(&repo_b, &["add", "b.rs"]);
+    git_in(&repo_b, &["commit", "-m", "initial b"]);
+    std::fs::write(repo_b.join("b.rs"), "pub fn b() -> u32 {\n    20\n}\n").expect("edit b.rs");
+
+    let app_dir = TempDir::new().expect("app dir");
+    let paths = AppPaths::new(app_dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview starts");
+
+    // Repeated reads without mutation share exact Arc pointers and keep revisions stable.
+    assert!(!ctrl.is_diff_loading());
+    let diff_rev_0 = ctrl.diff_revision();
+    let sess_rev_0 = ctrl.session_revision();
+    let snap_rev_0 = ctrl.snapshot_revision();
+
+    let diff_1 = ctrl.open_diff_arc().expect("seeded diff");
+    let diff_2 = ctrl.open_diff_arc().expect("seeded diff");
+    assert!(Arc::ptr_eq(&diff_1, &diff_2));
+
+    let open_1 = ctrl.open_session_arc().expect("seeded open session");
+    let open_2 = ctrl.open_session_arc().expect("seeded open session");
+    assert!(Arc::ptr_eq(&open_1, &open_2));
+
+    assert!(Arc::ptr_eq(&ctrl.sessions_arc(), &ctrl.sessions_arc()));
+    assert!(Arc::ptr_eq(&ctrl.projects_arc(), &ctrl.projects_arc()));
+    assert!(Arc::ptr_eq(&ctrl.machines_arc(), &ctrl.machines_arc()));
+    assert!(Arc::ptr_eq(
+        &ctrl.forge_notices_arc(),
+        &ctrl.forge_notices_arc()
+    ));
+    assert!(Arc::ptr_eq(&ctrl.terminals_arc(), &ctrl.terminals_arc()));
+    assert!(Arc::ptr_eq(&ctrl.models_arc(), &ctrl.models_arc()));
+    assert!(Arc::ptr_eq(&ctrl.timeline_arc(), &ctrl.timeline_arc()));
+    assert!(Arc::ptr_eq(&ctrl.usage_arc(), &ctrl.usage_arc()));
+
+    assert_eq!(ctrl.diff_revision(), diff_rev_0);
+    assert_eq!(ctrl.session_revision(), sess_rev_0);
+    assert_eq!(ctrl.snapshot_revision(), snap_rev_0);
+
+    // Selecting a synthetic preview session bumps session_revision without mutating sessions_arc.
+    let sessions_before_select = ctrl.sessions_arc();
+    let second = sessions_before_select[1].clone();
+    ctrl.select_session(second.machine_id.clone(), second.id.clone());
+
+    let sess_rev_1 = ctrl.session_revision();
+    assert!(sess_rev_1 > sess_rev_0);
+    assert_eq!(ctrl.snapshot_revision(), snap_rev_0);
+    assert!(Arc::ptr_eq(&sessions_before_select, &ctrl.sessions_arc()));
+    let open_after_select = ctrl.open_session_arc().expect("selected session");
+    assert!(!Arc::ptr_eq(&open_1, &open_after_select));
+
+    // Sending a prompt bumps both session_revision and snapshot_revision and replaces held Arcs.
+    let sessions_before_send = ctrl.sessions_arc();
+    ctrl.send_prompt(SendPromptRequest {
+        machine_id: second.machine_id.clone(),
+        session_id: second.id.clone(),
+        text: "Verify zero-clone getters.".to_owned(),
+    });
+    let sess_rev_2 = ctrl.session_revision();
+    let snap_rev_1 = ctrl.snapshot_revision();
+    assert!(sess_rev_2 > sess_rev_1);
+    assert!(snap_rev_1 > snap_rev_0);
+    assert!(!Arc::ptr_eq(
+        &open_after_select,
+        &ctrl.open_session_arc().expect("open after send")
+    ));
+    assert!(!Arc::ptr_eq(&sessions_before_send, &ctrl.sessions_arc()));
+
+    // Toggling project pin bumps snapshot_revision and updates projects_arc without touching session_revision.
+    let projects_before_pin = ctrl.projects_arc();
+    let first_proj_id = projects_before_pin[0].id.clone();
+    ctrl.toggle_project_pin(first_proj_id);
+    let snap_rev_2 = ctrl.snapshot_revision();
+    assert!(snap_rev_2 > snap_rev_1);
+    assert_eq!(ctrl.session_revision(), sess_rev_2);
+    assert!(!Arc::ptr_eq(&projects_before_pin, &ctrl.projects_arc()));
+
+    // Refreshing diff bumps diff_revision immediately, emits loading DiffUpdated, and settles to false.
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    ctrl.refresh_diff(repo_a.clone());
+    let diff_rev_loading = ctrl.diff_revision();
+    assert!(diff_rev_loading > diff_rev_0);
+    assert!(
+        sink.snapshot()
+            .iter()
+            .any(|e| matches!(e, AppEvent::DiffUpdated { .. }))
+    );
+
+    timeout(
+        Duration::from_secs(5),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. }) && !ctrl.is_diff_loading()),
+    )
+    .await
+    .expect("repo_a diff finishes");
+
+    assert!(!ctrl.is_diff_loading());
+    let diff_rev_loaded = ctrl.diff_revision();
+    assert!(diff_rev_loaded > diff_rev_loading);
+    let diff_a1 = ctrl.open_diff_arc().expect("repo_a diff present");
+    let diff_a2 = ctrl.open_diff_arc().expect("repo_a diff present");
+    assert!(Arc::ptr_eq(&diff_a1, &diff_a2));
+    assert!(!Arc::ptr_eq(&diff_1, &diff_a1));
+    assert_eq!(diff_a1.files.len(), 1);
+    assert_eq!(diff_a1.files[0].path, "a.rs");
+
+    // Switching to another git-backed session clears stale open_diff immediately and transitions loading -> loaded.
+    {
+        let mut snap = ctrl.inner.write_snapshot();
+        let mut row_b = placeholder_row("build-box", "s-git-b");
+        row_b.cwd = Some(repo_b.clone());
+        snap.mutate_sessions(|sessions| {
+            sessions.insert(0, row_b);
+            true
+        });
+    }
+    let rev_before_switch = ctrl.diff_revision();
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    ctrl.select_session("build-box".to_owned(), "s-git-b".to_owned());
+    assert!(ctrl.diff_revision() > rev_before_switch);
+
+    timeout(
+        Duration::from_secs(5),
+        sink.wait_for(|e| {
+            matches!(e, AppEvent::DiffUpdated { session_id, .. } if session_id == "s-git-b")
+                && !ctrl.is_diff_loading()
+        }),
+    )
+    .await
+    .expect("repo_b diff finishes after session switch");
+
+    assert!(!ctrl.is_diff_loading());
+    let diff_b = ctrl.open_diff_arc().expect("repo_b diff present");
+    assert!(!Arc::ptr_eq(&diff_a1, &diff_b));
+    assert_eq!(diff_b.files.len(), 1);
+    assert_eq!(diff_b.files[0].path, "b.rs");
 }

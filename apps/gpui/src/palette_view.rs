@@ -6,7 +6,7 @@
 //! `PROJECTS`, `ACTIONS`), bare 2x SVG marks, and `Up` / `Down` / `Enter` / `Esc`
 //! keyboard navigation. Renders with zero entrance animation per `AGENTS.md`.
 
-use std::cmp::Ordering;
+use std::borrow::Cow;
 
 use beep_app::{ProjectSummary, RowStatus, SessionRow};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -36,8 +36,11 @@ pub const PALETTE_ACCENT_BAR_WIDTH_PX: f32 = 2.0;
 /// Maximum height of the scrollable results list inside the palette (`340px`).
 pub const PALETTE_MAX_LIST_HEIGHT_PX: f32 = 340.0;
 
-/// Maximum number of ranked entries returned for a single query.
+/// Maximum number of ranked entries returned for a single query by [`rank_palette_items`].
 pub const PALETTE_MAX_RESULTS: usize = 32;
+
+/// Maximum number of result rows mounted and navigable in [`CommandPalette`] (`30`).
+pub const PALETTE_VISIBLE_CAP: usize = 30;
 
 const PALETTE_SCRIM_TOP_OFFSET_PX: f32 = 70.0;
 const PALETTE_ICON_SLOT_PX: f32 = 16.0;
@@ -301,15 +304,93 @@ pub fn rank_palette_items(
     projects: &[ProjectSummary],
     sessions: &[SessionRow],
 ) -> Vec<PaletteEntry> {
+    rank_palette_catalog(query, projects, sessions, PALETTE_MAX_RESULTS).0
+}
+
+enum ScoredPaletteSource<'a> {
+    Action(PaletteEntry),
+    Project {
+        project: &'a ProjectSummary,
+        status: RowStatus,
+    },
+    Session(&'a SessionRow),
+}
+
+struct ScoredPaletteCandidate<'a> {
+    kind: PaletteEntryKind,
+    score: i32,
+    source: ScoredPaletteSource<'a>,
+}
+
+impl<'a> ScoredPaletteCandidate<'a> {
+    fn title(&self) -> &str {
+        match &self.source {
+            ScoredPaletteSource::Action(entry) => &entry.title,
+            ScoredPaletteSource::Project { project, .. } => &project.name,
+            ScoredPaletteSource::Session(session) => &session.title,
+        }
+    }
+
+    fn into_entry(self) -> PaletteEntry {
+        match self.source {
+            ScoredPaletteSource::Action(mut entry) => {
+                entry.score = self.score;
+                entry
+            }
+            ScoredPaletteSource::Project { project, status } => PaletteEntry {
+                kind: PaletteEntryKind::Project,
+                title: project.name.clone(),
+                subtitle: project
+                    .local_path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .or_else(|| project.group.clone()),
+                subtitle_is_path: project.local_path.is_some(),
+                shortcut: None,
+                status,
+                agent: None,
+                color_index: project.color_index,
+                command: PaletteCommand::SelectProject {
+                    project_id: project.id.clone(),
+                },
+                score: self.score,
+            },
+            ScoredPaletteSource::Session(session) => PaletteEntry {
+                kind: PaletteEntryKind::Session,
+                title: session.title.clone(),
+                subtitle: Some(format_session_subtitle(session)),
+                subtitle_is_path: false,
+                shortcut: None,
+                status: session.status,
+                agent: Some(session.agent.clone()),
+                color_index: 0,
+                command: PaletteCommand::SelectSession {
+                    machine_id: session.machine_id.clone(),
+                    session_id: session.id.clone(),
+                },
+                score: self.score,
+            },
+        }
+    }
+}
+
+/// Ranks the catalog up to `limit` items while also returning the full uncapped match count.
+fn rank_palette_catalog(
+    query: &str,
+    projects: &[ProjectSummary],
+    sessions: &[SessionRow],
+    limit: usize,
+) -> (Vec<PaletteEntry>, usize) {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        return default_empty_query_entries(projects, sessions);
+        return default_empty_query_entries(projects, sessions, limit);
     }
 
     let needle = trimmed.to_ascii_lowercase();
-    let mut matched = Vec::new();
+    let builtins = builtin_palette_entries();
+    let mut matched: Vec<ScoredPaletteCandidate<'_>> = Vec::with_capacity(builtins.len() + 32);
 
-    for (idx, mut entry) in builtin_palette_entries().into_iter().enumerate() {
+    for (idx, entry) in builtins.into_iter().enumerate() {
         let title_score = score_text(&needle, &entry.title);
         let sub_score = entry
             .subtitle
@@ -318,51 +399,43 @@ pub fn rank_palette_items(
             .map(|s| s - 140);
 
         if let Some(best) = max_opt(title_score, sub_score) {
-            entry.score = best + 25 - (idx as i32);
-            matched.push(entry);
+            matched.push(ScoredPaletteCandidate {
+                kind: PaletteEntryKind::Action,
+                score: best + 25 - (idx as i32),
+                source: ScoredPaletteSource::Action(entry),
+            });
         }
     }
 
     for project in projects {
-        let path_str = project.local_path.as_ref().map(|p| p.display().to_string());
+        let path_cow: Option<Cow<'_, str>> = project.local_path.as_deref().map(|p| {
+            p.to_str()
+                .map(Cow::Borrowed)
+                .unwrap_or_else(|| p.to_string_lossy())
+        });
         let title_score = score_text(&needle, &project.name);
         let group_score = project
             .group
             .as_deref()
             .and_then(|g| score_text(&needle, g))
             .map(|s| s - 120);
-        let path_score = path_str
+        let path_score = path_cow
             .as_deref()
             .and_then(|p| score_text(&needle, p))
             .map(|s| s - 150);
 
         if let Some(best) = max_opt(max_opt(title_score, group_score), path_score) {
-            let activity_boost = if project.needs_you_count > 0 {
-                18
+            let (activity_boost, status) = if project.needs_you_count > 0 {
+                (18, RowStatus::NeedsYou)
             } else if project.active_count > 0 {
-                10
+                (10, RowStatus::Working)
             } else {
-                0
+                (0, RowStatus::Idle)
             };
-            matched.push(PaletteEntry {
+            matched.push(ScoredPaletteCandidate {
                 kind: PaletteEntryKind::Project,
-                title: project.name.clone(),
-                subtitle: path_str.or_else(|| project.group.clone()),
-                subtitle_is_path: project.local_path.is_some(),
-                shortcut: None,
-                status: if project.needs_you_count > 0 {
-                    RowStatus::NeedsYou
-                } else if project.active_count > 0 {
-                    RowStatus::Working
-                } else {
-                    RowStatus::Idle
-                },
-                agent: None,
-                color_index: project.color_index,
-                command: PaletteCommand::SelectProject {
-                    project_id: project.id.clone(),
-                },
                 score: best + activity_boost,
+                source: ScoredPaletteSource::Project { project, status },
             });
         }
     }
@@ -383,35 +456,32 @@ pub fn rank_palette_items(
 
         let best_aux = max_opt(max_opt(proj_score, branch_score), machine_score);
         if let Some(best) = max_opt(title_score, best_aux) {
-            matched.push(PaletteEntry {
+            matched.push(ScoredPaletteCandidate {
                 kind: PaletteEntryKind::Session,
-                title: session.title.clone(),
-                subtitle: Some(format_session_subtitle(session)),
-                subtitle_is_path: false,
-                shortcut: None,
-                status: session.status,
-                agent: Some(session.agent.clone()),
-                color_index: 0,
-                command: PaletteCommand::SelectSession {
-                    machine_id: session.machine_id.clone(),
-                    session_id: session.id.clone(),
-                },
                 score: best + status_priority_bonus(session.status),
+                source: ScoredPaletteSource::Session(session),
             });
         }
     }
 
+    let total_matches = matched.len();
     matched.sort_by(|a, b| {
         b.score
             .cmp(&a.score)
             .then_with(|| a.kind.cmp(&b.kind))
-            .then_with(|| a.title.cmp(&b.title))
+            .then_with(|| a.title().cmp(b.title()))
     });
-    matched.truncate(PALETTE_MAX_RESULTS);
-    group_entries_by_top_kind(matched)
+    matched.truncate(limit);
+
+    let materialized: Vec<PaletteEntry> = matched
+        .into_iter()
+        .map(ScoredPaletteCandidate::into_entry)
+        .collect();
+    (group_entries_by_top_kind(materialized), total_matches)
 }
 
 fn group_entries_by_top_kind(sorted_entries: Vec<PaletteEntry>) -> Vec<PaletteEntry> {
+    let cap = sorted_entries.len();
     let mut actions = Vec::new();
     let mut projects = Vec::new();
     let mut sessions = Vec::new();
@@ -439,7 +509,7 @@ fn group_entries_by_top_kind(sorted_entries: Vec<PaletteEntry>) -> Vec<PaletteEn
         score_b.cmp(score_a).then_with(|| kind_a.cmp(kind_b))
     });
 
-    let mut out = Vec::with_capacity(PALETTE_MAX_RESULTS);
+    let mut out = Vec::with_capacity(cap);
     for (_, _, group) in groups {
         out.extend(group);
     }
@@ -449,15 +519,9 @@ fn group_entries_by_top_kind(sorted_entries: Vec<PaletteEntry>) -> Vec<PaletteEn
 fn default_empty_query_entries(
     projects: &[ProjectSummary],
     sessions: &[SessionRow],
-) -> Vec<PaletteEntry> {
+    limit: usize,
+) -> (Vec<PaletteEntry>, usize) {
     let builtins = builtin_palette_entries();
-    let mut out = Vec::with_capacity(PALETTE_MAX_RESULTS);
-
-    for (idx, mut item) in builtins.into_iter().enumerate() {
-        item.score = 1_000 - (idx as i32);
-        out.push(item);
-    }
-
     let mut active_sessions: Vec<&SessionRow> = sessions
         .iter()
         .filter(|s| s.status != RowStatus::Idle)
@@ -468,9 +532,20 @@ fn default_empty_query_entries(
             .then_with(|| b.updated_ms.cmp(&a.updated_ms))
     });
 
+    let total_matches = builtins.len() + active_sessions.len() + projects.len();
+    let mut out = Vec::with_capacity(total_matches.min(limit));
+
+    for (idx, mut item) in builtins.into_iter().enumerate() {
+        if out.len() >= limit {
+            return (out, total_matches);
+        }
+        item.score = 1_000 - (idx as i32);
+        out.push(item);
+    }
+
     for session in active_sessions {
-        if out.len() >= PALETTE_MAX_RESULTS {
-            return out;
+        if out.len() >= limit {
+            return (out, total_matches);
         }
         out.push(PaletteEntry {
             kind: PaletteEntryKind::Session,
@@ -490,8 +565,8 @@ fn default_empty_query_entries(
     }
 
     for project in projects {
-        if out.len() >= PALETTE_MAX_RESULTS {
-            return out;
+        if out.len() >= limit {
+            return (out, total_matches);
         }
         out.push(PaletteEntry {
             kind: PaletteEntryKind::Project,
@@ -519,7 +594,7 @@ fn default_empty_query_entries(
         });
     }
 
-    out
+    (out, total_matches)
 }
 
 fn format_session_subtitle(session: &SessionRow) -> String {
@@ -558,7 +633,19 @@ pub fn score_text(needle_lower: &str, candidate: &str) -> Option<i32> {
     if needle_lower.is_empty() {
         return Some(0);
     }
-    let cand_lower = candidate.to_ascii_lowercase();
+
+    let mut stack_buf = [0u8; 256];
+    let heap_buf: String;
+    let cand_lower: &str = if candidate.is_ascii() && candidate.len() <= stack_buf.len() {
+        let slice = &mut stack_buf[..candidate.len()];
+        slice.copy_from_slice(candidate.as_bytes());
+        slice.make_ascii_lowercase();
+        std::str::from_utf8(slice).unwrap_or("")
+    } else {
+        heap_buf = candidate.to_ascii_lowercase();
+        &heap_buf
+    };
+
     if cand_lower == needle_lower {
         return Some(1_200);
     }
@@ -569,7 +656,7 @@ pub fn score_text(needle_lower: &str, candidate: &str) -> Option<i32> {
         return Some(1_000 - len_penalty);
     }
 
-    if let Some(sub_score) = score_contiguous(&cand_lower, needle_lower) {
+    if let Some(sub_score) = score_contiguous(cand_lower, needle_lower) {
         return Some(sub_score - len_penalty / 2);
     }
 
@@ -578,8 +665,8 @@ pub fn score_text(needle_lower: &str, candidate: &str) -> Option<i32> {
         let mut sum = 0;
         let mut count = 0;
         for part in needle_lower.split_whitespace() {
-            let part_score = score_contiguous(&cand_lower, part)
-                .or_else(|| score_subsequence(part, &cand_lower))?;
+            let part_score = score_contiguous(cand_lower, part)
+                .or_else(|| score_subsequence(part, cand_lower))?;
             sum += part_score;
             count += 1;
         }
@@ -588,7 +675,7 @@ pub fn score_text(needle_lower: &str, candidate: &str) -> Option<i32> {
         }
     }
 
-    score_subsequence(needle_lower, &cand_lower).map(|s| s - len_penalty / 2)
+    score_subsequence(needle_lower, cand_lower).map(|s| s - len_penalty / 2)
 }
 
 fn score_contiguous(cand_lower: &str, token: &str) -> Option<i32> {
@@ -650,6 +737,23 @@ fn score_subsequence(needle: &str, haystack: &str) -> Option<i32> {
     (score > 120).then_some(score)
 }
 
+/// Clamps a selection index to `0..visible_len` (or `0` when `visible_len == 0`).
+pub const fn clamp_selection_index(current: usize, visible_len: usize) -> usize {
+    if visible_len == 0 {
+        0
+    } else if current >= visible_len {
+        visible_len - 1
+    } else {
+        current
+    }
+}
+
+/// Formats the subtle muted truncation footer shown when more than `shown` (`30`) rows match.
+pub fn format_truncation_footer(shown: usize, total: usize) -> Option<String> {
+    (shown > 0 && total > shown)
+        .then(|| format!("Showing top {shown} of {total} matches, type to filter"))
+}
+
 /// Steps a selection index up or down with wraparound across `len` items.
 pub const fn step_selection_index(current: usize, len: usize, down: bool) -> usize {
     if len == 0 {
@@ -689,6 +793,54 @@ fn entry_vertical_bounds(entries: &[PaletteEntry], target_idx: usize) -> Option<
     None
 }
 
+struct PreparedPaletteRow {
+    row_id: ElementId,
+    title: SharedString,
+    trailing_meta: Option<SharedString>,
+}
+
+fn prepare_palette_rows(entries: &[PaletteEntry]) -> Vec<PreparedPaletteRow> {
+    entries
+        .iter()
+        .take(PALETTE_VISIBLE_CAP)
+        .enumerate()
+        .map(|(idx, entry)| PreparedPaletteRow {
+            row_id: ElementId::Name(SharedString::from(format!("palette-entry-{idx}"))),
+            title: SharedString::from(entry.title.clone()),
+            trailing_meta: entry
+                .subtitle
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| SharedString::from(s.to_owned())),
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_palette_results_cache(
+    cached_query: &mut String,
+    cached_catalog_rev: &mut u64,
+    cached_results: &mut Vec<PaletteEntry>,
+    cached_total_matches: &mut usize,
+    query: &str,
+    catalog_rev: u64,
+    projects: &[ProjectSummary],
+    sessions: &[SessionRow],
+) -> bool {
+    if *cached_catalog_rev == catalog_rev && cached_query == query {
+        return false;
+    }
+
+    cached_query.clear();
+    cached_query.push_str(query);
+    *cached_catalog_rev = catalog_rev;
+    let (results, total) = rank_palette_catalog(query, projects, sessions, PALETTE_VISIBLE_CAP);
+    *cached_results = results;
+    *cached_total_matches = total;
+    true
+}
+
 /// Instant `Cmd+K` Command Palette GPUI entity.
 pub struct CommandPalette {
     input: Entity<InputState>,
@@ -696,7 +848,13 @@ pub struct CommandPalette {
     open: bool,
     projects: Vec<ProjectSummary>,
     sessions: Vec<SessionRow>,
-    entries: Vec<PaletteEntry>,
+    catalog_rev: u64,
+    cached_query: String,
+    cached_catalog_rev: u64,
+    cached_results: Vec<PaletteEntry>,
+    cached_total_matches: usize,
+    cached_rows: Vec<PreparedPaletteRow>,
+    cached_truncation_note: Option<SharedString>,
     selected_index: usize,
     last_mouse_position: Option<Point<Pixels>>,
     _subscriptions: Vec<Subscription>,
@@ -717,8 +875,9 @@ impl CommandPalette {
             |this, state, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let q = state.read(cx).value().to_string();
-                    this.recompute_entries(&q);
-                    cx.notify();
+                    if this.refresh_cache(&q, true) {
+                        cx.notify();
+                    }
                 }
                 InputEvent::PressEnter { .. } => {
                     this.confirm(window, cx);
@@ -727,7 +886,12 @@ impl CommandPalette {
             },
         );
 
-        let entries = rank_palette_items("", &[], &[]);
+        let (cached_results, cached_total_matches) =
+            rank_palette_catalog("", &[], &[], PALETTE_VISIBLE_CAP);
+        let cached_rows = prepare_palette_rows(&cached_results);
+        let visible_len = cached_results.len().min(PALETTE_VISIBLE_CAP);
+        let cached_truncation_note =
+            format_truncation_footer(visible_len, cached_total_matches).map(SharedString::from);
 
         Self {
             input,
@@ -735,7 +899,13 @@ impl CommandPalette {
             open: false,
             projects: Vec::new(),
             sessions: Vec::new(),
-            entries,
+            catalog_rev: 1,
+            cached_query: String::new(),
+            cached_catalog_rev: 1,
+            cached_results,
+            cached_total_matches,
+            cached_rows,
+            cached_truncation_note,
             selected_index: 0,
             last_mouse_position: None,
             _subscriptions: vec![sub],
@@ -756,11 +926,9 @@ impl CommandPalette {
     ) {
         self.projects = projects;
         self.sessions = sessions;
+        self.catalog_rev = self.catalog_rev.wrapping_add(1);
         let query = self.input.read(cx).value().to_string();
-        self.entries = rank_palette_items(&query, &self.projects, &self.sessions);
-        if self.selected_index >= self.entries.len() {
-            self.selected_index = 0;
-        }
+        let _ = self.refresh_cache(&query, false);
         if self.open {
             cx.notify();
         }
@@ -776,6 +944,7 @@ impl CommandPalette {
     ) {
         self.projects = projects;
         self.sessions = sessions;
+        self.catalog_rev = self.catalog_rev.wrapping_add(1);
         self.open = true;
         self.selected_index = 0;
         self.last_mouse_position = None;
@@ -784,7 +953,7 @@ impl CommandPalette {
             state.clean(window, cx);
             state.focus(window, cx);
         });
-        self.entries = rank_palette_items("", &self.projects, &self.sessions);
+        let _ = self.refresh_cache("", true);
         cx.notify();
     }
 
@@ -820,25 +989,32 @@ impl CommandPalette {
         }
     }
 
-    /// Moves the active highlight down by one row (wrapping at the end).
+    /// Moves the active highlight down by one row (wrapping at the end of the 30-item visible window).
     pub fn select_next(&mut self, cx: &mut Context<Self>) {
-        self.selected_index = step_selection_index(self.selected_index, self.entries.len(), true);
+        let len = self.visible_len();
+        let clamped = clamp_selection_index(self.selected_index, len);
+        self.selected_index = step_selection_index(clamped, len, true);
         self.scroll_selected_into_view();
         cx.notify();
     }
 
-    /// Moves the active highlight up by one row (wrapping at the top).
+    /// Moves the active highlight up by one row (wrapping at the top of the 30-item visible window).
     pub fn select_prev(&mut self, cx: &mut Context<Self>) {
-        self.selected_index = step_selection_index(self.selected_index, self.entries.len(), false);
+        let len = self.visible_len();
+        let clamped = clamp_selection_index(self.selected_index, len);
+        self.selected_index = step_selection_index(clamped, len, false);
         self.scroll_selected_into_view();
         cx.notify();
     }
 
-    /// Returns the currently highlighted command, if any entry matches.
+    /// Returns the currently highlighted command within the capped visible list, if any entry matches.
     pub fn selected_command(&self) -> Option<PaletteCommand> {
-        self.entries
-            .get(self.selected_index)
-            .map(|e| e.command.clone())
+        let visible = self.visible_entries();
+        if visible.is_empty() {
+            return None;
+        }
+        let idx = clamp_selection_index(self.selected_index, visible.len());
+        visible.get(idx).map(|e| e.command.clone())
     }
 
     /// Executes the currently highlighted entry, closes the palette, and emits [`PaletteEvent::Execute`].
@@ -855,25 +1031,52 @@ impl CommandPalette {
         Some(command)
     }
 
+    fn visible_len(&self) -> usize {
+        self.cached_results.len().min(PALETTE_VISIBLE_CAP)
+    }
+
+    fn visible_entries(&self) -> &[PaletteEntry] {
+        &self.cached_results[..self.visible_len()]
+    }
+
     fn execute_index(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if idx < self.entries.len() {
+        if idx < self.visible_len() {
             self.selected_index = idx;
             let _ = self.confirm(window, cx);
         }
     }
 
-    fn recompute_entries(&mut self, query: &str) {
-        self.entries = rank_palette_items(query, &self.projects, &self.sessions);
-        self.selected_index = match self.entries.len().cmp(&0) {
-            Ordering::Greater => 0,
-            _ => 0,
-        };
-        self.list_scroll.set_offset(point(px(0.0), px(0.0)));
+    fn refresh_cache(&mut self, query: &str, reset_selection: bool) -> bool {
+        let changed = sync_palette_results_cache(
+            &mut self.cached_query,
+            &mut self.cached_catalog_rev,
+            &mut self.cached_results,
+            &mut self.cached_total_matches,
+            query,
+            self.catalog_rev,
+            &self.projects,
+            &self.sessions,
+        );
+        if changed {
+            self.cached_rows = prepare_palette_rows(&self.cached_results);
+            let visible_len = self.visible_len();
+            self.cached_truncation_note =
+                format_truncation_footer(visible_len, self.cached_total_matches)
+                    .map(SharedString::from);
+            if reset_selection {
+                self.selected_index = 0;
+                self.list_scroll.set_offset(point(px(0.0), px(0.0)));
+            } else {
+                self.selected_index = clamp_selection_index(self.selected_index, visible_len);
+            }
+        }
+        changed
     }
 
     fn scroll_selected_into_view(&self) {
-        let Some((row_top, row_bottom)) = entry_vertical_bounds(&self.entries, self.selected_index)
-        else {
+        let visible = self.visible_entries();
+        let idx = clamp_selection_index(self.selected_index, visible.len());
+        let Some((row_top, row_bottom)) = entry_vertical_bounds(visible, idx) else {
             return;
         };
         let viewport_h = f32::from(self.list_scroll.bounds().size.height);
@@ -944,7 +1147,15 @@ impl Render for CommandPalette {
         }
 
         let palette = BeepPalette::current(cx);
-        let query = self.input.read(cx).value().trim().to_owned();
+        {
+            let raw_query = self.input.read(cx).value();
+            if self.cached_catalog_rev != self.catalog_rev
+                || self.cached_query != raw_query.as_ref()
+            {
+                let owned_query = raw_query.to_string();
+                let _ = self.refresh_cache(&owned_query, false);
+            }
+        }
 
         let search_row = div()
             .w_full()
@@ -974,11 +1185,15 @@ impl Render for CommandPalette {
                 ),
             );
 
-        let results: AnyElement = if self.entries.is_empty() {
-            let empty_message = if query.is_empty() {
-                "No matching commands, projects, or sessions.".to_owned()
+        let visible_len = self.visible_len();
+        let selected_idx = clamp_selection_index(self.selected_index, visible_len);
+
+        let results: AnyElement = if visible_len == 0 {
+            let trimmed_query = self.cached_query.trim();
+            let empty_message = if trimmed_query.is_empty() {
+                SharedString::from("No matching commands, projects, or sessions.")
             } else {
-                format!("Nothing matches \"{query}\".")
+                SharedString::from(format!("Nothing matches \"{trimmed_query}\"."))
             };
             div()
                 .w_full()
@@ -991,7 +1206,7 @@ impl Render for CommandPalette {
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(13.0))
                 .text_color(palette.muted)
-                .child(SharedString::from(empty_message))
+                .child(empty_message)
                 .into_any_element()
         } else {
             let mut list = div()
@@ -1001,8 +1216,9 @@ impl Render for CommandPalette {
                 .flex_col()
                 .gap(px(PALETTE_LIST_GAP_PX));
 
-            for (idx, entry) in self.entries.iter().enumerate() {
-                let show_header = idx == 0 || self.entries[idx - 1].kind != entry.kind;
+            for idx in 0..visible_len {
+                let entry = &self.cached_results[idx];
+                let show_header = idx == 0 || self.cached_results[idx - 1].kind != entry.kind;
                 if show_header {
                     list = list.child(render_section_label(
                         entry.kind.section_label(),
@@ -1011,8 +1227,22 @@ impl Render for CommandPalette {
                     ));
                 }
 
-                let is_selected = idx == self.selected_index;
+                let is_selected = idx == selected_idx;
                 list = list.child(self.render_entry_row(idx, entry, is_selected, &palette, cx));
+            }
+
+            if let Some(note) = &self.cached_truncation_note {
+                list = list.child(
+                    div()
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(11.5))
+                        .text_color(palette.dim)
+                        .child(note.clone()),
+                );
             }
 
             let scroll_inner = div()
@@ -1102,7 +1332,14 @@ impl CommandPalette {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
-        let row_id = ElementId::Name(SharedString::from(format!("palette-entry-{idx}")));
+        let prepared = self.cached_rows.get(idx);
+        let row_id = prepared
+            .map(|r| r.row_id.clone())
+            .unwrap_or_else(|| ElementId::Name(SharedString::from(format!("palette-entry-{idx}"))));
+        let title_text = prepared
+            .map(|r| r.title.clone())
+            .unwrap_or_else(|| SharedString::from(entry.title.clone()));
+        let trailing_meta = prepared.and_then(|r| r.trailing_meta.clone());
         let hover_bg = palette_row_hover_bg(&palette);
 
         let leading_icon = render_entry_icon(entry, is_selected, &palette);
@@ -1114,7 +1351,7 @@ impl CommandPalette {
             .font_weight(FontWeight::NORMAL)
             .text_size(px(13.0))
             .text_color(palette.fg)
-            .child(SharedString::from(entry.title.clone()));
+            .child(title_text);
 
         let mut row = div()
             .id(row_id)
@@ -1167,7 +1404,7 @@ impl CommandPalette {
 
         row = row.child(left);
 
-        if let Some(trailing) = render_entry_trailing(entry, is_selected, &palette) {
+        if let Some(trailing) = render_entry_trailing(entry, trailing_meta, is_selected, &palette) {
             row = row.child(trailing);
         }
 
@@ -1260,6 +1497,7 @@ fn render_entry_icon(entry: &PaletteEntry, is_selected: bool, palette: &BeepPale
 
 fn render_entry_trailing(
     entry: &PaletteEntry,
+    prepared_meta: Option<SharedString>,
     is_selected: bool,
     palette: &BeepPalette,
 ) -> Option<AnyElement> {
@@ -1274,11 +1512,14 @@ fn render_entry_trailing(
         return None;
     }
 
-    let meta = entry
-        .subtitle
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let meta = prepared_meta.or_else(|| {
+        entry
+            .subtitle
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| SharedString::from(s.to_owned()))
+    });
     let status_dot = session_status_dot_color(entry, palette);
 
     if meta.is_none() && status_dot.is_none() {
@@ -1307,7 +1548,7 @@ fn render_entry_trailing(
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.5))
                 .text_color(palette.muted)
-                .child(SharedString::from(text.to_owned())),
+                .child(text),
         );
     }
 
@@ -1353,7 +1594,11 @@ fn render_kbd_key(label: &str, selected: bool, palette: &BeepPalette) -> AnyElem
         .into_any_element()
 }
 
-fn render_footer_pair(keys: &[&str], desc: &str, palette: &BeepPalette) -> AnyElement {
+fn render_footer_pair(
+    keys: &[&'static str],
+    desc: &'static str,
+    palette: &BeepPalette,
+) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -1365,7 +1610,7 @@ fn render_footer_pair(keys: &[&str], desc: &str, palette: &BeepPalette) -> AnyEl
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
                 .text_color(palette.dim)
-                .child(SharedString::from(desc.to_owned())),
+                .child(desc),
         )
         .into_any_element()
 }
@@ -1374,10 +1619,11 @@ fn render_footer_pair(keys: &[&str], desc: &str, palette: &BeepPalette) -> AnyEl
 mod tests {
     use super::{
         PALETTE_ACCENT_BAR_WIDTH_PX, PALETTE_ROW_HEIGHT_PX, PALETTE_SEARCH_HEIGHT_PX,
-        PALETTE_WIDTH_PX, PaletteCommand, PaletteEntryKind, action_glyph, builtin_palette_entries,
-        entry_vertical_bounds, palette_kbd_bg, palette_kbd_border, palette_panel_bg,
+        PALETTE_VISIBLE_CAP, PALETTE_WIDTH_PX, PaletteCommand, PaletteEntry, PaletteEntryKind,
+        action_glyph, builtin_palette_entries, clamp_selection_index, entry_vertical_bounds,
+        format_truncation_footer, palette_kbd_bg, palette_kbd_border, palette_panel_bg,
         palette_panel_border, palette_row_selected_bg, rank_palette_items, split_shortcut_keys,
-        step_selection_index,
+        step_selection_index, sync_palette_results_cache,
     };
     use crate::icons::UiGlyph;
     use crate::theme::BeepPalette;
@@ -1636,5 +1882,132 @@ mod tests {
         assert!(bottom0 > top0);
         assert!(top1 > top0);
         assert!(bottom1 > bottom0);
+    }
+
+    #[test]
+    fn caches_palette_results_caps_at_30_rows_and_clamps_selection() {
+        assert_eq!(PALETTE_VISIBLE_CAP, 30);
+
+        let projects = sample_projects();
+        let many_sessions: Vec<SessionRow> = (0..85)
+            .map(|idx| SessionRow {
+                id: format!("s-{idx}"),
+                machine_id: "m-local".into(),
+                machine_name: "build-box".into(),
+                project_id: Some("p-widget".into()),
+                project_name: Some("acme/widget".into()),
+                parent_id: None,
+                title: format!("Session task item {idx}"),
+                agent: "claude".into(),
+                model: None,
+                status: RowStatus::Working,
+                doing: None,
+                updated_label: "1m".into(),
+                updated_ms: 1_000 - i64::from(idx),
+                changed_files: 0,
+                cwd: None,
+                branch: None,
+                last_message_preview: None,
+                last_command: None,
+                is_running: true,
+            })
+            .collect();
+
+        let mut cached_query = String::new();
+        let mut cached_rev = 0u64;
+        let mut cached_results: Vec<PaletteEntry> = Vec::new();
+        let mut cached_total = 0usize;
+
+        // Initial compute for empty query at catalog rev 1.
+        assert!(sync_palette_results_cache(
+            &mut cached_query,
+            &mut cached_rev,
+            &mut cached_results,
+            &mut cached_total,
+            "",
+            1,
+            &projects,
+            &many_sessions,
+        ));
+        assert_eq!(cached_results.len(), PALETTE_VISIBLE_CAP);
+        assert_eq!(
+            cached_total,
+            builtin_palette_entries().len() + many_sessions.len() + projects.len()
+        );
+        assert_eq!(
+            format_truncation_footer(cached_results.len(), cached_total),
+            Some(format!(
+                "Showing top 30 of {cached_total} matches, type to filter"
+            ))
+        );
+
+        // Repeated render frames with same query and catalog_rev do not recompute.
+        assert!(!sync_palette_results_cache(
+            &mut cached_query,
+            &mut cached_rev,
+            &mut cached_results,
+            &mut cached_total,
+            "",
+            1,
+            &projects,
+            &many_sessions,
+        ));
+
+        // Query change invalidates cache and caps matching rows at 30 while tracking total matches.
+        assert!(sync_palette_results_cache(
+            &mut cached_query,
+            &mut cached_rev,
+            &mut cached_results,
+            &mut cached_total,
+            "Session task",
+            1,
+            &projects,
+            &many_sessions,
+        ));
+        assert_eq!(cached_results.len(), PALETTE_VISIBLE_CAP);
+        assert!(cached_total >= 85);
+
+        // Same non-empty query on subsequent frames hits cache.
+        assert!(!sync_palette_results_cache(
+            &mut cached_query,
+            &mut cached_rev,
+            &mut cached_results,
+            &mut cached_total,
+            "Session task",
+            1,
+            &projects,
+            &many_sessions,
+        ));
+
+        // Catalog revision bump (set_catalog) invalidates cache even when query text is unchanged.
+        let fewer = &many_sessions[..5];
+        assert!(sync_palette_results_cache(
+            &mut cached_query,
+            &mut cached_rev,
+            &mut cached_results,
+            &mut cached_total,
+            "Session task",
+            2,
+            &projects,
+            fewer,
+        ));
+        assert!(cached_results.len() < PALETTE_VISIBLE_CAP);
+        assert_eq!(
+            format_truncation_footer(cached_results.len(), cached_total),
+            None
+        );
+
+        // Selection clamping stays bounded within 0..30 (and 0 when empty).
+        assert_eq!(clamp_selection_index(0, 0), 0);
+        assert_eq!(clamp_selection_index(45, PALETTE_VISIBLE_CAP), 29);
+        assert_eq!(
+            step_selection_index(
+                clamp_selection_index(45, PALETTE_VISIBLE_CAP),
+                PALETTE_VISIBLE_CAP,
+                true
+            ),
+            0
+        );
+        assert_eq!(step_selection_index(0, PALETTE_VISIBLE_CAP, false), 29);
     }
 }

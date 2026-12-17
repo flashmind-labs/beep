@@ -7,7 +7,7 @@
 //! into cached straight-alpha `BGRA8` [`RenderImage`] textures.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
@@ -314,10 +314,13 @@ enum ArtCacheKey {
     Horizon(HorizonScene, bool),
 }
 
-static ART_CACHE: OnceLock<Mutex<HashMap<ArtCacheKey, Arc<RenderImage>>>> = OnceLock::new();
+static ART_CACHE: OnceLock<RwLock<HashMap<ArtCacheKey, Arc<RenderImage>>>> = OnceLock::new();
 
-fn art_cache() -> &'static Mutex<HashMap<ArtCacheKey, Arc<RenderImage>>> {
-    ART_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+#[cfg(test)]
+static ART_SVG_PARSE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn art_cache() -> &'static RwLock<HashMap<ArtCacheKey, Arc<RenderImage>>> {
+    ART_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
 /// Deterministic rolling hash matching `projectHash` in `painted-art.tsx`.
@@ -493,7 +496,7 @@ fn cached_or_render(
 ) -> Option<Arc<RenderImage>> {
     {
         let guard = art_cache()
-            .lock()
+            .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(existing) = guard.get(&key) {
             return Some(Arc::clone(existing));
@@ -503,7 +506,7 @@ fn cached_or_render(
     let rendered = build()?;
 
     let mut guard = art_cache()
-        .lock()
+        .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let entry = guard.entry(key).or_insert_with(|| Arc::clone(&rendered));
     Some(Arc::clone(entry))
@@ -777,6 +780,8 @@ fn parse_embedded_svg(svg_bytes: &[u8]) -> Option<resvg::usvg::Tree> {
     if svg_bytes.is_empty() {
         return None;
     }
+    #[cfg(test)]
+    ART_SVG_PARSE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let options = resvg::usvg::Options::default();
     resvg::usvg::Tree::from_data(svg_bytes, &options).ok()
 }
@@ -1268,10 +1273,11 @@ mod tests {
     use gpui_kit::RenderImage;
 
     use super::{
-        DAILY_CANVAS_H, DAILY_CANVAS_W, DailyScene, HAZE_CANVAS_H, HAZE_CANVAS_W, HORIZON_NATIVE_H,
-        HORIZON_NATIVE_W, HorizonScene, NATIVE_PIXEL_ART_SCALE, PIXEL_BLOCK,
-        RAIL_BACKDROP_HEIGHT_PX, RAIL_NATIVE_H, RAIL_NATIVE_W, RailScene, daily_art_image,
-        haze_art_image, horizon_art_image, lay_strokes, project_hash, rail_art_image,
+        ART_SVG_PARSE_CALLS, DAILY_CANVAS_H, DAILY_CANVAS_W, DailyScene, HAZE_CANVAS_H,
+        HAZE_CANVAS_W, HORIZON_NATIVE_H, HORIZON_NATIVE_W, HorizonScene, NATIVE_PIXEL_ART_SCALE,
+        PIXEL_BLOCK, RAIL_BACKDROP_HEIGHT_PX, RAIL_NATIVE_H, RAIL_NATIVE_W, RailScene,
+        daily_art_image, haze_art_image, horizon_art_image, lay_strokes, project_hash,
+        rail_art_image,
     };
 
     fn assert_valid_faded_art(
@@ -1545,5 +1551,28 @@ mod tests {
         }
         assert!(distinct_horizons.len() >= 4);
         assert!(distinct_rails.len() >= 3);
+    }
+
+    #[test]
+    fn rwlock_art_cache_hits_return_shared_arc_with_zero_svg_reparsing() {
+        use std::sync::atomic::Ordering;
+
+        let haze = haze_art_image(true).expect("haze");
+        let horizon = horizon_art_image(HorizonScene::Harbor, true).expect("harbor");
+        let rail = rail_art_image(RailScene::Sunrise, true).expect("rail sunrise");
+
+        let before = ART_SVG_PARSE_CALLS.load(Ordering::Relaxed);
+        for _ in 0..32 {
+            assert!(Arc::ptr_eq(&haze, &haze_art_image(true).expect("haze hit")));
+            assert!(Arc::ptr_eq(
+                &horizon,
+                &horizon_art_image(HorizonScene::Harbor, true).expect("harbor hit")
+            ));
+            assert!(Arc::ptr_eq(
+                &rail,
+                &rail_art_image(RailScene::Sunrise, true).expect("rail hit")
+            ));
+        }
+        assert_eq!(ART_SVG_PARSE_CALLS.load(Ordering::Relaxed), before);
     }
 }

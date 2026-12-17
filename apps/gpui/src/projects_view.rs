@@ -11,8 +11,11 @@
 //!   project composer, and full-width sub-tab detail lists (`PullRequests`, `Issues`, `Sessions`,
 //!   `Machines`).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use beep_app::state::{UsagePill, UsageSnapshot, UsageTone};
 use beep_app::{
@@ -20,8 +23,8 @@ use beep_app::{
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
-    ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, Window, WindowControlArea, div, img, linear_color_stop, linear_gradient, px,
     rgb, svg,
 };
@@ -56,6 +59,9 @@ pub const RAIL_PAST_CAP: usize = 40;
 /// Default window size for paginated rows in `ProjectTab::Sessions` (`40`).
 pub const DEFAULT_PROJECT_SESSIONS_LIMIT: usize = 40;
 
+/// Default initial and step size for paginated rows in `Pull requests` and `Issues` sub-tabs (`50`).
+pub const DEFAULT_PROJECT_FORGE_PAGE_LIMIT: usize = 50;
+
 /// Maximum cards rendered in the `READY TO REVIEW` board lane (`8`).
 pub const BOARD_READY_TO_REVIEW_CAP: usize = 8;
 
@@ -79,6 +85,494 @@ pub const PROJECTS_INDEX_HAZE_OPACITY_LIGHT: f32 = 0.30;
 
 const ONE_DAY_MS: i64 = 86_400_000;
 const RECENT_REVIEW_FALLBACK_WINDOW_MS: i64 = 3 * 3_600_000;
+const BOARD_LIVE_NOW_QUANTUM_MS: i64 = 5_000;
+const PROJECT_VIEW_CACHE_CAPACITY: usize = 32;
+
+struct FastHasher {
+    state: u64,
+}
+
+impl FastHasher {
+    const SEED: u64 = 0x517c_c1b7_2722_0a95;
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+
+    #[inline]
+    fn new() -> Self {
+        Self { state: Self::SEED }
+    }
+
+    #[inline]
+    fn mix(&mut self, word: u64) {
+        self.state = (self.state.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+
+    #[inline]
+    fn write_u8(&mut self, v: u8) {
+        self.mix(u64::from(v));
+    }
+
+    #[inline]
+    fn write_bool(&mut self, v: bool) {
+        self.mix(u64::from(v));
+    }
+
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.mix(v as u64);
+    }
+
+    #[inline]
+    fn write_i64(&mut self, v: i64) {
+        self.mix(v as u64);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.mix(v);
+    }
+
+    #[inline]
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.mix(bytes.len() as u64);
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            self.mix(u64::from_le_bytes(chunk));
+        }
+        if !rem.is_empty() {
+            let mut tail = 0u64;
+            for (idx, &b) in rem.iter().enumerate() {
+                tail |= u64::from(b) << (idx * 8);
+            }
+            self.mix(tail);
+        }
+    }
+
+    #[inline]
+    fn write_str(&mut self, s: &str) {
+        self.write_bytes(s.as_bytes());
+    }
+
+    #[inline]
+    fn write_opt_str(&mut self, opt: Option<&str>) {
+        match opt {
+            Some(s) => {
+                self.write_u8(1);
+                self.write_str(s);
+            }
+            None => self.write_u8(0),
+        }
+    }
+
+    #[inline]
+    fn write_ascii_lower_str(&mut self, s: &str) {
+        let bytes = s.as_bytes();
+        self.mix(bytes.len() as u64);
+        for &b in bytes {
+            self.write_u8(b.to_ascii_lowercase());
+        }
+    }
+
+    #[inline]
+    fn finish(self) -> u64 {
+        self.state ^ (self.state >> 32)
+    }
+}
+
+struct BoundedLruCache<K, V> {
+    capacity: usize,
+    clock: u64,
+    entries: HashMap<K, (V, u64)>,
+}
+
+impl<K, V> BoundedLruCache<K, V>
+where
+    K: Copy + Eq + Hash,
+    V: Clone,
+{
+    fn with_capacity(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            capacity: cap,
+            clock: 0,
+            entries: HashMap::with_capacity(cap),
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn get(&mut self, key: &K) -> Option<V> {
+        let tick = self.next_tick();
+        let (value, last_used) = self.entries.get_mut(key)?;
+        *last_used = tick;
+        Some(value.clone())
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        let tick = self.next_tick();
+        if let Some((slot, last_used)) = self.entries.get_mut(&key) {
+            *slot = value;
+            *last_used = tick;
+            return;
+        }
+
+        if self.entries.len() >= self.capacity
+            && let Some(evict_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(k, _)| *k)
+        {
+            self.entries.remove(&evict_key);
+        }
+
+        self.entries.insert(key, (value, tick));
+    }
+}
+
+#[inline]
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    let needle = needle_lower.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    let hay = haystack.as_bytes();
+    if needle.len() > hay.len() {
+        return false;
+    }
+    hay.windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+#[inline]
+fn row_status_tag(status: RowStatus) -> u8 {
+    match status {
+        RowStatus::NeedsYou => 0,
+        RowStatus::Working => 1,
+        RowStatus::Unread => 2,
+        RowStatus::Failed => 3,
+        RowStatus::Idle => 4,
+    }
+}
+
+#[inline]
+fn forge_kind_tag(kind: ForgeNoticeKind) -> u8 {
+    match kind {
+        ForgeNoticeKind::PullRequest => 0,
+        ForgeNoticeKind::Issue => 1,
+        ForgeNoticeKind::Approval => 2,
+    }
+}
+
+fn fingerprint_project(project: &ProjectSummary) -> u64 {
+    let mut h = FastHasher::new();
+    h.write_str(&project.id);
+    h.write_str(&project.name);
+    h.write_opt_str(project.group.as_deref());
+    h.write_bool(project.pinned);
+    h.write_usize(project.active_count);
+    h.write_usize(project.needs_you_count);
+    h.write_u8(project.color_index);
+    h.write_usize(project.machine_count);
+    match &project.local_path {
+        Some(path) => {
+            h.write_u8(1);
+            h.write_bytes(path.as_os_str().as_encoded_bytes());
+        }
+        None => h.write_u8(0),
+    }
+    h.finish()
+}
+
+fn fingerprint_projects_slice(projects: &[ProjectSummary]) -> u64 {
+    let mut h = FastHasher::new();
+    h.write_usize(projects.len());
+    for project in projects {
+        h.write_u64(fingerprint_project(project));
+    }
+    h.finish()
+}
+
+fn fingerprint_sessions_slice(sessions: &[SessionRow]) -> u64 {
+    let mut h = FastHasher::new();
+    h.write_usize(sessions.len());
+    for row in sessions {
+        h.write_str(&row.id);
+        h.write_str(&row.machine_id);
+        h.write_str(&row.machine_name);
+        h.write_opt_str(row.project_id.as_deref());
+        h.write_opt_str(row.project_name.as_deref());
+        h.write_opt_str(row.parent_id.as_deref());
+        h.write_u8(row_status_tag(row.status));
+        h.write_bool(row.is_running);
+        h.write_i64(row.updated_ms);
+        h.write_str(&row.updated_label);
+        h.write_str(&row.title);
+        h.write_str(&row.agent);
+        h.write_opt_str(row.branch.as_deref());
+        h.write_opt_str(row.doing.as_deref());
+        h.write_opt_str(row.last_command.as_deref());
+        h.write_opt_str(row.last_message_preview.as_deref());
+    }
+    h.finish()
+}
+
+fn fingerprint_forge_notices_slice(notices: &[ForgeNotice]) -> u64 {
+    let mut h = FastHasher::new();
+    h.write_usize(notices.len());
+    for notice in notices {
+        h.write_str(&notice.id);
+        h.write_u8(forge_kind_tag(notice.kind));
+        h.write_str(&notice.title);
+        h.write_str(&notice.project_name);
+        h.write_str(&notice.subtitle);
+        h.write_opt_str(notice.url.as_deref());
+        h.write_bool(notice.needs_you);
+        h.write_opt_str(notice.machine_id.as_deref());
+        h.write_opt_str(notice.session_id.as_deref());
+        h.write_i64(notice.updated_ms);
+    }
+    h.finish()
+}
+
+fn fingerprint_machines_slice(machines: &[MachineSummary]) -> u64 {
+    let mut h = FastHasher::new();
+    h.write_usize(machines.len());
+    for machine in machines {
+        h.write_str(&machine.id);
+        h.write_str(&machine.name);
+        h.write_bool(machine.online);
+        h.write_bool(machine.is_local);
+        h.write_usize(machine.running_sessions);
+        h.write_u64(machine.free_disk_bytes.unwrap_or(u64::MAX));
+        h.write_u64(machine.total_disk_bytes.unwrap_or(u64::MAX));
+        h.write_opt_str(machine.platform.as_deref());
+        h.write_u8(machine.color_index);
+    }
+    h.finish()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ProjectFoldedCacheKey {
+    project_id_fp: u64,
+    project_name_fp: u64,
+    sessions_len: usize,
+    sessions_fp: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ProjectRailCacheKey {
+    project_id_fp: u64,
+    project_name_fp: u64,
+    filter_fp: u64,
+    sessions_len: usize,
+    sessions_fp: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ProjectBoardCacheKey {
+    project_id_fp: u64,
+    project_name_fp: u64,
+    now_ms: i64,
+    sessions_len: usize,
+    sessions_fp: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ProjectIndexCacheKey {
+    projects_len: usize,
+    projects_fp: u64,
+    sessions_len: usize,
+    sessions_fp: u64,
+    machines_len: usize,
+    machines_fp: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ProjectWorkspaceCacheKey {
+    project_fp: u64,
+    sessions_len: usize,
+    sessions_fp: u64,
+    notices_len: usize,
+    notices_fp: u64,
+    machines_len: usize,
+    machines_fp: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CachedFoldedIndexEntry {
+    session_idx: usize,
+    subagent_count: usize,
+    is_subagent: bool,
+}
+
+struct CachedFoldedSessionsModel {
+    project_session_indices: Vec<usize>,
+    top_level: Vec<CachedFoldedIndexEntry>,
+    all: Vec<CachedFoldedIndexEntry>,
+    folded_subagent_count: usize,
+    needs_you: Vec<CachedFoldedIndexEntry>,
+    running: Vec<CachedFoldedIndexEntry>,
+    idle_count: usize,
+    branch: SharedString,
+}
+
+struct CachedRailRunningRow {
+    session_idx: usize,
+    subagent_count: usize,
+    item_id: ElementId,
+    title: SharedString,
+    updated_label: SharedString,
+    work_preview: SharedString,
+    subagent_badge: Option<SharedString>,
+}
+
+struct CachedRailPastRow {
+    session_idx: usize,
+    subagent_count: usize,
+    item_id: ElementId,
+    title: SharedString,
+}
+
+struct CachedProjectRailModel {
+    running: Vec<CachedRailRunningRow>,
+    past_shown: Vec<CachedRailPastRow>,
+    past_total: usize,
+    running_count_label: SharedString,
+    past_total_label: SharedString,
+    all_past_button_label: Option<SharedString>,
+    unfiltered_past_count: usize,
+    folded_subagent_counts: Vec<(usize, usize)>,
+}
+
+struct CachedBoardCard {
+    session_idx: usize,
+    subagent_count: usize,
+    card_id: ElementId,
+    title: SharedString,
+    subagent_badge: Option<SharedString>,
+    branch_machine_meta: SharedString,
+    footer_text: SharedString,
+}
+
+struct CachedProjectBoardModel {
+    needs_you: Vec<CachedBoardCard>,
+    working: Vec<CachedBoardCard>,
+    ready_to_review: Vec<CachedBoardCard>,
+    done_today: Vec<CachedBoardCard>,
+    needs_you_count_label: SharedString,
+    working_count_label: SharedString,
+    ready_count_label: SharedString,
+    done_count_label: SharedString,
+}
+
+impl CachedProjectBoardModel {
+    fn populated_lanes(&self) -> Vec<(ProjectBoardLaneKind, &SharedString, &[CachedBoardCard])> {
+        let mut out = Vec::with_capacity(4);
+        if !self.needs_you.is_empty() {
+            out.push((
+                ProjectBoardLaneKind::NeedsYou,
+                &self.needs_you_count_label,
+                self.needs_you.as_slice(),
+            ));
+        }
+        if !self.working.is_empty() {
+            out.push((
+                ProjectBoardLaneKind::Working,
+                &self.working_count_label,
+                self.working.as_slice(),
+            ));
+        }
+        if !self.ready_to_review.is_empty() {
+            out.push((
+                ProjectBoardLaneKind::ReadyToReview,
+                &self.ready_count_label,
+                self.ready_to_review.as_slice(),
+            ));
+        }
+        if !self.done_today.is_empty() {
+            out.push((
+                ProjectBoardLaneKind::DoneToday,
+                &self.done_count_label,
+                self.done_today.as_slice(),
+            ));
+        }
+        out
+    }
+}
+
+struct CachedProjectFolderGroup {
+    prefix: SharedString,
+    name: SharedString,
+    count_label: SharedString,
+    project_indices: Vec<usize>,
+}
+
+struct CachedProjectIndexCard {
+    session_count: usize,
+    repo_label: SharedString,
+    latest_ago_label: SharedString,
+    has_activity: bool,
+    where_label: Option<SharedString>,
+    run_label: Option<SharedString>,
+}
+
+struct CachedProjectIndexModel {
+    total_projects_label: SharedString,
+    active_indices: Vec<usize>,
+    pinned_indices: Vec<usize>,
+    pinned_count_label: SharedString,
+    folders: Vec<CachedProjectFolderGroup>,
+    cards: Vec<CachedProjectIndexCard>,
+}
+
+#[derive(Clone)]
+struct CachedForgeNoticeRow {
+    kind: ForgeNoticeKind,
+    needs_you: bool,
+    num_badge: Option<SharedString>,
+    title: SharedString,
+    clean_meta: SharedString,
+    session_pair: Option<(String, String)>,
+    url_target: Option<String>,
+    updated_ms: i64,
+}
+
+struct CachedProjectWorkspaceModel {
+    folded: Arc<CachedFoldedSessionsModel>,
+    prs: Arc<[CachedForgeNoticeRow]>,
+    issues: Arc<[CachedForgeNoticeRow]>,
+    machine_indices: Vec<usize>,
+    online_machines: usize,
+    total_machines: usize,
+    rail_prs_label: SharedString,
+    rail_issues_label: SharedString,
+    rail_sessions_label: SharedString,
+    rail_machines_label: SharedString,
+    strip_running_label: SharedString,
+    strip_prs_label: SharedString,
+    strip_issues_label: SharedString,
+}
+
+thread_local! {
+    static PROJECT_FOLDED_CACHE: RefCell<
+        BoundedLruCache<ProjectFoldedCacheKey, Arc<CachedFoldedSessionsModel>>,
+    > = RefCell::new(BoundedLruCache::with_capacity(PROJECT_VIEW_CACHE_CAPACITY));
+    static PROJECT_RAIL_CACHE: RefCell<
+        BoundedLruCache<ProjectRailCacheKey, Arc<CachedProjectRailModel>>,
+    > = RefCell::new(BoundedLruCache::with_capacity(PROJECT_VIEW_CACHE_CAPACITY));
+    static PROJECT_BOARD_CACHE: RefCell<
+        BoundedLruCache<ProjectBoardCacheKey, Arc<CachedProjectBoardModel>>,
+    > = RefCell::new(BoundedLruCache::with_capacity(PROJECT_VIEW_CACHE_CAPACITY));
+    static PROJECT_INDEX_CACHE: RefCell<
+        BoundedLruCache<ProjectIndexCacheKey, Arc<CachedProjectIndexModel>>,
+    > = RefCell::new(BoundedLruCache::with_capacity(16));
+    static PROJECT_WORKSPACE_CACHE: RefCell<
+        BoundedLruCache<ProjectWorkspaceCacheKey, Arc<CachedProjectWorkspaceModel>>,
+    > = RefCell::new(BoundedLruCache::with_capacity(PROJECT_VIEW_CACHE_CAPACITY));
+}
 
 /// Exact issue vector glyph (`circle r=8.5` + center dot `r=1.8`) from `icons.tsx`.
 const SVG_ISSUE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="1.8" fill="#000" stroke="none"/></svg>"##;
@@ -889,20 +1383,20 @@ fn session_matches_rail_filter(row: &SessionRow, needle_lower: &str) -> bool {
         return true;
     }
 
-    row.title.to_ascii_lowercase().contains(needle_lower)
-        || row.agent.to_ascii_lowercase().contains(needle_lower)
+    contains_ascii_case_insensitive(&row.title, needle_lower)
+        || contains_ascii_case_insensitive(&row.agent, needle_lower)
         || row
             .branch
             .as_deref()
-            .is_some_and(|b| b.to_ascii_lowercase().contains(needle_lower))
+            .is_some_and(|b| contains_ascii_case_insensitive(b, needle_lower))
         || row
             .doing
             .as_deref()
-            .is_some_and(|d| d.to_ascii_lowercase().contains(needle_lower))
+            .is_some_and(|d| contains_ascii_case_insensitive(d, needle_lower))
         || row
             .last_message_preview
             .as_deref()
-            .is_some_and(|m| m.to_ascii_lowercase().contains(needle_lower))
+            .is_some_and(|m| contains_ascii_case_insensitive(m, needle_lower))
 }
 
 /// Builds the Project Rail `RUNNING` (needs-you, working, and unread/ready-to-review) and
@@ -1050,6 +1544,798 @@ pub fn partition_project_board_lanes<'a>(
     }
 }
 
+#[inline]
+fn quantize_board_now_ms(now_ms: i64) -> i64 {
+    if now_ms <= 0 {
+        0
+    } else {
+        (now_ms / BOARD_LIVE_NOW_QUANTUM_MS) * BOARD_LIVE_NOW_QUANTUM_MS
+    }
+}
+
+fn hash_project_identity(project: &ProjectSummary) -> (u64, u64) {
+    let mut id_h = FastHasher::new();
+    id_h.write_str(&project.id);
+    let mut name_h = FastHasher::new();
+    name_h.write_ascii_lower_str(project.name.trim());
+    (id_h.finish(), name_h.finish())
+}
+
+fn cached_folded_sessions_model(
+    project: &ProjectSummary,
+    sessions: &[SessionRow],
+) -> Arc<CachedFoldedSessionsModel> {
+    let (project_id_fp, project_name_fp) = hash_project_identity(project);
+    let sessions_fp = fingerprint_sessions_slice(sessions);
+    let key = ProjectFoldedCacheKey {
+        project_id_fp,
+        project_name_fp,
+        sessions_len: sessions.len(),
+        sessions_fp,
+    };
+
+    if let Some(hit) = PROJECT_FOLDED_CACHE.with(|cache| cache.borrow_mut().get(&key)) {
+        return hit;
+    }
+
+    let project_session_indices: Vec<usize> = sessions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, s)| {
+            let matches = s.project_id.as_deref() == Some(project.id.as_str())
+                || s.project_name
+                    .as_deref()
+                    .is_some_and(|name| project_names_match(&project.name, name));
+            matches.then_some(idx)
+        })
+        .collect();
+
+    let known_ids: HashSet<&str> = project_session_indices
+        .iter()
+        .map(|&idx| sessions[idx].id.as_str())
+        .collect();
+    let mut parent_by_id: HashMap<&str, &str> = HashMap::new();
+    for &idx in &project_session_indices {
+        let row = &sessions[idx];
+        if let Some(pid) = row
+            .parent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|pid| !pid.is_empty() && *pid != row.id && known_ids.contains(pid))
+        {
+            parent_by_id.insert(row.id.as_str(), pid);
+        }
+    }
+
+    let resolve_root = |start_id: &str| -> Option<&str> {
+        let mut cursor = *parent_by_id.get(start_id)?;
+        let mut hops = 0usize;
+        while let Some(&next) = parent_by_id.get(cursor) {
+            if next == start_id || hops >= 32 {
+                return None;
+            }
+            cursor = next;
+            hops += 1;
+        }
+        Some(cursor)
+    };
+
+    let mut subagent_counts: HashMap<&str, usize> = HashMap::new();
+    let mut is_subagent_map: HashSet<&str> = HashSet::new();
+    for &idx in &project_session_indices {
+        let row = &sessions[idx];
+        if let Some(root_id) = resolve_root(row.id.as_str()) {
+            *subagent_counts.entry(root_id).or_insert(0) += 1;
+            is_subagent_map.insert(row.id.as_str());
+        }
+    }
+
+    let mut top_level = Vec::with_capacity(
+        project_session_indices
+            .len()
+            .saturating_sub(is_subagent_map.len()),
+    );
+    let mut all = Vec::with_capacity(project_session_indices.len());
+    for &session_idx in &project_session_indices {
+        let row = &sessions[session_idx];
+        let is_subagent = is_subagent_map.contains(row.id.as_str());
+        let subagent_count = subagent_counts.get(row.id.as_str()).copied().unwrap_or(0);
+        let entry = CachedFoldedIndexEntry {
+            session_idx,
+            subagent_count,
+            is_subagent,
+        };
+        all.push(entry);
+        if !is_subagent {
+            top_level.push(entry);
+        }
+    }
+
+    let mut needs_you = Vec::new();
+    let mut running = Vec::new();
+    let mut idle_count = 0usize;
+    for &entry in &top_level {
+        let row = &sessions[entry.session_idx];
+        match row.status {
+            RowStatus::NeedsYou | RowStatus::Failed => needs_you.push(entry),
+            RowStatus::Working => running.push(entry),
+            RowStatus::Unread | RowStatus::Idle => {
+                if row.is_running {
+                    running.push(entry);
+                } else {
+                    idle_count += 1;
+                }
+            }
+        }
+    }
+
+    let project_refs: Vec<&SessionRow> = project_session_indices
+        .iter()
+        .map(|&idx| &sessions[idx])
+        .collect();
+    let branch = SharedString::from(resolve_project_branch(&project_refs));
+
+    let computed = Arc::new(CachedFoldedSessionsModel {
+        project_session_indices,
+        top_level,
+        all,
+        folded_subagent_count: is_subagent_map.len(),
+        needs_you,
+        running,
+        idle_count,
+        branch,
+    });
+
+    PROJECT_FOLDED_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, Arc::clone(&computed));
+    });
+    computed
+}
+
+fn sort_indexed_folded_by_recent(rows: &mut [CachedFoldedIndexEntry], sessions: &[SessionRow]) {
+    rows.sort_by(|a, b| {
+        let ra = &sessions[a.session_idx];
+        let rb = &sessions[b.session_idx];
+        rb.updated_ms
+            .cmp(&ra.updated_ms)
+            .then_with(|| ra.machine_id.cmp(&rb.machine_id))
+            .then_with(|| ra.id.cmp(&rb.id))
+    });
+}
+
+fn cached_project_rail_model(
+    project: &ProjectSummary,
+    sessions: &[SessionRow],
+    filter_query: &str,
+) -> Arc<CachedProjectRailModel> {
+    let (project_id_fp, project_name_fp) = hash_project_identity(project);
+    let mut filter_hasher = FastHasher::new();
+    filter_hasher.write_ascii_lower_str(filter_query.trim());
+    let filter_fp = filter_hasher.finish();
+    let sessions_fp = fingerprint_sessions_slice(sessions);
+    let key = ProjectRailCacheKey {
+        project_id_fp,
+        project_name_fp,
+        filter_fp,
+        sessions_len: sessions.len(),
+        sessions_fp,
+    };
+
+    if let Some(hit) = PROJECT_RAIL_CACHE.with(|cache| cache.borrow_mut().get(&key)) {
+        return hit;
+    }
+
+    let folded = cached_folded_sessions_model(project, sessions);
+    let needle = filter_query.trim().to_ascii_lowercase();
+
+    let mut needs = Vec::new();
+    let mut working = Vec::new();
+    let mut review = Vec::new();
+    let mut past = Vec::new();
+
+    for &entry in &folded.top_level {
+        let row = &sessions[entry.session_idx];
+        if !session_matches_rail_filter(row, &needle) {
+            continue;
+        }
+        match row.status {
+            RowStatus::NeedsYou | RowStatus::Failed => needs.push(entry),
+            RowStatus::Working => working.push(entry),
+            RowStatus::Unread => {
+                if row.is_running {
+                    working.push(entry);
+                } else {
+                    review.push(entry);
+                }
+            }
+            RowStatus::Idle => {
+                if row.is_running {
+                    working.push(entry);
+                } else {
+                    past.push(entry);
+                }
+            }
+        }
+    }
+
+    sort_indexed_folded_by_recent(&mut needs, sessions);
+    sort_indexed_folded_by_recent(&mut working, sessions);
+    sort_indexed_folded_by_recent(&mut review, sessions);
+    sort_indexed_folded_by_recent(&mut past, sessions);
+
+    let mut running_entries = Vec::with_capacity(needs.len() + working.len() + review.len());
+    running_entries.extend(needs);
+    running_entries.extend(working);
+    running_entries.extend(review);
+
+    let running: Vec<CachedRailRunningRow> = running_entries
+        .into_iter()
+        .enumerate()
+        .map(|(idx, entry)| {
+            let row = &sessions[entry.session_idx];
+            CachedRailRunningRow {
+                session_idx: entry.session_idx,
+                subagent_count: entry.subagent_count,
+                item_id: ElementId::Name(SharedString::from(format!(
+                    "pj-rail-live-{idx}-{}",
+                    row.id
+                ))),
+                title: SharedString::from(row.title.clone()),
+                updated_label: SharedString::from(row.updated_label.clone()),
+                work_preview: SharedString::from(resolve_session_work_preview(row)),
+                subagent_badge: (entry.subagent_count > 0)
+                    .then(|| SharedString::from(format!("+{}", entry.subagent_count))),
+            }
+        })
+        .collect();
+
+    let past_total = past.len();
+    past.truncate(RAIL_PAST_CAP);
+    let past_shown: Vec<CachedRailPastRow> = past
+        .into_iter()
+        .enumerate()
+        .map(|(idx, entry)| {
+            let row = &sessions[entry.session_idx];
+            CachedRailPastRow {
+                session_idx: entry.session_idx,
+                subagent_count: entry.subagent_count,
+                item_id: ElementId::Name(SharedString::from(format!(
+                    "pj-rail-past-{idx}-{}",
+                    row.id
+                ))),
+                title: SharedString::from(row.title.clone()),
+            }
+        })
+        .collect();
+
+    let folded_subagent_counts: Vec<(usize, usize)> = folded
+        .top_level
+        .iter()
+        .filter(|e| e.subagent_count > 0)
+        .map(|e| (e.session_idx, e.subagent_count))
+        .collect();
+
+    let computed = Arc::new(CachedProjectRailModel {
+        running_count_label: SharedString::from(running.len().to_string()),
+        past_total_label: SharedString::from(past_total.to_string()),
+        all_past_button_label: (past_total > RAIL_PAST_CAP)
+            .then(|| SharedString::from(format!("All {past_total} sessions"))),
+        running,
+        past_shown,
+        past_total,
+        unfiltered_past_count: folded.idle_count,
+        folded_subagent_counts,
+    });
+
+    PROJECT_RAIL_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, Arc::clone(&computed));
+    });
+    computed
+}
+
+/// Returns cached [`ProjectRailBuckets`] for `(project, sessions, filter_query)` without
+/// rebuilding subagent `HashMap`s or re-sorting on repeated frames.
+pub fn cached_project_rail_buckets<'a>(
+    project: &ProjectSummary,
+    sessions: &'a [SessionRow],
+    filter_query: &str,
+) -> ProjectRailBuckets<'a> {
+    let model = cached_project_rail_model(project, sessions, filter_query);
+    let _ = (&model.unfiltered_past_count, &model.folded_subagent_counts);
+    ProjectRailBuckets {
+        running: model
+            .running
+            .iter()
+            .map(|r| FoldedSessionRow {
+                row: &sessions[r.session_idx],
+                subagent_count: r.subagent_count,
+                is_subagent: false,
+            })
+            .collect(),
+        past_shown: model
+            .past_shown
+            .iter()
+            .map(|r| FoldedSessionRow {
+                row: &sessions[r.session_idx],
+                subagent_count: r.subagent_count,
+                is_subagent: false,
+            })
+            .collect(),
+        past_total: model.past_total,
+    }
+}
+
+fn build_cached_board_card(
+    lane_kind: ProjectBoardLaneKind,
+    card_idx: usize,
+    entry: CachedFoldedIndexEntry,
+    sessions: &[SessionRow],
+) -> CachedBoardCard {
+    let row = &sessions[entry.session_idx];
+    let lane_tag = match lane_kind {
+        ProjectBoardLaneKind::NeedsYou => "needs",
+        ProjectBoardLaneKind::Working => "work",
+        ProjectBoardLaneKind::ReadyToReview => "review",
+        ProjectBoardLaneKind::DoneToday => "done",
+    };
+    let footer_text = match lane_kind {
+        ProjectBoardLaneKind::NeedsYou => row
+            .doing
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                row.last_message_preview
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(&row.updated_label)
+            .to_owned(),
+        ProjectBoardLaneKind::Working => row
+            .doing
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                row.last_command
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(&row.updated_label)
+            .to_owned(),
+        ProjectBoardLaneKind::ReadyToReview | ProjectBoardLaneKind::DoneToday => {
+            row.updated_label.clone()
+        }
+    };
+
+    CachedBoardCard {
+        session_idx: entry.session_idx,
+        subagent_count: entry.subagent_count,
+        card_id: ElementId::Name(SharedString::from(format!(
+            "pj-board-card-{lane_tag}-{card_idx}-{}",
+            row.id
+        ))),
+        title: SharedString::from(row.title.clone()),
+        subagent_badge: (entry.subagent_count > 0)
+            .then(|| SharedString::from(format!("+{}", entry.subagent_count))),
+        branch_machine_meta: SharedString::from(format_branch_machine_meta(row)),
+        footer_text: SharedString::from(footer_text),
+    }
+}
+
+fn cached_project_board_model(
+    project: &ProjectSummary,
+    sessions: &[SessionRow],
+    now_ms: i64,
+) -> Arc<CachedProjectBoardModel> {
+    let (project_id_fp, project_name_fp) = hash_project_identity(project);
+    let sessions_fp = fingerprint_sessions_slice(sessions);
+    let key = ProjectBoardCacheKey {
+        project_id_fp,
+        project_name_fp,
+        now_ms,
+        sessions_len: sessions.len(),
+        sessions_fp,
+    };
+
+    if let Some(hit) = PROJECT_BOARD_CACHE.with(|cache| cache.borrow_mut().get(&key)) {
+        return hit;
+    }
+
+    let folded = cached_folded_sessions_model(project, sessions);
+    let mut sorted = folded.top_level.clone();
+    sort_indexed_folded_by_recent(&mut sorted, sessions);
+
+    let mut needs_entries = Vec::new();
+    let mut working_entries = Vec::new();
+    let mut unread_pool = Vec::new();
+    let mut idle_pool = Vec::new();
+
+    for entry in sorted {
+        let row = &sessions[entry.session_idx];
+        match row.status {
+            RowStatus::NeedsYou | RowStatus::Failed => needs_entries.push(entry),
+            RowStatus::Working => working_entries.push(entry),
+            RowStatus::Unread => {
+                if row.is_running {
+                    working_entries.push(entry);
+                } else {
+                    unread_pool.push(entry);
+                }
+            }
+            RowStatus::Idle => {
+                if row.is_running {
+                    working_entries.push(entry);
+                } else {
+                    idle_pool.push(entry);
+                }
+            }
+        }
+    }
+
+    let mut ready_entries = Vec::new();
+    let mut done_entries = Vec::new();
+    let is_ended_today = |updated_ms: i64| -> bool {
+        updated_ms > 0 && now_ms.saturating_sub(updated_ms) <= ONE_DAY_MS
+    };
+
+    if !unread_pool.is_empty() {
+        for (idx, entry) in unread_pool.into_iter().enumerate() {
+            let updated_ms = sessions[entry.session_idx].updated_ms;
+            if idx < BOARD_READY_TO_REVIEW_CAP {
+                ready_entries.push(entry);
+            } else if done_entries.len() < BOARD_DONE_TODAY_CAP && is_ended_today(updated_ms) {
+                done_entries.push(entry);
+            }
+        }
+        for entry in idle_pool {
+            if done_entries.len() >= BOARD_DONE_TODAY_CAP {
+                break;
+            }
+            if is_ended_today(sessions[entry.session_idx].updated_ms) {
+                done_entries.push(entry);
+            }
+        }
+    } else {
+        for entry in idle_pool {
+            let updated_ms = sessions[entry.session_idx].updated_ms;
+            let recent_for_review = updated_ms > 0
+                && now_ms.saturating_sub(updated_ms) <= RECENT_REVIEW_FALLBACK_WINDOW_MS;
+            if recent_for_review && ready_entries.len() < BOARD_READY_TO_REVIEW_CAP {
+                ready_entries.push(entry);
+            } else if is_ended_today(updated_ms) && done_entries.len() < BOARD_DONE_TODAY_CAP {
+                done_entries.push(entry);
+            }
+        }
+    }
+
+    let needs_you: Vec<CachedBoardCard> = needs_entries
+        .into_iter()
+        .enumerate()
+        .map(|(idx, e)| build_cached_board_card(ProjectBoardLaneKind::NeedsYou, idx, e, sessions))
+        .collect();
+    let working: Vec<CachedBoardCard> = working_entries
+        .into_iter()
+        .enumerate()
+        .map(|(idx, e)| build_cached_board_card(ProjectBoardLaneKind::Working, idx, e, sessions))
+        .collect();
+    let ready_to_review: Vec<CachedBoardCard> = ready_entries
+        .into_iter()
+        .enumerate()
+        .map(|(idx, e)| {
+            build_cached_board_card(ProjectBoardLaneKind::ReadyToReview, idx, e, sessions)
+        })
+        .collect();
+    let done_today: Vec<CachedBoardCard> = done_entries
+        .into_iter()
+        .enumerate()
+        .map(|(idx, e)| build_cached_board_card(ProjectBoardLaneKind::DoneToday, idx, e, sessions))
+        .collect();
+
+    let computed = Arc::new(CachedProjectBoardModel {
+        needs_you_count_label: SharedString::from(needs_you.len().to_string()),
+        working_count_label: SharedString::from(working.len().to_string()),
+        ready_count_label: SharedString::from(ready_to_review.len().to_string()),
+        done_count_label: SharedString::from(done_today.len().to_string()),
+        needs_you,
+        working,
+        ready_to_review,
+        done_today,
+    });
+
+    PROJECT_BOARD_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, Arc::clone(&computed));
+    });
+    computed
+}
+
+/// Returns cached [`ProjectBoardLanes`] for `(project, sessions, now_ms)` without rebuilding
+/// subagent maps or re-sorting on repeated frames.
+pub fn cached_project_board_lanes<'a>(
+    project: &ProjectSummary,
+    sessions: &'a [SessionRow],
+    now_ms: i64,
+) -> ProjectBoardLanes<'a> {
+    let model = cached_project_board_model(project, sessions, now_ms);
+    let to_rows = |cards: &[CachedBoardCard]| -> Vec<FoldedSessionRow<'a>> {
+        cards
+            .iter()
+            .map(|c| FoldedSessionRow {
+                row: &sessions[c.session_idx],
+                subagent_count: c.subagent_count,
+                is_subagent: false,
+            })
+            .collect()
+    };
+    ProjectBoardLanes {
+        needs_you: to_rows(&model.needs_you),
+        working: to_rows(&model.working),
+        ready_to_review: to_rows(&model.ready_to_review),
+        done_today: to_rows(&model.done_today),
+    }
+}
+
+fn cached_project_index_model(
+    projects: &[ProjectSummary],
+    sessions: &[SessionRow],
+    machines: &[MachineSummary],
+) -> Arc<CachedProjectIndexModel> {
+    let key = ProjectIndexCacheKey {
+        projects_len: projects.len(),
+        projects_fp: fingerprint_projects_slice(projects),
+        sessions_len: sessions.len(),
+        sessions_fp: fingerprint_sessions_slice(sessions),
+        machines_len: machines.len(),
+        machines_fp: fingerprint_machines_slice(machines),
+    };
+
+    if let Some(hit) = PROJECT_INDEX_CACHE.with(|cache| cache.borrow_mut().get(&key)) {
+        return hit;
+    }
+
+    let mut needs_attention_indices = Vec::new();
+    let mut running_indices = Vec::new();
+    let mut pinned_indices = Vec::new();
+    let mut raw_folders: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut cards = Vec::with_capacity(projects.len());
+
+    for (idx, project) in projects.iter().enumerate() {
+        if project.needs_you_count > 0 {
+            needs_attention_indices.push(idx);
+        } else if project.active_count > 0 {
+            running_indices.push(idx);
+        }
+
+        if project.pinned {
+            pinned_indices.push(idx);
+        } else {
+            let folder_name = resolve_project_folder(project);
+            if let Some((_, list)) = raw_folders
+                .iter_mut()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&folder_name))
+            {
+                list.push(idx);
+            } else {
+                raw_folders.push((folder_name, vec![idx]));
+            }
+        }
+
+        let project_sessions = filter_project_sessions(project, sessions);
+        let project_machines = filter_project_machines(project, &project_sessions, machines);
+        let latest_ago = project_sessions
+            .iter()
+            .max_by_key(|s| s.updated_ms)
+            .map(|s| s.updated_label.as_str());
+        let where_label = match project_machines.as_slice() {
+            [] => None,
+            [first] => Some(SharedString::from(format!("on {}", first.name))),
+            [first, rest @ ..] => Some(SharedString::from(format!(
+                "on {} +{}",
+                first.name,
+                rest.len()
+            ))),
+        };
+        let live = project.active_count > 0 || project.needs_you_count > 0;
+        let run_label = live.then(|| {
+            let count = project.active_count.max(project.needs_you_count);
+            SharedString::from(plural_count(count, "agent", "agents"))
+        });
+
+        cards.push(CachedProjectIndexCard {
+            session_count: project_sessions.len(),
+            repo_label: SharedString::from(project_repo_basename(&project.name).to_owned()),
+            latest_ago_label: SharedString::from(latest_ago.unwrap_or("No activity").to_owned()),
+            has_activity: latest_ago.is_some(),
+            where_label,
+            run_label,
+        });
+    }
+
+    needs_attention_indices.extend(running_indices);
+    let folders: Vec<CachedProjectFolderGroup> = raw_folders
+        .into_iter()
+        .enumerate()
+        .map(
+            |(f_idx, (name, project_indices))| CachedProjectFolderGroup {
+                prefix: SharedString::from(format!("projects-folder-{f_idx}")),
+                name: SharedString::from(name),
+                count_label: SharedString::from(project_indices.len().to_string()),
+                project_indices,
+            },
+        )
+        .collect();
+
+    let computed = Arc::new(CachedProjectIndexModel {
+        total_projects_label: SharedString::from(projects.len().to_string()),
+        active_indices: needs_attention_indices,
+        pinned_count_label: SharedString::from(pinned_indices.len().to_string()),
+        pinned_indices,
+        folders,
+        cards,
+    });
+
+    PROJECT_INDEX_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, Arc::clone(&computed));
+    });
+    computed
+}
+
+/// Returns cached [`ProjectOverviewGroups`], [`ProjectIndexSections`], and per-project session
+/// counts without rescanning all sessions per card on repeated frames.
+pub fn cached_project_index_groups<'a>(
+    projects: &'a [ProjectSummary],
+    sessions: &[SessionRow],
+    machines: &[MachineSummary],
+) -> (
+    ProjectOverviewGroups<'a>,
+    ProjectIndexSections<'a>,
+    Vec<usize>,
+) {
+    let model = cached_project_index_model(projects, sessions, machines);
+    let overview = ProjectOverviewGroups {
+        active: model.active_indices.iter().map(|&i| &projects[i]).collect(),
+        all: projects.iter().collect(),
+    };
+    let sections = ProjectIndexSections {
+        pinned: model.pinned_indices.iter().map(|&i| &projects[i]).collect(),
+        folders: model
+            .folders
+            .iter()
+            .map(|f| ProjectFolderGroup {
+                name: f.name.to_string(),
+                projects: f.project_indices.iter().map(|&i| &projects[i]).collect(),
+            })
+            .collect(),
+    };
+    let session_counts = model.cards.iter().map(|c| c.session_count).collect();
+    (overview, sections, session_counts)
+}
+
+fn build_cached_forge_notice_row(notice: &ForgeNotice) -> CachedForgeNoticeRow {
+    let (num_opt, clean_meta) = extract_forge_number_and_meta(notice);
+    let session_pair = match (&notice.machine_id, &notice.session_id) {
+        (Some(m), Some(s)) if !m.is_empty() && !s.is_empty() => Some((m.clone(), s.clone())),
+        _ => None,
+    };
+    let url_target = notice.url.clone().filter(|u| !u.trim().is_empty());
+
+    CachedForgeNoticeRow {
+        kind: notice.kind,
+        needs_you: notice.needs_you,
+        num_badge: num_opt.map(SharedString::from),
+        title: SharedString::from(notice.title.clone()),
+        clean_meta: SharedString::from(clean_meta),
+        session_pair,
+        url_target,
+        updated_ms: notice.updated_ms,
+    }
+}
+
+fn cached_project_workspace_model(
+    project: &ProjectSummary,
+    sessions: &[SessionRow],
+    forge_notices: &[ForgeNotice],
+    machines: &[MachineSummary],
+) -> Arc<CachedProjectWorkspaceModel> {
+    let key = ProjectWorkspaceCacheKey {
+        project_fp: fingerprint_project(project),
+        sessions_len: sessions.len(),
+        sessions_fp: fingerprint_sessions_slice(sessions),
+        notices_len: forge_notices.len(),
+        notices_fp: fingerprint_forge_notices_slice(forge_notices),
+        machines_len: machines.len(),
+        machines_fp: fingerprint_machines_slice(machines),
+    };
+
+    if let Some(hit) = PROJECT_WORKSPACE_CACHE.with(|cache| cache.borrow_mut().get(&key)) {
+        return hit;
+    }
+
+    let folded = cached_folded_sessions_model(project, sessions);
+    let mut prs_vec = Vec::new();
+    let mut issues_vec = Vec::new();
+    for notice in forge_notices {
+        if !project_names_match(&project.name, &notice.project_name) {
+            continue;
+        }
+        match notice.kind {
+            ForgeNoticeKind::PullRequest => prs_vec.push(build_cached_forge_notice_row(notice)),
+            ForgeNoticeKind::Issue => issues_vec.push(build_cached_forge_notice_row(notice)),
+            ForgeNoticeKind::Approval => {}
+        }
+    }
+
+    let machine_indices = if machines.is_empty() {
+        Vec::new()
+    } else {
+        let session_machine_ids: HashSet<&str> = folded
+            .project_session_indices
+            .iter()
+            .map(|&idx| sessions[idx].machine_id.as_str())
+            .collect();
+        let mut matched: Vec<usize> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for (m_idx, machine) in machines.iter().enumerate() {
+            if (project.local_path.is_some() && machine.is_local)
+                || session_machine_ids.contains(machine.id.as_str())
+            {
+                seen.insert(machine.id.as_str());
+                matched.push(m_idx);
+            }
+        }
+        let target = project.machine_count.min(machines.len());
+        if matched.len() < target {
+            for (m_idx, machine) in machines
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.online)
+                .chain(machines.iter().enumerate().filter(|(_, m)| !m.online))
+            {
+                if matched.len() >= target {
+                    break;
+                }
+                if seen.insert(machine.id.as_str()) {
+                    matched.push(m_idx);
+                }
+            }
+        }
+        matched
+    };
+
+    let online_machines = machine_indices
+        .iter()
+        .filter(|&&idx| machines[idx].online)
+        .count();
+    let total_machines = machine_indices.len();
+    let prs_count = prs_vec.len();
+    let issues_count = issues_vec.len();
+    let past_count = folded.idle_count;
+    let running_count = folded.needs_you.len() + folded.running.len();
+
+    let computed = Arc::new(CachedProjectWorkspaceModel {
+        folded,
+        prs: prs_vec.into(),
+        issues: issues_vec.into(),
+        machine_indices,
+        online_machines,
+        total_machines,
+        rail_prs_label: SharedString::from(format!("{prs_count} open")),
+        rail_issues_label: SharedString::from(format!("{issues_count} open")),
+        rail_sessions_label: SharedString::from(format!("{past_count} past")),
+        rail_machines_label: SharedString::from(format!("{online_machines}/{total_machines}")),
+        strip_running_label: SharedString::from(plural_count(running_count, "agent", "agents")),
+        strip_prs_label: SharedString::from(plural_count(prs_count, "PR", "PRs")),
+        strip_issues_label: SharedString::from(plural_count(issues_count, "issue", "issues")),
+    });
+
+    PROJECT_WORKSPACE_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, Arc::clone(&computed));
+    });
+    computed
+}
+
 fn render_project_usage_pill_item(pill: &UsagePill, palette: &BeepPalette) -> AnyElement {
     let value_color = match pill.tone {
         UsageTone::Normal => palette.muted,
@@ -1099,7 +2385,10 @@ fn project_usage_provider_mark(
     label: &str,
     palette: &BeepPalette,
 ) -> (&'static str, Hsla, Option<String>) {
-    let lower = format!("{} {}", id.to_ascii_lowercase(), label.to_ascii_lowercase());
+    let matches_any = |needle: &str| {
+        contains_ascii_case_insensitive(id, needle)
+            || contains_ascii_case_insensitive(label, needle)
+    };
     let account = label
         .split_once('(')
         .and_then(|(_, rest)| rest.strip_suffix(')'))
@@ -1107,24 +2396,27 @@ fn project_usage_provider_mark(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
-    if lower.contains("claude") || lower.contains("anthropic") {
+    if matches_any("claude") || matches_any("anthropic") {
         ("*", Hsla::from(rgb(0xD97757)), account)
-    } else if lower.contains("agy") || lower.contains("antigravity") || lower.contains("gemini") {
+    } else if matches_any("agy") || matches_any("antigravity") || matches_any("gemini") {
         ("^", Hsla::from(rgb(0x7C86F5)), account)
-    } else if lower.contains("codex") || lower.contains("openai") {
+    } else if matches_any("codex") || matches_any("openai") {
         ("o", palette.fg.opacity(0.85), account)
-    } else if lower.contains("openrouter") {
+    } else if matches_any("openrouter") {
         ("+", Hsla::from(rgb(0xBB6BD9)), account)
-    } else if lower.contains("eleven") || lower.contains("voice") {
+    } else if matches_any("eleven") || matches_any("voice") {
         ("||", Hsla::from(rgb(0xF2994A)), account)
-    } else if lower.contains("flsh") {
+    } else if matches_any("flsh") {
         ("/", Hsla::from(rgb(0x56CCF2)), account)
     } else {
-        let generic_kind = matches!(
-            label.trim().to_ascii_lowercase().as_str(),
-            "agent" | "plan" | "credits" | "balance" | "spend" | "today"
-        );
-        let custom = (!label.trim().is_empty() && !generic_kind).then(|| label.trim().to_owned());
+        let trimmed = label.trim();
+        let generic_kind = trimmed.eq_ignore_ascii_case("agent")
+            || trimmed.eq_ignore_ascii_case("plan")
+            || trimmed.eq_ignore_ascii_case("credits")
+            || trimmed.eq_ignore_ascii_case("balance")
+            || trimmed.eq_ignore_ascii_case("spend")
+            || trimmed.eq_ignore_ascii_case("today");
+        let custom = (!trimmed.is_empty() && !generic_kind).then(|| trimmed.to_owned());
         ("·", palette.muted, custom)
     }
 }
@@ -1304,7 +2596,14 @@ pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
         return render_single_project_screen(project, props, &palette);
     }
 
-    let header = render_overview_header(&palette, props.projects.len(), props.on_new_session);
+    let index_model = cached_project_index_model(props.projects, props.sessions, props.machines);
+    let _ = &index_model.active_indices;
+    let header = render_overview_header(
+        &palette,
+        props.projects.len(),
+        &index_model.total_projects_label,
+        props.on_new_session,
+    );
 
     let body = if props.projects.is_empty() {
         div()
@@ -1351,7 +2650,6 @@ pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
             )
             .into_any_element()
     } else {
-        let sections = group_projects_by_folder(props.projects);
         let mut column = div()
             .w_full()
             .px(px(20.0))
@@ -1360,27 +2658,28 @@ pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
             .flex_col()
             .gap(px(20.0));
 
-        if !sections.pinned.is_empty() {
+        if !index_model.pinned_indices.is_empty() {
             column = column.child(render_project_card_section(
                 "projects-pinned",
-                "Pinned",
-                &sections.pinned,
-                props.sessions,
-                props.machines,
+                SharedString::from("Pinned"),
+                index_model.pinned_count_label.clone(),
+                &index_model.pinned_indices,
+                props.projects,
+                &index_model.cards,
                 &palette,
                 Rc::clone(&props.on_select_project),
                 props.on_toggle_pin.clone(),
             ));
         }
 
-        for (idx, folder) in sections.folders.iter().enumerate() {
-            let prefix = format!("projects-folder-{idx}");
+        for folder in &index_model.folders {
             column = column.child(render_project_card_section(
-                &prefix,
-                &folder.name,
-                &folder.projects,
-                props.sessions,
-                props.machines,
+                folder.prefix.as_ref(),
+                folder.name.clone(),
+                folder.count_label.clone(),
+                &folder.project_indices,
+                props.projects,
+                &index_model.cards,
                 &palette,
                 Rc::clone(&props.on_select_project),
                 props.on_toggle_pin.clone(),
@@ -1456,6 +2755,7 @@ fn render_projects_index_haze_backdrop(palette: &BeepPalette) -> AnyElement {
 fn render_overview_header(
     palette: &BeepPalette,
     total_projects: usize,
+    total_projects_label: &SharedString,
     on_new_session: Option<ProjectNewSessionCallback>,
 ) -> AnyElement {
     let palette = *palette;
@@ -1475,7 +2775,7 @@ fn render_overview_header(
                 .font_family(mono_font())
                 .text_size(px(12.0))
                 .text_color(palette.muted)
-                .child(SharedString::from(total_projects.to_string())),
+                .child(total_projects_label.clone()),
         );
     }
 
@@ -1522,10 +2822,11 @@ fn render_overview_header(
 #[allow(clippy::too_many_arguments)]
 fn render_project_card_section(
     prefix: &str,
-    title: &str,
-    projects: &[&ProjectSummary],
-    all_sessions: &[SessionRow],
-    all_machines: &[MachineSummary],
+    title: SharedString,
+    count_label: SharedString,
+    project_indices: &[usize],
+    all_projects: &[ProjectSummary],
+    card_metas: &[CachedProjectIndexCard],
     palette: &BeepPalette,
     on_select: SelectProjectCallback,
     on_toggle_pin: Option<ToggleProjectPinCallback>,
@@ -1542,26 +2843,25 @@ fn render_project_card_section(
                 .text_size(px(13.0))
                 .line_height(px(18.0))
                 .text_color(palette.fg)
-                .child(SharedString::from(title.to_owned())),
+                .child(title),
         )
         .child(
             div()
                 .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.muted)
-                .child(SharedString::from(projects.len().to_string())),
+                .child(count_label),
         );
 
     let mut grid = div().w_full().flex().flex_col().gap(px(8.0));
 
-    for chunk in projects.chunks(3) {
+    for chunk in project_indices.chunks(3) {
         let mut row = div().w_full().flex().flex_row().gap(px(8.0));
-        for project in chunk {
+        for &p_idx in chunk {
             row = row.child(render_project_index_card(
                 prefix,
-                project,
-                all_sessions,
-                all_machines,
+                &all_projects[p_idx],
+                &card_metas[p_idx],
                 palette,
                 Rc::clone(&on_select),
                 on_toggle_pin.clone(),
@@ -1586,31 +2886,15 @@ fn render_project_card_section(
 fn render_project_index_card(
     prefix: &str,
     project: &ProjectSummary,
-    all_sessions: &[SessionRow],
-    all_machines: &[MachineSummary],
+    card_meta: &CachedProjectIndexCard,
     palette: &BeepPalette,
     on_select: SelectProjectCallback,
     on_toggle_pin: Option<ToggleProjectPinCallback>,
 ) -> AnyElement {
     let palette = *palette;
+    let _ = card_meta.session_count;
     let project_id = project.id.clone();
     let card_id = ElementId::Name(SharedString::from(format!("{prefix}-card-{}", project.id)));
-
-    let project_sessions = filter_project_sessions(project, all_sessions);
-    let project_machines = filter_project_machines(project, &project_sessions, all_machines);
-
-    let latest_ago = project_sessions
-        .iter()
-        .max_by_key(|s| s.updated_ms)
-        .map(|s| s.updated_label.as_str());
-
-    let where_label = match project_machines.as_slice() {
-        [] => None,
-        [first] => Some(format!("on {}", first.name)),
-        [first, rest @ ..] => Some(format!("on {} +{}", first.name, rest.len())),
-    };
-
-    let repo_label = project_repo_basename(&project.name).to_owned();
     let live = project.active_count > 0 || project.needs_you_count > 0;
 
     let mut head = div()
@@ -1633,7 +2917,7 @@ fn render_project_index_card(
                 } else {
                     palette.fg.opacity(0.86)
                 })
-                .child(SharedString::from(repo_label)),
+                .child(card_meta.repo_label.clone()),
         );
 
     if let Some(pin_cb) = on_toggle_pin {
@@ -1669,14 +2953,12 @@ fn render_project_index_card(
 
     head = head.child(div().flex_1());
 
-    if live {
+    if let Some(ref run_label) = card_meta.run_label {
         let dot_color = if project.needs_you_count > 0 {
             palette.needs_you
         } else {
             palette.accent
         };
-        let count = project.active_count.max(project.needs_you_count);
-        let run_label = plural_count(count, "agent", "agents");
         head = head.child(
             div()
                 .flex_shrink_0()
@@ -1693,7 +2975,7 @@ fn render_project_index_card(
                         } else {
                             palette.fg
                         })
-                        .child(SharedString::from(run_label)),
+                        .child(run_label.clone()),
                 ),
         );
     }
@@ -1709,17 +2991,15 @@ fn render_project_index_card(
                 .flex_shrink_0()
                 .font_family(mono_font())
                 .text_size(px(11.5))
-                .text_color(if latest_ago.is_some() {
+                .text_color(if card_meta.has_activity {
                     palette.muted
                 } else {
                     palette.dim
                 })
-                .child(SharedString::from(
-                    latest_ago.unwrap_or("No activity").to_owned(),
-                )),
+                .child(card_meta.latest_ago_label.clone()),
         );
 
-    if let Some(where_text) = where_label {
+    if let Some(ref where_text) = card_meta.where_label {
         foot = foot.child(
             div()
                 .min_w_0()
@@ -1727,7 +3007,7 @@ fn render_project_index_card(
                 .font_family(sans_font())
                 .text_size(px(11.5))
                 .text_color(palette.muted)
-                .child(SharedString::from(where_text)),
+                .child(where_text.clone()),
         );
     }
 
@@ -1919,24 +3199,27 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .child(icons::render_glyph(UiGlyph::Search, 12.0, palette.dim))
         .child(filter_field);
 
-    let project_sessions = filter_project_sessions(project, props.sessions);
-    let folded = fold_project_sessions(&project_sessions);
-    let rail_buckets = build_project_rail_buckets(&folded.top_level, props.filter_query);
-    let full_buckets = partition_folded_sessions(&folded.top_level);
+    let rail_model = cached_project_rail_model(project, props.sessions, props.filter_query);
+    let workspace_model = cached_project_workspace_model(
+        project,
+        props.sessions,
+        props.forge_notices,
+        props.machines,
+    );
     let now_ms = current_epoch_ms();
 
     let mut list_col = div().w_full().pb(px(10.0)).flex().flex_col();
 
-    if !rail_buckets.running.is_empty() {
+    if !rail_model.running.is_empty() {
         list_col = list_col.child(render_rail_section_heading(
             "RUNNING",
-            rail_buckets.running.len(),
+            rail_model.running_count_label.clone(),
             8.0,
             &palette,
         ));
 
-        for (idx, entry) in rail_buckets.running.iter().enumerate() {
-            let row = entry.row;
+        for entry in &rail_model.running {
+            let row = &props.sessions[entry.session_idx];
             let is_current =
                 props.active_session == Some((row.machine_id.as_str(), row.id.as_str()));
             let diff_counts = props.active_diff_stats.and_then(|(m_id, s_id, add, del)| {
@@ -1944,8 +3227,8 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
                     .then_some((add, del))
             });
             list_col = list_col.child(render_rail_running_row(
-                idx,
-                *entry,
+                entry,
+                row,
                 is_current,
                 diff_counts,
                 &palette,
@@ -1954,21 +3237,21 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         }
     }
 
-    if rail_buckets.past_total > 0 {
+    if rail_model.past_total > 0 {
         list_col = list_col.child(render_rail_section_heading(
             "PAST",
-            rail_buckets.past_total,
+            rail_model.past_total_label.clone(),
             10.0,
             &palette,
         ));
 
-        for (idx, entry) in rail_buckets.past_shown.iter().enumerate() {
-            let row = entry.row;
+        for entry in &rail_model.past_shown {
+            let row = &props.sessions[entry.session_idx];
             let is_current =
                 props.active_session == Some((row.machine_id.as_str(), row.id.as_str()));
             let age = format_rail_past_age(row.updated_ms, now_ms, &row.updated_label);
             list_col = list_col.child(render_rail_past_row(
-                idx,
+                entry,
                 row,
                 is_current,
                 age,
@@ -1977,9 +3260,8 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
             ));
         }
 
-        if rail_buckets.past_total > RAIL_PAST_CAP {
+        if let Some(ref all_label) = rail_model.all_past_button_label {
             let tab_cb = props.on_select_tab.clone();
-            let all_label = format!("All {} sessions", rail_buckets.past_total);
             list_col = list_col.child(
                 div()
                     .id("project-rail-all-sessions-btn")
@@ -2001,12 +3283,12 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
                             cb(ProjectTab::Sessions, window, cx);
                         }
                     })
-                    .child(SharedString::from(all_label)),
+                    .child(all_label.clone()),
             );
         }
     }
 
-    if rail_buckets.running.is_empty() && rail_buckets.past_total == 0 {
+    if rail_model.running.is_empty() && rail_model.past_total == 0 {
         let empty_hint = if props.filter_query.trim().is_empty() {
             "No sessions yet"
         } else {
@@ -2031,43 +3313,29 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .overflow_y_scrollbar()
         .child(list_col);
 
-    let project_notices = filter_project_notices(project, props.forge_notices);
-    let prs_count = project_notices
-        .iter()
-        .filter(|n| n.kind == ForgeNoticeKind::PullRequest)
-        .count();
-    let issues_count = project_notices
-        .iter()
-        .filter(|n| n.kind == ForgeNoticeKind::Issue)
-        .count();
-    let past_count = full_buckets.idle.len();
-    let project_machines = filter_project_machines(project, &project_sessions, props.machines);
-    let online_machines = project_machines.iter().filter(|m| m.online).count();
-    let total_machines = project_machines.len();
-
-    let card_rows: [(&str, &str, String, ProjectTab); 4] = [
+    let card_rows: [(&str, &str, SharedString, ProjectTab); 4] = [
         (
             "rail-card-prs",
             "Pull requests",
-            format!("{prs_count} open"),
+            workspace_model.rail_prs_label.clone(),
             ProjectTab::PullRequests,
         ),
         (
             "rail-card-issues",
             "Issues",
-            format!("{issues_count} open"),
+            workspace_model.rail_issues_label.clone(),
             ProjectTab::Issues,
         ),
         (
             "rail-card-sessions",
             "Sessions",
-            format!("{past_count} past"),
+            workspace_model.rail_sessions_label.clone(),
             ProjectTab::Sessions,
         ),
         (
             "rail-card-machines",
             "Machines",
-            format!("{online_machines}/{total_machines}"),
+            workspace_model.rail_machines_label.clone(),
             ProjectTab::Machines,
         ),
     ];
@@ -2148,7 +3416,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(11.0))
                         .text_color(palette.dim)
-                        .child(SharedString::from(count_label)),
+                        .child(count_label),
                 ),
         );
     }
@@ -2176,7 +3444,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
 
 fn render_rail_section_heading(
     title: &'static str,
-    count: usize,
+    count_label: SharedString,
     pt_px: f32,
     palette: &BeepPalette,
 ) -> AnyElement {
@@ -2202,7 +3470,7 @@ fn render_rail_section_heading(
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(10.0))
                 .text_color(palette.dim)
-                .child(SharedString::from(count.to_string())),
+                .child(count_label),
         )
         .into_any_element()
 }
@@ -2235,18 +3503,18 @@ fn resolve_session_work_preview(row: &SessionRow) -> String {
 }
 
 fn render_rail_running_row(
-    idx: usize,
-    entry: FoldedSessionRow<'_>,
+    entry: &CachedRailRunningRow,
+    row: &SessionRow,
     is_current: bool,
     diff_counts: Option<(usize, usize)>,
     palette: &BeepPalette,
     on_open_session: Option<ProjectSessionCallback>,
 ) -> AnyElement {
     let palette = *palette;
-    let row = entry.row;
+    let _ = entry.subagent_count;
     let active_bg = rail_active_fill(&palette);
     let hover_bg = rail_hover_fill(&palette);
-    let item_id = ElementId::Name(SharedString::from(format!("pj-rail-live-{idx}-{}", row.id)));
+    let item_id = entry.item_id.clone();
     let m_id = row.machine_id.clone();
     let s_id = row.id.clone();
     let needs_attention = matches!(row.status, RowStatus::NeedsYou | RowStatus::Failed);
@@ -2267,7 +3535,7 @@ fn render_rail_running_row(
                 .text_size(px(12.5))
                 .line_height(px(17.0))
                 .text_color(palette.fg)
-                .child(SharedString::from(row.title.clone())),
+                .child(entry.title.clone()),
         )
         .child(
             div()
@@ -2280,10 +3548,9 @@ fn render_rail_running_row(
                 } else {
                     palette.dim
                 })
-                .child(SharedString::from(row.updated_label.clone())),
+                .child(entry.updated_label.clone()),
         );
 
-    let preview = resolve_session_work_preview(row);
     let mut second_line = div()
         .w_full()
         .pl(px(23.0))
@@ -2305,7 +3572,7 @@ fn render_rail_running_row(
                 } else {
                     palette.dim
                 })
-                .child(SharedString::from(preview)),
+                .child(entry.work_preview.clone()),
         );
 
     if let Some((add, del)) = diff_counts {
@@ -2329,14 +3596,14 @@ fn render_rail_running_row(
             );
         }
         second_line = second_line.child(diff_row);
-    } else if entry.subagent_count > 0 {
+    } else if let Some(ref badge) = entry.subagent_badge {
         second_line = second_line.child(
             div()
                 .flex_shrink_0()
                 .font_family(mono_font())
                 .text_size(px(10.5))
                 .text_color(palette.dim)
-                .child(SharedString::from(format!("+{}", entry.subagent_count))),
+                .child(badge.clone()),
         );
     }
 
@@ -2367,7 +3634,7 @@ fn render_rail_running_row(
 }
 
 fn render_rail_past_row(
-    idx: usize,
+    entry: &CachedRailPastRow,
     row: &SessionRow,
     is_current: bool,
     short_age: String,
@@ -2375,9 +3642,10 @@ fn render_rail_past_row(
     on_open_session: Option<ProjectSessionCallback>,
 ) -> AnyElement {
     let palette = *palette;
+    let _ = entry.subagent_count;
     let active_bg = rail_active_fill(&palette);
     let hover_bg = rail_hover_fill(&palette);
-    let item_id = ElementId::Name(SharedString::from(format!("pj-rail-past-{idx}-{}", row.id)));
+    let item_id = entry.item_id.clone();
     let m_id = row.machine_id.clone();
     let s_id = row.id.clone();
 
@@ -2416,7 +3684,7 @@ fn render_rail_past_row(
                 } else {
                     palette.fg.opacity(0.88)
                 })
-                .child(SharedString::from(row.title.clone())),
+                .child(entry.title.clone()),
         )
         .child(
             div()
@@ -2448,37 +3716,19 @@ fn render_single_project_screen(
         on_new_session: props.on_new_session.clone(),
     });
 
-    let project_sessions = filter_project_sessions(project, props.sessions);
-    let folded = fold_project_sessions(&project_sessions);
-    let buckets = partition_folded_sessions(&folded.top_level);
-
-    let project_notices = filter_project_notices(project, props.forge_notices);
-    let prs: Vec<&ForgeNotice> = project_notices
-        .iter()
-        .copied()
-        .filter(|n| n.kind == ForgeNoticeKind::PullRequest)
-        .collect();
-    let issues: Vec<&ForgeNotice> = project_notices
-        .iter()
-        .copied()
-        .filter(|n| n.kind == ForgeNoticeKind::Issue)
-        .collect();
-    let project_machines = filter_project_machines(project, &project_sessions, props.machines);
-    let online_machines = project_machines.iter().filter(|m| m.online).count();
-    let total_machines = project_machines.len();
-
-    let branch = resolve_project_branch(&project_sessions);
-    let running_count = buckets.needs_you.len() + buckets.running.len();
-    let past_count = buckets.idle.len();
+    let workspace_model = cached_project_workspace_model(
+        project,
+        props.sessions,
+        props.forge_notices,
+        props.machines,
+    );
+    let _ = (
+        workspace_model.online_machines,
+        workspace_model.total_machines,
+    );
 
     let status_strip = render_project_status_strip(
-        &branch,
-        running_count,
-        online_machines,
-        total_machines,
-        prs.len(),
-        issues.len(),
-        past_count,
+        &workspace_model,
         props.active_tab,
         &palette,
         props.on_select_tab.clone(),
@@ -2487,21 +3737,23 @@ fn render_single_project_screen(
     let main_body = match props.active_tab {
         ProjectTab::Overview => render_project_board_overview(
             project,
-            &folded.top_level,
+            props.sessions,
             props.composer,
             &palette,
             props.on_open_session,
             props.on_new_session,
         ),
         ProjectTab::Running => render_project_running_detail(
-            &buckets.needs_you,
-            &buckets.running,
+            &workspace_model.folded.needs_you,
+            &workspace_model.folded.running,
+            props.sessions,
             &palette,
             props.on_select_tab,
             props.on_open_session,
         ),
         ProjectTab::Sessions => render_project_sessions_detail(
-            &folded,
+            &workspace_model.folded,
+            props.sessions,
             props.sessions_limit,
             props.show_subagents,
             &palette,
@@ -2511,8 +3763,11 @@ fn render_single_project_screen(
             props.on_toggle_subagents,
         ),
         ProjectTab::PullRequests => render_project_forge_list_detail(
+            &project.id,
+            "prs",
+            "project-prs-show-more",
             "PULL REQUESTS",
-            &prs,
+            Arc::clone(&workspace_model.prs),
             "No open pull requests.",
             &palette,
             props.on_select_tab,
@@ -2520,8 +3775,11 @@ fn render_single_project_screen(
             props.on_open_forge_url,
         ),
         ProjectTab::Issues => render_project_forge_list_detail(
+            &project.id,
+            "issues",
+            "project-issues-show-more",
             "ISSUES",
-            &issues,
+            Arc::clone(&workspace_model.issues),
             "No open issues.",
             &palette,
             props.on_select_tab,
@@ -2529,8 +3787,9 @@ fn render_single_project_screen(
             props.on_open_forge_url,
         ),
         ProjectTab::PrsAndIssues => render_project_combined_forge_detail(
-            &prs,
-            &issues,
+            &project.id,
+            Arc::clone(&workspace_model.prs),
+            Arc::clone(&workspace_model.issues),
             &palette,
             props.on_select_tab,
             props.on_open_session,
@@ -2538,7 +3797,8 @@ fn render_single_project_screen(
         ),
         ProjectTab::Machines => render_project_machines_detail(
             project,
-            &project_machines,
+            &workspace_model.machine_indices,
+            props.machines,
             &palette,
             props.on_select_tab,
         ),
@@ -2558,61 +3818,54 @@ fn render_single_project_screen(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_project_status_strip(
-    branch: &str,
-    running_count: usize,
-    online_machines: usize,
-    total_machines: usize,
-    prs_count: usize,
-    issues_count: usize,
-    past_count: usize,
+    workspace_model: &CachedProjectWorkspaceModel,
     active_tab: ProjectTab,
     palette: &BeepPalette,
     on_select_tab: Option<SelectProjectTabCallback>,
 ) -> AnyElement {
     let palette = *palette;
 
-    let cells: [(&str, String, String, ProjectTab, bool); 6] = [
+    let cells: [(&str, SharedString, SharedString, ProjectTab, bool); 6] = [
         (
             "pj-strip-branch",
-            branch.to_owned(),
-            "branch".to_owned(),
+            workspace_model.folded.branch.clone(),
+            SharedString::from("branch"),
             ProjectTab::Overview,
             false,
         ),
         (
             "pj-strip-running",
-            plural_count(running_count, "agent", "agents"),
-            "running".to_owned(),
+            workspace_model.strip_running_label.clone(),
+            SharedString::from("running"),
             ProjectTab::Overview,
             false,
         ),
         (
             "pj-strip-machines",
-            "Machines".to_owned(),
-            format!("{online_machines}/{total_machines}"),
+            SharedString::from("Machines"),
+            workspace_model.rail_machines_label.clone(),
             ProjectTab::Machines,
             true,
         ),
         (
             "pj-strip-prs",
-            plural_count(prs_count, "PR", "PRs"),
-            "open".to_owned(),
+            workspace_model.strip_prs_label.clone(),
+            SharedString::from("open"),
             ProjectTab::PullRequests,
             true,
         ),
         (
             "pj-strip-issues",
-            plural_count(issues_count, "issue", "issues"),
-            "open".to_owned(),
+            workspace_model.strip_issues_label.clone(),
+            SharedString::from("open"),
             ProjectTab::Issues,
             true,
         ),
         (
             "pj-strip-sessions",
-            "Sessions".to_owned(),
-            format!("{past_count} past"),
+            SharedString::from("Sessions"),
+            workspace_model.rail_sessions_label.clone(),
             ProjectTab::Sessions,
             true,
         ),
@@ -2667,7 +3920,7 @@ fn render_project_status_strip(
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(12.0))
                     .text_color(palette.fg)
-                    .child(SharedString::from(bold_text)),
+                    .child(bold_text),
             )
             .child(
                 div()
@@ -2675,7 +3928,7 @@ fn render_project_status_strip(
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(12.0))
                     .text_color(palette.muted)
-                    .child(SharedString::from(muted_text)),
+                    .child(muted_text),
             );
 
         if idx + 1 < cell_len {
@@ -2690,16 +3943,16 @@ fn render_project_status_strip(
 
 fn render_project_board_overview(
     project: &ProjectSummary,
-    top_level_rows: &[FoldedSessionRow<'_>],
+    all_sessions: &[SessionRow],
     composer: Option<ProjectFloatingComposerProps<'_>>,
     palette: &BeepPalette,
     on_open_session: Option<ProjectSessionCallback>,
     on_new_session: Option<ProjectNewSessionCallback>,
 ) -> AnyElement {
     let palette = *palette;
-    let now_ms = current_epoch_ms();
-    let lanes = partition_project_board_lanes(top_level_rows, now_ms);
-    let populated = lanes.populated_lanes();
+    let now_ms = quantize_board_now_ms(current_epoch_ms());
+    let board_model = cached_project_board_model(project, all_sessions, now_ms);
+    let populated = board_model.populated_lanes();
 
     let lanes_content = if populated.is_empty() {
         div().w_full().pb(px(124.0)).into_any_element()
@@ -2714,7 +3967,7 @@ fn render_project_board_overview(
             .items_start()
             .gap(px(16.0));
 
-        for (lane_kind, entries) in populated {
+        for (lane_kind, count_label, entries) in populated {
             let mut col = div()
                 .w(px(PROJECT_BOARD_LANE_WIDTH_PX))
                 .flex_1()
@@ -2746,15 +3999,15 @@ fn render_project_board_overview(
                                 .font_weight(FontWeight::NORMAL)
                                 .text_size(px(10.5))
                                 .text_color(palette.dim)
-                                .child(SharedString::from(entries.len().to_string())),
+                                .child(count_label.clone()),
                         ),
                 );
 
-            for (card_idx, entry) in entries.iter().enumerate() {
+            for card in entries {
                 col = col.child(render_project_board_card(
                     lane_kind,
-                    card_idx,
-                    *entry,
+                    card,
+                    &all_sessions[card.session_idx],
                     &palette,
                     on_open_session.clone(),
                 ));
@@ -2811,23 +4064,13 @@ fn format_branch_machine_meta(row: &SessionRow) -> String {
 
 fn render_project_board_card(
     lane_kind: ProjectBoardLaneKind,
-    card_idx: usize,
-    entry: FoldedSessionRow<'_>,
+    card: &CachedBoardCard,
+    row: &SessionRow,
     palette: &BeepPalette,
     on_open_session: Option<ProjectSessionCallback>,
 ) -> AnyElement {
     let palette = *palette;
-    let row = entry.row;
-    let lane_tag = match lane_kind {
-        ProjectBoardLaneKind::NeedsYou => "needs",
-        ProjectBoardLaneKind::Working => "work",
-        ProjectBoardLaneKind::ReadyToReview => "review",
-        ProjectBoardLaneKind::DoneToday => "done",
-    };
-    let card_id = ElementId::Name(SharedString::from(format!(
-        "pj-board-card-{lane_tag}-{card_idx}-{}",
-        row.id
-    )));
+    let _ = card.subagent_count;
     let m_id = row.machine_id.clone();
     let s_id = row.id.clone();
 
@@ -2841,16 +4084,16 @@ fn render_project_board_card(
             .text_size(px(13.0))
             .line_height(px(18.0))
             .text_color(palette.fg)
-            .child(SharedString::from(row.title.clone())),
+            .child(card.title.clone()),
     );
-    if entry.subagent_count > 0 {
+    if let Some(ref badge) = card.subagent_badge {
         title_row = title_row.child(
             div()
                 .flex_shrink_0()
                 .font_family(mono_font())
                 .text_size(px(10.5))
                 .text_color(palette.dim)
-                .child(SharedString::from(format!("+{}", entry.subagent_count))),
+                .child(badge.clone()),
         );
     }
 
@@ -2869,110 +4112,80 @@ fn render_project_board_card(
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.5))
                 .text_color(palette.muted)
-                .child(SharedString::from(format_branch_machine_meta(row))),
+                .child(card.branch_machine_meta.clone()),
         );
 
     let footer_row = match lane_kind {
-        ProjectBoardLaneKind::NeedsYou => {
-            let prompt_note = row
-                .doing
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    row.last_message_preview
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                })
-                .unwrap_or(&row.updated_label);
-
-            div()
-                .w_full()
-                .pt(px(2.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono_font())
-                        .text_size(px(11.0))
-                        .text_color(palette.needs_you)
-                        .child(SharedString::from(prompt_note.to_owned())),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .h(px(21.0))
-                        .px(px(8.0))
-                        .rounded(px(RADIUS_XS))
-                        .bg(palette.needs_you.opacity(0.14))
-                        .border_1()
-                        .border_color(palette.needs_you.opacity(0.45))
-                        .flex()
-                        .items_center()
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(11.0))
-                        .text_color(palette.needs_you)
-                        .child("Answer"),
-                )
-                .into_any_element()
-        }
-        ProjectBoardLaneKind::Working => {
-            let live_text = row
-                .doing
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    row.last_command
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                })
-                .unwrap_or(&row.updated_label);
-
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .w(px(5.5))
-                        .h(px(5.5))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(palette.ok),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono_font())
-                        .text_size(px(11.0))
-                        .text_color(palette.dim)
-                        .child(SharedString::from(live_text.to_owned())),
-                )
-                .into_any_element()
-        }
+        ProjectBoardLaneKind::NeedsYou => div()
+            .w_full()
+            .pt(px(2.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.needs_you)
+                    .child(card.footer_text.clone()),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .h(px(21.0))
+                    .px(px(8.0))
+                    .rounded(px(RADIUS_XS))
+                    .bg(palette.needs_you.opacity(0.14))
+                    .border_1()
+                    .border_color(palette.needs_you.opacity(0.45))
+                    .flex()
+                    .items_center()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(11.0))
+                    .text_color(palette.needs_you)
+                    .child("Answer"),
+            )
+            .into_any_element(),
+        ProjectBoardLaneKind::Working => div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .w(px(5.5))
+                    .h(px(5.5))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(palette.ok),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
+                    .child(card.footer_text.clone()),
+            )
+            .into_any_element(),
         ProjectBoardLaneKind::ReadyToReview | ProjectBoardLaneKind::DoneToday => div()
             .w_full()
             .font_family(mono_font())
             .text_size(px(11.0))
             .text_color(palette.dim)
-            .child(SharedString::from(row.updated_label.clone()))
+            .child(card.footer_text.clone())
             .into_any_element(),
     };
 
     div()
-        .id(card_id)
+        .id(card.card_id.clone())
         .w_full()
         .px(px(12.0))
         .py(px(10.0))
@@ -3701,10 +4914,12 @@ fn format_machine_branch_meta(row: &SessionRow) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_forge_hairline_row(
     prefix: &str,
     idx: usize,
-    notice: &ForgeNotice,
+    notice: &CachedForgeNoticeRow,
+    now_ms: i64,
     top_border: bool,
     palette: &BeepPalette,
     on_open_session: Option<ProjectSessionCallback>,
@@ -3712,7 +4927,6 @@ fn render_forge_hairline_row(
 ) -> AnyElement {
     let palette = *palette;
     let row_id = ElementId::Name(SharedString::from(format!("{prefix}-{idx}")));
-    let (num_opt, clean_meta) = extract_forge_number_and_meta(notice);
 
     let glyph = match notice.kind {
         ForgeNoticeKind::PullRequest => icons::render_glyph(
@@ -3728,23 +4942,18 @@ fn render_forge_hairline_row(
         ForgeNoticeKind::Approval => icons::render_glyph(UiGlyph::Bell, 13.0, palette.needs_you),
     };
 
-    let session_pair = match (&notice.machine_id, &notice.session_id) {
-        (Some(m), Some(s)) if !m.is_empty() && !s.is_empty() => Some((m.clone(), s.clone())),
-        _ => None,
-    };
-    let url_target = notice.url.clone().filter(|u| !u.trim().is_empty());
-    let clickable = (session_pair.is_some() && on_open_session.is_some())
-        || (url_target.is_some() && on_open_forge_url.is_some());
+    let clickable = (notice.session_pair.is_some() && on_open_session.is_some())
+        || (notice.url_target.is_some() && on_open_forge_url.is_some());
 
     let mut title_line = div().flex().items_center().gap(px(6.0)).min_w_0();
-    if let Some(num) = num_opt {
+    if let Some(ref num) = notice.num_badge {
         title_line = title_line.child(
             div()
                 .flex_shrink_0()
                 .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
-                .child(SharedString::from(num)),
+                .child(num.clone()),
         );
     }
     title_line = title_line.child(
@@ -3756,7 +4965,7 @@ fn render_forge_hairline_row(
             .text_size(px(13.0))
             .line_height(px(18.0))
             .text_color(palette.fg)
-            .child(SharedString::from(notice.title.clone())),
+            .child(notice.title.clone()),
     );
 
     let mut center = div()
@@ -3766,7 +4975,7 @@ fn render_forge_hairline_row(
         .flex_col()
         .gap(px(2.0))
         .child(title_line);
-    if !clean_meta.is_empty() {
+    if !notice.clean_meta.is_empty() {
         center = center.child(
             div()
                 .w_full()
@@ -3774,12 +4983,12 @@ fn render_forge_hairline_row(
                 .font_family(sans_font())
                 .text_size(px(11.5))
                 .text_color(palette.muted)
-                .child(SharedString::from(clean_meta)),
+                .child(notice.clean_meta.clone()),
         );
     }
 
-    let now_ms = current_epoch_ms().max(notice.updated_ms);
-    let age_label = icons::format_relative_time_compact(notice.updated_ms, now_ms);
+    let clamped_now_ms = now_ms.max(notice.updated_ms);
+    let age_label = icons::format_relative_time_compact(notice.updated_ms, clamped_now_ms);
 
     let mut row = div()
         .id(row_id)
@@ -3795,6 +5004,8 @@ fn render_forge_hairline_row(
     }
 
     if clickable {
+        let session_pair = notice.session_pair.clone();
+        let url_target = notice.url_target.clone();
         row = row
             .cursor_pointer()
             .hover(move |s| s.bg(palette.bg_hover))
@@ -3822,7 +5033,8 @@ fn render_forge_hairline_row(
 
 #[allow(clippy::too_many_arguments)]
 fn render_project_sessions_detail(
-    folded: &FoldedProjectSessions<'_>,
+    folded: &CachedFoldedSessionsModel,
+    all_sessions: &[SessionRow],
     sessions_limit: usize,
     show_subagents: bool,
     palette: &BeepPalette,
@@ -3914,10 +5126,15 @@ fn render_project_sessions_detail(
     } else {
         let mut panel = hairline_panel(&palette);
         for (idx, entry) in active_list.iter().take(limit).enumerate() {
+            let folded_row = FoldedSessionRow {
+                row: &all_sessions[entry.session_idx],
+                subagent_count: entry.subagent_count,
+                is_subagent: entry.is_subagent,
+            };
             panel = panel.child(render_past_session_hairline_row(
                 "pj-sess",
                 idx,
-                *entry,
+                folded_row,
                 show_subagents,
                 idx > 0,
                 &palette,
@@ -3969,8 +5186,9 @@ fn render_project_sessions_detail(
 }
 
 fn render_project_running_detail(
-    needs_you: &[FoldedSessionRow<'_>],
-    running: &[FoldedSessionRow<'_>],
+    needs_you: &[CachedFoldedIndexEntry],
+    running: &[CachedFoldedIndexEntry],
+    all_sessions: &[SessionRow],
     palette: &BeepPalette,
     on_select_tab: Option<SelectProjectTabCallback>,
     on_open_session: Option<ProjectSessionCallback>,
@@ -4000,10 +5218,15 @@ fn render_project_running_detail(
         if !needs_you.is_empty() {
             let mut panel = hairline_panel(&palette);
             for (idx, entry) in needs_you.iter().enumerate() {
+                let folded_row = FoldedSessionRow {
+                    row: &all_sessions[entry.session_idx],
+                    subagent_count: entry.subagent_count,
+                    is_subagent: entry.is_subagent,
+                };
                 panel = panel.child(render_active_hairline_row(
                     "run-needs",
                     idx,
-                    *entry,
+                    folded_row,
                     true,
                     idx > 0,
                     &palette,
@@ -4025,10 +5248,15 @@ fn render_project_running_detail(
         if !running.is_empty() {
             let mut panel = hairline_panel(&palette);
             for (idx, entry) in running.iter().enumerate() {
+                let folded_row = FoldedSessionRow {
+                    row: &all_sessions[entry.session_idx],
+                    subagent_count: entry.subagent_count,
+                    is_subagent: entry.is_subagent,
+                };
                 panel = panel.child(render_active_hairline_row(
                     "run-live",
                     idx,
-                    *entry,
+                    folded_row,
                     false,
                     idx > 0,
                     &palette,
@@ -4059,162 +5287,293 @@ fn render_project_running_detail(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_project_forge_list_detail(
+fn render_bounded_forge_section(
+    header_id: &'static str,
+    row_prefix: &'static str,
+    show_more_id: &'static str,
     section_title: &'static str,
-    notices: &[&ForgeNotice],
-    empty_message: &str,
+    empty_message: &'static str,
+    rows: &[CachedForgeNoticeRow],
+    limit: usize,
+    limit_state: gpui_kit::Entity<usize>,
+    now_ms: i64,
     palette: &BeepPalette,
-    on_select_tab: Option<SelectProjectTabCallback>,
     on_open_session: Option<ProjectSessionCallback>,
     on_open_forge_url: Option<ProjectOpenUrlCallback>,
 ) -> AnyElement {
     let palette = *palette;
+    let shown_limit = limit.max(DEFAULT_PROJECT_FORGE_PAGE_LIMIT);
 
-    let body = if notices.is_empty() {
-        render_quiet_empty_panel(empty_message, &palette)
+    let (body, footer) = if rows.is_empty() {
+        (render_quiet_empty_panel(empty_message, &palette), None)
     } else {
         let mut panel = hairline_panel(&palette);
-        for (idx, notice) in notices.iter().enumerate() {
+        for (idx, notice) in rows.iter().take(shown_limit).enumerate() {
             panel = panel.child(render_forge_hairline_row(
-                "pj-forge-row",
+                row_prefix,
                 idx,
                 notice,
+                now_ms,
                 idx > 0,
                 &palette,
                 on_open_session.clone(),
                 on_open_forge_url.clone(),
             ));
         }
-        panel.into_any_element()
+
+        let show_more_btn = (rows.len() > shown_limit).then(|| {
+            let remaining = rows.len() - shown_limit;
+            let more_label = format!(
+                "Show {} more ({remaining} remaining)",
+                DEFAULT_PROJECT_FORGE_PAGE_LIMIT
+            );
+            div()
+                .id(show_more_id)
+                .self_start()
+                .mt(px(4.0))
+                .h(px(CTL_HEIGHT_PX))
+                .px(px(11.0))
+                .rounded(px(RADIUS_XS))
+                .bg(palette.bg_elevated)
+                .border_1()
+                .border_color(palette.border_strong)
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.bg_hover))
+                .flex()
+                .items_center()
+                .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.0))
+                .text_color(palette.fg)
+                .on_click(move |_, _, cx| {
+                    limit_state.update(cx, |cur, cx| {
+                        *cur = (*cur)
+                            .max(DEFAULT_PROJECT_FORGE_PAGE_LIMIT)
+                            .saturating_add(DEFAULT_PROJECT_FORGE_PAGE_LIMIT);
+                        cx.notify();
+                    });
+                })
+                .child(SharedString::from(more_label))
+                .into_any_element()
+        });
+
+        (panel.into_any_element(), show_more_btn)
     };
 
-    let column = div()
-        .w_full()
-        .px(px(18.0))
-        .py(px(12.0))
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(render_subtab_back_bar(None, &palette, on_select_tab))
-        .child(render_overview_box(
-            "pj-forge-list-head",
-            section_title,
-            (!notices.is_empty()).then_some(notices.len()),
-            None,
-            body,
-            None,
-            &palette,
-            None,
-        ));
+    render_overview_box(
+        header_id,
+        section_title,
+        (!rows.is_empty()).then_some(rows.len()),
+        None,
+        body,
+        footer,
+        &palette,
+        None,
+    )
+}
 
-    div()
-        .id("project-detail-forge-scroll")
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .overflow_y_scrollbar()
-        .child(column)
-        .into_any_element()
+#[derive(IntoElement)]
+struct ProjectForgeListDetailElement {
+    state_id: ElementId,
+    show_more_id: &'static str,
+    section_title: &'static str,
+    rows: Arc<[CachedForgeNoticeRow]>,
+    empty_message: &'static str,
+    palette: BeepPalette,
+    on_select_tab: Option<SelectProjectTabCallback>,
+    on_open_session: Option<ProjectSessionCallback>,
+    on_open_forge_url: Option<ProjectOpenUrlCallback>,
+}
+
+impl RenderOnce for ProjectForgeListDetailElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = self.palette;
+        let limit_state =
+            window.use_keyed_state(self.state_id, cx, |_, _| DEFAULT_PROJECT_FORGE_PAGE_LIMIT);
+        let limit = *limit_state.read(cx);
+        let now_ms = current_epoch_ms();
+
+        let section = render_bounded_forge_section(
+            "pj-forge-list-head",
+            "pj-forge-row",
+            self.show_more_id,
+            self.section_title,
+            self.empty_message,
+            &self.rows,
+            limit,
+            limit_state,
+            now_ms,
+            &palette,
+            self.on_open_session,
+            self.on_open_forge_url,
+        );
+
+        let column = div()
+            .w_full()
+            .px(px(18.0))
+            .py(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(render_subtab_back_bar(None, &palette, self.on_select_tab))
+            .child(section);
+
+        div()
+            .id("project-detail-forge-scroll")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scrollbar()
+            .child(column)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_project_forge_list_detail(
+    project_id: &str,
+    state_tag: &str,
+    show_more_id: &'static str,
+    section_title: &'static str,
+    rows: Arc<[CachedForgeNoticeRow]>,
+    empty_message: &'static str,
+    palette: &BeepPalette,
+    on_select_tab: Option<SelectProjectTabCallback>,
+    on_open_session: Option<ProjectSessionCallback>,
+    on_open_forge_url: Option<ProjectOpenUrlCallback>,
+) -> AnyElement {
+    ProjectForgeListDetailElement {
+        state_id: ElementId::Name(SharedString::from(format!(
+            "pj-forge-limit-{state_tag}-{project_id}"
+        ))),
+        show_more_id,
+        section_title,
+        rows,
+        empty_message,
+        palette: *palette,
+        on_select_tab,
+        on_open_session,
+        on_open_forge_url,
+    }
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct ProjectCombinedForgeDetailElement {
+    prs_state_id: ElementId,
+    issues_state_id: ElementId,
+    prs: Arc<[CachedForgeNoticeRow]>,
+    issues: Arc<[CachedForgeNoticeRow]>,
+    palette: BeepPalette,
+    on_select_tab: Option<SelectProjectTabCallback>,
+    on_open_session: Option<ProjectSessionCallback>,
+    on_open_forge_url: Option<ProjectOpenUrlCallback>,
+}
+
+impl RenderOnce for ProjectCombinedForgeDetailElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = self.palette;
+        let prs_limit_state = window.use_keyed_state(self.prs_state_id, cx, |_, _| {
+            DEFAULT_PROJECT_FORGE_PAGE_LIMIT
+        });
+        let issues_limit_state = window.use_keyed_state(self.issues_state_id, cx, |_, _| {
+            DEFAULT_PROJECT_FORGE_PAGE_LIMIT
+        });
+        let prs_limit = *prs_limit_state.read(cx);
+        let issues_limit = *issues_limit_state.read(cx);
+        let now_ms = current_epoch_ms();
+
+        let prs_section = render_bounded_forge_section(
+            "comb-prs-head",
+            "comb-pr",
+            "comb-prs-show-more",
+            "PULL REQUESTS",
+            "No open pull requests.",
+            &self.prs,
+            prs_limit,
+            prs_limit_state,
+            now_ms,
+            &palette,
+            self.on_open_session.clone(),
+            self.on_open_forge_url.clone(),
+        );
+
+        let issues_section = render_bounded_forge_section(
+            "comb-issues-head",
+            "comb-issue",
+            "comb-issues-show-more",
+            "ISSUES",
+            "No open issues.",
+            &self.issues,
+            issues_limit,
+            issues_limit_state,
+            now_ms,
+            &palette,
+            self.on_open_session,
+            self.on_open_forge_url,
+        );
+
+        let column = div()
+            .w_full()
+            .px(px(18.0))
+            .py(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(render_subtab_back_bar(None, &palette, self.on_select_tab))
+            .child(prs_section)
+            .child(issues_section);
+
+        div()
+            .id("project-detail-combined-forge-scroll")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scrollbar()
+            .child(column)
+    }
 }
 
 fn render_project_combined_forge_detail(
-    prs: &[&ForgeNotice],
-    issues: &[&ForgeNotice],
+    project_id: &str,
+    prs: Arc<[CachedForgeNoticeRow]>,
+    issues: Arc<[CachedForgeNoticeRow]>,
     palette: &BeepPalette,
     on_select_tab: Option<SelectProjectTabCallback>,
     on_open_session: Option<ProjectSessionCallback>,
     on_open_forge_url: Option<ProjectOpenUrlCallback>,
 ) -> AnyElement {
-    let palette = *palette;
-
-    let prs_body = if prs.is_empty() {
-        render_quiet_empty_panel("No open pull requests.", &palette)
-    } else {
-        let mut panel = hairline_panel(&palette);
-        for (idx, pr) in prs.iter().enumerate() {
-            panel = panel.child(render_forge_hairline_row(
-                "comb-pr",
-                idx,
-                pr,
-                idx > 0,
-                &palette,
-                on_open_session.clone(),
-                on_open_forge_url.clone(),
-            ));
-        }
-        panel.into_any_element()
-    };
-
-    let issues_body = if issues.is_empty() {
-        render_quiet_empty_panel("No open issues.", &palette)
-    } else {
-        let mut panel = hairline_panel(&palette);
-        for (idx, issue) in issues.iter().enumerate() {
-            panel = panel.child(render_forge_hairline_row(
-                "comb-issue",
-                idx,
-                issue,
-                idx > 0,
-                &palette,
-                on_open_session.clone(),
-                on_open_forge_url.clone(),
-            ));
-        }
-        panel.into_any_element()
-    };
-
-    let column = div()
-        .w_full()
-        .px(px(18.0))
-        .py(px(12.0))
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(render_subtab_back_bar(None, &palette, on_select_tab))
-        .child(render_overview_box(
-            "comb-prs-head",
-            "PULL REQUESTS",
-            (!prs.is_empty()).then_some(prs.len()),
-            None,
-            prs_body,
-            None,
-            &palette,
-            None,
-        ))
-        .child(render_overview_box(
-            "comb-issues-head",
-            "ISSUES",
-            (!issues.is_empty()).then_some(issues.len()),
-            None,
-            issues_body,
-            None,
-            &palette,
-            None,
-        ));
-
-    div()
-        .id("project-detail-combined-forge-scroll")
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .overflow_y_scrollbar()
-        .child(column)
-        .into_any_element()
+    ProjectCombinedForgeDetailElement {
+        prs_state_id: ElementId::Name(SharedString::from(format!(
+            "pj-comb-prs-limit-{project_id}"
+        ))),
+        issues_state_id: ElementId::Name(SharedString::from(format!(
+            "pj-comb-issues-limit-{project_id}"
+        ))),
+        prs,
+        issues,
+        palette: *palette,
+        on_select_tab,
+        on_open_session,
+        on_open_forge_url,
+    }
+    .into_any_element()
 }
 
 fn render_project_machines_detail(
     project: &ProjectSummary,
-    machines: &[&MachineSummary],
+    machine_indices: &[usize],
+    all_machines: &[MachineSummary],
     palette: &BeepPalette,
     on_select_tab: Option<SelectProjectTabCallback>,
 ) -> AnyElement {
     let palette = *palette;
 
-    let body = if machines.is_empty() {
+    let body = if machine_indices.is_empty() {
         render_quiet_empty_panel("No paired machines currently host this project.", &palette)
     } else {
         let mut panel = hairline_panel(&palette);
-        for (idx, machine) in machines.iter().enumerate() {
+        for (idx, &m_idx) in machine_indices.iter().enumerate() {
+            let machine = &all_machines[m_idx];
             let disk_text = format_disk_space(machine.free_disk_bytes, machine.total_disk_bytes)
                 .unwrap_or_else(|| "Disk capacity unavailable".to_owned());
 
@@ -4343,7 +5702,7 @@ fn render_project_machines_detail(
         .child(render_overview_box(
             "pj-machines-head",
             "MACHINES",
-            (!machines.is_empty()).then_some(machines.len()),
+            (!machine_indices.is_empty()).then_some(machine_indices.len()),
             None,
             body,
             None,
@@ -4364,14 +5723,17 @@ fn render_project_machines_detail(
 #[cfg(test)]
 mod tests {
     use super::{
-        BOARD_DONE_TODAY_CAP, BOARD_READY_TO_REVIEW_CAP, DEFAULT_PROJECT_SESSIONS_LIMIT,
-        OVERVIEW_PAST_SESSIONS_CAP, PROJECT_RAIL_WIDTH_PX, PROJECTS_INDEX_HAZE_HEIGHT_PX,
-        PROJECTS_INDEX_HAZE_OPACITY_DARK, PROJECTS_INDEX_HAZE_OPACITY_LIGHT, ProjectBoardLaneKind,
-        ProjectComposerMode, ProjectTab, RAIL_PAST_CAP, SINGLE_PROJECT_TOP_BAR_HEIGHT_PX,
-        SVG_ARROW_LEFT, SVG_ISSUE, SVG_PIN, build_project_rail_buckets,
-        extract_forge_number_and_meta, filter_project_machines, filter_project_notices,
-        filter_project_sessions, fold_project_sessions, format_disk_space, format_project_activity,
-        format_rail_past_age, group_projects, group_projects_by_folder, partition_folded_sessions,
+        BOARD_DONE_TODAY_CAP, BOARD_READY_TO_REVIEW_CAP, DEFAULT_PROJECT_FORGE_PAGE_LIMIT,
+        DEFAULT_PROJECT_SESSIONS_LIMIT, OVERVIEW_PAST_SESSIONS_CAP, PROJECT_RAIL_WIDTH_PX,
+        PROJECTS_INDEX_HAZE_HEIGHT_PX, PROJECTS_INDEX_HAZE_OPACITY_DARK,
+        PROJECTS_INDEX_HAZE_OPACITY_LIGHT, ProjectBoardLaneKind, ProjectComposerMode, ProjectTab,
+        RAIL_PAST_CAP, SINGLE_PROJECT_TOP_BAR_HEIGHT_PX, SVG_ARROW_LEFT, SVG_ISSUE, SVG_PIN,
+        build_project_rail_buckets, cached_project_board_lanes, cached_project_board_model,
+        cached_project_index_groups, cached_project_index_model, cached_project_rail_buckets,
+        cached_project_rail_model, cached_project_workspace_model, extract_forge_number_and_meta,
+        filter_project_machines, filter_project_notices, filter_project_sessions,
+        fold_project_sessions, format_disk_space, format_project_activity, format_rail_past_age,
+        group_projects, group_projects_by_folder, partition_folded_sessions,
         partition_project_board_lanes, partition_project_sessions, project_repo_basename,
         project_row_status, resolve_project_branch, resolve_project_host_or_group,
     };
@@ -4379,6 +5741,7 @@ mod tests {
         ForgeNotice, ForgeNoticeKind, MachineSummary, ProjectSummary, RowStatus, SessionRow,
     };
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     fn sample_project(id: &str, name: &str, active: usize, needs_you: usize) -> ProjectSummary {
         ProjectSummary {
@@ -4834,6 +6197,176 @@ mod tests {
         assert_eq!(
             format_disk_space(Some(1_200_000_000_000), Some(2_000_000_000_000)).as_deref(),
             Some("1.2 TB free / 2.0 TB")
+        );
+    }
+
+    #[test]
+    fn cached_project_models_match_uncached_for_one_thousand_synthetic_sessions() {
+        assert_eq!(DEFAULT_PROJECT_FORGE_PAGE_LIMIT, 50);
+
+        let now_ms = 1_750_000_000_000_i64;
+        let mut p1 = sample_project("p1", "acme/api", 18, 6);
+        p1.pinned = true;
+        p1.machine_count = 2;
+        let mut p2 = sample_project("p2", "acme/web", 9, 0);
+        p2.group = Some("Frontend".to_owned());
+        let p3 = sample_project("p3", "infra/deploy", 0, 0);
+        let p4 = sample_project("p4", "standalone-tools", 2, 1);
+        let projects = vec![p1.clone(), p2.clone(), p3.clone(), p4.clone()];
+
+        let machines = vec![
+            MachineSummary {
+                id: "m1".to_owned(),
+                name: "build-box".to_owned(),
+                online: true,
+                is_local: true,
+                running_sessions: 12,
+                free_disk_bytes: Some(80_000_000_000),
+                total_disk_bytes: Some(512_000_000_000),
+                platform: Some("linux".to_owned()),
+                color_index: 0,
+            },
+            MachineSummary {
+                id: "m2".to_owned(),
+                name: "gpu-box".to_owned(),
+                online: true,
+                is_local: false,
+                running_sessions: 4,
+                free_disk_bytes: Some(900_000_000_000),
+                total_disk_bytes: Some(2_000_000_000_000),
+                platform: Some("linux".to_owned()),
+                color_index: 1,
+            },
+        ];
+
+        let mut sessions = Vec::with_capacity(1_000);
+        for i in 0..1_000usize {
+            let (pid, pname) = match i % 5 {
+                0..=2 => ("p1", "acme/api"),
+                3 => ("p2", "acme/web"),
+                _ => ("p3", "infra/deploy"),
+            };
+            let machine_id = if i % 2 == 0 { "m1" } else { "m2" };
+            let parent_id = if pid == "p1" && i >= 10 && i % 10 == 5 {
+                Some(format!("syn-{}", i - 5))
+            } else {
+                None
+            };
+            let (status, is_running) = match i % 17 {
+                0 => (RowStatus::NeedsYou, false),
+                1 => (RowStatus::Failed, false),
+                2 | 3 => (RowStatus::Working, true),
+                4 => (RowStatus::Unread, false),
+                5 => (RowStatus::Idle, true),
+                _ => (RowStatus::Idle, false),
+            };
+            let mut s = sample_session(
+                &format!("syn-{i}"),
+                pid,
+                machine_id,
+                parent_id.as_deref(),
+                status,
+                is_running,
+            );
+            s.project_name = Some(pname.to_owned());
+            s.title = if i % 25 == 0 {
+                format!("Migration audit #{i}")
+            } else {
+                format!("Synthetic task #{i}")
+            };
+            s.branch = Some(format!("feat/batch-{}", i % 7));
+            s.updated_ms = now_ms - (i as i64 * 120_000);
+            s.updated_label = format!("{}m ago", (i * 2).max(1));
+            sessions.push(s);
+        }
+
+        let mut forge_notices = Vec::with_capacity(150);
+        for i in 0..150usize {
+            let kind = if i < 130 {
+                ForgeNoticeKind::Issue
+            } else {
+                ForgeNoticeKind::PullRequest
+            };
+            forge_notices.push(ForgeNotice {
+                id: format!("forge-{i}"),
+                kind,
+                title: format!("Forge item {i}"),
+                project_name: "acme/api".to_owned(),
+                project_color_index: 0,
+                subtitle: format!("#{} · triage", 100 + i),
+                action_label: "Open".to_owned(),
+                secondary_action: None,
+                url: Some(format!("https://example.invalid/items/{}", 100 + i)),
+                needs_you: i % 11 == 0,
+                machine_id: None,
+                session_id: None,
+                updated_ms: now_ms - (i as i64 * 60_000),
+            });
+        }
+
+        // 1. Project Rail buckets equivalence + pointer-identical cache hits
+        let uncached_p1 = filter_project_sessions(&p1, &sessions);
+        let uncached_folded = fold_project_sessions(&uncached_p1);
+        for query in ["", "MIGRATION", "feat/batch-3", "nonexistent-needle"] {
+            let expected_rail = build_project_rail_buckets(&uncached_folded.top_level, query);
+            let actual_rail = cached_project_rail_buckets(&p1, &sessions, query);
+            assert_eq!(
+                actual_rail, expected_rail,
+                "rail mismatch for query {query:?}"
+            );
+
+            let arc_a = cached_project_rail_model(&p1, &sessions, query);
+            let arc_b = cached_project_rail_model(&p1, &sessions, query);
+            assert!(Arc::ptr_eq(&arc_a, &arc_b));
+        }
+        let unfiltered_rail = cached_project_rail_buckets(&p1, &sessions, "");
+        assert_eq!(unfiltered_rail.past_shown.len(), RAIL_PAST_CAP);
+        assert!(unfiltered_rail.past_total > RAIL_PAST_CAP);
+
+        // 2. Project Board lanes equivalence + pointer-identical cache hits
+        let expected_board = partition_project_board_lanes(&uncached_folded.top_level, now_ms);
+        let actual_board = cached_project_board_lanes(&p1, &sessions, now_ms);
+        assert_eq!(actual_board, expected_board);
+        let board_a = cached_project_board_model(&p1, &sessions, now_ms);
+        let board_b = cached_project_board_model(&p1, &sessions, now_ms);
+        assert!(Arc::ptr_eq(&board_a, &board_b));
+
+        // 3. Project Index groups equivalence + session counts + pointer-identical cache hits
+        let expected_overview = group_projects(&projects);
+        let expected_sections = group_projects_by_folder(&projects);
+        let expected_counts: Vec<usize> = projects
+            .iter()
+            .map(|proj| filter_project_sessions(proj, &sessions).len())
+            .collect();
+        let (actual_overview, actual_sections, actual_counts) =
+            cached_project_index_groups(&projects, &sessions, &machines);
+        assert_eq!(actual_overview, expected_overview);
+        assert_eq!(actual_sections, expected_sections);
+        assert_eq!(actual_counts, expected_counts);
+        let idx_a = cached_project_index_model(&projects, &sessions, &machines);
+        let idx_b = cached_project_index_model(&projects, &sessions, &machines);
+        assert!(Arc::ptr_eq(&idx_a, &idx_b));
+
+        // 4. Workspace cache filters 130 issues + 20 PRs cleanly
+        let ws_a = cached_project_workspace_model(&p1, &sessions, &forge_notices, &machines);
+        let ws_b = cached_project_workspace_model(&p1, &sessions, &forge_notices, &machines);
+        assert!(Arc::ptr_eq(&ws_a, &ws_b));
+        assert_eq!(ws_a.issues.len(), 130);
+        assert_eq!(ws_a.prs.len(), 20);
+
+        // 5. Mutating a session invalidates caches and matches recomputed uncached results
+        sessions[0].status = RowStatus::Working;
+        sessions[0].is_running = true;
+        sessions[0].updated_ms = now_ms + 5_000;
+        let mutated_refs = filter_project_sessions(&p1, &sessions);
+        let mutated_folded = fold_project_sessions(&mutated_refs);
+        assert_eq!(
+            cached_project_rail_buckets(&p1, &sessions, ""),
+            build_project_rail_buckets(&mutated_folded.top_level, "")
+        );
+        assert_eq!(
+            cached_project_board_lanes(&p1, &sessions, now_ms),
+            partition_project_board_lanes(&mutated_folded.top_level, now_ms)
         );
     }
 }

@@ -4,6 +4,7 @@
 //! Subscribes to `AppController` events through an async channel and only calls
 //! `cx.notify()` when state actually changes (0 fps while idle).
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
@@ -38,9 +39,9 @@ use crate::device_view::{
     DeviceMirrorPane, DevicePaneEvent, DevicePaneItem, decode_frame_render_image,
     fit_screenshot_dimensions,
 };
-use crate::diff_view::{DiffPaneProps, render_diff_pane};
+use crate::diff_view::{DiffPane, DiffPaneEvent};
 use crate::file_tree::{FileTreeEvent, FileTreePane};
-use crate::home_view::{HomeTab, HomeView, HomeViewEvent};
+use crate::home_view::{HomeTab, HomeView, HomeViewData, HomeViewEvent};
 use crate::icons;
 use crate::machines_view::{MachinesViewProps, render_machines_view};
 use crate::openui_view::OpenUiAction;
@@ -221,6 +222,7 @@ pub struct BeepWorkspace {
     right_dock_dismissed: bool,
     preview_origin: RightDockMode,
     file_tree: Entity<FileTreePane>,
+    diff_pane: Entity<DiffPane>,
     device_pane: Entity<DeviceMirrorPane>,
     terminal: Entity<TerminalPane>,
     preview: Entity<LazyHtmlPreview>,
@@ -228,10 +230,19 @@ pub struct BeepWorkspace {
     model_3d_preview: Entity<Viewer3dPane>,
     svg_preview: Entity<SvgPreviewPane>,
     diff_scope: DiffScope,
-    custom_diff: Option<WorktreeDiff>,
+    custom_diff: Option<Arc<WorktreeDiff>>,
+    custom_diff_rev: u64,
     file_preview: Option<LocalFilePreview>,
     worktree_menu_open: bool,
     remote_file_seq: u64,
+    synced_home_snapshot_rev: u64,
+    cached_artifacts_rev: u64,
+    cached_artifacts_project_id: Option<String>,
+    cached_artifacts: Vec<SessionArtifactItem>,
+    cached_attention_rev: u64,
+    cached_attention_count: usize,
+    cached_subagents_revs: (u64, u64),
+    cached_subagents_count: usize,
     palette_modal: Entity<CommandPalette>,
     shortcuts_sheet: Entity<ShortcutsSheet>,
     nav_history: Vec<NavEntry>,
@@ -269,19 +280,26 @@ impl BeepWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let initial_snapshot = controller.snapshot();
-        let initial_open = initial_snapshot.open_session.clone();
+        let initial_snapshot_rev = controller.snapshot_revision();
+        let initial_banner = controller.banner();
+        let initial_machines = controller.machines_arc();
+        let initial_projects = controller.projects_arc();
+        let initial_sessions = controller.sessions_arc();
+        let initial_usage = controller.usage_arc();
+        let initial_forge_notices = controller.forge_notices_arc();
+        let initial_terminals = controller.terminals_arc();
+        let initial_open = controller.open_session_arc();
         let initial_screen = MainScreen::Home;
         let initial_machine = initial_open.as_ref().map(|d| d.row.machine_id.clone());
         let initial_session = initial_open.as_ref().map(|d| d.row.id.clone());
         let initial_project = initial_open
             .as_ref()
             .and_then(|d| d.row.project_id.clone())
-            .or_else(|| initial_snapshot.projects.first().map(|p| p.id.clone()));
-        let initial_terminal_id = initial_snapshot.terminals.first().map(|t| t.id.clone());
+            .or_else(|| initial_projects.first().map(|p| p.id.clone()));
+        let initial_terminal_id = initial_terminals.first().map(|t| t.id.clone());
 
         let initial_cwd = initial_open
-            .as_ref()
+            .as_deref()
             .and_then(active_session_root)
             .filter(|p| p.exists())
             .or_else(|| project_cwd(&controller, initial_project.as_deref()));
@@ -311,14 +329,14 @@ impl BeepWorkspace {
         {
             settings.launch_at_login = enabled;
         }
-        settings.machines_count = initial_snapshot.machines.len();
-        settings.local_node_status = format_local_node_status(&initial_snapshot.banner);
+        settings.machines_count = initial_machines.len();
+        settings.local_node_status = format_local_node_status(&initial_banner);
         apply_voice_to_settings(&mut settings, &controller.voice_state());
 
         let mut collapsed_groups = HashSet::new();
         let mut seen_project_groups = HashSet::new();
         populate_default_collapsed_groups(
-            &initial_snapshot.projects,
+            &initial_projects,
             &mut collapsed_groups,
             &mut seen_project_groups,
         );
@@ -329,9 +347,19 @@ impl BeepWorkspace {
             .map(DevicePaneItem::from)
             .collect();
 
+        let initial_home_data = HomeViewData {
+            banner: initial_banner,
+            machines: (*initial_machines).to_vec(),
+            projects: (*initial_projects).to_vec(),
+            sessions: (*initial_sessions).to_vec(),
+            usage: (*initial_usage).clone(),
+            forge_notices: (*initial_forge_notices).to_vec(),
+            pairing_qr: None,
+            pairing_ticket: None,
+        };
         let home_view = cx.new(|cx| {
             let mut view = HomeView::new(window, cx);
-            view.sync_snapshot(&initial_snapshot, None, None, cx);
+            view.sync_data(initial_home_data, cx);
             view
         });
         let initial_tree_root = initial_cwd
@@ -342,6 +370,7 @@ impl BeepWorkspace {
             pane.open_root(initial_tree_root, cx);
             pane
         });
+        let diff_pane = cx.new(|cx| DiffPane::new(window, cx));
         let device_pane = cx.new(|cx| {
             let mut pane = DeviceMirrorPane::new();
             pane.set_devices(initial_devices, cx);
@@ -498,6 +527,20 @@ impl BeepWorkspace {
             },
         ));
 
+        subscriptions.push(
+            cx.subscribe(
+                &diff_pane,
+                |this, _pane, event: &DiffPaneEvent, cx| match event {
+                    DiffPaneEvent::SetScope(scope) => {
+                        this.set_diff_scope(*scope, cx);
+                    }
+                    DiffPaneEvent::Refresh => {
+                        this.refresh_active_diff(cx);
+                    }
+                },
+            ),
+        );
+
         subscriptions.push(cx.subscribe(
             &terminal,
             |this, _term, event: &TerminalPaneEvent, cx| match event {
@@ -569,7 +612,7 @@ impl BeepWorkspace {
         })
         .detach();
 
-        Self {
+        let mut workspace = Self {
             controller,
             screen: initial_screen,
             home_view,
@@ -594,6 +637,7 @@ impl BeepWorkspace {
             right_dock_dismissed: false,
             preview_origin: RightDockMode::Files,
             file_tree,
+            diff_pane,
             device_pane,
             terminal,
             preview,
@@ -602,9 +646,18 @@ impl BeepWorkspace {
             svg_preview,
             diff_scope: DiffScope::Branch,
             custom_diff: None,
+            custom_diff_rev: 0,
             file_preview: None,
             worktree_menu_open: false,
             remote_file_seq: 0,
+            synced_home_snapshot_rev: initial_snapshot_rev,
+            cached_artifacts_rev: 0,
+            cached_artifacts_project_id: None,
+            cached_artifacts: Vec::new(),
+            cached_attention_rev: 0,
+            cached_attention_count: 0,
+            cached_subagents_revs: (0, 0),
+            cached_subagents_count: 0,
             palette_modal,
             shortcuts_sheet,
             nav_history: vec![NavEntry::Home(HomeTab::Board)],
@@ -625,7 +678,9 @@ impl BeepWorkspace {
             new_session_mode: initial_open.is_none(),
             last_error: None,
             _subscriptions: subscriptions,
-        }
+        };
+        workspace.sync_diff_pane(cx);
+        workspace
     }
 
     /// Active primary screen (`Home`, `Terminals`, `Timeline`, `Projects`, `Machines`, `Settings`, or `Session`).
@@ -650,18 +705,21 @@ impl BeepWorkspace {
             self.prepare_terminals_screen(cx);
         } else if screen == MainScreen::Timeline
             && self.new_session_mode
-            && let Some(open) = self.controller.open_session()
+            && let Some(open) = self.controller.open_session_arc()
         {
             self.new_session_mode = false;
+            let machine_id = open.row.machine_id.clone();
+            let session_id = open.row.id.clone();
             self.composer.update(cx, |composer, cx| {
                 composer.set_target(
                     ComposerTarget::Existing {
-                        machine_id: open.row.machine_id,
-                        session_id: open.row.id,
+                        machine_id,
+                        session_id,
                     },
                     cx,
                 );
             });
+            self.sync_diff_pane(cx);
         }
         if matches!(screen, MainScreen::Session | MainScreen::Timeline) {
             self.ensure_default_files_dock(cx);
@@ -686,8 +744,11 @@ impl BeepWorkspace {
             self.right_dock = RightDockMode::Closed;
         }
         if self.selected_terminal_id.is_none() {
-            self.selected_terminal_id =
-                self.controller.terminals().into_iter().next().map(|t| t.id);
+            self.selected_terminal_id = self
+                .controller
+                .terminals_arc()
+                .first()
+                .map(|t| t.id.clone());
         }
         if !self.terminal.read(cx).is_open() {
             let cwd = self.active_session_cwd();
@@ -822,14 +883,17 @@ impl BeepWorkspace {
         if self.shortcuts_sheet.read(cx).is_open() {
             self.shortcuts_sheet.update(cx, |sheet, cx| sheet.close(cx));
         }
-        let projects = self.controller.projects();
-        let sessions = self.controller.sessions();
         let closing = self.palette_modal.read(cx).is_open();
-        self.palette_modal.update(cx, |palette, cx| {
-            palette.toggle(projects, sessions, window, cx);
-        });
         if closing {
+            self.palette_modal
+                .update(cx, |palette, cx| palette.close(cx));
             self.focus_handle.focus(window, cx);
+        } else {
+            let projects = (*self.controller.projects_arc()).to_vec();
+            let sessions = (*self.controller.sessions_arc()).to_vec();
+            self.palette_modal.update(cx, |palette, cx| {
+                palette.toggle(projects, sessions, window, cx);
+            });
         }
         cx.notify();
     }
@@ -936,12 +1000,12 @@ impl BeepWorkspace {
         let mut session_cwd = None;
         if let Some(row) = self
             .controller
-            .sessions()
-            .into_iter()
+            .sessions_arc()
+            .iter()
             .find(|s| s.machine_id == machine_id && s.id == session_id)
         {
-            self.project_id = row.project_id;
-            session_cwd = row.cwd;
+            self.project_id = row.project_id.clone();
+            session_cwd = row.cwd.clone();
         }
 
         self.custom_diff = None;
@@ -950,8 +1014,8 @@ impl BeepWorkspace {
 
         let session_root = self
             .controller
-            .open_session()
-            .as_ref()
+            .open_session_arc()
+            .as_deref()
             .and_then(active_session_root)
             .or(session_cwd);
 
@@ -979,6 +1043,7 @@ impl BeepWorkspace {
                 self.diff_scope,
             );
         }
+        self.sync_diff_pane(cx);
         self.composer.update(cx, |composer, cx| {
             composer.set_target(
                 ComposerTarget::Existing {
@@ -1000,11 +1065,12 @@ impl BeepWorkspace {
         if project_id.is_some() {
             self.project_id = project_id;
         } else if self.project_id.is_none() {
-            self.project_id = self.controller.projects().into_iter().next().map(|p| p.id);
+            self.project_id = self.controller.projects_arc().first().map(|p| p.id.clone());
         }
 
         self.screen = MainScreen::Session;
         self.new_session_mode = true;
+        self.custom_diff = None;
         let target_project = self.project_id.clone();
         let cwd = project_cwd(&self.controller, target_project.as_deref());
         if let Some(ref dir) = cwd
@@ -1023,6 +1089,7 @@ impl BeepWorkspace {
         } else {
             self.ensure_default_files_dock(cx);
         }
+        self.sync_diff_pane(cx);
         self.composer.update(cx, |composer, cx| {
             composer.set_target(
                 ComposerTarget::NewDraft {
@@ -1044,7 +1111,7 @@ impl BeepWorkspace {
         }
         self.sync_current_nav_substate(cx);
         if self.project_id.is_none() {
-            self.project_id = self.controller.projects().into_iter().next().map(|p| p.id);
+            self.project_id = self.controller.projects_arc().first().map(|p| p.id.clone());
         }
 
         let project_id = self.project_id.clone();
@@ -1077,11 +1144,15 @@ impl BeepWorkspace {
         answer: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(open) = self.controller.open_session() else {
+        let Some(open) = self.controller.open_session_arc() else {
             return;
         };
-        self.controller
-            .answer_question(open.row.machine_id, open.row.id, question_id, answer);
+        self.controller.answer_question(
+            open.row.machine_id.clone(),
+            open.row.id.clone(),
+            question_id,
+            answer,
+        );
         self.chat_scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -1100,8 +1171,8 @@ impl BeepWorkspace {
 
     fn is_remote_machine(&self, machine_id: &str) -> bool {
         self.controller
-            .machines()
-            .into_iter()
+            .machines_arc()
+            .iter()
             .find(|m| m.id == machine_id)
             .is_some_and(|m| !m.is_local)
     }
@@ -1110,14 +1181,15 @@ impl BeepWorkspace {
         if self.new_session_mode {
             return;
         }
-        let Some(detail) = self.controller.open_session() else {
+        let Some(detail) = self.controller.open_session_arc() else {
             return;
         };
         let Some(root) = active_session_root(&detail) else {
             return;
         };
         if self.is_remote_machine(&detail.row.machine_id) || !root.is_dir() {
-            self.controller.refresh_files(detail.row.machine_id, root);
+            self.controller
+                .refresh_files(detail.row.machine_id.clone(), root);
         }
     }
 
@@ -1127,7 +1199,7 @@ impl BeepWorkspace {
         cx: &mut Context<Self>,
     ) {
         if !self.new_session_mode
-            && let Some(detail) = self.controller.open_session()
+            && let Some(detail) = self.controller.open_session_arc()
             && let Some(root) = active_session_root(&detail)
         {
             let is_remote = self.is_remote_machine(&detail.row.machine_id) || !root.is_dir();
@@ -1160,7 +1232,8 @@ impl BeepWorkspace {
                 }
 
                 if trigger_remote_refresh {
-                    self.controller.refresh_files(detail.row.machine_id, root);
+                    self.controller
+                        .refresh_files(detail.row.machine_id.clone(), root);
                 }
             } else {
                 self.file_tree
@@ -1200,8 +1273,7 @@ impl BeepWorkspace {
         self.right_dock_dismissed = false;
         self.custom_diff = None;
         self.switch_right_dock(RightDockMode::Diff, cx);
-        self.refresh_active_diff();
-        cx.notify();
+        self.refresh_active_diff(cx);
     }
 
     /// Switches the Changes pane between full-branch and uncommitted-only scope and refreshes.
@@ -1211,15 +1283,12 @@ impl BeepWorkspace {
         }
         self.diff_scope = scope;
         self.custom_diff = None;
-        self.refresh_active_diff();
-        cx.notify();
+        self.refresh_active_diff(cx);
     }
 
     /// Manually refreshes the active session's Changes diff.
     pub fn trigger_diff_refresh(&mut self, cx: &mut Context<Self>) {
-        self.custom_diff = None;
-        self.refresh_active_diff();
-        cx.notify();
+        self.refresh_active_diff(cx);
     }
 
     /// Activates the `Artifacts` tab in the Right Dock.
@@ -1315,9 +1384,8 @@ impl BeepWorkspace {
 
         self.switch_right_dock(RightDockMode::Closed, cx);
         self.select_session(machine_id, session_id, cx);
-        self.right_dock = RightDockMode::Diff;
-        self.refresh_active_diff();
-        cx.notify();
+        self.switch_right_dock(RightDockMode::Diff, cx);
+        self.refresh_active_diff(cx);
     }
 
     /// Toggles the native terminal pane (`Ghostty VT` on macOS, `Alacritty VT` on Linux),
@@ -1416,10 +1484,16 @@ impl BeepWorkspace {
                 Some((s, m)) => (s.trim(), Some(m.trim())),
                 None => (rest.trim(), None),
             };
-            if let Some(row) = self.controller.sessions().into_iter().find(|r| {
-                r.id == sess && mach.is_none_or(|m| r.machine_id == m || r.machine_name == m)
-            }) {
-                self.select_session(row.machine_id, row.id, cx);
+            if let Some((machine_id, session_id)) = self
+                .controller
+                .sessions_arc()
+                .iter()
+                .find(|r| {
+                    r.id == sess && mach.is_none_or(|m| r.machine_id == m || r.machine_name == m)
+                })
+                .map(|r| (r.machine_id.clone(), r.id.clone()))
+            {
+                self.select_session(machine_id, session_id, cx);
             }
             return;
         }
@@ -1452,14 +1526,14 @@ impl BeepWorkspace {
             return candidate.to_path_buf();
         }
         let open_detail = (!self.new_session_mode)
-            .then(|| self.controller.open_session())
+            .then(|| self.controller.open_session_arc())
             .flatten();
         let active_root = open_detail
-            .as_ref()
+            .as_deref()
             .and_then(active_session_root)
             .or_else(|| self.active_session_cwd());
         let session_cwd = open_detail
-            .as_ref()
+            .as_deref()
             .and_then(|d| d.row.cwd.clone())
             .or_else(|| self.active_session_cwd());
         resolve_session_relative_path(candidate, active_root.as_deref(), session_cwd.as_deref())
@@ -1516,12 +1590,17 @@ impl BeepWorkspace {
             ArtifactKind::Diff => match read_bounded_utf8(path, MAX_LOCAL_PREVIEW_BYTES) {
                 Ok((raw, _)) => {
                     let parsed = parse_unified_diff(&raw, Some(title));
-                    self.custom_diff = (!parsed.files.is_empty()).then_some(parsed);
-                    self.switch_right_dock(RightDockMode::Diff, cx);
-                    if self.custom_diff.is_none() {
-                        self.refresh_active_diff();
+                    self.custom_diff = (!parsed.files.is_empty()).then(|| Arc::new(parsed));
+                    if self.custom_diff.is_some() {
+                        self.custom_diff_rev = self.custom_diff_rev.wrapping_add(1);
                     }
-                    cx.notify();
+                    self.switch_right_dock(RightDockMode::Diff, cx);
+                    if self.custom_diff.is_some() {
+                        self.sync_diff_pane(cx);
+                        cx.notify();
+                    } else {
+                        self.refresh_active_diff(cx);
+                    }
                 }
                 Err(err) => {
                     self.last_error = Some(format!("Failed to read {}: {err}", path.display()));
@@ -1581,8 +1660,8 @@ impl BeepWorkspace {
             return None;
         }
         self.controller
-            .open_session()
-            .map(|d| d.row.machine_id)
+            .open_session_arc()
+            .map(|d| d.row.machine_id.clone())
             .or_else(|| self.machine_id.clone())
             .filter(|m| !m.trim().is_empty())
     }
@@ -1693,10 +1772,15 @@ impl BeepWorkspace {
             ArtifactKind::Diff => {
                 let (raw, _) = decode_bounded_utf8(&bytes, MAX_LOCAL_PREVIEW_BYTES);
                 let parsed = parse_unified_diff(&raw, Some(title));
-                self.custom_diff = (!parsed.files.is_empty()).then_some(parsed);
+                self.custom_diff = (!parsed.files.is_empty()).then(|| Arc::new(parsed));
+                if self.custom_diff.is_some() {
+                    self.custom_diff_rev = self.custom_diff_rev.wrapping_add(1);
+                }
                 self.switch_right_dock(RightDockMode::Diff, cx);
-                if self.custom_diff.is_none() {
-                    self.refresh_active_diff();
+                if self.custom_diff.is_some() {
+                    self.sync_diff_pane(cx);
+                } else {
+                    self.refresh_active_diff(cx);
                 }
             }
             ArtifactKind::Image => match decode_frame_render_image(&bytes) {
@@ -1835,6 +1919,9 @@ impl BeepWorkspace {
             | RightDockMode::Subagents
             | RightDockMode::Terminal => {}
         }
+        if next == RightDockMode::Diff {
+            self.sync_diff_pane(cx);
+        }
     }
 
     fn active_workspace_root(&self) -> PathBuf {
@@ -1842,7 +1929,7 @@ impl BeepWorkspace {
             return dir;
         }
         if !self.new_session_mode
-            && let Some(detail) = self.controller.open_session()
+            && let Some(detail) = self.controller.open_session_arc()
             && let Some(root) = active_session_root(&detail)
         {
             return root;
@@ -1854,7 +1941,7 @@ impl BeepWorkspace {
     }
 
     fn latest_existing_session_artifact(&self) -> Option<PathBuf> {
-        let detail = self.controller.open_session()?;
+        let detail = self.controller.open_session_arc()?;
         let active_root = active_session_root(&detail).or_else(|| self.active_session_cwd());
         let session_cwd = detail.row.cwd.clone().or_else(|| self.active_session_cwd());
         let is_remote = self.is_remote_machine(&detail.row.machine_id);
@@ -1907,7 +1994,7 @@ impl BeepWorkspace {
 
     fn active_session_cwd(&self) -> Option<PathBuf> {
         if !self.new_session_mode
-            && let Some(detail) = self.controller.open_session()
+            && let Some(detail) = self.controller.open_session_arc()
             && let Some(cwd) = active_session_root(&detail)
             && cwd.exists()
         {
@@ -1918,40 +2005,79 @@ impl BeepWorkspace {
 
     fn active_diff_target(&self) -> Option<(String, String, PathBuf)> {
         if !self.new_session_mode {
-            if let Some(detail) = self.controller.open_session()
+            if let Some(detail) = self.controller.open_session_arc()
                 && let Some(root) = active_session_root(&detail)
             {
-                return Some((detail.row.machine_id, detail.row.id, root));
+                return Some((detail.row.machine_id.clone(), detail.row.id.clone(), root));
             }
             if let (Some(machine_id), Some(session_id)) =
                 (self.machine_id.as_deref(), self.session_id.as_deref())
-                && let Some(row) = self
+                && let Some((mid, sid, cwd)) = self
                     .controller
-                    .sessions()
-                    .into_iter()
+                    .sessions_arc()
+                    .iter()
                     .find(|s| s.machine_id == machine_id && s.id == session_id)
-                && let Some(cwd) = row.cwd
+                    .and_then(|row| {
+                        row.cwd
+                            .as_ref()
+                            .map(|cwd| (row.machine_id.clone(), row.id.clone(), cwd.clone()))
+                    })
             {
-                return Some((row.machine_id, row.id, cwd));
+                return Some((mid, sid, cwd));
             }
         }
         let cwd =
             project_cwd(&self.controller, self.project_id.as_deref()).filter(|p| p.exists())?;
         let local_machine_id = self
             .controller
-            .machines()
-            .into_iter()
+            .machines_arc()
+            .iter()
             .find(|m| m.is_local)
-            .map(|m| m.id)
+            .map(|m| m.id.clone())
             .unwrap_or_default();
         Some((local_machine_id, String::new(), cwd))
     }
 
-    fn refresh_active_diff(&self) {
+    fn refresh_active_diff(&mut self, cx: &mut Context<Self>) {
+        self.custom_diff = None;
         if let Some((machine_id, session_id, cwd)) = self.active_diff_target() {
             self.controller
                 .refresh_session_diff(machine_id, session_id, cwd, self.diff_scope);
         }
+        self.sync_diff_pane(cx);
+        cx.notify();
+    }
+
+    fn sync_diff_pane(&mut self, cx: &mut Context<Self>) {
+        let open_session = self.controller.open_session_arc();
+        let active_detail = (!self.new_session_mode)
+            .then_some(open_session.as_deref())
+            .flatten();
+        let (diff, rev, loading) = match &self.custom_diff {
+            Some(custom) => (
+                Some(Arc::clone(custom)),
+                (1_u64 << 63) | self.custom_diff_rev,
+                false,
+            ),
+            None => (
+                self.controller.open_diff_arc(),
+                self.controller.diff_revision(),
+                self.controller.is_diff_loading(),
+            ),
+        };
+        let projects = self.controller.projects_arc();
+        let project_path = self
+            .project_id
+            .as_deref()
+            .and_then(|pid| projects.iter().find(|p| p.id == pid))
+            .and_then(|p| p.local_path.as_deref());
+        let fallback_branch =
+            compute_active_branch_label(active_detail, diff.as_deref(), project_path)
+                .map(Cow::into_owned);
+        let scope = self.diff_scope;
+        self.diff_pane.update(cx, |pane, cx| {
+            pane.sync(diff, rev, loading, scope, fallback_branch, cx);
+        });
     }
 
     fn handle_openui_action(&mut self, action: OpenUiAction, cx: &mut Context<Self>) {
@@ -2193,7 +2319,7 @@ impl BeepWorkspace {
     }
 
     fn cycle_active_sessions(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let sessions = self.controller.sessions();
+        let sessions = self.controller.sessions_arc();
         let ordered = ordered_active_sessions(&sessions);
         if ordered.is_empty() {
             return;
@@ -2223,7 +2349,7 @@ impl BeepWorkspace {
         };
 
         if let Some(pid) = scoped_pid {
-            let sessions = self.controller.sessions();
+            let sessions = self.controller.sessions_arc();
             let ordered = ordered_project_sessions(&sessions, &pid);
             let current = (self.screen == MainScreen::Session && !self.new_session_mode)
                 .then(|| self.machine_id.as_deref().zip(self.session_id.as_deref()))
@@ -2312,7 +2438,7 @@ impl BeepWorkspace {
             MainScreen::Session => {
                 let valid_project = self.project_id.clone().filter(|pid| {
                     self.controller
-                        .projects()
+                        .projects_arc()
                         .iter()
                         .any(|proj| &proj.id == pid)
                 });
@@ -2428,7 +2554,7 @@ impl BeepWorkspace {
             && !self.new_session_mode
             && self
                 .controller
-                .open_session()
+                .open_session_arc()
                 .is_some_and(|open| open.pending_question.is_some());
 
         // Let interactive terminal shells keep raw Escape, Alt+Tab, and non-macOS Ctrl line-editing keys.
@@ -2572,8 +2698,13 @@ impl BeepWorkspace {
                             (self.machine_id.clone(), self.session_id.clone())
                     {
                         self.select_session(m, s, cx);
-                    } else if let Some(first) = self.controller.sessions().into_iter().next() {
-                        self.select_session(first.machine_id, first.id, cx);
+                    } else if let Some((machine_id, session_id)) = self
+                        .controller
+                        .sessions_arc()
+                        .first()
+                        .map(|first| (first.machine_id.clone(), first.id.clone()))
+                    {
+                        self.select_session(machine_id, session_id, cx);
                     } else {
                         let target_project = self.project_id.clone();
                         self.enter_new_session_mode(target_project, cx);
@@ -2619,27 +2750,25 @@ impl BeepWorkspace {
                 self.open_active_folder_external(cx);
             }
             WorkspaceShortcut::ApprovePending => {
-                if let Some(question) = self
-                    .controller
-                    .open_session()
-                    .and_then(|open| open.pending_question)
-                {
+                if let Some((qid, answer)) = self.controller.open_session_arc().and_then(|open| {
+                    open.pending_question
+                        .as_ref()
+                        .map(|q| (q.id.clone(), pick_approve_answer(q)))
+                }) {
                     window.prevent_default();
                     cx.stop_propagation();
-                    let answer = pick_approve_answer(&question);
-                    self.answer_active_question(question.id, answer, cx);
+                    self.answer_active_question(qid, answer, cx);
                 }
             }
             WorkspaceShortcut::DenyPending => {
-                if let Some(question) = self
-                    .controller
-                    .open_session()
-                    .and_then(|open| open.pending_question)
-                {
+                if let Some((qid, answer)) = self.controller.open_session_arc().and_then(|open| {
+                    open.pending_question
+                        .as_ref()
+                        .map(|q| (q.id.clone(), pick_deny_answer(q)))
+                }) {
                     window.prevent_default();
                     cx.stop_propagation();
-                    let answer = pick_deny_answer(&question);
-                    self.answer_active_question(question.id, answer, cx);
+                    self.answer_active_question(qid, answer, cx);
                 }
             }
             WorkspaceShortcut::StopTurn => {
@@ -2654,10 +2783,10 @@ impl BeepWorkspace {
                 } else if self.new_session_mode {
                     self.controller.cancel_prewarm();
                     cx.notify();
-                } else if let Some(open) = self.controller.open_session() {
-                    if let Some(question) = open.pending_question {
-                        let answer = pick_deny_answer(&question);
-                        self.answer_active_question(question.id, answer, cx);
+                } else if let Some(open) = self.controller.open_session_arc() {
+                    if let Some(ref question) = open.pending_question {
+                        let answer = pick_deny_answer(question);
+                        self.answer_active_question(question.id.clone(), answer, cx);
                     } else {
                         self.controller.cancel_prewarm();
                         tracing::info!(
@@ -2731,22 +2860,25 @@ impl BeepWorkspace {
         let mut should_scroll_bottom = false;
         let mut catalog_changed = false;
         let mut home_needs_sync = false;
+        let mut banner_changed = false;
+        let mut diff_needs_sync = false;
 
         for event in events {
             match event {
                 AppEvent::MeshStatusChanged(banner) => {
                     home_needs_sync = true;
+                    banner_changed = true;
                     self.settings.local_node_status = format_local_node_status(banner);
                 }
                 AppEvent::MachinesChanged => {
                     home_needs_sync = true;
-                    let machines = self.controller.machines();
+                    let machines = self.controller.machines_arc();
                     self.settings.machines_count = machines.len();
                 }
                 AppEvent::ProjectsChanged => {
                     catalog_changed = true;
                     home_needs_sync = true;
-                    let projects = self.controller.projects();
+                    let projects = self.controller.projects_arc();
                     populate_default_collapsed_groups(
                         &projects,
                         &mut self.collapsed_groups,
@@ -2756,14 +2888,14 @@ impl BeepWorkspace {
                 AppEvent::SessionsChanged => {
                     catalog_changed = true;
                     home_needs_sync = true;
+                    diff_needs_sync = true;
                     self.sync_selection_from_controller(cx);
                 }
                 AppEvent::UsageChanged | AppEvent::NoticesChanged => {
                     home_needs_sync = true;
                 }
                 AppEvent::TerminalsChanged => {
-                    home_needs_sync = true;
-                    let terminals = self.controller.terminals();
+                    let terminals = self.controller.terminals_arc();
                     let valid = self
                         .selected_terminal_id
                         .as_deref()
@@ -2777,6 +2909,7 @@ impl BeepWorkspace {
                     session_id,
                 } => {
                     home_needs_sync = true;
+                    diff_needs_sync = true;
                     self.sync_selection_from_controller(cx);
                     if self.machine_id.as_deref() == Some(machine_id.as_str())
                         && self.session_id.as_deref() == Some(session_id.as_str())
@@ -2825,10 +2958,13 @@ impl BeepWorkspace {
                 AppEvent::Error(message) => {
                     self.last_error = Some(message.clone());
                 }
-                AppEvent::DiffUpdated { .. } => {}
+                AppEvent::DiffUpdated { .. } => {
+                    diff_needs_sync = true;
+                }
                 AppEvent::WorktreesUpdated => {
+                    diff_needs_sync = true;
                     if !self.new_session_mode
-                        && let Some(open) = self.controller.open_session()
+                        && let Some(open) = self.controller.open_session_arc()
                         && let Some(local_dir) = active_session_root(&open).filter(|p| p.exists())
                     {
                         self.terminal
@@ -2851,18 +2987,17 @@ impl BeepWorkspace {
             }
         }
 
+        if diff_needs_sync {
+            self.sync_diff_pane(cx);
+        }
+
         if home_needs_sync {
-            let snapshot = self.controller.snapshot();
-            let pairing_qr = self.pairing_qr.clone();
-            let pairing_ticket = self.pairing_ticket.clone();
-            self.home_view.update(cx, |hv, cx| {
-                hv.sync_snapshot(&snapshot, pairing_qr, pairing_ticket, cx);
-            });
+            self.sync_home_view(banner_changed, cx);
         }
 
         if catalog_changed && self.palette_modal.read(cx).is_open() {
-            let projects = self.controller.projects();
-            let sessions = self.controller.sessions();
+            let projects = (*self.controller.projects_arc()).to_vec();
+            let sessions = (*self.controller.sessions_arc()).to_vec();
             self.palette_modal.update(cx, |palette, cx| {
                 palette.set_catalog(projects, sessions, cx);
             });
@@ -2874,19 +3009,47 @@ impl BeepWorkspace {
         cx.notify();
     }
 
+    fn sync_home_view(&mut self, banner_changed: bool, cx: &mut Context<Self>) {
+        let rev = self.controller.snapshot_revision();
+        if !banner_changed && rev == self.synced_home_snapshot_rev {
+            return;
+        }
+        self.synced_home_snapshot_rev = rev;
+        let machines = self.controller.machines_arc();
+        let projects = self.controller.projects_arc();
+        let sessions = self.controller.sessions_arc();
+        let usage = self.controller.usage_arc();
+        let forge_notices = self.controller.forge_notices_arc();
+        let data = HomeViewData {
+            banner: self.controller.banner(),
+            machines: (*machines).to_vec(),
+            projects: (*projects).to_vec(),
+            sessions: (*sessions).to_vec(),
+            usage: (*usage).clone(),
+            forge_notices: (*forge_notices).to_vec(),
+            pairing_qr: self.pairing_qr.clone(),
+            pairing_ticket: self.pairing_ticket.clone(),
+        };
+        self.home_view.update(cx, |hv, cx| {
+            hv.sync_data(data, cx);
+        });
+    }
+
     fn sync_selection_from_controller(&mut self, cx: &mut Context<Self>) {
         if self.new_session_mode {
             return;
         }
 
-        if let Some(open) = self.controller.open_session() {
+        if let Some(open) = self.controller.open_session_arc() {
             let changed = self.machine_id.as_deref() != Some(open.row.machine_id.as_str())
                 || self.session_id.as_deref() != Some(open.row.id.as_str());
             let open_root = active_session_root(&open);
-            self.machine_id = Some(open.row.machine_id.clone());
-            self.session_id = Some(open.row.id.clone());
-            if open.row.project_id.is_some() {
-                self.project_id = open.row.project_id;
+            let machine_id = open.row.machine_id.clone();
+            let session_id = open.row.id.clone();
+            self.machine_id = Some(machine_id.clone());
+            self.session_id = Some(session_id.clone());
+            if let Some(ref pid) = open.row.project_id {
+                self.project_id = Some(pid.clone());
             }
             if changed {
                 self.worktree_menu_open = false;
@@ -2899,25 +3062,34 @@ impl BeepWorkspace {
                 self.composer.update(cx, |composer, cx| {
                     composer.set_target(
                         ComposerTarget::Existing {
-                            machine_id: open.row.machine_id,
-                            session_id: open.row.id,
+                            machine_id,
+                            session_id,
                         },
                         cx,
                     );
                 });
+                self.sync_diff_pane(cx);
             }
             return;
         }
 
         if self.session_id.is_none()
-            && let Some(first) = self.controller.sessions().into_iter().next()
+            && let Some((machine_id, session_id, project_id)) =
+                self.controller.sessions_arc().first().map(|first| {
+                    (
+                        first.machine_id.clone(),
+                        first.id.clone(),
+                        first.project_id.clone(),
+                    )
+                })
         {
-            self.machine_id = Some(first.machine_id.clone());
-            self.session_id = Some(first.id.clone());
+            self.machine_id = Some(machine_id.clone());
+            self.session_id = Some(session_id.clone());
             if self.project_id.is_none() {
-                self.project_id = first.project_id;
+                self.project_id = project_id;
             }
-            self.controller.select_session(first.machine_id, first.id);
+            self.controller.select_session(machine_id, session_id);
+            self.sync_diff_pane(cx);
         }
     }
 }
@@ -2926,33 +3098,48 @@ impl Render for BeepWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = BeepPalette::current(cx);
         let banner = self.controller.banner();
-        let machines = self.controller.machines();
-        let projects = self.controller.projects();
-        let sessions = self.controller.sessions();
-        let forge_notices = self.controller.forge_notices();
-        let terminals = self.controller.terminals();
-        let open_session = self.controller.open_session();
-        let open_diff = self.controller.open_diff();
+        let machines = self.controller.machines_arc();
+        let projects = self.controller.projects_arc();
+        let sessions = self.controller.sessions_arc();
+        let forge_notices = self.controller.forge_notices_arc();
+        let terminals = self.controller.terminals_arc();
+        let open_session = self.controller.open_session_arc();
+        let open_diff = self.controller.open_diff_arc();
+        let snapshot_rev = self.controller.snapshot_revision();
+        let session_rev = self.controller.session_revision();
 
-        let (draft_machine_id, draft_agent_owned, draft_model_id) =
-            self.composer.read(cx).new_session_defaults();
-        let draft_machine = machines
-            .iter()
-            .find(|m| m.id == draft_machine_id)
-            .or_else(|| machines.iter().find(|m| m.is_local))
-            .or_else(|| machines.first());
-        let draft_machine_name = draft_machine.map(|m| m.name.as_str());
-        let models_catalog = self.controller.models();
-        let draft_model_label = draft_model_id
-            .as_deref()
-            .and_then(|mid| {
-                models_catalog
+        let needs_draft_defaults = (self.screen == MainScreen::Session
+            && (self.new_session_mode || open_session.is_none()))
+            || (self.screen == MainScreen::Projects && self.projects_view_selection.is_some());
+        let (draft_machine, draft_machine_name, draft_agent_owned, draft_model_label) =
+            if needs_draft_defaults {
+                let (draft_machine_id, agent, draft_model_id) =
+                    self.composer.read(cx).new_session_defaults();
+                let machine = machines
                     .iter()
-                    .find(|m| m.agent == draft_agent_owned && m.model_id == mid)
-                    .map(|m| m.label.clone())
-            })
-            .or_else(|| draft_model_id.clone())
-            .unwrap_or_else(|| display_agent_name(&draft_agent_owned));
+                    .find(|m| m.id == draft_machine_id)
+                    .or_else(|| machines.iter().find(|m| m.is_local))
+                    .or_else(|| machines.first());
+                let models_catalog = self.controller.models_arc();
+                let model_label = draft_model_id
+                    .as_deref()
+                    .and_then(|mid| {
+                        models_catalog
+                            .iter()
+                            .find(|m| m.agent == agent && m.model_id == mid)
+                            .map(|m| m.label.clone())
+                    })
+                    .or(draft_model_id)
+                    .unwrap_or_else(|| display_agent_name(&agent));
+                (
+                    machine,
+                    machine.map(|m| m.name.as_str()),
+                    agent,
+                    model_label,
+                )
+            } else {
+                (None, None, String::new(), String::new())
+            };
 
         self.settings.active_section = self.settings_section;
         self.settings.machines_count = machines.len();
@@ -2964,7 +3151,49 @@ impl Render for BeepWorkspace {
                 .map(|p| p.name.as_str())
         });
 
-        let attention_count = compute_attention_count(&sessions, &forge_notices);
+        if snapshot_rev != self.cached_attention_rev {
+            self.cached_attention_count = compute_attention_count(&sessions, &forge_notices);
+            self.cached_attention_rev = snapshot_rev;
+        }
+        let attention_count = self.cached_attention_count;
+
+        let active_detail = if self.screen == MainScreen::Timeline {
+            open_session.as_deref()
+        } else {
+            (!self.new_session_mode)
+                .then_some(open_session.as_deref())
+                .flatten()
+        };
+        let dock_visible_on_screen = self.right_dock != RightDockMode::Closed
+            && (self.screen == MainScreen::Session
+                || (self.screen == MainScreen::Timeline
+                    && self.timeline_state.split != TimelineSplit::None
+                    && active_detail.is_some()));
+        if dock_visible_on_screen && active_detail.is_some() {
+            if session_rev != self.cached_artifacts_rev
+                || self.cached_artifacts_project_id != self.project_id
+            {
+                let base_cwd = self
+                    .project_id
+                    .as_deref()
+                    .and_then(|pid| projects.iter().find(|p| p.id == pid))
+                    .and_then(|p| p.local_path.as_deref())
+                    .filter(|p| p.exists());
+                self.cached_artifacts = extract_session_artifacts(active_detail, base_cwd);
+                self.cached_artifacts_rev = session_rev;
+                self.cached_artifacts_project_id = self.project_id.clone();
+            }
+            if (snapshot_rev, session_rev) != self.cached_subagents_revs {
+                self.cached_subagents_count = match active_detail {
+                    Some(detail) => sessions
+                        .iter()
+                        .filter(|row| row.parent_id.as_deref() == Some(detail.row.id.as_str()))
+                        .count(),
+                    None => 0,
+                };
+                self.cached_subagents_revs = (snapshot_rev, session_rev);
+            }
+        }
         let selected_project_for_sidebar = match self.screen {
             MainScreen::Projects => self.projects_view_selection.as_deref(),
             MainScreen::Session => self.project_id.as_deref(),
@@ -3107,11 +3336,11 @@ impl Render for BeepWorkspace {
                 })
             }
             MainScreen::Timeline => {
-                let usage = self.controller.usage();
+                let usage = self.controller.usage_arc();
                 let timeline_pane = render_timeline_view(TimelineViewProps {
                     sessions: &sessions,
                     projects: &projects,
-                    open_session: open_session.as_ref(),
+                    open_session: open_session.as_deref(),
                     usage: &usage,
                     attention_count,
                     filter: self.timeline_state.filter,
@@ -3186,11 +3415,11 @@ impl Render for BeepWorkspace {
                     },
                 });
 
-                match (self.timeline_state.split, open_session.as_ref()) {
+                match (self.timeline_state.split, open_session.as_deref()) {
                     (TimelineSplit::None, _) | (_, None) => timeline_pane,
                     (split_mode, Some(_)) => {
                         let split_chat = render_chat_pane(ChatPaneProps {
-                            detail: open_session.as_ref(),
+                            detail: open_session.as_deref(),
                             draft_project_name,
                             draft_machine_name,
                             draft_agent: Some(draft_agent_owned.as_str()),
@@ -3225,9 +3454,10 @@ impl Render for BeepWorkspace {
                             .child(split_chat);
 
                         if let Some(dock_el) = self.render_active_right_dock(
-                            open_session.as_ref(),
+                            active_detail,
+                            &projects,
                             &sessions,
-                            open_diff.as_ref(),
+                            open_diff.as_deref(),
                             dock_width,
                             &palette,
                             cx,
@@ -3280,7 +3510,7 @@ impl Render for BeepWorkspace {
                 }
             }
             MainScreen::Projects => {
-                let usage = self.controller.usage();
+                let usage = self.controller.usage_arc();
                 let scoped_project = self
                     .projects_view_selection
                     .as_deref()
@@ -3376,7 +3606,7 @@ impl Render for BeepWorkspace {
                     active_tab: self.project_tab,
                     sessions_limit: self.project_sessions_limit,
                     show_subagents: self.project_show_subagents,
-                    usage: Some(&usage),
+                    usage: Some(usage.as_ref()),
                     attention_count,
                     composer: project_composer_props,
                     palette: &palette,
@@ -3465,7 +3695,7 @@ impl Render for BeepWorkspace {
                 })
             }
             MainScreen::Session => render_chat_pane(ChatPaneProps {
-                detail: open_session.as_ref(),
+                detail: open_session.as_deref(),
                 draft_project_name,
                 draft_machine_name,
                 draft_agent: Some(draft_agent_owned.as_str()),
@@ -3641,7 +3871,7 @@ impl Render for BeepWorkspace {
                 (Some(m), Some(s)) if !self.new_session_mode => Some((m, s)),
                 _ => None,
             };
-            let active_diff_stats = match (open_session.as_ref(), open_diff.as_ref()) {
+            let active_diff_stats = match (open_session.as_deref(), open_diff.as_deref()) {
                 (Some(open), Some(diff)) if !self.new_session_mode => Some((
                     open.row.machine_id.as_str(),
                     open.row.id.as_str(),
@@ -3717,9 +3947,10 @@ impl Render for BeepWorkspace {
 
         if self.screen == MainScreen::Session
             && let Some(dock_el) = self.render_active_right_dock(
-                open_session.as_ref(),
+                active_detail,
+                &projects,
                 &sessions,
-                open_diff.as_ref(),
+                open_diff.as_deref(),
                 RIGHT_DOCK_WIDTH_PX,
                 &palette,
                 cx,
@@ -3768,12 +3999,12 @@ impl BeepWorkspace {
         let mut session_cwd = None;
         if let Some(row) = self
             .controller
-            .sessions()
-            .into_iter()
+            .sessions_arc()
+            .iter()
             .find(|s| s.machine_id == machine_id && s.id == session_id)
         {
-            self.project_id = row.project_id;
-            session_cwd = row.cwd;
+            self.project_id = row.project_id.clone();
+            session_cwd = row.cwd.clone();
         }
 
         self.custom_diff = None;
@@ -3782,8 +4013,8 @@ impl BeepWorkspace {
 
         let session_root = self
             .controller
-            .open_session()
-            .as_ref()
+            .open_session_arc()
+            .as_deref()
             .and_then(active_session_root)
             .or(session_cwd);
 
@@ -3810,6 +4041,7 @@ impl BeepWorkspace {
                 self.diff_scope,
             );
         }
+        self.sync_diff_pane(cx);
         self.composer.update(cx, |composer, cx| {
             composer.set_target(
                 ComposerTarget::Existing {
@@ -3844,9 +4076,9 @@ impl BeepWorkspace {
         if self.screen != MainScreen::Timeline {
             return;
         }
-        let sessions = self.controller.sessions();
-        let projects = self.controller.projects();
-        let open_session = self.controller.open_session();
+        let sessions = self.controller.sessions_arc();
+        let projects = self.controller.projects_arc();
+        let open_session = self.controller.open_session_arc();
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
@@ -3855,7 +4087,7 @@ impl BeepWorkspace {
         let layout = build_timeline_layout(TimelineLayoutInput {
             sessions: &sessions,
             projects: &projects,
-            open_session: open_session.as_ref(),
+            open_session: open_session.as_deref(),
             filter: self.timeline_state.filter,
             density: self.timeline_state.density,
             selected_turn_key: self.timeline_state.selected_turn_key.as_deref(),
@@ -3974,9 +4206,11 @@ impl BeepWorkspace {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_active_right_dock(
         &self,
-        open_session: Option<&SessionDetail>,
+        active_detail: Option<&SessionDetail>,
+        projects: &[ProjectSummary],
         sessions: &[SessionRow],
         open_diff: Option<&WorktreeDiff>,
         width_px: f32,
@@ -3990,99 +4224,36 @@ impl BeepWorkspace {
             return None;
         }
 
-        let active_detail = (!self.new_session_mode).then_some(open_session).flatten();
-        let shown_diff = self.custom_diff.as_ref().or(open_diff);
-        let base_cwd = self.active_session_cwd();
-        let artifacts = extract_session_artifacts(active_detail, base_cwd.as_deref());
-
-        let active_session_id = active_detail.map(|d| d.row.id.as_str());
-        let subagents: Vec<&SessionRow> = match active_session_id {
-            Some(parent_id) => sessions
-                .iter()
-                .filter(|row| row.parent_id.as_deref() == Some(parent_id))
-                .collect(),
-            None => Vec::new(),
+        let shown_diff = self.custom_diff.as_deref().or(open_diff);
+        let artifacts: &[SessionArtifactItem] = if active_detail.is_some() {
+            &self.cached_artifacts
+        } else {
+            &[]
         };
+        let subagents_count = if active_detail.is_some() {
+            self.cached_subagents_count
+        } else {
+            0
+        };
+        let changes_count = shown_diff.map(|d| d.files.len()).unwrap_or(0);
 
-        let changes_count = shown_diff
-            .map(|d| d.files.len())
-            .or_else(|| active_detail.map(|d| d.row.changed_files))
-            .unwrap_or(0);
-
-        let active_root = active_detail.and_then(active_session_root);
-        let active_wt = active_detail
-            .zip(active_root.as_deref())
-            .and_then(|(d, root)| find_active_worktree_summary(d, root));
-        let inferred_branch = active_detail
-            .and_then(|d| {
-                infer_worktree_branch(d.active_worktree.as_deref())
-                    .or_else(|| infer_worktree_branch(d.row.cwd.as_deref()))
-            })
-            .or_else(|| infer_worktree_branch(base_cwd.as_deref()));
-        let branch_label = active_wt
-            .and_then(|wt| wt.branch.as_deref())
-            .filter(|b| !b.is_empty())
-            .or_else(|| {
-                active_detail
-                    .and_then(|d| d.row.branch.as_deref())
-                    .filter(|b| !b.is_empty())
-            })
-            .or_else(|| {
-                shown_diff
-                    .and_then(|d| d.branch.as_deref())
-                    .filter(|b| !b.is_empty())
-            })
-            .or(inferred_branch.as_deref())
-            .or_else(|| {
-                active_wt
-                    .map(|wt| wt.head.as_str())
-                    .filter(|h| !h.is_empty())
-            });
+        let project_path = self
+            .project_id
+            .as_deref()
+            .and_then(|pid| projects.iter().find(|p| p.id == pid))
+            .and_then(|p| p.local_path.as_deref());
+        let branch_label = compute_active_branch_label(active_detail, shown_diff, project_path);
 
         let tab_bar = self.render_right_dock_tab_bar(
             changes_count,
             artifacts.len(),
-            subagents.len(),
-            branch_label,
+            subagents_count,
+            branch_label.as_deref(),
             palette,
             cx,
         );
 
-        let body = match self.right_dock {
-            RightDockMode::Closed => return None,
-            RightDockMode::Files => self.file_tree.clone().into_any_element(),
-            RightDockMode::Diff => {
-                let workspace_for_scope = cx.entity().downgrade();
-                let workspace_for_refresh = workspace_for_scope.clone();
-                render_diff_pane(DiffPaneProps {
-                    diff: shown_diff,
-                    scope: self.diff_scope,
-                    fallback_branch: branch_label,
-                    palette,
-                    on_select_scope: Rc::new(move |next_scope, _window, cx| {
-                        let _ = workspace_for_scope.update(cx, |this, cx| {
-                            this.set_diff_scope(next_scope, cx);
-                        });
-                    }),
-                    on_refresh: Rc::new(move |_window, cx| {
-                        let _ = workspace_for_refresh.update(cx, |this, cx| {
-                            this.trigger_diff_refresh(cx);
-                        });
-                    }),
-                })
-            }
-            RightDockMode::Artifacts => self.render_artifacts_dock_body(&artifacts, palette, cx),
-            RightDockMode::Subagents => {
-                self.render_subagents_dock_body(active_detail, sessions, &subagents, palette, cx)
-            }
-            RightDockMode::Devices => self.device_pane.clone().into_any_element(),
-            RightDockMode::Terminal => self.terminal.clone().into_any_element(),
-            RightDockMode::HtmlPreview => self.preview.clone().into_any_element(),
-            RightDockMode::PdfPreview => self.pdf_preview.clone().into_any_element(),
-            RightDockMode::Model3dPreview => self.model_3d_preview.clone().into_any_element(),
-            RightDockMode::SvgPreview => self.svg_preview.clone().into_any_element(),
-            RightDockMode::FilePreview => self.render_local_file_preview(palette, cx),
-        };
+        let body = self.render_right_dock_body(active_detail, sessions, artifacts, palette, cx)?;
 
         let mut dock = div()
             .relative()
@@ -4113,6 +4284,40 @@ impl BeepWorkspace {
         }
 
         Some(dock.into_any_element())
+    }
+
+    fn render_right_dock_body(
+        &self,
+        active_detail: Option<&SessionDetail>,
+        sessions: &[SessionRow],
+        artifacts: &[SessionArtifactItem],
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let body = match self.right_dock {
+            RightDockMode::Closed => return None,
+            RightDockMode::Files => self.file_tree.clone().into_any_element(),
+            RightDockMode::Diff => self.diff_pane.clone().into_any_element(),
+            RightDockMode::Artifacts => self.render_artifacts_dock_body(artifacts, palette, cx),
+            RightDockMode::Subagents => {
+                let subagents: Vec<&SessionRow> = match active_detail.map(|d| d.row.id.as_str()) {
+                    Some(parent_id) => sessions
+                        .iter()
+                        .filter(|row| row.parent_id.as_deref() == Some(parent_id))
+                        .collect(),
+                    None => Vec::new(),
+                };
+                self.render_subagents_dock_body(active_detail, sessions, &subagents, palette, cx)
+            }
+            RightDockMode::Devices => self.device_pane.clone().into_any_element(),
+            RightDockMode::Terminal => self.terminal.clone().into_any_element(),
+            RightDockMode::HtmlPreview => self.preview.clone().into_any_element(),
+            RightDockMode::PdfPreview => self.pdf_preview.clone().into_any_element(),
+            RightDockMode::Model3dPreview => self.model_3d_preview.clone().into_any_element(),
+            RightDockMode::SvgPreview => self.svg_preview.clone().into_any_element(),
+            RightDockMode::FilePreview => self.render_local_file_preview(palette, cx),
+        };
+        Some(body)
     }
 
     fn render_right_dock_tab_bar(
@@ -4207,12 +4412,13 @@ impl BeepWorkspace {
                     if this.worktree_menu_open
                         && this
                             .controller
-                            .open_session()
+                            .open_session_arc()
                             .is_none_or(|d| d.worktrees.is_empty())
                     {
-                        this.refresh_active_diff();
+                        this.refresh_active_diff(cx);
+                    } else {
+                        cx.notify();
                     }
-                    cx.notify();
                 }))
                 .child(
                     div()
@@ -4346,6 +4552,7 @@ impl BeepWorkspace {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.worktree_menu_open = false;
                 this.controller.select_worktree(None);
+                this.sync_diff_pane(cx);
                 cx.notify();
             }))
             .child(
@@ -4445,6 +4652,7 @@ impl BeepWorkspace {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.worktree_menu_open = false;
                     this.controller.select_worktree(Some(target_path.clone()));
+                    this.sync_diff_pane(cx);
                     cx.notify();
                 }))
                 .child(
@@ -5283,13 +5491,56 @@ fn read_bounded_utf8(path: &Path, max_bytes: usize) -> std::io::Result<(String, 
     Ok(decode_bounded_utf8(&buf, max_bytes))
 }
 
+fn compute_active_branch_label<'a>(
+    active_detail: Option<&'a SessionDetail>,
+    shown_diff: Option<&'a WorktreeDiff>,
+    fallback_cwd: Option<&Path>,
+) -> Option<Cow<'a, str>> {
+    let active_root = active_detail.and_then(active_session_root);
+    let active_wt = active_detail
+        .zip(active_root.as_deref())
+        .and_then(|(d, root)| find_active_worktree_summary(d, root));
+
+    if let Some(branch) = active_wt
+        .and_then(|wt| wt.branch.as_deref())
+        .filter(|b| !b.is_empty())
+    {
+        return Some(Cow::Borrowed(branch));
+    }
+    if let Some(branch) = active_detail
+        .and_then(|d| d.row.branch.as_deref())
+        .filter(|b| !b.is_empty())
+    {
+        return Some(Cow::Borrowed(branch));
+    }
+    if let Some(branch) = shown_diff
+        .and_then(|d| d.branch.as_deref())
+        .filter(|b| !b.is_empty())
+    {
+        return Some(Cow::Borrowed(branch));
+    }
+    if let Some(inferred) = active_detail
+        .and_then(|d| {
+            infer_worktree_branch(d.active_worktree.as_deref())
+                .or_else(|| infer_worktree_branch(d.row.cwd.as_deref()))
+        })
+        .or_else(|| infer_worktree_branch(fallback_cwd))
+    {
+        return Some(Cow::Owned(inferred));
+    }
+    active_wt
+        .map(|wt| wt.head.as_str())
+        .filter(|h| !h.is_empty())
+        .map(Cow::Borrowed)
+}
+
 fn project_cwd(controller: &ControllerHandle, project_id: Option<&str>) -> Option<PathBuf> {
     let pid = project_id?;
     controller
-        .projects()
-        .into_iter()
+        .projects_arc()
+        .iter()
         .find(|p| p.id == pid)
-        .and_then(|p| p.local_path)
+        .and_then(|p| p.local_path.clone())
 }
 
 fn populate_default_collapsed_groups(

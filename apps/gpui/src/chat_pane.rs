@@ -2,24 +2,31 @@
 //! transcript with full-width user prompt cards, collapsible thought/tool summaries,
 //! single-line todo dock, and bottom composer anchor.
 
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use beep_app::state::{TodoItem, TodoStatus, ToolStep};
 use beep_app::{ChatEntry, ChatEntryKind, RowStatus, SessionDetail, TranscriptLoad};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px, rgb,
+    StyleRefinement, Styled as _, Window, div, px, rgb,
 };
 
 use crate::approval_card::{ApprovalAnswerCallback, ApprovalCardData, render_approval_card};
 use crate::icons;
 use crate::markdown::{
     AssistantMarkdownSegment, MarkdownLinkCallback, PromptPart, beep_inline_code_style,
-    beep_markdown_style, preprocess_beep_markdown, split_assistant_markdown, split_prompt_parts,
+    beep_markdown_style, cached_assistant_segments, cached_preprocessed_markdown,
+    cached_prompt_parts,
 };
 use crate::openui_view::{OpenUiActionCallback, render_openui_doc};
 use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
@@ -31,13 +38,19 @@ pub const CHAT_HEADER_HEIGHT_PX: f32 = 44.0;
 pub const CHAT_COLUMN_MAX_WIDTH_PX: f32 = 720.0;
 
 /// Default tail window rendered for very large transcripts before expanding history.
-pub const MAX_INITIAL_VISIBLE_ENTRIES: usize = 120;
+pub const MAX_INITIAL_VISIBLE_ENTRIES: usize = 36;
 
 /// Width of the subtle context meter bar in the session header (`36px`).
 const CONTEXT_METER_WIDTH_PX: f32 = 36.0;
 
 /// Height of the subtle context meter bar in the session header (`3px`).
 const CONTEXT_METER_HEIGHT_PX: f32 = 3.0;
+
+/// Maximum cached sessions retained in the thread-local context meter MRU cache.
+const CONTEXT_METER_CACHE_CAPACITY: usize = 32;
+
+/// Maximum prepared transcript entries retained per thread-local render cache.
+const PREPARED_ENTRY_CACHE_CAPACITY: usize = 128;
 
 /// Callback invoked by chat pane header, banner, and dock buttons.
 pub type ChatAction = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -146,7 +159,11 @@ pub fn format_session_location(
 pub fn infer_worktree_branch(cwd: Option<&Path>) -> Option<String> {
     let path = cwd?;
     let raw = path.to_string_lossy();
-    let normalized = raw.replace('\\', "/");
+    let normalized: Cow<'_, str> = if raw.contains('\\') {
+        Cow::Owned(raw.replace('\\', "/"))
+    } else {
+        raw
+    };
     for marker in ["/.worktrees/", "/.claude/worktrees/"] {
         if let Some((_, after)) = normalized.split_once(marker) {
             let segment = after.split('/').next().unwrap_or("").trim();
@@ -266,8 +283,6 @@ fn render_header(
 ) -> AnyElement {
     let palette = *palette;
 
-    let inferred_branch = detail.and_then(|open| infer_worktree_branch(open.row.cwd.as_deref()));
-
     let (agent, title_label, location_label, status, changed_files, meter_ratio, token_label) =
         match detail {
             Some(open) => {
@@ -278,19 +293,20 @@ fn render_header(
                         .and_then(|p| p.file_name())
                         .and_then(|n| n.to_str())
                 });
-                let branch = open
-                    .row
-                    .branch
-                    .as_deref()
-                    .filter(|b| !b.is_empty())
-                    .or(inferred_branch.as_deref());
+                let explicit_branch = open.row.branch.as_deref().filter(|b| !b.is_empty());
+                let inferred_branch = if explicit_branch.is_none() {
+                    infer_worktree_branch(open.row.cwd.as_deref())
+                } else {
+                    None
+                };
+                let branch = explicit_branch.or(inferred_branch.as_deref());
                 let location =
                     format_session_location(project, branch, Some(&open.row.machine_name));
-                let (ratio, tok_text) = estimate_context_meter(&open.entries);
+                let (ratio, tok_text) = cached_context_meter(&open.row.id, &open.entries);
                 (
                     open.row.agent.as_str(),
-                    open.row.title.as_str(),
-                    location,
+                    SharedString::from(open.row.title.clone()),
+                    SharedString::from(location),
                     open.row.status,
                     open.row.changed_files,
                     ratio,
@@ -299,8 +315,12 @@ fn render_header(
             }
             None if new_session_mode => (
                 draft_agent.unwrap_or("claude"),
-                "New session",
-                format_session_location(draft_project_name, None, draft_machine_name),
+                SharedString::from("New session"),
+                SharedString::from(format_session_location(
+                    draft_project_name,
+                    None,
+                    draft_machine_name,
+                )),
                 RowStatus::Idle,
                 0,
                 0.08,
@@ -308,8 +328,12 @@ fn render_header(
             ),
             None => (
                 "claude",
-                "Beep",
-                format_session_location(draft_project_name, None, draft_machine_name),
+                SharedString::from("Beep"),
+                SharedString::from(format_session_location(
+                    draft_project_name,
+                    None,
+                    draft_machine_name,
+                )),
                 RowStatus::Idle,
                 0,
                 0.08,
@@ -340,7 +364,7 @@ fn render_header(
                         .text_size(px(13.0))
                         .line_height(px(16.0))
                         .text_color(palette.fg)
-                        .child(SharedString::from(title_label.to_owned())),
+                        .child(title_label),
                 )
                 .child(
                     div()
@@ -351,7 +375,7 @@ fn render_header(
                         .text_size(px(12.0))
                         .line_height(px(15.0))
                         .text_color(palette.muted)
-                        .child(SharedString::from(location_label)),
+                        .child(location_label),
                 ),
         );
 
@@ -388,9 +412,9 @@ fn render_header(
 
     if changed_files > 0 {
         let files_text = if changed_files == 1 {
-            "1 file".to_owned()
+            SharedString::from("1 file")
         } else {
-            format!("{changed_files} files")
+            SharedString::from(format!("{changed_files} files"))
         };
         let on_toggle_diff = Rc::clone(&handlers.on_toggle_diff);
         right = right.child(
@@ -403,7 +427,7 @@ fn render_header(
                 .text_color(palette.muted)
                 .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
                 .on_click(move |_, window, cx| on_toggle_diff(window, cx))
-                .child(SharedString::from(files_text)),
+                .child(files_text),
         );
     }
 
@@ -450,6 +474,71 @@ fn render_header(
         .child(left)
         .child(right)
         .into_any_element()
+}
+
+struct ContextMeterCacheSlot {
+    session_id: String,
+    entry_count: usize,
+    last_entry_id: String,
+    last_entry_markdown_len: usize,
+    value: (f32, Option<SharedString>),
+}
+
+thread_local! {
+    static CONTEXT_METER_CACHE: RefCell<Vec<ContextMeterCacheSlot>> =
+        RefCell::new(Vec::with_capacity(CONTEXT_METER_CACHE_CAPACITY));
+    #[cfg(test)]
+    static CONTEXT_METER_COMPUTE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn cached_context_meter(session_id: &str, entries: &[ChatEntry]) -> (f32, Option<SharedString>) {
+    let Some(last) = entries.last() else {
+        return (0.08, None);
+    };
+
+    let entry_count = entries.len();
+    let last_id = last.id.as_str();
+    let last_len = last.markdown.len();
+
+    if let Some(hit) = CONTEXT_METER_CACHE.with(|cache| {
+        let mut slots = cache.borrow_mut();
+        let idx = slots.iter().rposition(|slot| {
+            slot.entry_count == entry_count
+                && slot.last_entry_markdown_len == last_len
+                && slot.session_id == session_id
+                && slot.last_entry_id == last_id
+        })?;
+        let last_slot_idx = slots.len() - 1;
+        if idx == last_slot_idx {
+            Some(slots[idx].value.clone())
+        } else {
+            let slot = slots.remove(idx);
+            let value = slot.value.clone();
+            slots.push(slot);
+            Some(value)
+        }
+    }) {
+        return hit;
+    }
+
+    #[cfg(test)]
+    CONTEXT_METER_COMPUTE_COUNT.with(|c| c.set(c.get() + 1));
+
+    let computed = estimate_context_meter(entries);
+    CONTEXT_METER_CACHE.with(|cache| {
+        let mut slots = cache.borrow_mut();
+        if slots.len() >= CONTEXT_METER_CACHE_CAPACITY {
+            slots.remove(0);
+        }
+        slots.push(ContextMeterCacheSlot {
+            session_id: session_id.to_owned(),
+            entry_count,
+            last_entry_id: last_id.to_owned(),
+            last_entry_markdown_len: last_len,
+            value: computed.clone(),
+        });
+    });
+    computed
 }
 
 fn estimate_context_meter(entries: &[ChatEntry]) -> (f32, Option<SharedString>) {
@@ -538,11 +627,11 @@ fn render_transcript_area(
     let Some(open) = detail else {
         let heading = if new_session_mode {
             match draft_project_name {
-                Some(name) => format!("New session in {name}"),
-                None => "Start a new session".to_owned(),
+                Some(name) => SharedString::from(format!("New session in {name}")),
+                None => SharedString::from("Start a new session"),
             }
         } else {
-            "No session selected".to_owned()
+            SharedString::from("No session selected")
         };
         let subtitle = if new_session_mode {
             "Type a prompt below. Prewarming starts as soon as you begin typing."
@@ -566,7 +655,7 @@ fn render_transcript_area(
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(px(14.0))
                     .text_color(palette.fg)
-                    .child(SharedString::from(heading)),
+                    .child(heading),
             )
             .child(
                 div()
@@ -580,12 +669,13 @@ fn render_transcript_area(
 
     if open.entries.is_empty() && open.pending_question.is_none() {
         let (title, tone) = match &open.load {
-            TranscriptLoad::Loading => ("Loading transcript...".to_owned(), palette.muted),
-            TranscriptLoad::Failed(err) => {
-                (format!("Failed to load transcript: {err}"), palette.err)
-            }
+            TranscriptLoad::Loading => (SharedString::from("Loading transcript..."), palette.muted),
+            TranscriptLoad::Failed(err) => (
+                SharedString::from(format!("Failed to load transcript: {err}")),
+                palette.err,
+            ),
             TranscriptLoad::Idle | TranscriptLoad::Loaded => (
-                "No messages yet. Send a prompt below.".to_owned(),
+                SharedString::from("No messages yet. Send a prompt below."),
                 palette.muted,
             ),
         };
@@ -603,17 +693,12 @@ fn render_transcript_area(
                     .font_family(sans_font())
                     .text_size(px(13.0))
                     .text_color(tone)
-                    .child(SharedString::from(title)),
+                    .child(title),
             )
             .into_any_element();
     }
 
-    let total = open.entries.len();
-    let hidden_count = if show_all_entries || total <= MAX_INITIAL_VISIBLE_ENTRIES {
-        0
-    } else {
-        total - MAX_INITIAL_VISIBLE_ENTRIES
-    };
+    let hidden_count = hidden_transcript_entry_count(open.entries.len(), show_all_entries);
     let visible_entries = &open.entries[hidden_count..];
 
     let mut column = div()
@@ -650,12 +735,18 @@ fn render_transcript_area(
         );
     }
 
+    let md_styles = TranscriptMarkdownStyles {
+        markdown: beep_markdown_style(&palette),
+        inline_code: beep_inline_code_style(&palette),
+    };
+
     for entry in visible_entries {
         column = column.child(render_beep_transcript_entry(
             entry,
             &palette,
-            on_openui_action.clone(),
-            on_link_click.clone(),
+            &md_styles,
+            &on_openui_action,
+            &on_link_click,
         ));
     }
 
@@ -693,6 +784,434 @@ fn render_transcript_area(
         .into_any_element()
 }
 
+#[derive(Clone)]
+struct TranscriptMarkdownStyles {
+    markdown: TextViewStyle,
+    inline_code: StyleRefinement,
+}
+
+const fn hidden_transcript_entry_count(total: usize, show_all_entries: bool) -> usize {
+    if show_all_entries || total <= MAX_INITIAL_VISIBLE_ENTRIES {
+        0
+    } else {
+        total - MAX_INITIAL_VISIBLE_ENTRIES
+    }
+}
+
+fn hash_str_u64(value: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn hash_tool_steps_u64(steps: &[ToolStep]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    steps.len().hash(&mut hasher);
+    for step in steps {
+        step.id.hash(&mut hasher);
+        step.label.hash(&mut hasher);
+        step.detail.hash(&mut hasher);
+        step.running.hash(&mut hasher);
+        step.failed.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+struct SimpleLru<K, V> {
+    capacity: usize,
+    clock: u64,
+    map: HashMap<K, (V, u64)>,
+}
+
+impl<K, V> SimpleLru<K, V>
+where
+    K: Copy + Eq + Hash,
+{
+    fn with_capacity(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            capacity: cap,
+            clock: 0,
+            map: HashMap::with_capacity(cap),
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn get_if(&mut self, key: &K, matches: impl FnOnce(&V) -> bool) -> Option<&V> {
+        let tick = self.next_tick();
+        let slot = self.map.get_mut(key)?;
+        if !matches(&slot.0) {
+            return None;
+        }
+        slot.1 = tick;
+        Some(&slot.0)
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        let tick = self.next_tick();
+        if let Some(slot) = self.map.get_mut(&key) {
+            slot.0 = value;
+            slot.1 = tick;
+            return;
+        }
+        if self.map.len() >= self.capacity
+            && let Some(evict_key) = self
+                .map
+                .iter()
+                .min_by_key(|(_, (_, ts))| *ts)
+                .map(|(k, _)| *k)
+        {
+            self.map.remove(&evict_key);
+        }
+        self.map.insert(key, (value, tick));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PromptBadgeTone {
+    Warn,
+    Err,
+    Ok,
+    Muted,
+}
+
+impl PromptBadgeTone {
+    fn from_state(state_trimmed: &str) -> Self {
+        if state_trimmed.eq_ignore_ascii_case("asking") {
+            Self::Warn
+        } else if state_trimmed.eq_ignore_ascii_case("failed")
+            || state_trimmed.eq_ignore_ascii_case("error")
+        {
+            Self::Err
+        } else if state_trimmed.eq_ignore_ascii_case("running")
+            || state_trimmed.eq_ignore_ascii_case("working")
+        {
+            Self::Ok
+        } else {
+            Self::Muted
+        }
+    }
+
+    const fn resolve(self, palette: &BeepPalette) -> Hsla {
+        match self {
+            Self::Warn => palette.warn,
+            Self::Err => palette.err,
+            Self::Ok => palette.ok,
+            Self::Muted => palette.muted,
+        }
+    }
+}
+
+struct PreparedChildPrompt {
+    id: ElementId,
+    toggle_id: ElementId,
+    md_cache_id: SharedString,
+    md_id: ElementId,
+    default_open: bool,
+    display_name: SharedString,
+    state_badge: Option<(SharedString, PromptBadgeTone)>,
+    text: SharedString,
+}
+
+struct PreparedSessionPrompt {
+    id: ElementId,
+    toggle_id: ElementId,
+    md_cache_id: SharedString,
+    md_id: ElementId,
+    label: SharedString,
+    text: SharedString,
+}
+
+struct PreparedContextPrompt {
+    id: ElementId,
+    toggle_id: ElementId,
+    text: SharedString,
+}
+
+enum PreparedPromptItem {
+    User(SharedString),
+    Child(Arc<PreparedChildPrompt>),
+    Session(Arc<PreparedSessionPrompt>),
+    Context(Arc<PreparedContextPrompt>),
+}
+
+struct PreparedPromptSlot {
+    entry_id: String,
+    source: Arc<[PromptPart]>,
+    items: Arc<[PreparedPromptItem]>,
+}
+
+enum PreparedAssistantItem {
+    Markdown {
+        id: ElementId,
+        markdown: SharedString,
+    },
+    OpenUi(usize),
+}
+
+struct PreparedAssistantSlot {
+    entry_id: String,
+    source: Arc<[AssistantMarkdownSegment]>,
+    items: Arc<[PreparedAssistantItem]>,
+}
+
+struct PreparedToolLine {
+    label: SharedString,
+    detail: Option<SharedString>,
+    running: bool,
+    failed: bool,
+}
+
+struct PreparedToolSteps {
+    entry_id: String,
+    block_id: ElementId,
+    toggle_id: ElementId,
+    any_running: bool,
+    any_failed: bool,
+    summary: SharedString,
+    steps: Box<[PreparedToolLine]>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ToolStepsCacheKey {
+    entry_id_hash: u64,
+    step_count: usize,
+    steps_hash: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SharedTextCacheKey {
+    entry_id_hash: u64,
+    text_len: usize,
+    text_hash: u64,
+}
+
+thread_local! {
+    static PREPARED_PROMPT_CACHE: RefCell<SimpleLru<usize, PreparedPromptSlot>> =
+        RefCell::new(SimpleLru::with_capacity(PREPARED_ENTRY_CACHE_CAPACITY));
+    static PREPARED_ASSISTANT_CACHE: RefCell<SimpleLru<usize, PreparedAssistantSlot>> =
+        RefCell::new(SimpleLru::with_capacity(PREPARED_ENTRY_CACHE_CAPACITY));
+    static PREPARED_TOOLS_CACHE: RefCell<SimpleLru<ToolStepsCacheKey, Arc<PreparedToolSteps>>> =
+        RefCell::new(SimpleLru::with_capacity(PREPARED_ENTRY_CACHE_CAPACITY));
+    static ENTRY_SHARED_TEXT_CACHE: RefCell<SimpleLru<SharedTextCacheKey, SharedString>> =
+        RefCell::new(SimpleLru::with_capacity(64));
+}
+
+fn cached_entry_shared_text(entry_id: &str, text: &str) -> SharedString {
+    let key = SharedTextCacheKey {
+        entry_id_hash: hash_str_u64(entry_id),
+        text_len: text.len(),
+        text_hash: hash_str_u64(text),
+    };
+    if let Some(hit) =
+        ENTRY_SHARED_TEXT_CACHE.with(|cache| cache.borrow_mut().get_if(&key, |_| true).cloned())
+    {
+        return hit;
+    }
+    let shared = SharedString::from(text.to_owned());
+    ENTRY_SHARED_TEXT_CACHE.with(|cache| cache.borrow_mut().insert(key, shared.clone()));
+    shared
+}
+
+fn prepared_prompt_items(
+    entry_id: &str,
+    cached_parts: &Arc<[PromptPart]>,
+) -> Arc<[PreparedPromptItem]> {
+    let ptr_key = Arc::as_ptr(cached_parts) as *const () as usize;
+    if let Some(hit) = PREPARED_PROMPT_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .get_if(&ptr_key, |slot| {
+                Arc::ptr_eq(&slot.source, cached_parts) && slot.entry_id == entry_id
+            })
+            .map(|slot| Arc::clone(&slot.items))
+    }) {
+        return hit;
+    }
+
+    let visible = visible_prompt_parts_slice(cached_parts);
+    let mut items = Vec::with_capacity(visible.len());
+    for (idx, part) in visible.into_iter().enumerate() {
+        let item = match part {
+            PromptPart::User(text) => PreparedPromptItem::User(SharedString::from(text.clone())),
+            PromptPart::Child {
+                id,
+                name,
+                state,
+                text,
+            } => {
+                let base = format!("prompt-child-{entry_id}-{idx}");
+                let toggle = SharedString::from(format!("{base}-toggle"));
+                let md_cache_id = SharedString::from(format!("{base}-md"));
+                let state_trimmed = state.trim();
+                let default_open = state_trimmed.eq_ignore_ascii_case("asking");
+                let display_name = if !name.trim().is_empty() {
+                    SharedString::from(name.trim().to_owned())
+                } else if !id.trim().is_empty() {
+                    SharedString::from(id.trim().to_owned())
+                } else {
+                    SharedString::from("Subagent")
+                };
+                let state_badge = (!state_trimmed.is_empty()).then(|| {
+                    (
+                        SharedString::from(state_trimmed.to_owned()),
+                        PromptBadgeTone::from_state(state_trimmed),
+                    )
+                });
+                PreparedPromptItem::Child(Arc::new(PreparedChildPrompt {
+                    id: ElementId::Name(SharedString::from(base)),
+                    toggle_id: ElementId::Name(toggle),
+                    md_id: ElementId::Name(md_cache_id.clone()),
+                    md_cache_id,
+                    default_open,
+                    display_name,
+                    state_badge,
+                    text: SharedString::from(text.clone()),
+                }))
+            }
+            PromptPart::Session { id, name, text } => {
+                let base = format!("prompt-session-{entry_id}-{idx}");
+                let toggle = SharedString::from(format!("{base}-toggle"));
+                let md_cache_id = SharedString::from(format!("{base}-md"));
+                let source_name = if !name.trim().is_empty() {
+                    name.trim()
+                } else if !id.trim().is_empty() {
+                    id.trim()
+                } else {
+                    "another session"
+                };
+                PreparedPromptItem::Session(Arc::new(PreparedSessionPrompt {
+                    id: ElementId::Name(SharedString::from(base)),
+                    toggle_id: ElementId::Name(toggle),
+                    md_id: ElementId::Name(md_cache_id.clone()),
+                    md_cache_id,
+                    label: SharedString::from(format!("From {source_name}")),
+                    text: SharedString::from(text.clone()),
+                }))
+            }
+            PromptPart::Context(text) => {
+                let base = format!("prompt-ctx-{entry_id}-{idx}");
+                let toggle = SharedString::from(format!("{base}-toggle"));
+                PreparedPromptItem::Context(Arc::new(PreparedContextPrompt {
+                    id: ElementId::Name(SharedString::from(base)),
+                    toggle_id: ElementId::Name(toggle),
+                    text: SharedString::from(text.clone()),
+                }))
+            }
+        };
+        items.push(item);
+    }
+
+    let items: Arc<[PreparedPromptItem]> = items.into();
+    PREPARED_PROMPT_CACHE.with(|cache| {
+        cache.borrow_mut().insert(
+            ptr_key,
+            PreparedPromptSlot {
+                entry_id: entry_id.to_owned(),
+                source: Arc::clone(cached_parts),
+                items: Arc::clone(&items),
+            },
+        );
+    });
+    items
+}
+
+fn prepared_assistant_items(
+    entry_id: &str,
+    segments: &Arc<[AssistantMarkdownSegment]>,
+) -> Arc<[PreparedAssistantItem]> {
+    let ptr_key = Arc::as_ptr(segments) as *const () as usize;
+    if let Some(hit) = PREPARED_ASSISTANT_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .get_if(&ptr_key, |slot| {
+                Arc::ptr_eq(&slot.source, segments) && slot.entry_id == entry_id
+            })
+            .map(|slot| Arc::clone(&slot.items))
+    }) {
+        return hit;
+    }
+
+    let items: Arc<[PreparedAssistantItem]> = segments
+        .iter()
+        .enumerate()
+        .map(|(seg_idx, segment)| match segment {
+            AssistantMarkdownSegment::Markdown(processed) => PreparedAssistantItem::Markdown {
+                id: ElementId::Name(SharedString::from(format!("chat-md-{entry_id}-{seg_idx}"))),
+                markdown: SharedString::from(processed.clone()),
+            },
+            AssistantMarkdownSegment::OpenUi(_) => PreparedAssistantItem::OpenUi(seg_idx),
+        })
+        .collect::<Vec<_>>()
+        .into();
+
+    PREPARED_ASSISTANT_CACHE.with(|cache| {
+        cache.borrow_mut().insert(
+            ptr_key,
+            PreparedAssistantSlot {
+                entry_id: entry_id.to_owned(),
+                source: Arc::clone(segments),
+                items: Arc::clone(&items),
+            },
+        );
+    });
+    items
+}
+
+fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSteps> {
+    let key = ToolStepsCacheKey {
+        entry_id_hash: hash_str_u64(entry_id),
+        step_count: tools.len(),
+        steps_hash: hash_tool_steps_u64(tools),
+    };
+    if let Some(hit) = PREPARED_TOOLS_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .get_if(&key, |slot| slot.entry_id == entry_id)
+            .cloned()
+    }) {
+        return hit;
+    }
+
+    let base = format!("turn-tools-{entry_id}");
+    let toggle = SharedString::from(format!("{base}-toggle"));
+    let any_running = tools.iter().any(|step| step.running);
+    let any_failed = tools.iter().any(|step| step.failed);
+    let summary = SharedString::from(format_thought_tool_summary(tools));
+    let lines: Box<[PreparedToolLine]> = tools
+        .iter()
+        .map(|step| PreparedToolLine {
+            label: SharedString::from(step.label.clone()),
+            detail: step
+                .detail
+                .as_deref()
+                .filter(|d| !d.is_empty())
+                .map(|d| SharedString::from(d.to_owned())),
+            running: step.running,
+            failed: step.failed,
+        })
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+
+    let prepared = Arc::new(PreparedToolSteps {
+        entry_id: entry_id.to_owned(),
+        block_id: ElementId::Name(SharedString::from(base)),
+        toggle_id: ElementId::Name(toggle),
+        any_running,
+        any_failed,
+        summary,
+        steps: lines,
+    });
+    PREPARED_TOOLS_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, Arc::clone(&prepared));
+    });
+    prepared
+}
+
 /// Renders one transcript entry with original Beep styling:
 /// - Full-width left-aligned elevated dark card (`#17181b`, border `#25262b`, `rounded(6)`, `13.5px` / `21px`) for user prompts
 /// - Collapsible hairline rows for `<beep-child>` and `<from-session>` protocol parts
@@ -700,14 +1219,20 @@ fn render_transcript_area(
 fn render_beep_transcript_entry(
     entry: &ChatEntry,
     palette: &BeepPalette,
-    on_openui_action: Option<OpenUiActionCallback>,
-    on_link_click: Option<MarkdownLinkCallback>,
+    md_styles: &TranscriptMarkdownStyles,
+    on_openui_action: &Option<OpenUiActionCallback>,
+    on_link_click: &Option<MarkdownLinkCallback>,
 ) -> AnyElement {
     match &entry.kind {
-        ChatEntryKind::User => render_beep_user_card(entry, palette, on_link_click),
-        ChatEntryKind::Assistant { tools, .. } => {
-            render_beep_assistant_turn(entry, tools, palette, on_openui_action, on_link_click)
-        }
+        ChatEntryKind::User => render_beep_user_card(entry, palette, md_styles, on_link_click),
+        ChatEntryKind::Assistant { tools, .. } => render_beep_assistant_turn(
+            entry,
+            tools,
+            palette,
+            md_styles,
+            on_openui_action,
+            on_link_click,
+        ),
         ChatEntryKind::SystemNote => render_beep_system_note(entry, palette),
         ChatEntryKind::Error => render_beep_error_card(entry, palette),
     }
@@ -716,71 +1241,64 @@ fn render_beep_transcript_entry(
 /// Filters parsed [`PromptPart`] items for display: omits `<system-reminder>` / `<beep-context>`
 /// whenever the entry contains any user, child, or cross-session content (matching original Beep),
 /// while preserving standalone context entries behind a dim collapsible fold.
-fn visible_prompt_parts(parts: Vec<PromptPart>) -> Vec<PromptPart> {
+fn visible_prompt_parts_slice(parts: &[PromptPart]) -> Vec<&PromptPart> {
     let has_non_context = parts
         .iter()
         .any(|part| !matches!(part, PromptPart::Context(_)));
     if has_non_context {
         parts
-            .into_iter()
+            .iter()
             .filter(|part| !matches!(part, PromptPart::Context(_)))
             .collect()
     } else {
-        parts
+        parts.iter().collect()
     }
+}
+
+#[cfg(test)]
+fn visible_prompt_parts(parts: Vec<PromptPart>) -> Vec<PromptPart> {
+    visible_prompt_parts_slice(&parts)
+        .into_iter()
+        .cloned()
+        .collect()
 }
 
 fn render_beep_user_card(
     entry: &ChatEntry,
     palette: &BeepPalette,
-    on_link_click: Option<MarkdownLinkCallback>,
+    md_styles: &TranscriptMarkdownStyles,
+    on_link_click: &Option<MarkdownLinkCallback>,
 ) -> AnyElement {
-    let parts = visible_prompt_parts(split_prompt_parts(&entry.markdown));
+    let cached_parts = cached_prompt_parts(&entry.id, &entry.markdown);
+    let parts = prepared_prompt_items(&entry.id, &cached_parts);
     if parts.is_empty() {
         let fallback = entry.markdown.trim();
         if fallback.is_empty() {
             return div().into_any_element();
         }
-        return render_user_prompt_bubble(fallback, palette);
+        return render_user_prompt_bubble(cached_entry_shared_text(&entry.id, fallback), palette);
     }
 
     let mut elements = Vec::with_capacity(parts.len());
-    for (idx, part) in parts.into_iter().enumerate() {
+    for part in parts.iter() {
         let el = match part {
-            PromptPart::User(text) => render_user_prompt_bubble(&text, palette),
-            PromptPart::Child {
-                id,
-                name,
-                state,
-                text,
-            } => PromptChildRow {
-                id: ElementId::Name(SharedString::from(format!(
-                    "prompt-child-{}-{idx}",
-                    entry.id
-                ))),
-                child_id: id,
-                name,
-                state,
-                text,
+            PreparedPromptItem::User(text) => render_user_prompt_bubble(text.clone(), palette),
+            PreparedPromptItem::Child(prepared) => PromptChildRow {
+                prepared: Arc::clone(prepared),
                 palette: *palette,
+                md_styles: md_styles.clone(),
                 on_link_click: on_link_click.clone(),
             }
             .into_any_element(),
-            PromptPart::Session { id, name, text } => PromptSessionRow {
-                id: ElementId::Name(SharedString::from(format!(
-                    "prompt-session-{}-{idx}",
-                    entry.id
-                ))),
-                session_id: id,
-                name,
-                text,
+            PreparedPromptItem::Session(prepared) => PromptSessionRow {
+                prepared: Arc::clone(prepared),
                 palette: *palette,
+                md_styles: md_styles.clone(),
                 on_link_click: on_link_click.clone(),
             }
             .into_any_element(),
-            PromptPart::Context(text) => PromptContextRow {
-                id: ElementId::Name(SharedString::from(format!("prompt-ctx-{}-{idx}", entry.id))),
-                text,
+            PreparedPromptItem::Context(prepared) => PromptContextRow {
+                prepared: Arc::clone(prepared),
                 palette: *palette,
             }
             .into_any_element(),
@@ -801,7 +1319,7 @@ fn render_beep_user_card(
     }
 }
 
-fn render_user_prompt_bubble(text: &str, palette: &BeepPalette) -> AnyElement {
+fn render_user_prompt_bubble(text: SharedString, palette: &BeepPalette) -> AnyElement {
     let card_bg = if palette.dark {
         Hsla::from(rgb(0x17181B))
     } else {
@@ -826,57 +1344,31 @@ fn render_user_prompt_bubble(text: &str, palette: &BeepPalette) -> AnyElement {
         .text_size(px(13.5))
         .line_height(px(21.0))
         .text_color(palette.fg)
-        .child(SharedString::from(text.to_owned()))
+        .child(text)
         .into_any_element()
 }
 
 /// Compact collapsible hairline row (`▸ <name> · <state>`) for `<beep-child>` replies.
 #[derive(IntoElement)]
 struct PromptChildRow {
-    id: ElementId,
-    child_id: String,
-    name: String,
-    state: String,
-    text: String,
+    prepared: Arc<PreparedChildPrompt>,
     palette: BeepPalette,
+    md_styles: TranscriptMarkdownStyles,
     on_link_click: Option<MarkdownLinkCallback>,
 }
 
 impl RenderOnce for PromptChildRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = self.palette;
-        let state_trimmed = self.state.trim();
-        let default_open = state_trimmed.eq_ignore_ascii_case("asking");
-        let open_state = window.use_keyed_state(self.id.clone(), cx, |_, _| default_open);
+        let prepared = self.prepared;
+        let default_open = prepared.default_open;
+        let open_state = window.use_keyed_state(prepared.id.clone(), cx, |_, _| default_open);
         let is_open = *open_state.read(cx);
 
-        let display_name = if !self.name.trim().is_empty() {
-            self.name.trim().to_owned()
-        } else if !self.child_id.trim().is_empty() {
-            self.child_id.trim().to_owned()
-        } else {
-            "Subagent".to_owned()
-        };
-
-        let badge_color = if state_trimmed.eq_ignore_ascii_case("asking") {
-            palette.warn
-        } else if state_trimmed.eq_ignore_ascii_case("failed")
-            || state_trimmed.eq_ignore_ascii_case("error")
-        {
-            palette.err
-        } else if state_trimmed.eq_ignore_ascii_case("running")
-            || state_trimmed.eq_ignore_ascii_case("working")
-        {
-            palette.ok
-        } else {
-            palette.muted
-        };
-
-        let toggle_id = ElementId::Name(SharedString::from(format!("{}-toggle", self.id)));
         let toggle_state = open_state.clone();
 
         let mut header = div()
-            .id(toggle_id)
+            .id(prepared.toggle_id.clone())
             .w_full()
             .h(px(26.0))
             .px(px(10.0))
@@ -900,10 +1392,10 @@ impl RenderOnce for PromptChildRow {
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(12.0))
                     .text_color(palette.muted)
-                    .child(SharedString::from(display_name)),
+                    .child(prepared.display_name.clone()),
             );
 
-        if !state_trimmed.is_empty() {
+        if let Some((badge_text, tone)) = &prepared.state_badge {
             header = header
                 .child(
                     div()
@@ -922,8 +1414,8 @@ impl RenderOnce for PromptChildRow {
                         .bg(palette.bg_elevated)
                         .font_family(mono_font())
                         .text_size(px(11.0))
-                        .text_color(badge_color)
-                        .child(SharedString::from(state_trimmed.to_owned())),
+                        .text_color(tone.resolve(&palette))
+                        .child(badge_text.clone()),
                 );
         }
 
@@ -944,13 +1436,13 @@ impl RenderOnce for PromptChildRow {
             .flex_col()
             .child(header);
 
-        if is_open && !self.text.is_empty() {
-            let body_id = ElementId::Name(SharedString::from(format!("{}-md", self.id)));
-            let processed = preprocess_beep_markdown(&self.text);
-            let mut body_view = TextView::markdown(body_id, processed)
+        if is_open && !prepared.text.is_empty() {
+            let processed =
+                cached_preprocessed_markdown(prepared.md_cache_id.as_ref(), prepared.text.as_ref());
+            let mut body_view = TextView::markdown(prepared.md_id.clone(), processed)
                 .selectable(true)
-                .style(beep_markdown_style(&palette))
-                .inline_code_style(beep_inline_code_style(&palette))
+                .style(self.md_styles.markdown)
+                .inline_code_style(self.md_styles.inline_code)
                 .w_full()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
@@ -982,34 +1474,23 @@ impl RenderOnce for PromptChildRow {
 /// Compact collapsible hairline row (`▸ From <name>`) for `<from-session>` messages.
 #[derive(IntoElement)]
 struct PromptSessionRow {
-    id: ElementId,
-    session_id: String,
-    name: String,
-    text: String,
+    prepared: Arc<PreparedSessionPrompt>,
     palette: BeepPalette,
+    md_styles: TranscriptMarkdownStyles,
     on_link_click: Option<MarkdownLinkCallback>,
 }
 
 impl RenderOnce for PromptSessionRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = self.palette;
-        let open_state = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
+        let prepared = self.prepared;
+        let open_state = window.use_keyed_state(prepared.id.clone(), cx, |_, _| false);
         let is_open = *open_state.read(cx);
 
-        let source_name = if !self.name.trim().is_empty() {
-            self.name.trim()
-        } else if !self.session_id.trim().is_empty() {
-            self.session_id.trim()
-        } else {
-            "another session"
-        };
-        let label = format!("From {source_name}");
-
-        let toggle_id = ElementId::Name(SharedString::from(format!("{}-toggle", self.id)));
         let toggle_state = open_state.clone();
 
         let header = div()
-            .id(toggle_id)
+            .id(prepared.toggle_id.clone())
             .w_full()
             .h(px(26.0))
             .px(px(10.0))
@@ -1033,7 +1514,7 @@ impl RenderOnce for PromptSessionRow {
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(12.0))
                     .text_color(palette.muted)
-                    .child(SharedString::from(label)),
+                    .child(prepared.label.clone()),
             );
 
         let surface_bg = if palette.dark {
@@ -1053,13 +1534,13 @@ impl RenderOnce for PromptSessionRow {
             .flex_col()
             .child(header);
 
-        if is_open && !self.text.is_empty() {
-            let body_id = ElementId::Name(SharedString::from(format!("{}-md", self.id)));
-            let processed = preprocess_beep_markdown(&self.text);
-            let mut body_view = TextView::markdown(body_id, processed)
+        if is_open && !prepared.text.is_empty() {
+            let processed =
+                cached_preprocessed_markdown(prepared.md_cache_id.as_ref(), prepared.text.as_ref());
+            let mut body_view = TextView::markdown(prepared.md_id.clone(), processed)
                 .selectable(true)
-                .style(beep_markdown_style(&palette))
-                .inline_code_style(beep_inline_code_style(&palette))
+                .style(self.md_styles.markdown)
+                .inline_code_style(self.md_styles.inline_code)
                 .w_full()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
@@ -1091,22 +1572,21 @@ impl RenderOnce for PromptSessionRow {
 /// Tiny dim collapsible fold (`▸ Context`) shown only when an entry carries standalone context.
 #[derive(IntoElement)]
 struct PromptContextRow {
-    id: ElementId,
-    text: String,
+    prepared: Arc<PreparedContextPrompt>,
     palette: BeepPalette,
 }
 
 impl RenderOnce for PromptContextRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = self.palette;
-        let open_state = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
+        let prepared = self.prepared;
+        let open_state = window.use_keyed_state(prepared.id.clone(), cx, |_, _| false);
         let is_open = *open_state.read(cx);
 
-        let toggle_id = ElementId::Name(SharedString::from(format!("{}-toggle", self.id)));
         let toggle_state = open_state.clone();
 
         let header = div()
-            .id(toggle_id)
+            .id(prepared.toggle_id.clone())
             .h(px(20.0))
             .cursor_pointer()
             .flex()
@@ -1130,7 +1610,7 @@ impl RenderOnce for PromptContextRow {
 
         let mut container = div().w_full().flex().flex_col().gap(px(4.0)).child(header);
 
-        if is_open && !self.text.is_empty() {
+        if is_open && !prepared.text.is_empty() {
             container = container.child(
                 div()
                     .w_full()
@@ -1144,7 +1624,7 @@ impl RenderOnce for PromptContextRow {
                     .text_size(px(11.5))
                     .line_height(px(17.0))
                     .text_color(palette.muted)
-                    .child(SharedString::from(self.text)),
+                    .child(prepared.text.clone()),
             );
         }
 
@@ -1156,38 +1636,32 @@ fn render_beep_assistant_turn(
     entry: &ChatEntry,
     tools: &[ToolStep],
     palette: &BeepPalette,
-    on_openui_action: Option<OpenUiActionCallback>,
-    on_link_click: Option<MarkdownLinkCallback>,
+    md_styles: &TranscriptMarkdownStyles,
+    on_openui_action: &Option<OpenUiActionCallback>,
+    on_link_click: &Option<MarkdownLinkCallback>,
 ) -> AnyElement {
     let mut root = div().w_full().flex().flex_col().gap(px(6.0));
 
     if !tools.is_empty() {
         root = root.child(SessionToolStepsBlock {
-            id: ElementId::Name(SharedString::from(format!("turn-tools-{}", entry.id))),
-            steps: tools.to_vec(),
+            prepared: prepared_tool_steps(&entry.id, tools),
             palette: *palette,
         });
     }
 
-    let segments = split_assistant_markdown(&entry.markdown);
+    let segments = cached_assistant_segments(&entry.id, &entry.markdown);
     if !segments.is_empty() {
-        let openui_cb: OpenUiActionCallback = on_openui_action.unwrap_or_else(|| {
-            Rc::new(|_: crate::openui_view::OpenUiAction, _: &mut Window, _: &mut App| {})
-        });
+        let prepared_items = prepared_assistant_items(&entry.id, &segments);
         let prose_color = palette.fg.opacity(0.92);
+        let mut fallback_openui_cb: Option<OpenUiActionCallback> = None;
 
-        for (seg_idx, segment) in segments.into_iter().enumerate() {
-            match segment {
-                AssistantMarkdownSegment::Markdown(md_text) => {
-                    let md_id = ElementId::Name(SharedString::from(format!(
-                        "chat-md-{}-{seg_idx}",
-                        entry.id
-                    )));
-                    let processed = preprocess_beep_markdown(&md_text);
-                    let mut view = TextView::markdown(md_id, processed)
+        for item in prepared_items.iter() {
+            match item {
+                PreparedAssistantItem::Markdown { id, markdown } => {
+                    let mut view = TextView::markdown(id.clone(), markdown.clone())
                         .selectable(true)
-                        .style(beep_markdown_style(palette))
-                        .inline_code_style(beep_inline_code_style(palette))
+                        .style(md_styles.markdown.clone())
+                        .inline_code_style(md_styles.inline_code.clone())
                         .w_full()
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
@@ -1202,8 +1676,20 @@ fn render_beep_assistant_turn(
                     }
                     root = root.child(view);
                 }
-                AssistantMarkdownSegment::OpenUi(doc) => {
-                    root = root.child(render_openui_doc(&doc, palette, Rc::clone(&openui_cb)));
+                PreparedAssistantItem::OpenUi(seg_idx) => {
+                    if let Some(AssistantMarkdownSegment::OpenUi(doc)) = segments.get(*seg_idx) {
+                        let cb = match on_openui_action {
+                            Some(existing) => Rc::clone(existing),
+                            None => Rc::clone(fallback_openui_cb.get_or_insert_with(|| {
+                                Rc::new(
+                                    |_: crate::openui_view::OpenUiAction,
+                                     _: &mut Window,
+                                     _: &mut App| {},
+                                )
+                            })),
+                        };
+                        root = root.child(render_openui_doc(doc, palette, cb));
+                    }
                 }
             }
         }
@@ -1216,40 +1702,36 @@ fn render_beep_assistant_turn(
 /// with hairline left border and subtle muted monospace command lines.
 #[derive(IntoElement)]
 struct SessionToolStepsBlock {
-    id: ElementId,
-    steps: Vec<ToolStep>,
+    prepared: Arc<PreparedToolSteps>,
     palette: BeepPalette,
 }
 
 impl RenderOnce for SessionToolStepsBlock {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = self.palette;
-        let any_running = self.steps.iter().any(|step| step.running);
-        let any_failed = self.steps.iter().any(|step| step.failed);
-        let default_open = any_running || any_failed;
+        let prepared = self.prepared;
+        let default_open = prepared.any_running || prepared.any_failed;
 
-        let open_state = window.use_keyed_state(self.id.clone(), cx, |_, _| default_open);
+        let open_state = window.use_keyed_state(prepared.block_id.clone(), cx, |_, _| default_open);
         let is_open = *open_state.read(cx);
 
-        let summary = format_thought_tool_summary(&self.steps);
         let resting_muted = if palette.dark {
             Hsla::from(rgb(0x7B808A))
         } else {
             palette.muted
         };
-        let summary_color = if any_failed {
+        let summary_color = if prepared.any_failed {
             palette.err
-        } else if any_running {
+        } else if prepared.any_running {
             palette.ok
         } else {
             resting_muted
         };
 
-        let toggle_id = ElementId::Name(SharedString::from(format!("{}-toggle", self.id)));
         let toggle_state = open_state.clone();
 
         let header = div()
-            .id(toggle_id)
+            .id(prepared.toggle_id.clone())
             .w_full()
             .h(px(20.0))
             .cursor_pointer()
@@ -1272,7 +1754,7 @@ impl RenderOnce for SessionToolStepsBlock {
                     .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(12.0))
-                    .child(SharedString::from(summary)),
+                    .child(prepared.summary.clone()),
             );
 
         let mut container = div().w_full().flex().flex_col().gap(px(3.0)).child(header);
@@ -1289,7 +1771,7 @@ impl RenderOnce for SessionToolStepsBlock {
                 .flex_col()
                 .gap(px(2.0));
 
-            for step in &self.steps {
+            for step in &prepared.steps {
                 list = list.child(render_beep_tool_command_line(step, &palette));
             }
             container = container.child(list);
@@ -1299,7 +1781,7 @@ impl RenderOnce for SessionToolStepsBlock {
     }
 }
 
-fn render_beep_tool_command_line(step: &ToolStep, palette: &BeepPalette) -> AnyElement {
+fn render_beep_tool_command_line(step: &PreparedToolLine, palette: &BeepPalette) -> AnyElement {
     let label_color = if step.failed {
         palette.err
     } else if step.running {
@@ -1320,17 +1802,17 @@ fn render_beep_tool_command_line(step: &ToolStep, palette: &BeepPalette) -> AnyE
             div()
                 .flex_shrink_0()
                 .text_color(label_color)
-                .child(SharedString::from(step.label.clone())),
+                .child(step.label.clone()),
         );
 
-    if let Some(detail) = step.detail.as_deref().filter(|d| !d.is_empty()) {
+    if let Some(detail) = &step.detail {
         line = line.child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(palette.dim)
-                .child(SharedString::from(detail.to_owned())),
+                .child(detail.clone()),
         );
     }
 
@@ -1344,7 +1826,7 @@ fn render_beep_system_note(entry: &ChatEntry, palette: &BeepPalette) -> AnyEleme
         .font_family(sans_font())
         .text_size(px(12.0))
         .text_color(palette.muted)
-        .child(SharedString::from(entry.markdown.clone()))
+        .child(cached_entry_shared_text(&entry.id, &entry.markdown))
         .into_any_element()
 }
 
@@ -1377,7 +1859,7 @@ fn render_beep_error_card(entry: &ChatEntry, palette: &BeepPalette) -> AnyElemen
                 .text_size(px(13.0))
                 .line_height(px(19.0))
                 .text_color(palette.err)
-                .child(SharedString::from(entry.markdown.clone())),
+                .child(cached_entry_shared_text(&entry.id, &entry.markdown)),
         )
         .into_any_element()
 }
@@ -1497,13 +1979,14 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        CHAT_COLUMN_MAX_WIDTH_PX, CHAT_HEADER_HEIGHT_PX, TodoDockSummary, format_session_location,
-        format_thought_tool_summary, infer_worktree_branch, todo_dock_summary,
-        visible_prompt_parts,
+        CHAT_COLUMN_MAX_WIDTH_PX, CHAT_HEADER_HEIGHT_PX, CONTEXT_METER_COMPUTE_COUNT,
+        MAX_INITIAL_VISIBLE_ENTRIES, TodoDockSummary, cached_context_meter, estimate_context_meter,
+        format_session_location, format_thought_tool_summary, hidden_transcript_entry_count,
+        infer_worktree_branch, todo_dock_summary, visible_prompt_parts,
     };
     use crate::markdown::{PromptPart, split_prompt_parts};
-    use beep_app::RowStatus;
     use beep_app::state::{TodoItem, TodoStatus, ToolStep};
+    use beep_app::{ChatEntry, ChatEntryKind, RowStatus};
 
     #[test]
     fn hides_todo_dock_when_empty_or_all_completed_and_idle() {
@@ -1620,6 +2103,90 @@ mod tests {
         assert_eq!(
             visible_prompt_parts(split_prompt_parts(standalone_ctx)),
             vec![PromptPart::Context("Workspace tools".to_owned())]
+        );
+    }
+
+    #[test]
+    fn caps_initial_visible_transcript_window_at_36_entries() {
+        assert_eq!(MAX_INITIAL_VISIBLE_ENTRIES, 36);
+        assert_eq!(hidden_transcript_entry_count(0, false), 0);
+        assert_eq!(hidden_transcript_entry_count(36, false), 0);
+        assert_eq!(hidden_transcript_entry_count(37, false), 1);
+        assert_eq!(hidden_transcript_entry_count(120, false), 84);
+        assert_eq!(hidden_transcript_entry_count(120, true), 0);
+    }
+
+    #[test]
+    fn caches_context_meter_and_invalidates_on_session_count_last_id_or_len() {
+        fn entry(id: &str, len: usize) -> ChatEntry {
+            ChatEntry {
+                id: id.to_owned(),
+                kind: ChatEntryKind::User,
+                markdown: "x".repeat(len),
+                timestamp_label: None,
+            }
+        }
+
+        assert_eq!(cached_context_meter("s-empty", &[]), (0.08, None));
+
+        let mut entries = vec![entry("e-1", 4_000), entry("e-2", 8_000)];
+        let start_computes = CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get);
+
+        let first = cached_context_meter("sess-alpha", &entries);
+        assert_eq!(first, estimate_context_meter(&entries));
+        let after_first = CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get);
+        assert_eq!(after_first, start_computes + 1);
+
+        // Repeated frame with identical (session_id, len, last_id, last_markdown_len) hits cache.
+        let hit = cached_context_meter("sess-alpha", &entries);
+        assert_eq!(hit, first);
+        assert_eq!(
+            CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get),
+            after_first
+        );
+
+        // Streaming growth on last entry markdown length invalidates and recomputes accurately.
+        entries[1].markdown.push_str(&"x".repeat(4_000));
+        let after_stream = cached_context_meter("sess-alpha", &entries);
+        assert_eq!(after_stream, estimate_context_meter(&entries));
+        assert_ne!(after_stream, first);
+        assert_eq!(
+            CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get),
+            after_first + 1
+        );
+
+        // Appending a new entry invalidates by entries.len() and last_entry_id.
+        entries.push(entry("e-3", 12_000));
+        let after_append = cached_context_meter("sess-alpha", &entries);
+        assert_eq!(after_append, estimate_context_meter(&entries));
+        assert_eq!(
+            CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get),
+            after_first + 2
+        );
+
+        // Changing last_entry_id with same entry count and length invalidates.
+        entries[2].id = "e-3-replaced".to_owned();
+        let after_id_swap = cached_context_meter("sess-alpha", &entries);
+        assert_eq!(after_id_swap, estimate_context_meter(&entries));
+        assert_eq!(
+            CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get),
+            after_first + 3
+        );
+
+        // Switching session_id invalidates while retaining previous session in MRU cache.
+        let other_sess = cached_context_meter("sess-beta", &entries);
+        assert_eq!(other_sess, estimate_context_meter(&entries));
+        assert_eq!(
+            CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get),
+            after_first + 4
+        );
+
+        // Returning to sess-alpha is an O(1) cache hit with zero extra computation.
+        let alpha_again = cached_context_meter("sess-alpha", &entries);
+        assert_eq!(alpha_again, after_id_swap);
+        assert_eq!(
+            CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get),
+            after_first + 4
         );
     }
 }

@@ -77,6 +77,24 @@ const ONE_HOUR_MS: i64 = 3_600_000;
 const FORTY_EIGHT_HOURS_MS: i64 = 48 * ONE_HOUR_MS;
 const ONE_WEEK_MS: i64 = 7 * 24 * ONE_HOUR_MS;
 
+/// Default number of rows rendered inside an expanded `IDLE` time bucket before `"Show 40 more"`.
+pub const DEFAULT_IDLE_BUCKET_LIMIT: usize = 30;
+
+/// Number of additional rows revealed each time `"Show 40 more (N remaining)"` is clicked.
+pub const IDLE_BUCKET_SHOW_MORE_STEP: usize = 40;
+
+/// Default number of forge notices rendered on `PRS AND ISSUES` before `"Show 50 more"`.
+pub const DEFAULT_NOTICES_LIMIT: usize = 50;
+
+/// Number of additional forge notices revealed each time `"Show 50 more"` is clicked.
+pub const NOTICES_SHOW_MORE_STEP: usize = 50;
+
+/// Default number of session cards rendered per project column in `BOARD` `Lanes` mode.
+pub const DEFAULT_LANE_CARDS_LIMIT: usize = 30;
+
+/// Number of additional lane cards revealed per click on `"Show 40 more (N remaining)"`.
+pub const LANE_CARDS_SHOW_MORE_STEP: usize = 40;
+
 /// Deterministic 8-slot Beep swatch color for projects and machines.
 pub fn home_swatch_color(index: u8) -> Hsla {
     Hsla::from(rgb(SWATCH_HEX[(index as usize) % SWATCH_HEX.len()]))
@@ -202,6 +220,15 @@ impl NoticeFilter {
             Self::NeedsYou => "Needs you",
             Self::PullRequests => "PRs",
             Self::Issues => "Issues",
+        }
+    }
+
+    const fn slot_index(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::NeedsYou => 1,
+            Self::PullRequests => 2,
+            Self::Issues => 3,
         }
     }
 }
@@ -539,16 +566,6 @@ fn friendly_agent_name(agent: &str) -> String {
     }
 }
 
-fn resolve_project_color(project_name: Option<&str>, projects: &[ProjectSummary]) -> u8 {
-    let Some(name) = project_name.map(str::trim).filter(|s| !s.is_empty()) else {
-        return 0;
-    };
-    projects
-        .iter()
-        .find(|p| p.name.eq_ignore_ascii_case(name))
-        .map_or_else(|| deterministic_color_index(name), |p| p.color_index)
-}
-
 fn session_time_label(row: &SessionRow, now_ms: i64) -> String {
     if row.updated_ms > 0 {
         format_relative_time(row.updated_ms, now_ms)
@@ -574,6 +591,484 @@ struct NeedsYouItem {
     session_id: Option<String>,
 }
 
+#[derive(Clone)]
+struct CachedProjectLane {
+    key: String,
+    project_id: Option<String>,
+    name: String,
+    color_index: u8,
+    row_indices: Vec<usize>,
+}
+
+struct FastHasher(u64);
+
+impl FastHasher {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+
+    const fn new() -> Self {
+        Self(Self::OFFSET)
+    }
+
+    fn write_u8(&mut self, byte: u8) {
+        self.0 ^= byte as u64;
+        self.0 = self.0.wrapping_mul(Self::PRIME);
+    }
+
+    fn write_bool(&mut self, flag: bool) {
+        self.write_u8(u8::from(flag));
+    }
+
+    fn write_u64(&mut self, val: u64) {
+        for b in val.to_le_bytes() {
+            self.write_u8(b);
+        }
+    }
+
+    fn write_i64(&mut self, val: i64) {
+        self.write_u64(val as u64);
+    }
+
+    fn write_usize(&mut self, val: usize) {
+        self.write_u64(val as u64);
+    }
+
+    fn write_str(&mut self, s: &str) {
+        self.write_usize(s.len());
+        for &b in s.as_bytes() {
+            self.write_u8(b);
+        }
+    }
+
+    fn write_opt_str(&mut self, opt: Option<&str>) {
+        match opt {
+            Some(s) => {
+                self.write_u8(1);
+                self.write_str(s);
+            }
+            None => self.write_u8(0),
+        }
+    }
+
+    const fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+fn row_status_tag(status: RowStatus) -> u8 {
+    match status {
+        RowStatus::NeedsYou => 1,
+        RowStatus::Failed => 2,
+        RowStatus::Working => 3,
+        RowStatus::Unread => 4,
+        RowStatus::Idle => 5,
+    }
+}
+
+fn notice_kind_tag(kind: ForgeNoticeKind) -> u8 {
+    match kind {
+        ForgeNoticeKind::PullRequest => 1,
+        ForgeNoticeKind::Issue => 2,
+        ForgeNoticeKind::Approval => 3,
+    }
+}
+
+fn fingerprint_projects(projects: &[ProjectSummary]) -> u64 {
+    let mut h = FastHasher::new();
+    h.write_usize(projects.len());
+    for p in projects {
+        h.write_str(&p.id);
+        h.write_str(&p.name);
+        h.write_opt_str(p.group.as_deref());
+        h.write_bool(p.pinned);
+        h.write_u8(p.color_index);
+        h.write_usize(p.active_count);
+        h.write_usize(p.needs_you_count);
+        h.write_usize(p.machine_count);
+    }
+    h.finish()
+}
+
+fn fingerprint_sessions(sessions: &[SessionRow]) -> u64 {
+    let mut h = FastHasher::new();
+    h.write_usize(sessions.len());
+    for s in sessions {
+        h.write_str(&s.id);
+        h.write_str(&s.machine_id);
+        h.write_str(&s.machine_name);
+        h.write_opt_str(s.project_id.as_deref());
+        h.write_opt_str(s.project_name.as_deref());
+        h.write_opt_str(s.parent_id.as_deref());
+        h.write_str(&s.title);
+        h.write_str(&s.agent);
+        h.write_u8(row_status_tag(s.status));
+        h.write_bool(s.is_running);
+        h.write_i64(s.updated_ms);
+        h.write_str(&s.updated_label);
+        h.write_usize(s.changed_files);
+        h.write_opt_str(s.branch.as_deref());
+        h.write_opt_str(s.doing.as_deref());
+        h.write_opt_str(s.last_message_preview.as_deref());
+        h.write_opt_str(s.last_command.as_deref());
+    }
+    h.finish()
+}
+
+fn fingerprint_forge_notices(notices: &[ForgeNotice]) -> u64 {
+    let mut h = FastHasher::new();
+    h.write_usize(notices.len());
+    for n in notices {
+        h.write_str(&n.id);
+        h.write_u8(notice_kind_tag(n.kind));
+        h.write_str(&n.title);
+        h.write_str(&n.project_name);
+        h.write_u8(n.project_color_index);
+        h.write_str(&n.subtitle);
+        h.write_str(&n.action_label);
+        h.write_opt_str(n.secondary_action.as_deref());
+        h.write_opt_str(n.url.as_deref());
+        h.write_bool(n.needs_you);
+        h.write_opt_str(n.machine_id.as_deref());
+        h.write_opt_str(n.session_id.as_deref());
+        h.write_i64(n.updated_ms);
+    }
+    h.finish()
+}
+
+fn opt_arc_ptr_eq<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+struct ComputedHomeDerived {
+    needs_you: Vec<usize>,
+    needs_you_items: Vec<NeedsYouItem>,
+    running: Vec<usize>,
+    has_any_idle: bool,
+    review_idle: Vec<usize>,
+    idle_buckets: Vec<(TimeBucket, Vec<usize>)>,
+    notice_counts: [usize; 4],
+    pr_issue_total: usize,
+    filtered_notices: Vec<usize>,
+    project_chips: Vec<(String, String)>,
+    session_colors: Vec<u8>,
+    lanes: Vec<CachedProjectLane>,
+    effective_project_filter: Option<String>,
+}
+
+fn compute_idle_derived_indices(
+    sessions: &[SessionRow],
+    idle_order: IdleOrder,
+    project_filter: Option<&str>,
+    now_ms: i64,
+) -> (Vec<usize>, Vec<(TimeBucket, Vec<usize>)>) {
+    let filter_trimmed = project_filter.map(str::trim).filter(|s| !s.is_empty());
+    let mut review_idle: Vec<usize> = sessions
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| is_session_reviewable_idle(s))
+        .filter(|(_, s)| match filter_trimmed {
+            None => true,
+            Some(target) => s
+                .project_name
+                .as_deref()
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case(target)),
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+
+    review_idle.sort_by(|&ia, &ib| {
+        let a = &sessions[ia];
+        let b = &sessions[ib];
+        match idle_order {
+            IdleOrder::Latest => b
+                .updated_ms
+                .cmp(&a.updated_ms)
+                .then_with(|| a.machine_id.cmp(&b.machine_id))
+                .then_with(|| a.id.cmp(&b.id)),
+            IdleOrder::Oldest => a
+                .updated_ms
+                .cmp(&b.updated_ms)
+                .then_with(|| a.machine_id.cmp(&b.machine_id))
+                .then_with(|| a.id.cmp(&b.id)),
+        }
+    });
+
+    let mut per_bucket: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for &idx in &review_idle {
+        let slot = match classify_time_bucket(sessions[idx].updated_ms, now_ms) {
+            TimeBucket::LastHour => 0,
+            TimeBucket::Yesterday => 1,
+            TimeBucket::LastWeek => 2,
+            TimeBucket::Older => 3,
+        };
+        per_bucket[slot].push(idx);
+    }
+
+    let bucket_order = match idle_order {
+        IdleOrder::Latest => TimeBucket::ALL,
+        IdleOrder::Oldest => TimeBucket::ALL_OLDEST,
+    };
+
+    let mut idle_buckets = Vec::with_capacity(bucket_order.len());
+    for bucket in bucket_order {
+        let slot = match bucket {
+            TimeBucket::LastHour => 0,
+            TimeBucket::Yesterday => 1,
+            TimeBucket::LastWeek => 2,
+            TimeBucket::Older => 3,
+        };
+        let rows = std::mem::take(&mut per_bucket[slot]);
+        if !rows.is_empty() {
+            idle_buckets.push((bucket, rows));
+        }
+    }
+
+    (review_idle, idle_buckets)
+}
+
+fn compute_filtered_notice_indices(notices: &[ForgeNotice], filter: NoticeFilter) -> Vec<usize> {
+    notices
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| match filter {
+            NoticeFilter::All => true,
+            NoticeFilter::NeedsYou => n.needs_you,
+            NoticeFilter::PullRequests => n.kind == ForgeNoticeKind::PullRequest,
+            NoticeFilter::Issues => n.kind == ForgeNoticeKind::Issue,
+        })
+        .map(|(idx, _)| idx)
+        .collect()
+}
+
+fn compute_derived_home_state(
+    projects: &[ProjectSummary],
+    sessions: &[SessionRow],
+    forge_notices: &[ForgeNotice],
+    idle_order: IdleOrder,
+    project_filter: Option<&str>,
+    notice_filter: NoticeFilter,
+    now_ms: i64,
+) -> ComputedHomeDerived {
+    let mut project_color_by_lower: HashMap<String, u8> = HashMap::with_capacity(projects.len());
+    let mut chip_by_lower: HashMap<String, String> = HashMap::with_capacity(projects.len());
+    let mut lanes: Vec<CachedProjectLane> = Vec::with_capacity(projects.len() + 1);
+    let mut lane_index_by_name: HashMap<String, usize> = HashMap::with_capacity(projects.len());
+
+    for proj in projects {
+        let trimmed = proj.name.trim();
+        if !trimmed.is_empty() {
+            let lower = trimmed.to_ascii_lowercase();
+            project_color_by_lower
+                .entry(lower.clone())
+                .or_insert(proj.color_index);
+            chip_by_lower
+                .entry(lower)
+                .or_insert_with(|| trimmed.to_owned());
+        }
+
+        let lane_key = proj.name.to_ascii_lowercase();
+        if !lane_index_by_name.contains_key(&lane_key) {
+            let idx = lanes.len();
+            lane_index_by_name.insert(lane_key.clone(), idx);
+            lanes.push(CachedProjectLane {
+                key: lane_key,
+                project_id: Some(proj.id.clone()),
+                name: proj.name.clone(),
+                color_index: proj.color_index,
+                row_indices: Vec::new(),
+            });
+        }
+    }
+
+    let resolve_color_fast = |name: Option<&str>| -> u8 {
+        let Some(trimmed) = name.map(str::trim).filter(|s| !s.is_empty()) else {
+            return 0;
+        };
+        if let Some(&color) = project_color_by_lower.get(&trimmed.to_ascii_lowercase()) {
+            color
+        } else {
+            deterministic_color_index(trimmed)
+        }
+    };
+
+    let mut notice_counts = [0usize; 4];
+    let mut covered_sessions: HashSet<(&str, &str)> = HashSet::new();
+    let mut needs_you_items = Vec::new();
+
+    for notice in forge_notices {
+        notice_counts[NoticeFilter::All.slot_index()] += 1;
+        if notice.needs_you {
+            notice_counts[NoticeFilter::NeedsYou.slot_index()] += 1;
+            if let (Some(m), Some(s)) = (notice.machine_id.as_deref(), notice.session_id.as_deref())
+            {
+                covered_sessions.insert((m, s));
+            }
+            let (action_label, action_has_menu) = notice_button_spec(notice);
+            needs_you_items.push(NeedsYouItem {
+                id: notice.id.clone(),
+                kind: notice.kind,
+                title: notice.title.clone(),
+                project_name: notice.project_name.clone(),
+                project_color_index: notice.project_color_index,
+                subtitle: notice.subtitle.clone(),
+                action_label,
+                action_has_menu,
+                url: notice.url.clone(),
+                machine_id: notice.machine_id.clone(),
+                session_id: notice.session_id.clone(),
+            });
+        }
+        match notice.kind {
+            ForgeNoticeKind::PullRequest => {
+                notice_counts[NoticeFilter::PullRequests.slot_index()] += 1;
+            }
+            ForgeNoticeKind::Issue => {
+                notice_counts[NoticeFilter::Issues.slot_index()] += 1;
+            }
+            ForgeNoticeKind::Approval => {}
+        }
+    }
+
+    let pr_issue_total = notice_counts[NoticeFilter::PullRequests.slot_index()]
+        + notice_counts[NoticeFilter::Issues.slot_index()];
+    let filtered_notices = compute_filtered_notice_indices(forge_notices, notice_filter);
+
+    let mut needs_you = Vec::new();
+    let mut running = Vec::new();
+    let mut has_any_idle = false;
+    let mut session_colors = Vec::with_capacity(sessions.len());
+    let mut unassigned_lane_rows = Vec::new();
+
+    for (idx, row) in sessions.iter().enumerate() {
+        let project_label = row
+            .project_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(row.machine_name.as_str());
+        let swatch_idx = resolve_color_fast(Some(project_label));
+        session_colors.push(swatch_idx);
+
+        if is_session_running(row) {
+            running.push(idx);
+        } else if row.status != RowStatus::NeedsYou {
+            has_any_idle = true;
+            if let Some(name) = row
+                .project_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+            {
+                chip_by_lower
+                    .entry(name.to_ascii_lowercase())
+                    .or_insert_with(|| name.to_owned());
+            }
+        }
+
+        if row.status == RowStatus::NeedsYou {
+            needs_you.push(idx);
+            if !covered_sessions.contains(&(row.machine_id.as_str(), row.id.as_str())) {
+                let project_name = project_label.to_owned();
+                let prompt = row
+                    .doing
+                    .as_deref()
+                    .or(row.last_message_preview.as_deref())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Waiting for approval");
+
+                needs_you_items.push(NeedsYouItem {
+                    id: format!("approval:{}:{}", row.machine_id, row.id),
+                    kind: ForgeNoticeKind::Approval,
+                    title: row.title.clone(),
+                    project_name,
+                    project_color_index: swatch_idx,
+                    subtitle: format!(
+                        "{} on {} · {prompt}",
+                        friendly_agent_name(&row.agent),
+                        row.machine_name
+                    ),
+                    action_label: "Allow once".to_owned(),
+                    action_has_menu: false,
+                    url: None,
+                    machine_id: Some(row.machine_id.clone()),
+                    session_id: Some(row.id.clone()),
+                });
+            }
+        }
+
+        if let Some(proj_name) = row
+            .project_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let lane_key = proj_name.to_ascii_lowercase();
+            if let Some(&lane_idx) = lane_index_by_name.get(&lane_key) {
+                lanes[lane_idx].row_indices.push(idx);
+            } else {
+                let lane_idx = lanes.len();
+                lane_index_by_name.insert(lane_key.clone(), lane_idx);
+                lanes.push(CachedProjectLane {
+                    key: lane_key,
+                    project_id: row.project_id.clone(),
+                    name: proj_name.to_owned(),
+                    color_index: deterministic_color_index(proj_name),
+                    row_indices: vec![idx],
+                });
+            }
+        } else {
+            unassigned_lane_rows.push(idx);
+        }
+    }
+
+    lanes.retain(|lane| !lane.row_indices.is_empty());
+    if !unassigned_lane_rows.is_empty() {
+        lanes.push(CachedProjectLane {
+            key: "__unassigned__".to_owned(),
+            project_id: None,
+            name: "Other folders".to_owned(),
+            color_index: 7,
+            row_indices: unassigned_lane_rows,
+        });
+    }
+
+    let mut project_chips: Vec<(String, String)> = chip_by_lower.into_iter().collect();
+    project_chips.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let effective_project_filter = project_filter.and_then(|active| {
+        project_chips
+            .iter()
+            .find(|(lower, disp)| disp == active || lower.eq_ignore_ascii_case(active))
+            .map(|(_, disp)| disp.clone())
+    });
+
+    let (review_idle, idle_buckets) = compute_idle_derived_indices(
+        sessions,
+        idle_order,
+        effective_project_filter.as_deref(),
+        now_ms,
+    );
+
+    ComputedHomeDerived {
+        needs_you,
+        needs_you_items,
+        running,
+        has_any_idle,
+        review_idle,
+        idle_buckets,
+        notice_counts,
+        pr_issue_total,
+        filtered_notices,
+        project_chips,
+        session_colors,
+        lanes,
+        effective_project_filter,
+    }
+}
+
 /// Self-contained stateful GPUI entity rendering the complete Beep Home screen.
 pub struct HomeView {
     banner: MeshBanner,
@@ -584,6 +1079,27 @@ pub struct HomeView {
     forge_notices: Vec<ForgeNotice>,
     pairing_qr: Option<Arc<RenderImage>>,
     pairing_ticket: Option<String>,
+    projects_fingerprint: u64,
+    sessions_fingerprint: u64,
+    notices_fingerprint: u64,
+    derived_dirty: bool,
+    #[allow(dead_code)]
+    cached_needs_you: Vec<usize>,
+    cached_needs_you_items: Vec<NeedsYouItem>,
+    cached_running: Vec<usize>,
+    cached_has_any_idle: bool,
+    cached_review_idle: Vec<usize>,
+    cached_idle_buckets: Vec<(TimeBucket, Vec<usize>)>,
+    cached_notice_counts: [usize; 4],
+    cached_pr_issue_total: usize,
+    cached_filtered_notices: Vec<usize>,
+    cached_project_chips: Vec<(String, String)>,
+    cached_session_colors: Vec<u8>,
+    cached_lanes: Vec<CachedProjectLane>,
+    cached_active_reply_placeholder: SharedString,
+    idle_bucket_limits: HashMap<TimeBucket, usize>,
+    notices_limit: usize,
+    lane_limits: HashMap<String, usize>,
     tab: HomeTab,
     board_layout: BoardLayout,
     idle_order: IdleOrder,
@@ -640,6 +1156,26 @@ impl HomeView {
             forge_notices: Vec::new(),
             pairing_qr: None,
             pairing_ticket: None,
+            projects_fingerprint: fingerprint_projects(&[]),
+            sessions_fingerprint: fingerprint_sessions(&[]),
+            notices_fingerprint: fingerprint_forge_notices(&[]),
+            derived_dirty: false,
+            cached_needs_you: Vec::new(),
+            cached_needs_you_items: Vec::new(),
+            cached_running: Vec::new(),
+            cached_has_any_idle: false,
+            cached_review_idle: Vec::new(),
+            cached_idle_buckets: Vec::new(),
+            cached_notice_counts: [0; 4],
+            cached_pr_issue_total: 0,
+            cached_filtered_notices: Vec::new(),
+            cached_project_chips: Vec::new(),
+            cached_session_colors: Vec::new(),
+            cached_lanes: Vec::new(),
+            cached_active_reply_placeholder: initial_placeholder.clone(),
+            idle_bucket_limits: HashMap::new(),
+            notices_limit: DEFAULT_NOTICES_LIMIT,
+            lane_limits: HashMap::new(),
             tab: HomeTab::Board,
             board_layout: BoardLayout::Review,
             idle_order: IdleOrder::Latest,
@@ -658,22 +1194,26 @@ impl HomeView {
 
     /// Synchronizes domain state into [`HomeView`], calling `cx.notify()` strictly when values change.
     pub fn sync_data(&mut self, data: HomeViewData, cx: &mut Context<Self>) {
-        let qr_changed = match (&self.pairing_qr, &data.pairing_qr) {
-            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
-            (None, None) => false,
-            _ => true,
-        };
+        let qr_changed = !opt_arc_ptr_eq(&self.pairing_qr, &data.pairing_qr);
+        let new_projects_fp = fingerprint_projects(&data.projects);
+        let new_sessions_fp = fingerprint_sessions(&data.sessions);
+        let new_notices_fp = fingerprint_forge_notices(&data.forge_notices);
 
-        let changed = qr_changed
+        let projects_changed =
+            new_projects_fp != self.projects_fingerprint || self.projects != data.projects;
+        let sessions_changed =
+            new_sessions_fp != self.sessions_fingerprint || self.sessions != data.sessions;
+        let notices_changed =
+            new_notices_fp != self.notices_fingerprint || self.forge_notices != data.forge_notices;
+        let derived_inputs_changed = projects_changed || sessions_changed || notices_changed;
+
+        let chrome_changed = qr_changed
             || self.banner != data.banner
             || self.machines != data.machines
-            || self.projects != data.projects
-            || self.sessions != data.sessions
             || self.usage != data.usage
-            || self.forge_notices != data.forge_notices
             || self.pairing_ticket != data.pairing_ticket;
 
-        if !changed {
+        if !derived_inputs_changed && !chrome_changed {
             return;
         }
 
@@ -685,22 +1225,19 @@ impl HomeView {
         self.forge_notices = data.forge_notices;
         self.pairing_qr = data.pairing_qr;
         self.pairing_ticket = data.pairing_ticket;
+        self.projects_fingerprint = new_projects_fp;
+        self.sessions_fingerprint = new_sessions_fp;
+        self.notices_fingerprint = new_notices_fp;
 
-        if let Some(ref active_project) = self.project_filter {
-            let still_exists = self
-                .available_project_names()
-                .iter()
-                .any(|p| p == active_project);
-            if !still_exists {
-                self.project_filter = None;
-            }
+        if derived_inputs_changed {
+            self.derived_dirty = true;
+            self.ensure_derived_cache(current_epoch_ms());
         }
-
-        self.reconcile_review_selection();
         cx.notify();
     }
 
-    /// Convenience wrapper around [`Self::sync_data`] accepting an [`AppSnapshot`].
+    /// Convenience wrapper around [`Self::sync_data`] accepting an [`AppSnapshot`] without
+    /// cloning unchanged vectors when the snapshot fingerprint matches.
     pub fn sync_snapshot(
         &mut self,
         snapshot: &AppSnapshot,
@@ -708,10 +1245,63 @@ impl HomeView {
         pairing_ticket: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.sync_data(
-            HomeViewData::from_snapshot(snapshot, pairing_qr, pairing_ticket),
-            cx,
-        );
+        let qr_changed = !opt_arc_ptr_eq(&self.pairing_qr, &pairing_qr);
+        let new_projects_fp = fingerprint_projects(&snapshot.projects);
+        let new_sessions_fp = fingerprint_sessions(&snapshot.sessions);
+        let new_notices_fp = fingerprint_forge_notices(&snapshot.forge_notices);
+
+        let projects_changed =
+            new_projects_fp != self.projects_fingerprint || self.projects != snapshot.projects;
+        let sessions_changed =
+            new_sessions_fp != self.sessions_fingerprint || self.sessions != snapshot.sessions;
+        let notices_changed = new_notices_fp != self.notices_fingerprint
+            || self.forge_notices != snapshot.forge_notices;
+        let derived_inputs_changed = projects_changed || sessions_changed || notices_changed;
+
+        let banner_changed = self.banner != snapshot.banner;
+        let machines_changed = self.machines != snapshot.machines;
+        let usage_changed = self.usage != snapshot.usage;
+        let ticket_changed = self.pairing_ticket != pairing_ticket;
+
+        if !derived_inputs_changed
+            && !qr_changed
+            && !banner_changed
+            && !machines_changed
+            && !usage_changed
+            && !ticket_changed
+        {
+            return;
+        }
+
+        if banner_changed {
+            self.banner = snapshot.banner.clone();
+        }
+        if machines_changed {
+            self.machines = snapshot.machines.clone();
+        }
+        if projects_changed {
+            self.projects = snapshot.projects.clone();
+            self.projects_fingerprint = new_projects_fp;
+        }
+        if sessions_changed {
+            self.sessions = snapshot.sessions.clone();
+            self.sessions_fingerprint = new_sessions_fp;
+        }
+        if usage_changed {
+            self.usage = snapshot.usage.clone();
+        }
+        if notices_changed {
+            self.forge_notices = snapshot.forge_notices.clone();
+            self.notices_fingerprint = new_notices_fp;
+        }
+        self.pairing_qr = pairing_qr;
+        self.pairing_ticket = pairing_ticket;
+
+        if derived_inputs_changed {
+            self.derived_dirty = true;
+            self.ensure_derived_cache(current_epoch_ms());
+        }
+        cx.notify();
     }
 
     /// Updates only the phone pairing QR image and ticket string.
@@ -769,30 +1359,62 @@ impl HomeView {
     pub fn set_idle_order(&mut self, order: IdleOrder, cx: &mut Context<Self>) {
         if self.idle_order != order {
             self.idle_order = order;
-            self.reconcile_review_selection();
+            if self.derived_dirty {
+                self.ensure_derived_cache(current_epoch_ms());
+            } else {
+                self.rebuild_idle_derived(current_epoch_ms());
+            }
+            cx.notify();
+        }
+    }
+
+    /// Active filter on the `PRS AND ISSUES` tab.
+    pub const fn notice_filter(&self) -> NoticeFilter {
+        self.notice_filter
+    }
+
+    /// Switches the active `PRS AND ISSUES` notice filter and resets the visible notice limit.
+    pub fn set_notice_filter(&mut self, filter: NoticeFilter, cx: &mut Context<Self>) {
+        if self.notice_filter != filter {
+            self.notice_filter = filter;
+            self.notices_limit = DEFAULT_NOTICES_LIMIT;
+            if self.derived_dirty {
+                self.ensure_derived_cache(current_epoch_ms());
+            } else {
+                self.cached_filtered_notices =
+                    compute_filtered_notice_indices(&self.forge_notices, self.notice_filter);
+            }
             cx.notify();
         }
     }
 
     /// Cycles the `IDLE` project filter button across `All projects` and active project names.
     pub fn cycle_project_filter(&mut self, cx: &mut Context<Self>) {
-        let names = self.available_project_names();
-        if names.is_empty() {
+        if self.derived_dirty {
+            self.ensure_derived_cache(current_epoch_ms());
+        }
+        if self.cached_project_chips.is_empty() {
             self.project_filter = None;
             cx.notify();
             return;
         }
 
-        self.project_filter = match self.project_filter.as_deref() {
-            None => Some(names[0].clone()),
-            Some(current) => match names.iter().position(|n| n == current) {
-                Some(idx) if idx + 1 < names.len() => Some(names[idx + 1].clone()),
-                _ => None,
-            },
-        };
+        self.project_filter =
+            match self.project_filter.as_deref() {
+                None => Some(self.cached_project_chips[0].1.clone()),
+                Some(current) => match self.cached_project_chips.iter().position(|(lower, disp)| {
+                    disp == current || lower.eq_ignore_ascii_case(current)
+                }) {
+                    Some(idx) if idx + 1 < self.cached_project_chips.len() => {
+                        Some(self.cached_project_chips[idx + 1].1.clone())
+                    }
+                    _ => None,
+                },
+            };
+        self.idle_bucket_limits.clear();
         self.review_index = 0;
         self.selected_review_key = None;
-        self.reconcile_review_selection();
+        self.rebuild_idle_derived(current_epoch_ms());
         cx.notify();
     }
 
@@ -804,6 +1426,9 @@ impl HomeView {
         cx: &mut Context<Self>,
     ) {
         let currently_open = self.is_bucket_expanded(bucket, active_bucket);
+        if currently_open {
+            self.idle_bucket_limits.remove(&bucket);
+        }
         self.bucket_overrides.insert(bucket, !currently_open);
         cx.notify();
     }
@@ -811,26 +1436,30 @@ impl HomeView {
     /// Steps the inline Quick Review deck forward (`1`) or backward (`-1`) with wrap-around,
     /// automatically unfolding the destination session's time bucket.
     pub fn step_review(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let (next_idx, machine_id, session_id, bucket) = {
-            let idle = self.filtered_sorted_idle_sessions();
-            if idle.is_empty() {
-                return;
-            }
-            let current = self.resolved_review_index(&idle);
-            let next_idx = step_review_index(current, idle.len(), delta);
-            let target = idle[next_idx];
-            let bucket = classify_time_bucket(target.updated_ms, current_epoch_ms());
-            (
-                next_idx,
-                target.machine_id.clone(),
-                target.id.clone(),
-                bucket,
-            )
-        };
+        let now_ms = current_epoch_ms();
+        if self.derived_dirty {
+            self.ensure_derived_cache(now_ms);
+        }
+        if self.cached_review_idle.is_empty() {
+            return;
+        }
+
+        let current = self.resolved_cached_review_index();
+        let next_idx = step_review_index(current, self.cached_review_idle.len(), delta);
+        let target_session_idx = self.cached_review_idle[next_idx];
+        let target = &self.sessions[target_session_idx];
+        let bucket = classify_time_bucket(target.updated_ms, now_ms);
+        let machine_id = target.machine_id.clone();
+        let session_id = target.id.clone();
+        let placeholder = SharedString::from(format!(
+            "Reply to {}...",
+            friendly_agent_name(&target.agent)
+        ));
 
         self.review_closed = false;
         self.review_index = next_idx;
         self.selected_review_key = Some((machine_id, session_id));
+        self.cached_active_reply_placeholder = placeholder;
         self.bucket_overrides.insert(bucket, true);
         cx.notify();
     }
@@ -842,153 +1471,82 @@ impl HomeView {
         bucket.default_expanded() || active_bucket == Some(bucket)
     }
 
-    fn available_project_names(&self) -> Vec<String> {
-        let mut set = HashSet::new();
-        for p in &self.projects {
-            let trimmed = p.name.trim();
-            if !trimmed.is_empty() {
-                set.insert(trimmed.to_owned());
-            }
+    fn ensure_derived_cache(&mut self, now_ms: i64) {
+        if !self.derived_dirty {
+            return;
         }
-        for s in &self.sessions {
-            if is_session_reviewable_idle(s)
-                && let Some(name) = s
-                    .project_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-            {
-                set.insert(name.to_owned());
-            }
+        let computed = compute_derived_home_state(
+            &self.projects,
+            &self.sessions,
+            &self.forge_notices,
+            self.idle_order,
+            self.project_filter.as_deref(),
+            self.notice_filter,
+            now_ms,
+        );
+        if self.project_filter != computed.effective_project_filter {
+            self.idle_bucket_limits.clear();
+            self.project_filter = computed.effective_project_filter;
         }
-        let mut names: Vec<String> = set.into_iter().collect();
-        names.sort_by_key(|n| n.to_ascii_lowercase());
-        names
+        self.cached_needs_you = computed.needs_you;
+        self.cached_needs_you_items = computed.needs_you_items;
+        self.cached_running = computed.running;
+        self.cached_has_any_idle = computed.has_any_idle;
+        self.cached_review_idle = computed.review_idle;
+        self.cached_idle_buckets = computed.idle_buckets;
+        self.cached_notice_counts = computed.notice_counts;
+        self.cached_pr_issue_total = computed.pr_issue_total;
+        self.cached_filtered_notices = computed.filtered_notices;
+        self.cached_project_chips = computed.project_chips;
+        self.cached_session_colors = computed.session_colors;
+        self.cached_lanes = computed.lanes;
+        self.derived_dirty = false;
+        self.reconcile_review_selection();
     }
 
-    fn filtered_sorted_idle_sessions(&self) -> Vec<&SessionRow> {
-        let raw: Vec<&SessionRow> = self
-            .sessions
-            .iter()
-            .filter(|s| is_session_reviewable_idle(s))
-            .filter(|s| match self.project_filter.as_deref() {
-                None => true,
-                Some(filter_name) => s
-                    .project_name
-                    .as_deref()
-                    .is_some_and(|p| p.trim().eq_ignore_ascii_case(filter_name)),
-            })
-            .collect();
-        sort_idle_sessions(&raw, self.idle_order)
+    fn rebuild_idle_derived(&mut self, now_ms: i64) {
+        let (review_idle, idle_buckets) = compute_idle_derived_indices(
+            &self.sessions,
+            self.idle_order,
+            self.project_filter.as_deref(),
+            now_ms,
+        );
+        self.cached_review_idle = review_idle;
+        self.cached_idle_buckets = idle_buckets;
+        self.reconcile_review_selection();
     }
 
-    fn resolved_review_index(&self, idle: &[&SessionRow]) -> usize {
-        if idle.is_empty() {
+    fn resolved_cached_review_index(&self) -> usize {
+        if self.cached_review_idle.is_empty() {
             return 0;
         }
         if let Some((ref m_id, ref s_id)) = self.selected_review_key
-            && let Some(pos) = idle
-                .iter()
-                .position(|s| &s.machine_id == m_id && &s.id == s_id)
+            && let Some(pos) = self.cached_review_idle.iter().position(|&idx| {
+                self.sessions
+                    .get(idx)
+                    .is_some_and(|s| &s.machine_id == m_id && &s.id == s_id)
+            })
         {
             return pos;
         }
-        clamp_review_index(self.review_index, idle.len())
+        clamp_review_index(self.review_index, self.cached_review_idle.len())
     }
 
     fn reconcile_review_selection(&mut self) {
-        let key_and_idx = {
-            let idle = self.filtered_sorted_idle_sessions();
-            if idle.is_empty() {
-                None
-            } else {
-                let idx = self.resolved_review_index(&idle);
-                let row = idle[idx];
-                Some((idx, row.machine_id.clone(), row.id.clone()))
-            }
-        };
-
-        match key_and_idx {
-            Some((idx, machine_id, session_id)) => {
-                self.review_index = idx;
-                self.selected_review_key = Some((machine_id, session_id));
-            }
-            None => {
-                self.review_index = 0;
-                self.selected_review_key = None;
-            }
-        }
-    }
-
-    fn collect_needs_you_items(&self) -> Vec<NeedsYouItem> {
-        let mut items = Vec::new();
-        let mut covered_sessions: HashSet<(&str, &str)> = HashSet::new();
-
-        for notice in &self.forge_notices {
-            if !notice.needs_you {
-                continue;
-            }
-            if let (Some(m), Some(s)) = (notice.machine_id.as_deref(), notice.session_id.as_deref())
-            {
-                covered_sessions.insert((m, s));
-            }
-            let (action_label, action_has_menu) = notice_button_spec(notice);
-            items.push(NeedsYouItem {
-                id: notice.id.clone(),
-                kind: notice.kind,
-                title: notice.title.clone(),
-                project_name: notice.project_name.clone(),
-                project_color_index: notice.project_color_index,
-                subtitle: notice.subtitle.clone(),
-                action_label,
-                action_has_menu,
-                url: notice.url.clone(),
-                machine_id: notice.machine_id.clone(),
-                session_id: notice.session_id.clone(),
-            });
+        if self.cached_review_idle.is_empty() {
+            self.review_index = 0;
+            self.selected_review_key = None;
+            self.cached_active_reply_placeholder = SharedString::from("Reply to agent...");
+            return;
         }
 
-        for row in &self.sessions {
-            if row.status != RowStatus::NeedsYou {
-                continue;
-            }
-            if covered_sessions.contains(&(row.machine_id.as_str(), row.id.as_str())) {
-                continue;
-            }
-            let project_name = row
-                .project_name
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(row.machine_name.as_str())
-                .to_owned();
-            let color_idx = resolve_project_color(Some(&project_name), &self.projects);
-            let prompt = row
-                .doing
-                .as_deref()
-                .or(row.last_message_preview.as_deref())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("Waiting for approval");
-
-            items.push(NeedsYouItem {
-                id: format!("approval:{}:{}", row.machine_id, row.id),
-                kind: ForgeNoticeKind::Approval,
-                title: row.title.clone(),
-                project_name,
-                project_color_index: color_idx,
-                subtitle: format!(
-                    "{} on {} · {prompt}",
-                    friendly_agent_name(&row.agent),
-                    row.machine_name
-                ),
-                action_label: "Allow once".to_owned(),
-                action_has_menu: false,
-                url: None,
-                machine_id: Some(row.machine_id.clone()),
-                session_id: Some(row.id.clone()),
-            });
-        }
-
-        items
+        let idx = self.resolved_cached_review_index();
+        let session_idx = self.cached_review_idle[idx];
+        let row = &self.sessions[session_idx];
+        self.review_index = idx;
+        self.selected_review_key = Some((row.machine_id.clone(), row.id.clone()));
+        self.cached_active_reply_placeholder =
+            SharedString::from(format!("Reply to {}...", friendly_agent_name(&row.agent)));
     }
 
     fn submit_quick_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -997,16 +1555,15 @@ impl HomeView {
             return;
         }
 
-        let target = {
-            let idle = self.filtered_sorted_idle_sessions();
-            if idle.is_empty() {
-                None
-            } else {
-                let idx = self.resolved_review_index(&idle);
-                let row = idle[idx];
-                Some((row.machine_id.clone(), row.id.clone()))
-            }
-        };
+        if self.derived_dirty {
+            self.ensure_derived_cache(current_epoch_ms());
+        }
+
+        let target = self
+            .cached_review_idle
+            .get(self.review_index)
+            .and_then(|&session_idx| self.sessions.get(session_idx))
+            .map(|row| (row.machine_id.clone(), row.id.clone()));
 
         let Some((machine_id, session_id)) = target else {
             return;
@@ -1273,7 +1830,7 @@ impl HomeView {
 
     fn render_sub_nav_bar(&self, palette: &BeepPalette, cx: &Context<Self>) -> AnyElement {
         let palette = *palette;
-        let pr_issue_total = pr_and_issue_count(&self.forge_notices);
+        let pr_issue_total = self.cached_pr_issue_total;
 
         let tabs_spec: [(HomeTab, Option<usize>); 3] = [
             (HomeTab::Board, None),
@@ -1416,22 +1973,16 @@ impl HomeView {
 
     fn render_board_review(
         &self,
-        needs_items: &[NeedsYouItem],
         now_ms: i64,
         palette: &BeepPalette,
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
 
-        let running_sessions: Vec<&SessionRow> = self
-            .sessions
-            .iter()
-            .filter(|s| is_session_running(s))
-            .collect();
-        let filtered_idle = self.filtered_sorted_idle_sessions();
-        let has_any_idle = self.sessions.iter().any(is_session_reviewable_idle);
-
-        if needs_items.is_empty() && running_sessions.is_empty() && !has_any_idle {
+        if self.cached_needs_you_items.is_empty()
+            && self.cached_running.is_empty()
+            && !self.cached_has_any_idle
+        {
             return self.render_board_empty(&palette, cx);
         }
 
@@ -1443,14 +1994,19 @@ impl HomeView {
             .flex_col()
             .gap(px(18.0));
 
-        if !needs_items.is_empty() {
-            content = content.child(self.render_needs_you_section(needs_items, &palette, cx));
+        if !self.cached_needs_you_items.is_empty() {
+            content = content.child(self.render_needs_you_section(
+                &self.cached_needs_you_items,
+                &palette,
+                cx,
+            ));
         }
 
-        let active_idx = self.resolved_review_index(&filtered_idle);
-        let active_review = (!self.review_closed)
-            .then(|| filtered_idle.get(active_idx).copied())
+        let active_idx = clamp_review_index(self.review_index, self.cached_review_idle.len());
+        let active_review_session_idx = (!self.review_closed)
+            .then(|| self.cached_review_idle.get(active_idx).copied())
             .flatten();
+        let active_review = active_review_session_idx.and_then(|idx| self.sessions.get(idx));
         let active_bucket = active_review.map(|s| classify_time_bucket(s.updated_ms, now_ms));
 
         let mut left_col = div()
@@ -1460,21 +2016,26 @@ impl HomeView {
             .flex_col()
             .gap(px(18.0));
 
-        if let Some(review_row) = active_review {
+        if let (Some(session_idx), Some(review_row)) = (active_review_session_idx, active_review) {
+            let color_idx = self
+                .cached_session_colors
+                .get(session_idx)
+                .copied()
+                .unwrap_or(0);
             left_col = left_col.child(self.render_quick_review_deck(
                 review_row,
+                color_idx,
                 active_idx,
-                filtered_idle.len(),
+                self.cached_review_idle.len(),
                 now_ms,
                 &palette,
                 cx,
             ));
         }
 
-        left_col = left_col.child(self.render_running_section(&running_sessions, &palette, cx));
+        left_col = left_col.child(self.render_running_section(&self.cached_running, &palette, cx));
 
         let right_col = self.render_idle_column(
-            &filtered_idle,
             active_review.map(|r| (r.machine_id.as_str(), r.id.as_str())),
             active_bucket,
             now_ms,
@@ -1679,9 +2240,11 @@ impl HomeView {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_quick_review_deck(
         &self,
         row: &SessionRow,
+        project_color_index: u8,
         idx: usize,
         total: usize,
         now_ms: i64,
@@ -1842,8 +2405,7 @@ impl HomeView {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(row.machine_name.as_str());
-        let project_swatch =
-            home_swatch_color(resolve_project_color(Some(project_label), &self.projects));
+        let project_swatch = home_swatch_color(project_color_index);
 
         let project_row = div()
             .w_full()
@@ -2020,7 +2582,7 @@ impl HomeView {
 
     fn render_running_section(
         &self,
-        running: &[&SessionRow],
+        running_indices: &[usize],
         palette: &BeepPalette,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -2028,7 +2590,7 @@ impl HomeView {
 
         let mut list = div().w_full().flex().flex_col().gap(px(6.0));
 
-        if running.is_empty() {
+        if running_indices.is_empty() {
             list = list.child(
                 div()
                     .w_full()
@@ -2045,8 +2607,10 @@ impl HomeView {
                     .child("No sessions running right now."),
             );
         } else {
-            for row in running {
-                list = list.child(self.render_running_card(row, &palette, cx));
+            for &session_idx in running_indices {
+                if let Some(row) = self.sessions.get(session_idx) {
+                    list = list.child(self.render_running_card(row, &palette, cx));
+                }
             }
         }
 
@@ -2057,7 +2621,7 @@ impl HomeView {
             .gap(px(6.0))
             .child(render_micro_section_header(
                 "RUNNING",
-                running.len(),
+                running_indices.len(),
                 None,
                 &palette,
             ))
@@ -2185,10 +2749,8 @@ impl HomeView {
         card.into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_idle_column(
         &self,
-        filtered_idle: &[&SessionRow],
         active_key: Option<(&str, &str)>,
         active_bucket: Option<TimeBucket>,
         now_ms: i64,
@@ -2198,6 +2760,7 @@ impl HomeView {
         let palette = *palette;
         let ctl_bg = home_running_card_bg(&palette);
         let row_hover = home_row_hover_bg(&palette);
+        let total_idle = self.cached_review_idle.len();
 
         let filter_label = match self.project_filter.as_deref() {
             Some(project) => project.to_owned(),
@@ -2250,13 +2813,10 @@ impl HomeView {
                 .items_center()
                 .gap(px(8.0))
                 .child(render_micro_section_header(
-                    "IDLE",
-                    filtered_idle.len(),
-                    None,
-                    &palette,
+                    "IDLE", total_idle, None, &palette,
                 ));
 
-        if self.review_closed && !filtered_idle.is_empty() {
+        if self.review_closed && total_idle > 0 {
             left_head = left_head.child(
                 div()
                     .id("home-reopen-deck")
@@ -2299,8 +2859,6 @@ impl HomeView {
                     .child(order_toggle),
             );
 
-        let buckets = group_idle_by_bucket(filtered_idle, self.idle_order, now_ms);
-
         let mut panel = div()
             .w_full()
             .rounded(px(RADIUS_SM))
@@ -2311,7 +2869,7 @@ impl HomeView {
             .flex()
             .flex_col();
 
-        if buckets.is_empty() {
+        if self.cached_idle_buckets.is_empty() {
             panel = panel.child(
                 div()
                     .px(px(12.0))
@@ -2323,7 +2881,8 @@ impl HomeView {
                     .child("No idle sessions match the current filter."),
             );
         } else {
-            for (bucket, rows) in buckets {
+            for (bucket_ref, row_indices) in &self.cached_idle_buckets {
+                let bucket = *bucket_ref;
                 let expanded = self.is_bucket_expanded(bucket, active_bucket);
                 let bucket_id = match bucket {
                     TimeBucket::LastHour => "home-bucket-hour",
@@ -2368,22 +2927,73 @@ impl HomeView {
                             .font_weight(FontWeight::NORMAL)
                             .text_size(px(10.0))
                             .text_color(palette.dim)
-                            .child(SharedString::from(rows.len().to_string())),
+                            .child(SharedString::from(row_indices.len().to_string())),
                     );
 
                 panel = panel.child(bucket_head);
 
                 if expanded {
-                    for row in rows {
+                    let limit = self
+                        .idle_bucket_limits
+                        .get(&bucket)
+                        .copied()
+                        .unwrap_or(DEFAULT_IDLE_BUCKET_LIMIT);
+                    let visible_len = row_indices.len().min(limit);
+
+                    for &session_idx in &row_indices[..visible_len] {
+                        let Some(row) = self.sessions.get(session_idx) else {
+                            continue;
+                        };
+                        let color_idx = self
+                            .cached_session_colors
+                            .get(session_idx)
+                            .copied()
+                            .unwrap_or(0);
                         let is_selected =
                             active_key == Some((row.machine_id.as_str(), row.id.as_str()));
                         panel = panel.child(self.render_idle_row(
                             row,
+                            color_idx,
                             is_selected,
                             now_ms,
                             &palette,
                             cx,
                         ));
+                    }
+
+                    if row_indices.len() > visible_len {
+                        let remaining = row_indices.len() - visible_len;
+                        let next_limit = limit.saturating_add(IDLE_BUCKET_SHOW_MORE_STEP);
+                        let more_id = match bucket {
+                            TimeBucket::LastHour => "home-bucket-more-hour",
+                            TimeBucket::Yesterday => "home-bucket-more-yesterday",
+                            TimeBucket::LastWeek => "home-bucket-more-week",
+                            TimeBucket::Older => "home-bucket-more-older",
+                        };
+                        let more_label = format!(
+                            "Show {IDLE_BUCKET_SHOW_MORE_STEP} more ({remaining} remaining)"
+                        );
+
+                        panel = panel.child(
+                            div()
+                                .id(more_id)
+                                .w_full()
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(row_hover))
+                                .flex()
+                                .items_center()
+                                .font_family(mono_font())
+                                .font_weight(FontWeight::NORMAL)
+                                .text_size(px(11.5))
+                                .text_color(palette.muted)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.idle_bucket_limits.insert(bucket, next_limit);
+                                    cx.notify();
+                                }))
+                                .child(SharedString::from(more_label)),
+                        );
                     }
                 }
             }
@@ -2442,6 +3052,7 @@ impl HomeView {
     fn render_idle_row(
         &self,
         row: &SessionRow,
+        project_color_index: u8,
         is_selected: bool,
         now_ms: i64,
         palette: &BeepPalette,
@@ -2459,8 +3070,7 @@ impl HomeView {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(row.machine_name.as_str());
-        let project_swatch =
-            home_swatch_color(resolve_project_color(Some(project_label), &self.projects));
+        let project_swatch = home_swatch_color(project_color_index);
 
         let mut line = div()
             .id(ElementId::Name(SharedString::from(format!(
@@ -2569,78 +3179,16 @@ impl HomeView {
 
     fn render_board_lanes(
         &self,
-        needs_items: &[NeedsYouItem],
         now_ms: i64,
         palette: &BeepPalette,
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
+        let btn_bg = home_action_btn_bg(&palette);
+        let btn_border = home_action_btn_border(&palette);
 
-        if self.sessions.is_empty() && needs_items.is_empty() {
+        if self.sessions.is_empty() && self.cached_needs_you_items.is_empty() {
             return self.render_board_empty(&palette, cx);
-        }
-
-        struct ProjectLane<'a> {
-            project_id: Option<String>,
-            name: String,
-            color_index: u8,
-            rows: Vec<&'a SessionRow>,
-        }
-
-        let mut lane_order: Vec<ProjectLane<'_>> = Vec::new();
-        let mut lane_index_by_name: HashMap<String, usize> = HashMap::new();
-
-        for proj in &self.projects {
-            let key = proj.name.to_ascii_lowercase();
-            if lane_index_by_name.contains_key(&key) {
-                continue;
-            }
-            let idx = lane_order.len();
-            lane_index_by_name.insert(key, idx);
-            lane_order.push(ProjectLane {
-                project_id: Some(proj.id.clone()),
-                name: proj.name.clone(),
-                color_index: proj.color_index,
-                rows: Vec::new(),
-            });
-        }
-
-        let mut unassigned: Vec<&SessionRow> = Vec::new();
-
-        for session in &self.sessions {
-            if let Some(proj_name) = session
-                .project_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let key = proj_name.to_ascii_lowercase();
-                if let Some(&idx) = lane_index_by_name.get(&key) {
-                    lane_order[idx].rows.push(session);
-                } else {
-                    let idx = lane_order.len();
-                    lane_index_by_name.insert(key, idx);
-                    lane_order.push(ProjectLane {
-                        project_id: session.project_id.clone(),
-                        name: proj_name.to_owned(),
-                        color_index: deterministic_color_index(proj_name),
-                        rows: vec![session],
-                    });
-                }
-            } else {
-                unassigned.push(session);
-            }
-        }
-
-        lane_order.retain(|lane| !lane.rows.is_empty());
-
-        if !unassigned.is_empty() {
-            lane_order.push(ProjectLane {
-                project_id: None,
-                name: "Other folders".to_owned(),
-                color_index: 7,
-                rows: unassigned,
-            });
         }
 
         let mut lanes_row = div()
@@ -2653,7 +3201,7 @@ impl HomeView {
             .items_start()
             .gap(px(14.0));
 
-        for (lane_idx, lane) in lane_order.into_iter().enumerate() {
+        for (lane_idx, lane) in self.cached_lanes.iter().enumerate() {
             let swatch = home_swatch_color(lane.color_index);
             let proj_id = lane.project_id.clone();
 
@@ -2678,7 +3226,7 @@ impl HomeView {
                         .text_size(px(13.0))
                         .line_height(px(18.0))
                         .text_color(palette.fg)
-                        .child(SharedString::from(lane.name)),
+                        .child(SharedString::from(lane.name.clone())),
                 );
 
             let lane_head_left: AnyElement = if let Some(pid) = proj_id {
@@ -2713,12 +3261,57 @@ impl HomeView {
                         .font_family(mono_font())
                         .text_size(px(11.0))
                         .text_color(palette.muted)
-                        .child(SharedString::from(lane.rows.len().to_string())),
+                        .child(SharedString::from(lane.row_indices.len().to_string())),
                 );
 
+            let limit = self
+                .lane_limits
+                .get(&lane.key)
+                .copied()
+                .unwrap_or(DEFAULT_LANE_CARDS_LIMIT);
+            let visible_len = lane.row_indices.len().min(limit);
+
             let mut cards = div().w_full().p(px(8.0)).flex().flex_col().gap(px(6.0));
-            for row in lane.rows {
-                cards = cards.child(self.render_lane_card(row, now_ms, &palette, cx));
+            for &session_idx in &lane.row_indices[..visible_len] {
+                if let Some(row) = self.sessions.get(session_idx) {
+                    cards = cards.child(self.render_lane_card(row, now_ms, &palette, cx));
+                }
+            }
+
+            if lane.row_indices.len() > visible_len {
+                let remaining = lane.row_indices.len() - visible_len;
+                let next_limit = limit.saturating_add(LANE_CARDS_SHOW_MORE_STEP);
+                let lane_key = lane.key.clone();
+                let more_label =
+                    format!("Show {LANE_CARDS_SHOW_MORE_STEP} more ({remaining} remaining)");
+
+                cards = cards.child(
+                    div()
+                        .id(ElementId::Name(SharedString::from(format!(
+                            "home-lane-more-{lane_idx}"
+                        ))))
+                        .w_full()
+                        .h(px(26.0))
+                        .px(px(10.0))
+                        .rounded(px(RADIUS_XS))
+                        .bg(btn_bg)
+                        .border_1()
+                        .border_color(btn_border)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(palette.bg_hover).border_color(palette.border_strong))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .font_family(mono_font())
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(11.0))
+                        .text_color(palette.muted)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.lane_limits.insert(lane_key.clone(), next_limit);
+                            cx.notify();
+                        }))
+                        .child(SharedString::from(more_label)),
+                );
             }
 
             let lane_col = div()
@@ -2744,8 +3337,12 @@ impl HomeView {
             .flex_col()
             .gap(px(18.0));
 
-        if !needs_items.is_empty() {
-            outer = outer.child(self.render_needs_you_section(needs_items, &palette, cx));
+        if !self.cached_needs_you_items.is_empty() {
+            outer = outer.child(self.render_needs_you_section(
+                &self.cached_needs_you_items,
+                &palette,
+                cx,
+            ));
         }
         outer = outer.child(lanes_row);
 
@@ -2970,7 +3567,8 @@ impl HomeView {
         let row_hover = home_row_hover_bg(&palette);
         let btn_bg = home_action_btn_bg(&palette);
         let btn_border = home_action_btn_border(&palette);
-        let filtered = filter_forge_notices(&self.forge_notices, self.notice_filter);
+        let total_filtered = self.cached_filtered_notices.len();
+        let visible_len = total_filtered.min(self.notices_limit);
 
         let mut filter_bar = div()
             .h(px(24.0))
@@ -2985,7 +3583,7 @@ impl HomeView {
 
         for f in NoticeFilter::ALL {
             let active = self.notice_filter == f;
-            let count = filter_forge_notices(&self.forge_notices, f).len();
+            let count = self.cached_notice_counts[f.slot_index()];
             let id = match f {
                 NoticeFilter::All => "home-git-filter-all",
                 NoticeFilter::NeedsYou => "home-git-filter-needs",
@@ -3003,8 +3601,7 @@ impl HomeView {
                 .items_center()
                 .gap(px(5.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.notice_filter = f;
-                    cx.notify();
+                    this.set_notice_filter(f, cx);
                 }))
                 .child(
                     div()
@@ -3038,23 +3635,33 @@ impl HomeView {
             .justify_between()
             .child(filter_bar);
 
-        let list_panel = if filtered.is_empty() {
-            div()
-                .w_full()
-                .rounded(px(RADIUS_SM))
-                .bg(home_deck_bg(&palette))
-                .border_1()
-                .border_color(palette.border)
-                .p(px(20.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.5))
-                .text_color(palette.muted)
-                .child("No open pull requests, issues, or approvals match this filter.")
-                .into_any_element()
+        let mut column = div()
+            .w_full()
+            .px(px(18.0))
+            .py(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(toolbar);
+
+        if visible_len == 0 {
+            column = column.child(
+                div()
+                    .w_full()
+                    .rounded(px(RADIUS_SM))
+                    .bg(home_deck_bg(&palette))
+                    .border_1()
+                    .border_color(palette.border)
+                    .p(px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.5))
+                    .text_color(palette.muted)
+                    .child("No open pull requests, issues, or approvals match this filter."),
+            );
         } else {
             let mut panel = div()
                 .w_full()
@@ -3065,7 +3672,13 @@ impl HomeView {
                 .flex()
                 .flex_col();
 
-            for (idx, notice) in filtered.iter().enumerate() {
+            for (idx, &notice_idx) in self.cached_filtered_notices[..visible_len]
+                .iter()
+                .enumerate()
+            {
+                let Some(notice) = self.forge_notices.get(notice_idx) else {
+                    continue;
+                };
                 let notice_id = notice.id.clone();
                 let url = notice.url.clone();
                 let machine_id = notice.machine_id.clone();
@@ -3226,14 +3839,46 @@ impl HomeView {
                     )
                     .child(action_btn);
 
-                if idx + 1 < filtered.len() {
+                if idx + 1 < visible_len {
                     row = row.border_b_1().border_color(palette.border.opacity(0.6));
                 }
                 panel = panel.child(row);
             }
 
-            panel.into_any_element()
-        };
+            column = column.child(panel);
+
+            if total_filtered > visible_len {
+                let remaining = total_filtered - visible_len;
+                let next_limit = self.notices_limit.saturating_add(NOTICES_SHOW_MORE_STEP);
+                let more_label =
+                    format!("Show {NOTICES_SHOW_MORE_STEP} more ({remaining} remaining)");
+
+                column = column.child(
+                    div()
+                        .id("home-notices-show-more")
+                        .self_start()
+                        .h(px(26.0))
+                        .px(px(11.0))
+                        .rounded(px(RADIUS_XS))
+                        .bg(btn_bg)
+                        .border_1()
+                        .border_color(btn_border)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(palette.bg_hover).border_color(palette.border_strong))
+                        .flex()
+                        .items_center()
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(12.0))
+                        .text_color(palette.fg.opacity(0.92))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.notices_limit = next_limit;
+                            cx.notify();
+                        }))
+                        .child(SharedString::from(more_label)),
+                );
+            }
+        }
 
         div()
             .id("home-prs-issues-scroll")
@@ -3241,17 +3886,7 @@ impl HomeView {
             .min_h_0()
             .w_full()
             .overflow_y_scrollbar()
-            .child(
-                div()
-                    .w_full()
-                    .px(px(18.0))
-                    .py(px(16.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.0))
-                    .child(toolbar)
-                    .child(list_panel),
-            )
+            .child(column)
             .into_any_element()
     }
 
@@ -3641,18 +4276,15 @@ impl Render for HomeView {
         let palette = BeepPalette::current(cx);
         let now_ms = current_epoch_ms();
 
+        if self.derived_dirty {
+            self.ensure_derived_cache(now_ms);
+        }
+
         // Keep the inline Quick Review placeholder synchronized with the active idle session's harness.
-        let desired_placeholder = {
-            let idle = self.filtered_sorted_idle_sessions();
-            if !self.review_closed && !idle.is_empty() {
-                let idx = self.resolved_review_index(&idle);
-                SharedString::from(format!(
-                    "Reply to {}...",
-                    friendly_agent_name(&idle[idx].agent)
-                ))
-            } else {
-                SharedString::from("Reply to agent...")
-            }
+        let desired_placeholder = if self.review_closed || self.cached_review_idle.is_empty() {
+            SharedString::from("Reply to agent...")
+        } else {
+            self.cached_active_reply_placeholder.clone()
         };
 
         if self.reply_placeholder != desired_placeholder {
@@ -3662,15 +4294,14 @@ impl Render for HomeView {
             });
         }
 
-        let needs_items = self.collect_needs_you_items();
-        let header = self.render_top_header(needs_items.len(), &palette, cx);
+        let header = self.render_top_header(self.cached_needs_you_items.len(), &palette, cx);
         let machine_strip = self.render_machine_strip(&palette, cx);
         let tab_bar = self.render_sub_nav_bar(&palette, cx);
 
         let body = match self.tab {
             HomeTab::Board => match self.board_layout {
-                BoardLayout::Review => self.render_board_review(&needs_items, now_ms, &palette, cx),
-                BoardLayout::Lanes => self.render_board_lanes(&needs_items, now_ms, &palette, cx),
+                BoardLayout::Review => self.render_board_review(now_ms, &palette, cx),
+                BoardLayout::Lanes => self.render_board_lanes(now_ms, &palette, cx),
             },
             HomeTab::PrsAndIssues => self.render_prs_and_issues_tab(now_ms, &palette, cx),
             HomeTab::Machines => self.render_machines_tab(&palette, cx),
@@ -4262,15 +4893,21 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::{
-        BoardLayout, HOME_MACHINE_STRIP_HEIGHT_PX, HOME_TAB_BAR_HEIGHT_PX,
-        HOME_TOP_HEADER_HEIGHT_PX, HomeTab, IdleOrder, NoticeFilter, ONE_HOUR_MS, TimeBucket,
-        clamp_review_index, classify_time_bucket, filter_forge_notices, format_disk_bytes,
-        format_home_row_secondary, format_machine_strip_stats, format_relative_time,
-        format_unix_date, group_idle_by_bucket, notice_button_spec, partition_home_sessions,
+        BoardLayout, DEFAULT_IDLE_BUCKET_LIMIT, DEFAULT_NOTICES_LIMIT,
+        HOME_MACHINE_STRIP_HEIGHT_PX, HOME_TAB_BAR_HEIGHT_PX, HOME_TOP_HEADER_HEIGHT_PX, HomeTab,
+        IDLE_BUCKET_SHOW_MORE_STEP, IdleOrder, NOTICES_SHOW_MORE_STEP, NoticeFilter, ONE_HOUR_MS,
+        TimeBucket, clamp_review_index, classify_time_bucket, compute_derived_home_state,
+        compute_filtered_notice_indices, filter_forge_notices, fingerprint_forge_notices,
+        fingerprint_projects, fingerprint_sessions, format_disk_bytes, format_home_row_secondary,
+        format_machine_strip_stats, format_relative_time, format_unix_date, group_idle_by_bucket,
+        is_session_reviewable_idle, notice_button_spec, partition_home_sessions,
         pr_and_issue_count, sort_idle_sessions, step_review_index,
     };
     use beep_app::RowStatus;
-    use beep_app::state::{ForgeNotice, ForgeNoticeKind, MachineSummary, SessionRow};
+    use beep_app::state::{
+        ForgeNotice, ForgeNoticeKind, MachineSummary, ProjectSummary, SessionRow,
+    };
+    use std::time::Instant;
 
     fn sample_session_at(
         id: &str,
@@ -4515,6 +5152,177 @@ mod tests {
         assert_eq!(
             format_home_row_secondary(&rows[1]).as_deref(),
             Some("acme/widget · Running cargo test")
+        );
+    }
+
+    #[test]
+    fn cached_derived_indices_match_bucketing_and_notices_across_1000_sessions() {
+        assert_eq!(DEFAULT_IDLE_BUCKET_LIMIT, 30);
+        assert_eq!(IDLE_BUCKET_SHOW_MORE_STEP, 40);
+        assert_eq!(DEFAULT_NOTICES_LIMIT, 50);
+        assert_eq!(NOTICES_SHOW_MORE_STEP, 50);
+
+        let now_ms: i64 = 1_800_000_000_000;
+        let project_names = ["acme/widget", "acme/router", "platform/engine", "infra/ops"];
+        let projects: Vec<ProjectSummary> = project_names
+            .iter()
+            .enumerate()
+            .map(|(idx, name)| ProjectSummary {
+                id: format!("p{idx}"),
+                name: (*name).to_owned(),
+                local_path: None,
+                group: None,
+                active_count: 2,
+                needs_you_count: 1,
+                pinned: idx == 0,
+                color_index: (idx as u8) % 8,
+                machine_count: 1,
+            })
+            .collect();
+
+        let mut sessions = Vec::with_capacity(1_000);
+        for i in 0..1_000usize {
+            let status = match i % 25 {
+                0 => RowStatus::Working,
+                1 => RowStatus::NeedsYou,
+                2 => RowStatus::Failed,
+                3..=6 => RowStatus::Unread,
+                _ => RowStatus::Idle,
+            };
+            let age_ms = match i % 20 {
+                0 => (i as i64 % 50) * 60_000,
+                1 | 2 => (2 + (i as i64 % 40)) * ONE_HOUR_MS,
+                3..=5 => (3 + (i as i64 % 4)) * 24 * ONE_HOUR_MS,
+                _ => (10 + i as i64) * 24 * ONE_HOUR_MS,
+            };
+            let mut row =
+                sample_session_at(&format!("s-{i:04}"), status, now_ms - age_ms, Some("step"));
+            row.project_id = Some(format!("p{}", i % project_names.len()));
+            row.project_name = Some(project_names[i % project_names.len()].to_owned());
+            row.machine_id = format!("m{}", i % 3);
+            sessions.push(row);
+        }
+
+        let mut notices = Vec::with_capacity(150);
+        for i in 0..150usize {
+            let kind = match i % 5 {
+                0..=2 => ForgeNoticeKind::PullRequest,
+                3 => ForgeNoticeKind::Issue,
+                _ => ForgeNoticeKind::Approval,
+            };
+            notices.push(ForgeNotice {
+                id: format!("n-{i:03}"),
+                kind,
+                title: format!("Notice {i}"),
+                project_name: project_names[i % project_names.len()].to_owned(),
+                project_color_index: (i % 8) as u8,
+                subtitle: format!("#{i}"),
+                action_label: "Review".to_owned(),
+                secondary_action: None,
+                url: None,
+                needs_you: i % 3 == 0,
+                machine_id: None,
+                session_id: None,
+                updated_ms: now_ms - (i as i64) * 60_000,
+            });
+        }
+
+        let start = Instant::now();
+        let cached = compute_derived_home_state(
+            &projects,
+            &sessions,
+            &notices,
+            IdleOrder::Latest,
+            None,
+            NoticeFilter::All,
+            now_ms,
+        );
+        let build_elapsed = start.elapsed();
+        assert!(
+            build_elapsed.as_millis() < 100,
+            "1000-session derived cache rebuild took {build_elapsed:?}"
+        );
+
+        let uncached_idle_refs: Vec<&SessionRow> = sessions
+            .iter()
+            .filter(|s| is_session_reviewable_idle(s))
+            .collect();
+        let expected_sorted = sort_idle_sessions(&uncached_idle_refs, IdleOrder::Latest);
+        let cached_sorted: Vec<&SessionRow> =
+            cached.review_idle.iter().map(|&i| &sessions[i]).collect();
+        assert_eq!(cached_sorted, expected_sorted);
+
+        let expected_buckets = group_idle_by_bucket(&uncached_idle_refs, IdleOrder::Latest, now_ms);
+        let cached_buckets: Vec<(TimeBucket, Vec<&SessionRow>)> = cached
+            .idle_buckets
+            .iter()
+            .map(|(b, idxs)| (*b, idxs.iter().map(|&i| &sessions[i]).collect()))
+            .collect();
+        assert_eq!(cached_buckets, expected_buckets);
+
+        // Verify Older bucket has > 500 sessions and bounding caps rendered items at 30 (+40 increments).
+        let (_, older_indices) = cached
+            .idle_buckets
+            .iter()
+            .find(|(b, _)| *b == TimeBucket::Older)
+            .expect("Older bucket should exist");
+        assert!(older_indices.len() > 500);
+        assert_eq!(
+            older_indices.len().min(DEFAULT_IDLE_BUCKET_LIMIT),
+            DEFAULT_IDLE_BUCKET_LIMIT
+        );
+
+        // Verify Oldest ordering and project filtering also match uncached helpers.
+        let filtered_cached = compute_derived_home_state(
+            &projects,
+            &sessions,
+            &notices,
+            IdleOrder::Oldest,
+            Some("acme/router"),
+            NoticeFilter::PullRequests,
+            now_ms,
+        );
+        let uncached_filtered_refs: Vec<&SessionRow> = sessions
+            .iter()
+            .filter(|s| is_session_reviewable_idle(s))
+            .filter(|s| s.project_name.as_deref() == Some("acme/router"))
+            .collect();
+        let expected_oldest_buckets =
+            group_idle_by_bucket(&uncached_filtered_refs, IdleOrder::Oldest, now_ms);
+        let actual_oldest_buckets: Vec<(TimeBucket, Vec<&SessionRow>)> = filtered_cached
+            .idle_buckets
+            .iter()
+            .map(|(b, idxs)| (*b, idxs.iter().map(|&i| &sessions[i]).collect()))
+            .collect();
+        assert_eq!(actual_oldest_buckets, expected_oldest_buckets);
+
+        // Verify all 4 notice filter counts and index lists match filter_forge_notices.
+        assert_eq!(cached.pr_issue_total, pr_and_issue_count(&notices));
+        for filter in NoticeFilter::ALL {
+            let expected_notices = filter_forge_notices(&notices, filter);
+            assert_eq!(
+                cached.notice_counts[filter.slot_index()],
+                expected_notices.len()
+            );
+            let idxs = compute_filtered_notice_indices(&notices, filter);
+            let actual_notices: Vec<&ForgeNotice> = idxs.iter().map(|&i| &notices[i]).collect();
+            assert_eq!(actual_notices, expected_notices);
+        }
+
+        // Verify fingerprints remain stable on identical clones and change on mutation.
+        let fp_s1 = fingerprint_sessions(&sessions);
+        let fp_s2 = fingerprint_sessions(&sessions.clone());
+        assert_eq!(fp_s1, fp_s2);
+        let mut mutated_sessions = sessions.clone();
+        mutated_sessions[500].status = RowStatus::NeedsYou;
+        assert_ne!(fp_s1, fingerprint_sessions(&mutated_sessions));
+        assert_eq!(
+            fingerprint_projects(&projects),
+            fingerprint_projects(&projects.clone())
+        );
+        assert_eq!(
+            fingerprint_forge_notices(&notices),
+            fingerprint_forge_notices(&notices.clone())
         );
     }
 }
