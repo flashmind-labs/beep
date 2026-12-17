@@ -220,6 +220,12 @@ body.cbody
                           svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                     div.agpviews
                       div.agpview.arts
+                        button.agartbar [aria-expanded="true" aria-label="Minimize artifacts folder" title="Minimize artifacts folder" type="button"]
+                          span.open.tw
+                            svg [fill="none" height="10" stroke-linecap="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
+                          svg [fill="none" height="12" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="12"]
+                          span.lbl "Artifacts"
+                          small.cnt "2"
                         div.agartlist [aria-label="Artifacts" role="listbox"]
                           button.agart.on [aria-selected="true" role="option" title="/srv/project/chart.html" type="button"]
                             span.html.k "HTML"
@@ -235,6 +241,7 @@ body.cbody
                               small "report.html"
                             span.r
                               span "Turn 2 · 12:00"
+                        div.agart-grip [aria-label="Resize artifacts list" aria-orientation="horizontal" aria-valuemax="640" aria-valuemin="64" aria-valuenow="180" role="separator" tabindex="0" title="Drag to resize, double-click to reset"]
                         div.agartshow
                           div.agartframe-box
                             iframe.agartframe [referrerpolicy="no-referrer" sandbox="allow-scripts" src="data:text/html,%3Cp%3EPreview%3C%2Fp%3E…" title="chart.html"]

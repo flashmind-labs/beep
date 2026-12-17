@@ -2,6 +2,7 @@
 @import url("skins.css");
 @property --side-w { syntax: "<length>"; inherits: false; initial-value: 300px }
 @property --dv-tree-width { syntax: "<length>"; inherits: false; initial-value: 250px }
+@property --art-list-h { syntax: "<length>"; inherits: false; initial-value: 180px }
 @property --drag-size { syntax: "*"; inherits: false }
 * { box-sizing: border-box }
 html, body { margin: 0; height: 100%; background: transparent; overflow: hidden }
@@ -463,7 +464,7 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .agtr.drop { background: color-mix(in srgb, var(--ok) 14%, transparent); box-shadow: inset 0 0 0 1px var(--accent) }
 .agtr.ign { opacity: .5 } .agtr svg { flex: none; color: var(--muted) }
 .agtr.note { cursor: default; color: var(--dim); font-family: inherit; font-size: 11.5px } .agtr.note.derr { color: var(--hot) }
-.agtr .tw { width: 10px; display: grid; place-items: center } .agtr .tw.open svg { transform: rotate(90deg) }
+:is(.agtr, .agartbar) .tw { width: 10px; display: grid; place-items: center } :is(.agtr, .agartbar) .tw.open svg { transform: rotate(90deg) }
 .agtr .tw .dspin { width: 8px; height: 8px }
 .agtr .gm { font-size: 10.5px; font-weight: 600 }
 .gm.modified { color: var(--warn) } .gm.added { color: var(--accent) } .gm.untracked { color: #6FA8DC } .gm.conflicted { color: var(--hot) }
@@ -473,13 +474,25 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .agctx :is(hr, [role="separator"]) { border: 0; border-top: 1px solid var(--border); margin: 4px 2px }
 /* The Artifacts tab: what the agent published or wrote, newest first, then the picked one rendered. */
 .agpview.arts [hidden] { display: none !important }
+.agartbar { all: unset; box-sizing: border-box; flex: none; width: 100%; display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 4px 10px; border-bottom: 1px solid var(--border); font: 600 11px var(--mono); color: var(--muted) }
+.agartbar:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; color: var(--fg) }
+.agartbar .lbl { text-transform: uppercase; letter-spacing: .04em }
+.agartbar .cnt { font: 500 11px var(--mono); color: var(--dim) }
+.agartbar .cur { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 11.5px var(--mono); color: var(--fg) }
 .agartlist { flex: none; max-height: 34%; overflow: auto; display: grid; align-content: start; gap: 1px; padding: 4px; border-bottom: 1px solid var(--border) }
+.agartlist:has(+ .agart-grip:not([hidden])) { border-bottom: 0 }
+.agpview.arts.sized:not(.folded) .agartlist { height: var(--art-list-h); max-height: none }
 .agartlist .agpmsg { padding: 12px }
 .agpview.arts.folded .agartlist { flex: 1; max-height: none; border-bottom: 0 }
+.agart-grip { flex: none; height: 7px; margin: -3px 0; cursor: row-resize; position: relative; z-index: 2; outline: 0 }
+.agart-grip::after { content: ""; position: absolute; inset: 3px 0; background: var(--border); transition: background var(--dur-press) var(--ease-out) }
+.agart-grip:focus-visible::after, .agpview.arts.resizing .agart-grip::after { background: var(--accent) }
+.agpview.arts.resizing .agartframe { pointer-events: none }
 .agart { all: unset; cursor: default; display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: var(--radius-sm) }
 .agart.on { background: color-mix(in srgb, var(--fg) 9%, transparent) }
 @media (hover: hover) and (pointer: fine) {
-  .agdiv:hover::after { background: var(--accent) }
+  .agdiv:hover::after, .agart-grip:hover::after { background: var(--accent) }
+  .agartbar:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 4%, transparent) }
   .agtab:hover em { opacity: .7 }
   .agtab em:hover { opacity: 1; background: color-mix(in srgb, var(--fg) 8%, transparent) }
   .agtab:hover, .dsubrow .x:hover, .dsubrow .kstop:hover, .agpstrip:hover { color: var(--fg) }

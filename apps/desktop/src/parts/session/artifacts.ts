@@ -47,13 +47,15 @@ const A = {
 /// The sessions whose preview the user folded, by `A.key`, kept while the
 /// window is open so going back to a session finds it as it was left.
 const folded = new Set<string>();
+/// The sessions whose top artifacts list the user minimized, by `A.key`.
+const listFolded = new Set<string>();
 let preview: { key: number; value: ArtifactPreview } | null = null;
 let previewRevision = 0;
 /// Whether the last render let the page frame run.
 let drawnLive = false;
 
 /// What the view draws: null until the tab is drawn for the session.
-export const artifactsModel = createStore<{ model: ArtifactsModel | null; folded: boolean }>(() => ({ model: null, folded: false }));
+export const artifactsModel = createStore<{ model: ArtifactsModel | null; folded: boolean; listFolded: boolean }>(() => ({ model: null, folded: false, listFolded: false }));
 
 /// Starts again when the pane shows another session than the one the
 /// tab is of.
@@ -62,7 +64,7 @@ function syncSession() {
   const key = s ? `${s.machine_id}\n${s.cwd}` : "";
   if (A.key === key) return;
   preview = null;
-  artifactsModel.setState({ model: null, folded: false });
+  artifactsModel.setState({ model: null, folded: false, listFolded: false });
   Object.assign(A, { made: false, key, list: [], picked: null, version: "", seen: new Map(), primed: false, gone: new Set(), asked: "", askedAt: 0, note: "" });
 }
 
@@ -193,13 +195,15 @@ function when(a: Artifact) {
 function render() {
   const s = paneSession(), a = picked();
   if (!A.made || !s || A.key !== `${s.machine_id}\n${s.cwd}`) return;
-  const fold = folded.has(A.key), inside = !!a && relativeTo(s.cwd, a.path) !== null && !A.gone.has(a.path);
+  const fold = folded.has(A.key), hideList = listFolded.has(A.key);
+  const inside = !!a && relativeTo(s.cwd, a.path) !== null && !A.gone.has(a.path);
   drawnLive = keepFrame();
   artifactsModel.setState({
     folded: fold,
+    listFolded: hideList,
     model: {
       artifacts: A.list, cwd: s.cwd, picked: A.picked, gone: A.gone, when,
-      actions: { shown: !!a, folded: fold, note: A.note, url: a?.url ?? null, inside },
+      actions: { shown: !!a, folded: fold, listFolded: hideList, note: A.note, url: a?.url ?? null, inside },
       preview, live: drawnLive, pick, act: action,
     },
   });
@@ -269,7 +273,19 @@ function drawShown(value: ArtifactPreview | null) {
 
 function action(act: ArtifactAction) {
   if (act === "fold") {
-    if (!folded.delete(A.key)) folded.add(A.key);
+    if (!folded.delete(A.key)) {
+      folded.add(A.key);
+      listFolded.delete(A.key);
+    }
+    render();
+    return;
+  }
+
+  if (act === "fold-list") {
+    if (!listFolded.delete(A.key)) {
+      listFolded.add(A.key);
+      folded.delete(A.key);
+    }
     render();
     return;
   }
