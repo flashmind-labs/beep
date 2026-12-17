@@ -4316,7 +4316,7 @@ a2 = Button("Re-run android test", @ToAssistant("Re-run sync_reconnect_test."), 
     fn linear_dark_tokens_and_metric_detection_match_beep_spec() {
         let p = BeepPalette::dark();
         assert_eq!(p.bg_surface, Hsla::from(rgb(0x151617)));
-        assert_eq!(p.border, Hsla::from(rgb(0x212226)));
+        assert_eq!(p.border, Hsla::from(rgb(0xFFFFFF)).opacity(0.065));
         assert_eq!(OPENUI_CORNER_RADIUS_PX, 4.0);
         assert_eq!(OPENUI_LABEL_FONT_PX, 10.0);
         assert_eq!(OPENUI_BUTTON_HEIGHT_PX, 26.0);

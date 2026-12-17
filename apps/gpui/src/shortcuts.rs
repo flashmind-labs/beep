@@ -2170,7 +2170,7 @@ mod tests {
     fn sheet_tokens_keycap_formatting_and_column_split_match_linear_dark_spec() {
         let dark = BeepPalette::dark();
         assert_eq!(shortcuts_panel_bg(&dark), Hsla::from(rgb(0x151617)));
-        assert_eq!(shortcuts_panel_border(&dark), Hsla::from(rgb(0x2D2F36)));
+        assert_eq!(shortcuts_panel_border(&dark), dark.border_strong);
         assert_eq!(shortcuts_kbd_bg(&dark), Hsla::from(rgb(0x1B1C1F)));
         assert_eq!(shortcuts_kbd_border(&dark), Hsla::from(rgb(0x27292E)));
 

@@ -2580,13 +2580,13 @@ mod tests {
         assert_eq!(PALETTE_ACCENT_BAR_WIDTH_PX, 2.0);
 
         assert_eq!(palette_panel_bg(&dark), Hsla::from(rgb(0x151617)));
-        assert_eq!(palette_panel_border(&dark), Hsla::from(rgb(0x2D2F36)));
+        assert_eq!(palette_panel_border(&dark), dark.border_strong);
         assert_eq!(dark.fg, Hsla::from(rgb(0xE3E4E6)));
         assert_eq!(palette_row_selected_bg(&dark), Hsla::from(rgb(0x1F2127)));
         assert_eq!(dark.accent, Hsla::from(rgb(0x5E6AD2)));
         assert_eq!(palette_kbd_bg(&dark), Hsla::from(rgb(0x1B1C1F)));
         assert_eq!(palette_kbd_border(&dark, false), Hsla::from(rgb(0x27292E)));
-        assert_eq!(palette_kbd_border(&dark, true), Hsla::from(rgb(0x2D2F36)));
+        assert_eq!(palette_kbd_border(&dark, true), dark.border_strong);
 
         assert_eq!(PaletteEntryKind::Session.section_label(), "SESSIONS");
         assert_eq!(PaletteEntryKind::Project.section_label(), "PROJECTS");
