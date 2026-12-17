@@ -407,9 +407,6 @@ struct IconCacheKey {
 
 static ICON_CACHE: OnceLock<RwLock<HashMap<IconCacheKey, Arc<RenderImage>>>> = OnceLock::new();
 
-#[cfg(test)]
-static ICON_RASTER_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 fn icon_cache() -> &'static RwLock<HashMap<IconCacheKey, Arc<RenderImage>>> {
     ICON_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
@@ -481,9 +478,6 @@ fn rasterize_svg_2x(
     if svg_bytes.is_empty() || raster_px == 0 {
         return None;
     }
-
-    #[cfg(test)]
-    ICON_RASTER_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
     let options = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_data(svg_bytes, &options).ok()?;
@@ -761,10 +755,10 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        HarnessKind, ICON_RASTER_CALLS, PROJECT_SQUARE_SIZE_PX, STATUS_DOT_SIZE_PX,
-        SVG_HARNESS_AGY, SVG_HARNESS_CLAUDE, SVG_HARNESS_CODEX, SVG_HARNESS_FLSH,
-        SVG_HARNESS_HERMES, SVG_HARNESS_OPENCODE_DARK, SVG_HARNESS_OPENCODE_LIGHT, SVG_HARNESS_PI,
-        UiGlyph, classify_harness, format_bytes_compact, format_relative_time_compact, glyph_image,
+        HarnessKind, PROJECT_SQUARE_SIZE_PX, STATUS_DOT_SIZE_PX, SVG_HARNESS_AGY,
+        SVG_HARNESS_CLAUDE, SVG_HARNESS_CODEX, SVG_HARNESS_FLSH, SVG_HARNESS_HERMES,
+        SVG_HARNESS_OPENCODE_DARK, SVG_HARNESS_OPENCODE_LIGHT, SVG_HARNESS_PI, UiGlyph,
+        classify_harness, format_bytes_compact, format_relative_time_compact, glyph_image,
         harness_color, harness_icon_image, machine_dot_color,
     };
     use crate::theme::{BeepPalette, swatch_color};
@@ -922,20 +916,18 @@ mod tests {
 
     #[test]
     fn rwlock_icon_cache_serves_repeated_frames_without_rerasterizing() {
-        use std::sync::atomic::Ordering;
-
         let palette = BeepPalette::dark();
         let first_glyph = glyph_image(UiGlyph::Search, 14.0, palette.muted).expect("search glyph");
         let first_harness =
             harness_icon_image("claude", 15.0, &palette).expect("claude harness icon");
 
-        let before = ICON_RASTER_CALLS.load(Ordering::Relaxed);
+        // Repeated lookups must return the exact cached `Arc<RenderImage>` (pointer equality),
+        // independent of other tests rasterizing different keys concurrently.
         for _ in 0..64 {
             let g = glyph_image(UiGlyph::Search, 14.0, palette.muted).expect("cached search");
             let h = harness_icon_image("Claude", 15.0, &palette).expect("cached claude");
             assert!(Arc::ptr_eq(&first_glyph, &g));
             assert!(Arc::ptr_eq(&first_harness, &h));
         }
-        assert_eq!(ICON_RASTER_CALLS.load(Ordering::Relaxed), before);
     }
 }

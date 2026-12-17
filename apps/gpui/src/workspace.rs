@@ -5367,11 +5367,10 @@ impl BeepWorkspace {
 
         let mut left_tabs = div()
             .h_full()
-            .min_w_0()
-            .overflow_hidden()
+            .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(2.0));
+            .gap(px(1.0));
 
         for &tab in tabs {
             let active = match tab {
@@ -5408,18 +5407,18 @@ impl BeepWorkspace {
             .id(spacer_id)
             .h_full()
             .flex_1()
-            .min_w(px(12.0))
+            .min_w(px(2.0))
             .drag_over::<DraggedDockTab>(move |style, _, _, _| style.bg(accent.opacity(0.10)))
             .on_drop(cx.listener(move |this, drag: &DraggedDockTab, _, cx| {
                 this.drop_dock_tab(*drag, slot, None, cx);
             }));
 
         let mut right_actions = div()
-            .flex_shrink_0()
+            .min_w_0()
             .flex()
             .items_center()
             .justify_end()
-            .gap(px(3.0));
+            .gap(px(2.0));
 
         match slot {
             DockSlot::Top => {
@@ -5429,7 +5428,7 @@ impl BeepWorkspace {
                     let mut chip = div()
                         .id("right-dock-branch-chip")
                         .min_w_0()
-                        .max_w(px(104.0))
+                        .max_w(px(86.0))
                         .h(px(22.0))
                         .px(px(5.0))
                         .rounded(px(RADIUS_XS))
