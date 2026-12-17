@@ -4350,12 +4350,12 @@ a2 = Button("Re-run android test", @ToAssistant("Re-run sync_reconnect_test."), 
 
         let sec = button_visual_tokens(OpenUiButtonVariant::Secondary, &p);
         assert_eq!(sec.bg, Hsla::from(rgb(0x1B1C1F)));
-        assert_eq!(sec.border, Some(Hsla::from(rgb(0x212226))));
+        assert_eq!(sec.border, Some(p.border));
         assert_eq!(sec.fg, Hsla::from(rgb(0xE3E4E6)));
 
         let danger = button_visual_tokens(OpenUiButtonVariant::Danger, &p);
         assert_eq!(danger.bg, Hsla::from(rgb(0x1B1C1F)));
-        assert_eq!(danger.border, Some(Hsla::from(rgb(0x212226))));
+        assert_eq!(danger.border, Some(p.border));
         assert_eq!(danger.fg, Hsla::from(rgb(0xEB5757)));
 
         assert!(looks_like_metric_or_code("1.4s"));
