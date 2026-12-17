@@ -6,8 +6,10 @@
 //! so huge repositories open immediately.
 
 use std::cmp::Ordering;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+
+use beep_app::RemoteFileEntry;
 
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -51,6 +53,8 @@ const SVG_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24"
 pub enum FileTreeEvent {
     /// User clicked a file row to open in the appropriate native GPUI viewer or code pane.
     OpenFile(PathBuf),
+    /// User clicked the refresh button to reload the active worktree tree.
+    Refresh,
     /// User closed the pane.
     Close,
 }
@@ -188,6 +192,206 @@ pub fn scan_project_files_with_ignored(
     show_ignored: bool,
 ) -> Vec<FileNode> {
     scan_project_files_inner(root, max_entries, show_ignored).0
+}
+
+/// Converts flat [`RemoteFileEntry`] paths for `root` into depth-first pre-order [`FileNode`]
+/// records (directories first, then alphabetical files at every level), honoring `show_ignored`
+/// and capping total nodes at `max_entries`.
+pub fn remote_entries_to_file_nodes(
+    root: &Path,
+    entries: &[RemoteFileEntry],
+    max_entries: usize,
+    show_ignored: bool,
+) -> Vec<FileNode> {
+    remote_entries_to_file_nodes_inner(root, entries, max_entries, show_ignored).0
+}
+
+struct RemoteTrieNode {
+    name: String,
+    rel_path: String,
+    is_dir: bool,
+    children: Vec<usize>,
+    child_by_name: HashMap<String, usize>,
+}
+
+fn remote_entries_to_file_nodes_inner(
+    root: &Path,
+    entries: &[RemoteFileEntry],
+    max_entries: usize,
+    show_ignored: bool,
+) -> (Vec<FileNode>, bool) {
+    if entries.is_empty() {
+        return (Vec::new(), false);
+    }
+
+    let mut trie = vec![RemoteTrieNode {
+        name: String::new(),
+        rel_path: String::new(),
+        is_dir: true,
+        children: Vec::new(),
+        child_by_name: HashMap::new(),
+    }];
+
+    for entry in entries {
+        let normalized = entry.path.replace('\\', "/");
+        let segments: Vec<&str> = normalized
+            .split('/')
+            .filter(|seg| !seg.is_empty() && *seg != ".")
+            .collect();
+        if segments.is_empty() || segments.contains(&"..") {
+            continue;
+        }
+
+        if segments.iter().any(|seg| seg.eq_ignore_ascii_case(".git")) {
+            continue;
+        }
+
+        if !show_ignored {
+            let ancestor_ignored = segments[..segments.len() - 1]
+                .iter()
+                .any(|seg| is_ignored_dir_name(seg));
+            let leaf_ignored = entry.is_dir && is_ignored_dir_name(segments[segments.len() - 1]);
+            if ancestor_ignored || leaf_ignored {
+                continue;
+            }
+        }
+
+        let mut cur = 0usize;
+        for (idx, seg) in segments.iter().enumerate() {
+            let is_last = idx + 1 == segments.len();
+            let seg_is_dir = !is_last || entry.is_dir;
+
+            if let Some(&existing_idx) = trie[cur].child_by_name.get(*seg) {
+                if seg_is_dir {
+                    trie[existing_idx].is_dir = true;
+                }
+                cur = existing_idx;
+            } else {
+                let rel_path = if trie[cur].rel_path.is_empty() {
+                    (*seg).to_owned()
+                } else {
+                    format!("{}/{seg}", trie[cur].rel_path)
+                };
+                let next_idx = trie.len();
+                trie.push(RemoteTrieNode {
+                    name: (*seg).to_owned(),
+                    rel_path,
+                    is_dir: seg_is_dir,
+                    children: Vec::new(),
+                    child_by_name: HashMap::new(),
+                });
+                trie[cur].child_by_name.insert((*seg).to_owned(), next_idx);
+                trie[cur].children.push(next_idx);
+                cur = next_idx;
+            }
+        }
+    }
+
+    if max_entries == 0 {
+        return (Vec::new(), !trie[0].children.is_empty());
+    }
+
+    for idx in 0..trie.len() {
+        if !trie[idx].children.is_empty() {
+            trie[idx].is_dir = true;
+            let mut kids = std::mem::take(&mut trie[idx].children);
+            kids.sort_by(|&a, &b| {
+                (!trie[a].is_dir)
+                    .cmp(&(!trie[b].is_dir))
+                    .then_with(|| cmp_alphabetical(&trie[a].name, &trie[b].name))
+            });
+            trie[idx].children = kids;
+        }
+    }
+
+    let mut arena: Vec<ArenaNode> =
+        Vec::with_capacity(trie.len().saturating_sub(1).min(max_entries));
+    let mut root_children: Vec<usize> = Vec::new();
+    let mut queue: VecDeque<(usize, Option<usize>, usize)> = VecDeque::new();
+    let mut truncated = false;
+
+    queue.push_back((0, None, 0));
+
+    while let Some((trie_idx, parent_arena_idx, child_depth)) = queue.pop_front() {
+        let children = &trie[trie_idx].children;
+        if arena.len() >= max_entries {
+            if !children.is_empty() {
+                truncated = true;
+                break;
+            }
+            continue;
+        }
+
+        for &child_trie_idx in children {
+            if arena.len() >= max_entries {
+                truncated = true;
+                break;
+            }
+
+            let child = &trie[child_trie_idx];
+            let full_path = root.join(&child.rel_path);
+            let kind = if child.is_dir {
+                FileNodeKind::Directory
+            } else {
+                FileNodeKind::File
+            };
+            let badge = if child.is_dir {
+                None
+            } else {
+                extension_badge(&full_path)
+            };
+
+            let arena_idx = arena.len();
+            arena.push(ArenaNode {
+                name: child.name.clone(),
+                path: full_path,
+                rel_path: child.rel_path.clone(),
+                kind,
+                depth: child_depth,
+                badge,
+                children: Vec::new(),
+            });
+
+            match parent_arena_idx {
+                None => root_children.push(arena_idx),
+                Some(p_idx) => arena[p_idx].children.push(arena_idx),
+            }
+
+            if child.is_dir {
+                queue.push_back((child_trie_idx, Some(arena_idx), child_depth + 1));
+            }
+        }
+    }
+
+    if !truncated {
+        while let Some((trie_idx, _, _)) = queue.pop_front() {
+            if !trie[trie_idx].children.is_empty() {
+                truncated = true;
+                break;
+            }
+        }
+    }
+
+    let mut ordered = Vec::with_capacity(arena.len());
+    let mut stack: Vec<usize> = root_children.into_iter().rev().collect();
+
+    while let Some(idx) = stack.pop() {
+        let node = &mut arena[idx];
+        for &child_idx in node.children.iter().rev() {
+            stack.push(child_idx);
+        }
+
+        ordered.push(FileNode {
+            name: std::mem::take(&mut node.name),
+            path: std::mem::take(&mut node.path),
+            rel_path: std::mem::take(&mut node.rel_path),
+            kind: node.kind,
+            depth: node.depth,
+            badge: node.badge,
+        });
+    }
+
+    (ordered, truncated)
 }
 
 struct ArenaNode {
@@ -470,6 +674,7 @@ fn node_matches_query(node: &FileNode, needle_lower: &str) -> bool {
 pub struct FileTreePane {
     open: bool,
     root: Option<PathBuf>,
+    remote_entries: Option<Vec<RemoteFileEntry>>,
     nodes: Vec<FileNode>,
     truncated: bool,
     show_ignored: bool,
@@ -504,6 +709,7 @@ impl FileTreePane {
         Self {
             open: false,
             root: None,
+            remote_entries: None,
             nodes: Vec::new(),
             truncated: false,
             show_ignored: false,
@@ -539,16 +745,71 @@ impl FileTreePane {
             scan_project_files_inner(&root, self.max_entries, self.show_ignored);
         self.open = true;
         self.root = Some(root);
+        self.remote_entries = None;
         self.nodes = nodes;
         self.truncated = truncated;
         cx.notify();
     }
 
-    /// Re-scans the current project root while preserving collapsed directory state.
+    /// Populates the file tree from controller-fetched [`RemoteFileEntry`] records for `root`,
+    /// preserving sorted directory hierarchy, badges, ignored-folder filtering, and entry caps.
+    pub fn set_remote_entries(
+        &mut self,
+        root: PathBuf,
+        entries: &[RemoteFileEntry],
+        cx: &mut Context<Self>,
+    ) {
+        let same_root = self.root.as_ref() == Some(&root);
+        let had_remote_nodes = same_root && self.remote_entries.is_some() && !self.nodes.is_empty();
+        if !same_root {
+            self.selected_path = None;
+            self.selected_paths.clear();
+            self.anchor_path = None;
+        }
+
+        let (nodes, truncated) =
+            remote_entries_to_file_nodes_inner(&root, entries, self.max_entries, self.show_ignored);
+
+        if had_remote_nodes {
+            self.collapsed_dirs
+                .retain(|dir| nodes.iter().any(|n| n.is_dir() && &n.path == dir));
+        } else {
+            self.collapsed_dirs = nodes
+                .iter()
+                .filter(|node| node.is_dir() && node.depth >= 2)
+                .map(|node| node.path.clone())
+                .collect();
+        }
+
+        self.open = true;
+        self.root = Some(root);
+        self.remote_entries = Some(entries.to_vec());
+        self.nodes = nodes;
+        self.truncated = truncated;
+        cx.notify();
+    }
+
+    /// Re-scans the current project root (or emits [`FileTreeEvent::Refresh`] for remote roots)
+    /// while preserving collapsed directory state.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        cx.emit(FileTreeEvent::Refresh);
         let Some(root) = self.root.clone() else {
             return;
         };
+        if let Some(ref entries) = self.remote_entries
+            && !root.is_dir()
+        {
+            let (nodes, truncated) = remote_entries_to_file_nodes_inner(
+                &root,
+                entries,
+                self.max_entries,
+                self.show_ignored,
+            );
+            self.nodes = nodes;
+            self.truncated = truncated;
+            cx.notify();
+            return;
+        }
         let (nodes, truncated) =
             scan_project_files_inner(&root, self.max_entries, self.show_ignored);
         self.nodes = nodes;
@@ -560,6 +821,18 @@ impl FileTreePane {
     /// are included in the tree scan.
     pub fn toggle_show_ignored(&mut self, cx: &mut Context<Self>) {
         self.show_ignored = !self.show_ignored;
+        if let (Some(root), Some(entries)) = (self.root.as_ref(), self.remote_entries.as_ref()) {
+            let (nodes, truncated) = remote_entries_to_file_nodes_inner(
+                root,
+                entries,
+                self.max_entries,
+                self.show_ignored,
+            );
+            self.nodes = nodes;
+            self.truncated = truncated;
+            cx.notify();
+            return;
+        }
         self.refresh(cx);
         cx.notify();
     }
@@ -567,6 +840,7 @@ impl FileTreePane {
     /// Closes the file tree pane, clears cached entries, and emits [`FileTreeEvent::Close`].
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
+        self.remote_entries = None;
         self.nodes.clear();
         self.truncated = false;
         cx.emit(FileTreeEvent::Close);
@@ -1125,12 +1399,14 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    use beep_app::RemoteFileEntry;
     use tempfile::tempdir;
 
     use super::{
         DEFAULT_MAX_FILE_ENTRIES, FILE_TREE_ROW_HEIGHT_PX, FileNodeKind, FileViewerKind, SVG_CHECK,
         SVG_FILE, SVG_FOLDER_CLOSED, SVG_FOLDER_OPEN, SVG_REFRESH, extension_badge,
-        scan_project_files, scan_project_files_with_ignored, visible_file_nodes,
+        remote_entries_to_file_nodes, scan_project_files, scan_project_files_with_ignored,
+        visible_file_nodes,
     };
 
     fn touch(path: &Path) {
@@ -1293,5 +1569,98 @@ mod tests {
             search_view,
             vec!["apps", "apps/gpui", "apps/gpui/preview.pdf"]
         );
+    }
+
+    #[test]
+    fn remote_entries_to_file_nodes_builds_sorted_tree_with_badges_and_skips_ignored() {
+        let root = Path::new("/srv/project/.worktrees/native-gpui");
+        let entries = vec![
+            RemoteFileEntry {
+                path: "zebra.rs".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: ".git/HEAD".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: "target/debug/beep-gpui".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: "node_modules/pkg/index.js".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: ".worktrees/nested/lib.rs".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: ".firecrawl/cache.json".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: "apps".into(),
+                is_dir: true,
+            },
+            RemoteFileEntry {
+                path: "apps/zed.svg".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: "apps/ark.pdf".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: "apps/models/part.glb".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: "crates/app/lib.rs".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: "justfile".into(),
+                is_dir: false,
+            },
+        ];
+
+        let nodes = remote_entries_to_file_nodes(root, &entries, DEFAULT_MAX_FILE_ENTRIES, false);
+        let summary: Vec<(&str, FileNodeKind, usize, Option<&str>)> = nodes
+            .iter()
+            .map(|n| (n.rel_path.as_str(), n.kind, n.depth, n.badge))
+            .collect();
+
+        assert_eq!(
+            summary,
+            vec![
+                ("apps", FileNodeKind::Directory, 0, None),
+                ("apps/models", FileNodeKind::Directory, 1, None),
+                ("apps/models/part.glb", FileNodeKind::File, 2, Some("3D")),
+                ("apps/ark.pdf", FileNodeKind::File, 1, Some("PDF")),
+                ("apps/zed.svg", FileNodeKind::File, 1, Some("SVG")),
+                ("crates", FileNodeKind::Directory, 0, None),
+                ("crates/app", FileNodeKind::Directory, 1, None),
+                ("crates/app/lib.rs", FileNodeKind::File, 2, Some("RS")),
+                ("justfile", FileNodeKind::File, 0, Some("JUST")),
+                ("zebra.rs", FileNodeKind::File, 0, Some("RS")),
+            ]
+        );
+        assert_eq!(
+            nodes[2].path,
+            root.join("apps/models/part.glb"),
+            "full remote path should resolve under worktree root"
+        );
+
+        let with_ignored =
+            remote_entries_to_file_nodes(root, &entries, DEFAULT_MAX_FILE_ENTRIES, true);
+        let ignored_rels: Vec<&str> = with_ignored.iter().map(|n| n.rel_path.as_str()).collect();
+        assert!(ignored_rels.contains(&"target"));
+        assert!(ignored_rels.contains(&"node_modules"));
+        assert!(ignored_rels.contains(&".worktrees"));
+        assert!(!ignored_rels.contains(&".git"));
+
+        let capped = remote_entries_to_file_nodes(root, &entries, 4, false);
+        assert_eq!(capped.len(), 4);
     }
 }

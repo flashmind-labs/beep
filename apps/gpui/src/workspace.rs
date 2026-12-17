@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,6 +15,7 @@ use beep_app::state::{MeshBanner, SendPromptRequest, StartSessionRequest};
 use beep_app::{
     AppEvent, ControllerHandle, DeviceAction, DiffScope, ForgeNotice, PendingQuestion,
     ProjectSummary, RowStatus, SessionDetail, SessionRow, VoiceState, VoiceStatus, WorktreeDiff,
+    WorktreeSummary,
 };
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -76,7 +77,7 @@ use crate::timeline_view::{
     TimelineViewProps, TimelineViewState, build_timeline_layout, handle_timeline_key_down,
     render_timeline_view,
 };
-use crate::viewer_3d::Viewer3dPane;
+use crate::viewer_3d::{Viewer3dPane, load_gltf_bytes, load_obj_bytes, load_stl_bytes};
 use crate::webview::LazyHtmlPreview;
 
 /// Fixed width of the optional right dock (`Files`, `Changes`, `Artifacts`, `Subagents`, `Terminal`, `Devices`, or previews).
@@ -229,6 +230,8 @@ pub struct BeepWorkspace {
     diff_scope: DiffScope,
     custom_diff: Option<WorktreeDiff>,
     file_preview: Option<LocalFilePreview>,
+    worktree_menu_open: bool,
+    remote_file_seq: u64,
     palette_modal: Entity<CommandPalette>,
     shortcuts_sheet: Entity<ShortcutsSheet>,
     nav_history: Vec<NavEntry>,
@@ -279,7 +282,7 @@ impl BeepWorkspace {
 
         let initial_cwd = initial_open
             .as_ref()
-            .and_then(|d| d.row.cwd.clone())
+            .and_then(active_session_root)
             .filter(|p| p.exists())
             .or_else(|| project_cwd(&controller, initial_project.as_deref()));
 
@@ -450,6 +453,9 @@ impl BeepWorkspace {
                     this.preview_origin = RightDockMode::Files;
                     this.open_artifact_path(path, false, window, cx);
                 }
+                FileTreeEvent::Refresh => {
+                    this.refresh_remote_files_if_needed();
+                }
                 FileTreeEvent::Close => {
                     if this.right_dock == RightDockMode::Files {
                         this.close_right_dock(cx);
@@ -597,6 +603,8 @@ impl BeepWorkspace {
             diff_scope: DiffScope::Branch,
             custom_diff: None,
             file_preview: None,
+            worktree_menu_open: false,
+            remote_file_seq: 0,
             palette_modal,
             shortcuts_sheet,
             nav_history: vec![NavEntry::Home(HomeTab::Board)],
@@ -632,6 +640,7 @@ impl BeepWorkspace {
 
     /// Switches to a top-level `MainScreen`.
     pub fn navigate(&mut self, screen: MainScreen, cx: &mut Context<Self>) {
+        self.worktree_menu_open = false;
         self.sync_current_nav_substate(cx);
         if screen == MainScreen::Projects {
             self.projects_view_selection = None;
@@ -915,6 +924,7 @@ impl BeepWorkspace {
         session_id: String,
         cx: &mut Context<Self>,
     ) {
+        self.worktree_menu_open = false;
         self.sync_current_nav_substate(cx);
         self.screen = MainScreen::Session;
         self.new_session_mode = false;
@@ -934,30 +944,38 @@ impl BeepWorkspace {
             session_cwd = row.cwd;
         }
 
-        if let Some(cwd) = session_cwd.clone().filter(|p| p.exists()) {
+        self.custom_diff = None;
+        self.controller
+            .select_session(machine_id.clone(), session_id.clone());
+
+        let session_root = self
+            .controller
+            .open_session()
+            .as_ref()
+            .and_then(active_session_root)
+            .or(session_cwd);
+
+        if let Some(local_dir) = session_root.clone().filter(|p| p.exists()) {
             self.terminal
-                .update(cx, |term, _| term.set_cwd(Some(cwd.clone())));
-            if !self.right_dock_dismissed && self.right_dock == RightDockMode::Closed {
-                self.switch_right_dock(RightDockMode::Files, cx);
-            }
-            if self.right_dock == RightDockMode::Files {
-                self.file_tree
-                    .update(cx, |pane, cx| pane.open_root(cwd, cx));
-            }
+                .update(cx, |term, _| term.set_cwd(Some(local_dir)));
+        }
+
+        if !self.right_dock_dismissed && self.right_dock == RightDockMode::Closed {
+            self.switch_right_dock(RightDockMode::Files, cx);
+        }
+        if self.right_dock == RightDockMode::Files {
+            self.sync_files_dock_for_active_root(true, cx);
         } else {
             self.ensure_default_files_dock(cx);
         }
-        self.custom_diff = None;
 
-        self.controller
-            .select_session(machine_id.clone(), session_id.clone());
         if self.right_dock == RightDockMode::Diff
-            && let Some(cwd) = session_cwd
+            && let Some(root) = session_root
         {
             self.controller.refresh_session_diff(
                 machine_id.clone(),
                 session_id.clone(),
-                cwd,
+                root,
                 self.diff_scope,
             );
         }
@@ -977,6 +995,7 @@ impl BeepWorkspace {
 
     /// Enters new-session draft mode targeted at the currently selected project.
     pub fn enter_new_session_mode(&mut self, project_id: Option<String>, cx: &mut Context<Self>) {
+        self.worktree_menu_open = false;
         self.sync_current_nav_substate(cx);
         if project_id.is_some() {
             self.project_id = project_id;
@@ -1043,6 +1062,7 @@ impl BeepWorkspace {
 
         self.screen = MainScreen::Session;
         self.new_session_mode = false;
+        self.worktree_menu_open = false;
         self.ensure_default_files_dock(cx);
         self.sync_selection_from_controller(cx);
         self.record_current_nav(cx);
@@ -1071,19 +1091,92 @@ impl BeepWorkspace {
             return;
         }
         if self.right_dock == RightDockMode::Closed {
-            let root = self.active_workspace_root();
             self.switch_right_dock(RightDockMode::Files, cx);
-            self.file_tree
-                .update(cx, |pane, cx| pane.open_root(root, cx));
+            self.sync_files_dock_for_active_root(true, cx);
         } else if self.right_dock == RightDockMode::Files && !self.file_tree.read(cx).is_open() {
-            let root = self.active_workspace_root();
-            self.file_tree
-                .update(cx, |pane, cx| pane.open_root(root, cx));
+            self.sync_files_dock_for_active_root(true, cx);
         }
+    }
+
+    fn is_remote_machine(&self, machine_id: &str) -> bool {
+        self.controller
+            .machines()
+            .into_iter()
+            .find(|m| m.id == machine_id)
+            .is_some_and(|m| !m.is_local)
+    }
+
+    fn refresh_remote_files_if_needed(&self) {
+        if self.new_session_mode {
+            return;
+        }
+        let Some(detail) = self.controller.open_session() else {
+            return;
+        };
+        let Some(root) = active_session_root(&detail) else {
+            return;
+        };
+        if self.is_remote_machine(&detail.row.machine_id) || !root.is_dir() {
+            self.controller.refresh_files(detail.row.machine_id, root);
+        }
+    }
+
+    fn sync_files_dock_for_active_root(
+        &mut self,
+        trigger_remote_refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.new_session_mode
+            && let Some(detail) = self.controller.open_session()
+            && let Some(root) = active_session_root(&detail)
+        {
+            let is_remote = self.is_remote_machine(&detail.row.machine_id) || !root.is_dir();
+            if is_remote {
+                let cached_matches = self
+                    .controller
+                    .open_files_root()
+                    .as_deref()
+                    .is_some_and(|cached_root| paths_match_ui(cached_root, &root));
+                let cached_entries = if cached_matches {
+                    self.controller.open_files()
+                } else {
+                    Vec::new()
+                };
+
+                if !cached_entries.is_empty() {
+                    let root_clone = root.clone();
+                    self.file_tree.update(cx, |pane, cx| {
+                        pane.set_remote_entries(root_clone, &cached_entries, cx);
+                    });
+                } else if root.is_dir() {
+                    let root_clone = root.clone();
+                    self.file_tree
+                        .update(cx, |pane, cx| pane.open_root(root_clone, cx));
+                } else {
+                    let root_clone = root.clone();
+                    self.file_tree.update(cx, |pane, cx| {
+                        pane.set_remote_entries(root_clone, &[], cx);
+                    });
+                }
+
+                if trigger_remote_refresh {
+                    self.controller.refresh_files(detail.row.machine_id, root);
+                }
+            } else {
+                self.file_tree
+                    .update(cx, |pane, cx| pane.open_root(root, cx));
+            }
+            return;
+        }
+
+        let root = self.active_workspace_root();
+        self.file_tree
+            .update(cx, |pane, cx| pane.open_root(root, cx));
     }
 
     /// Explicitly closes the Right Dock until the user reopens a dock tab.
     pub fn close_right_dock(&mut self, cx: &mut Context<Self>) {
+        self.worktree_menu_open = false;
         self.right_dock_dismissed = true;
         self.switch_right_dock(RightDockMode::Closed, cx);
         cx.notify();
@@ -1097,10 +1190,8 @@ impl BeepWorkspace {
     /// Activates the `Files` tab in the Right Dock (without closing if already on `Files`).
     pub fn open_files_dock(&mut self, cx: &mut Context<Self>) {
         self.right_dock_dismissed = false;
-        let root = self.active_workspace_root();
         self.switch_right_dock(RightDockMode::Files, cx);
-        self.file_tree
-            .update(cx, |pane, cx| pane.open_root(root, cx));
+        self.sync_files_dock_for_active_root(true, cx);
         cx.notify();
     }
 
@@ -1344,23 +1435,40 @@ impl BeepWorkspace {
             return;
         }
 
-        let clean_rel = strip_artifact_anchor(trimmed);
-        let candidate = Path::new(clean_rel);
-        let resolved = if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else if let Some(base) = self.active_session_cwd() {
-            base.join(candidate)
+        let local_target = if let Some(rest) = trimmed.strip_prefix("file://") {
+            rest.strip_prefix("localhost").unwrap_or(rest)
         } else {
-            candidate.to_path_buf()
+            trimmed
         };
+        let clean_rel = strip_artifact_anchor(strip_artifact_anchor(local_target));
+        let resolved = self.resolve_session_file_path(Path::new(clean_rel));
 
         self.preview_origin = RightDockMode::Artifacts;
         self.open_artifact_path(&resolved, true, window, cx);
     }
 
+    fn resolve_session_file_path(&self, candidate: &Path) -> PathBuf {
+        if candidate.is_absolute() {
+            return candidate.to_path_buf();
+        }
+        let open_detail = (!self.new_session_mode)
+            .then(|| self.controller.open_session())
+            .flatten();
+        let active_root = open_detail
+            .as_ref()
+            .and_then(active_session_root)
+            .or_else(|| self.active_session_cwd());
+        let session_cwd = open_detail
+            .as_ref()
+            .and_then(|d| d.row.cwd.clone())
+            .or_else(|| self.active_session_cwd());
+        resolve_session_relative_path(candidate, active_root.as_deref(), session_cwd.as_deref())
+    }
+
     /// Classifies `path` with [`classify_artifact_path`] and opens it in the matching native
     /// right-dock preview (`PdfPreview`, `Model3dPreview`, `SvgPreview`, `HtmlPreview`, `Diff`,
-    /// or zero-webview `FilePreview`).
+    /// or zero-webview `FilePreview`), streaming bytes over the mesh when `path` lives on a
+    /// remote session machine.
     pub fn open_artifact_path(
         &mut self,
         path: &Path,
@@ -1369,6 +1477,14 @@ impl BeepWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.right_dock_dismissed = false;
+
+        if !path.is_file()
+            && let Some(machine_id) = self.active_remote_file_machine_id()
+        {
+            self.open_remote_artifact_bytes(machine_id, path, window, cx);
+            return;
+        }
+
         let title = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -1441,15 +1557,8 @@ impl BeepWorkspace {
 
                 match read_bounded_utf8(path, MAX_LOCAL_PREVIEW_BYTES) {
                     Ok((raw, byte_truncated)) => {
-                        let mut lines: Vec<String> = Vec::new();
-                        let mut line_truncated = byte_truncated;
-                        for (idx, line) in raw.lines().enumerate() {
-                            if idx >= MAX_LOCAL_CODE_LINES {
-                                line_truncated = true;
-                                break;
-                            }
-                            lines.push(line.to_owned());
-                        }
+                        let (lines, line_truncated) =
+                            collect_bounded_code_lines(&raw, byte_truncated, MAX_LOCAL_CODE_LINES);
                         self.file_preview = Some(LocalFilePreview::Code {
                             title,
                             lines,
@@ -1465,6 +1574,153 @@ impl BeepWorkspace {
                 }
             }
         }
+    }
+
+    fn active_remote_file_machine_id(&self) -> Option<String> {
+        if self.new_session_mode {
+            return None;
+        }
+        self.controller
+            .open_session()
+            .map(|d| d.row.machine_id)
+            .or_else(|| self.machine_id.clone())
+            .filter(|m| !m.trim().is_empty())
+    }
+
+    fn open_remote_artifact_bytes(
+        &mut self,
+        machine_id: String,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote_file_seq = self.remote_file_seq.wrapping_add(1);
+        let seq = self.remote_file_seq;
+        let resolved_str = path.to_string_lossy().into_owned();
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("File")
+            .to_owned();
+        let kind = classify_artifact_path(path);
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+
+        let rx = self
+            .controller
+            .load_file_bytes(machine_id, resolved_str.clone());
+
+        cx.spawn_in(window, async move |weak, cx| {
+            let Ok(outcome) = rx.await else {
+                return;
+            };
+            let _ = weak.update_in(cx, |this, window, cx| {
+                if this.remote_file_seq != seq {
+                    return;
+                }
+                match outcome {
+                    Ok(bytes) => {
+                        this.present_loaded_file_bytes(
+                            &resolved_str,
+                            title,
+                            kind,
+                            ext.as_deref(),
+                            bytes,
+                            window,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        this.last_error = Some(format!("Failed to read {resolved_str}: {err}"));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn present_loaded_file_bytes(
+        &mut self,
+        display_path: &str,
+        title: String,
+        kind: ArtifactKind,
+        ext_lower: Option<&str>,
+        bytes: Vec<u8>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.right_dock_dismissed = false;
+        match kind {
+            ArtifactKind::Pdf => {
+                self.switch_right_dock(RightDockMode::PdfPreview, cx);
+                self.pdf_preview
+                    .update(cx, |pane, cx| pane.open_bytes(title, bytes, cx));
+            }
+            ArtifactKind::Model3d => {
+                let mesh_res = match ext_lower {
+                    Some("stl") => load_stl_bytes(&bytes),
+                    Some("obj") => load_obj_bytes(&bytes),
+                    _ => load_gltf_bytes(&bytes),
+                };
+                match mesh_res {
+                    Ok(mesh) => {
+                        self.switch_right_dock(RightDockMode::Model3dPreview, cx);
+                        self.model_3d_preview
+                            .update(cx, |pane, cx| pane.open_mesh(title, mesh, cx));
+                    }
+                    Err(err) => {
+                        self.last_error = Some(format!("Failed to parse {display_path}: {err}"));
+                    }
+                }
+            }
+            ArtifactKind::Svg => {
+                let svg_text = String::from_utf8_lossy(&bytes);
+                self.switch_right_dock(RightDockMode::SvgPreview, cx);
+                self.svg_preview
+                    .update(cx, |pane, cx| pane.open_svg(title, svg_text.as_ref(), cx));
+            }
+            ArtifactKind::Html => {
+                let html = String::from_utf8_lossy(&bytes).into_owned();
+                self.switch_right_dock(RightDockMode::HtmlPreview, cx);
+                self.preview
+                    .update(cx, |preview, cx| preview.open_html(title, html, window, cx));
+            }
+            ArtifactKind::Diff => {
+                let (raw, _) = decode_bounded_utf8(&bytes, MAX_LOCAL_PREVIEW_BYTES);
+                let parsed = parse_unified_diff(&raw, Some(title));
+                self.custom_diff = (!parsed.files.is_empty()).then_some(parsed);
+                self.switch_right_dock(RightDockMode::Diff, cx);
+                if self.custom_diff.is_none() {
+                    self.refresh_active_diff();
+                }
+            }
+            ArtifactKind::Image => match decode_frame_render_image(&bytes) {
+                Ok(image) => {
+                    self.file_preview = Some(LocalFilePreview::Image { title, image });
+                    self.switch_right_dock(RightDockMode::FilePreview, cx);
+                }
+                Err(err) => {
+                    self.last_error = Some(format!("Failed to decode {display_path}: {err}"));
+                }
+            },
+            ArtifactKind::CodeText => {
+                let (raw, byte_truncated) = decode_bounded_utf8(&bytes, MAX_LOCAL_PREVIEW_BYTES);
+                let (lines, truncated) =
+                    collect_bounded_code_lines(&raw, byte_truncated, MAX_LOCAL_CODE_LINES);
+                self.file_preview = Some(LocalFilePreview::Code {
+                    title,
+                    lines,
+                    truncated,
+                });
+                self.switch_right_dock(RightDockMode::FilePreview, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// Requests a fresh mesh pairing ticket and rasterizes its QR code natively via `resvg`.
@@ -1587,9 +1843,9 @@ impl BeepWorkspace {
         }
         if !self.new_session_mode
             && let Some(detail) = self.controller.open_session()
-            && let Some(cwd) = detail.row.cwd
+            && let Some(root) = active_session_root(&detail)
         {
-            return cwd;
+            return root;
         }
         if let Some(proj_path) = project_cwd(&self.controller, self.project_id.as_deref()) {
             return proj_path;
@@ -1599,17 +1855,17 @@ impl BeepWorkspace {
 
     fn latest_existing_session_artifact(&self) -> Option<PathBuf> {
         let detail = self.controller.open_session()?;
-        let base = self.active_session_cwd();
+        let active_root = active_session_root(&detail).or_else(|| self.active_session_cwd());
+        let session_cwd = detail.row.cwd.clone().or_else(|| self.active_session_cwd());
+        let is_remote = self.is_remote_machine(&detail.row.machine_id);
         for entry in detail.entries.iter().rev() {
             for candidate in extract_artifact_links(&entry.markdown) {
-                let resolved = if candidate.is_absolute() {
-                    candidate
-                } else if let Some(ref root) = base {
-                    root.join(candidate)
-                } else {
-                    candidate
-                };
-                if resolved.is_file() {
+                let resolved = resolve_session_relative_path(
+                    &candidate,
+                    active_root.as_deref(),
+                    session_cwd.as_deref(),
+                );
+                if resolved.is_file() || is_remote {
                     return Some(resolved);
                 }
             }
@@ -1652,7 +1908,7 @@ impl BeepWorkspace {
     fn active_session_cwd(&self) -> Option<PathBuf> {
         if !self.new_session_mode
             && let Some(detail) = self.controller.open_session()
-            && let Some(cwd) = detail.row.cwd
+            && let Some(cwd) = active_session_root(&detail)
             && cwd.exists()
         {
             return Some(cwd);
@@ -1663,9 +1919,9 @@ impl BeepWorkspace {
     fn active_diff_target(&self) -> Option<(String, String, PathBuf)> {
         if !self.new_session_mode {
             if let Some(detail) = self.controller.open_session()
-                && let Some(cwd) = detail.row.cwd
+                && let Some(root) = active_session_root(&detail)
             {
-                return Some((detail.row.machine_id, detail.row.id, cwd));
+                return Some((detail.row.machine_id, detail.row.id, root));
             }
             if let (Some(machine_id), Some(session_id)) =
                 (self.machine_id.as_deref(), self.session_id.as_deref())
@@ -1738,6 +1994,7 @@ impl BeepWorkspace {
     }
 
     fn close_overlays(&mut self, cx: &mut Context<Self>) {
+        self.worktree_menu_open = false;
         if self.shortcuts_sheet.read(cx).is_open() {
             self.shortcuts_sheet.update(cx, |sheet, cx| sheet.close(cx));
         }
@@ -2134,6 +2391,7 @@ impl BeepWorkspace {
 
         self.screen = MainScreen::Session;
         self.new_session_mode = false;
+        self.worktree_menu_open = false;
         self.ensure_default_files_dock(cx);
         self.sync_selection_from_controller(cx);
         self.record_current_nav(cx);
@@ -2446,6 +2704,11 @@ impl BeepWorkspace {
                     cx.stop_propagation();
                     self.palette_modal
                         .update(cx, |palette, cx| palette.dismiss(cx));
+                } else if self.worktree_menu_open {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    self.worktree_menu_open = false;
+                    cx.notify();
                 } else if matches!(
                     self.controller.voice_state().status,
                     VoiceStatus::Listening | VoiceStatus::Transcribing
@@ -2563,6 +2826,28 @@ impl BeepWorkspace {
                     self.last_error = Some(message.clone());
                 }
                 AppEvent::DiffUpdated { .. } => {}
+                AppEvent::WorktreesUpdated => {
+                    if !self.new_session_mode
+                        && let Some(open) = self.controller.open_session()
+                        && let Some(local_dir) = active_session_root(&open).filter(|p| p.exists())
+                    {
+                        self.terminal
+                            .update(cx, |term, _| term.set_cwd(Some(local_dir)));
+                    }
+                    if self.right_dock == RightDockMode::Files {
+                        self.sync_files_dock_for_active_root(true, cx);
+                    }
+                }
+                AppEvent::FilesUpdated => {
+                    let entries = self.controller.open_files();
+                    if !entries.is_empty()
+                        && let Some(root) = self.controller.open_files_root()
+                    {
+                        self.file_tree.update(cx, |pane, cx| {
+                            pane.set_remote_entries(root, &entries, cx);
+                        });
+                    }
+                }
             }
         }
 
@@ -2597,14 +2882,19 @@ impl BeepWorkspace {
         if let Some(open) = self.controller.open_session() {
             let changed = self.machine_id.as_deref() != Some(open.row.machine_id.as_str())
                 || self.session_id.as_deref() != Some(open.row.id.as_str());
+            let open_root = active_session_root(&open);
             self.machine_id = Some(open.row.machine_id.clone());
             self.session_id = Some(open.row.id.clone());
             if open.row.project_id.is_some() {
                 self.project_id = open.row.project_id;
             }
             if changed {
-                if let Some(cwd) = open.row.cwd.filter(|p| p.exists()) {
+                self.worktree_menu_open = false;
+                if let Some(cwd) = open_root.filter(|p| p.exists()) {
                     self.terminal.update(cx, |term, _| term.set_cwd(Some(cwd)));
+                }
+                if self.right_dock == RightDockMode::Files {
+                    self.sync_files_dock_for_active_root(true, cx);
                 }
                 self.composer.update(cx, |composer, cx| {
                     composer.set_target(
@@ -3463,6 +3753,7 @@ impl BeepWorkspace {
         anchor_ms: Option<i64>,
         cx: &mut Context<Self>,
     ) {
+        self.worktree_menu_open = false;
         self.new_session_mode = false;
         self.show_all_entries = false;
         self.todos_expanded = false;
@@ -3485,30 +3776,37 @@ impl BeepWorkspace {
             session_cwd = row.cwd;
         }
 
-        if let Some(cwd) = session_cwd.clone().filter(|p| p.exists()) {
+        self.custom_diff = None;
+        self.controller
+            .select_session(machine_id.clone(), session_id.clone());
+
+        let session_root = self
+            .controller
+            .open_session()
+            .as_ref()
+            .and_then(active_session_root)
+            .or(session_cwd);
+
+        if let Some(local_dir) = session_root.clone().filter(|p| p.exists()) {
             self.terminal
-                .update(cx, |term, _| term.set_cwd(Some(cwd.clone())));
-            if !self.right_dock_dismissed && self.right_dock == RightDockMode::Closed {
-                self.switch_right_dock(RightDockMode::Files, cx);
-            }
-            if self.right_dock == RightDockMode::Files {
-                self.file_tree
-                    .update(cx, |pane, cx| pane.open_root(cwd, cx));
-            }
+                .update(cx, |term, _| term.set_cwd(Some(local_dir)));
+        }
+        if !self.right_dock_dismissed && self.right_dock == RightDockMode::Closed {
+            self.switch_right_dock(RightDockMode::Files, cx);
+        }
+        if self.right_dock == RightDockMode::Files {
+            self.sync_files_dock_for_active_root(true, cx);
         } else {
             self.ensure_default_files_dock(cx);
         }
-        self.custom_diff = None;
 
-        self.controller
-            .select_session(machine_id.clone(), session_id.clone());
         if self.right_dock == RightDockMode::Diff
-            && let Some(cwd) = session_cwd
+            && let Some(root) = session_root
         {
             self.controller.refresh_session_diff(
                 machine_id.clone(),
                 session_id.clone(),
-                cwd,
+                root,
                 self.diff_scope,
             );
         }
@@ -3711,18 +4009,35 @@ impl BeepWorkspace {
             .or_else(|| active_detail.map(|d| d.row.changed_files))
             .unwrap_or(0);
 
+        let active_root = active_detail.and_then(active_session_root);
+        let active_wt = active_detail
+            .zip(active_root.as_deref())
+            .and_then(|(d, root)| find_active_worktree_summary(d, root));
         let inferred_branch = active_detail
-            .and_then(|d| infer_worktree_branch(d.row.cwd.as_deref()))
+            .and_then(|d| {
+                infer_worktree_branch(d.active_worktree.as_deref())
+                    .or_else(|| infer_worktree_branch(d.row.cwd.as_deref()))
+            })
             .or_else(|| infer_worktree_branch(base_cwd.as_deref()));
-        let branch_label = active_detail
-            .and_then(|d| d.row.branch.as_deref())
+        let branch_label = active_wt
+            .and_then(|wt| wt.branch.as_deref())
             .filter(|b| !b.is_empty())
+            .or_else(|| {
+                active_detail
+                    .and_then(|d| d.row.branch.as_deref())
+                    .filter(|b| !b.is_empty())
+            })
             .or_else(|| {
                 shown_diff
                     .and_then(|d| d.branch.as_deref())
                     .filter(|b| !b.is_empty())
             })
-            .or(inferred_branch.as_deref());
+            .or(inferred_branch.as_deref())
+            .or_else(|| {
+                active_wt
+                    .map(|wt| wt.head.as_str())
+                    .filter(|h| !h.is_empty())
+            });
 
         let tab_bar = self.render_right_dock_tab_bar(
             changes_count,
@@ -3769,28 +4084,35 @@ impl BeepWorkspace {
             RightDockMode::FilePreview => self.render_local_file_preview(palette, cx),
         };
 
-        Some(
-            div()
-                .w(px(width_px))
-                .flex_shrink_0()
-                .h_full()
-                .bg(palette.sheet)
-                .border_l_1()
-                .border_color(palette.border)
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .child(tab_bar)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .overflow_hidden()
-                        .child(body),
-                )
-                .into_any_element(),
-        )
+        let mut dock = div()
+            .relative()
+            .w(px(width_px))
+            .flex_shrink_0()
+            .h_full()
+            .bg(palette.sheet)
+            .border_l_1()
+            .border_color(palette.border)
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(tab_bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(body),
+            );
+
+        if self.worktree_menu_open
+            && let Some(detail) = active_detail
+            && !detail.worktrees.is_empty()
+        {
+            dock = dock.child(self.render_worktree_popover(detail, palette, cx));
+        }
+
+        Some(dock.into_any_element())
     }
 
     fn render_right_dock_tab_bar(
@@ -3870,27 +4192,41 @@ impl BeepWorkspace {
         let mut right_actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
 
         if let Some(branch) = branch_label {
-            right_actions = right_actions.child(
-                div()
-                    .id("right-dock-branch-chip")
-                    .h(px(22.0))
-                    .px(px(4.0))
-                    .rounded(px(RADIUS_XS))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
-                    .flex()
-                    .items_center()
-                    .on_click(cx.listener(|this, _, _, cx| this.open_diff_dock(cx)))
-                    .child(
-                        div()
-                            .max_w(px(72.0))
-                            .truncate()
-                            .font_family(mono_font())
-                            .text_size(px(10.5))
-                            .text_color(palette.muted)
-                            .child(SharedString::from(format!("{branch} ⌄"))),
-                    ),
-            );
+            let menu_open = self.worktree_menu_open;
+            let mut chip = div()
+                .id("right-dock-branch-chip")
+                .h(px(22.0))
+                .px(px(5.0))
+                .rounded(px(RADIUS_XS))
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
+                .flex()
+                .items_center()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.worktree_menu_open = !this.worktree_menu_open;
+                    if this.worktree_menu_open
+                        && this
+                            .controller
+                            .open_session()
+                            .is_none_or(|d| d.worktrees.is_empty())
+                    {
+                        this.refresh_active_diff();
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .max_w(px(140.0))
+                        .truncate()
+                        .font_family(mono_font())
+                        .text_size(px(10.5))
+                        .text_color(if menu_open { palette.fg } else { palette.muted })
+                        .child(SharedString::from(format!("{branch} ⌄"))),
+                );
+            if menu_open {
+                chip = chip.bg(palette.active_pill);
+            }
+            right_actions = right_actions.child(chip);
         }
 
         let mut term_btn = div()
@@ -3974,6 +4310,211 @@ impl BeepWorkspace {
             .gap(px(4.0))
             .child(left_tabs)
             .child(right_actions)
+            .into_any_element()
+    }
+
+    fn render_worktree_popover(
+        &self,
+        detail: &SessionDetail,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let menu_bg = if palette.dark {
+            Hsla::from(rgb(0x151617))
+        } else {
+            palette.elevated
+        };
+        let menu_border = if palette.dark {
+            Hsla::from(rgb(0x2D2F36))
+        } else {
+            palette.border_strong
+        };
+
+        let follow_active = !detail.manual_worktree;
+        let mut follow_row = div()
+            .id("worktree-menu-follow-agent")
+            .mx(px(4.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded(px(RADIUS_XS))
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.worktree_menu_open = false;
+                this.controller.select_worktree(None);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .w(px(14.0))
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .text_size(px(11.5))
+                    .text_color(palette.accent)
+                    .child(if follow_active { "✓" } else { "" }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .font_weight(if follow_active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_size(px(12.0))
+                    .text_color(palette.fg)
+                    .child("Follow agent"),
+            );
+        if follow_active {
+            follow_row = follow_row.bg(palette.active_pill);
+        }
+
+        let mut list = div().w_full().flex().flex_col().gap(px(1.0));
+
+        for (idx, wt) in detail.worktrees.iter().enumerate() {
+            let row_id = ElementId::Name(SharedString::from(format!("worktree-menu-item-{idx}")));
+            let is_active = detail.active_worktree.as_deref().is_some_and(|active| {
+                active == wt.path.as_path() || paths_match_ui(active, &wt.path)
+            });
+            let display = wt.display_name();
+            let primary_label = if display.is_empty() { "HEAD" } else { display };
+            let basename = wt
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| wt.path.to_str().unwrap_or(""));
+
+            let mut label_row = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono_font())
+                        .font_weight(if is_active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_size(px(11.5))
+                        .text_color(palette.fg)
+                        .child(SharedString::from(primary_label.to_owned())),
+                );
+
+            if wt.created {
+                label_row = label_row.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(4.0))
+                        .py(px(1.0))
+                        .rounded(px(3.0))
+                        .bg(palette.active_pill)
+                        .border_1()
+                        .border_color(palette.border)
+                        .font_family(mono_font())
+                        .text_size(px(9.5))
+                        .text_color(palette.accent)
+                        .child("created"),
+                );
+            }
+
+            let target_path = wt.path.clone();
+            let mut wt_row = div()
+                .id(row_id)
+                .mx(px(4.0))
+                .px(px(8.0))
+                .py(px(5.5))
+                .rounded(px(RADIUS_XS))
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.worktree_menu_open = false;
+                    this.controller.select_worktree(Some(target_path.clone()));
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w(px(14.0))
+                        .flex_shrink_0()
+                        .font_family(mono_font())
+                        .text_size(px(11.5))
+                        .text_color(palette.accent)
+                        .child(if is_active { "✓" } else { "" }),
+                )
+                .child(label_row)
+                .child(
+                    div()
+                        .max_w(px(96.0))
+                        .flex_shrink_0()
+                        .truncate()
+                        .font_family(mono_font())
+                        .text_size(px(10.5))
+                        .text_color(palette.dim)
+                        .child(SharedString::from(basename.to_owned())),
+                );
+
+            if is_active {
+                wt_row = wt_row.bg(palette.active_pill);
+            }
+            list = list.child(wt_row);
+        }
+
+        let card = div()
+            .id("right-dock-worktree-menu")
+            .absolute()
+            .top(px(RIGHT_DOCK_TAB_BAR_HEIGHT_PX + 4.0))
+            .right(px(8.0))
+            .w(px(288.0))
+            .max_h(px(320.0))
+            .occlude()
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .bg(menu_bg)
+            .border_1()
+            .border_color(menu_border)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(follow_row)
+            .child(div().w_full().h(px(1.0)).my(px(4.0)).bg(menu_border))
+            .child(
+                div()
+                    .id("right-dock-worktree-menu-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .child(list),
+            );
+
+        div()
+            .id("right-dock-worktree-backdrop")
+            .absolute()
+            .top(px(RIGHT_DOCK_TAB_BAR_HEIGHT_PX))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.worktree_menu_open = false;
+                cx.notify();
+            }))
+            .child(card)
             .into_any_element()
     }
 
@@ -4555,19 +5096,16 @@ pub fn extract_session_artifacts(
         return Vec::new();
     };
 
+    let active_root = active_session_root(open).or_else(|| base_cwd.map(Path::to_path_buf));
+    let session_cwd = open.row.cwd.as_deref().or(base_cwd);
+
     let mut items = Vec::new();
     let mut seen_resolved = HashSet::new();
 
     for (idx, entry) in open.entries.iter().enumerate() {
         let turn_number = idx + 1;
         for raw in extract_artifact_links(&entry.markdown) {
-            let resolved = if raw.is_absolute() {
-                raw.clone()
-            } else if let Some(base) = base_cwd {
-                base.join(&raw)
-            } else {
-                raw.clone()
-            };
+            let resolved = resolve_session_relative_path(&raw, active_root.as_deref(), session_cwd);
 
             if !seen_resolved.insert(resolved.clone()) {
                 continue;
@@ -4596,15 +5134,153 @@ pub fn extract_session_artifacts(
     items
 }
 
+fn active_session_root(detail: &SessionDetail) -> Option<PathBuf> {
+    detail
+        .active_worktree
+        .clone()
+        .or_else(|| detail.row.cwd.clone())
+}
+
+fn normalize_comparable_path(path: &Path) -> String {
+    let slashed = path.to_string_lossy().trim().replace('\\', "/");
+    let trimmed = slashed.trim_end_matches('/');
+    let norm = if trimmed.is_empty() && slashed.starts_with('/') {
+        "/"
+    } else {
+        trimmed
+    };
+    if let Some(rest) = norm.strip_prefix("/private/var/") {
+        format!("/var/{rest}")
+    } else if norm == "/private/var" {
+        "/var".to_owned()
+    } else if let Some(rest) = norm.strip_prefix("/private/tmp/") {
+        format!("/tmp/{rest}")
+    } else if norm == "/private/tmp" {
+        "/tmp".to_owned()
+    } else {
+        norm.to_owned()
+    }
+}
+
+fn paths_match_ui(a: &Path, b: &Path) -> bool {
+    normalize_comparable_path(a) == normalize_comparable_path(b)
+}
+
+fn find_active_worktree_summary<'a>(
+    detail: &'a SessionDetail,
+    active_root: &Path,
+) -> Option<&'a WorktreeSummary> {
+    detail
+        .worktrees
+        .iter()
+        .find(|wt| paths_match_ui(&wt.path, active_root))
+        .or_else(|| {
+            detail
+                .row
+                .cwd
+                .as_deref()
+                .filter(|cwd| paths_match_ui(cwd, active_root))
+                .and_then(|_| detail.worktrees.iter().find(|wt| wt.own))
+        })
+}
+
+fn strip_trailing_worktree_dir(path: &Path) -> Option<PathBuf> {
+    let parts: Vec<Component<'_>> = path.components().collect();
+    let is_named =
+        |at: usize, name: &str| parts.get(at).is_some_and(|part| part.as_os_str() == name);
+    let split_at = (0..parts.len()).find(|&at| {
+        (is_named(at, ".worktrees") && parts.len() > at + 1)
+            || (is_named(at, ".claude") && is_named(at + 1, "worktrees") && parts.len() > at + 2)
+    })?;
+    let checkout: PathBuf = parts[..split_at].iter().collect();
+    (!checkout.as_os_str().is_empty()).then_some(checkout)
+}
+
+fn resolve_session_relative_path(
+    candidate: &Path,
+    active_root: Option<&Path>,
+    session_cwd: Option<&Path>,
+) -> PathBuf {
+    if candidate.is_absolute() {
+        return candidate.to_path_buf();
+    }
+
+    let raw = candidate.to_string_lossy();
+    let cleaned = raw
+        .trim()
+        .trim_start_matches("./")
+        .trim_start_matches(".\\");
+    let rel_norm = cleaned.replace('\\', "/");
+    let clean_path = Path::new(cleaned);
+
+    let has_worktree_prefix = rel_norm.starts_with(".worktrees/")
+        || rel_norm == ".worktrees"
+        || rel_norm.starts_with(".claude/worktrees/")
+        || rel_norm == ".claude/worktrees";
+
+    if has_worktree_prefix {
+        if let Some(base) = session_cwd.or(active_root) {
+            if let Some(checkout_root) = strip_trailing_worktree_dir(base) {
+                return checkout_root.join(clean_path);
+            }
+            return base.join(clean_path);
+        }
+        return clean_path.to_path_buf();
+    }
+
+    if let Some(root) = active_root {
+        let primary = root.join(clean_path);
+        if !primary.exists()
+            && let Some(cwd) = session_cwd
+            && !paths_match_ui(cwd, root)
+        {
+            let fallback = cwd.join(clean_path);
+            if fallback.exists() {
+                return fallback;
+            }
+        }
+        return primary;
+    }
+
+    if let Some(cwd) = session_cwd {
+        return cwd.join(clean_path);
+    }
+
+    clean_path.to_path_buf()
+}
+
+fn decode_bounded_utf8(bytes: &[u8], max_bytes: usize) -> (String, bool) {
+    let truncated = bytes.len() > max_bytes;
+    let slice = if truncated {
+        &bytes[..max_bytes]
+    } else {
+        bytes
+    };
+    (String::from_utf8_lossy(slice).into_owned(), truncated)
+}
+
+fn collect_bounded_code_lines(
+    raw: &str,
+    byte_truncated: bool,
+    max_lines: usize,
+) -> (Vec<String>, bool) {
+    let mut lines = Vec::new();
+    let mut line_truncated = byte_truncated;
+    for (idx, line) in raw.lines().enumerate() {
+        if idx >= max_lines {
+            line_truncated = true;
+            break;
+        }
+        lines.push(line.to_owned());
+    }
+    (lines, line_truncated)
+}
+
 fn read_bounded_utf8(path: &Path, max_bytes: usize) -> std::io::Result<(String, bool)> {
     let file = std::fs::File::open(path)?;
     let mut buf = Vec::with_capacity(max_bytes.min(16 * 1024));
     file.take((max_bytes + 1) as u64).read_to_end(&mut buf)?;
-    let truncated = buf.len() > max_bytes;
-    if truncated {
-        buf.truncate(max_bytes);
-    }
-    Ok((String::from_utf8_lossy(&buf).into_owned(), truncated))
+    Ok(decode_bounded_utf8(&buf, max_bytes))
 }
 
 fn project_cwd(controller: &ControllerHandle, project_id: Option<&str>) -> Option<PathBuf> {
@@ -4950,11 +5626,11 @@ fn pick_deny_answer(question: &PendingQuestion) -> String {
 mod tests {
     use std::collections::HashSet;
 
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use beep_app::{
         ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind, PendingQuestion, ProjectSummary,
-        QuestionOption, RowStatus, SessionDetail, SessionRow, TranscriptLoad,
+        QuestionOption, RowStatus, SessionDetail, SessionRow, TranscriptLoad, WorktreeSummary,
     };
 
     use crate::home_view::HomeTab;
@@ -4963,9 +5639,10 @@ mod tests {
 
     use super::{
         MAX_NAV_HISTORY, MainScreen, NavEntry, RightDockMode, SVG_DEVICE_PHONE,
-        compute_attention_count, cycle_right_dock_tab, cycle_session_pair,
-        extract_session_artifacts, ordered_active_sessions, ordered_project_sessions,
-        pick_approve_answer, pick_deny_answer, populate_default_collapsed_groups, push_nav_history,
+        active_session_root, compute_attention_count, cycle_right_dock_tab, cycle_session_pair,
+        extract_session_artifacts, find_active_worktree_summary, ordered_active_sessions,
+        ordered_project_sessions, pick_approve_answer, pick_deny_answer,
+        populate_default_collapsed_groups, push_nav_history, resolve_session_relative_path,
         step_nav_history_back, step_nav_history_forward, strip_artifact_anchor,
     };
 
@@ -5041,6 +5718,9 @@ mod tests {
             load: TranscriptLoad::Loaded,
             can_reply: true,
             pending_question: None,
+            worktrees: Vec::new(),
+            active_worktree: None,
+            manual_worktree: false,
         };
 
         let items = extract_session_artifacts(Some(&detail), Some(Path::new("/srv/project")));
@@ -5303,5 +5983,88 @@ mod tests {
         };
         assert_eq!(pick_approve_answer(&free_text_only), "Allow");
         assert_eq!(pick_deny_answer(&free_text_only), "Decline");
+    }
+
+    #[test]
+    fn resolves_active_worktree_roots_and_avoids_double_worktree_prefixes() {
+        let cwd = Path::new("/srv/project");
+        let wt_path = PathBuf::from("/srv/project/.worktrees/native-gpui");
+        let detail = SessionDetail {
+            row: SessionRow {
+                id: "s1".into(),
+                machine_id: "m1".into(),
+                machine_name: "build-box".into(),
+                project_id: Some("p1".into()),
+                project_name: Some("acme/widget".into()),
+                parent_id: None,
+                title: "Wire worktrees".into(),
+                agent: "agy".into(),
+                model: None,
+                status: RowStatus::Working,
+                doing: None,
+                updated_label: "now".into(),
+                updated_ms: 100,
+                changed_files: 2,
+                cwd: Some(cwd.to_path_buf()),
+                branch: Some("main".into()),
+                last_message_preview: None,
+                last_command: None,
+                is_running: true,
+            },
+            entries: Vec::new(),
+            todos: Vec::new(),
+            load: TranscriptLoad::Loaded,
+            can_reply: true,
+            pending_question: None,
+            worktrees: vec![
+                WorktreeSummary {
+                    path: cwd.to_path_buf(),
+                    branch: Some("main".into()),
+                    head: "1111111".into(),
+                    own: true,
+                    created: false,
+                },
+                WorktreeSummary {
+                    path: wt_path.clone(),
+                    branch: Some("native-gpui".into()),
+                    head: "2222222".into(),
+                    own: false,
+                    created: true,
+                },
+            ],
+            active_worktree: Some(wt_path.clone()),
+            manual_worktree: false,
+        };
+
+        assert_eq!(active_session_root(&detail), Some(wt_path.clone()));
+        assert_eq!(
+            find_active_worktree_summary(&detail, &wt_path).and_then(|wt| wt.branch.as_deref()),
+            Some("native-gpui")
+        );
+
+        assert_eq!(
+            resolve_session_relative_path(
+                Path::new("apps/gpui/src/file_tree.rs"),
+                Some(&wt_path),
+                Some(cwd),
+            ),
+            PathBuf::from("/srv/project/.worktrees/native-gpui/apps/gpui/src/file_tree.rs")
+        );
+        assert_eq!(
+            resolve_session_relative_path(
+                Path::new(".worktrees/native-gpui/apps/gpui/src/file_tree.rs"),
+                Some(&wt_path),
+                Some(cwd),
+            ),
+            PathBuf::from("/srv/project/.worktrees/native-gpui/apps/gpui/src/file_tree.rs")
+        );
+        assert_eq!(
+            resolve_session_relative_path(
+                Path::new(".worktrees/native-gpui/apps/gpui/src/file_tree.rs"),
+                Some(&wt_path),
+                Some(&wt_path),
+            ),
+            PathBuf::from("/srv/project/.worktrees/native-gpui/apps/gpui/src/file_tree.rs")
+        );
     }
 }

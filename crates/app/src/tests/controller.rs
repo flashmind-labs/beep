@@ -773,3 +773,486 @@ async fn toggle_project_pin_and_quick_reply_update_snapshot_and_emit_events() {
     assert_eq!(updated_idle.status, RowStatus::Working);
     assert!(updated_idle.is_running);
 }
+
+#[test]
+fn resolve_active_worktree_honors_all_five_priorities() {
+    use crate::state::{ToolStep, WorktreeSummary};
+    use crate::worktree::{parse_worktree_porcelain, resolve_active_worktree};
+
+    let cwd = Path::new("/srv/project");
+    let worktrees = vec![
+        WorktreeSummary {
+            path: PathBuf::from("/srv/project"),
+            branch: Some("main".to_owned()),
+            head: "1111111".to_owned(),
+            own: true,
+            created: false,
+        },
+        WorktreeSummary {
+            path: PathBuf::from("/srv/project/.worktrees/feat"),
+            branch: Some("feat".to_owned()),
+            head: "2222222".to_owned(),
+            own: false,
+            created: false,
+        },
+        WorktreeSummary {
+            path: PathBuf::from("/srv/project/.worktrees/feat-ui"),
+            branch: Some("feat-ui".to_owned()),
+            head: "3333333".to_owned(),
+            own: false,
+            created: false,
+        },
+        WorktreeSummary {
+            path: PathBuf::from("/srv/project/.claude/worktrees/claude-fix"),
+            branch: Some("claude-fix".to_owned()),
+            head: "4444444".to_owned(),
+            own: false,
+            created: true,
+        },
+        WorktreeSummary {
+            path: PathBuf::from("/srv/project/.worktrees/feat-ui/nested"),
+            branch: Some("feat-nested".to_owned()),
+            head: "5555555".to_owned(),
+            own: false,
+            created: false,
+        },
+    ];
+
+    let entries = vec![
+        ChatEntry {
+            id: "e1".to_owned(),
+            kind: ChatEntryKind::User,
+            markdown: "Work in `/srv/project/.worktrees/feat` first.".to_owned(),
+            timestamp_label: None,
+        },
+        ChatEntry {
+            id: "e2".to_owned(),
+            kind: ChatEntryKind::Assistant {
+                agent: "claude".to_owned(),
+                model: None,
+                tools: vec![
+                    ToolStep {
+                        id: "t1".to_owned(),
+                        label: "Edit .worktrees/feat-ui/src/lib.rs".to_owned(),
+                        detail: Some(
+                            "{\"Path\":\"/srv/project/.worktrees/feat-ui/src/lib.rs:42\"}"
+                                .to_owned(),
+                        ),
+                        running: false,
+                        failed: false,
+                    },
+                    // Reading a file in the launch checkout must not hide the active worktree.
+                    ToolStep {
+                        id: "t2".to_owned(),
+                        label: "Read /srv/project/README.md".to_owned(),
+                        detail: None,
+                        running: false,
+                        failed: false,
+                    },
+                ],
+            },
+            markdown: "Checked `/srv/project/README.md` for reference.".to_owned(),
+            timestamp_label: None,
+        },
+    ];
+
+    // Priority 1: manual_pick wins over transcript, branch, and created.
+    let manual = Path::new("/srv/project/.worktrees/feat");
+    assert_eq!(
+        resolve_active_worktree(cwd, Some("feat-ui"), &worktrees, &entries, Some(manual)),
+        PathBuf::from("/srv/project/.worktrees/feat")
+    );
+    // Manual pick also works when worktrees list is empty.
+    assert_eq!(
+        resolve_active_worktree(cwd, None, &[], &[], Some(manual)),
+        PathBuf::from("/srv/project/.worktrees/feat")
+    );
+    // Stale manual pick absent from worktrees falls through to Priority 2.
+    let stale_pick = Path::new("/srv/project/.worktrees/removed-branch");
+    assert_eq!(
+        resolve_active_worktree(cwd, Some("feat"), &worktrees, &entries, Some(stale_pick)),
+        PathBuf::from("/srv/project/.worktrees/feat-ui")
+    );
+
+    // Priority 2: reverse transcript scan picks `.worktrees/feat-ui` (and longest path wins on nested).
+    assert_eq!(
+        resolve_active_worktree(cwd, Some("feat"), &worktrees, &entries, None),
+        PathBuf::from("/srv/project/.worktrees/feat-ui")
+    );
+    let nested_entries = vec![ChatEntry {
+        id: "e-nested".to_owned(),
+        kind: ChatEntryKind::User,
+        markdown: "Inspect `/srv/project/.worktrees/feat-ui/nested/Cargo.toml`.".to_owned(),
+        timestamp_label: None,
+    }];
+    assert_eq!(
+        resolve_active_worktree(cwd, None, &worktrees, &nested_entries, None),
+        PathBuf::from("/srv/project/.worktrees/feat-ui/nested")
+    );
+
+    // Priority 3: known_branch matches linked worktree over `created: true`.
+    assert_eq!(
+        resolve_active_worktree(cwd, Some("feat-ui"), &worktrees, &[], None),
+        PathBuf::from("/srv/project/.worktrees/feat-ui")
+    );
+
+    // Priority 4: `created: true` wins when no transcript mention or linked branch matches
+    // (including when `known_branch` is the launch checkout's own `"main"` branch).
+    assert_eq!(
+        resolve_active_worktree(cwd, None, &worktrees, &[], None),
+        PathBuf::from("/srv/project/.claude/worktrees/claude-fix")
+    );
+    assert_eq!(
+        resolve_active_worktree(cwd, Some("main"), &worktrees, &[], None),
+        PathBuf::from("/srv/project/.claude/worktrees/claude-fix")
+    );
+
+    // Priority 5: fallback to `cwd` when nothing matches.
+    let no_created: Vec<WorktreeSummary> = worktrees
+        .into_iter()
+        .map(|mut wt| {
+            wt.created = false;
+            wt
+        })
+        .collect();
+    assert_eq!(
+        resolve_active_worktree(cwd, None, &no_created, &[], None),
+        PathBuf::from("/srv/project")
+    );
+
+    let porcelain = "\
+worktree /srv/project
+HEAD 0123456789abcdef
+branch refs/heads/main
+
+worktree /srv/project/.worktrees/feat-ui
+HEAD fedcba9876543210
+branch refs/heads/feat-ui
+
+worktree /srv/bare
+bare
+";
+    let parsed = parse_worktree_porcelain(porcelain);
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].path, PathBuf::from("/srv/project"));
+    assert_eq!(parsed[0].branch.as_deref(), Some("main"));
+    assert_eq!(parsed[0].head, "0123456");
+    assert_eq!(
+        parsed[1].path,
+        PathBuf::from("/srv/project/.worktrees/feat-ui")
+    );
+    assert_eq!(parsed[1].branch.as_deref(), Some("feat-ui"));
+}
+
+#[test]
+fn flatten_work_tree_orders_remote_entries_depth_first() {
+    use beep_proto::{WorkEntry, WorkFolder, WorkTree};
+
+    let tree = WorkTree {
+        folders: vec![
+            WorkFolder {
+                path: String::new(),
+                entries: vec![
+                    WorkEntry {
+                        name: "src".to_owned(),
+                        folder: true,
+                        size: 0,
+                        ignored: false,
+                        change: None,
+                    },
+                    WorkEntry {
+                        name: "Cargo.toml".to_owned(),
+                        folder: false,
+                        size: 120,
+                        ignored: false,
+                        change: None,
+                    },
+                ],
+                more: 0,
+                git: true,
+            },
+            WorkFolder {
+                path: "src".to_owned(),
+                entries: vec![WorkEntry {
+                    name: "lib.rs".to_owned(),
+                    folder: false,
+                    size: 48,
+                    ignored: false,
+                    change: None,
+                }],
+                more: 0,
+                git: true,
+            },
+        ],
+        truncated: false,
+    };
+
+    let flat = worktree::flatten_work_tree(&tree);
+    assert_eq!(
+        flat,
+        vec![
+            RemoteFileEntry {
+                path: "src".to_owned(),
+                is_dir: true,
+            },
+            RemoteFileEntry {
+                path: "src/lib.rs".to_owned(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: "Cargo.toml".to_owned(),
+                is_dir: false,
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcript() {
+    let dir = TempDir::new().expect("temp dir");
+    let repo = dir.path().join("project");
+    std::fs::create_dir_all(repo.join("src")).expect("create repo src");
+
+    let git_in = |cwd: &Path, args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .expect("spawn git");
+        assert!(status.success(), "git {args:?} failed in {}", cwd.display());
+    };
+
+    git_in(&repo, &["init", "-b", "main"]);
+    std::fs::write(repo.join("src/main.rs"), "fn main() {\n    let v = 1;\n}\n")
+        .expect("write initial main.rs");
+    git_in(&repo, &["add", "src/main.rs"]);
+    git_in(&repo, &["commit", "-m", "initial on main"]);
+
+    let linked_wt = repo.join(".worktrees").join("feat-ui");
+    git_in(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat-ui",
+            linked_wt.to_str().expect("utf8 path"),
+        ],
+    );
+
+    // Commit one file change and add one untracked file inside `.worktrees/feat-ui`,
+    // leaving the main checkout completely clean on `main`.
+    std::fs::write(
+        linked_wt.join("src/main.rs"),
+        "fn main() {\n    let v = 2;\n}\n",
+    )
+    .expect("modify main.rs in worktree");
+    git_in(&linked_wt, &["add", "src/main.rs"]);
+    git_in(&linked_wt, &["commit", "-m", "feat-ui committed change"]);
+    std::fs::write(
+        linked_wt.join("src/panel.rs"),
+        "pub struct Panel;\npub fn render() {}\n",
+    )
+    .expect("write untracked panel.rs in worktree");
+
+    let app_dir = TempDir::new().expect("app dir");
+    let paths = AppPaths::new(app_dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview starts");
+
+    // Case 1: `session.cwd` points at the clean `main` checkout, `session.branch = Some("feat-ui")`,
+    // and transcript has no worktree path mention.
+    {
+        let mut snap = ctrl.inner.write_snapshot();
+        let mut row = placeholder_row("build-box", "s-branch");
+        row.cwd = Some(repo.clone());
+        row.branch = Some("feat-ui".to_owned());
+        snap.sessions.insert(0, row.clone());
+        snap.open_session = Some(SessionDetail {
+            row,
+            entries: Vec::new(),
+            todos: Vec::new(),
+            load: TranscriptLoad::Loaded,
+            can_reply: true,
+            pending_question: None,
+            worktrees: Vec::new(),
+            active_worktree: Some(repo.clone()),
+            manual_worktree: false,
+        });
+        snap.open_diff = None;
+    }
+
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    ctrl.refresh_session_diff(
+        "build-box".to_owned(),
+        "s-branch".to_owned(),
+        repo.clone(),
+        DiffScope::Branch,
+    );
+
+    timeout(
+        Duration::from_secs(5),
+        sink.wait_for(
+            |e| matches!(e, AppEvent::DiffUpdated { session_id, .. } if session_id == "s-branch"),
+        ),
+    )
+    .await
+    .expect("DiffUpdated delivered for branch-matched worktree");
+
+    assert!(sink.snapshot().contains(&AppEvent::WorktreesUpdated));
+
+    let detail_branch = ctrl.open_session().expect("open session present");
+    assert_eq!(detail_branch.worktrees.len(), 2);
+    assert!(worktree::paths_match(
+        detail_branch
+            .active_worktree
+            .as_deref()
+            .expect("active worktree set"),
+        &linked_wt
+    ));
+
+    let diff_branch = ctrl.open_diff().expect("diff populated via branch match");
+    assert_eq!(diff_branch.branch.as_deref(), Some("feat-ui"));
+    assert_eq!(diff_branch.base.as_deref(), Some("main"));
+    let mut paths_branch: Vec<String> = diff_branch.files.iter().map(|f| f.path.clone()).collect();
+    paths_branch.sort();
+    assert_eq!(
+        paths_branch,
+        vec!["src/main.rs".to_owned(), "src/panel.rs".to_owned()]
+    );
+
+    // Case 2: `session.cwd` points at clean `main` checkout, `session.branch = None`,
+    // and transcript references `.worktrees/feat-ui`.
+    {
+        let mut snap = ctrl.inner.write_snapshot();
+        let mut row = placeholder_row("build-box", "s-transcript");
+        row.cwd = Some(repo.clone());
+        row.branch = None;
+        let entry = ChatEntry {
+            id: "e-wt".to_owned(),
+            kind: ChatEntryKind::User,
+            markdown: "Work in `.worktrees/feat-ui` and add `src/panel.rs`.".to_owned(),
+            timestamp_label: None,
+        };
+        snap.sessions.insert(0, row.clone());
+        snap.open_session = Some(SessionDetail {
+            row,
+            entries: vec![entry],
+            todos: Vec::new(),
+            load: TranscriptLoad::Loaded,
+            can_reply: true,
+            pending_question: None,
+            worktrees: Vec::new(),
+            active_worktree: Some(repo.clone()),
+            manual_worktree: false,
+        });
+        snap.open_diff = None;
+        snap.open_files.clear();
+        snap.open_files_root = None;
+    }
+
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    ctrl.refresh_session_diff(
+        "build-box".to_owned(),
+        "s-transcript".to_owned(),
+        repo.clone(),
+        DiffScope::Branch,
+    );
+
+    timeout(
+        Duration::from_secs(5),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { session_id, .. } if session_id == "s-transcript")),
+    )
+    .await
+    .expect("DiffUpdated delivered for transcript-matched worktree");
+    timeout(
+        Duration::from_secs(5),
+        sink.wait_for(|e| matches!(e, AppEvent::FilesUpdated)),
+    )
+    .await
+    .expect("FilesUpdated delivered for active worktree");
+
+    let diff_transcript = ctrl
+        .open_diff()
+        .expect("diff populated via transcript match");
+    assert_eq!(diff_transcript.branch.as_deref(), Some("feat-ui"));
+    let mut paths_transcript: Vec<String> = diff_transcript
+        .files
+        .iter()
+        .map(|f| f.path.clone())
+        .collect();
+    paths_transcript.sort();
+    assert_eq!(
+        paths_transcript,
+        vec!["src/main.rs".to_owned(), "src/panel.rs".to_owned()]
+    );
+
+    // Files list and remote/local file reader resolve against active_worktree (`.worktrees/feat-ui`).
+    let listed_files = ctrl.open_files();
+    assert!(listed_files.iter().any(|f| f.path == "src" && f.is_dir));
+    assert!(
+        listed_files
+            .iter()
+            .any(|f| f.path == "src/panel.rs" && !f.is_dir)
+    );
+    let panel_bytes = ctrl
+        .read_remote_file("build-box".to_owned(), "src/panel.rs".to_owned())
+        .await
+        .expect("reads file from active linked worktree");
+    assert_eq!(panel_bytes, b"pub struct Panel;\npub fn render() {}\n");
+
+    let prefixed_bytes = ctrl
+        .read_remote_file(
+            "build-box".to_owned(),
+            ".worktrees/feat-ui/src/panel.rs".to_owned(),
+        )
+        .await
+        .expect("reads worktree-prefixed relative path");
+    assert_eq!(prefixed_bytes, b"pub struct Panel;\npub fn render() {}\n");
+
+    // Manual `select_worktree(Some(repo))` switches diff to clean `main`, and `None` resumes following agent.
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    ctrl.select_worktree(Some(repo.clone()));
+    assert!(ctrl.open_session().expect("open").manual_worktree);
+    timeout(
+        Duration::from_secs(5),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. })),
+    )
+    .await
+    .expect("DiffUpdated after manual worktree switch");
+    assert!(ctrl.open_diff().expect("main diff").files.is_empty());
+
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    ctrl.select_worktree(None);
+    assert!(!ctrl.open_session().expect("open").manual_worktree);
+    timeout(
+        Duration::from_secs(5),
+        sink.wait_for(|e| matches!(e, AppEvent::DiffUpdated { .. })),
+    )
+    .await
+    .expect("DiffUpdated after returning to automatic worktree follow");
+    assert_eq!(ctrl.open_diff().expect("feat-ui diff").files.len(), 2);
+}

@@ -17,6 +17,7 @@ pub mod status;
 mod transcript;
 pub mod usage;
 pub mod voice;
+pub mod worktree;
 
 pub use approvals::{PendingQuestion, QuestionOption};
 pub use controller::{AppController, ControllerHandle};
@@ -26,9 +27,11 @@ pub use events::{AppEvent, NullSink, UiSink};
 pub use paths::AppPaths;
 pub use state::{
     AppSnapshot, ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind, MachineSummary,
-    MeshBanner, ModelChoice, ProjectSummary, SendPromptRequest, SessionDetail, SessionRow,
-    StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TodoStatus, ToolStep,
-    TranscriptLoad, UsagePill, UsageSnapshot, UsageTone, deterministic_color_index,
+    MeshBanner, ModelChoice, ProjectSummary, RemoteFileEntry, RemoteTreeEntry, SendPromptRequest,
+    SessionDetail, SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem,
+    TodoStatus, ToolStep, TranscriptLoad, UsagePill, UsageSnapshot, UsageTone, WorktreeSummary,
+    deterministic_color_index,
 };
 pub use status::{RowStatus, RowStatusFacts};
 pub use voice::{VoiceState, VoiceStatus};
+pub use worktree::{list_local_worktrees, parse_worktree_porcelain, resolve_active_worktree};

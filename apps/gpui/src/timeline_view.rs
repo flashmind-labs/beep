@@ -2905,6 +2905,9 @@ mod tests {
             load: TranscriptLoad::Loaded,
             can_reply: true,
             pending_question: None,
+            worktrees: Vec::new(),
+            active_worktree: None,
+            manual_worktree: false,
         };
 
         let turns = extract_turns_from_session_detail(&detail, now);

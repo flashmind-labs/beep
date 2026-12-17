@@ -13,16 +13,13 @@ use gpui_kit::{
 };
 
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, mono_font, sans_font};
 
 /// Height of the top Changes summary strip (`32px`).
 const SUMMARY_HEADER_HEIGHT_PX: f32 = 32.0;
 
-/// Height of the quiet segmented scope toggle and hairline Refresh icon button (`22px`).
-const TOOLBAR_CONTROL_HEIGHT_PX: f32 = 22.0;
-
-/// Height of the empty-state hairline Refresh button (`24px`).
-const EMPTY_ACTION_HEIGHT_PX: f32 = 24.0;
+/// Height of the flat borderless scope switches and bare Refresh icon button (`20px`).
+const TOOLBAR_CONTROL_HEIGHT_PX: f32 = 20.0;
 
 /// Height of each per-file header strip (`32px`).
 const FILE_HEADER_HEIGHT_PX: f32 = 32.0;
@@ -242,20 +239,33 @@ fn render_summary_header(
     let mut left = div()
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(5.5))
         .flex_1()
         .min_w_0()
         .overflow_hidden()
-        .child(icons::changes(icon_color))
+        .child(icons::render_glyph(UiGlyph::Changes, 12.5, icon_color))
         .child(
             div()
                 .flex_shrink_0()
                 .font_family(sans_font())
-                .text_size(px(12.5))
+                .text_size(px(12.0))
                 .font_weight(summary_weight)
                 .text_color(summary_color)
                 .child(SharedString::from(summary_text)),
         );
+
+    if has_files {
+        left = left
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(sans_font())
+                    .text_size(px(12.0))
+                    .text_color(palette.dim)
+                    .child("·"),
+            )
+            .child(render_stat_counts(additions, deletions, true, palette));
+    }
 
     if let Some(label) = comparison_label {
         left = left
@@ -263,7 +273,7 @@ fn render_summary_header(
                 div()
                     .flex_shrink_0()
                     .font_family(sans_font())
-                    .text_size(px(12.5))
+                    .text_size(px(12.0))
                     .text_color(palette.dim)
                     .child("·"),
             )
@@ -272,18 +282,18 @@ fn render_summary_header(
                     .min_w_0()
                     .truncate()
                     .font_family(mono_font())
-                    .text_size(px(11.5))
+                    .text_size(px(11.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(palette.muted)
                     .child(SharedString::from(label.to_owned())),
             );
     }
 
-    let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
-    if has_files {
-        right = right.child(render_stat_counts(additions, deletions, true, palette));
-    }
-    right = right
+    let right = div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .flex_shrink_0()
         .child(render_scope_segmented_toggle(
             scope,
             on_select_scope,
@@ -295,7 +305,7 @@ fn render_summary_header(
         .h(px(SUMMARY_HEADER_HEIGHT_PX))
         .flex_shrink_0()
         .w_full()
-        .px(px(12.0))
+        .px(px(10.0))
         .bg(palette.bg_base)
         .border_b_1()
         .border_color(palette.border)
@@ -313,24 +323,13 @@ fn render_scope_segmented_toggle(
     on_select_scope: &SelectDiffScopeHandler,
     palette: &BeepPalette,
 ) -> AnyElement {
-    let rail_bg = if palette.dark {
-        palette.bg_sidebar
-    } else {
-        palette.bg_elevated
-    };
-
     div()
         .id("diff-scope-toggle")
         .h(px(TOOLBAR_CONTROL_HEIGHT_PX))
-        .p(px(1.0))
-        .rounded(px(RADIUS_XS))
-        .bg(rail_bg)
-        .border_1()
-        .border_color(palette.border)
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(1.0))
+        .gap(px(2.0))
         .child(render_scope_segment(
             "diff-scope-branch",
             "Branch",
@@ -361,15 +360,26 @@ fn render_scope_segment(
     let palette_copy = *palette;
     let callback = Rc::clone(on_select_scope);
 
+    let active_bg = if palette.dark {
+        Hsla::from(rgb(0x1F2127))
+    } else {
+        palette.bg_selected
+    };
+    let inactive_fg = if palette.dark {
+        Hsla::from(rgb(0x6E737D))
+    } else {
+        palette.muted
+    };
+
     let mut seg = div()
         .id(id)
         .h_full()
-        .px(px(6.5))
+        .px(px(6.0))
         .rounded(px(3.5))
         .flex()
         .items_center()
         .justify_center()
-        .font_family(sans_font())
+        .font_family(mono_font())
         .text_size(px(11.0))
         .font_weight(FontWeight::NORMAL)
         .cursor_pointer()
@@ -378,10 +388,10 @@ fn render_scope_segment(
         });
 
     if selected {
-        seg = seg.bg(palette.bg_selected).text_color(palette.fg);
+        seg = seg.bg(active_bg).text_color(palette.fg);
     } else {
         seg = seg
-            .text_color(palette.muted)
+            .text_color(inactive_fg)
             .hover(move |s| s.bg(palette_copy.bg_hover).text_color(palette_copy.fg));
     }
 
@@ -394,27 +404,27 @@ fn render_refresh_icon_button(
 ) -> AnyElement {
     let palette_copy = *palette;
     let callback = Rc::clone(on_refresh);
+    let icon_color = if palette.dark {
+        Hsla::from(rgb(0x6E737D))
+    } else {
+        palette.muted
+    };
 
     div()
         .id("diff-toolbar-refresh")
         .w(px(TOOLBAR_CONTROL_HEIGHT_PX))
         .h(px(TOOLBAR_CONTROL_HEIGHT_PX))
-        .rounded(px(RADIUS_XS))
-        .border_1()
-        .border_color(palette.border)
+        .rounded(px(3.5))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |s| {
-            s.bg(palette_copy.bg_hover)
-                .border_color(palette_copy.border_strong)
-        })
+        .hover(move |s| s.bg(palette_copy.bg_hover))
         .on_click(move |_, window, cx| {
             callback(window, cx);
         })
-        .child(icons::render_glyph(UiGlyph::Refresh, 11.5, palette.muted))
+        .child(icons::render_glyph(UiGlyph::Refresh, 11.5, icon_color))
         .into_any_element()
 }
 
@@ -505,36 +515,28 @@ fn render_empty_state(
     let palette_copy = *palette;
     let callback = Rc::clone(on_refresh);
 
-    let refresh_btn = div()
+    let refresh_link = div()
         .id("diff-empty-refresh")
-        .mt(px(4.0))
-        .h(px(EMPTY_ACTION_HEIGHT_PX))
-        .px(px(8.0))
-        .rounded(px(RADIUS_XS))
-        .border_1()
-        .border_color(palette.border)
+        .mt(px(2.0))
+        .px(px(6.0))
+        .py(px(2.0))
+        .rounded(px(3.5))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(4.5))
+        .gap(px(4.0))
         .cursor_pointer()
-        .hover(move |s| {
-            s.bg(palette_copy.bg_hover)
-                .border_color(palette_copy.border_strong)
-        })
+        .font_family(sans_font())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(11.5))
+        .text_color(palette.muted)
+        .hover(move |s| s.text_color(palette_copy.fg))
         .on_click(move |_, window, cx| {
             callback(window, cx);
         })
-        .child(icons::render_glyph(UiGlyph::Refresh, 11.5, palette.muted))
-        .child(
-            div()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.0))
-                .text_color(palette.fg)
-                .child("Refresh"),
-        );
+        .child(icons::render_glyph(UiGlyph::Refresh, 10.5, palette.dim))
+        .child("Refresh");
 
     div()
         .flex_1()
@@ -549,15 +551,15 @@ fn render_empty_state(
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(6.0))
-                .max_w(px(300.0))
-                .child(icons::render_glyph(UiGlyph::Changes, 16.0, palette.dim))
+                .gap(px(5.0))
+                .max_w(px(280.0))
+                .child(icons::render_glyph(UiGlyph::Changes, 15.0, palette.dim))
                 .child(
                     div()
                         .font_family(sans_font())
                         .text_size(px(13.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.fg)
+                        .text_color(palette.fg.opacity(0.92))
                         .child("Nothing changed"),
                 )
                 .child(
@@ -569,7 +571,7 @@ fn render_empty_state(
                         .text_center()
                         .child(SharedString::from(subtitle)),
                 )
-                .child(refresh_btn),
+                .child(refresh_link),
         )
         .into_any_element()
 }
@@ -999,12 +1001,12 @@ fn format_grouped_usize(n: usize) -> String {
     out
 }
 
-/// Formats the summary strip file count (`"No changes"`, `"1 file changed"`, `"12 files changed"`).
+/// Formats the summary strip file count (`"No changes"`, `"1 file"`, `"12 files"`).
 fn format_changed_files_label(file_count: usize) -> String {
     match file_count {
         0 => "No changes".to_owned(),
-        1 => "1 file changed".to_owned(),
-        n => format!("{} files changed", format_grouped_usize(n)),
+        1 => "1 file".to_owned(),
+        n => format!("{} files", format_grouped_usize(n)),
     }
 }
 
@@ -1224,8 +1226,8 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert_eq!(format_grouped_usize(1_234_567), "1,234,567");
 
         assert_eq!(format_changed_files_label(0), "No changes");
-        assert_eq!(format_changed_files_label(1), "1 file changed");
-        assert_eq!(format_changed_files_label(14), "14 files changed");
+        assert_eq!(format_changed_files_label(1), "1 file");
+        assert_eq!(format_changed_files_label(14), "14 files");
 
         assert_eq!(expand_tabs("\tfn a()\t{}").as_ref(), "    fn a()  {}");
 

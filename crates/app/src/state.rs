@@ -194,6 +194,52 @@ pub struct TimelineEntry {
     pub session_id: Option<String>,
 }
 
+/// One file or directory entry inside an active session worktree (local or remote).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RemoteFileEntry {
+    pub path: String,
+    pub is_dir: bool,
+}
+
+/// Alias for [`RemoteFileEntry`] representing one entry in a worktree directory tree.
+pub type RemoteTreeEntry = RemoteFileEntry;
+
+/// Summary of one git worktree belonging to a session's repository.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WorktreeSummary {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub head: String,
+    #[serde(default)]
+    pub own: bool,
+    #[serde(default)]
+    pub created: bool,
+}
+
+impl WorktreeSummary {
+    /// Human-readable label for a worktree: its branch name when on a branch, otherwise its short commit SHA.
+    pub fn display_name(&self) -> &str {
+        self.branch
+            .as_deref()
+            .filter(|b| !b.is_empty())
+            .unwrap_or(self.head.as_str())
+    }
+}
+
+impl From<beep_proto::node::agent::Worktree> for WorktreeSummary {
+    fn from(value: beep_proto::node::agent::Worktree) -> Self {
+        Self {
+            path: PathBuf::from(value.path),
+            branch: value.branch,
+            head: value.head,
+            own: value.own,
+            created: value.created,
+        }
+    }
+}
+
 /// Full domain snapshot across all Beep screens.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AppSnapshot {
@@ -207,6 +253,10 @@ pub struct AppSnapshot {
     pub forge_notices: Vec<ForgeNotice>,
     pub terminals: Vec<TerminalSummary>,
     pub timeline: Vec<TimelineEntry>,
+    #[serde(default)]
+    pub open_files: Vec<RemoteFileEntry>,
+    #[serde(default)]
+    pub open_files_root: Option<PathBuf>,
 }
 
 /// One tool call step rendered quietly inside an assistant turn.
@@ -275,6 +325,12 @@ pub struct SessionDetail {
     pub load: TranscriptLoad,
     pub can_reply: bool,
     pub pending_question: Option<PendingQuestion>,
+    #[serde(default)]
+    pub worktrees: Vec<WorktreeSummary>,
+    #[serde(default)]
+    pub active_worktree: Option<PathBuf>,
+    #[serde(default)]
+    pub manual_worktree: bool,
 }
 
 /// Model option offered in the composer picker.

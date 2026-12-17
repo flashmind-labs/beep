@@ -11,15 +11,16 @@ use crate::{
     preview,
     state::{
         AppSnapshot, ChatEntry, ChatEntryKind, ForgeNotice, MachineSummary, MeshBanner,
-        ModelChoice, ProjectSummary, SendPromptRequest, SessionDetail, SessionRow,
+        ModelChoice, ProjectSummary, RemoteFileEntry, SendPromptRequest, SessionDetail, SessionRow,
         StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TranscriptLoad,
-        UsageSnapshot, deterministic_color_index,
+        UsageSnapshot, WorktreeSummary, deterministic_color_index,
     },
     status::{RowStatus, RowStatusFacts},
     transcript, usage,
     voice::{LocalVoiceModel, VoiceState},
+    worktree,
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use beep_fleet::{
     Changed, GitKept, Machines, MeshState, Options as FleetOptions, Session as FleetSession,
 };
@@ -28,14 +29,14 @@ use beep_mesh::{JOIN_ALPN, PEER_ALPN};
 use beep_mesh::{
     Key, Mesh,
     machine::{
-        Host, beep_session, beep_view, entries_for,
+        Host, NodeFile, NodeWork, WorkRead, beep_session, beep_view, entries_for,
         listing::{self, Linked},
         open_agent, open_agent_staged, order, sessions,
         terminals::{self as mesh_terminals, Kept as KeptTerminal},
     },
 };
 use beep_proto::{
-    MachineSession, SessionId, TerminalState,
+    AGENT_FILE_CHUNK, ListWorkTree, MAX_TREE_DEPTH, MachineSession, SessionId, TerminalState,
     node::{
         agent::{DiffAsk, Request},
         mesh_state::{StateValue, TerminalRecord},
@@ -70,6 +71,7 @@ const MACHINE_READ_LIMIT: Duration = Duration::from_secs(6);
 const ORDER_WAIT: Duration = Duration::from_secs(10);
 const MODEL_READ_LIMIT: Duration = Duration::from_secs(8);
 const MAX_TRANSCRIPT_ENTRIES: u32 = 200;
+const MAX_REMOTE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const LIST_CONCURRENCY: usize = 4;
 const MODEL_AGENTS: [&str; 5] = ["claude", "codex", "flsh", "pi", "opencode"];
 
@@ -103,6 +105,9 @@ struct Snapshot {
     open_session: Option<SessionDetail>,
     open_diff: Option<WorktreeDiff>,
     diff_scope: DiffScope,
+    open_files: Vec<RemoteFileEntry>,
+    open_files_root: Option<PathBuf>,
+    manual_worktrees: HashMap<(String, String), PathBuf>,
     models: Vec<ModelChoice>,
     usage: UsageSnapshot,
     git_notices: Vec<ForgeNotice>,
@@ -159,6 +164,7 @@ struct Inner {
     tasks: Mutex<Vec<AbortHandle>>,
     prewarm: Mutex<Option<AbortHandle>>,
     diff_seq: AtomicU64,
+    files_seq: AtomicU64,
     offline_preview: bool,
 }
 
@@ -205,6 +211,7 @@ impl AppController {
             tasks: Mutex::new(Vec::new()),
             prewarm: Mutex::new(None),
             diff_seq: AtomicU64::new(0),
+            files_seq: AtomicU64::new(0),
             offline_preview: false,
         });
 
@@ -244,6 +251,9 @@ impl AppController {
             open_session: seed.open_session,
             open_diff: seed.open_diff,
             diff_scope: DiffScope::Branch,
+            open_files: Vec::new(),
+            open_files_root: None,
+            manual_worktrees: HashMap::new(),
             models: seed.models,
             usage: seed.usage,
             git_notices: seed.git_notices,
@@ -268,6 +278,7 @@ impl AppController {
             tasks: Mutex::new(Vec::new()),
             prewarm: Mutex::new(None),
             diff_seq: AtomicU64::new(0),
+            files_seq: AtomicU64::new(0),
             offline_preview: true,
         });
 
@@ -310,6 +321,8 @@ impl AppController {
             forge_notices: snap.forge_notices.clone(),
             terminals: snap.terminals.clone(),
             timeline: snap.timeline.clone(),
+            open_files: snap.open_files.clone(),
+            open_files_root: snap.open_files_root.clone(),
         }
     }
 
@@ -335,6 +348,14 @@ impl AppController {
 
     pub fn open_diff(&self) -> Option<WorktreeDiff> {
         self.inner.read_snapshot().open_diff.clone()
+    }
+
+    pub fn open_files(&self) -> Vec<RemoteFileEntry> {
+        self.inner.read_snapshot().open_files.clone()
+    }
+
+    pub fn open_files_root(&self) -> Option<PathBuf> {
+        self.inner.read_snapshot().open_files_root.clone()
     }
 
     pub fn models(&self) -> Vec<ModelChoice> {
@@ -712,6 +733,8 @@ impl AppController {
 
             if preview_data.is_none() && switching {
                 snap.open_diff = None;
+                snap.open_files.clear();
+                snap.open_files_root = None;
             }
 
             let (entries, todos, load) = match &preview_data {
@@ -722,6 +745,23 @@ impl AppController {
                 .pending_questions
                 .get(&(machine_id.clone(), session_id.clone()))
                 .cloned();
+            let manual_pick = snap
+                .manual_worktrees
+                .get(&(machine_id.clone(), session_id.clone()))
+                .cloned();
+
+            let (worktrees, active_worktree, manual_worktree) =
+                if !switching && let Some(existing) = snap.open_session.as_ref() {
+                    (
+                        existing.worktrees.clone(),
+                        existing.active_worktree.clone(),
+                        existing.manual_worktree,
+                    )
+                } else {
+                    let manual = manual_pick.is_some();
+                    let active = manual_pick.or_else(|| cwd.clone());
+                    (Vec::new(), active, manual)
+                };
 
             snap.open_session = Some(SessionDetail {
                 row: row.clone(),
@@ -730,6 +770,9 @@ impl AppController {
                 load,
                 can_reply: true,
                 pending_question,
+                worktrees,
+                active_worktree,
+                manual_worktree,
             });
             (row, cwd, preview_data, snap.diff_scope)
         };
@@ -740,6 +783,16 @@ impl AppController {
         });
 
         if preview_data.is_some() {
+            if let Some(ref dir) = cwd
+                && has_git_marker(dir)
+            {
+                self.inner.refresh_diff_for(
+                    dir.clone(),
+                    machine_id.clone(),
+                    session_id.clone(),
+                    scope,
+                );
+            }
             return;
         }
 
@@ -779,6 +832,107 @@ impl AppController {
         self.inner.write_snapshot().diff_scope = scope;
         self.inner
             .refresh_diff_for(cwd, machine_id, session_id, scope);
+    }
+
+    /// Selects a specific worktree `Some(path)` for the open session, or `None` to automatically
+    /// follow the agent's active worktree again, immediately refreshing diff and files.
+    pub fn select_worktree(&self, path: Option<PathBuf>) {
+        let refresh_target = {
+            let mut snap = self.inner.write_snapshot();
+            let scope = snap.diff_scope;
+            let Some((machine_id, session_id, cwd, known_branch, worktrees, entries)) =
+                snap.open_session.as_ref().map(|open| {
+                    (
+                        open.row.machine_id.clone(),
+                        open.row.id.clone(),
+                        open.row.cwd.clone(),
+                        open.row.branch.clone(),
+                        open.worktrees.clone(),
+                        open.entries.clone(),
+                    )
+                })
+            else {
+                return;
+            };
+
+            let (active, manual) = match path {
+                Some(picked) => {
+                    snap.manual_worktrees
+                        .insert((machine_id.clone(), session_id.clone()), picked.clone());
+                    (Some(picked), true)
+                }
+                None => {
+                    snap.manual_worktrees
+                        .remove(&(machine_id.clone(), session_id.clone()));
+                    let resolved = cwd.as_deref().map(|base_cwd| {
+                        worktree::resolve_active_worktree(
+                            base_cwd,
+                            known_branch.as_deref(),
+                            &worktrees,
+                            &entries,
+                            None,
+                        )
+                    });
+                    (resolved, false)
+                }
+            };
+
+            if let Some(open) = snap.open_session.as_mut() {
+                open.active_worktree = active.clone();
+                open.manual_worktree = manual;
+            }
+
+            let base_cwd = cwd.or_else(|| active.clone());
+            active.map(|active_root| {
+                (
+                    machine_id,
+                    session_id,
+                    base_cwd.unwrap_or_else(|| active_root.clone()),
+                    active_root,
+                    scope,
+                )
+            })
+        };
+
+        self.inner.sink.emit(AppEvent::WorktreesUpdated);
+
+        if let Some((machine_id, session_id, base_cwd, active_root, scope)) = refresh_target {
+            self.inner
+                .refresh_diff_for(base_cwd, machine_id.clone(), session_id, scope);
+            self.refresh_files(machine_id, active_root);
+        }
+    }
+
+    /// Fetches the directory/file tree for `root` on `machine_id` via `sessions::tree` (with a
+    /// local directory walk fallback when `root.exists()`), updating `snapshot.open_files` and
+    /// emitting [`AppEvent::FilesUpdated`].
+    pub fn refresh_files(&self, machine_id: String, root: PathBuf) {
+        self.inner.refresh_files_for(machine_id, root);
+    }
+
+    /// Starts an asynchronous file read on `machine_id` via `sessions::read_file` (with local
+    /// `std::fs::read` fallback), returning a `oneshot::Receiver` safe to await from any executor.
+    pub fn load_file_bytes(
+        &self,
+        machine_id: String,
+        path: String,
+    ) -> tokio::sync::oneshot::Receiver<Result<Vec<u8>>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            let result = read_remote_file_live(inner, machine_id, path).await;
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(handle.abort_handle());
+        rx
+    }
+
+    /// Reads raw file bytes from `machine_id` via `beep_mesh::machine::sessions::read_file` with
+    /// local `std::fs::read` fallback.
+    pub async fn read_remote_file(&self, machine_id: String, path: String) -> Result<Vec<u8>> {
+        self.load_file_bytes(machine_id, path)
+            .await
+            .map_err(|_| anyhow!("remote file read task was cancelled"))?
     }
 
     /// Sends a follow-up prompt to an existing session, updating optimistic state immediately.
@@ -969,6 +1123,9 @@ impl AppController {
                 },
                 can_reply: true,
                 pending_question: None,
+                worktrees: Vec::new(),
+                active_worktree: resolved_cwd.clone(),
+                manual_worktree: false,
             });
             if self.inner.offline_preview {
                 snap.preview_transcripts.insert(
@@ -1169,80 +1326,37 @@ impl Inner {
         let _ = state;
     }
 
-    fn refresh_diff_for(
-        self: &Arc<Self>,
-        cwd: PathBuf,
-        machine_id: String,
-        session_id: String,
-        scope: DiffScope,
-    ) {
-        if self.offline_preview && !cwd.join(".git").exists() {
-            return;
-        }
-        let seq = self.diff_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    fn refresh_files_for(self: &Arc<Self>, machine_id: String, root: PathBuf) {
+        let seq = self.files_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let inner = Arc::clone(self);
         let handle = self.runtime.spawn(async move {
-            let known_branch = {
-                let snap = inner.read_snapshot();
-                snap.open_session
-                    .as_ref()
-                    .filter(|open| {
-                        (!machine_id.is_empty()
-                            && open.row.machine_id == machine_id
-                            && open.row.id == session_id)
-                            || (machine_id.is_empty()
-                                && open.row.cwd.as_deref() == Some(cwd.as_path()))
-                    })
-                    .and_then(|open| open.row.branch.clone())
-                    .or_else(|| {
-                        snap.sessions
-                            .iter()
-                            .find(|s| {
-                                (!machine_id.is_empty()
-                                    && s.machine_id == machine_id
-                                    && s.id == session_id)
-                                    || (s.cwd.as_deref() == Some(cwd.as_path())
-                                        && (machine_id.is_empty() || s.machine_id == machine_id))
-                            })
-                            .and_then(|s| s.branch.clone())
-                    })
-                    .filter(|b| !b.trim().is_empty())
-            };
-
-            let mut remote_result: Option<Result<WorktreeDiff>> = None;
+            let mut remote_result: Option<Result<Vec<RemoteFileEntry>>> = None;
 
             if let Some(core) = inner.live_core()
-                && let Ok(machine) = machine_id.parse::<EndpointId>()
+                && let Ok(machine) = parse_target_machine(&machine_id, core.me)
             {
                 match core.machines.client(machine).await {
                     Ok(client) => {
-                        let ask = DiffAsk {
-                            root: cwd.to_string_lossy().into_owned(),
-                            base: match scope {
-                                DiffScope::Branch => String::new(),
-                                DiffScope::Uncommitted => "@".to_owned(),
-                            },
-                            head: String::new(),
-                            only: Vec::new(),
-                            lockfiles: false,
-                            context: 3,
+                        let list = ListWorkTree {
+                            machine_id: machine.to_string(),
+                            root: root.to_string_lossy().into_owned(),
+                            path: String::new(),
+                            ignored: false,
+                            depth: MAX_TREE_DEPTH,
                         };
-                        match timeout(MACHINE_READ_LIMIT, sessions::diff(&client, ask)).await {
-                            Ok(Ok(beep_mesh::machine::NodeWork::Done(work_diff))) => {
-                                let branch = match known_branch {
-                                    Some(branch) => Some(branch),
-                                    None if machine == core.me && cwd.exists() => {
-                                        git_diff::read_branch(&cwd).await
-                                    }
-                                    None => None,
-                                };
-                                remote_result =
-                                    Some(Ok(git_diff::from_proto_work_diff(work_diff, branch)));
+                        match timeout(
+                            MACHINE_READ_LIMIT,
+                            sessions::tree(&client, &list, sessions::Reading::Once),
+                        )
+                        .await
+                        {
+                            Ok(Ok(NodeWork::Done(tree))) => {
+                                remote_result = Some(Ok(worktree::flatten_work_tree(&tree)));
                             }
-                            Ok(Ok(beep_mesh::machine::NodeWork::Refused(reason))) => {
+                            Ok(Ok(NodeWork::Refused(reason))) => {
                                 remote_result = Some(Err(anyhow!(
-                                    "diff refused for {}: {reason}",
-                                    cwd.display()
+                                    "file tree refused for {}: {reason}",
+                                    root.display()
                                 )));
                             }
                             Ok(Err(err)) => {
@@ -1250,8 +1364,8 @@ impl Inner {
                             }
                             Err(_) => {
                                 remote_result = Some(Err(anyhow!(
-                                    "timed out loading diff for {}",
-                                    cwd.display()
+                                    "timed out loading file tree for {}",
+                                    root.display()
                                 )));
                             }
                         }
@@ -1262,16 +1376,244 @@ impl Inner {
                 }
             }
 
+            let entries = match remote_result {
+                Some(Ok(entries)) => entries,
+                Some(Err(_)) | None if root.exists() => worktree::walk_local_files(&root).await,
+                Some(Err(err)) => {
+                    tracing::debug!("remote file tree failed for {}: {err:#}", root.display());
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
+
+            if inner.files_seq.load(Ordering::Relaxed) != seq {
+                return;
+            }
+
+            {
+                let mut snap = inner.write_snapshot();
+                snap.open_files = entries;
+                snap.open_files_root = Some(root);
+            }
+            inner.sink.emit(AppEvent::FilesUpdated);
+        });
+        self.track_task(handle.abort_handle());
+    }
+
+    fn refresh_diff_for(
+        self: &Arc<Self>,
+        cwd: PathBuf,
+        machine_id: String,
+        session_id: String,
+        scope: DiffScope,
+    ) {
+        if self.offline_preview && !has_git_marker(&cwd) {
+            return;
+        }
+        let seq = self.diff_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let inner = Arc::clone(self);
+        let handle = self.runtime.spawn(async move {
+            let mut client_opt = None;
+            let mut is_local_machine = false;
+
+            if let Some(core) = inner.live_core()
+                && let Ok(machine) = machine_id.parse::<EndpointId>()
+            {
+                is_local_machine = machine == core.me;
+                if let Ok(client) = core.machines.client(machine).await {
+                    client_opt = Some(client);
+                }
+            }
+
+            let worktrees: Vec<WorktreeSummary> = if let Some(ref client) = client_opt {
+                let sid_opt =
+                    (!session_id.is_empty()).then(|| Into::<SessionId>::into(session_id.as_str()));
+                let cwd_str = cwd.to_string_lossy().into_owned();
+                match timeout(
+                    MACHINE_READ_LIMIT,
+                    sessions::worktrees(client, &cwd_str, sid_opt.as_ref()),
+                )
+                .await
+                {
+                    Ok(Ok(NodeWork::Done(proto_worktrees))) => proto_worktrees
+                        .into_iter()
+                        .map(WorktreeSummary::from)
+                        .collect(),
+                    _ if cwd.exists() => worktree::list_local_worktrees(&cwd).await,
+                    _ => Vec::new(),
+                }
+            } else if cwd.exists() {
+                worktree::list_local_worktrees(&cwd).await
+            } else {
+                Vec::new()
+            };
+
+            let (known_branch, entries, manual_pick) = {
+                let snap = inner.read_snapshot();
+                let open_match = snap
+                    .open_session
+                    .as_ref()
+                    .filter(|open| session_row_matches(&open.row, &machine_id, &session_id, &cwd));
+
+                let branch = open_match
+                    .and_then(|open| open.row.branch.clone())
+                    .or_else(|| {
+                        snap.sessions
+                            .iter()
+                            .find(|s| session_row_matches(s, &machine_id, &session_id, &cwd))
+                            .and_then(|s| s.branch.clone())
+                    })
+                    .filter(|b| !b.trim().is_empty());
+
+                let entries = if let Some(open) = open_match {
+                    open.entries.clone()
+                } else if let Some((preview_entries, _)) = snap
+                    .preview_transcripts
+                    .get(&(machine_id.clone(), session_id.clone()))
+                {
+                    preview_entries.clone()
+                } else {
+                    Vec::new()
+                };
+
+                let manual = snap
+                    .manual_worktrees
+                    .get(&(machine_id.clone(), session_id.clone()))
+                    .cloned()
+                    .or_else(|| {
+                        open_match
+                            .filter(|open| open.manual_worktree)
+                            .and_then(|open| open.active_worktree.clone())
+                    });
+
+                (branch, entries, manual)
+            };
+
+            let manual_still_valid = manual_pick.as_deref().is_some_and(|pick| {
+                !pick.as_os_str().is_empty()
+                    && (worktrees.is_empty()
+                        || worktrees.iter().any(|wt| {
+                            worktree::paths_match(&wt.path, pick)
+                                || (wt.own && worktree::paths_match(&cwd, pick))
+                        }))
+            });
+            let effective_manual = manual_still_valid.then_some(manual_pick).flatten();
+
+            let active_worktree = worktree::resolve_active_worktree(
+                &cwd,
+                known_branch.as_deref(),
+                &worktrees,
+                &entries,
+                effective_manual.as_deref(),
+            );
+
+            let active_wt_branch = worktrees
+                .iter()
+                .find(|wt| {
+                    worktree::paths_match(&wt.path, &active_worktree)
+                        || (wt.own && worktree::paths_match(&cwd, &active_worktree))
+                })
+                .and_then(|wt| wt.branch.clone())
+                .filter(|b| !b.trim().is_empty());
+
+            if inner.diff_seq.load(Ordering::Relaxed) == seq {
+                let mut emit_worktrees = false;
+                let mut refresh_active_files = false;
+                {
+                    let mut snap = inner.write_snapshot();
+                    if !manual_still_valid {
+                        snap.manual_worktrees
+                            .remove(&(machine_id.clone(), session_id.clone()));
+                    }
+                    if let Some(open) = snap.open_session.as_mut()
+                        && session_row_matches(&open.row, &machine_id, &session_id, &cwd)
+                    {
+                        open.worktrees = worktrees;
+                        open.active_worktree = Some(active_worktree.clone());
+                        open.manual_worktree = manual_still_valid;
+                        emit_worktrees = true;
+                        if snap.open_files_root.as_ref() != Some(&active_worktree) {
+                            refresh_active_files = true;
+                        }
+                    }
+                }
+                if emit_worktrees {
+                    inner.sink.emit(AppEvent::WorktreesUpdated);
+                }
+                if refresh_active_files {
+                    inner.refresh_files_for(machine_id.clone(), active_worktree.clone());
+                }
+            }
+
+            let mut remote_result: Option<Result<WorktreeDiff>> = None;
+
+            if let Some(ref client) = client_opt {
+                let ask = DiffAsk {
+                    root: active_worktree.to_string_lossy().into_owned(),
+                    base: match scope {
+                        DiffScope::Branch => String::new(),
+                        DiffScope::Uncommitted => "@".to_owned(),
+                    },
+                    head: String::new(),
+                    only: Vec::new(),
+                    lockfiles: false,
+                    context: 3,
+                };
+                match timeout(MACHINE_READ_LIMIT, sessions::diff(client, ask)).await {
+                    Ok(Ok(NodeWork::Done(work_diff))) => {
+                        let branch = match active_wt_branch.clone().or(known_branch) {
+                            Some(branch) => Some(branch),
+                            None if is_local_machine && active_worktree.exists() => {
+                                git_diff::read_branch(&active_worktree).await
+                            }
+                            None => None,
+                        };
+                        remote_result = Some(Ok(git_diff::from_proto_work_diff(work_diff, branch)));
+                    }
+                    Ok(Ok(NodeWork::Refused(reason))) => {
+                        remote_result = Some(Err(anyhow!(
+                            "diff refused for {}: {reason}",
+                            active_worktree.display()
+                        )));
+                    }
+                    Ok(Err(err)) => {
+                        remote_result = Some(Err(anyhow!("{err:#}")));
+                    }
+                    Err(_) => {
+                        remote_result = Some(Err(anyhow!(
+                            "timed out loading diff for {}",
+                            active_worktree.display()
+                        )));
+                    }
+                }
+            }
+
             let outcome = match remote_result {
                 Some(Ok(diff)) => Ok(diff),
-                Some(Err(_)) if cwd.exists() => {
-                    git_diff::load_worktree_diff_with_scope(&cwd, scope).await
+                Some(Err(_)) if active_worktree.exists() => {
+                    git_diff::load_worktree_diff_with_scope(&active_worktree, scope)
+                        .await
+                        .map(|mut diff| {
+                            if let Some(ref wt_branch) = active_wt_branch {
+                                diff.branch = Some(wt_branch.clone());
+                            }
+                            diff
+                        })
                 }
                 Some(Err(err)) => Err(err),
-                None if cwd.exists() => git_diff::load_worktree_diff_with_scope(&cwd, scope).await,
+                None if active_worktree.exists() => {
+                    git_diff::load_worktree_diff_with_scope(&active_worktree, scope)
+                        .await
+                        .map(|mut diff| {
+                            if let Some(ref wt_branch) = active_wt_branch {
+                                diff.branch = Some(wt_branch.clone());
+                            }
+                            diff
+                        })
+                }
                 None => Err(anyhow!(
                     "working directory is not available locally: {}",
-                    cwd.display()
+                    active_worktree.display()
                 )),
             };
 
@@ -1286,29 +1628,18 @@ impl Inner {
                     {
                         let mut snap = inner.write_snapshot();
                         snap.open_diff = Some(diff);
-                        if let Some(open) = snap.open_session.as_mut() {
-                            let matches_open = (!machine_id.is_empty()
-                                && open.row.machine_id == machine_id
-                                && open.row.id == session_id)
-                                || (open.row.cwd.as_deref() == Some(cwd.as_path())
-                                    && (machine_id.is_empty()
-                                        || open.row.machine_id == machine_id));
-                            if matches_open {
-                                if scope == DiffScope::Branch {
-                                    open.row.changed_files = changed_files;
-                                }
-                                if branch.is_some() {
-                                    open.row.branch = branch.clone();
-                                }
+                        if let Some(open) = snap.open_session.as_mut()
+                            && session_row_matches(&open.row, &machine_id, &session_id, &cwd)
+                        {
+                            if scope == DiffScope::Branch {
+                                open.row.changed_files = changed_files;
+                            }
+                            if branch.is_some() {
+                                open.row.branch = branch.clone();
                             }
                         }
                         for row in &mut snap.sessions {
-                            let matches_row = (!machine_id.is_empty()
-                                && row.machine_id == machine_id
-                                && row.id == session_id)
-                                || (row.cwd.as_deref() == Some(cwd.as_path())
-                                    && (machine_id.is_empty() || row.machine_id == machine_id));
-                            if matches_row {
+                            if session_row_matches(row, &machine_id, &session_id, &cwd) {
                                 if scope == DiffScope::Branch {
                                     row.changed_files = changed_files;
                                 }
@@ -1324,7 +1655,10 @@ impl Inner {
                     });
                 }
                 Err(err) => {
-                    tracing::debug!("worktree diff failed for {}: {err:#}", cwd.display());
+                    tracing::debug!(
+                        "worktree diff failed for {}: {err:#}",
+                        active_worktree.display()
+                    );
                     inner.sink.emit(AppEvent::Error(format!("{err}")));
                 }
             }
@@ -2371,15 +2705,22 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
 
     let notices_changed = {
         let mut snap = inner.write_snapshot();
-        // Preserve already-computed file change counts for matching cwds.
-        let prev_changed: HashMap<PathBuf, usize> = snap
+        // Preserve already-computed file change counts per session (falling back to matching cwd).
+        let prev_by_session: HashMap<(String, String), usize> = snap
+            .sessions
+            .iter()
+            .map(|row| ((row.machine_id.clone(), row.id.clone()), row.changed_files))
+            .collect();
+        let prev_by_cwd: HashMap<PathBuf, usize> = snap
             .sessions
             .iter()
             .filter_map(|row| Some((row.cwd.clone()?, row.changed_files)))
             .collect();
         for row in &mut rows {
-            if let Some(cwd) = &row.cwd
-                && let Some(&count) = prev_changed.get(cwd)
+            if let Some(&count) = prev_by_session.get(&(row.machine_id.clone(), row.id.clone())) {
+                row.changed_files = count;
+            } else if let Some(cwd) = &row.cwd
+                && let Some(&count) = prev_by_cwd.get(cwd)
             {
                 row.changed_files = count;
             }
@@ -2642,9 +2983,32 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
             .as_ref()
             .is_some_and(|open| open.row.machine_id == machine_id && open.row.id == session_id);
         if still_selected {
-            if let Some(existing) = snap.open_session.as_ref() {
-                row.changed_files = existing.row.changed_files;
-            }
+            let (prev_worktrees, prev_active, prev_manual) = snap
+                .open_session
+                .as_ref()
+                .map(|existing| {
+                    row.changed_files = existing.row.changed_files;
+                    (
+                        existing.worktrees.clone(),
+                        existing.active_worktree.clone(),
+                        existing.manual_worktree,
+                    )
+                })
+                .unwrap_or_default();
+            let manual_pick = snap
+                .manual_worktrees
+                .get(&(machine_id.clone(), session_id.clone()))
+                .cloned();
+            let active_worktree = match row.cwd.as_deref() {
+                Some(cwd) => Some(worktree::resolve_active_worktree(
+                    cwd,
+                    row.branch.as_deref(),
+                    &prev_worktrees,
+                    &entries,
+                    manual_pick.as_deref(),
+                )),
+                None => prev_active,
+            };
             snap.open_session = Some(SessionDetail {
                 row: row.clone(),
                 entries,
@@ -2652,6 +3016,9 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
                 load,
                 can_reply: true,
                 pending_question,
+                worktrees: prev_worktrees,
+                active_worktree,
+                manual_worktree: manual_pick.is_some() || prev_manual,
             });
         }
         if let Some(existing) = snap
@@ -3116,6 +3483,285 @@ async fn fetch_models_for_agent(inner: &Inner, core: &LiveCore, agent: &str) -> 
     snap.models.retain(|existing| existing.agent != agent);
     snap.models.extend(new_choices);
     Ok(())
+}
+
+fn has_git_marker(cwd: &Path) -> bool {
+    cwd.ancestors().any(|dir| dir.join(".git").exists())
+}
+
+fn parse_target_machine(machine_id: &str, me: EndpointId) -> Result<EndpointId> {
+    let trimmed = machine_id.trim();
+    if trimmed.is_empty() || trimmed == "local" {
+        Ok(me)
+    } else {
+        trimmed
+            .parse::<EndpointId>()
+            .with_context(|| format!("invalid machine id: {trimmed}"))
+    }
+}
+
+fn session_row_matches(row: &SessionRow, machine_id: &str, session_id: &str, cwd: &Path) -> bool {
+    if !session_id.is_empty() {
+        row.id == session_id && (machine_id.is_empty() || row.machine_id == machine_id)
+    } else {
+        row.cwd.as_deref() == Some(cwd) && (machine_id.is_empty() || row.machine_id == machine_id)
+    }
+}
+
+async fn read_remote_file_live(
+    inner: Arc<Inner>,
+    machine_id: String,
+    path: String,
+) -> Result<Vec<u8>> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        bail!("file path cannot be empty");
+    }
+
+    let (primary_root, session_cwd, candidate_roots) = {
+        let snap = inner.read_snapshot();
+        let mut roots: Vec<PathBuf> = Vec::new();
+        let mut push_unique = |p: Option<&PathBuf>| {
+            if let Some(buf) = p
+                && !buf.as_os_str().is_empty()
+                && !roots
+                    .iter()
+                    .any(|existing| worktree::paths_match(existing, buf))
+            {
+                roots.push(buf.clone());
+            }
+        };
+
+        let open_match = snap.open_session.as_ref().filter(|open| {
+            machine_id.is_empty() || machine_id == "local" || open.row.machine_id == machine_id
+        });
+
+        let primary = open_match
+            .and_then(|open| open.active_worktree.clone())
+            .or_else(|| snap.open_files_root.clone())
+            .or_else(|| open_match.and_then(|open| open.row.cwd.clone()));
+        let s_cwd = open_match.and_then(|open| open.row.cwd.clone());
+
+        push_unique(primary.as_ref());
+        push_unique(snap.open_files_root.as_ref());
+        if let Some(open) = open_match {
+            push_unique(open.active_worktree.as_ref());
+            for wt in &open.worktrees {
+                push_unique(Some(&wt.path));
+            }
+            push_unique(open.row.cwd.as_ref());
+        }
+        for row in &snap.sessions {
+            if machine_id.is_empty() || machine_id == "local" || row.machine_id == machine_id {
+                push_unique(row.cwd.as_ref());
+            }
+        }
+        for (_, place_machine, folder) in &snap.project_places {
+            if machine_id.is_empty() || place_machine == &machine_id {
+                let buf = PathBuf::from(folder);
+                push_unique(Some(&buf));
+            }
+        }
+
+        (primary, s_cwd, roots)
+    };
+
+    let is_abs = trimmed.starts_with('/') || Path::new(trimmed).is_absolute();
+    let work_root_and_rel: Option<(String, String)> = if is_abs {
+        let path_norm = worktree::normalize_path_str(trimmed);
+        candidate_roots
+            .iter()
+            .filter_map(|root| {
+                let root_norm = worktree::normalize_path_str(&root.to_string_lossy());
+                (path_norm.len() > root_norm.len()
+                    && worktree::path_is_within_norm(&path_norm, &root_norm))
+                .then(|| {
+                    let rel = path_norm[root_norm.len() + 1..].to_owned();
+                    (root_norm, rel)
+                })
+            })
+            .max_by_key(|(root_norm, _)| root_norm.len())
+    } else {
+        let rel_clean = trimmed
+            .trim_start_matches("./")
+            .replace('\\', "/")
+            .trim_start_matches('/')
+            .to_owned();
+        let matched_via_session_cwd = session_cwd.as_ref().and_then(|scwd| {
+            let scwd_norm = worktree::normalize_path_str(&scwd.to_string_lossy());
+            let joined = format!("{scwd_norm}/{rel_clean}");
+            candidate_roots
+                .iter()
+                .filter_map(|root| {
+                    let root_norm = worktree::normalize_path_str(&root.to_string_lossy());
+                    (root_norm.len() > scwd_norm.len()
+                        && joined.len() > root_norm.len()
+                        && worktree::path_is_within_norm(&joined, &root_norm))
+                    .then(|| {
+                        let rel = joined[root_norm.len() + 1..].to_owned();
+                        (root_norm, rel)
+                    })
+                })
+                .max_by_key(|(root_norm, _)| root_norm.len())
+        });
+
+        matched_via_session_cwd.or_else(|| {
+            primary_root
+                .as_ref()
+                .or_else(|| candidate_roots.first())
+                .map(|root| {
+                    (
+                        worktree::normalize_path_str(&root.to_string_lossy()),
+                        rel_clean,
+                    )
+                })
+        })
+    };
+
+    let mut remote_err: Option<anyhow::Error> = None;
+
+    if let Some(core) = inner.live_core()
+        && let Ok(machine) = parse_target_machine(&machine_id, core.me)
+    {
+        match core.machines.client(machine).await {
+            Ok(client) => {
+                if let Some((ref root_str, ref rel_str)) = work_root_and_rel
+                    && !rel_str.is_empty()
+                {
+                    match read_work_file_chunks(&client, root_str, rel_str).await {
+                        Ok(bytes) => return Ok(bytes),
+                        Err(err) => remote_err = Some(err),
+                    }
+                }
+                if is_abs {
+                    match read_media_file_chunks(&client, trimmed).await {
+                        Ok(bytes) => return Ok(bytes),
+                        Err(err) => {
+                            if remote_err.is_none() {
+                                remote_err = Some(err);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                remote_err = Some(anyhow!("{err:#}"));
+            }
+        }
+    }
+
+    let mut local_candidates: Vec<PathBuf> = Vec::new();
+    if is_abs {
+        local_candidates.push(PathBuf::from(trimmed));
+    } else {
+        if let Some(ref p) = primary_root {
+            local_candidates.push(p.join(trimmed));
+        }
+        if let Some(ref scwd) = session_cwd {
+            local_candidates.push(scwd.join(trimmed));
+        }
+        for root in &candidate_roots {
+            local_candidates.push(root.join(trimmed));
+        }
+    }
+
+    let trimmed_owned = trimmed.to_owned();
+    let local_res = tokio::task::spawn_blocking(move || -> Option<Result<Vec<u8>>> {
+        for candidate in local_candidates {
+            if candidate.is_file() {
+                let meta = match std::fs::metadata(&candidate) {
+                    Ok(meta) => meta,
+                    Err(err) => return Some(Err(err.into())),
+                };
+                if meta.len() > MAX_REMOTE_FILE_BYTES {
+                    return Some(Err(anyhow!(
+                        "file {} exceeds 16 MiB preview limit ({} bytes)",
+                        trimmed_owned,
+                        meta.len()
+                    )));
+                }
+                return Some(std::fs::read(&candidate).map_err(Into::into));
+            }
+        }
+        None
+    })
+    .await
+    .context("local file read task panicked")?;
+
+    match local_res {
+        Some(result) => result,
+        None => Err(remote_err.unwrap_or_else(|| anyhow!("file not found: {trimmed}"))),
+    }
+}
+
+async fn read_work_file_chunks(
+    client: &beep_mesh::PeerClient,
+    root: &str,
+    rel_path: &str,
+) -> Result<Vec<u8>> {
+    let chunk_len = u32::try_from(AGENT_FILE_CHUNK).unwrap_or(4 * 1024 * 1024);
+    let mut out = Vec::new();
+    let mut offset = 0u64;
+
+    loop {
+        let reply = timeout(
+            MACHINE_READ_LIMIT,
+            sessions::read_file(
+                client,
+                WorkRead {
+                    root,
+                    path: rel_path,
+                    offset,
+                    len: chunk_len,
+                },
+            ),
+        )
+        .await
+        .with_context(|| format!("timed out reading {rel_path}"))??;
+
+        match reply {
+            NodeFile::Chunk { size, data, .. } => {
+                if size > MAX_REMOTE_FILE_BYTES {
+                    bail!("file {rel_path} exceeds 16 MiB preview limit ({size} bytes)");
+                }
+                let got = data.len();
+                out.extend_from_slice(&data);
+                if got == 0 || (out.len() as u64) >= size {
+                    return Ok(out);
+                }
+                offset = out.len() as u64;
+            }
+            NodeFile::Missing => bail!("file not found on remote node: {rel_path}"),
+            NodeFile::Refused(reason) => bail!("remote node refused reading {rel_path}: {reason}"),
+        }
+    }
+}
+
+async fn read_media_file_chunks(client: &beep_mesh::PeerClient, path: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut offset = 0u64;
+
+    loop {
+        let reply = timeout(MACHINE_READ_LIMIT, sessions::media(client, path, offset))
+            .await
+            .with_context(|| format!("timed out reading {path}"))??;
+
+        match reply {
+            NodeFile::Chunk { size, data, .. } => {
+                if size > MAX_REMOTE_FILE_BYTES {
+                    bail!("file {path} exceeds 16 MiB preview limit ({size} bytes)");
+                }
+                let got = data.len();
+                out.extend_from_slice(&data);
+                if got == 0 || (out.len() as u64) >= size {
+                    return Ok(out);
+                }
+                offset = out.len() as u64;
+            }
+            NodeFile::Missing => bail!("file not found on remote node: {path}"),
+            NodeFile::Refused(reason) => bail!("remote node refused reading {path}: {reason}"),
+        }
+    }
 }
 
 fn placeholder_row(machine_id: &str, session_id: &str) -> SessionRow {

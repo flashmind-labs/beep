@@ -23,6 +23,8 @@ pub enum AppEvent {
         machine_id: String,
         session_id: String,
     },
+    WorktreesUpdated,
+    FilesUpdated,
     #[cfg(feature = "desktop")]
     DevicesChanged,
     #[cfg(feature = "desktop")]

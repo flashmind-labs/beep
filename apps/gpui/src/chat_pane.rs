@@ -18,8 +18,8 @@ use gpui_kit::{
 use crate::approval_card::{ApprovalAnswerCallback, ApprovalCardData, render_approval_card};
 use crate::icons;
 use crate::markdown::{
-    AssistantMarkdownSegment, MarkdownLinkCallback, beep_inline_code_style, beep_markdown_style,
-    split_assistant_markdown,
+    AssistantMarkdownSegment, MarkdownLinkCallback, PromptPart, beep_inline_code_style,
+    beep_markdown_style, preprocess_beep_markdown, split_assistant_markdown, split_prompt_parts,
 };
 use crate::openui_view::{OpenUiActionCallback, render_openui_doc};
 use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
@@ -27,8 +27,8 @@ use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans
 /// Fixed height of the Beep session header (`44px`).
 pub const CHAT_HEADER_HEIGHT_PX: f32 = 44.0;
 
-/// Maximum reading column width for prose legibility.
-pub const CHAT_COLUMN_MAX_WIDTH_PX: f32 = 780.0;
+/// Maximum reading column width for prose legibility (`720px`).
+pub const CHAT_COLUMN_MAX_WIDTH_PX: f32 = 720.0;
 
 /// Default tail window rendered for very large transcripts before expanding history.
 pub const MAX_INITIAL_VISIBLE_ENTRIES: usize = 120;
@@ -223,21 +223,21 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
     );
     root = root.child(transcript);
 
-    let mut bottom_stack = div()
-        .flex_shrink_0()
+    let mut bottom_inner = div()
         .w_full()
-        .px(px(16.0))
+        .max_w(px(CHAT_COLUMN_MAX_WIDTH_PX))
+        .mx_auto()
+        .px(px(28.0))
         .pt(px(4.0))
         .pb(px(8.0))
         .flex()
         .flex_col()
-        .items_center()
         .gap(px(6.0));
 
     if let Some(open) = detail
         && let Some(summary) = todo_dock_summary(&open.todos, open.row.status)
     {
-        bottom_stack = bottom_stack.child(render_todo_dock(
+        bottom_inner = bottom_inner.child(render_todo_dock(
             &open.todos,
             &summary,
             props.todos_expanded,
@@ -246,12 +246,9 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
         ));
     }
 
-    bottom_stack = bottom_stack.child(
-        div()
-            .w_full()
-            .max_w(px(CHAT_COLUMN_MAX_WIDTH_PX))
-            .child(props.composer_element),
-    );
+    bottom_inner = bottom_inner.child(div().w_full().child(props.composer_element));
+
+    let bottom_stack = div().flex_shrink_0().w_full().child(bottom_inner);
 
     root.child(bottom_stack).into_any_element()
 }
@@ -623,11 +620,11 @@ fn render_transcript_area(
         .w_full()
         .max_w(px(CHAT_COLUMN_MAX_WIDTH_PX))
         .mx_auto()
-        .px(px(20.0))
+        .px(px(28.0))
         .py(px(14.0))
         .flex()
         .flex_col()
-        .gap(px(14.0));
+        .gap(px(12.0));
 
     if hidden_count > 0 {
         column = column.child(
@@ -697,8 +694,9 @@ fn render_transcript_area(
 }
 
 /// Renders one transcript entry with original Beep styling:
-/// - Full-width left-aligned elevated dark card (`#17181b`, border `#25262b`, `rounded(6)`, `14px` / `21px`) for user prompts
-/// - Compact collapsible `> Thought · Ran N commands` with hairline left border and `14px` / `23px` prose for assistant replies
+/// - Full-width left-aligned elevated dark card (`#17181b`, border `#25262b`, `rounded(6)`, `13.5px` / `21px`) for user prompts
+/// - Collapsible hairline rows for `<beep-child>` and `<from-session>` protocol parts
+/// - Compact `20px` collapsible `Thought · Ran N commands` and `13.5px` / `21px` prose for assistant replies
 fn render_beep_transcript_entry(
     entry: &ChatEntry,
     palette: &BeepPalette,
@@ -706,7 +704,7 @@ fn render_beep_transcript_entry(
     on_link_click: Option<MarkdownLinkCallback>,
 ) -> AnyElement {
     match &entry.kind {
-        ChatEntryKind::User => render_beep_user_card(entry, palette),
+        ChatEntryKind::User => render_beep_user_card(entry, palette, on_link_click),
         ChatEntryKind::Assistant { tools, .. } => {
             render_beep_assistant_turn(entry, tools, palette, on_openui_action, on_link_click)
         }
@@ -715,7 +713,95 @@ fn render_beep_transcript_entry(
     }
 }
 
-fn render_beep_user_card(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
+/// Filters parsed [`PromptPart`] items for display: omits `<system-reminder>` / `<beep-context>`
+/// whenever the entry contains any user, child, or cross-session content (matching original Beep),
+/// while preserving standalone context entries behind a dim collapsible fold.
+fn visible_prompt_parts(parts: Vec<PromptPart>) -> Vec<PromptPart> {
+    let has_non_context = parts
+        .iter()
+        .any(|part| !matches!(part, PromptPart::Context(_)));
+    if has_non_context {
+        parts
+            .into_iter()
+            .filter(|part| !matches!(part, PromptPart::Context(_)))
+            .collect()
+    } else {
+        parts
+    }
+}
+
+fn render_beep_user_card(
+    entry: &ChatEntry,
+    palette: &BeepPalette,
+    on_link_click: Option<MarkdownLinkCallback>,
+) -> AnyElement {
+    let parts = visible_prompt_parts(split_prompt_parts(&entry.markdown));
+    if parts.is_empty() {
+        let fallback = entry.markdown.trim();
+        if fallback.is_empty() {
+            return div().into_any_element();
+        }
+        return render_user_prompt_bubble(fallback, palette);
+    }
+
+    let mut elements = Vec::with_capacity(parts.len());
+    for (idx, part) in parts.into_iter().enumerate() {
+        let el = match part {
+            PromptPart::User(text) => render_user_prompt_bubble(&text, palette),
+            PromptPart::Child {
+                id,
+                name,
+                state,
+                text,
+            } => PromptChildRow {
+                id: ElementId::Name(SharedString::from(format!(
+                    "prompt-child-{}-{idx}",
+                    entry.id
+                ))),
+                child_id: id,
+                name,
+                state,
+                text,
+                palette: *palette,
+                on_link_click: on_link_click.clone(),
+            }
+            .into_any_element(),
+            PromptPart::Session { id, name, text } => PromptSessionRow {
+                id: ElementId::Name(SharedString::from(format!(
+                    "prompt-session-{}-{idx}",
+                    entry.id
+                ))),
+                session_id: id,
+                name,
+                text,
+                palette: *palette,
+                on_link_click: on_link_click.clone(),
+            }
+            .into_any_element(),
+            PromptPart::Context(text) => PromptContextRow {
+                id: ElementId::Name(SharedString::from(format!("prompt-ctx-{}-{idx}", entry.id))),
+                text,
+                palette: *palette,
+            }
+            .into_any_element(),
+        };
+        elements.push(el);
+    }
+
+    if elements.len() == 1 {
+        elements.pop().unwrap_or_else(|| div().into_any_element())
+    } else {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .children(elements)
+            .into_any_element()
+    }
+}
+
+fn render_user_prompt_bubble(text: &str, palette: &BeepPalette) -> AnyElement {
     let card_bg = if palette.dark {
         Hsla::from(rgb(0x17181B))
     } else {
@@ -727,37 +813,6 @@ fn render_beep_user_card(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement
         palette.border
     };
 
-    let mut row = div()
-        .w_full()
-        .flex()
-        .items_start()
-        .justify_between()
-        .gap(px(12.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(14.0))
-                .line_height(px(21.0))
-                .text_color(palette.fg)
-                .child(SharedString::from(entry.markdown.clone())),
-        );
-
-    if let Some(ts) = entry.timestamp_label.as_deref().filter(|t| !t.is_empty()) {
-        row = row.child(
-            div()
-                .flex_shrink_0()
-                .pt(px(2.0))
-                .font_family(mono_font())
-                .text_size(px(11.0))
-                .line_height(px(16.0))
-                .text_color(palette.dim)
-                .child(SharedString::from(ts.to_owned())),
-        );
-    }
-
     div()
         .w_full()
         .rounded(px(6.0))
@@ -766,8 +821,335 @@ fn render_beep_user_card(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement
         .border_color(card_border)
         .px(px(12.0))
         .py(px(8.0))
-        .child(row)
+        .font_family(sans_font())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(13.5))
+        .line_height(px(21.0))
+        .text_color(palette.fg)
+        .child(SharedString::from(text.to_owned()))
         .into_any_element()
+}
+
+/// Compact collapsible hairline row (`▸ <name> · <state>`) for `<beep-child>` replies.
+#[derive(IntoElement)]
+struct PromptChildRow {
+    id: ElementId,
+    child_id: String,
+    name: String,
+    state: String,
+    text: String,
+    palette: BeepPalette,
+    on_link_click: Option<MarkdownLinkCallback>,
+}
+
+impl RenderOnce for PromptChildRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = self.palette;
+        let state_trimmed = self.state.trim();
+        let default_open = state_trimmed.eq_ignore_ascii_case("asking");
+        let open_state = window.use_keyed_state(self.id.clone(), cx, |_, _| default_open);
+        let is_open = *open_state.read(cx);
+
+        let display_name = if !self.name.trim().is_empty() {
+            self.name.trim().to_owned()
+        } else if !self.child_id.trim().is_empty() {
+            self.child_id.trim().to_owned()
+        } else {
+            "Subagent".to_owned()
+        };
+
+        let badge_color = if state_trimmed.eq_ignore_ascii_case("asking") {
+            palette.warn
+        } else if state_trimmed.eq_ignore_ascii_case("failed")
+            || state_trimmed.eq_ignore_ascii_case("error")
+        {
+            palette.err
+        } else if state_trimmed.eq_ignore_ascii_case("running")
+            || state_trimmed.eq_ignore_ascii_case("working")
+        {
+            palette.ok
+        } else {
+            palette.muted
+        };
+
+        let toggle_id = ElementId::Name(SharedString::from(format!("{}-toggle", self.id)));
+        let toggle_state = open_state.clone();
+
+        let mut header = div()
+            .id(toggle_id)
+            .w_full()
+            .h(px(26.0))
+            .px(px(10.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .on_click(move |_, _, cx| {
+                toggle_state.update(cx, |open, cx| {
+                    *open = !*open;
+                    cx.notify();
+                });
+            })
+            .child(icons::chevron(is_open, palette.dim))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.0))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(display_name)),
+            );
+
+        if !state_trimmed.is_empty() {
+            header = header
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(sans_font())
+                        .text_size(px(12.0))
+                        .text_color(palette.dim)
+                        .child("·"),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(3.0))
+                        .bg(palette.bg_elevated)
+                        .font_family(mono_font())
+                        .text_size(px(11.0))
+                        .text_color(badge_color)
+                        .child(SharedString::from(state_trimmed.to_owned())),
+                );
+        }
+
+        let surface_bg = if palette.dark {
+            palette.bg_surface
+        } else {
+            palette.bg_sidebar
+        };
+
+        let mut container = div()
+            .w_full()
+            .rounded(px(RADIUS_SM))
+            .bg(surface_bg)
+            .border_1()
+            .border_color(palette.border)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(header);
+
+        if is_open && !self.text.is_empty() {
+            let body_id = ElementId::Name(SharedString::from(format!("{}-md", self.id)));
+            let processed = preprocess_beep_markdown(&self.text);
+            let mut body_view = TextView::markdown(body_id, processed)
+                .selectable(true)
+                .style(beep_markdown_style(&palette))
+                .inline_code_style(beep_inline_code_style(&palette))
+                .w_full()
+                .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.5))
+                .line_height(px(19.0))
+                .text_color(palette.fg.opacity(0.82));
+
+            if let Some(link_cb) = self.on_link_click {
+                body_view = body_view.on_link_click(move |url, _event, window, cx| {
+                    link_cb(url.as_ref(), window, cx);
+                });
+            }
+
+            container = container.child(
+                div()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(palette.border)
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .child(body_view),
+            );
+        }
+
+        container.into_any_element()
+    }
+}
+
+/// Compact collapsible hairline row (`▸ From <name>`) for `<from-session>` messages.
+#[derive(IntoElement)]
+struct PromptSessionRow {
+    id: ElementId,
+    session_id: String,
+    name: String,
+    text: String,
+    palette: BeepPalette,
+    on_link_click: Option<MarkdownLinkCallback>,
+}
+
+impl RenderOnce for PromptSessionRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = self.palette;
+        let open_state = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
+        let is_open = *open_state.read(cx);
+
+        let source_name = if !self.name.trim().is_empty() {
+            self.name.trim()
+        } else if !self.session_id.trim().is_empty() {
+            self.session_id.trim()
+        } else {
+            "another session"
+        };
+        let label = format!("From {source_name}");
+
+        let toggle_id = ElementId::Name(SharedString::from(format!("{}-toggle", self.id)));
+        let toggle_state = open_state.clone();
+
+        let header = div()
+            .id(toggle_id)
+            .w_full()
+            .h(px(26.0))
+            .px(px(10.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .on_click(move |_, _, cx| {
+                toggle_state.update(cx, |open, cx| {
+                    *open = !*open;
+                    cx.notify();
+                });
+            })
+            .child(icons::chevron(is_open, palette.dim))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.0))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(label)),
+            );
+
+        let surface_bg = if palette.dark {
+            palette.bg_surface
+        } else {
+            palette.bg_sidebar
+        };
+
+        let mut container = div()
+            .w_full()
+            .rounded(px(RADIUS_SM))
+            .bg(surface_bg)
+            .border_1()
+            .border_color(palette.border)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(header);
+
+        if is_open && !self.text.is_empty() {
+            let body_id = ElementId::Name(SharedString::from(format!("{}-md", self.id)));
+            let processed = preprocess_beep_markdown(&self.text);
+            let mut body_view = TextView::markdown(body_id, processed)
+                .selectable(true)
+                .style(beep_markdown_style(&palette))
+                .inline_code_style(beep_inline_code_style(&palette))
+                .w_full()
+                .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.5))
+                .line_height(px(19.0))
+                .text_color(palette.fg.opacity(0.82));
+
+            if let Some(link_cb) = self.on_link_click {
+                body_view = body_view.on_link_click(move |url, _event, window, cx| {
+                    link_cb(url.as_ref(), window, cx);
+                });
+            }
+
+            container = container.child(
+                div()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(palette.border)
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .child(body_view),
+            );
+        }
+
+        container.into_any_element()
+    }
+}
+
+/// Tiny dim collapsible fold (`▸ Context`) shown only when an entry carries standalone context.
+#[derive(IntoElement)]
+struct PromptContextRow {
+    id: ElementId,
+    text: String,
+    palette: BeepPalette,
+}
+
+impl RenderOnce for PromptContextRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = self.palette;
+        let open_state = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
+        let is_open = *open_state.read(cx);
+
+        let toggle_id = ElementId::Name(SharedString::from(format!("{}-toggle", self.id)));
+        let toggle_state = open_state.clone();
+
+        let header = div()
+            .id(toggle_id)
+            .h(px(20.0))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .text_color(palette.dim)
+            .hover(move |s| s.text_color(palette.muted))
+            .on_click(move |_, _, cx| {
+                toggle_state.update(cx, |open, cx| {
+                    *open = !*open;
+                    cx.notify();
+                });
+            })
+            .child(icons::chevron(is_open, palette.dim))
+            .child(
+                div()
+                    .font_family(sans_font())
+                    .text_size(px(11.5))
+                    .child("Context"),
+            );
+
+        let mut container = div().w_full().flex().flex_col().gap(px(4.0)).child(header);
+
+        if is_open && !self.text.is_empty() {
+            container = container.child(
+                div()
+                    .w_full()
+                    .rounded(px(RADIUS_SM))
+                    .bg(palette.bg_surface)
+                    .border_1()
+                    .border_color(palette.border)
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .font_family(mono_font())
+                    .text_size(px(11.5))
+                    .line_height(px(17.0))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(self.text)),
+            );
+        }
+
+        container.into_any_element()
+    }
 }
 
 fn render_beep_assistant_turn(
@@ -778,26 +1160,13 @@ fn render_beep_assistant_turn(
     on_link_click: Option<MarkdownLinkCallback>,
 ) -> AnyElement {
     let mut root = div().w_full().flex().flex_col().gap(px(6.0));
-    let timestamp = entry.timestamp_label.as_deref().filter(|t| !t.is_empty());
 
     if !tools.is_empty() {
         root = root.child(SessionToolStepsBlock {
             id: ElementId::Name(SharedString::from(format!("turn-tools-{}", entry.id))),
             steps: tools.to_vec(),
-            timestamp: timestamp.map(str::to_owned),
             palette: *palette,
         });
-    } else if let Some(ts) = timestamp {
-        root = root.child(
-            div()
-                .w_full()
-                .flex()
-                .justify_end()
-                .font_family(mono_font())
-                .text_size(px(11.0))
-                .text_color(palette.dim)
-                .child(SharedString::from(ts.to_owned())),
-        );
     }
 
     let segments = split_assistant_markdown(&entry.markdown);
@@ -814,15 +1183,16 @@ fn render_beep_assistant_turn(
                         "chat-md-{}-{seg_idx}",
                         entry.id
                     )));
-                    let mut view = TextView::markdown(md_id, md_text)
+                    let processed = preprocess_beep_markdown(&md_text);
+                    let mut view = TextView::markdown(md_id, processed)
                         .selectable(true)
                         .style(beep_markdown_style(palette))
                         .inline_code_style(beep_inline_code_style(palette))
                         .w_full()
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(14.0))
-                        .line_height(px(23.0))
+                        .text_size(px(13.5))
+                        .line_height(px(21.0))
                         .text_color(prose_color);
 
                     if let Some(link_cb) = on_link_click.clone() {
@@ -842,13 +1212,12 @@ fn render_beep_assistant_turn(
     root.into_any_element()
 }
 
-/// Collapsible `> Thought · Ran N commands` block with hairline left border
-/// and subtle muted monospace command lines.
+/// Collapsible `Thought · Ran N commands` block (`20px` row height, `12px` muted `#7b808a`)
+/// with hairline left border and subtle muted monospace command lines.
 #[derive(IntoElement)]
 struct SessionToolStepsBlock {
     id: ElementId,
     steps: Vec<ToolStep>,
-    timestamp: Option<String>,
     palette: BeepPalette,
 }
 
@@ -862,54 +1231,32 @@ impl RenderOnce for SessionToolStepsBlock {
         let open_state = window.use_keyed_state(self.id.clone(), cx, |_, _| default_open);
         let is_open = *open_state.read(cx);
 
-        let chevron = if is_open { "v" } else { ">" };
         let summary = format_thought_tool_summary(&self.steps);
+        let resting_muted = if palette.dark {
+            Hsla::from(rgb(0x7B808A))
+        } else {
+            palette.muted
+        };
         let summary_color = if any_failed {
             palette.err
         } else if any_running {
             palette.ok
         } else {
-            palette.muted
+            resting_muted
         };
 
         let toggle_id = ElementId::Name(SharedString::from(format!("{}-toggle", self.id)));
         let toggle_state = open_state.clone();
 
-        let left = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .min_w_0()
-            .flex_1()
-            .child(
-                div()
-                    .w(px(10.0))
-                    .flex_shrink_0()
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child(chevron),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.0))
-                    .text_color(summary_color)
-                    .child(SharedString::from(summary)),
-            );
-
-        let mut header = div()
+        let header = div()
             .id(toggle_id)
             .w_full()
-            .h(px(22.0))
+            .h(px(20.0))
             .cursor_pointer()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(8.0))
+            .gap(px(6.0))
+            .text_color(summary_color)
             .hover(move |s| s.text_color(palette.fg))
             .on_click(move |_, _, cx| {
                 toggle_state.update(cx, |open, cx| {
@@ -917,25 +1264,23 @@ impl RenderOnce for SessionToolStepsBlock {
                     cx.notify();
                 });
             })
-            .child(left);
-
-        if let Some(ts) = self.timestamp {
-            header = header.child(
+            .child(icons::chevron(is_open, palette.dim))
+            .child(
                 div()
-                    .flex_shrink_0()
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child(SharedString::from(ts)),
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.0))
+                    .child(SharedString::from(summary)),
             );
-        }
 
         let mut container = div().w_full().flex().flex_col().gap(px(3.0)).child(header);
 
         if is_open {
             let mut list = div()
                 .w_full()
-                .ml(px(4.0))
+                .ml(px(5.0))
                 .pl(px(11.0))
                 .py(px(2.0))
                 .border_l_1()
@@ -993,35 +1338,14 @@ fn render_beep_tool_command_line(step: &ToolStep, palette: &BeepPalette) -> AnyE
 }
 
 fn render_beep_system_note(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
-    let mut row = div()
+    div()
         .w_full()
         .py(px(2.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .font_family(sans_font())
-                .text_size(px(12.0))
-                .text_color(palette.muted)
-                .child(SharedString::from(entry.markdown.clone())),
-        );
-
-    if let Some(ts) = entry.timestamp_label.as_deref().filter(|t| !t.is_empty()) {
-        row = row.child(
-            div()
-                .flex_shrink_0()
-                .font_family(mono_font())
-                .text_size(px(11.0))
-                .text_color(palette.dim)
-                .child(SharedString::from(ts.to_owned())),
-        );
-    }
-
-    row.into_any_element()
+        .font_family(sans_font())
+        .text_size(px(12.0))
+        .text_color(palette.muted)
+        .child(SharedString::from(entry.markdown.clone()))
+        .into_any_element()
 }
 
 fn render_beep_error_card(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
@@ -1066,7 +1390,6 @@ fn render_todo_dock(
     on_toggle: ChatAction,
 ) -> AnyElement {
     let palette = *palette;
-    let chevron = if expanded { "v" } else { ">" };
     let count_text = format!("Plan {}/{}", summary.completed, summary.total);
 
     let header = div()
@@ -1080,15 +1403,7 @@ fn render_todo_dock(
         .items_center()
         .gap(px(8.0))
         .on_click(move |_, window, cx| on_toggle(window, cx))
-        .child(
-            div()
-                .w(px(10.0))
-                .flex_shrink_0()
-                .font_family(mono_font())
-                .text_size(px(10.5))
-                .text_color(palette.dim)
-                .child(chevron),
-        )
+        .child(icons::chevron(expanded, palette.dim))
         .child(
             div()
                 .flex_shrink_0()
@@ -1118,7 +1433,6 @@ fn render_todo_dock(
 
     let mut container = div()
         .w_full()
-        .max_w(px(CHAT_COLUMN_MAX_WIDTH_PX))
         .rounded(px(RADIUS_MD))
         .bg(palette.elevated)
         .border_1()
@@ -1183,9 +1497,11 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        CHAT_HEADER_HEIGHT_PX, TodoDockSummary, format_session_location,
+        CHAT_COLUMN_MAX_WIDTH_PX, CHAT_HEADER_HEIGHT_PX, TodoDockSummary, format_session_location,
         format_thought_tool_summary, infer_worktree_branch, todo_dock_summary,
+        visible_prompt_parts,
     };
+    use crate::markdown::{PromptPart, split_prompt_parts};
     use beep_app::RowStatus;
     use beep_app::state::{TodoItem, TodoStatus, ToolStep};
 
@@ -1244,6 +1560,7 @@ mod tests {
     #[test]
     fn formats_beep_session_header_location_and_thought_lines() {
         assert_eq!(CHAT_HEADER_HEIGHT_PX, 44.0);
+        assert_eq!(CHAT_COLUMN_MAX_WIDTH_PX, 720.0);
         assert_eq!(
             format_session_location(Some("acme/widget"), Some("native-gpui"), Some("build-box")),
             "acme/widget · native-gpui @ build-box ⌄"
@@ -1276,6 +1593,33 @@ mod tests {
         assert_eq!(
             format_thought_tool_summary(&steps),
             "Thought · Ran 2 commands"
+        );
+    }
+
+    #[test]
+    fn omits_system_reminders_paired_with_user_or_child_and_keeps_standalone_context() {
+        let user_and_reminder =
+            "<system-reminder>\nInternal rules\n</system-reminder>\nFix the inline code spacing.";
+        assert_eq!(
+            visible_prompt_parts(split_prompt_parts(user_and_reminder)),
+            vec![PromptPart::User("Fix the inline code spacing.".to_owned())]
+        );
+
+        let child_and_reminder = "<system-reminder>\nContext\n</system-reminder>\n<beep-child id=\"c1\" name=\"UI Reviewer\" state=\"finished\">\nLooks good.\n</beep-child>";
+        assert_eq!(
+            visible_prompt_parts(split_prompt_parts(child_and_reminder)),
+            vec![PromptPart::Child {
+                id: "c1".to_owned(),
+                name: "UI Reviewer".to_owned(),
+                state: "finished".to_owned(),
+                text: "Looks good.".to_owned(),
+            }]
+        );
+
+        let standalone_ctx = "<beep-context>\nWorkspace tools\n</beep-context>";
+        assert_eq!(
+            visible_prompt_parts(split_prompt_parts(standalone_ctx)),
+            vec![PromptPart::Context("Workspace tools".to_owned())]
         );
     }
 }

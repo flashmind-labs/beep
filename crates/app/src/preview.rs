@@ -1217,6 +1217,7 @@ index 1111111..2222222 100644
         Some("feat/diff-pane".to_owned()),
     );
 
+    let active_worktree = s1.cwd.clone();
     let open_session = Some(SessionDetail {
         row: s1,
         entries: s1_entries,
@@ -1224,6 +1225,9 @@ index 1111111..2222222 100644
         load: TranscriptLoad::Loaded,
         can_reply: true,
         pending_question: None,
+        worktrees: Vec::new(),
+        active_worktree,
+        manual_worktree: false,
     });
 
     let models = vec![
