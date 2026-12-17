@@ -138,11 +138,12 @@ enum DiffStatBlock {
     Neutral,
 }
 
-/// Events emitted by [`DiffPane`] when the user changes scope or clicks Refresh.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Events emitted by [`DiffPane`] when the user changes scope, clicks Refresh, or loads an omitted file.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffPaneEvent {
     SetScope(DiffScope),
     Refresh,
+    LoadFile(String),
 }
 
 /// Cached file and line totals precomputed once per diff revision.
@@ -467,6 +468,34 @@ impl DiffPane {
         cx.notify();
     }
 
+    fn on_file_header_click(&mut self, file_idx: usize, cx: &mut Context<Self>) {
+        let Some(file) = self.diff.as_deref().and_then(|d| d.files.get(file_idx)) else {
+            return;
+        };
+        if is_loadable_left_out(file) {
+            let path = file.path.clone();
+            self.folded_files.remove(&path);
+            cx.emit(DiffPaneEvent::LoadFile(path));
+            return;
+        }
+        if is_binary_left_out(file) {
+            return;
+        }
+        self.toggle_fold_by_index(file_idx, cx);
+    }
+
+    fn request_load_file_by_index(&mut self, file_idx: usize, cx: &mut Context<Self>) {
+        let Some(file) = self.diff.as_deref().and_then(|d| d.files.get(file_idx)) else {
+            return;
+        };
+        if !is_loadable_left_out(file) {
+            return;
+        }
+        let path = file.path.clone();
+        self.folded_files.remove(&path);
+        cx.emit(DiffPaneEvent::LoadFile(path));
+    }
+
     fn rebuild_rows(&mut self) {
         if let Some(worktree) = self.diff.as_deref() {
             let (rows, sizes) = flatten_diff_rows(worktree, &self.folded_files);
@@ -583,6 +612,8 @@ impl DiffPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette_copy = *palette;
+        let loadable_left_out = is_loadable_left_out(file);
+        let binary_left_out = is_binary_left_out(file);
         let header_bg = if palette.dark {
             palette.bg_surface
         } else {
@@ -642,7 +673,10 @@ impl DiffPane {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icons::chevron(!is_folded, palette.dim)),
+                    .child(icons::chevron(
+                        !(is_folded || loadable_left_out),
+                        palette.dim,
+                    )),
             )
             .child(
                 div()
@@ -681,17 +715,21 @@ impl DiffPane {
             .border_b_1()
             .border_color(palette.border)
             .overflow_hidden()
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette_copy.bg_hover))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.toggle_fold_by_index(file_idx, cx);
-            }))
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.0))
             .child(left)
             .child(right);
+
+        if !binary_left_out {
+            header = header
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette_copy.bg_hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.on_file_header_click(file_idx, cx);
+                }));
+        }
 
         if file_idx > 0 {
             header = header.border_t_1();
@@ -710,16 +748,30 @@ impl DiffPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette_copy = *palette;
+        let file_opt = self.diff.as_deref().and_then(|d| d.files.get(file_idx));
+        let left_out_reason = file_opt
+            .filter(|f| f.lines.is_empty())
+            .and_then(|f| f.left_out_reason.as_deref());
+        let loadable_left_out = file_opt.is_some_and(is_loadable_left_out);
+
         let note = if is_folded && line_count > 0 {
             let noun = if line_count == 1 { "line" } else { "lines" };
             format!(
                 "{} diff {noun} collapsed, click to expand",
                 format_grouped_usize(line_count)
             )
+        } else if let Some(reason) = left_out_reason {
+            reason.to_owned()
         } else if status == FileChangeStatus::Renamed {
             "Renamed without line changes.".to_owned()
         } else {
             "No line changes shown.".to_owned()
+        };
+
+        let text_color = if loadable_left_out {
+            palette.link
+        } else {
+            palette.muted
         };
 
         let mut row = div()
@@ -735,10 +787,17 @@ impl DiffPane {
             .items_center()
             .font_family(sans_font())
             .text_size(px(11.5))
-            .text_color(palette.muted)
+            .text_color(text_color)
             .child(SharedString::from(note));
 
-        if is_folded {
+        if loadable_left_out {
+            row = row
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette_copy.bg_hover).text_color(palette_copy.fg))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.request_load_file_by_index(file_idx, cx);
+                }));
+        } else if is_folded {
             row = row
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette_copy.bg_hover).text_color(palette_copy.fg))
@@ -810,6 +869,8 @@ impl Render for DiffPane {
 
             div()
                 .relative()
+                .flex()
+                .flex_col()
                 .flex_1()
                 .min_h_0()
                 .w_full()
@@ -1441,9 +1502,13 @@ fn render_file_section(file: &DiffFile, index: usize, palette: &BeepPalette) -> 
     let mut body = div().flex().flex_col().w_full();
 
     if file.lines.is_empty() {
-        let note = match status {
-            FileChangeStatus::Renamed => "Renamed without line changes.",
-            _ => "No line changes shown.",
+        let note = if let Some(reason) = file.left_out_reason.as_deref() {
+            reason
+        } else {
+            match status {
+                FileChangeStatus::Renamed => "Renamed without line changes.",
+                _ => "No line changes shown.",
+            }
         };
         body = body.child(
             div()
@@ -1455,7 +1520,7 @@ fn render_file_section(file: &DiffFile, index: usize, palette: &BeepPalette) -> 
                 .font_family(sans_font())
                 .text_size(px(12.0))
                 .text_color(palette.muted)
-                .child(note),
+                .child(SharedString::from(note.to_owned())),
         );
     } else {
         for line in &file.lines {
@@ -1668,6 +1733,20 @@ fn render_line_number_cell(number: Option<u32>, width_px: f32, color: Hsla) -> A
         .text_color(color)
         .child(SharedString::from(format_line_number(number)))
         .into_any_element()
+}
+
+/// True when `file` has omitted diff lines that can be fetched on demand via [`DiffPaneEvent::LoadFile`].
+fn is_loadable_left_out(file: &DiffFile) -> bool {
+    file.lines.is_empty()
+        && file
+            .left_out_reason
+            .as_deref()
+            .is_some_and(|reason| reason != "Binary file")
+}
+
+/// True when `file` is marked as a non-expandable binary file without text hunks.
+fn is_binary_left_out(file: &DiffFile) -> bool {
+    file.lines.is_empty() && file.left_out_reason.as_deref() == Some("Binary file")
 }
 
 /// Formats an optional line number for fixed-width diff gutter alignment.
@@ -1950,6 +2029,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             additions: 0,
             deletions: 0,
             lines: Vec::new(),
+            left_out_reason: None,
         };
         assert_eq!(
             FileChangeStatus::for_file(&renamed),
@@ -2006,6 +2086,7 @@ diff --git a/src/lib.rs b/src/lib.rs
                 new_line: Some(9_999),
                 text: "ok".to_owned(),
             }],
+            left_out_reason: None,
         };
         assert_eq!(
             gutter_cell_width_px(&normal_file),
@@ -2022,6 +2103,7 @@ diff --git a/src/lib.rs b/src/lib.rs
                 new_line: Some(14_250),
                 text: "ok".to_owned(),
             }],
+            left_out_reason: None,
         };
         assert!(gutter_cell_width_px(&huge_file) > BASE_GUTTER_CELL_WIDTH_PX);
     }
@@ -2112,6 +2194,7 @@ diff --git a/src/lib.rs b/src/lib.rs
                 additions: ADDITIONS_PER_FILE,
                 deletions: DELETIONS_PER_FILE,
                 lines,
+                left_out_reason: None,
             });
         }
 
@@ -2225,5 +2308,153 @@ diff --git a/src/lib.rs b/src/lib.rs
         pane.apply_toggle_file_fold(&first_path);
         assert!(!pane.is_file_folded(&first_path));
         assert_eq!(pane.row_count(), expected_unfolded_rows);
+    }
+
+    #[test]
+    fn flattens_1000_file_capped_diff_with_hydrated_and_left_out_files() {
+        use std::sync::Arc;
+
+        use super::{
+            DiffPane, DiffRow, DiffSummary, FILE_HEADER_HEIGHT_PX, FILE_SPACER_HEIGHT_PX,
+            FOLDED_NOTICE_HEIGHT_PX, is_binary_left_out, is_loadable_left_out,
+        };
+        use beep_app::WorktreeDiff;
+        use gpui_kit::px;
+
+        const TOTAL_FILES: usize = 1_000;
+        const HYDRATED_FILES: usize = 41;
+        const OMITTED_FILES: usize = TOTAL_FILES - HYDRATED_FILES;
+        const LINES_PER_HYDRATED: usize = 11; // 1 hunk header + 6 added + 4 removed
+
+        let mut files = Vec::with_capacity(TOTAL_FILES);
+        let mut expected_added = 0usize;
+        let mut expected_removed = 0usize;
+
+        for file_idx in 0..HYDRATED_FILES {
+            let mut lines = Vec::with_capacity(LINES_PER_HYDRATED);
+            lines.push(DiffLine {
+                kind: DiffLineKind::HunkHeader,
+                old_line: None,
+                new_line: None,
+                text: "@@ -1,4 +1,6 @@ fn apply()".to_owned(),
+            });
+            for ln in 1..=6 {
+                lines.push(DiffLine {
+                    kind: DiffLineKind::Added,
+                    old_line: None,
+                    new_line: Some(ln),
+                    text: format!("let add_{ln} = {file_idx};"),
+                });
+            }
+            for ln in 1..=4 {
+                lines.push(DiffLine {
+                    kind: DiffLineKind::Removed,
+                    old_line: Some(ln),
+                    new_line: None,
+                    text: format!("let del_{ln} = {file_idx};"),
+                });
+            }
+            expected_added += 6;
+            expected_removed += 4;
+            files.push(DiffFile {
+                path: format!("crates/core/src/hydrated_{file_idx:03}.rs"),
+                additions: 6,
+                deletions: 4,
+                lines,
+                left_out_reason: None,
+            });
+        }
+
+        for offset in 0..OMITTED_FILES {
+            let file_idx = HYDRATED_FILES + offset;
+            let (reason, add, del) = if file_idx + 1 == TOTAL_FILES {
+                ("Binary file", 0, 0)
+            } else if offset % 10 == 0 {
+                ("Lockfile hidden, click to load", 120, 40)
+            } else if offset % 7 == 0 {
+                ("Large file hidden, click to load", 2_400, 150)
+            } else {
+                ("Collapsed in large diff, click to load", 15, 5)
+            };
+            expected_added += add;
+            expected_removed += del;
+            files.push(DiffFile {
+                path: format!("crates/extra/src/omitted_{file_idx:04}.rs"),
+                additions: add,
+                deletions: del,
+                lines: Vec::new(),
+                left_out_reason: Some(reason.to_owned()),
+            });
+        }
+
+        assert_eq!(files.len(), 1_000);
+        assert_eq!(OMITTED_FILES, 959);
+        assert!(!is_loadable_left_out(&files[0]));
+        assert!(is_loadable_left_out(&files[HYDRATED_FILES]));
+        assert!(!is_loadable_left_out(&files[TOTAL_FILES - 1]));
+        assert!(is_binary_left_out(&files[TOTAL_FILES - 1]));
+
+        let worktree = Arc::new(WorktreeDiff {
+            branch: Some("native-gpui".to_owned()),
+            base: Some("main".to_owned()),
+            files,
+            total_additions: expected_added,
+            total_deletions: expected_removed,
+        });
+
+        let mut pane = DiffPane::new_idle();
+        assert!(pane.apply_sync(
+            Some(Arc::clone(&worktree)),
+            1,
+            false,
+            DiffScope::Branch,
+            Some("native-gpui".to_owned()),
+        ));
+
+        assert_eq!(
+            pane.summary(),
+            DiffSummary {
+                file_count: 1_000,
+                added: expected_added,
+                removed: expected_removed,
+            }
+        );
+
+        let expected_rows =
+            HYDRATED_FILES * (1 + LINES_PER_HYDRATED) + OMITTED_FILES * 2 + (TOTAL_FILES - 1);
+        assert_eq!(expected_rows, 3_409);
+        assert_eq!(pane.row_count(), expected_rows);
+        assert_eq!(pane.item_sizes.len(), expected_rows);
+
+        for (row, sz) in pane.rows().iter().zip(pane.item_sizes.iter()) {
+            assert_eq!(sz.height, px(row.height_px()));
+        }
+
+        // First omitted file (`file_idx == 41`) sits right after the 41 hydrated files + 41 spacers.
+        let first_omitted_spacer = HYDRATED_FILES * (1 + LINES_PER_HYDRATED) + (HYDRATED_FILES - 1);
+        assert_eq!(pane.rows()[first_omitted_spacer], DiffRow::FileSpacer);
+        assert_eq!(
+            pane.item_sizes[first_omitted_spacer].height,
+            px(FILE_SPACER_HEIGHT_PX)
+        );
+        assert_eq!(
+            pane.rows()[first_omitted_spacer + 1],
+            DiffRow::FileHeader { file_idx: 41 }
+        );
+        assert_eq!(
+            pane.item_sizes[first_omitted_spacer + 1].height,
+            px(FILE_HEADER_HEIGHT_PX)
+        );
+        assert_eq!(
+            pane.rows()[first_omitted_spacer + 2],
+            DiffRow::FoldedNotice {
+                file_idx: 41,
+                line_count: 0,
+            }
+        );
+        assert_eq!(
+            pane.item_sizes[first_omitted_spacer + 2].height,
+            px(FOLDED_NOTICE_HEIGHT_PX)
+        );
     }
 }

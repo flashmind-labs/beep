@@ -34,8 +34,8 @@ use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans
 /// Fixed height of the Beep session header (`44px`).
 pub const CHAT_HEADER_HEIGHT_PX: f32 = 44.0;
 
-/// Maximum reading column width for prose legibility (`720px`).
-pub const CHAT_COLUMN_MAX_WIDTH_PX: f32 = 720.0;
+/// Maximum reading column width for prose legibility (`900px`).
+pub const CHAT_COLUMN_MAX_WIDTH_PX: f32 = 900.0;
 
 /// Default tail window rendered for very large transcripts before expanding history.
 pub const MAX_INITIAL_VISIBLE_ENTRIES: usize = 36;
@@ -616,8 +616,7 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
     let mut bottom_inner = div()
         .w_full()
         .max_w(px(CHAT_COLUMN_MAX_WIDTH_PX))
-        .mx_auto()
-        .px(px(28.0))
+        .px(px(20.0))
         .pt(px(4.0))
         .pb(px(8.0))
         .flex()
@@ -734,8 +733,8 @@ fn render_header(
                         .truncate()
                         .font_family(sans_font())
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(13.0))
-                        .line_height(px(16.0))
+                        .text_size(px(13.5))
+                        .line_height(px(17.0))
                         .text_color(palette.fg)
                         .child(title_label),
                 )
@@ -1038,14 +1037,14 @@ fn render_transcript_area(
                 div()
                     .font_family(sans_font())
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(14.0))
+                    .text_size(px(14.5))
                     .text_color(palette.fg)
                     .child(heading),
             )
             .child(
                 div()
                     .font_family(sans_font())
-                    .text_size(px(12.5))
+                    .text_size(px(13.5))
                     .text_color(palette.muted)
                     .child(subtitle),
             )
@@ -1076,7 +1075,7 @@ fn render_transcript_area(
             .child(
                 div()
                     .font_family(sans_font())
-                    .text_size(px(13.0))
+                    .text_size(px(13.5))
                     .text_color(tone)
                     .child(title),
             )
@@ -1089,16 +1088,15 @@ fn render_transcript_area(
     let mut column = div()
         .w_full()
         .max_w(px(CHAT_COLUMN_MAX_WIDTH_PX))
-        .mx_auto()
-        .px(px(28.0))
+        .px(px(20.0))
         .py(px(14.0))
         .flex()
         .flex_col()
-        .gap(px(12.0));
+        .gap(px(14.0));
 
     if hidden_count > 0 {
         column = column.child(
-            div().w_full().flex().justify_center().child(
+            div().w_full().flex().justify_start().child(
                 div()
                     .id("chat-show-earlier-entries")
                     .px(px(10.0))
@@ -1110,7 +1108,7 @@ fn render_transcript_area(
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.active_pill))
                     .font_family(sans_font())
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(palette.muted)
                     .on_click(move |_, window, cx| on_show_all_entries(window, cx))
                     .child(SharedString::from(format!(
@@ -1595,9 +1593,9 @@ fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSt
 }
 
 /// Renders one transcript entry with original Beep styling:
-/// - Full-width left-aligned elevated dark card (`#17181b`, border `#25262b`, `rounded(6)`, `13.5px` / `21px`) for user prompts
+/// - Full-width left-aligned elevated dark card (`#17181b`, border `#25262b`, `rounded(6)`, `14px` / `22px`) for user prompts
 /// - Collapsible hairline rows for `<beep-child>` and `<from-session>` protocol parts
-/// - Compact `20px` collapsible `Thought · Ran N commands` and `13.5px` / `21px` prose for assistant replies
+/// - Compact `20px` collapsible `Thought · Ran N commands` and `14.5px` / `23px` prose for assistant replies
 fn render_beep_transcript_entry(
     entry: &ChatEntry,
     palette: &BeepPalette,
@@ -1731,11 +1729,11 @@ fn render_user_prompt_bubble(text: SharedString, palette: &BeepPalette) -> AnyEl
         .border_1()
         .border_color(card_border)
         .px(px(12.0))
-        .py(px(8.0))
+        .py(px(9.0))
         .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(13.5))
-        .line_height(px(21.0))
+        .text_size(px(14.0))
+        .line_height(px(22.0))
         .text_color(palette.fg)
         .child(text)
         .into_any_element()
@@ -1783,7 +1781,7 @@ impl RenderOnce for PromptChildRow {
                     .truncate()
                     .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
                     .text_color(palette.muted)
                     .child(prepared.display_name.clone()),
             );
@@ -1794,7 +1792,7 @@ impl RenderOnce for PromptChildRow {
                     div()
                         .flex_shrink_0()
                         .font_family(sans_font())
-                        .text_size(px(12.0))
+                        .text_size(px(12.5))
                         .text_color(palette.dim)
                         .child("·"),
                 )
@@ -1839,8 +1837,8 @@ impl RenderOnce for PromptChildRow {
                 .w_full()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.5))
-                .line_height(px(19.0))
+                .text_size(px(13.5))
+                .line_height(px(21.0))
                 .text_color(palette.fg.opacity(0.82));
 
             if let Some(link_cb) = self.on_link_click {
@@ -1905,7 +1903,7 @@ impl RenderOnce for PromptSessionRow {
                     .truncate()
                     .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
                     .text_color(palette.muted)
                     .child(prepared.label.clone()),
             );
@@ -1937,8 +1935,8 @@ impl RenderOnce for PromptSessionRow {
                 .w_full()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.5))
-                .line_height(px(19.0))
+                .text_size(px(13.5))
+                .line_height(px(21.0))
                 .text_color(palette.fg.opacity(0.82));
 
             if let Some(link_cb) = self.on_link_click {
@@ -2063,8 +2061,8 @@ fn render_beep_assistant_turn(
                         .w_full()
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(13.5))
-                        .line_height(px(21.0))
+                        .text_size(px(14.5))
+                        .line_height(px(23.0))
                         .text_color(prose_color);
 
                     if let Some(link_cb) = on_link_click.clone() {
@@ -2153,6 +2151,7 @@ impl RenderOnce for SessionToolStepsBlock {
                     .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(12.0))
+                    .line_height(px(18.0))
                     .child(prepared.summary.clone()),
             );
 
@@ -2223,7 +2222,8 @@ fn render_beep_tool_command_line(step: &PreparedToolLine, palette: &BeepPalette)
         .items_center()
         .gap(px(7.0))
         .font_family(mono_font())
-        .text_size(px(11.5))
+        .text_size(px(12.0))
+        .line_height(px(18.0))
         .child(label_el);
 
     if let Some(detail) = &step.detail {
@@ -2541,7 +2541,7 @@ mod tests {
     #[test]
     fn formats_beep_session_header_location_and_thought_lines() {
         assert_eq!(CHAT_HEADER_HEIGHT_PX, 44.0);
-        assert_eq!(CHAT_COLUMN_MAX_WIDTH_PX, 720.0);
+        assert_eq!(CHAT_COLUMN_MAX_WIDTH_PX, 900.0);
         assert_eq!(
             format_session_location(Some("acme/widget"), Some("native-gpui"), Some("build-box")),
             "acme/widget · native-gpui @ build-box"

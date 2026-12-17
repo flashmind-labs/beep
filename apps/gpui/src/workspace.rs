@@ -24,10 +24,12 @@ use gpui_kit::component::input::{Escape as InputEscape, Input, InputEvent, Input
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _,
-    Render, RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, WindowControlArea, div, img, point, px, rgb,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Render, RenderImage, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    WindowControlArea, div, img, point, px, rgb,
 };
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::artifact_router::{
@@ -63,7 +65,7 @@ use crate::shortcuts::{
 };
 pub use crate::sidebar::MainScreen;
 use crate::sidebar::{
-    MACOS_TITLEBAR_SPACER_PX, ProjectTreeNode, SidebarHandlers, SidebarProps,
+    MACOS_TITLEBAR_SPACER_PX, ProjectTreeNode, SIDEBAR_WIDTH_PX, SidebarHandlers, SidebarProps,
     group_project_refs_tree, render_sidebar, split_pinned_projects,
 };
 use crate::status::render_status_indicator;
@@ -81,8 +83,35 @@ use crate::timeline_view::{
 use crate::viewer_3d::{Viewer3dPane, load_gltf_bytes, load_obj_bytes, load_stl_bytes};
 use crate::webview::LazyHtmlPreview;
 
-/// Fixed width of the optional right dock (`Files`, `Changes`, `Artifacts`, `Subagents`, `Terminal`, `Devices`, or previews).
+/// Default width of the optional right dock (`Files`, `Changes`, `Artifacts`, `Subagents`, `Terminal`, `Devices`, or previews).
 pub const RIGHT_DOCK_WIDTH_PX: f32 = 496.0;
+
+/// Minimum clamped width of the left navigation sidebar (`180px`).
+pub const SIDEBAR_MIN_WIDTH_PX: f32 = 180.0;
+
+/// Maximum clamped width of the left navigation sidebar (`420px`).
+pub const SIDEBAR_MAX_WIDTH_PX: f32 = 420.0;
+
+/// Minimum clamped width of the right dock (`280px`).
+pub const RIGHT_DOCK_MIN_WIDTH_PX: f32 = 280.0;
+
+/// Minimum horizontal space reserved outside the right dock (`360px`).
+pub const RIGHT_DOCK_CENTER_RESERVE_PX: f32 = 360.0;
+
+/// Default height of the bottom split pane inside the right dock (`300px`).
+pub const DEFAULT_RIGHT_BOTTOM_HEIGHT_PX: f32 = 300.0;
+
+/// Minimum clamped height of the bottom split pane inside the right dock (`150px`).
+pub const RIGHT_BOTTOM_MIN_HEIGHT_PX: f32 = 150.0;
+
+/// Minimum vertical space reserved above the bottom split pane (`200px`).
+pub const RIGHT_BOTTOM_TOP_RESERVE_PX: f32 = 200.0;
+
+/// Interactive thickness (`6px`) of resize splitters around a centered `1px` line.
+const RESIZE_SPLITTER_THICKNESS_PX: f32 = 6.0;
+
+/// Local JSON file under `AppPaths::root()` persisting dock widths, split height, and tab order.
+const DOCK_LAYOUT_FILENAME: &str = "dock-layout.json";
 
 /// Fixed height of the Right Dock top tab bar (`34px`).
 pub const RIGHT_DOCK_TAB_BAR_HEIGHT_PX: f32 = 34.0;
@@ -170,6 +199,202 @@ impl RightDockMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResizeAxis {
+    Sidebar,
+    RightDock,
+    RightBottomSplit,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActivePaneResize {
+    axis: ResizeAxis,
+    start_x: f32,
+    start_y: f32,
+    start_size: f32,
+}
+
+/// Movable and splittable tab kind in the Right Dock (`Top` and optional `Bottom` split).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DockTabKind {
+    Files,
+    Changes,
+    Artifacts,
+    Agents,
+    Terminal,
+    Devices,
+}
+
+impl DockTabKind {
+    /// Default ordered tabs mounted in the Top right dock on first launch.
+    pub const DEFAULT_TOP: [Self; 4] = [Self::Files, Self::Changes, Self::Artifacts, Self::Agents];
+
+    /// Display label rendered inside the dock tab bar and drag ghost pill.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Files => "Files",
+            Self::Changes => "Changes",
+            Self::Artifacts => "Artifacts",
+            Self::Agents => "Agents",
+            Self::Terminal => "Terminal",
+            Self::Devices => "Devices",
+        }
+    }
+
+    const fn element_id(self, slot: DockSlot) -> &'static str {
+        match (slot, self) {
+            (DockSlot::Top, Self::Files) => "right-dock-tab-files",
+            (DockSlot::Top, Self::Changes) => "right-dock-tab-changes",
+            (DockSlot::Top, Self::Artifacts) => "right-dock-tab-artifacts",
+            (DockSlot::Top, Self::Agents) => "right-dock-tab-subagents",
+            (DockSlot::Top, Self::Terminal) => "right-dock-tab-terminal",
+            (DockSlot::Top, Self::Devices) => "right-dock-tab-devices",
+            (DockSlot::Bottom, Self::Files) => "right-bottom-dock-tab-files",
+            (DockSlot::Bottom, Self::Changes) => "right-bottom-dock-tab-changes",
+            (DockSlot::Bottom, Self::Artifacts) => "right-bottom-dock-tab-artifacts",
+            (DockSlot::Bottom, Self::Agents) => "right-bottom-dock-tab-subagents",
+            (DockSlot::Bottom, Self::Terminal) => "right-bottom-dock-tab-terminal",
+            (DockSlot::Bottom, Self::Devices) => "right-bottom-dock-tab-devices",
+        }
+    }
+
+    /// Maps a dock tab identifier to its corresponding [`RightDockMode`].
+    pub const fn to_dock_mode(self) -> RightDockMode {
+        match self {
+            Self::Files => RightDockMode::Files,
+            Self::Changes => RightDockMode::Diff,
+            Self::Artifacts => RightDockMode::Artifacts,
+            Self::Agents => RightDockMode::Subagents,
+            Self::Terminal => RightDockMode::Terminal,
+            Self::Devices => RightDockMode::Devices,
+        }
+    }
+
+    /// Resolves which tab corresponds to `mode`, mapping active previews back to `preview_origin`.
+    pub const fn from_dock_mode(
+        mode: RightDockMode,
+        preview_origin: RightDockMode,
+    ) -> Option<Self> {
+        match mode {
+            RightDockMode::Files => Some(Self::Files),
+            RightDockMode::Diff => Some(Self::Changes),
+            RightDockMode::Artifacts => Some(Self::Artifacts),
+            RightDockMode::Subagents => Some(Self::Agents),
+            RightDockMode::Terminal => Some(Self::Terminal),
+            RightDockMode::Devices => Some(Self::Devices),
+            RightDockMode::HtmlPreview
+            | RightDockMode::PdfPreview
+            | RightDockMode::Model3dPreview
+            | RightDockMode::SvgPreview
+            | RightDockMode::FilePreview => match preview_origin {
+                RightDockMode::Artifacts => Some(Self::Artifacts),
+                _ => Some(Self::Files),
+            },
+            RightDockMode::Closed => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DockSlot {
+    Top,
+    Bottom,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DraggedDockTab {
+    tab: DockTabKind,
+    from: DockSlot,
+}
+
+struct DragDockTabGhost {
+    label: &'static str,
+}
+
+impl Render for DragDockTabGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.0))
+            .py(px(4.0))
+            .rounded(px(RADIUS_SM))
+            .bg(Hsla::from(rgb(0x1B1C1F)))
+            .border_1()
+            .border_color(Hsla::from(rgb(0x5E6AD2)))
+            .shadow_md()
+            .font_family(mono_font())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(11.0))
+            .text_color(Hsla::from(rgb(0xF3F4F6)))
+            .whitespace_nowrap()
+            .child(self.label)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct SavedDockLayout {
+    sidebar_width_px: f32,
+    right_dock_width_px: f32,
+    right_bottom_height_px: f32,
+    top_tabs: Vec<DockTabKind>,
+    #[serde(default)]
+    bottom_tabs: Vec<DockTabKind>,
+}
+
+impl Default for SavedDockLayout {
+    fn default() -> Self {
+        Self {
+            sidebar_width_px: SIDEBAR_WIDTH_PX,
+            right_dock_width_px: RIGHT_DOCK_WIDTH_PX,
+            right_bottom_height_px: DEFAULT_RIGHT_BOTTOM_HEIGHT_PX,
+            top_tabs: DockTabKind::DEFAULT_TOP.to_vec(),
+            bottom_tabs: Vec::new(),
+        }
+    }
+}
+
+impl SavedDockLayout {
+    fn sanitized(self) -> Self {
+        let sidebar_width_px = clamp_sidebar_width(if self.sidebar_width_px.is_finite() {
+            self.sidebar_width_px
+        } else {
+            SIDEBAR_WIDTH_PX
+        });
+        let right_dock_width_px = if self.right_dock_width_px.is_finite() {
+            self.right_dock_width_px.max(RIGHT_DOCK_MIN_WIDTH_PX)
+        } else {
+            RIGHT_DOCK_WIDTH_PX
+        };
+        let right_bottom_height_px = if self.right_bottom_height_px.is_finite() {
+            self.right_bottom_height_px.max(RIGHT_BOTTOM_MIN_HEIGHT_PX)
+        } else {
+            DEFAULT_RIGHT_BOTTOM_HEIGHT_PX
+        };
+        let (top_tabs, bottom_tabs) = sanitize_dock_tab_lists(self.top_tabs, self.bottom_tabs);
+        Self {
+            sidebar_width_px,
+            right_dock_width_px,
+            right_bottom_height_px,
+            top_tabs,
+            bottom_tabs,
+        }
+    }
+
+    fn load(root_dir: &Path) -> Self {
+        let path = root_dir.join(DOCK_LAYOUT_FILENAME);
+        std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .map(Self::sanitized)
+            .unwrap_or_default()
+    }
+
+    fn save(&self, root_dir: &Path) {
+        if let Ok(bytes) = serde_json::to_vec_pretty(self) {
+            let _ = std::fs::write(root_dir.join(DOCK_LAYOUT_FILENAME), bytes);
+        }
+    }
+}
+
 /// Extracted artifact item from the active session's transcript for the `ARTIFACTS` dock tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionArtifactItem {
@@ -213,6 +438,13 @@ pub struct BeepWorkspace {
     collapsed_groups: HashSet<String>,
     seen_project_groups: HashSet<String>,
     sidebar_collapsed: bool,
+    sidebar_width_px: f32,
+    right_dock_width_px: f32,
+    right_bottom_height_px: f32,
+    active_resize: Option<ActivePaneResize>,
+    top_dock_tabs: Vec<DockTabKind>,
+    bottom_dock_tabs: Vec<DockTabKind>,
+    right_bottom_dock: Option<RightDockMode>,
     machine_id: Option<String>,
     session_id: Option<String>,
     project_id: Option<String>,
@@ -484,9 +716,7 @@ impl BeepWorkspace {
                     this.refresh_remote_files_if_needed();
                 }
                 FileTreeEvent::Close => {
-                    if this.right_dock == RightDockMode::Files {
-                        this.close_right_dock(cx);
-                    }
+                    this.close_dock_mode(RightDockMode::Files, cx);
                 }
             },
         ));
@@ -517,10 +747,7 @@ impl BeepWorkspace {
                     this.dispatch_device_action(device_id, DeviceAction::PressBack, cx);
                 }
                 DevicePaneEvent::Close => {
-                    if this.right_dock == RightDockMode::Devices {
-                        this.right_dock = RightDockMode::Closed;
-                        cx.notify();
-                    }
+                    this.close_dock_mode(RightDockMode::Devices, cx);
                 }
             },
         ));
@@ -535,6 +762,9 @@ impl BeepWorkspace {
                     DiffPaneEvent::Refresh => {
                         this.refresh_active_diff(cx);
                     }
+                    DiffPaneEvent::LoadFile(path) => {
+                        this.controller.load_diff_file(path.clone());
+                    }
                 },
             ),
         );
@@ -543,10 +773,7 @@ impl BeepWorkspace {
             &terminal,
             |this, _term, event: &TerminalPaneEvent, cx| match event {
                 TerminalPaneEvent::Closed => {
-                    if this.right_dock == RightDockMode::Terminal {
-                        this.right_dock = RightDockMode::Closed;
-                        cx.notify();
-                    }
+                    this.close_dock_mode(RightDockMode::Terminal, cx);
                 }
                 TerminalPaneEvent::Restarted | TerminalPaneEvent::Exited(_) => {
                     cx.notify();
@@ -555,30 +782,26 @@ impl BeepWorkspace {
         ));
 
         subscriptions.push(cx.observe(&preview, |this, preview, cx| {
-            if this.right_dock == RightDockMode::HtmlPreview && !preview.read(cx).is_open() {
-                this.right_dock = RightDockMode::Closed;
-                cx.notify();
+            if !preview.read(cx).is_open() {
+                this.close_preview_slot_if_matching(RightDockMode::HtmlPreview, cx);
             }
         }));
 
         subscriptions.push(cx.observe(&pdf_preview, |this, pane, cx| {
-            if this.right_dock == RightDockMode::PdfPreview && !pane.read(cx).is_open() {
-                this.right_dock = RightDockMode::Closed;
-                cx.notify();
+            if !pane.read(cx).is_open() {
+                this.close_preview_slot_if_matching(RightDockMode::PdfPreview, cx);
             }
         }));
 
         subscriptions.push(cx.observe(&model_3d_preview, |this, pane, cx| {
-            if this.right_dock == RightDockMode::Model3dPreview && !pane.read(cx).is_open() {
-                this.right_dock = RightDockMode::Closed;
-                cx.notify();
+            if !pane.read(cx).is_open() {
+                this.close_preview_slot_if_matching(RightDockMode::Model3dPreview, cx);
             }
         }));
 
         subscriptions.push(cx.observe(&svg_preview, |this, pane, cx| {
-            if this.right_dock == RightDockMode::SvgPreview && !pane.read(cx).is_open() {
-                this.right_dock = RightDockMode::Closed;
-                cx.notify();
+            if !pane.read(cx).is_open() {
+                this.close_preview_slot_if_matching(RightDockMode::SvgPreview, cx);
             }
         }));
 
@@ -610,6 +833,20 @@ impl BeepWorkspace {
         })
         .detach();
 
+        let saved_layout = SavedDockLayout::load(controller.paths().root());
+        let initial_top_dock = if saved_layout.top_tabs.contains(&DockTabKind::Files) {
+            RightDockMode::Files
+        } else {
+            saved_layout
+                .top_tabs
+                .first()
+                .map_or(RightDockMode::Files, |tab| tab.to_dock_mode())
+        };
+        let initial_bottom_dock = saved_layout
+            .bottom_tabs
+            .first()
+            .map(|tab| tab.to_dock_mode());
+
         let mut workspace = Self {
             controller,
             screen: initial_screen,
@@ -628,10 +865,17 @@ impl BeepWorkspace {
             collapsed_groups,
             seen_project_groups,
             sidebar_collapsed: false,
+            sidebar_width_px: saved_layout.sidebar_width_px,
+            right_dock_width_px: saved_layout.right_dock_width_px,
+            right_bottom_height_px: saved_layout.right_bottom_height_px,
+            active_resize: None,
+            top_dock_tabs: saved_layout.top_tabs,
+            bottom_dock_tabs: saved_layout.bottom_tabs,
+            right_bottom_dock: initial_bottom_dock,
             machine_id: initial_machine,
             session_id: initial_session,
             project_id: initial_project,
-            right_dock: RightDockMode::Files,
+            right_dock: initial_top_dock,
             right_dock_dismissed: false,
             preview_origin: RightDockMode::Files,
             file_tree,
@@ -677,6 +921,10 @@ impl BeepWorkspace {
             last_error: None,
             _subscriptions: subscriptions,
         };
+        workspace.hydrate_dock_mode(initial_top_dock, cx);
+        if let Some(bottom_mode) = initial_bottom_dock {
+            workspace.hydrate_dock_mode(bottom_mode, cx);
+        }
         workspace.sync_diff_pane(cx);
         workspace
     }
@@ -739,7 +987,20 @@ impl BeepWorkspace {
 
     fn prepare_terminals_screen(&mut self, cx: &mut Context<Self>) {
         if self.right_dock == RightDockMode::Terminal {
-            self.right_dock = RightDockMode::Closed;
+            self.right_dock = self
+                .top_dock_tabs
+                .iter()
+                .copied()
+                .find(|tab| *tab != DockTabKind::Terminal)
+                .map_or(RightDockMode::Closed, DockTabKind::to_dock_mode);
+        }
+        if self.right_bottom_dock == Some(RightDockMode::Terminal) {
+            self.right_bottom_dock = self
+                .bottom_dock_tabs
+                .iter()
+                .copied()
+                .find(|tab| *tab != DockTabKind::Terminal)
+                .map(DockTabKind::to_dock_mode);
         }
         if self.selected_terminal_id.is_none() {
             self.selected_terminal_id = self
@@ -757,7 +1018,20 @@ impl BeepWorkspace {
     /// Opens or restarts the local interactive shell inside the Terminals screen and focuses it.
     pub fn open_or_restart_local_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.right_dock == RightDockMode::Terminal {
-            self.right_dock = RightDockMode::Closed;
+            self.right_dock = self
+                .top_dock_tabs
+                .iter()
+                .copied()
+                .find(|tab| *tab != DockTabKind::Terminal)
+                .map_or(RightDockMode::Closed, DockTabKind::to_dock_mode);
+        }
+        if self.right_bottom_dock == Some(RightDockMode::Terminal) {
+            self.right_bottom_dock = self
+                .bottom_dock_tabs
+                .iter()
+                .copied()
+                .find(|tab| *tab != DockTabKind::Terminal)
+                .map(DockTabKind::to_dock_mode);
         }
         let cwd = self.active_session_cwd();
         self.terminal.update(cx, |term, cx| {
@@ -1023,23 +1297,20 @@ impl BeepWorkspace {
         }
 
         if !self.right_dock_dismissed && self.right_dock == RightDockMode::Closed {
-            self.switch_right_dock(RightDockMode::Files, cx);
+            self.restore_default_open_dock(cx);
         }
-        if self.right_dock == RightDockMode::Files {
+        if self.is_dock_mode_open(RightDockMode::Files) {
             self.sync_files_dock_for_active_root(true, cx);
         } else {
             self.ensure_default_files_dock(cx);
         }
 
-        if self.right_dock == RightDockMode::Diff
-            && let Some(root) = session_root
+        if self.is_dock_mode_open(RightDockMode::Diff)
+            && self.controller.open_diff_arc().is_none()
+            && let Some((mid, sid, diff_cwd)) = self.active_diff_target()
         {
-            self.controller.refresh_session_diff(
-                machine_id.clone(),
-                session_id.clone(),
-                root,
-                self.diff_scope,
-            );
+            self.controller
+                .refresh_session_diff(mid, sid, diff_cwd, self.diff_scope);
         }
         self.sync_diff_pane(cx);
         self.composer.update(cx, |composer, cx| {
@@ -1077,9 +1348,9 @@ impl BeepWorkspace {
             self.terminal
                 .update(cx, |term, _| term.set_cwd(Some(dir.clone())));
             if !self.right_dock_dismissed && self.right_dock == RightDockMode::Closed {
-                self.switch_right_dock(RightDockMode::Files, cx);
+                self.restore_default_open_dock(cx);
             }
-            if self.right_dock == RightDockMode::Files {
+            if self.is_dock_mode_open(RightDockMode::Files) {
                 let root = dir.clone();
                 self.file_tree
                     .update(cx, |pane, cx| pane.open_root(root, cx));
@@ -1160,9 +1431,9 @@ impl BeepWorkspace {
             return;
         }
         if self.right_dock == RightDockMode::Closed {
-            self.switch_right_dock(RightDockMode::Files, cx);
-            self.sync_files_dock_for_active_root(true, cx);
-        } else if self.right_dock == RightDockMode::Files && !self.file_tree.read(cx).is_open() {
+            self.restore_default_open_dock(cx);
+        } else if self.is_dock_mode_open(RightDockMode::Files) && !self.file_tree.read(cx).is_open()
+        {
             self.sync_files_dock_for_active_root(true, cx);
         }
     }
@@ -1258,20 +1529,31 @@ impl BeepWorkspace {
         self.open_files_dock(cx);
     }
 
-    /// Activates the `Files` tab in the Right Dock (without closing if already on `Files`).
+    /// Activates the `Files` tab in whichever dock slot (`Top` or `Bottom`) hosts `Files`.
     pub fn open_files_dock(&mut self, cx: &mut Context<Self>) {
         self.right_dock_dismissed = false;
-        self.switch_right_dock(RightDockMode::Files, cx);
+        let slot = self
+            .slot_for_tab(DockTabKind::Files)
+            .unwrap_or(DockSlot::Top);
+        self.set_dock_slot_mode(slot, RightDockMode::Files, cx);
         self.sync_files_dock_for_active_root(true, cx);
         cx.notify();
     }
 
-    /// Activates the `Changes` (`Diff`) tab in the Right Dock.
+    /// Activates the `Changes` (`Diff`) tab immediately, refreshing only when no diff is loaded.
     pub fn open_diff_dock(&mut self, cx: &mut Context<Self>) {
         self.right_dock_dismissed = false;
-        self.custom_diff = None;
-        self.switch_right_dock(RightDockMode::Diff, cx);
-        self.refresh_active_diff(cx);
+        let had_custom_diff = self.custom_diff.take().is_some();
+        let slot = self
+            .slot_for_tab(DockTabKind::Changes)
+            .unwrap_or(DockSlot::Top);
+        self.set_dock_slot_mode(slot, RightDockMode::Diff, cx);
+        self.sync_diff_pane(cx);
+        if had_custom_diff || self.controller.open_diff_arc().is_none() {
+            self.refresh_active_diff(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// Switches the Changes pane between full-branch and uncommitted-only scope and refreshes.
@@ -1289,23 +1571,77 @@ impl BeepWorkspace {
         self.refresh_active_diff(cx);
     }
 
-    /// Activates the `Artifacts` tab in the Right Dock.
+    /// Activates the `Artifacts` tab in whichever dock slot hosts `Artifacts`.
     pub fn open_artifacts_dock(&mut self, cx: &mut Context<Self>) {
         self.right_dock_dismissed = false;
-        self.switch_right_dock(RightDockMode::Artifacts, cx);
+        let slot = self
+            .slot_for_tab(DockTabKind::Artifacts)
+            .unwrap_or(DockSlot::Top);
+        self.set_dock_slot_mode(slot, RightDockMode::Artifacts, cx);
         cx.notify();
     }
 
-    /// Activates the `Subagents` tab in the Right Dock.
+    /// Activates the `Subagents` (`Agents`) tab in whichever dock slot hosts `Agents`.
     pub fn open_subagents_dock(&mut self, cx: &mut Context<Self>) {
         self.right_dock_dismissed = false;
-        self.switch_right_dock(RightDockMode::Subagents, cx);
+        let slot = self
+            .slot_for_tab(DockTabKind::Agents)
+            .unwrap_or(DockSlot::Top);
+        self.set_dock_slot_mode(slot, RightDockMode::Subagents, cx);
+        cx.notify();
+    }
+
+    /// Activates the `Devices` tab in the Right Dock without toggling it closed if already open.
+    pub fn open_devices_dock(&mut self, cx: &mut Context<Self>) {
+        self.right_dock_dismissed = false;
+        if !self.has_dock_tab(DockTabKind::Devices) {
+            self.top_dock_tabs.push(DockTabKind::Devices);
+            self.save_dock_layout();
+        }
+        let slot = self
+            .slot_for_tab(DockTabKind::Devices)
+            .unwrap_or(DockSlot::Top);
+        let items: Vec<DevicePaneItem> = self
+            .controller
+            .devices()
+            .into_iter()
+            .map(DevicePaneItem::from)
+            .collect();
+        self.set_dock_slot_mode(slot, RightDockMode::Devices, cx);
+        self.device_pane.update(cx, |pane, cx| {
+            pane.set_devices(items, cx);
+            pane.open(cx);
+        });
+        self.controller.refresh_devices();
+        cx.notify();
+    }
+
+    /// Activates and focuses the `Terminal` tab in the Right Dock without closing it if already open.
+    pub fn open_terminal_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.right_dock_dismissed = false;
+        if !self.has_dock_tab(DockTabKind::Terminal) {
+            self.top_dock_tabs.push(DockTabKind::Terminal);
+            self.save_dock_layout();
+        }
+        let slot = self
+            .slot_for_tab(DockTabKind::Terminal)
+            .unwrap_or(DockSlot::Top);
+        let cwd = self.active_session_cwd();
+        self.set_dock_slot_mode(slot, RightDockMode::Terminal, cx);
+        self.terminal.update(cx, |term, cx| {
+            if !term.is_open() {
+                term.open(cwd, cx);
+            } else if let Some(dir) = cwd {
+                term.set_cwd(Some(dir));
+            }
+            term.focus(window, cx);
+        });
         cx.notify();
     }
 
     /// Toggles the `Artifacts` tab (`Cmd+4`) in the Right Dock.
     pub fn toggle_artifacts(&mut self, cx: &mut Context<Self>) {
-        if self.right_dock == RightDockMode::Artifacts {
+        if self.is_dock_mode_open(RightDockMode::Artifacts) {
             self.close_right_dock(cx);
         } else {
             self.open_artifacts_dock(cx);
@@ -1314,7 +1650,7 @@ impl BeepWorkspace {
 
     /// Toggles the `Subagents` tab in the Right Dock.
     pub fn toggle_subagents(&mut self, cx: &mut Context<Self>) {
-        if self.right_dock == RightDockMode::Subagents {
+        if self.is_dock_mode_open(RightDockMode::Subagents) {
             self.close_right_dock(cx);
         } else {
             self.open_subagents_dock(cx);
@@ -1324,7 +1660,7 @@ impl BeepWorkspace {
     /// Toggles the right Diff pane, dropping any open child webview first.
     pub fn toggle_diff(&mut self, cx: &mut Context<Self>) {
         self.custom_diff = None;
-        if self.right_dock == RightDockMode::Diff {
+        if self.is_dock_mode_open(RightDockMode::Diff) {
             self.close_right_dock(cx);
         } else {
             self.open_diff_dock(cx);
@@ -1333,7 +1669,7 @@ impl BeepWorkspace {
 
     /// Toggles the project file explorer (`FileTreePane`) in the right dock.
     pub fn toggle_files(&mut self, cx: &mut Context<Self>) {
-        if self.right_dock == RightDockMode::Files {
+        if self.is_dock_mode_open(RightDockMode::Files) {
             self.close_right_dock(cx);
             return;
         }
@@ -1342,25 +1678,11 @@ impl BeepWorkspace {
 
     /// Toggles the mobile simulator and emulator mirror (`DeviceMirrorPane`) in the right dock.
     pub fn toggle_devices(&mut self, cx: &mut Context<Self>) {
-        if self.right_dock == RightDockMode::Devices {
-            self.close_right_dock(cx);
+        if self.is_dock_mode_open(RightDockMode::Devices) {
+            self.close_dock_mode(RightDockMode::Devices, cx);
             return;
         }
-
-        self.right_dock_dismissed = false;
-        let items: Vec<DevicePaneItem> = self
-            .controller
-            .devices()
-            .into_iter()
-            .map(DevicePaneItem::from)
-            .collect();
-        self.switch_right_dock(RightDockMode::Devices, cx);
-        self.device_pane.update(cx, |pane, cx| {
-            pane.set_devices(items, cx);
-            pane.open(cx);
-        });
-        self.controller.refresh_devices();
-        cx.notify();
+        self.open_devices_dock(cx);
     }
 
     /// Toggles the right Diff pane for a specific session clicked via its sidebar Changes chip.
@@ -1382,8 +1704,7 @@ impl BeepWorkspace {
 
         self.switch_right_dock(RightDockMode::Closed, cx);
         self.select_session(machine_id, session_id, cx);
-        self.switch_right_dock(RightDockMode::Diff, cx);
-        self.refresh_active_diff(cx);
+        self.open_diff_dock(cx);
     }
 
     /// Toggles the native terminal pane (`Ghostty VT` on macOS, `Alacritty VT` on Linux),
@@ -1400,26 +1721,39 @@ impl BeepWorkspace {
             return;
         }
 
-        if self.right_dock == RightDockMode::Terminal {
-            self.close_right_dock(cx);
+        if self.is_dock_mode_open(RightDockMode::Terminal) {
+            self.close_dock_mode(RightDockMode::Terminal, cx);
             self.focus_handle.focus(window, cx);
             return;
         }
 
-        self.right_dock_dismissed = false;
-        let cwd = self.active_session_cwd();
-        self.switch_right_dock(RightDockMode::Terminal, cx);
-        self.terminal.update(cx, |term, cx| {
-            term.open(cwd, cx);
-            term.focus(window, cx);
-        });
-        cx.notify();
+        self.open_terminal_dock(window, cx);
     }
 
     /// Toggles the active preview pane. Closing drops any open native webview immediately.
     pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.right_dock.is_preview() {
-            self.switch_right_dock(RightDockMode::Closed, cx);
+        if self.right_dock != RightDockMode::Closed
+            && (self.right_dock.is_preview()
+                || self
+                    .right_bottom_dock
+                    .is_some_and(RightDockMode::is_preview))
+        {
+            if self
+                .right_bottom_dock
+                .is_some_and(RightDockMode::is_preview)
+            {
+                let prev = self.right_bottom_dock;
+                self.right_bottom_dock = self
+                    .bottom_dock_tabs
+                    .first()
+                    .copied()
+                    .map(DockTabKind::to_dock_mode);
+                if let Some(p) = prev {
+                    self.close_unmounted_dock_mode(p, cx);
+                }
+            } else {
+                self.switch_right_dock(RightDockMode::Closed, cx);
+            }
             cx.notify();
             return;
         }
@@ -1883,12 +2217,99 @@ impl BeepWorkspace {
         cx.notify();
     }
 
-    fn switch_right_dock(&mut self, next: RightDockMode, cx: &mut Context<Self>) {
-        if self.right_dock == next {
+    fn save_dock_layout(&self) {
+        let layout = SavedDockLayout {
+            sidebar_width_px: self.sidebar_width_px,
+            right_dock_width_px: self.right_dock_width_px,
+            right_bottom_height_px: self.right_bottom_height_px,
+            top_tabs: self.top_dock_tabs.clone(),
+            bottom_tabs: self.bottom_dock_tabs.clone(),
+        };
+        layout.save(self.controller.paths().root());
+    }
+
+    fn is_dock_mode_open(&self, mode: RightDockMode) -> bool {
+        self.right_dock != RightDockMode::Closed
+            && (self.right_dock == mode || self.right_bottom_dock == Some(mode))
+    }
+
+    fn has_dock_tab(&self, tab: DockTabKind) -> bool {
+        self.top_dock_tabs.contains(&tab) || self.bottom_dock_tabs.contains(&tab)
+    }
+
+    fn slot_for_tab(&self, tab: DockTabKind) -> Option<DockSlot> {
+        if self.bottom_dock_tabs.contains(&tab) {
+            Some(DockSlot::Bottom)
+        } else if self.top_dock_tabs.contains(&tab) {
+            Some(DockSlot::Top)
+        } else {
+            None
+        }
+    }
+
+    fn slot_for_preview(&self) -> DockSlot {
+        let origin_tab = match self.preview_origin {
+            RightDockMode::Artifacts => DockTabKind::Artifacts,
+            _ => DockTabKind::Files,
+        };
+        if self.bottom_dock_tabs.contains(&origin_tab) {
+            DockSlot::Bottom
+        } else {
+            DockSlot::Top
+        }
+    }
+
+    fn restore_default_open_dock(&mut self, cx: &mut Context<Self>) {
+        let top_mode = if self.top_dock_tabs.contains(&DockTabKind::Files) {
+            RightDockMode::Files
+        } else {
+            self.top_dock_tabs
+                .first()
+                .map_or(RightDockMode::Files, |tab| tab.to_dock_mode())
+        };
+        self.set_dock_slot_mode(DockSlot::Top, top_mode, cx);
+        self.hydrate_dock_mode(top_mode, cx);
+        if let Some(bottom_mode) = self.right_bottom_dock {
+            self.hydrate_dock_mode(bottom_mode, cx);
+        }
+    }
+
+    fn hydrate_dock_mode(&mut self, mode: RightDockMode, cx: &mut Context<Self>) {
+        match mode {
+            RightDockMode::Files if !self.file_tree.read(cx).is_open() => {
+                self.sync_files_dock_for_active_root(true, cx);
+            }
+            RightDockMode::Diff => {
+                self.sync_diff_pane(cx);
+                if self.custom_diff.is_none() && self.controller.open_diff_arc().is_none() {
+                    self.refresh_active_diff(cx);
+                }
+            }
+            RightDockMode::Devices if !self.device_pane.read(cx).is_open() => {
+                let items: Vec<DevicePaneItem> = self
+                    .controller
+                    .devices()
+                    .into_iter()
+                    .map(DevicePaneItem::from)
+                    .collect();
+                self.device_pane.update(cx, |pane, cx| {
+                    pane.set_devices(items, cx);
+                    pane.open(cx);
+                });
+                self.controller.refresh_devices();
+            }
+            RightDockMode::Terminal if !self.terminal.read(cx).is_open() => {
+                let cwd = self.active_session_cwd();
+                self.terminal.update(cx, |term, cx| term.open(cwd, cx));
+            }
+            _ => {}
+        }
+    }
+
+    fn close_unmounted_dock_mode(&mut self, previous: RightDockMode, cx: &mut Context<Self>) {
+        if previous == RightDockMode::Closed || self.is_dock_mode_open(previous) {
             return;
         }
-        let previous = self.right_dock;
-        self.right_dock = next;
         match previous {
             RightDockMode::Files => {
                 self.file_tree.update(cx, |pane, cx| pane.close(cx));
@@ -1917,8 +2338,314 @@ impl BeepWorkspace {
             | RightDockMode::Subagents
             | RightDockMode::Terminal => {}
         }
-        if next == RightDockMode::Diff {
+    }
+
+    fn set_dock_slot_mode(&mut self, slot: DockSlot, next: RightDockMode, cx: &mut Context<Self>) {
+        let prev_top = self.right_dock;
+        let prev_bottom = self.right_bottom_dock;
+
+        match slot {
+            DockSlot::Top => {
+                self.right_dock = next;
+                if next != RightDockMode::Closed && self.right_bottom_dock == Some(next) {
+                    self.right_bottom_dock = self
+                        .bottom_dock_tabs
+                        .iter()
+                        .copied()
+                        .map(DockTabKind::to_dock_mode)
+                        .find(|m| *m != next);
+                }
+            }
+            DockSlot::Bottom => {
+                if next == RightDockMode::Closed || self.bottom_dock_tabs.is_empty() {
+                    self.right_bottom_dock = None;
+                } else {
+                    if self.right_dock == RightDockMode::Closed || self.right_dock == next {
+                        let fallback_top = self
+                            .top_dock_tabs
+                            .iter()
+                            .copied()
+                            .map(DockTabKind::to_dock_mode)
+                            .find(|m| *m != next)
+                            .unwrap_or(RightDockMode::Files);
+                        self.right_dock = fallback_top;
+                        self.hydrate_dock_mode(fallback_top, cx);
+                    }
+                    self.right_bottom_dock = Some(next);
+                }
+            }
+        }
+
+        if self.right_dock != RightDockMode::Closed
+            && !self.bottom_dock_tabs.is_empty()
+            && self.right_bottom_dock.is_none()
+        {
+            let fallback_bottom = self.bottom_dock_tabs[0].to_dock_mode();
+            self.right_bottom_dock = Some(fallback_bottom);
+            self.hydrate_dock_mode(fallback_bottom, cx);
+        }
+
+        self.close_unmounted_dock_mode(prev_top, cx);
+        if let Some(prev_b) = prev_bottom {
+            self.close_unmounted_dock_mode(prev_b, cx);
+        }
+
+        if self.is_dock_mode_open(RightDockMode::Diff) {
             self.sync_diff_pane(cx);
+        }
+    }
+
+    fn switch_right_dock(&mut self, next: RightDockMode, cx: &mut Context<Self>) {
+        if next == RightDockMode::Closed {
+            self.set_dock_slot_mode(DockSlot::Top, RightDockMode::Closed, cx);
+            return;
+        }
+        let target_slot = if next.is_preview() {
+            self.slot_for_preview()
+        } else if let Some(tab) = DockTabKind::from_dock_mode(next, self.preview_origin) {
+            self.slot_for_tab(tab).unwrap_or(DockSlot::Top)
+        } else {
+            DockSlot::Top
+        };
+        self.set_dock_slot_mode(target_slot, next, cx);
+    }
+
+    fn close_dock_mode(&mut self, mode: RightDockMode, cx: &mut Context<Self>) {
+        let is_transient = matches!(mode, RightDockMode::Terminal | RightDockMode::Devices);
+        if self.right_bottom_dock == Some(mode) {
+            if is_transient {
+                let target_tab = if mode == RightDockMode::Terminal {
+                    DockTabKind::Terminal
+                } else {
+                    DockTabKind::Devices
+                };
+                self.bottom_dock_tabs.retain(|t| *t != target_tab);
+                self.save_dock_layout();
+            }
+            let next_bottom = self
+                .bottom_dock_tabs
+                .iter()
+                .copied()
+                .map(DockTabKind::to_dock_mode)
+                .find(|m| *m != mode);
+            self.right_bottom_dock = next_bottom;
+            self.close_unmounted_dock_mode(mode, cx);
+            if let Some(next_b) = next_bottom {
+                self.hydrate_dock_mode(next_b, cx);
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.right_dock == mode {
+            if is_transient {
+                let target_tab = if mode == RightDockMode::Terminal {
+                    DockTabKind::Terminal
+                } else {
+                    DockTabKind::Devices
+                };
+                self.top_dock_tabs.retain(|t| *t != target_tab);
+                self.save_dock_layout();
+            }
+            if !self.bottom_dock_tabs.is_empty() && !self.top_dock_tabs.is_empty() {
+                let fallback_top = self.top_dock_tabs[0].to_dock_mode();
+                if fallback_top != mode {
+                    self.set_dock_slot_mode(DockSlot::Top, fallback_top, cx);
+                    self.hydrate_dock_mode(fallback_top, cx);
+                    cx.notify();
+                    return;
+                }
+            }
+            self.close_right_dock(cx);
+        }
+    }
+
+    fn close_preview_slot_if_matching(
+        &mut self,
+        preview_mode: RightDockMode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.right_bottom_dock == Some(preview_mode) {
+            self.right_bottom_dock = self
+                .bottom_dock_tabs
+                .first()
+                .copied()
+                .map(DockTabKind::to_dock_mode);
+            if let Some(mode) = self.right_bottom_dock {
+                self.hydrate_dock_mode(mode, cx);
+            }
+            cx.notify();
+        } else if self.right_dock == preview_mode {
+            self.right_dock = RightDockMode::Closed;
+            cx.notify();
+        }
+    }
+
+    fn drop_dock_tab(
+        &mut self,
+        drag: DraggedDockTab,
+        target_slot: DockSlot,
+        before_tab: Option<DockTabKind>,
+        cx: &mut Context<Self>,
+    ) {
+        let prev_top = self.right_dock;
+        let prev_bottom = self.right_bottom_dock;
+        let changed = apply_dock_tab_drop(
+            &mut self.top_dock_tabs,
+            &mut self.bottom_dock_tabs,
+            &mut self.right_dock,
+            &mut self.right_bottom_dock,
+            self.preview_origin,
+            drag,
+            target_slot,
+            before_tab,
+        );
+        self.hydrate_dock_mode(self.right_dock, cx);
+        if let Some(bottom_mode) = self.right_bottom_dock {
+            self.hydrate_dock_mode(bottom_mode, cx);
+        }
+        self.close_unmounted_dock_mode(prev_top, cx);
+        if let Some(prev_b) = prev_bottom {
+            self.close_unmounted_dock_mode(prev_b, cx);
+        }
+        if changed {
+            self.save_dock_layout();
+        }
+        cx.notify();
+    }
+
+    fn split_active_top_tab_down(&mut self, cx: &mut Context<Self>) {
+        let prev_top = self.right_dock;
+        let prev_bottom = self.right_bottom_dock;
+        if split_tab_to_bottom_slot(
+            &mut self.top_dock_tabs,
+            &mut self.bottom_dock_tabs,
+            &mut self.right_dock,
+            &mut self.right_bottom_dock,
+            self.preview_origin,
+        ) {
+            self.hydrate_dock_mode(self.right_dock, cx);
+            if let Some(bottom_mode) = self.right_bottom_dock {
+                self.hydrate_dock_mode(bottom_mode, cx);
+            }
+            self.close_unmounted_dock_mode(prev_top, cx);
+            if let Some(prev_b) = prev_bottom {
+                self.close_unmounted_dock_mode(prev_b, cx);
+            }
+            self.save_dock_layout();
+            cx.notify();
+        }
+    }
+
+    fn merge_bottom_dock_up(&mut self, activate_bottom: bool, cx: &mut Context<Self>) {
+        let prev_top = self.right_dock;
+        let prev_bottom = self.right_bottom_dock;
+        if merge_bottom_slot_into_top(
+            &mut self.top_dock_tabs,
+            &mut self.bottom_dock_tabs,
+            &mut self.right_dock,
+            &mut self.right_bottom_dock,
+            activate_bottom,
+        ) {
+            self.hydrate_dock_mode(self.right_dock, cx);
+            self.close_unmounted_dock_mode(prev_top, cx);
+            if let Some(prev_b) = prev_bottom {
+                self.close_unmounted_dock_mode(prev_b, cx);
+            }
+            self.save_dock_layout();
+            cx.notify();
+        }
+    }
+
+    fn begin_or_reset_pane_resize(
+        &mut self,
+        axis: ResizeAxis,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if event.click_count >= 2 {
+            self.active_resize = None;
+            match axis {
+                ResizeAxis::Sidebar => self.sidebar_width_px = default_pane_size(axis),
+                ResizeAxis::RightDock => self.right_dock_width_px = default_pane_size(axis),
+                ResizeAxis::RightBottomSplit => {
+                    self.right_bottom_height_px = default_pane_size(axis);
+                }
+            }
+            self.save_dock_layout();
+            cx.notify();
+            return;
+        }
+
+        let start_size = match axis {
+            ResizeAxis::Sidebar => self.sidebar_width_px,
+            ResizeAxis::RightDock => self.right_dock_width_px,
+            ResizeAxis::RightBottomSplit => self.right_bottom_height_px,
+        };
+        self.active_resize = Some(ActivePaneResize {
+            axis,
+            start_x: f32::from(event.position.x),
+            start_y: f32::from(event.position.y),
+            start_size,
+        });
+        cx.notify();
+    }
+
+    fn handle_root_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.active_resize else {
+            return;
+        };
+        if !event.dragging() || event.pressed_button != Some(MouseButton::Left) {
+            self.active_resize = None;
+            self.save_dock_layout();
+            cx.notify();
+            return;
+        }
+
+        let viewport = window.viewport_size();
+        let next_size = compute_resized_pane_size(
+            active,
+            f32::from(event.position.x),
+            f32::from(event.position.y),
+            f32::from(viewport.width),
+            f32::from(viewport.height),
+        );
+        let changed = match active.axis {
+            ResizeAxis::Sidebar => {
+                let moved = (self.sidebar_width_px - next_size).abs() > 0.25;
+                self.sidebar_width_px = next_size;
+                moved
+            }
+            ResizeAxis::RightDock => {
+                let moved = (self.right_dock_width_px - next_size).abs() > 0.25;
+                self.right_dock_width_px = next_size;
+                moved
+            }
+            ResizeAxis::RightBottomSplit => {
+                let moved = (self.right_bottom_height_px - next_size).abs() > 0.25;
+                self.right_bottom_height_px = next_size;
+                moved
+            }
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn handle_root_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_resize.take().is_some() {
+            self.save_dock_layout();
+            cx.notify();
         }
     }
 
@@ -2004,7 +2731,7 @@ impl BeepWorkspace {
     fn active_diff_target(&self) -> Option<(String, String, PathBuf)> {
         if !self.new_session_mode {
             if let Some(detail) = self.controller.open_session_arc()
-                && let Some(root) = active_session_root(&detail)
+                && let Some(root) = session_diff_root(&detail)
             {
                 return Some((detail.row.machine_id.clone(), detail.row.id.clone(), root));
             }
@@ -2968,7 +3695,7 @@ impl BeepWorkspace {
                         self.terminal
                             .update(cx, |term, _| term.set_cwd(Some(local_dir)));
                     }
-                    if self.right_dock == RightDockMode::Files {
+                    if self.is_dock_mode_open(RightDockMode::Files) {
                         self.sync_files_dock_for_active_root(true, cx);
                     }
                 }
@@ -3054,7 +3781,7 @@ impl BeepWorkspace {
                 if let Some(cwd) = open_root.filter(|p| p.exists()) {
                     self.terminal.update(cx, |term, _| term.set_cwd(Some(cwd)));
                 }
-                if self.right_dock == RightDockMode::Files {
+                if self.is_dock_mode_open(RightDockMode::Files) {
                     self.sync_files_dock_for_active_root(true, cx);
                 }
                 self.composer.update(cx, |composer, cx| {
@@ -3197,6 +3924,26 @@ impl Render for BeepWorkspace {
             MainScreen::Session => self.project_id.as_deref(),
             _ => None,
         };
+
+        let viewport = window.viewport_size();
+        let win_w = f32::from(viewport.width);
+        let win_h = f32::from(viewport.height);
+        let effective_sidebar_w = clamp_sidebar_width(self.sidebar_width_px);
+        let effective_right_dock_w = if win_w > 1.0 {
+            clamp_right_dock_width(self.right_dock_width_px, win_w)
+        } else {
+            self.right_dock_width_px.max(RIGHT_DOCK_MIN_WIDTH_PX)
+        };
+        let effective_right_bottom_h = if win_h > 1.0 {
+            clamp_right_bottom_height(self.right_bottom_height_px, win_h)
+        } else {
+            self.right_bottom_height_px.max(RIGHT_BOTTOM_MIN_HEIGHT_PX)
+        };
+        let any_preview_open = self.right_dock != RightDockMode::Closed
+            && (self.right_dock.is_preview()
+                || self
+                    .right_bottom_dock
+                    .is_some_and(RightDockMode::is_preview));
 
         let workspace = cx.entity().downgrade();
         let sidebar_handlers = SidebarHandlers {
@@ -3423,11 +4170,11 @@ impl Render for BeepWorkspace {
                             draft_agent: Some(draft_agent_owned.as_str()),
                             new_session_mode: false,
                             dock_open: self.right_dock != RightDockMode::Closed,
-                            diff_open: self.right_dock == RightDockMode::Diff,
-                            files_open: self.right_dock == RightDockMode::Files,
-                            devices_open: self.right_dock == RightDockMode::Devices,
-                            terminal_open: self.right_dock == RightDockMode::Terminal,
-                            preview_open: self.right_dock.is_preview(),
+                            diff_open: self.is_dock_mode_open(RightDockMode::Diff),
+                            files_open: self.is_dock_mode_open(RightDockMode::Files),
+                            devices_open: self.is_dock_mode_open(RightDockMode::Devices),
+                            terminal_open: self.is_dock_mode_open(RightDockMode::Terminal),
+                            preview_open: any_preview_open,
                             todos_expanded: self.todos_expanded,
                             show_all_entries: self.show_all_entries,
                             last_error: self.last_error.as_deref(),
@@ -3438,9 +4185,9 @@ impl Render for BeepWorkspace {
                         });
 
                         let dock_width = if split_mode == TimelineSplit::SplitRight {
-                            380.0
+                            effective_right_dock_w.min(380.0)
                         } else {
-                            RIGHT_DOCK_WIDTH_PX
+                            effective_right_dock_w
                         };
                         let mut inspector_pane = div()
                             .flex_1()
@@ -3457,10 +4204,19 @@ impl Render for BeepWorkspace {
                             &sessions,
                             open_diff.as_deref(),
                             dock_width,
+                            effective_right_bottom_h,
                             &palette,
                             cx,
                         ) {
-                            inspector_pane = inspector_pane.child(dock_el);
+                            inspector_pane = inspector_pane
+                                .child(self.render_vertical_splitter(
+                                    "timeline-right-dock-splitter",
+                                    ResizeAxis::RightDock,
+                                    false,
+                                    &palette,
+                                    cx,
+                                ))
+                                .child(dock_el);
                         }
 
                         if split_mode == TimelineSplit::SplitBottom {
@@ -3699,11 +4455,11 @@ impl Render for BeepWorkspace {
                 draft_agent: Some(draft_agent_owned.as_str()),
                 new_session_mode: self.new_session_mode,
                 dock_open: self.right_dock != RightDockMode::Closed,
-                diff_open: self.right_dock == RightDockMode::Diff,
-                files_open: self.right_dock == RightDockMode::Files,
-                devices_open: self.right_dock == RightDockMode::Devices,
-                terminal_open: self.right_dock == RightDockMode::Terminal,
-                preview_open: self.right_dock.is_preview(),
+                diff_open: self.is_dock_mode_open(RightDockMode::Diff),
+                files_open: self.is_dock_mode_open(RightDockMode::Files),
+                devices_open: self.is_dock_mode_open(RightDockMode::Devices),
+                terminal_open: self.is_dock_mode_open(RightDockMode::Terminal),
+                preview_open: any_preview_open,
                 todos_expanded: self.todos_expanded,
                 show_all_entries: self.show_all_entries,
                 last_error: self.last_error.as_deref(),
@@ -3924,10 +4680,20 @@ impl Render for BeepWorkspace {
                     }
                 })),
             });
-            panes = panes.child(project_rail).child(center_pane);
+            panes = panes
+                .child(project_rail)
+                .child(self.render_vertical_splitter(
+                    "sidebar-resize-splitter",
+                    ResizeAxis::Sidebar,
+                    true,
+                    &palette,
+                    cx,
+                ))
+                .child(center_pane);
         } else {
             let sidebar = render_sidebar(SidebarProps {
                 active_screen: self.screen,
+                width_px: Some(effective_sidebar_w),
                 projects: &projects,
                 sessions: &sessions,
                 machines: &machines,
@@ -3940,7 +4706,16 @@ impl Render for BeepWorkspace {
                 palette: &palette,
                 handlers: sidebar_handlers,
             });
-            panes = panes.child(sidebar).child(center_pane);
+            panes = panes
+                .child(sidebar)
+                .child(self.render_vertical_splitter(
+                    "sidebar-resize-splitter",
+                    ResizeAxis::Sidebar,
+                    true,
+                    &palette,
+                    cx,
+                ))
+                .child(center_pane);
         }
 
         if self.screen == MainScreen::Session
@@ -3949,12 +4724,21 @@ impl Render for BeepWorkspace {
                 &projects,
                 &sessions,
                 open_diff.as_deref(),
-                RIGHT_DOCK_WIDTH_PX,
+                effective_right_dock_w,
+                effective_right_bottom_h,
                 &palette,
                 cx,
             )
         {
-            panes = panes.child(dock_el);
+            panes = panes
+                .child(self.render_vertical_splitter(
+                    "right-dock-resize-splitter",
+                    ResizeAxis::RightDock,
+                    false,
+                    &palette,
+                    cx,
+                ))
+                .child(dock_el);
         }
 
         let mut root = div()
@@ -3967,6 +4751,9 @@ impl Render for BeepWorkspace {
             .on_action(cx.listener(Self::handle_unconsumed_input_escape))
             .capture_key_down(cx.listener(Self::handle_root_key_capture))
             .on_key_down(cx.listener(Self::handle_timeline_root_key_down))
+            .on_mouse_move(cx.listener(Self::handle_root_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_root_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::handle_root_mouse_up))
             .child(panes);
 
         if dock_visible_on_screen
@@ -4031,23 +4818,20 @@ impl BeepWorkspace {
                 .update(cx, |term, _| term.set_cwd(Some(local_dir)));
         }
         if !self.right_dock_dismissed && self.right_dock == RightDockMode::Closed {
-            self.switch_right_dock(RightDockMode::Files, cx);
+            self.restore_default_open_dock(cx);
         }
-        if self.right_dock == RightDockMode::Files {
+        if self.is_dock_mode_open(RightDockMode::Files) {
             self.sync_files_dock_for_active_root(true, cx);
         } else {
             self.ensure_default_files_dock(cx);
         }
 
-        if self.right_dock == RightDockMode::Diff
-            && let Some(root) = session_root
+        if self.is_dock_mode_open(RightDockMode::Diff)
+            && self.controller.open_diff_arc().is_none()
+            && let Some((mid, sid, diff_cwd)) = self.active_diff_target()
         {
-            self.controller.refresh_session_diff(
-                machine_id.clone(),
-                session_id.clone(),
-                root,
-                self.diff_scope,
-            );
+            self.controller
+                .refresh_session_diff(mid, sid, diff_cwd, self.diff_scope);
         }
         self.sync_diff_pane(cx);
         self.composer.update(cx, |composer, cx| {
@@ -4214,6 +4998,153 @@ impl BeepWorkspace {
         }
     }
 
+    fn render_vertical_splitter(
+        &self,
+        id: &'static str,
+        axis: ResizeAxis,
+        transparent_at_rest: bool,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let is_dragging = self.active_resize.is_some_and(|r| r.axis == axis);
+        let line_color = if is_dragging {
+            palette.accent
+        } else if transparent_at_rest {
+            Hsla::from(rgb(0x000000)).opacity(0.0)
+        } else {
+            palette.border
+        };
+
+        let mut splitter = div()
+            .id(id)
+            .group(id)
+            .w(px(RESIZE_SPLITTER_THICKNESS_PX))
+            .h_full()
+            .flex_shrink_0()
+            .cursor_col_resize()
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.begin_or_reset_pane_resize(axis, event, cx);
+                }),
+            )
+            .child(
+                div()
+                    .w(px(1.0))
+                    .h_full()
+                    .bg(line_color)
+                    .group_hover(id, move |s| s.bg(palette.accent)),
+            );
+
+        if transparent_at_rest {
+            splitter = splitter.ml(px(-3.0));
+        }
+
+        splitter.into_any_element()
+    }
+
+    fn render_horizontal_splitter(
+        &self,
+        id: &'static str,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let is_dragging = self
+            .active_resize
+            .is_some_and(|r| r.axis == ResizeAxis::RightBottomSplit);
+        let line_color = if is_dragging {
+            palette.accent
+        } else {
+            palette.border
+        };
+
+        div()
+            .id(id)
+            .group(id)
+            .h(px(RESIZE_SPLITTER_THICKNESS_PX))
+            .w_full()
+            .flex_shrink_0()
+            .cursor_row_resize()
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.begin_or_reset_pane_resize(ResizeAxis::RightBottomSplit, event, cx);
+                }),
+            )
+            .child(
+                div()
+                    .h(px(1.0))
+                    .w_full()
+                    .bg(line_color)
+                    .group_hover(id, move |s| s.bg(palette.accent)),
+            )
+            .into_any_element()
+    }
+
+    fn render_split_bottom_drop_zone(
+        &self,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let accent = palette.accent;
+        let rest_bg = if palette.dark {
+            Hsla::from(rgb(0x141519)).opacity(0.68)
+        } else {
+            palette.elevated.opacity(0.72)
+        };
+
+        div()
+            .id("right-dock-split-drop-zone")
+            .absolute()
+            .left(px(8.0))
+            .right(px(8.0))
+            .bottom(px(8.0))
+            .h(gpui_kit::relative(0.35))
+            .rounded(px(RADIUS_MD))
+            .bg(rest_bg)
+            .border_1()
+            .border_color(accent.opacity(0.35))
+            .flex()
+            .items_center()
+            .justify_center()
+            .drag_over::<DraggedDockTab>(move |style, _, _, _| {
+                style.bg(accent.opacity(0.18)).border_color(accent)
+            })
+            .on_drop(cx.listener(|this, drag: &DraggedDockTab, _, cx| {
+                this.drop_dock_tab(*drag, DockSlot::Bottom, None, cx);
+            }))
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(if palette.dark {
+                        Hsla::from(rgb(0x1B1C1F))
+                    } else {
+                        palette.sheet
+                    })
+                    .border_1()
+                    .border_color(accent.opacity(0.65))
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(11.0))
+                    .text_color(palette.fg)
+                    .child("Drop to split below"),
+            )
+            .into_any_element()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_active_right_dock(
         &self,
@@ -4222,6 +5153,7 @@ impl BeepWorkspace {
         sessions: &[SessionRow],
         open_diff: Option<&WorktreeDiff>,
         width_px: f32,
+        bottom_height_px: f32,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -4252,7 +5184,10 @@ impl BeepWorkspace {
             .and_then(|p| p.local_path.as_deref());
         let branch_label = compute_active_branch_label(active_detail, shown_diff, project_path);
 
-        let tab_bar = self.render_right_dock_tab_bar(
+        let top_tab_bar = self.render_dock_slot_tab_bar(
+            DockSlot::Top,
+            self.right_dock,
+            &self.top_dock_tabs,
             changes_count,
             artifacts.len(),
             subagents_count,
@@ -4261,41 +5196,129 @@ impl BeepWorkspace {
             cx,
         );
 
-        let body = self.render_right_dock_body(active_detail, sessions, artifacts, palette, cx)?;
+        let top_body = self.render_dock_mode_body(
+            self.right_dock,
+            active_detail,
+            sessions,
+            artifacts,
+            palette,
+            cx,
+        )?;
 
-        let dock = div()
+        let mut top_body_wrapper = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .child(top_body);
+
+        if cx.has_active_drag() && self.top_dock_tabs.len() > 1 {
+            top_body_wrapper =
+                top_body_wrapper.child(self.render_split_bottom_drop_zone(palette, cx));
+        }
+
+        let top_pane = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .child(top_tab_bar)
+            .child(top_body_wrapper);
+
+        let mut dock = div()
+            .id("beep-right-dock")
             .relative()
             .w(px(width_px))
             .flex_shrink_0()
             .h_full()
             .bg(palette.sheet)
-            .border_l_1()
-            .border_color(palette.border)
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(tab_bar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
+            .child(top_pane);
+
+        if !self.bottom_dock_tabs.is_empty() {
+            let bottom_mode = self
+                .right_bottom_dock
+                .filter(|m| *m != RightDockMode::Closed && *m != self.right_dock)
+                .or_else(|| {
+                    self.bottom_dock_tabs
+                        .iter()
+                        .copied()
+                        .map(DockTabKind::to_dock_mode)
+                        .find(|m| *m != self.right_dock)
+                });
+            if let Some(bottom_mode) = bottom_mode
+                && !(bottom_mode == RightDockMode::Terminal && self.screen == MainScreen::Terminals)
+                && let Some(bottom_body) = self.render_dock_mode_body(
+                    bottom_mode,
+                    active_detail,
+                    sessions,
+                    artifacts,
+                    palette,
+                    cx,
+                )
+            {
+                let bottom_tab_bar = self.render_dock_slot_tab_bar(
+                    DockSlot::Bottom,
+                    bottom_mode,
+                    &self.bottom_dock_tabs,
+                    changes_count,
+                    artifacts.len(),
+                    subagents_count,
+                    None,
+                    palette,
+                    cx,
+                );
+                let bottom_pane = div()
+                    .id("beep-right-bottom-dock")
+                    .h(px(bottom_height_px))
+                    .flex_shrink_0()
                     .w_full()
+                    .bg(palette.sheet)
+                    .flex()
+                    .flex_col()
                     .overflow_hidden()
-                    .child(body),
-            );
+                    .child(bottom_tab_bar)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_hidden()
+                            .child(bottom_body),
+                    );
+                dock = dock
+                    .child(self.render_horizontal_splitter(
+                        "right-dock-bottom-splitter",
+                        palette,
+                        cx,
+                    ))
+                    .child(bottom_pane);
+            }
+        }
 
         Some(dock.into_any_element())
     }
 
-    fn render_right_dock_body(
+    fn render_dock_mode_body(
         &self,
+        mode: RightDockMode,
         active_detail: Option<&SessionDetail>,
         sessions: &[SessionRow],
         artifacts: &[SessionArtifactItem],
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let body = match self.right_dock {
+        let body = match mode {
             RightDockMode::Closed => return None,
             RightDockMode::Files => self.file_tree.clone().into_any_element(),
             RightDockMode::Diff => self.diff_pane.clone().into_any_element(),
@@ -4321,8 +5344,12 @@ impl BeepWorkspace {
         Some(body)
     }
 
-    fn render_right_dock_tab_bar(
+    #[allow(clippy::too_many_arguments)]
+    fn render_dock_slot_tab_bar(
         &self,
+        slot: DockSlot,
+        slot_mode: RightDockMode,
+        tabs: &[DockTabKind],
         changes_count: usize,
         artifacts_count: usize,
         subagents_count: usize,
@@ -4331,188 +5358,257 @@ impl BeepWorkspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
+        let accent = palette.accent;
         let bar_bg = if palette.dark {
             Hsla::from(rgb(0x111214))
         } else {
             palette.frame
         };
 
-        let files_active = self.right_dock == RightDockMode::Files
-            || (self.right_dock.is_preview() && self.preview_origin == RightDockMode::Files);
-        let changes_active = self.right_dock == RightDockMode::Diff;
-        let artifacts_active = self.right_dock == RightDockMode::Artifacts
-            || (self.right_dock.is_preview() && self.preview_origin == RightDockMode::Artifacts);
-        let subagents_active = self.right_dock == RightDockMode::Subagents;
-        let terminal_active = self.right_dock == RightDockMode::Terminal;
-        let devices_active = self.right_dock == RightDockMode::Devices;
-
-        let files_tab = render_dock_tab_item(
-            "right-dock-tab-files",
-            "Files",
-            None,
-            files_active,
-            &palette,
-            cx.listener(|this, _, _, cx| this.open_files_dock(cx)),
-        );
-
-        let changes_tab = render_dock_tab_item(
-            "right-dock-tab-changes",
-            "Changes",
-            (changes_count > 0).then_some(changes_count),
-            changes_active,
-            &palette,
-            cx.listener(|this, _, _, cx| this.open_diff_dock(cx)),
-        );
-
-        let artifacts_tab = render_dock_tab_item(
-            "right-dock-tab-artifacts",
-            "Artifacts",
-            (artifacts_count > 0).then_some(artifacts_count),
-            artifacts_active,
-            &palette,
-            cx.listener(|this, _, _, cx| this.open_artifacts_dock(cx)),
-        );
-
-        let subagents_tab = render_dock_tab_item(
-            "right-dock-tab-subagents",
-            "Agents",
-            (subagents_count > 0).then_some(subagents_count),
-            subagents_active,
-            &palette,
-            cx.listener(|this, _, _, cx| this.open_subagents_dock(cx)),
-        );
-
-        let left_tabs = div()
+        let mut left_tabs = div()
             .h_full()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .items_center()
-            .gap(px(2.0))
-            .flex_shrink_0()
-            .child(files_tab)
-            .child(changes_tab)
-            .child(artifacts_tab)
-            .child(subagents_tab);
+            .gap(px(2.0));
+
+        for &tab in tabs {
+            let active = match tab {
+                DockTabKind::Files => {
+                    slot_mode == RightDockMode::Files
+                        || (slot_mode.is_preview()
+                            && self.preview_origin != RightDockMode::Artifacts)
+                }
+                DockTabKind::Changes => slot_mode == RightDockMode::Diff,
+                DockTabKind::Artifacts => {
+                    slot_mode == RightDockMode::Artifacts
+                        || (slot_mode.is_preview()
+                            && self.preview_origin == RightDockMode::Artifacts)
+                }
+                DockTabKind::Agents => slot_mode == RightDockMode::Subagents,
+                DockTabKind::Terminal => slot_mode == RightDockMode::Terminal,
+                DockTabKind::Devices => slot_mode == RightDockMode::Devices,
+            };
+            let count = match tab {
+                DockTabKind::Changes => (changes_count > 0).then_some(changes_count),
+                DockTabKind::Artifacts => (artifacts_count > 0).then_some(artifacts_count),
+                DockTabKind::Agents => (subagents_count > 0).then_some(subagents_count),
+                DockTabKind::Files | DockTabKind::Terminal | DockTabKind::Devices => None,
+            };
+            let tab_el = self.render_draggable_dock_tab(tab, slot, count, active, &palette, cx);
+            left_tabs = left_tabs.child(tab_el);
+        }
+
+        let spacer_id = match slot {
+            DockSlot::Top => "right-dock-tab-bar-empty",
+            DockSlot::Bottom => "right-bottom-dock-tab-bar-empty",
+        };
+        let drop_spacer = div()
+            .id(spacer_id)
+            .h_full()
+            .flex_1()
+            .min_w(px(12.0))
+            .drag_over::<DraggedDockTab>(move |style, _, _, _| style.bg(accent.opacity(0.10)))
+            .on_drop(cx.listener(move |this, drag: &DraggedDockTab, _, cx| {
+                this.drop_dock_tab(*drag, slot, None, cx);
+            }));
 
         let mut right_actions = div()
-            .min_w_0()
-            .flex_1()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_end()
             .gap(px(3.0));
 
-        if let Some(branch) = branch_label {
-            let menu_open = self.worktree_menu_open;
-            let chip_fg = if menu_open { palette.fg } else { palette.muted };
-            let mut chip = div()
-                .id("right-dock-branch-chip")
-                .min_w_0()
-                .max_w(px(110.0))
-                .h(px(22.0))
-                .px(px(5.0))
-                .rounded(px(RADIUS_XS))
-                .cursor_pointer()
-                .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.worktree_menu_open = !this.worktree_menu_open;
-                    if this.worktree_menu_open
-                        && this
-                            .controller
-                            .open_session_arc()
-                            .is_none_or(|d| d.worktrees.is_empty())
-                    {
-                        this.refresh_active_diff(cx);
-                    } else {
-                        cx.notify();
-                    }
-                }))
-                .child(
-                    div()
+        match slot {
+            DockSlot::Top => {
+                if let Some(branch) = branch_label {
+                    let menu_open = self.worktree_menu_open;
+                    let chip_fg = if menu_open { palette.fg } else { palette.muted };
+                    let mut chip = div()
+                        .id("right-dock-branch-chip")
                         .min_w_0()
-                        .truncate()
+                        .max_w(px(104.0))
+                        .h(px(22.0))
+                        .px(px(5.0))
+                        .rounded(px(RADIUS_XS))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.worktree_menu_open = !this.worktree_menu_open;
+                            if this.worktree_menu_open
+                                && this
+                                    .controller
+                                    .open_session_arc()
+                                    .is_none_or(|d| d.worktrees.is_empty())
+                            {
+                                this.refresh_active_diff(cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(mono_font())
+                                .text_size(px(10.5))
+                                .text_color(chip_fg)
+                                .child(SharedString::from(branch.to_owned())),
+                        )
+                        .child(icons::chevron_down(chip_fg));
+                    if menu_open {
+                        chip = chip.bg(palette.active_pill);
+                    }
+                    right_actions = right_actions.child(chip);
+                }
+
+                if !self.has_dock_tab(DockTabKind::Terminal) {
+                    let terminal_active = self.is_dock_mode_open(RightDockMode::Terminal);
+                    let term_fg = if terminal_active {
+                        palette.fg
+                    } else {
+                        palette.muted
+                    };
+                    let mut term_btn = div()
+                        .id("right-dock-terminal-btn")
+                        .h(px(22.0))
+                        .px(px(5.0))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .rounded(px(RADIUS_XS))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
+                        .flex()
+                        .items_center()
+                        .gap(px(3.5))
                         .font_family(mono_font())
                         .text_size(px(10.5))
-                        .text_color(chip_fg)
-                        .child(SharedString::from(branch.to_owned())),
-                )
-                .child(icons::chevron_down(chip_fg));
-            if menu_open {
-                chip = chip.bg(palette.active_pill);
+                        .text_color(term_fg)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
+                        )
+                        .child(icons::render_glyph(icons::UiGlyph::Plus, 11.0, term_fg))
+                        .child("Terminal");
+                    if terminal_active {
+                        term_btn = term_btn.bg(palette.active_pill);
+                    }
+                    right_actions = right_actions.child(term_btn);
+                }
+
+                if !self.has_dock_tab(DockTabKind::Devices) {
+                    let devices_active = self.is_dock_mode_open(RightDockMode::Devices);
+                    let mut devices_btn = div()
+                        .id("right-dock-devices-btn")
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .flex_shrink_0()
+                        .rounded(px(RADIUS_XS))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(palette.hover))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx)))
+                        .child(icons::render_glyph(
+                            icons::UiGlyph::SidebarToggle,
+                            13.0,
+                            if devices_active {
+                                palette.accent
+                            } else {
+                                palette.muted
+                            },
+                        ));
+                    if devices_active {
+                        devices_btn = devices_btn.bg(palette.active_pill);
+                    }
+                    right_actions = right_actions.child(devices_btn);
+                }
+
+                if self.top_dock_tabs.len() > 1 {
+                    let split_active = !self.bottom_dock_tabs.is_empty();
+                    let split_color = if split_active {
+                        palette.accent
+                    } else {
+                        palette.muted
+                    };
+                    let split_btn = div()
+                        .id("right-dock-split-btn")
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .flex_shrink_0()
+                        .rounded(px(RADIUS_XS))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(palette.hover))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.split_active_top_tab_down(cx);
+                        }))
+                        .child(render_split_pane_glyph(split_color));
+                    right_actions = right_actions.child(split_btn);
+                }
+
+                let close_btn = div()
+                    .id("right-dock-close-btn")
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .flex_shrink_0()
+                    .rounded(px(RADIUS_XS))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, _, cx| this.close_right_dock(cx)))
+                    .child(icons::close(palette.muted));
+                right_actions = right_actions.child(close_btn);
             }
-            right_actions = right_actions.child(chip);
-        }
+            DockSlot::Bottom => {
+                let merge_btn = div()
+                    .id("right-bottom-dock-merge-btn")
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .flex_shrink_0()
+                    .rounded(px(RADIUS_XS))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.merge_bottom_dock_up(true, cx);
+                    }))
+                    .child(icons::render_glyph(
+                        icons::UiGlyph::ChevronUp,
+                        12.0,
+                        palette.muted,
+                    ));
 
-        let term_fg = if terminal_active {
-            palette.fg
-        } else {
-            palette.muted
-        };
-        let mut term_btn = div()
-            .id("right-dock-terminal-btn")
-            .h(px(22.0))
-            .px(px(5.0))
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .rounded(px(RADIUS_XS))
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
-            .flex()
-            .items_center()
-            .gap(px(3.5))
-            .font_family(mono_font())
-            .text_size(px(10.5))
-            .text_color(term_fg)
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))
-            .child(icons::render_glyph(icons::UiGlyph::Plus, 11.0, term_fg))
-            .child("Terminal");
-        if terminal_active {
-            term_btn = term_btn.bg(palette.active_pill);
-        }
-        right_actions = right_actions.child(term_btn);
+                let close_bottom_btn = div()
+                    .id("right-bottom-dock-close-btn")
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .flex_shrink_0()
+                    .rounded(px(RADIUS_XS))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.merge_bottom_dock_up(false, cx);
+                    }))
+                    .child(icons::close(palette.muted));
 
-        let mut devices_btn = div()
-            .id("right-dock-devices-btn")
-            .w(px(22.0))
-            .h(px(22.0))
-            .flex_shrink_0()
-            .rounded(px(RADIUS_XS))
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx)))
-            .child(icons::render_glyph(
-                icons::UiGlyph::SidebarToggle,
-                13.0,
-                if devices_active {
-                    palette.accent
-                } else {
-                    palette.muted
-                },
-            ));
-        if devices_active {
-            devices_btn = devices_btn.bg(palette.active_pill);
+                right_actions = right_actions.child(merge_btn).child(close_bottom_btn);
+            }
         }
-        right_actions = right_actions.child(devices_btn);
-
-        let close_btn = div()
-            .id("right-dock-close-btn")
-            .w(px(22.0))
-            .h(px(22.0))
-            .flex_shrink_0()
-            .rounded(px(RADIUS_XS))
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| this.close_right_dock(cx)))
-            .child(icons::close(palette.muted));
-        right_actions = right_actions.child(close_btn);
 
         div()
             .h(px(RIGHT_DOCK_TAB_BAR_HEIGHT_PX))
@@ -4524,11 +5620,91 @@ impl BeepWorkspace {
             .border_color(palette.border)
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(8.0))
+            .gap(px(4.0))
             .child(left_tabs)
+            .child(drop_spacer)
             .child(right_actions)
             .into_any_element()
+    }
+
+    fn render_draggable_dock_tab(
+        &self,
+        tab: DockTabKind,
+        slot: DockSlot,
+        count: Option<usize>,
+        active: bool,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let accent = palette.accent;
+        let id = tab.element_id(slot);
+        let label = tab.label();
+
+        let mut item = div()
+            .id(id)
+            .h_full()
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .px(px(5.0))
+            .cursor_pointer()
+            .border_b_2()
+            .border_color(if active {
+                accent
+            } else {
+                Hsla::from(rgb(0x000000)).opacity(0.0)
+            })
+            .hover(move |s| s.text_color(palette.fg))
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .on_click(cx.listener(move |this, _, window, cx| match tab {
+                DockTabKind::Files => this.open_files_dock(cx),
+                DockTabKind::Changes => this.open_diff_dock(cx),
+                DockTabKind::Artifacts => this.open_artifacts_dock(cx),
+                DockTabKind::Agents => this.open_subagents_dock(cx),
+                DockTabKind::Terminal => this.open_terminal_dock(window, cx),
+                DockTabKind::Devices => this.open_devices_dock(cx),
+            }))
+            .on_drag(
+                DraggedDockTab { tab, from: slot },
+                move |_drag, _offset, _window, cx| cx.new(|_| DragDockTabGhost { label }),
+            )
+            .drag_over::<DraggedDockTab>(move |style, _, _, _| {
+                style
+                    .border_l_2()
+                    .border_color(accent)
+                    .bg(accent.opacity(0.08))
+            })
+            .on_drop(cx.listener(move |this, drag: &DraggedDockTab, _, cx| {
+                this.drop_dock_tab(*drag, slot, Some(tab), cx);
+            }))
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .font_family(mono_font())
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_size(px(10.5))
+                    .text_color(if active { palette.fg } else { palette.muted })
+                    .child(label),
+            );
+
+        if let Some(n) = count {
+            item = item.child(
+                div()
+                    .whitespace_nowrap()
+                    .font_family(mono_font())
+                    .text_size(px(10.0))
+                    .text_color(if active { accent } else { palette.muted })
+                    .child(SharedString::from(n.to_string())),
+            );
+        }
+
+        item.into_any_element()
     }
 
     fn render_worktree_popover(
@@ -5145,9 +6321,13 @@ impl BeepWorkspace {
                 let sz = image.size(0);
                 let raw_w = i32::from(sz.width).max(1) as u32;
                 let raw_h = i32::from(sz.height).max(1) as u32;
-                let (fitted_w, fitted_h) =
-                    fit_screenshot_dimensions(raw_w, raw_h, RIGHT_DOCK_WIDTH_PX - 36.0, 560.0)
-                        .unwrap_or((240.0, 240.0));
+                let (fitted_w, fitted_h) = fit_screenshot_dimensions(
+                    raw_w,
+                    raw_h,
+                    (self.right_dock_width_px - 36.0).max(64.0),
+                    560.0,
+                )
+                .unwrap_or((240.0, 240.0));
 
                 div()
                     .flex_1()
@@ -5275,64 +6455,18 @@ impl BeepWorkspace {
     }
 }
 
-fn render_dock_tab_item(
-    id: &'static str,
-    label: &'static str,
-    count: Option<usize>,
-    active: bool,
-    palette: &BeepPalette,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> AnyElement {
-    let palette = *palette;
-
-    let mut item = div()
-        .id(id)
-        .h_full()
-        .flex_shrink_0()
-        .whitespace_nowrap()
-        .px(px(5.0))
-        .cursor_pointer()
-        .border_b_2()
-        .border_color(if active {
-            palette.accent
-        } else {
-            Hsla::from(rgb(0x000000)).opacity(0.0)
-        })
-        .hover(move |s| s.text_color(palette.fg))
+fn render_split_pane_glyph(color: Hsla) -> AnyElement {
+    div()
+        .w(px(12.0))
+        .h(px(11.0))
+        .rounded(px(2.0))
+        .border_1()
+        .border_color(color)
         .flex()
-        .items_center()
-        .gap(px(3.0))
-        .on_click(on_click)
-        .child(
-            div()
-                .whitespace_nowrap()
-                .font_family(mono_font())
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_size(px(10.5))
-                .text_color(if active { palette.fg } else { palette.muted })
-                .child(label),
-        );
-
-    if let Some(n) = count {
-        item = item.child(
-            div()
-                .whitespace_nowrap()
-                .font_family(mono_font())
-                .text_size(px(10.0))
-                .text_color(if active {
-                    palette.accent
-                } else {
-                    palette.muted
-                })
-                .child(SharedString::from(n.to_string())),
-        );
-    }
-
-    item.into_any_element()
+        .flex_col()
+        .justify_end()
+        .child(div().w_full().h(px(4.5)).border_t_1().border_color(color))
+        .into_any_element()
 }
 
 /// Extracts unique previewable artifacts linked across the active session's transcript entries.
@@ -5387,6 +6521,14 @@ fn active_session_root(detail: &SessionDetail) -> Option<PathBuf> {
         .active_worktree
         .clone()
         .or_else(|| detail.row.cwd.clone())
+}
+
+fn session_diff_root(detail: &SessionDetail) -> Option<PathBuf> {
+    detail
+        .row
+        .cwd
+        .clone()
+        .or_else(|| active_session_root(detail))
 }
 
 fn normalize_comparable_path(path: &Path) -> String {
@@ -5913,28 +7055,282 @@ fn pick_deny_answer(question: &PendingQuestion) -> String {
     "Decline".to_owned()
 }
 
+fn clamp_sidebar_width(width_px: f32) -> f32 {
+    width_px.clamp(SIDEBAR_MIN_WIDTH_PX, SIDEBAR_MAX_WIDTH_PX)
+}
+
+fn clamp_right_dock_width(width_px: f32, window_width_px: f32) -> f32 {
+    let max_width = (window_width_px - RIGHT_DOCK_CENTER_RESERVE_PX).max(RIGHT_DOCK_MIN_WIDTH_PX);
+    width_px.clamp(RIGHT_DOCK_MIN_WIDTH_PX, max_width)
+}
+
+fn clamp_right_bottom_height(height_px: f32, window_height_px: f32) -> f32 {
+    let max_height =
+        (window_height_px - RIGHT_BOTTOM_TOP_RESERVE_PX).max(RIGHT_BOTTOM_MIN_HEIGHT_PX);
+    height_px.clamp(RIGHT_BOTTOM_MIN_HEIGHT_PX, max_height)
+}
+
+const fn default_pane_size(axis: ResizeAxis) -> f32 {
+    match axis {
+        ResizeAxis::Sidebar => SIDEBAR_WIDTH_PX,
+        ResizeAxis::RightDock => RIGHT_DOCK_WIDTH_PX,
+        ResizeAxis::RightBottomSplit => DEFAULT_RIGHT_BOTTOM_HEIGHT_PX,
+    }
+}
+
+fn compute_resized_pane_size(
+    resize: ActivePaneResize,
+    mouse_x: f32,
+    mouse_y: f32,
+    window_width_px: f32,
+    window_height_px: f32,
+) -> f32 {
+    match resize.axis {
+        ResizeAxis::Sidebar => clamp_sidebar_width(resize.start_size + (mouse_x - resize.start_x)),
+        ResizeAxis::RightDock => {
+            let raw = resize.start_size - (mouse_x - resize.start_x);
+            if window_width_px > 1.0 {
+                clamp_right_dock_width(raw, window_width_px)
+            } else {
+                raw.max(RIGHT_DOCK_MIN_WIDTH_PX)
+            }
+        }
+        ResizeAxis::RightBottomSplit => {
+            let raw = resize.start_size - (mouse_y - resize.start_y);
+            if window_height_px > 1.0 {
+                clamp_right_bottom_height(raw, window_height_px)
+            } else {
+                raw.max(RIGHT_BOTTOM_MIN_HEIGHT_PX)
+            }
+        }
+    }
+}
+
+fn sanitize_dock_tab_lists(
+    raw_top: Vec<DockTabKind>,
+    raw_bottom: Vec<DockTabKind>,
+) -> (Vec<DockTabKind>, Vec<DockTabKind>) {
+    let mut seen = HashSet::new();
+    let mut top = Vec::new();
+    let mut bottom = Vec::new();
+
+    for tab in raw_top {
+        if seen.insert(tab) {
+            top.push(tab);
+        }
+    }
+    for tab in raw_bottom {
+        if seen.insert(tab) {
+            bottom.push(tab);
+        }
+    }
+
+    for core in DockTabKind::DEFAULT_TOP {
+        if seen.insert(core) {
+            top.push(core);
+        }
+    }
+
+    if top.is_empty() {
+        if !bottom.is_empty() {
+            top.push(bottom.remove(0));
+        } else {
+            top.extend(DockTabKind::DEFAULT_TOP);
+        }
+    }
+
+    (top, bottom)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_dock_tab_drop(
+    top_tabs: &mut Vec<DockTabKind>,
+    bottom_tabs: &mut Vec<DockTabKind>,
+    top_mode: &mut RightDockMode,
+    bottom_mode: &mut Option<RightDockMode>,
+    preview_origin: RightDockMode,
+    drag: DraggedDockTab,
+    target_slot: DockSlot,
+    before_tab: Option<DockTabKind>,
+) -> bool {
+    let tab = drag.tab;
+    let target_mode = tab.to_dock_mode();
+
+    if drag.from == target_slot {
+        let list = match target_slot {
+            DockSlot::Top => &mut *top_tabs,
+            DockSlot::Bottom => &mut *bottom_tabs,
+        };
+        if before_tab == Some(tab) {
+            match target_slot {
+                DockSlot::Top => *top_mode = target_mode,
+                DockSlot::Bottom => *bottom_mode = Some(target_mode),
+            }
+            return false;
+        }
+        let orig_idx = list.iter().position(|t| *t == tab);
+        let target_orig_idx = before_tab.and_then(|bt| list.iter().position(|t| *t == bt));
+        let prev_order = list.clone();
+
+        list.retain(|t| *t != tab);
+        match before_tab.and_then(|bt| list.iter().position(|t| *t == bt)) {
+            Some(insert_at) => {
+                let adjusted = match (orig_idx, target_orig_idx) {
+                    (Some(from_i), Some(to_i)) if from_i + 1 == to_i => {
+                        (insert_at + 1).min(list.len())
+                    }
+                    _ => insert_at,
+                };
+                list.insert(adjusted, tab);
+            }
+            None => list.push(tab),
+        }
+
+        match target_slot {
+            DockSlot::Top => *top_mode = target_mode,
+            DockSlot::Bottom => *bottom_mode = Some(target_mode),
+        }
+        return *list != prev_order;
+    }
+
+    match target_slot {
+        DockSlot::Bottom => {
+            if top_tabs.contains(&tab) && top_tabs.len() <= 1 {
+                return false;
+            }
+            top_tabs.retain(|t| *t != tab);
+            bottom_tabs.retain(|t| *t != tab);
+            match before_tab.and_then(|bt| bottom_tabs.iter().position(|t| *t == bt)) {
+                Some(idx) => bottom_tabs.insert(idx, tab),
+                None => bottom_tabs.push(tab),
+            }
+            *bottom_mode = Some(target_mode);
+
+            let top_showing_moved =
+                DockTabKind::from_dock_mode(*top_mode, preview_origin) == Some(tab);
+            if top_showing_moved || *top_mode == RightDockMode::Closed {
+                *top_mode = top_tabs
+                    .first()
+                    .map_or(RightDockMode::Closed, |t| t.to_dock_mode());
+            }
+            true
+        }
+        DockSlot::Top => {
+            bottom_tabs.retain(|t| *t != tab);
+            top_tabs.retain(|t| *t != tab);
+            match before_tab.and_then(|bt| top_tabs.iter().position(|t| *t == bt)) {
+                Some(idx) => top_tabs.insert(idx, tab),
+                None => top_tabs.push(tab),
+            }
+            *top_mode = target_mode;
+
+            if bottom_tabs.is_empty() {
+                *bottom_mode = None;
+            } else {
+                let still_valid = bottom_mode
+                    .and_then(|m| DockTabKind::from_dock_mode(m, preview_origin))
+                    .is_some_and(|bt| bottom_tabs.contains(&bt) && bt != tab);
+                if !still_valid {
+                    *bottom_mode = Some(bottom_tabs[0].to_dock_mode());
+                }
+            }
+            true
+        }
+    }
+}
+
+fn split_tab_to_bottom_slot(
+    top_tabs: &mut Vec<DockTabKind>,
+    bottom_tabs: &mut Vec<DockTabKind>,
+    top_mode: &mut RightDockMode,
+    bottom_mode: &mut Option<RightDockMode>,
+    preview_origin: RightDockMode,
+) -> bool {
+    if top_tabs.len() <= 1 {
+        return false;
+    }
+    let candidate = DockTabKind::from_dock_mode(*top_mode, preview_origin)
+        .filter(|t| top_tabs.contains(t))
+        .or_else(|| top_tabs.last().copied());
+    let Some(tab) = candidate else {
+        return false;
+    };
+    apply_dock_tab_drop(
+        top_tabs,
+        bottom_tabs,
+        top_mode,
+        bottom_mode,
+        preview_origin,
+        DraggedDockTab {
+            tab,
+            from: DockSlot::Top,
+        },
+        DockSlot::Bottom,
+        None,
+    )
+}
+
+fn merge_bottom_slot_into_top(
+    top_tabs: &mut Vec<DockTabKind>,
+    bottom_tabs: &mut Vec<DockTabKind>,
+    top_mode: &mut RightDockMode,
+    bottom_mode: &mut Option<RightDockMode>,
+    activate_bottom: bool,
+) -> bool {
+    if bottom_tabs.is_empty() && bottom_mode.is_none() {
+        return false;
+    }
+    let active_bottom = *bottom_mode;
+    for tab in bottom_tabs.drain(..) {
+        if !top_tabs.contains(&tab) {
+            top_tabs.push(tab);
+        }
+    }
+    *bottom_mode = None;
+    if activate_bottom
+        && let Some(bm) = active_bottom
+        && bm != RightDockMode::Closed
+    {
+        *top_mode = bm;
+    } else if *top_mode == RightDockMode::Closed
+        && let Some(first) = top_tabs.first()
+    {
+        *top_mode = first.to_dock_mode();
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
-
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
     use beep_app::{
-        ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind, PendingQuestion, ProjectSummary,
-        QuestionOption, RowStatus, SessionDetail, SessionRow, TranscriptLoad, WorktreeSummary,
+        AppController, AppEvent, AppPaths, ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind,
+        NullSink, PendingQuestion, ProjectSummary, QuestionOption, RowStatus, SessionDetail,
+        SessionRow, TranscriptLoad, WorktreeSummary,
     };
+    use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, TestAppContext, point, px};
+    use tokio::sync::mpsc;
 
     use crate::home_view::HomeTab;
     use crate::projects_view::ProjectTab;
     use crate::settings_view::SettingsSection;
+    use crate::theme::apply_beep_theme;
 
     use super::{
-        MAX_NAV_HISTORY, MainScreen, NavEntry, RightDockMode, active_session_root,
-        compute_attention_count, cycle_right_dock_tab, cycle_session_pair,
-        extract_session_artifacts, find_active_worktree_summary, ordered_active_sessions,
+        ActivePaneResize, BeepWorkspace, DEFAULT_RIGHT_BOTTOM_HEIGHT_PX, DockSlot, DockTabKind,
+        DraggedDockTab, MAX_NAV_HISTORY, MainScreen, NavEntry, RIGHT_DOCK_WIDTH_PX, ResizeAxis,
+        RightDockMode, SIDEBAR_WIDTH_PX, SavedDockLayout, active_session_root, apply_dock_tab_drop,
+        clamp_right_bottom_height, clamp_right_dock_width, clamp_sidebar_width,
+        compute_attention_count, compute_resized_pane_size, cycle_right_dock_tab,
+        cycle_session_pair, default_pane_size, extract_session_artifacts,
+        find_active_worktree_summary, merge_bottom_slot_into_top, ordered_active_sessions,
         ordered_project_sessions, pick_approve_answer, pick_deny_answer,
         populate_default_collapsed_groups, push_nav_history, resolve_session_relative_path,
-        step_nav_history_back, step_nav_history_forward, strip_artifact_anchor,
+        session_diff_root, split_tab_to_bottom_slot, step_nav_history_back,
+        step_nav_history_forward, strip_artifact_anchor,
     };
 
     #[test]
@@ -6354,5 +7750,324 @@ mod tests {
             ),
             PathBuf::from("/srv/project/.worktrees/native-gpui/apps/gpui/src/file_tree.rs")
         );
+        assert_eq!(session_diff_root(&detail), Some(cwd.to_path_buf()));
+    }
+
+    #[test]
+    fn reorders_tabs_within_top_dock_slot() {
+        let mut top_tabs = DockTabKind::DEFAULT_TOP.to_vec();
+        let mut bottom_tabs = Vec::new();
+        let mut top_mode = RightDockMode::Files;
+        let mut bottom_mode = None;
+
+        // Drag Changes before Files in Top slot.
+        let changed = apply_dock_tab_drop(
+            &mut top_tabs,
+            &mut bottom_tabs,
+            &mut top_mode,
+            &mut bottom_mode,
+            RightDockMode::Files,
+            DraggedDockTab {
+                tab: DockTabKind::Changes,
+                from: DockSlot::Top,
+            },
+            DockSlot::Top,
+            Some(DockTabKind::Files),
+        );
+        assert!(changed);
+        assert_eq!(
+            top_tabs,
+            vec![
+                DockTabKind::Changes,
+                DockTabKind::Files,
+                DockTabKind::Artifacts,
+                DockTabKind::Agents,
+            ]
+        );
+        assert_eq!(top_mode, RightDockMode::Diff);
+        assert_eq!(bottom_mode, None);
+
+        // Dropping onto empty tab-bar space appends the dragged tab at the end.
+        let appended = apply_dock_tab_drop(
+            &mut top_tabs,
+            &mut bottom_tabs,
+            &mut top_mode,
+            &mut bottom_mode,
+            RightDockMode::Files,
+            DraggedDockTab {
+                tab: DockTabKind::Changes,
+                from: DockSlot::Top,
+            },
+            DockSlot::Top,
+            None,
+        );
+        assert!(appended);
+        assert_eq!(
+            top_tabs,
+            vec![
+                DockTabKind::Files,
+                DockTabKind::Artifacts,
+                DockTabKind::Agents,
+                DockTabKind::Changes,
+            ]
+        );
+
+        // Dropping a tab onto itself preserves order.
+        let noop = apply_dock_tab_drop(
+            &mut top_tabs,
+            &mut bottom_tabs,
+            &mut top_mode,
+            &mut bottom_mode,
+            RightDockMode::Files,
+            DraggedDockTab {
+                tab: DockTabKind::Files,
+                from: DockSlot::Top,
+            },
+            DockSlot::Top,
+            Some(DockTabKind::Files),
+        );
+        assert!(!noop);
+        assert_eq!(top_mode, RightDockMode::Files);
+    }
+
+    #[test]
+    fn splits_tabs_to_bottom_dock_collapses_on_return_and_persists_layout() {
+        let mut top_tabs = DockTabKind::DEFAULT_TOP.to_vec();
+        let mut bottom_tabs = Vec::new();
+        let mut top_mode = RightDockMode::Diff;
+        let mut bottom_mode = None;
+
+        // Split active Changes tab down into Bottom dock; Top falls back to Files so entities
+        // never duplicate across Top and Bottom simultaneously.
+        assert!(split_tab_to_bottom_slot(
+            &mut top_tabs,
+            &mut bottom_tabs,
+            &mut top_mode,
+            &mut bottom_mode,
+            RightDockMode::Files,
+        ));
+        assert_eq!(
+            top_tabs,
+            vec![
+                DockTabKind::Files,
+                DockTabKind::Artifacts,
+                DockTabKind::Agents,
+            ]
+        );
+        assert_eq!(bottom_tabs, vec![DockTabKind::Changes]);
+        assert_eq!(top_mode, RightDockMode::Files);
+        assert_eq!(bottom_mode, Some(RightDockMode::Diff));
+        assert_ne!(Some(top_mode), bottom_mode);
+
+        // Persist and reload layout from disk.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let saved = SavedDockLayout {
+            sidebar_width_px: 310.0,
+            right_dock_width_px: 540.0,
+            right_bottom_height_px: 260.0,
+            top_tabs: top_tabs.clone(),
+            bottom_tabs: bottom_tabs.clone(),
+        };
+        saved.save(tmp.path());
+        let loaded = SavedDockLayout::load(tmp.path());
+        assert_eq!(loaded, saved);
+
+        // Drag the last Bottom tab (Changes) back to Top before Artifacts -> collapses split.
+        assert!(apply_dock_tab_drop(
+            &mut top_tabs,
+            &mut bottom_tabs,
+            &mut top_mode,
+            &mut bottom_mode,
+            RightDockMode::Files,
+            DraggedDockTab {
+                tab: DockTabKind::Changes,
+                from: DockSlot::Bottom,
+            },
+            DockSlot::Top,
+            Some(DockTabKind::Artifacts),
+        ));
+        assert!(bottom_tabs.is_empty());
+        assert_eq!(bottom_mode, None);
+        assert_eq!(top_mode, RightDockMode::Diff);
+        assert_eq!(
+            top_tabs,
+            vec![
+                DockTabKind::Files,
+                DockTabKind::Changes,
+                DockTabKind::Artifacts,
+                DockTabKind::Agents,
+            ]
+        );
+
+        // Splitting again and merging up via header action restores single-dock state.
+        assert!(split_tab_to_bottom_slot(
+            &mut top_tabs,
+            &mut bottom_tabs,
+            &mut top_mode,
+            &mut bottom_mode,
+            RightDockMode::Files,
+        ));
+        assert!(merge_bottom_slot_into_top(
+            &mut top_tabs,
+            &mut bottom_tabs,
+            &mut top_mode,
+            &mut bottom_mode,
+            true,
+        ));
+        assert!(bottom_tabs.is_empty());
+        assert_eq!(bottom_mode, None);
+        assert_eq!(top_mode, RightDockMode::Diff);
+
+        // A single remaining Top tab refuses to split down.
+        let mut single_top = vec![DockTabKind::Files];
+        let mut empty_bottom = Vec::new();
+        let mut single_mode = RightDockMode::Files;
+        let mut single_bottom_mode = None;
+        assert!(!split_tab_to_bottom_slot(
+            &mut single_top,
+            &mut empty_bottom,
+            &mut single_mode,
+            &mut single_bottom_mode,
+            RightDockMode::Files,
+        ));
+        assert_eq!(single_top, vec![DockTabKind::Files]);
+        assert!(empty_bottom.is_empty());
+    }
+
+    #[test]
+    fn clamps_pane_resize_bounds_and_resets_defaults() {
+        assert_eq!(clamp_sidebar_width(110.0), 180.0);
+        assert_eq!(clamp_sidebar_width(246.0), 246.0);
+        assert_eq!(clamp_sidebar_width(520.0), 420.0);
+
+        assert_eq!(clamp_right_dock_width(180.0, 1200.0), 280.0);
+        assert_eq!(clamp_right_dock_width(520.0, 1200.0), 520.0);
+        assert_eq!(clamp_right_dock_width(980.0, 1200.0), 840.0);
+        assert_eq!(clamp_right_dock_width(400.0, 500.0), 280.0);
+
+        assert_eq!(clamp_right_bottom_height(90.0, 800.0), 150.0);
+        assert_eq!(clamp_right_bottom_height(320.0, 800.0), 320.0);
+        assert_eq!(clamp_right_bottom_height(750.0, 800.0), 600.0);
+        assert_eq!(clamp_right_bottom_height(260.0, 300.0), 150.0);
+
+        assert_eq!(
+            compute_resized_pane_size(
+                ActivePaneResize {
+                    axis: ResizeAxis::Sidebar,
+                    start_x: 246.0,
+                    start_y: 100.0,
+                    start_size: 246.0,
+                },
+                320.0,
+                100.0,
+                1400.0,
+                900.0,
+            ),
+            320.0
+        );
+        assert_eq!(
+            compute_resized_pane_size(
+                ActivePaneResize {
+                    axis: ResizeAxis::RightDock,
+                    start_x: 900.0,
+                    start_y: 100.0,
+                    start_size: 496.0,
+                },
+                820.0,
+                100.0,
+                1400.0,
+                900.0,
+            ),
+            576.0
+        );
+        assert_eq!(
+            compute_resized_pane_size(
+                ActivePaneResize {
+                    axis: ResizeAxis::RightBottomSplit,
+                    start_x: 1100.0,
+                    start_y: 500.0,
+                    start_size: 300.0,
+                },
+                1100.0,
+                420.0,
+                1400.0,
+                900.0,
+            ),
+            380.0
+        );
+
+        assert_eq!(default_pane_size(ResizeAxis::Sidebar), SIDEBAR_WIDTH_PX);
+        assert_eq!(
+            default_pane_size(ResizeAxis::RightDock),
+            RIGHT_DOCK_WIDTH_PX
+        );
+        assert_eq!(
+            default_pane_size(ResizeAxis::RightBottomSplit),
+            DEFAULT_RIGHT_BOTTOM_HEIGHT_PX
+        );
+    }
+
+    #[gpui_kit::test]
+    fn open_diff_dock_preserves_loaded_diff_and_double_click_resets_splitters(
+        cx: &mut TestAppContext,
+    ) {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = AppPaths::new(tmp.path().to_path_buf()).expect("app paths");
+        let controller =
+            AppController::start_offline_preview(paths, Arc::new(NullSink), rt.handle().clone())
+                .expect("offline preview controller");
+        let (_tx, rx) = mpsc::unbounded_channel::<AppEvent>();
+
+        let initial_diff = controller
+            .open_diff_arc()
+            .expect("offline preview seeds an open diff");
+        let initial_rev = controller.diff_revision();
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_beep_theme(true, cx);
+        });
+
+        let controller_for_ws = controller.clone();
+        let (workspace, cx) = cx.add_window_view(move |window, cx| {
+            BeepWorkspace::new(controller_for_ws, rx, window, cx)
+        });
+
+        workspace.update(cx, |ws, cx| {
+            assert_eq!(ws.right_dock_mode(), RightDockMode::Files);
+            ws.open_diff_dock(cx);
+            assert_eq!(ws.right_dock_mode(), RightDockMode::Diff);
+            assert_eq!(ws.diff_pane.read(cx).revision(), initial_rev);
+            assert!(ws.diff_pane.read(cx).row_count() > 0);
+
+            let after_diff = controller
+                .open_diff_arc()
+                .expect("open diff preserved on tab switch");
+            assert!(Arc::ptr_eq(&initial_diff, &after_diff));
+            assert_eq!(controller.diff_revision(), initial_rev);
+            assert!(!controller.is_diff_loading());
+
+            ws.sidebar_width_px = 340.0;
+            ws.right_dock_width_px = 620.0;
+            ws.right_bottom_height_px = 410.0;
+            let dbl_click = MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(250.0), px(200.0)),
+                modifiers: Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            };
+            ws.begin_or_reset_pane_resize(ResizeAxis::Sidebar, &dbl_click, cx);
+            ws.begin_or_reset_pane_resize(ResizeAxis::RightDock, &dbl_click, cx);
+            ws.begin_or_reset_pane_resize(ResizeAxis::RightBottomSplit, &dbl_click, cx);
+            assert_eq!(ws.sidebar_width_px, SIDEBAR_WIDTH_PX);
+            assert_eq!(ws.right_dock_width_px, RIGHT_DOCK_WIDTH_PX);
+            assert_eq!(ws.right_bottom_height_px, DEFAULT_RIGHT_BOTTOM_HEIGHT_PX);
+        });
     }
 }

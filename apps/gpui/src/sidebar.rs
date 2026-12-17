@@ -183,6 +183,7 @@ impl SidebarHandlers {
 /// Snapshot props needed to render the Beep sidebar for the current frame.
 pub struct SidebarProps<'a> {
     pub active_screen: MainScreen,
+    pub width_px: Option<f32>,
     pub projects: &'a [ProjectSummary],
     pub sessions: &'a [SessionRow],
     pub machines: &'a [MachineSummary],
@@ -771,9 +772,10 @@ pub fn resolve_sidebar_rail_scene(
     }
 }
 
-/// Renders the complete `246px` original Beep left navigation sidebar.
+/// Renders the left navigation sidebar (`246px` by default, or `props.width_px` when resized).
 pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
     let palette = *props.palette;
+    let sidebar_width_px = props.width_px.unwrap_or(SIDEBAR_WIDTH_PX);
     let _ = props.attention_count;
 
     with_cached_sidebar_model(props.projects, props.sessions, props.machines, |model| {
@@ -858,7 +860,7 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
         div()
             .id("beep-sidebar")
             .relative()
-            .w(px(SIDEBAR_WIDTH_PX))
+            .w(px(sidebar_width_px))
             .flex_shrink_0()
             .h_full()
             .bg(palette.bg_sidebar)

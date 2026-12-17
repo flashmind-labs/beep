@@ -348,10 +348,10 @@ pub fn render_chat_entry_interactive(
     }
 }
 
-/// Builds a `TextViewStyle` matching original Beep's `.dcoderen.agent.md` styling:
-/// `#1b1c1f` `12.5px` borderless inline code, `#0b0c0e` + `1px solid #212226` `12px`/`18px`
-/// fenced code blocks, crisp `14px` semibold `h1..h4` (`13.5px` `h5..h6`) headings with
-/// compact vertical rhythm, subtle `#7c86e8` dark link color, and tight `0.4rem` block spacing.
+/// Builds a `TextViewStyle` matching Beep's `.dcoderen.agent.md` styling at the `14.5px / 23px`
+/// Retina reading scale: `#1b1c1f` `13px` borderless inline code, `#0b0c0e` + `1px solid #212226`
+/// `12.5px`/`19px` fenced code blocks, crisp `16px`/`15px`/`14.5px` semibold headings, subtle
+/// `#7c86e8` dark link color, and `0.45rem` paragraph spacing.
 pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
     let fenced_bg = if palette.dark {
         Hsla::from(rgb(FENCED_CODE_DARK_BG_HEX))
@@ -372,8 +372,8 @@ pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
         .px(px(10.0))
         .py(px(8.0))
         .font_family(mono_font())
-        .text_size(px(12.0))
-        .line_height(px(18.0));
+        .text_size(px(12.5))
+        .line_height(px(19.0));
 
     let table = StyleRefinement::default().rounded(px(RADIUS_SM));
     let table_head = StyleRefinement::default()
@@ -388,15 +388,16 @@ pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
         .with_selection(palette.accent.opacity(0.32))
         .with_code_background(fenced_bg)
         .with_border(palette.border)
-        .with_paragraph_gap(rems(0.4))
+        .with_paragraph_gap(rems(0.45))
         .with_heading(|level| {
-            let size = match level {
-                1..=4 => px(14.0),
-                _ => px(13.5),
+            let (size, line_height) = match level {
+                1..=2 => (px(16.0), px(23.0)),
+                3..=4 => (px(15.0), px(22.0)),
+                _ => (px(14.5), px(21.0)),
             };
             StyleRefinement::default()
                 .text_size(size)
-                .line_height(px(20.0))
+                .line_height(line_height)
                 .font_weight(FontWeight::SEMIBOLD)
                 .pt(px(2.0))
                 .pb(px(2.0))
@@ -417,12 +418,12 @@ pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
 }
 
 /// Quiet borderless inline code span typography matching original Beep `.dcoderen.agent.md code`
-/// (`12.5px` `IBM Plex Mono`, `#1b1c1f` subtle surface tint, tight `1.5px` horizontal padding).
+/// (`13.0px` `IBM Plex Mono`, `#1b1c1f` subtle surface tint, tight `1.5px` horizontal padding).
 pub fn beep_inline_code_style(palette: &BeepPalette) -> StyleRefinement {
     StyleRefinement::default()
         .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(12.5))
+        .text_size(px(13.0))
         .text_color(palette.fg)
         .bg(palette.bg_elevated)
         .rounded(px(3.0))
@@ -1063,7 +1064,7 @@ fn render_user_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
         .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(14.0))
-        .line_height(px(21.0))
+        .line_height(px(22.0))
         .text_color(palette.fg)
         .child(SharedString::from(entry.markdown.clone()));
 
@@ -1173,8 +1174,8 @@ fn render_assistant_entry(
                         .w_full()
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(13.5))
-                        .line_height(px(21.0))
+                        .text_size(px(14.5))
+                        .line_height(px(23.0))
                         .text_color(palette.fg.opacity(0.92));
 
                     if let Some(link_cb) = on_link_click.clone() {
@@ -1409,7 +1410,8 @@ fn render_tool_step_row(step: &ToolStep, palette: &BeepPalette) -> AnyElement {
                 .min_w_0()
                 .truncate()
                 .font_family(mono_font())
-                .text_size(px(11.5))
+                .text_size(px(12.0))
+                .line_height(px(18.0))
                 .text_color(palette.dim)
                 .child(SharedString::from(detail.to_owned())),
         );
@@ -1448,7 +1450,7 @@ mod tests {
         let style = beep_markdown_style(&dark);
 
         assert!(style.is_dark());
-        assert_eq!(style.paragraph_gap(), rems(0.4));
+        assert_eq!(style.paragraph_gap(), rems(0.45));
         assert_eq!(style.link(), Hsla::from(rgb(0x7C86E8)));
         assert_eq!(
             style.inline_code().background_color,
@@ -1465,22 +1467,31 @@ mod tests {
         );
 
         assert_eq!(style.code_block().text.font_family, Some(mono_font()));
-        assert_eq!(style.code_block().text.font_size, Some(px(12.0).into()));
+        assert_eq!(style.code_block().text.font_size, Some(px(12.5).into()));
+        assert_eq!(style.code_block().text.line_height, Some(px(19.0).into()));
 
         let inline_style = beep_inline_code_style(&dark);
         assert_eq!(inline_style.text.font_family, Some(mono_font()));
-        assert_eq!(inline_style.text.font_size, Some(px(12.5).into()));
+        assert_eq!(inline_style.text.font_size, Some(px(13.0).into()));
         assert_eq!(inline_style.border_widths, EdgesRefinement::default());
         assert_eq!(inline_style.border_color, None);
 
-        for level in 1..=4 {
+        for level in 1..=2 {
             let h = style.heading(level);
-            assert_eq!(h.text.font_size, Some(px(14.0).into()));
+            assert_eq!(h.text.font_size, Some(px(16.0).into()));
+            assert_eq!(h.text.line_height, Some(px(23.0).into()));
+            assert_eq!(h.text.font_weight, Some(FontWeight::SEMIBOLD));
+        }
+        for level in 3..=4 {
+            let h = style.heading(level);
+            assert_eq!(h.text.font_size, Some(px(15.0).into()));
+            assert_eq!(h.text.line_height, Some(px(22.0).into()));
             assert_eq!(h.text.font_weight, Some(FontWeight::SEMIBOLD));
         }
         for level in 5..=6 {
             let h = style.heading(level);
-            assert_eq!(h.text.font_size, Some(px(13.5).into()));
+            assert_eq!(h.text.font_size, Some(px(14.5).into()));
+            assert_eq!(h.text.line_height, Some(px(21.0).into()));
             assert_eq!(h.text.font_weight, Some(FontWeight::SEMIBOLD));
         }
     }

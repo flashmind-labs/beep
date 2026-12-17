@@ -1026,7 +1026,7 @@ impl Render for Composer {
                 .xsmall()
                 .w_full()
                 .font_family(sans_font())
-                .text_size(px(13.5))
+                .text_size(px(14.0))
                 .text_color(palette.fg),
         );
 
@@ -1065,7 +1065,7 @@ impl Render for Composer {
                         .min_w_0()
                         .truncate()
                         .font_family(mono_font())
-                        .text_size(px(12.0))
+                        .text_size(px(12.5))
                         .text_color(if machine_menu_open {
                             palette.fg
                         } else {
@@ -1109,7 +1109,7 @@ impl Render for Composer {
                     .min_w_0()
                     .truncate()
                     .font_family(sans_font())
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
                     .text_color(if model_menu_open {
                         palette.fg
                     } else {

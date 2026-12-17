@@ -88,21 +88,24 @@ pub fn resolve_active_worktree(
         .filter(|b| !b.is_empty() && *b != "HEAD");
 
     if let Some(branch) = normalized_branch
-        && let Some(wt) = worktrees
-            .iter()
-            .find(|wt| !is_own_worktree(wt, cwd) && wt.branch.as_deref() == Some(branch))
+        && let Some(wt) = worktrees.iter().find(|wt| {
+            is_eligible_linked_worktree(wt, cwd, worktrees) && wt.branch.as_deref() == Some(branch)
+        })
     {
         return wt.path.clone();
     }
 
-    if let Some(wt) = worktrees.iter().find(|wt| wt.created) {
+    if let Some(wt) = worktrees
+        .iter()
+        .find(|wt| wt.created && !is_parent_repo_root(wt, cwd, worktrees))
+    {
         return wt.path.clone();
     }
 
     if let Some(branch) = normalized_branch
-        && let Some(wt) = worktrees
-            .iter()
-            .find(|wt| wt.branch.as_deref() == Some(branch))
+        && let Some(wt) = worktrees.iter().find(|wt| {
+            !is_parent_repo_root(wt, cwd, worktrees) && wt.branch.as_deref() == Some(branch)
+        })
     {
         return if wt.own {
             cwd.to_path_buf()
@@ -420,49 +423,112 @@ fn is_own_worktree(wt: &WorktreeSummary, cwd: &Path) -> bool {
     wt.own || paths_match(&wt.path, cwd)
 }
 
+fn is_linked_worktree_path(path: &Path) -> bool {
+    let norm = normalize_path_str(&path.to_string_lossy());
+    nested_worktree_tail(&norm).is_some()
+}
+
+fn is_parent_checkout_of(parent: &Path, child: &Path) -> bool {
+    let parent_norm = canonical_comparable_str(&parent.to_string_lossy());
+    let child_norm = canonical_comparable_str(&child.to_string_lossy());
+    child_norm.len() > parent_norm.len() && path_is_within_norm(&child_norm, &parent_norm)
+}
+
+fn is_parent_repo_root(wt: &WorktreeSummary, cwd: &Path, worktrees: &[WorktreeSummary]) -> bool {
+    if is_linked_worktree_path(&wt.path) {
+        return false;
+    }
+    if is_linked_worktree_path(cwd) && is_parent_checkout_of(&wt.path, cwd) {
+        return true;
+    }
+    worktrees.iter().any(|other| {
+        is_linked_worktree_path(&other.path) && is_parent_checkout_of(&wt.path, &other.path)
+    })
+}
+
+fn is_eligible_linked_worktree(
+    wt: &WorktreeSummary,
+    cwd: &Path,
+    worktrees: &[WorktreeSummary],
+) -> bool {
+    if is_linked_worktree_path(&wt.path) {
+        return true;
+    }
+    !is_own_worktree(wt, cwd) && !is_parent_repo_root(wt, cwd, worktrees)
+}
+
+#[derive(Clone, Copy)]
+struct MentionMatch {
+    start: usize,
+    end: usize,
+    wt_len: usize,
+    wt_idx: usize,
+}
+
+fn continues_into_nested_worktrees(after: &str) -> bool {
+    after == "/.worktrees"
+        || after.starts_with("/.worktrees/")
+        || after == "/.claude/worktrees"
+        || after.starts_with("/.claude/worktrees/")
+}
+
 fn find_linked_worktree_in_text(
     text: &str,
     cwd: &Path,
     worktrees: &[WorktreeSummary],
 ) -> Option<PathBuf> {
-    if !worktrees.iter().any(|wt| !is_own_worktree(wt, cwd)) {
+    if !worktrees
+        .iter()
+        .any(|wt| is_eligible_linked_worktree(wt, cwd, worktrees))
+    {
         return None;
     }
 
-    let mut base_roots = Vec::new();
+    let mut own_roots = Vec::new();
     let cwd_norm = normalize_path_str(&cwd.to_string_lossy());
     if !cwd_norm.is_empty() && cwd_norm != "/" {
-        base_roots.push(cwd_norm.clone());
+        own_roots.push(cwd_norm);
     }
     for wt in worktrees.iter().filter(|wt| wt.own) {
         let own_norm = normalize_path_str(&wt.path.to_string_lossy());
-        if !own_norm.is_empty() && own_norm != "/" && !base_roots.contains(&own_norm) {
-            base_roots.push(own_norm);
+        if !own_norm.is_empty() && own_norm != "/" && !own_roots.contains(&own_norm) {
+            own_roots.push(own_norm);
         }
     }
 
-    // (mention_offset, wt_path_len, wt_index)
-    let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
+    let mut repo_roots = own_roots.clone();
+    for wt in worktrees {
+        if is_parent_repo_root(wt, cwd, worktrees) {
+            let root_norm = normalize_path_str(&wt.path.to_string_lossy());
+            if !root_norm.is_empty() && root_norm != "/" && !repo_roots.contains(&root_norm) {
+                repo_roots.push(root_norm);
+            }
+        }
+    }
+
+    // Match across ALL listed worktrees (including `own` and parent checkouts) first so that at
+    // every mention offset the longest matching worktree path shadows any shorter parent prefix.
+    let mut raw_matches: Vec<MentionMatch> = Vec::new();
 
     for (idx, wt) in worktrees.iter().enumerate() {
-        if is_own_worktree(wt, cwd) {
-            continue;
-        }
         let wt_norm = normalize_path_str(&wt.path.to_string_lossy());
         if wt_norm.is_empty() || wt_norm == "/" {
             continue;
         }
         let wt_len = wt_norm.len();
+        let wt_is_linked = is_linked_worktree_path(&wt.path);
 
         let mut needles: Vec<String> = vec![wt_norm.clone()];
-        for base in &base_roots {
-            if let Some(rest) = wt_norm
-                .strip_prefix(base.as_str())
-                .and_then(|s| s.strip_prefix('/'))
-                && !rest.is_empty()
-                && !needles.iter().any(|n| n == rest)
-            {
-                needles.push(rest.to_owned());
+        if !is_own_worktree(wt, cwd) {
+            for base in &own_roots {
+                if let Some(rest) = wt_norm
+                    .strip_prefix(base.as_str())
+                    .and_then(|s| s.strip_prefix('/'))
+                    && !rest.is_empty()
+                    && !needles.iter().any(|n| n == rest)
+                {
+                    needles.push(rest.to_owned());
+                }
             }
         }
         if let Some(nested_rel) = nested_worktree_tail(&wt_norm)
@@ -472,8 +538,16 @@ fn find_linked_worktree_in_text(
         }
 
         for needle in &needles {
-            for offset in find_path_needle_offsets(text, needle) {
-                candidates.push((offset, wt_len, idx));
+            for (start, end) in find_path_needle_spans(text, needle) {
+                if !wt_is_linked && continues_into_nested_worktrees(&text[end..]) {
+                    continue;
+                }
+                raw_matches.push(MentionMatch {
+                    start,
+                    end,
+                    wt_len,
+                    wt_idx: idx,
+                });
             }
         }
     }
@@ -482,6 +556,7 @@ fn find_linked_worktree_in_text(
     // against `cwd` and `own` roots so relative paths with `..` match non-nested linked worktrees.
     let mut prev_token = "";
     for (offset, raw_token) in iter_word_tokens(text) {
+        let token_end = offset + raw_token.len();
         let cleaned = clean_path_token(raw_token);
         let dir_hint = DIR_FLAG_TOKENS.contains(&prev_token);
         prev_token = raw_token;
@@ -497,30 +572,101 @@ fn find_linked_worktree_in_text(
             continue;
         }
 
-        let resolved_candidates: Vec<String> = if path_part.starts_with('/') {
-            vec![lexically_normalize_posix(path_part)]
-        } else if base_roots.is_empty() {
+        if path_part.starts_with('/') {
+            let resolved = lexically_normalize_posix(path_part);
+            if let Some((wt_idx, wt_len)) = longest_worktree_containing(&resolved, cwd, worktrees) {
+                if !is_linked_worktree_path(&worktrees[wt_idx].path)
+                    && nested_worktree_tail(&resolved).is_some()
+                {
+                    continue;
+                }
+                raw_matches.push(MentionMatch {
+                    start: offset,
+                    end: token_end,
+                    wt_len,
+                    wt_idx,
+                });
+            }
             continue;
-        } else {
-            base_roots
-                .iter()
-                .map(|base| lexically_normalize_posix(&format!("{base}/{path_part}")))
-                .collect()
-        };
+        }
 
-        for resolved in resolved_candidates {
-            if let Some((wt_idx, wt_len)) = longest_worktree_containing(&resolved, cwd, worktrees)
-                && !is_own_worktree(&worktrees[wt_idx], cwd)
-            {
-                candidates.push((offset, wt_len, wt_idx));
+        let has_parent_hop = path_part == ".."
+            || path_part.starts_with("../")
+            || path_part.contains("/../")
+            || path_part.ends_with("/..");
+        let has_wt_marker = path_part == ".worktrees"
+            || path_part.starts_with(".worktrees/")
+            || path_part == ".claude/worktrees"
+            || path_part.starts_with(".claude/worktrees/")
+            || nested_worktree_tail(path_part).is_some();
+
+        let bases = if has_wt_marker {
+            &repo_roots
+        } else {
+            &own_roots
+        };
+        if bases.is_empty() {
+            continue;
+        }
+
+        for base in bases {
+            let resolved = lexically_normalize_posix(&format!("{base}/{path_part}"));
+            if let Some((wt_idx, wt_len)) = longest_worktree_containing(&resolved, cwd, worktrees) {
+                if !is_linked_worktree_path(&worktrees[wt_idx].path)
+                    && nested_worktree_tail(&resolved).is_some()
+                {
+                    continue;
+                }
+                if wt_len > base.len() || has_parent_hop || has_wt_marker {
+                    raw_matches.push(MentionMatch {
+                        start: offset,
+                        end: token_end,
+                        wt_len,
+                        wt_idx,
+                    });
+                }
             }
         }
     }
 
-    candidates
+    if raw_matches.is_empty() {
+        return None;
+    }
+
+    // Order by start ascending, then longer span first, then longer worktree path first so
+    // enclosing or longer worktree matches at the same mention eliminate shorter prefix matches.
+    raw_matches.sort_by(|a, b| {
+        a.start
+            .cmp(&b.start)
+            .then_with(|| b.end.cmp(&a.end))
+            .then_with(|| b.wt_len.cmp(&a.wt_len))
+            .then_with(|| a.wt_idx.cmp(&b.wt_idx))
+    });
+
+    let mut active: Vec<MentionMatch> = Vec::new();
+    let mut resolved_mentions: Vec<MentionMatch> = Vec::new();
+
+    for m in raw_matches {
+        active.retain(|prev| prev.end >= m.start);
+        let shadowed = active.iter().any(|prev| {
+            let same_start_longer = prev.start == m.start && prev.wt_len > m.wt_len;
+            let encloses = prev.start <= m.start
+                && m.end <= prev.end
+                && (prev.wt_len > m.wt_len
+                    || (prev.wt_len == m.wt_len && (prev.end - prev.start) >= (m.end - m.start)));
+            same_start_longer || encloses
+        });
+        if !shadowed {
+            active.push(m);
+            resolved_mentions.push(m);
+        }
+    }
+
+    resolved_mentions
         .into_iter()
-        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
-        .map(|(_, _, idx)| worktrees[idx].path.clone())
+        .filter(|m| is_eligible_linked_worktree(&worktrees[m.wt_idx], cwd, worktrees))
+        .max_by(|a, b| a.start.cmp(&b.start).then_with(|| a.wt_len.cmp(&b.wt_len)))
+        .map(|m| worktrees[m.wt_idx].path.clone())
 }
 
 fn nested_worktree_tail(wt_norm: &str) -> Option<&str> {
@@ -533,17 +679,26 @@ fn nested_worktree_tail(wt_norm: &str) -> Option<&str> {
             }
         }
     }
+    for rel_marker in [".worktrees/", ".claude/worktrees/"] {
+        if let Some(after) = wt_norm.strip_prefix(rel_marker)
+            && !after.is_empty()
+        {
+            return Some(wt_norm);
+        }
+    }
     None
 }
 
-fn find_path_needle_offsets(text: &str, needle: &str) -> Vec<usize> {
+fn find_path_needle_spans(text: &str, needle: &str) -> Vec<(usize, usize)> {
     if needle.is_empty() {
         return Vec::new();
     }
 
-    let mut offsets = Vec::new();
+    let mut spans = Vec::new();
     let mut search_from = 0usize;
     let absolute_needle = needle.starts_with('/');
+    let allow_slash_prefix =
+        needle.starts_with(".worktrees/") || needle.starts_with(".claude/worktrees/");
 
     while let Some(rel_pos) = text[search_from..].find(needle) {
         let start = search_from + rel_pos;
@@ -556,8 +711,10 @@ fn find_path_needle_offsets(text: &str, needle: &str) -> Vec<usize> {
             let prev = before.chars().next_back().unwrap_or(' ');
             if absolute_needle {
                 before.ends_with("file://") || is_left_delimiter(prev)
-            } else {
+            } else if allow_slash_prefix {
                 prev == '/' || is_left_delimiter(prev)
+            } else {
+                is_left_delimiter(prev)
             }
         };
 
@@ -577,7 +734,7 @@ fn find_path_needle_offsets(text: &str, needle: &str) -> Vec<usize> {
         };
 
         if left_ok && right_ok {
-            offsets.push(start);
+            spans.push((start, end));
         }
 
         search_from = start + 1;
@@ -586,7 +743,7 @@ fn find_path_needle_offsets(text: &str, needle: &str) -> Vec<usize> {
         }
     }
 
-    offsets
+    spans
 }
 
 fn is_left_delimiter(ch: char) -> bool {

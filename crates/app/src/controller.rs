@@ -3,7 +3,7 @@
 use crate::{
     approvals::PendingQuestion,
     devices::{self, DeviceAction, DeviceKind, DeviceScreenFrame, DeviceSummary},
-    diff::{DiffScope, WorktreeDiff},
+    diff::{DiffFile, DiffScope, WorktreeDiff},
     events::{AppEvent, SharedSink},
     git_diff, identity,
     notices::{self, DecodedGroup},
@@ -69,6 +69,7 @@ use uuid::Uuid;
 pub type ControllerHandle = Arc<AppController>;
 
 const MACHINE_READ_LIMIT: Duration = Duration::from_secs(6);
+const DIFF_READ_LIMIT: Duration = Duration::from_secs(20);
 const ORDER_WAIT: Duration = Duration::from_secs(10);
 const MODEL_READ_LIMIT: Duration = Duration::from_secs(8);
 const MAX_TRANSCRIPT_ENTRIES: u32 = 200;
@@ -211,6 +212,31 @@ impl SnapshotGuard<'_> {
 
     fn bump_diff_revision(&mut self) {
         self.diff_dirty = true;
+    }
+
+    fn update_open_diff_file(&mut self, file_path: &str, loaded: Option<DiffFile>) -> bool {
+        let Some(ref mut diff_arc) = self.guard.open_diff else {
+            return false;
+        };
+        if !diff_arc.files.iter().any(|f| f.path == file_path) {
+            return false;
+        }
+        let diff = Arc::make_mut(diff_arc);
+        let Some(target) = diff.files.iter_mut().find(|f| f.path == file_path) else {
+            return false;
+        };
+        if let Some(loaded_file) = loaded {
+            target.lines = loaded_file.lines;
+            if target.additions == 0 && loaded_file.additions > 0 {
+                target.additions = loaded_file.additions;
+            }
+            if target.deletions == 0 && loaded_file.deletions > 0 {
+                target.deletions = loaded_file.deletions;
+            }
+        }
+        target.left_out_reason = None;
+        self.diff_dirty = true;
+        true
     }
 
     fn set_open_session(&mut self, session: Option<SessionDetail>) {
@@ -1208,6 +1234,47 @@ impl AppController {
             .refresh_diff_for(cwd, machine_id, session_id, scope);
     }
 
+    /// Loads the unified diff lines on demand for a single omitted/collapsed `file_path` in the
+    /// active session's active worktree, updating that file inside `open_diff`, bumping
+    /// `diff_revision`, and emitting [`AppEvent::DiffUpdated`].
+    pub fn load_diff_file(&self, file_path: String) {
+        let target_path = file_path.trim().to_owned();
+        if target_path.is_empty() {
+            return;
+        }
+
+        let (machine_id, session_id, active_root, scope, expected_seq) = {
+            let snap = self.inner.read_snapshot();
+            let Some(open) = snap.open_session.as_ref() else {
+                return;
+            };
+            let Some(root) = open
+                .active_worktree
+                .clone()
+                .or_else(|| open.row.cwd.clone())
+                .filter(|p| !p.as_os_str().is_empty())
+            else {
+                return;
+            };
+            (
+                open.row.machine_id.clone(),
+                open.row.id.clone(),
+                root,
+                snap.diff_scope,
+                self.inner.diff_seq.load(Ordering::Acquire),
+            )
+        };
+
+        self.inner.load_diff_file_for(
+            machine_id,
+            session_id,
+            active_root,
+            scope,
+            target_path,
+            expected_seq,
+        );
+    }
+
     /// Selects a specific worktree `Some(path)` for the open session, or `None` to automatically
     /// follow the agent's active worktree again, immediately refreshing diff and files.
     pub fn select_worktree(&self, path: Option<PathBuf>) {
@@ -1789,6 +1856,45 @@ impl Inner {
         session_id: String,
         scope: DiffScope,
     ) {
+        // Always anchor worktree enumeration and `resolve_active_worktree` on the open session's
+        // canonical `row.cwd` when `cwd` belongs to that session's repo/worktrees, so callers
+        // passing `active_worktree` never invert `wt.own` on linked worktrees.
+        let cwd = {
+            let snap = self.read_snapshot();
+            snap.open_session
+                .as_ref()
+                .filter(|open| {
+                    if !session_id.is_empty() {
+                        open.row.id == session_id
+                            && (machine_id.is_empty() || open.row.machine_id == machine_id)
+                    } else {
+                        machine_id.is_empty() || open.row.machine_id == machine_id
+                    }
+                })
+                .and_then(|open| {
+                    let row_cwd = open
+                        .row
+                        .cwd
+                        .as_ref()
+                        .filter(|p| !p.as_os_str().is_empty())?;
+                    let belongs_to_open = worktree::paths_match(&cwd, row_cwd)
+                        || open
+                            .active_worktree
+                            .as_deref()
+                            .is_some_and(|active| worktree::paths_match(&cwd, active))
+                        || open
+                            .worktrees
+                            .iter()
+                            .any(|wt| worktree::paths_match(&cwd, &wt.path))
+                        || worktree::path_is_within_norm(
+                            &worktree::normalize_path_str(&cwd.to_string_lossy()),
+                            &worktree::normalize_path_str(&row_cwd.to_string_lossy()),
+                        );
+                    belongs_to_open.then(|| row_cwd.clone())
+                })
+                .unwrap_or(cwd)
+        };
+
         if self.offline_preview && !has_git_marker(&cwd) {
             return;
         }
@@ -1966,7 +2072,7 @@ impl Inner {
                     lockfiles: false,
                     context: 3,
                 };
-                match timeout(MACHINE_READ_LIMIT, sessions::diff(client, ask)).await {
+                match timeout(DIFF_READ_LIMIT, sessions::diff(client, ask)).await {
                     Ok(Ok(NodeWork::Done(work_diff))) => {
                         let branch = match active_wt_branch.clone().or(known_branch) {
                             Some(branch) => Some(branch),
@@ -2105,6 +2211,124 @@ impl Inner {
                         });
                         inner.sink.emit(AppEvent::Error(format!("{err}")));
                     }
+                }
+            }
+        });
+        self.track_task(handle.abort_handle());
+    }
+
+    fn load_diff_file_for(
+        self: &Arc<Self>,
+        machine_id: String,
+        session_id: String,
+        active_root: PathBuf,
+        scope: DiffScope,
+        file_path: String,
+        expected_seq: u64,
+    ) {
+        if self.offline_preview && !has_git_marker(&active_root) {
+            return;
+        }
+
+        let inner = Arc::clone(self);
+        let handle = self.runtime.spawn(async move {
+            let mut remote_result: Option<Result<Option<DiffFile>>> = None;
+
+            if let Some(core) = inner.live_core()
+                && let Ok(machine) = parse_target_machine(&machine_id, core.me)
+                && let Ok(client) = core.machines.client(machine).await
+            {
+                let ask = DiffAsk {
+                    root: active_root.to_string_lossy().into_owned(),
+                    base: match scope {
+                        DiffScope::Branch => String::new(),
+                        DiffScope::Uncommitted => "@".to_owned(),
+                    },
+                    head: String::new(),
+                    only: vec![file_path.clone()],
+                    lockfiles: true,
+                    context: 3,
+                };
+                match timeout(DIFF_READ_LIMIT, sessions::diff(&client, ask)).await {
+                    Ok(Ok(NodeWork::Done(work_diff))) => {
+                        let mut files = git_diff::from_proto_work_diff(work_diff, None).files;
+                        let matched = files
+                            .iter()
+                            .position(|f| f.path == file_path)
+                            .map(|idx| files.swap_remove(idx))
+                            .or_else(|| files.into_iter().next());
+                        remote_result = Some(Ok(matched));
+                    }
+                    Ok(Ok(NodeWork::Refused(reason))) => {
+                        remote_result = Some(Err(anyhow!(
+                            "diff refused for {} in {}: {reason}",
+                            file_path,
+                            active_root.display()
+                        )));
+                    }
+                    Ok(Err(err)) => {
+                        remote_result = Some(Err(anyhow!("{err:#}")));
+                    }
+                    Err(_) => {
+                        remote_result = Some(Err(anyhow!(
+                            "timed out loading diff for {} in {}",
+                            file_path,
+                            active_root.display()
+                        )));
+                    }
+                }
+            }
+
+            let outcome = match remote_result {
+                Some(Ok(loaded)) => Ok(loaded),
+                Some(Err(_)) | None if active_root.exists() => {
+                    git_diff::load_worktree_file_diff(&active_root, scope, &file_path).await
+                }
+                Some(Err(err)) => Err(err),
+                None => Err(anyhow!(
+                    "working directory is not available locally: {}",
+                    active_root.display()
+                )),
+            };
+
+            if inner.diff_seq.load(Ordering::Acquire) != expected_seq {
+                return;
+            }
+
+            match outcome {
+                Ok(loaded) => {
+                    let applied = {
+                        let mut snap = inner.write_snapshot();
+                        let still_same_session = snap.open_session.as_ref().is_some_and(|open| {
+                            if !session_id.is_empty() {
+                                open.row.id == session_id
+                                    && (machine_id.is_empty() || open.row.machine_id == machine_id)
+                            } else {
+                                machine_id.is_empty() || open.row.machine_id == machine_id
+                            }
+                        });
+                        if inner.diff_seq.load(Ordering::Acquire) != expected_seq
+                            || !still_same_session
+                        {
+                            false
+                        } else {
+                            snap.update_open_diff_file(&file_path, loaded)
+                        }
+                    };
+                    if applied {
+                        inner.sink.emit(AppEvent::DiffUpdated {
+                            machine_id,
+                            session_id,
+                        });
+                    }
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        "single-file diff failed for {} in {}: {err:#}",
+                        file_path,
+                        active_root.display()
+                    );
+                    inner.sink.emit(AppEvent::Error(format!("{err}")));
                 }
             }
         });

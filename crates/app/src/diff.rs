@@ -31,6 +31,8 @@ pub struct DiffFile {
     pub additions: usize,
     pub deletions: usize,
     pub lines: Vec<DiffLine>,
+    #[serde(default)]
+    pub left_out_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -66,6 +68,7 @@ pub fn parse_unified_diff(raw: &str, branch: Option<String>) -> WorktreeDiff {
                 additions: 0,
                 deletions: 0,
                 lines: Vec::new(),
+                left_out_reason: None,
             });
             continue;
         }

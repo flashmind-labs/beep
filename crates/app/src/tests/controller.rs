@@ -1445,3 +1445,453 @@ async fn arc_getters_share_identity_and_revisions_bump_with_diff_loading_transit
     assert_eq!(diff_b.files.len(), 1);
     assert_eq!(diff_b.files[0].path, "b.rs");
 }
+
+#[test]
+fn resolve_active_worktree_stays_on_linked_cwd_despite_parent_repo_mentions() {
+    use crate::state::{ToolStep, WorktreeSummary};
+    use crate::worktree::resolve_active_worktree;
+
+    let cwd = Path::new("/srv/repo/.worktrees/feat");
+    let worktrees = vec![
+        WorktreeSummary {
+            path: PathBuf::from("/srv/repo"),
+            branch: Some("main".to_owned()),
+            head: "1111111".to_owned(),
+            own: false,
+            created: false,
+        },
+        WorktreeSummary {
+            path: PathBuf::from("/srv/repo/.worktrees/feat"),
+            branch: Some("feat".to_owned()),
+            head: "2222222".to_owned(),
+            own: true,
+            created: false,
+        },
+    ];
+
+    // Case 1: Both paths in the same message, with parent `/srv/repo/docs/preview.jpg` last.
+    let same_entry = vec![ChatEntry {
+        id: "e-same".to_owned(),
+        kind: ChatEntryKind::Assistant {
+            agent: "claude".to_owned(),
+            model: None,
+            tools: vec![ToolStep {
+                id: "t1".to_owned(),
+                label: "Edit /srv/repo/.worktrees/feat/apps/gpui/src/main.rs".to_owned(),
+                detail: Some("Compared against /srv/repo/docs/preview.jpg".to_owned()),
+                running: false,
+                failed: false,
+            }],
+        },
+        markdown: "Updated `/srv/repo/.worktrees/feat/apps/gpui/src/main.rs` and checked `/srv/repo/docs/preview.jpg`.".to_owned(),
+        timestamp_label: None,
+    }];
+    assert_eq!(
+        resolve_active_worktree(cwd, None, &worktrees, &same_entry, None),
+        PathBuf::from("/srv/repo/.worktrees/feat")
+    );
+
+    // Case 2: Separate entries where the latest entry only mentions `/srv/repo/docs/preview.jpg`.
+    let separate_entries = vec![
+        ChatEntry {
+            id: "e1".to_owned(),
+            kind: ChatEntryKind::User,
+            markdown: "Edit `/srv/repo/.worktrees/feat/apps/gpui/src/main.rs`.".to_owned(),
+            timestamp_label: None,
+        },
+        ChatEntry {
+            id: "e2".to_owned(),
+            kind: ChatEntryKind::User,
+            markdown: "Inspect `/srv/repo/docs/preview.jpg`.".to_owned(),
+            timestamp_label: None,
+        },
+    ];
+    assert_eq!(
+        resolve_active_worktree(cwd, Some("main"), &worktrees, &separate_entries, None),
+        PathBuf::from("/srv/repo/.worktrees/feat")
+    );
+
+    // Case 3: Only a stray parent repo mention and a stale `"main"` branch, no worktree mention.
+    let only_parent = vec![ChatEntry {
+        id: "e-parent".to_owned(),
+        kind: ChatEntryKind::User,
+        markdown: "Read `/srv/repo/docs/preview.jpg`.".to_owned(),
+        timestamp_label: None,
+    }];
+    assert_eq!(
+        resolve_active_worktree(cwd, Some("main"), &worktrees, &only_parent, None),
+        PathBuf::from("/srv/repo/.worktrees/feat")
+    );
+
+    // Case 4: Explicit user `manual_pick` of `/srv/repo` is still honored.
+    assert_eq!(
+        resolve_active_worktree(
+            cwd,
+            None,
+            &worktrees,
+            &same_entry,
+            Some(Path::new("/srv/repo")),
+        ),
+        PathBuf::from("/srv/repo")
+    );
+
+    // Case 5: With a second sibling worktree, returning to `own` linked worktree resolves back to `feat`.
+    let mut with_sibling = worktrees;
+    with_sibling.push(WorktreeSummary {
+        path: PathBuf::from("/srv/repo/.worktrees/other"),
+        branch: Some("other".to_owned()),
+        head: "3333333".to_owned(),
+        own: false,
+        created: false,
+    });
+    let switched_back = vec![
+        ChatEntry {
+            id: "e-other".to_owned(),
+            kind: ChatEntryKind::User,
+            markdown: "Touched `/srv/repo/.worktrees/other/src/lib.rs`.".to_owned(),
+            timestamp_label: None,
+        },
+        ChatEntry {
+            id: "e-back".to_owned(),
+            kind: ChatEntryKind::User,
+            markdown: "Back to `/srv/repo/.worktrees/feat/apps/gpui/src/main.rs`.".to_owned(),
+            timestamp_label: None,
+        },
+    ];
+    assert_eq!(
+        resolve_active_worktree(cwd, None, &with_sibling, &switched_back, None),
+        PathBuf::from("/srv/repo/.worktrees/feat")
+    );
+}
+
+#[test]
+fn from_proto_work_diff_preserves_left_out_reasons_and_binary_status() {
+    use beep_proto::{DiffFile as ProtoFile, DiffLeftOut, DiffStatus, WorkDiff};
+
+    let proto = WorkDiff {
+        root: "/srv/project/.worktrees/feat".to_owned(),
+        base: "main".to_owned(),
+        merge_base: "abc1234".to_owned(),
+        working_tree: true,
+        files: vec![
+            ProtoFile {
+                path: "Cargo.lock".to_owned(),
+                old_path: None,
+                status: DiffStatus::Modified {},
+                additions: 120,
+                deletions: 45,
+                hunks: Vec::new(),
+                left_out: Some(DiffLeftOut::Lockfile {}),
+            },
+            ProtoFile {
+                path: "src/generated.rs".to_owned(),
+                old_path: None,
+                status: DiffStatus::Added {},
+                additions: 4_500,
+                deletions: 0,
+                hunks: Vec::new(),
+                left_out: Some(DiffLeftOut::TooLarge {}),
+            },
+            ProtoFile {
+                path: "src/extra.rs".to_owned(),
+                old_path: None,
+                status: DiffStatus::Modified {},
+                additions: 18,
+                deletions: 4,
+                hunks: Vec::new(),
+                left_out: Some(DiffLeftOut::OverTotal {}),
+            },
+            ProtoFile {
+                path: "assets/icon.png".to_owned(),
+                old_path: None,
+                status: DiffStatus::Binary {},
+                additions: 0,
+                deletions: 0,
+                hunks: Vec::new(),
+                left_out: None,
+            },
+            ProtoFile {
+                path: "src/empty_mode.rs".to_owned(),
+                old_path: None,
+                status: DiffStatus::Modified {},
+                additions: 0,
+                deletions: 0,
+                hunks: Vec::new(),
+                left_out: None,
+            },
+        ],
+        additions: 4_638,
+        deletions: 49,
+        more: 0,
+    };
+
+    let converted = git_diff::from_proto_work_diff(proto, Some("feat".to_owned()));
+    assert_eq!(converted.files.len(), 5);
+    assert_eq!(
+        converted.files[0].left_out_reason.as_deref(),
+        Some("Lockfile hidden, click to load")
+    );
+    assert_eq!(
+        converted.files[1].left_out_reason.as_deref(),
+        Some("Large file hidden, click to load")
+    );
+    assert_eq!(
+        converted.files[2].left_out_reason.as_deref(),
+        Some("Collapsed in large diff, click to load")
+    );
+    assert_eq!(
+        converted.files[3].left_out_reason.as_deref(),
+        Some("Binary file")
+    );
+    assert_eq!(converted.files[4].left_out_reason, None);
+}
+
+#[tokio::test]
+async fn repeated_refresh_with_active_worktree_cwd_stays_stable_and_load_diff_file_hydrates_omitted_lines()
+ {
+    let dir = TempDir::new().expect("temp dir");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("apps/gpui/src")).expect("create repo dirs");
+    std::fs::create_dir_all(repo.join("docs")).expect("create docs dir");
+
+    let git_in = |cwd: &Path, args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .expect("spawn git");
+        assert!(status.success(), "git {args:?} failed in {}", cwd.display());
+    };
+
+    git_in(&repo, &["init", "-b", "main"]);
+    std::fs::write(
+        repo.join("apps/gpui/src/main.rs"),
+        "fn main() {\n    let v = 1;\n}\n",
+    )
+    .expect("write initial main.rs");
+    std::fs::write(repo.join("Cargo.lock"), "version = 3\n").expect("write initial lockfile");
+    git_in(&repo, &["add", "apps/gpui/src/main.rs", "Cargo.lock"]);
+    git_in(&repo, &["commit", "-m", "initial on main"]);
+
+    // Untracked doc preview in parent repo root (e.g. gitignored/untracked `docs/preview.jpg`).
+    std::fs::write(repo.join("docs/preview.jpg"), b"fake-jpeg").expect("write preview");
+
+    let linked_wt = repo.join(".worktrees").join("feat");
+    git_in(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat",
+            linked_wt.to_str().expect("utf8 path"),
+        ],
+    );
+
+    std::fs::write(
+        linked_wt.join("apps/gpui/src/main.rs"),
+        "fn main() {\n    let v = 2;\n}\n",
+    )
+    .expect("edit main.rs in worktree");
+    std::fs::write(
+        linked_wt.join("Cargo.lock"),
+        "version = 4\n[[package]]\nname = \"demo\"\n",
+    )
+    .expect("edit lockfile in worktree");
+    git_in(&linked_wt, &["add", "apps/gpui/src/main.rs", "Cargo.lock"]);
+    git_in(&linked_wt, &["commit", "-m", "feature changes"]);
+
+    std::fs::write(
+        linked_wt.join("apps/gpui/src/extra.rs"),
+        "pub fn extra() -> bool {\n    true\n}\n",
+    )
+    .expect("write untracked extra.rs in worktree");
+
+    let app_dir = TempDir::new().expect("app dir");
+    let paths = AppPaths::new(app_dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview starts");
+
+    {
+        let mut snap = ctrl.inner.write_snapshot();
+        let mut row = placeholder_row("build-box", "s-stable");
+        row.cwd = Some(repo.clone());
+        row.branch = Some("main".to_owned());
+        let entries = vec![ChatEntry {
+            id: "e1".to_owned(),
+            kind: ChatEntryKind::User,
+            markdown: format!(
+                "Edited `{}` and checked `{}`.",
+                linked_wt.join("apps/gpui/src/main.rs").display(),
+                repo.join("docs/preview.jpg").display()
+            ),
+            timestamp_label: None,
+        }];
+        snap.mutate_sessions(|sessions| {
+            sessions.insert(0, row.clone());
+            true
+        });
+        snap.set_open_session(Some(SessionDetail {
+            row,
+            entries,
+            todos: Vec::new(),
+            load: TranscriptLoad::Loaded,
+            can_reply: true,
+            pending_question: None,
+            worktrees: Vec::new(),
+            active_worktree: Some(repo.clone()),
+            manual_worktree: false,
+        }));
+        snap.set_open_diff(None);
+    }
+
+    // 1. Initial refresh passing `row.cwd` (`repo`) resolves `linked_wt` and loads 3 files.
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    ctrl.refresh_session_diff(
+        "build-box".to_owned(),
+        "s-stable".to_owned(),
+        repo.clone(),
+        DiffScope::Branch,
+    );
+    timeout(
+        Duration::from_secs(5),
+        sink.wait_for(|e| {
+            matches!(e, AppEvent::DiffUpdated { session_id, .. } if session_id == "s-stable")
+                && !ctrl.is_diff_loading()
+        }),
+    )
+    .await
+    .expect("first DiffUpdated delivered");
+
+    let open_after_first = ctrl.open_session().expect("open session");
+    assert!(worktree::paths_match(
+        open_after_first
+            .active_worktree
+            .as_deref()
+            .expect("active worktree"),
+        &linked_wt
+    ));
+    assert_eq!(ctrl.open_diff().expect("first diff").files.len(), 3);
+
+    // 2. Repeated refresh passing `active_worktree` (`linked_wt`) as `cwd` (simulating clicking the
+    // Changes tab) must canonicalize back to `row.cwd`, keep `linked_wt` active, and keep all 3 files.
+    for _ in 0..2 {
+        sink.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        ctrl.refresh_session_diff(
+            "build-box".to_owned(),
+            "s-stable".to_owned(),
+            linked_wt.clone(),
+            DiffScope::Branch,
+        );
+        timeout(
+            Duration::from_secs(5),
+            sink.wait_for(|e| {
+                matches!(e, AppEvent::DiffUpdated { session_id, .. } if session_id == "s-stable")
+                    && !ctrl.is_diff_loading()
+            }),
+        )
+        .await
+        .expect("repeated DiffUpdated delivered");
+
+        let open_now = ctrl.open_session().expect("open session");
+        assert!(worktree::paths_match(
+            open_now
+                .active_worktree
+                .as_deref()
+                .expect("active worktree preserved"),
+            &linked_wt
+        ));
+        assert!(
+            open_now
+                .worktrees
+                .iter()
+                .any(|wt| worktree::paths_match(&wt.path, &repo) && wt.own)
+        );
+        let diff_now = ctrl.open_diff().expect("diff preserved");
+        assert_eq!(diff_now.files.len(), 3);
+    }
+
+    // 3. Simulate omitted files (`Lockfile` and `OverTotal`) in `open_diff` and verify `load_diff_file`
+    // hydrates their unified diff lines on demand, clears `left_out_reason`, and bumps `diff_revision`.
+    {
+        let mut snap = ctrl.inner.write_snapshot();
+        let mut capped = snap.open_diff.as_deref().cloned().expect("current diff");
+        for f in &mut capped.files {
+            if f.path == "Cargo.lock" {
+                f.lines.clear();
+                f.left_out_reason = Some("Lockfile hidden, click to load".to_owned());
+            } else if f.path == "apps/gpui/src/extra.rs" {
+                f.lines.clear();
+                f.left_out_reason = Some("Collapsed in large diff, click to load".to_owned());
+            }
+        }
+        snap.set_open_diff(Some(capped));
+    }
+
+    let rev_before_load = ctrl.diff_revision();
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    ctrl.load_diff_file("Cargo.lock".to_owned());
+    timeout(
+        Duration::from_secs(5),
+        sink.wait_for(
+            |e| matches!(e, AppEvent::DiffUpdated { session_id, .. } if session_id == "s-stable"),
+        ),
+    )
+    .await
+    .expect("DiffUpdated after load_diff_file Cargo.lock");
+
+    assert!(ctrl.diff_revision() > rev_before_load);
+    let after_lock = ctrl.open_diff().expect("open_diff after lockfile load");
+    let lock_file = after_lock
+        .files
+        .iter()
+        .find(|f| f.path == "Cargo.lock")
+        .expect("Cargo.lock present");
+    assert_eq!(lock_file.left_out_reason, None);
+    assert!(!lock_file.lines.is_empty());
+
+    let rev_before_untracked = ctrl.diff_revision();
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    ctrl.load_diff_file("apps/gpui/src/extra.rs".to_owned());
+    timeout(
+        Duration::from_secs(5),
+        sink.wait_for(
+            |e| matches!(e, AppEvent::DiffUpdated { session_id, .. } if session_id == "s-stable"),
+        ),
+    )
+    .await
+    .expect("DiffUpdated after load_diff_file untracked file");
+
+    assert!(ctrl.diff_revision() > rev_before_untracked);
+    let after_extra = ctrl.open_diff().expect("open_diff after untracked load");
+    let extra_file = after_extra
+        .files
+        .iter()
+        .find(|f| f.path == "apps/gpui/src/extra.rs")
+        .expect("extra.rs present");
+    assert_eq!(extra_file.left_out_reason, None);
+    assert_eq!(extra_file.lines.len(), 4);
+}
