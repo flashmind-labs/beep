@@ -108,7 +108,8 @@ impl SessionSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartAgent {
     pub machine: String,
-    pub harness: String,
+    #[serde(default)]
+    pub harness: Option<String>,
     pub prompt: String,
     #[serde(default)]
     pub project: Option<String>,
@@ -120,6 +121,132 @@ pub struct StartAgent {
     pub model: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
+    pub persona: Option<String>,
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub wait: bool,
+}
+
+/// New repository parameters for [`CreateProjectArgs`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewRepoArgs {
+    pub host: String,
+    pub owner: String,
+    #[serde(default)]
+    pub private: Option<bool>,
+}
+
+/// Parameters for [`crate::Companion::projects_create`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateProjectArgs {
+    pub name: String,
+    #[serde(default)]
+    pub machines: Vec<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub repository: Option<NewRepoArgs>,
+}
+
+/// Parameters for [`crate::Companion::projects_clone`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloneProjectArgs {
+    pub url: String,
+    #[serde(default)]
+    pub machines: Vec<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+/// Parameters for starting or polling a read-only diff review on a machine.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReviewArgs {
+    pub machine: String,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub base: Option<String>,
+    #[serde(default)]
+    pub focus: Option<String>,
+    #[serde(default)]
+    pub harness: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// Structured status and findings returned by [`crate::Companion::review`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewView {
+    pub id: SessionId,
+    #[serde(default)]
+    pub machine: String,
+    pub state: String,
+    #[serde(default)]
+    pub review: Option<beep_proto::node::agent::SubmittedReview>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Parameters for [`crate::Companion::beep_logs`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LogsQuery {
+    #[serde(default)]
+    pub machine: Option<String>,
+    #[serde(default)]
+    pub minutes: Option<u32>,
+    #[serde(default)]
+    pub lines: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<u32>,
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub regex: Option<bool>,
+    #[serde(default)]
+    pub start: Option<String>,
+    #[serde(default)]
+    pub end: Option<String>,
+}
+
+/// Parameters for [`crate::Companion::beep_metrics`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MetricsQueryArgs {
+    #[serde(default)]
+    pub machine: Option<String>,
+    #[serde(default)]
+    pub period: Option<String>,
+    #[serde(default)]
+    pub start: Option<String>,
+    #[serde(default)]
+    pub end: Option<String>,
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub regex: Option<bool>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub offset: Option<u32>,
+}
+
+/// Devices listed on one machine by [`crate::Companion::list_devices`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineDevices {
+    pub machine_id: EndpointId,
+    pub machine_name: String,
+    pub devices: Vec<Device>,
 }
 
 /// Structured status of an agent session returned by `start_agent` / `agent_status`.
@@ -187,6 +314,11 @@ pub enum DeviceAction {
     Shutdown {
         id: DeviceId,
     },
+    Show {
+        id: DeviceId,
+        #[serde(default)]
+        session: Option<String>,
+    },
     Screenshot {
         id: DeviceId,
         #[serde(default)]
@@ -197,12 +329,30 @@ pub enum DeviceAction {
         x: f32,
         y: f32,
     },
+    TapAt {
+        id: DeviceId,
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        pixels: bool,
+    },
     Swipe {
         id: DeviceId,
         x1: f32,
         y1: f32,
         x2: f32,
         y2: f32,
+    },
+    SwipeAt {
+        id: DeviceId,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+        #[serde(default)]
+        pixels: bool,
     },
     Type {
         id: DeviceId,
@@ -576,4 +726,22 @@ fn project_folder(mesh: &Mesh, project: &str, machine: &EndpointId) -> Option<St
                 .map(|place| place.folder)
                 .filter(|folder| !folder.trim().is_empty())
         })
+}
+
+pub(crate) fn slug_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut prev_dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
 }

@@ -493,7 +493,6 @@ async fn a_companion_is_refused_controller_admin_and_team_tools() {
     };
 
     for tool in [
-        Tool::BeepSettings,
         Tool::ImportKeys,
         Tool::ImportPiSettings,
         Tool::Projects,
@@ -524,6 +523,46 @@ async fn a_companion_is_refused_controller_admin_and_team_tools() {
             "tool {tool:?} was not refused: failed={failed}, text={text}"
         );
     }
+
+    // `join_team` smuggled inside `Tool::Projects` is refused for companions, while
+    // safe project actions (`hosts`, `create`, `clone`, `found`, `import`) reach `project_tools`.
+    let join_smuggle = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::Projects,
+        args: r#"{"action":"join_team","ticket":"beepteam1x"}"#.to_owned(),
+        approved: Default::default(),
+    };
+    let Reply::Done { text, failed } = answer(join_smuggle, comp_caller.clone()).await else {
+        panic!("expected Reply::Done for join_team smuggle");
+    };
+    assert!(
+        failed && text.contains("mesh-admin or team rights"),
+        "{text}"
+    );
+
+    let allowed_projects = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::Projects,
+        args: r#"{"action":"hosts"}"#.to_owned(),
+        approved: Default::default(),
+    };
+    let Reply::Done { text, failed } = answer(allowed_projects, comp_caller.clone()).await else {
+        panic!("expected Reply::Done for allowed project action");
+    };
+    assert!(failed && text.contains("only the Beep desktop"), "{text}");
+
+    // `Tool::BeepSettings` requires explicit approval even from a companion.
+    let unapproved_settings = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::BeepSettings,
+        args: r#"{"key":"flsh.zdr","value":true}"#.to_owned(),
+        approved: Default::default(),
+    };
+    let Reply::Done { text, failed } = answer(unapproved_settings, comp_caller.clone()).await
+    else {
+        panic!("expected Reply::Done for unapproved settings");
+    };
+    assert!(failed && text.contains("after the user approves"), "{text}");
 
     // With commands_off set, companion is refused compute/file/session tools too.
     let lending_off = Caller {

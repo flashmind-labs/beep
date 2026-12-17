@@ -1192,6 +1192,7 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
             title: None,
             worktree: None,
             standalone: true,
+            persona: None,
         })
         .unwrap(),
         approved: Default::default(),
@@ -1309,6 +1310,7 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
             title: None,
             worktree: None,
             standalone: false,
+            persona: None,
         })
         .unwrap(),
         approved: Default::default(),
@@ -1342,6 +1344,7 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
             title: None,
             worktree: None,
             standalone: true,
+            persona: None,
         })
         .unwrap(),
         approved: Default::default(),
@@ -1420,6 +1423,105 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
     .await
     .expect("turn 2 finishes")
     .expect("live open");
+
+    // Companion attaches a device via `AgentStatus` (`device_show`) and inspects it.
+    let show_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::AgentStatus,
+        args: json!({
+            "id": link_id,
+            "device": {
+                "machine": comp_id,
+                "device": "emulator-5554"
+            }
+        })
+        .to_string(),
+        approved: Default::default(),
+    };
+    let Reply::Done { text, failed } = serve_peer(&node.agents, comp_id, &show_req)
+        .await
+        .expect("companion attaches device")
+    else {
+        panic!("expected Reply::Done");
+    };
+    assert!(!failed, "{text}");
+    assert_eq!(
+        session.info().device.as_ref().map(|d| d.device.0.as_str()),
+        Some("emulator-5554")
+    );
+
+    // Companion runs `Tool::Review` on the session and reads its standing by review id.
+    let review_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::Review,
+        args: json!({ "session": link_id, "focus": "edge cases" }).to_string(),
+        approved: Default::default(),
+    };
+    let Reply::Done { text: rev_text, .. } =
+        crate::tools::review::answer_peer(&node.agents, comp_id, None, &review_req).await
+    else {
+        panic!("expected Reply::Done");
+    };
+    let rev_json: Value = serde_json::from_str(&rev_text).expect("review json");
+    let rev_id = rev_json["id"].as_str().expect("review id").to_owned();
+    let rev_status_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::AgentStatus,
+        args: json!({ "id": rev_id }).to_string(),
+        approved: Default::default(),
+    };
+    let Reply::Done {
+        text: rev_standing, ..
+    } = serve_peer(&node.agents, comp_id, &rev_status_req)
+        .await
+        .expect("companion reads review standing")
+    else {
+        panic!("expected Reply::Done");
+    };
+    let standing_json: Value = serde_json::from_str(&rev_standing).expect("standing json");
+    assert_eq!(standing_json["id"], rev_id);
+
+    // Companion starts a standalone session with empty `harness` and node picks `auto_harness`.
+    let auto_start_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::StartAgent,
+        args: serde_json::to_string(&PeerStart {
+            harness: String::new(),
+            prompt: "auto harness check".into(),
+            cwd: Some(cwd.clone()),
+            model: None,
+            parent: ParentLink {
+                machine: Some(comp_id),
+                session: SessionId::from("companion"),
+                key: SessionId::from("companion"),
+                root_machine: Some(comp_id),
+                root: SessionId::from("companion"),
+                depth: 0,
+                others: 0,
+                agent: "companion".into(),
+                mode: None,
+                background: false,
+            },
+            account: None,
+            title: None,
+            worktree: None,
+            standalone: true,
+            persona: None,
+        })
+        .unwrap(),
+        approved: Default::default(),
+    };
+    let Reply::Done {
+        text: auto_text,
+        failed: auto_failed,
+    } = serve_peer(&node.agents, comp_id, &auto_start_req)
+        .await
+        .expect("companion auto harness start")
+    else {
+        panic!("expected Reply::Done");
+    };
+    assert!(!auto_failed, "{auto_text}");
+    assert_eq!(view(&auto_text).harness, "kid");
 
     let stop_req = Request {
         session: SessionId::from("companion"),

@@ -62,6 +62,9 @@ pub(crate) struct PeerStart {
     /// from a paired companion (observer node).
     #[serde(default)]
     pub(crate) standalone: bool,
+    /// Custom agent persona name resolved on this target machine.
+    #[serde(default)]
+    pub(crate) persona: Option<String>,
 }
 
 /// Answers one agent tool for the session that called it.
@@ -343,6 +346,7 @@ impl Calls<'_> {
                 .and_then(CheckoutPlan::branch)
                 .map(str::to_owned),
             standalone: false,
+            persona: None,
         };
         let me = &self.reach.who.session;
         self.agents
@@ -686,26 +690,6 @@ fn same_link(parent: &ParentLink, who: &Who) -> Result<(), String> {
     Ok(())
 }
 
-fn find_companion_session(
-    agents: &Agents,
-    peer: EndpointId,
-    id: &SessionId,
-) -> Option<Arc<Session>> {
-    if let Some(session) = agents
-        .sessions
-        .get(id)
-        .filter(|session| agents.sessions.companion_owner(&session.id) == Some(peer))
-    {
-        return Some(session);
-    }
-
-    agents
-        .sessions
-        .peers(Some(0))
-        .into_iter()
-        .find(|session| session.id == *id || session.link_name() == *id)
-}
-
 async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Result<Reply, String> {
     let who = Who {
         machine: Some(peer),
@@ -728,15 +712,44 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
             {
                 return Err(format!("Invalid model id {model:?}."));
             }
+            let harness_arg = trimmed(Some(order.harness.as_str())).map(str::to_owned);
+            let persona = match trimmed(order.persona.as_deref()) {
+                None => None,
+                Some(name) => {
+                    let at = order
+                        .cwd
+                        .clone()
+                        .or_else(|| dirs::home_dir().map(|dir| dir.display().to_string()))
+                        .unwrap_or_else(|| ".".to_owned());
+                    let wanted = harness_arg
+                        .clone()
+                        .or_else(|| agents.catalog.auto_harness().map(|kind| kind.name))
+                        .unwrap_or_default();
+                    Some(find_persona(at, name.to_owned(), wanted).await?)
+                }
+            };
+            let harness = match (harness_arg, &persona) {
+                (Some(harness), _) => harness,
+                (None, Some(persona))
+                    if agents.catalog.named(persona.harness.as_ref()).is_some() =>
+                {
+                    persona.harness.as_ref().to_owned()
+                }
+                (None, _) => agents
+                    .catalog
+                    .auto_harness()
+                    .map(|kind| kind.name)
+                    .ok_or_else(|| "This machine has no coding agents available.".to_owned())?,
+            };
             let start = ChildStart {
-                harness: order.harness,
+                harness,
                 prompt: order.prompt,
                 cwd: order.cwd,
                 model: order.model.map(ModelId::new),
                 review: None,
                 account: order.account,
                 title: order.title,
-                persona: None,
+                persona,
                 checkout: worktree_plan(order.worktree.as_deref())?,
             };
             let child = if is_companion {
@@ -809,7 +822,9 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
             };
 
             if is_companion {
-                let session = find_companion_session(agents, peer, &call.id)
+                let session = agents
+                    .sessions
+                    .companion_session(peer, &call.id)
                     .ok_or_else(|| format!("There is no session {} here.", call.id))?;
                 let name = agents
                     .links
@@ -828,12 +843,32 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
         }
         Tool::AgentStatus | Tool::StopAgent => {
             let call: PeerCall = parse(&request.args)?;
+            if request.tool == Tool::AgentStatus
+                && call.device.is_none()
+                && let Some(run) = agents.reviews.review_for_peer(peer, &call.id)
+            {
+                return Ok(super::review::standing(run));
+            }
+
             let child = if is_companion {
-                find_companion_session(agents, peer, &call.id)
+                agents
+                    .sessions
+                    .companion_session(peer, &call.id)
                     .ok_or_else(|| format!("There is no session {} here.", call.id))?
             } else {
                 agents.sessions.child_of(&who, &call.id)?
             };
+
+            if request.tool == Tool::AgentStatus
+                && is_companion
+                && let Some(device) = call.device
+            {
+                agents
+                    .sessions
+                    .set_device(&child.id, Some(device))
+                    .await
+                    .map_err(|e| format!("{e:#}"))?;
+            }
 
             Ok(match request.tool {
                 Tool::AgentStatus => child_view(&child),
