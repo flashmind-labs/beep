@@ -9,7 +9,7 @@ import { initConversationSwitcher } from "../../parts/session/conversation-switc
 import "../../ui/window-defaults.ts";
 import "../../ui/zoom.ts";
 import { initMobile } from "./mobile.tsx";
-import { toggleSide } from "../../parts/center/window-shell.tsx";
+import { toggleSide, toggleSideHidden } from "../../parts/center/window-shell.tsx";
 import { closeFocusedTab } from "../../parts/session/media.ts";
 import { isCloseKey, isZoomKey } from "../../stores/agentpane/media-state.ts";
 import { isNewKey } from "../../stores/terminals/newkey-state.ts";
@@ -217,6 +217,7 @@ function onWindowKey(e: KeyboardEvent) {
     case "shortcuts": return showShortcuts();
     // A project's window has its sessions for a sidebar: there is nothing to swap them for.
     case "sidebar": return windowAlone ? undefined : toggleSide();
+    case "hide-sidebar": return toggleSideHidden();
     case "new-agent":
       if (currentLocation()?.view === "terminals" && isNewKey(e) && allTerms.newLikeOpen()) return;
       return newAgentHere();

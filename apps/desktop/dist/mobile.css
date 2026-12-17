@@ -6,7 +6,7 @@
 
 body.mobile { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; --radius: 6px; --radius-sm: 4px; --lit: linear-gradient(90deg, transparent, var(--lit-edge) 30%, var(--lit-peak) 50%, var(--lit-edge) 70%, transparent) top / 100% 1px no-repeat }
 body.mobile .cwin { display: flex; flex-direction: column; height: 100vh; height: 100dvh; padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); overflow: clip }
-body.mobile #side, body.mobile .cc-grip, body.mobile .cc-top small:not(.us-pop small, .us-window) { display: none }
+body.mobile #side, body.mobile .cc-grip, body.mobile .cc-side-show, body.mobile .cc-top small:not(.us-pop small, .us-window) { display: none }
 body.mobile .cc-main { flex: 1; min-height: 0 }
 /* Nothing makes the window scroll sideways: the page a swipe back drags right, or a row
    wider than the screen, would let iOS pan the whole window and leave it shifted. */

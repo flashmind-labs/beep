@@ -235,3 +235,67 @@ test("a session's project rail keeps following the project and updates Actions f
   await page.locator("#side").getByRole("button", { name: "Home", exact: true }).click();
   await expect.poll(async () => (await follows()).map(call => call.command)).toEqual(["follow_project", "unfollow_project", "follow_project", "unfollow_project"]);
 });
+
+test("⇧⌘E hides the left panel completely on Home and in sessions, with a header button to restore it @windows", async ({ page }, info) => {
+  const modifier = info.project.name === "Windows" ? "Control" : "Meta";
+  const sessions = [{ machine_id: "build-box", machine_name: "build-box", id: "past-0", agent: "codex", title: "Past session 0", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100, external: false, question: null, assistant: false }];
+  await openDesktop(page, false, { project_sessions: sessions });
+  await page.evaluate(() => { document.documentElement.dataset.material = "vibrant"; });
+  const win = page.locator(".cwin"), side = page.locator("#side"), rail = page.locator("#rail"), grip = page.locator("#side-grip"), main = page.locator("#main");
+
+  // Home: hides the sidebar to 0px, clears traffic lights, and restores via the header icon button.
+  await expect(side).toBeVisible();
+  await expect(page.locator(".cc-side-show")).toHaveCount(0);
+  await page.keyboard.press(`${modifier}+Shift+E`);
+  await expect(win).toHaveClass(/side-hidden/);
+  await expect(side).toBeHidden();
+  await expect(grip).toBeHidden();
+  expect((await main.boundingBox())?.x ?? 99).toBeLessThanOrEqual(10);
+  expect(await page.evaluate(() => localStorage.getItem("beep.sideHidden"))).toBe("1");
+
+  const showHome = page.getByRole("button", { name: "Show sidebar" });
+  await expect(showHome).toBeVisible();
+  expect((await showHome.boundingBox())?.x ?? 0).toBeGreaterThanOrEqual(78);
+  await showHome.click();
+  await expect(win).not.toHaveClass(/side-hidden/);
+  await expect(side).toBeVisible();
+  await expect(page.locator(".cc-side-show")).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem("beep.sideHidden"))).toBe("0");
+
+  // Agent session: hides the project sessions rail and shows the restore icon beside the session title.
+  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
+  await page.locator(".pj-det .pv-row").filter({ hasText: "Past session 0" }).click();
+  await expect(rail).toBeVisible();
+
+  await page.keyboard.press(`${modifier}+Shift+E`);
+  await expect(rail).toBeHidden();
+  await expect(grip).toBeHidden();
+  const showRail = page.getByRole("button", { name: "Show the project's sessions" });
+  await expect(showRail).toBeVisible();
+  expect((await showRail.boundingBox())?.x ?? 0).toBeGreaterThanOrEqual(78);
+  const headBox = await page.locator(".ag-head").boundingBox();
+  const btnBox = await showRail.boundingBox();
+  expect((btnBox?.x ?? 0) + (btnBox?.width ?? 0)).toBeLessThanOrEqual((headBox?.x ?? 0) + 2);
+
+  await showRail.click();
+  await expect(rail).toBeVisible();
+  await expect(page.locator(".cc-side-show")).toHaveCount(0);
+});
+
+test("⇧⌘E hides and restores a detached project window's sessions rail @windows", async ({ page }, info) => {
+  const modifier = info.project.name === "Windows" ? "Control" : "Meta";
+  await page.setViewportSize({ width: 1400, height: 800 });
+  await openDesktop(page, false, { center_window_alone: { kind: "project", project: projectName } });
+  const rail = page.locator("#rail");
+  await expect(rail).toBeVisible();
+
+  await page.keyboard.press(`${modifier}+Shift+E`);
+  await expect(rail).toBeHidden();
+  const showAlone = page.getByRole("button", { name: "Show the project's sessions" });
+  await expect(showAlone).toBeVisible();
+  expect((await showAlone.boundingBox())?.x ?? 0).toBeGreaterThanOrEqual(78);
+
+  await showAlone.click();
+  await expect(rail).toBeVisible();
+  await expect(page.locator(".cc-side-show")).toHaveCount(0);
+});

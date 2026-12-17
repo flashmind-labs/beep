@@ -934,8 +934,8 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 /* A project window (project/projectwindow.ts): no sidebar, the traffic lights over the header, and the
    project's sections as tabs. The board's own back row gives way to the tabs. */
 /* With room, the project's sessions take the sidebar's column, under the traffic lights. */
-.pw .cwin:not(.rail-on) { grid-template-columns: minmax(0, 1fr) }
-.pw #side, .pw .cwin:not(.rail-on) > :is(#side-grip, .cc-rail), .pw .cc-rail .cc-side-toggle, .pw .cwin.rail-on #pw-back, .pw-back[hidden] { display: none }
+.pw .cwin:not(.rail-on), .cwin.side-hidden { grid-template-columns: minmax(0, 1fr) }
+.pw #side, .pw .cwin:not(.rail-on) > :is(#side-grip, .cc-rail), .cwin.side-hidden > :is(.cc-side, #side-grip, .cc-rail), .pw .cc-rail .cc-side-toggle, .pw .cwin.rail-on #pw-back, .pw-back[hidden], .cc-side-show.in-agent { display: none }
 .pw .cwin:not(.rail-on) .cc-top { padding-left: 84px }
 /* Keep whole plan readings in the header. The popover lists every account. */
 .pw .us-pill { max-width: 40cqw; flex-wrap: wrap; align-content: flex-start; row-gap: 0; overflow: hidden }
@@ -1066,6 +1066,7 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .cc-side-toggle svg { width: 16px; height: 16px }
 @media (hover: hover) and (pointer: fine) { .cc-side-toggle:hover { background: var(--elev); color: var(--fg) } }
 .cc-side-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.cc-top > .cc-side-show { margin-right: -4px }
 /* Folded, the sidebar is a bare rail of icons; on macOS the header clears the traffic lights instead. */
 .cwin.side-collapsed { grid-template-columns: 52px minmax(0, 1fr) }
 .side-collapsed .cc-side { padding-inline: 10px }

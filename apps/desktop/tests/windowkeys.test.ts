@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { windowCommand, type WindowKeyContext } from "../src/ui/windowkeys.ts";
+import { windowCommand, windowTakes, type WindowKeyContext } from "../src/ui/windowkeys.ts";
 
 const at: WindowKeyContext = { page: "home", project: null, alone: false };
 const key = (key: string, extra: Partial<KeyboardEvent> = {}) => ({ key, ctrlKey: false, metaKey: true, shiftKey: false, altKey: false, defaultPrevented: false, ...extra });
@@ -41,4 +41,13 @@ test("app modifier and permissive matching remain platform-specific", () => {
   assert.deepEqual(windowCommand(key("k", { metaKey: false, ctrlKey: true }), at, true), { kind: "palette" });
   assert.deepEqual(windowCommand(key("K", { altKey: true, shiftKey: true }), at, false), { kind: "palette" });
   assert.deepEqual(windowCommand(key("k", { defaultPrevented: true }), at, false), { kind: "palette" });
+});
+
+test("sidebar fold and full hide shortcuts resolve across platforms", () => {
+  assert.equal(windowTakes("e"), true);
+  assert.equal(windowTakes("E"), true);
+  assert.deepEqual(windowCommand(key("e"), at, false), { kind: "sidebar" });
+  assert.deepEqual(windowCommand(key("E", { shiftKey: true }), at, false), { kind: "hide-sidebar" });
+  assert.deepEqual(windowCommand(key("E", { metaKey: false, ctrlKey: true, shiftKey: true }), at, true), { kind: "hide-sidebar" });
+  assert.deepEqual(windowCommand(key("E", { shiftKey: true }), { ...at, alone: true }, false), { kind: "hide-sidebar" });
 });
