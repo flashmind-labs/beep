@@ -182,8 +182,9 @@ export function ComposeField({ draft, images, grow, removeLast, ref, className, 
     }
 
     // Collapsing the field to measure it makes the log above taller for a
-    // moment, which moves a log scrolled to its end.
-    const log = sessionBody(), top = log?.scrollTop ?? 0;
+    // moment, which moves a log scrolled to its end, and clamps the field's
+    // own scrollTop to 0 while height is auto.
+    const log = sessionBody(), top = log?.scrollTop ?? 0, fieldTop = node.scrollTop;
     node.style.height = "auto";
     node.style.minHeight = "0px";
     const height = Math.min(node.scrollHeight, cap);
@@ -192,6 +193,7 @@ export function ComposeField({ draft, images, grow, removeLast, ref, className, 
     if (!text && height > 0) emptyHeights.set(emptyKey, height);
     prev.height = height;
     prev.length = text.length;
+    if (fieldTop > 0) node.scrollTop = fieldTop;
     if (log && log.scrollTop !== top) log.scrollTop = top;
   }, []);
 
@@ -310,6 +312,48 @@ const DRAFT_SAVE_MS = 250;
 const COPIED = ["fontFamily", "fontSize", "fontWeight", "fontStyle", "fontStretch", "letterSpacing", "wordSpacing", "lineHeight", "textTransform", "textIndent", "tabSize",
   "paddingTop", "paddingRight", "paddingBottom", "paddingLeft"] as const;
 const COPIED_BOX = [...COPIED, "left", "top", "width", "height"] as const;
+
+let caretMirror: HTMLDivElement | null = null;
+
+/// Scrolls `field` so `caret` stays inside its visible height after a
+/// programmatic `value` write, which does not move `scrollTop` on its own.
+export function scrollCaretIntoView(field: HTMLTextAreaElement, caret = field.selectionEnd): void {
+  const maxTop = field.scrollHeight - field.clientHeight;
+  if (maxTop <= 0) return;
+
+  const text = field.value;
+  const at = Math.max(0, Math.min(caret, text.length));
+  if (at >= text.length) {
+    field.scrollTop = field.scrollHeight;
+    return;
+  }
+
+  const cs = getComputedStyle(field);
+  const mirror = (caretMirror ??= document.createElement("div"));
+  mirror.style.cssText = "position:fixed;top:0;left:-9999px;visibility:hidden;pointer-events:none;box-sizing:border-box;margin:0;border:0;overflow:hidden;white-space:pre-wrap";
+  mirror.style.width = `${field.clientWidth}px`;
+  mirror.style.overflowWrap = cs.overflowWrap;
+  mirror.style.wordBreak = cs.wordBreak;
+  for (const k of COPIED) mirror.style[k] = cs[k];
+
+  const marker = document.createElement("span");
+  marker.textContent = "\u2060";
+  mirror.replaceChildren(document.createTextNode(text.slice(0, at)), marker, document.createTextNode(text.slice(at)));
+  document.body.append(mirror);
+  const top = marker.offsetTop;
+  const lineHeight = parseFloat(cs.lineHeight) || marker.offsetHeight || (parseFloat(cs.fontSize) || 14) * 1.25;
+  const height = Math.max(marker.offsetHeight, lineHeight);
+  const padT = parseFloat(cs.paddingTop) || 0;
+  const padB = parseFloat(cs.paddingBottom) || 0;
+  mirror.remove();
+
+  const bottom = top + height;
+  if (top - padT < field.scrollTop) {
+    field.scrollTop = Math.max(0, top - padT);
+  } else if (bottom + padB > field.scrollTop + field.clientHeight) {
+    field.scrollTop = Math.min(maxTop, bottom + padB - field.clientHeight);
+  }
+}
 
 // ----- Pills -----
 

@@ -63,12 +63,14 @@ export function StartComposerView({ nodes, choices, externalChoices, ids, title,
   const grow = () => {
     const field = input.current;
     if (!field?.isConnected) return;
+    const top = field.scrollTop;
     field.style.height = "auto";
     field.style.minHeight = "0px";
     const height = field.scrollHeight;
     field.style.minHeight = "";
     field.style.height = `${Math.min(height, FIELD_MAX)}px`;
     field.style.overflowY = height > FIELD_MAX ? "auto" : "hidden";
+    if (top > 0) field.scrollTop = top;
   };
   nodes.grow = grow;
   // Stable refs: a callback made per render detaches and reattaches on each

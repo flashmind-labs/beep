@@ -303,3 +303,108 @@ test("shows when no microphone is available or the lid is closed, and recovers w
   await mic.click();
   await expect(status).toHaveText("No microphone available.");
 });
+
+test("long voice prompts scroll the session and start composers to keep dictated text in view", async ({ page }) => {
+  await openDesktop(page, false, { agent_hosts: hosts, dictation_settings_get: { enabled: true, model: null } });
+  await fakeDictation(page);
+
+  // 1. Start composer (#agprompt, capped at 200px) scrolls to the bottom during a long dictation.
+  await openStartForm(page);
+  const startInput = page.locator("#agprompt");
+  await expect(page.locator("#agpillb")).toBeEnabled();
+  await page.locator("#agbox").getByRole("button", { name: "Dictate prompt" }).click();
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, "say") === "function")).toBe(true);
+
+  const longSpeech = Array.from({ length: 28 }, (_, i) => `Sentence ${i + 1} explains how the memory capture agent queries the prior turn without resending the full transcript.`).join(" ");
+  await page.evaluate(text => {
+    const say = Reflect.get(window, "say");
+    if (typeof say === "function") {
+      say({ kind: "ready" });
+      say({ kind: "transcript", committed: text, partial: "trailing interim words here" });
+    }
+  }, longSpeech);
+
+  await expect.poll(() => startInput.evaluate((el: HTMLTextAreaElement) => {
+    const maxTop = el.scrollHeight - el.clientHeight;
+    return maxTop > 80 && Math.abs(maxTop - el.scrollTop) <= 2;
+  })).toBe(true);
+
+  // A shorter interim revision does not reset scrollTop back to zero.
+  await page.evaluate(text => {
+    const say = Reflect.get(window, "say");
+    if (typeof say === "function") say({ kind: "transcript", committed: text, partial: "short" });
+  }, longSpeech);
+  await expect.poll(() => startInput.evaluate((el: HTMLTextAreaElement) => {
+    const maxTop = el.scrollHeight - el.clientHeight;
+    return maxTop > 80 && Math.abs(maxTop - el.scrollTop) <= 2;
+  })).toBe(true);
+
+  await page.getByRole("button", { name: "Stop dictation (Esc cancels)" }).click();
+  await page.evaluate(() => { const say = Reflect.get(window, "say"); if (typeof say === "function") say({ kind: "done", nothing_heard: false }); });
+  await expect(page.locator("#agbox .dict-canvas")).toBeHidden();
+  await expect.poll(() => startInput.evaluate((el: HTMLTextAreaElement) => {
+    const maxTop = el.scrollHeight - el.clientHeight;
+    return maxTop > 80 && Math.abs(maxTop - el.scrollTop) <= 2;
+  })).toBe(true);
+
+  // 2. Session composer (#agmsg, capped at 156px) scrolls down during dictation, stays at the
+  // bottom after settling back into its narrower resting row, and scrolls mid-text insertions
+  // only as far as the caret requires.
+  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await sessionSettled(page);
+
+  const sessionInput = page.locator("#agmsg");
+  await expect(sessionInput).toBeVisible();
+  await page.getByRole("button", { name: "Dictate prompt" }).click();
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, "say") === "function")).toBe(true);
+
+  await page.evaluate(text => {
+    const say = Reflect.get(window, "say");
+    if (typeof say === "function") {
+      say({ kind: "ready" });
+      say({ kind: "transcript", committed: text, partial: "" });
+    }
+  }, longSpeech);
+
+  await expect.poll(() => sessionInput.evaluate((el: HTMLTextAreaElement) => {
+    const maxTop = el.scrollHeight - el.clientHeight;
+    return el.clientHeight <= 160 && maxTop > 120 && Math.abs(maxTop - el.scrollTop) <= 2;
+  })).toBe(true);
+
+  await page.getByRole("button", { name: "Stop dictation (Esc cancels)" }).click();
+  await page.evaluate(() => { const say = Reflect.get(window, "say"); if (typeof say === "function") say({ kind: "done", nothing_heard: false }); });
+  await expect(page.locator("#agfield .dict-canvas")).toBeHidden();
+  await expect.poll(() => sessionInput.evaluate((el: HTMLTextAreaElement) => {
+    const maxTop = el.scrollHeight - el.clientHeight;
+    return maxTop > 120 && Math.abs(maxTop - el.scrollTop) <= 2;
+  })).toBe(true);
+
+  // Move the caret to the top of the long prompt and dictate there: a short insertion keeps the
+  // top in view instead of jumping to the end, and a multi-line insertion scrolls just enough
+  // to keep the mid-text caret visible.
+  await sessionInput.evaluate((el: HTMLTextAreaElement) => {
+    el.focus();
+    el.setSelectionRange(0, 0);
+    el.scrollTop = 0;
+  });
+  await page.getByRole("button", { name: "Dictate prompt" }).click();
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, "say") === "function")).toBe(true);
+  await page.evaluate(() => {
+    const say = Reflect.get(window, "say");
+    if (typeof say === "function") {
+      say({ kind: "ready" });
+      say({ kind: "transcript", committed: "Opening note.", partial: "" });
+    }
+  });
+  expect(await sessionInput.evaluate((el: HTMLTextAreaElement) => el.scrollTop)).toBeLessThanOrEqual(4);
+
+  const midInsert = Array.from({ length: 14 }, (_, i) => `Inserted paragraph line ${i + 1} right before the original body text so the caret crosses the fold.`).join(" ");
+  await page.evaluate(text => {
+    const say = Reflect.get(window, "say");
+    if (typeof say === "function") say({ kind: "transcript", committed: text, partial: "" });
+  }, midInsert);
+  await expect.poll(() => sessionInput.evaluate((el: HTMLTextAreaElement) => {
+    const maxTop = el.scrollHeight - el.clientHeight;
+    return el.scrollTop > 30 && el.scrollTop < maxTop - 80;
+  })).toBe(true);
+});

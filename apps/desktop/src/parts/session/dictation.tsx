@@ -3,9 +3,10 @@
 // comes. While it listens, a mound of characters at the foot of the field
 // rises with the voice and sends each new word into place. Typing plays
 // nothing.
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "zustand";
+import { scrollCaretIntoView } from "./compose.tsx";
 import { Channel, invoke, listen, logError } from "../../ui/tauri.ts";
 import { reason } from "../../ui/format.ts";
 import { APPLE, onPhone } from "../../ui/platform.ts";
@@ -91,6 +92,7 @@ function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
   const btn = useRef<HTMLButtonElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const glow = useRef(new Glow());
+  const lastScroll = useRef<{ field: HTMLTextAreaElement; top: number; caret: number } | null>(null);
 
   const releaseMic = (r: Run) => {
     const mic = r.mic;
@@ -135,16 +137,21 @@ function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
     if (!applied.write) return;
 
     const { value, caret, lead, words } = applied.write;
-    const box = host.current;
-    if (box) for (const { before, word } of words) glow.current.spawn(box, node, lead + before, word);
+    if (node.value === value && node.selectionStart === caret && node.selectionEnd === caret) return;
+
     r.writing = true;
     try {
       node.value = value;
       node.setSelectionRange(caret, caret);
       node.dispatchEvent(new Event("input", { bubbles: true }));
+      scrollCaretIntoView(node, caret);
+      lastScroll.current = { field: node, top: node.scrollTop, caret };
     } finally {
       r.writing = false;
     }
+
+    const box = host.current;
+    if (box) for (const { before, word } of words) glow.current.spawn(box, node, lead + before, word);
   };
 
   const received = (r: Run, message: unknown) => {
@@ -178,6 +185,7 @@ function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
     if (!node) return;
 
     node.focus();
+    lastScroll.current = null;
     const pausedEls = pausePlayingMedia(document.querySelectorAll<HTMLMediaElement>("audio, video"));
     const r: Run = {
       id: null,
@@ -385,6 +393,19 @@ function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
     return () => { clearTimeout(timer); node?.removeEventListener("keydown", typed); };
   }, [turn.phase]);
 
+  // Returning from the expanded dictation layout narrows the field; keep the
+  // dictated caret in view unless the user scrolled or moved the caret meanwhile.
+  useLayoutEffect(() => {
+    if (turn.phase !== "idle") return;
+    const kept = lastScroll.current;
+    lastScroll.current = null;
+    const node = field.current;
+    if (!kept || kept.field !== node || !node?.isConnected) return;
+    if (node.selectionStart === kept.caret && node.selectionEnd === kept.caret && Math.abs(node.scrollTop - kept.top) <= 2) {
+      scrollCaretIntoView(node, kept.caret);
+    }
+  }, [turn.phase]);
+
   // The animation plays while the turn has something to show.
   useEffect(() => {
     const node = canvas.current, box = host.current;
@@ -573,7 +594,10 @@ class Glow {
     }
 
     const w = Math.min(Math.max(14, m.measureText(word).width), maxW), fr = field.getBoundingClientRect(), br = box.getBoundingClientRect();
-    return { x: fr.left - br.left + padL + Math.min(x, maxW - w), y: fr.top - br.top + padT + (row * lineHeight - field.scrollTop) + lineHeight * 0.52, w, h: lineHeight * 0.72 };
+    const fieldTop = fr.top - br.top, fieldBottom = fr.bottom - br.top, h = lineHeight * 0.72;
+    const rawY = fieldTop + padT + (row * lineHeight - field.scrollTop) + lineHeight * 0.52;
+    const y = fieldBottom > fieldTop + h ? Math.max(fieldTop + h * 0.5, Math.min(fieldBottom - h * 0.5, rawY)) : rawY;
+    return { x: fr.left - br.left + padL + Math.min(x, maxW - w), y, w, h };
   }
 }
 
