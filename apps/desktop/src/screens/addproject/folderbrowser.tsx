@@ -14,14 +14,14 @@ import { WINDOWS, commandKey } from "../../ui/platform.ts";
 interface PickerProps {
   /// The machine whose folders it shows.
   machine: string;
-  /// Where it opens; null for where the machine starts.
-  start: string | null;
+  /// Where it opens; null for where the machine starts, undefined while still finding it.
+  start: string | null | undefined;
   /// The line over the offers, such as "Add widget to laptop", and its verb for the key hints.
   heading: string; verb: string;
   /// The folder it points at where the one shown offers nothing.
   prefer: string;
-  /// What to offer for the folder shown; `opened` is the first one it showed.
-  offers(listing: MachineFolder, opened: string): FolderOffer[];
+  /// What to offer for the folder shown; `opened` is the first one it showed from `start`.
+  offers(listing: MachineFolder, opened: string | null): FolderOffer[];
   /// What to say of the folder shown and of the first thing offered for it, such as how
   /// Syncthing lets go of it; null for nothing.
   noteFor(listing: MachineFolder, offer: FolderOffer | null): Promise<ReactNode>;
@@ -43,12 +43,39 @@ type Row = { kind: "offer"; offer: FolderOffer } | { kind: "go"; path: string } 
 /// machine's home: a folder read once, or read ahead with the one above it,
 /// shows at once and is read again behind.
 const known = new Map<string, Map<string, MachineFolder>>(), homes = new Map<string, string>();
+const readingFolder = new Map<string, Promise<MachineFolder>>();
 
-/// The folder at `path` on `machine` as last read; null for home.
+function isHome(path: string | null) {
+  return path === null || path === "~" || path === "~/";
+}
+
+function cleanPath(path: string) {
+  return path.replace(/(.)\/+$/, "$1");
+}
+
+/// Reads one folder at `path` on `machine`, sharing an in-flight read of the same folder.
+function readFolder(machine: string, path: string | null) {
+  const target = isHome(path) ? "~" : path;
+  const key = `${machine}\n${target === "~" ? "~" : cleanPath(target)}`;
+  const running = readingFolder.get(key);
+  if (running) return running;
+
+  const ask = invoke<MachineFolder>("list_machine_folder", { machineId: machine, path: target }).finally(() => readingFolder.delete(key));
+  readingFolder.set(key, ask);
+  return ask;
+}
+
+/// The folder at `path` on `machine` as last read.
 function cached(machine: string, path: string | null) {
+  const folders = known.get(machine);
+  if (!folders) return null;
+
   const home = homes.get(machine) ?? null;
-  const full = path === null || path === "~" ? home : path.startsWith("~/") ? home && `${home}/${path.slice(2)}` : path;
-  return full === null ? null : known.get(machine)?.get(full.replace(/(.)\/+$/, "$1")) ?? null;
+  if (isHome(path)) return home === null ? null : folders.get(home) ?? null;
+
+  const clean = cleanPath(path);
+  const full = clean.startsWith("~/") ? home && `${home}/${clean.slice(2)}` : clean;
+  return (full !== null ? folders.get(full) : null) ?? folders.get(clean) ?? null;
 }
 
 /// Keeps `tree`, read at `path` on `machine`, with what was read before.
@@ -56,7 +83,10 @@ function remember(machine: string, path: string | null, tree: MachineFolder[]) {
   const folders = known.get(machine) ?? new Map<string, MachineFolder>();
   known.set(machine, folders);
   for (const listing of tree) folders.set(listing.path, listing);
-  if ((path === null || path === "~") && tree[0]) homes.set(machine, tree[0].path);
+  if (tree[0]) {
+    if (isHome(path)) homes.set(machine, tree[0].path);
+    else folders.set(cleanPath(path), tree[0]);
+  }
 }
 
 /// A machine's folders as a palette: the path as steps back, a field that
@@ -65,41 +95,71 @@ function remember(machine: string, path: string | null, tree: MachineFolder[]) {
 /// row, Cmd+Enter the first offer, Backspace in an empty field goes up, and
 /// Esc clears the filter, then closes.
 export function FolderPicker(p: PickerProps) {
-  const [shown, setShown] = useState<{ listing: MachineFolder; opened: string } | null>(null);
+  const [shown, setShown] = useState<{ listing: MachineFolder; opened: string | null } | null>(null);
   const [home, setHome] = useState<string | null>(null);
   const [filter, setFilter] = useState(""), [index, setIndex] = useState(0);
   const [reading, setReading] = useState(true), [failed, setFailed] = useState<string | null>(null);
   const [note, setNote] = useState<ReactNode>(null);
-  const id = useId(), field = useRef<HTMLInputElement>(null), active = useRef<HTMLButtonElement>(null), ask = useRef(0);
+  const id = useId(), field = useRef<HTMLInputElement>(null), active = useRef<HTMLButtonElement>(null), ask = useRef(0), started = useRef(false);
 
-  const show = (listing: MachineFolder) => setShown(was => ({ listing, opened: was?.opened ?? listing.path }));
-  const go = (path: string | null) => {
+  const show = (listing: MachineFolder, initial: boolean) => setShown(was => ({ listing, opened: was ? was.opened : initial ? listing.path : null }));
+  const go = (path: string | null, initial = false) => {
     const mine = ++ask.current, hit = cached(p.machine, path);
     setReading(true);
     setFilter("");
     setFailed(null);
-    if (hit) show(hit);
+    if (hit) show(hit, initial);
 
-    invoke<MachineFolder[]>("list_machine_tree", { machineId: p.machine, path }).then(tree => {
+    let shownNow = hit !== null;
+    if (!hit) {
+      readFolder(p.machine, path).then(first => {
+        if (shownNow && mine === ask.current) return;
+        remember(p.machine, path, [first]);
+        if (isHome(path)) setHome(first.path);
+        if (mine !== ask.current) return;
+        shownNow = true;
+        show(first, initial);
+        setReading(false);
+      }, e => {
+        if (mine !== ask.current || shownNow) return;
+        setFailed(reason(e));
+        setReading(false);
+      });
+    }
+
+    const target = path === "~/" ? "~" : path;
+    invoke<MachineFolder[]>("list_machine_tree", { machineId: p.machine, path: target }).then(tree => {
       remember(p.machine, path, tree);
+      if (isHome(path) && tree[0]) setHome(tree[0].path);
       if (mine !== ask.current) return;
-      if (tree[0]) show(tree[0]);
+      shownNow = true;
+      if (tree[0]) show(tree[0], initial);
+      setFailed(null);
       setReading(false);
     }, e => {
       if (mine !== ask.current) return;
-      if (!hit) setFailed(reason(e));
+      if (!shownNow) setFailed(reason(e));
       setReading(false);
     });
     field.current?.focus();
   };
   useEffect(() => {
-    go(p.start);
     const home = homes.get(p.machine);
     if (home) setHome(home);
-    else invoke<MachineFolder>("list_machine_folder", { machineId: p.machine, path: "~" }).then(listing => { homes.set(p.machine, listing.path); setHome(listing.path); }, () => {});
+    else if (p.start === undefined || !isHome(p.start)) {
+      readFolder(p.machine, "~").then(listing => {
+        remember(p.machine, "~", [listing]);
+        setHome(listing.path);
+      }, () => {});
+    }
 
     return () => { ask.current++; };
   }, []);
+  useEffect(() => {
+    if (started.current || p.start === undefined) return;
+    started.current = true;
+    if (ask.current === 0) go(p.start, true);
+  }, [p.start]);
 
   const listing = shown?.listing ?? null;
   const offered = shown ? p.offers(shown.listing, shown.opened) : [];
@@ -125,10 +185,12 @@ export function FolderPicker(p: PickerProps) {
   const at = rows[index] ?? null;
 
   const act = (row: Row | null) => {
-    if (!row || !listing || p.taking) return;
+    if (!row || p.taking) return;
 
-    if (row.kind === "offer") p.take(row.offer, listing);
-    else go(row.kind === "go" ? row.path : `${listing.path.replace(/\/$/, "")}/${row.name}`);
+    if (row.kind === "go") go(row.path);
+    else if (!listing) return;
+    else if (row.kind === "offer") p.take(row.offer, listing);
+    else go(`${listing.path.replace(/\/$/, "")}/${row.name}`);
   };
   const key = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {

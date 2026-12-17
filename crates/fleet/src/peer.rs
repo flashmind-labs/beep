@@ -66,13 +66,12 @@ impl Shell for PeerShell {
         }
 
         let run = async {
-            let (mut tx, mut rx) = self.client.open(shell::PROTOCOL).await?;
             let timeout_secs = u32::try_from(limit.as_secs().max(1)).unwrap_or(u32::MAX);
-            tx.send(&Request::Run {
+            let request = Request::Run {
                 command: for_machine(script, self.windows).into_owned(),
                 timeout_secs,
-            })
-            .await?;
+            };
+            let (_tx, mut rx) = self.client.open_sending(shell::PROTOCOL, &request).await?;
             let mut clip = Clip::default();
             let mut whole = String::new();
 

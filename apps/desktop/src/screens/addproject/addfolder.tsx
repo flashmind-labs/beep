@@ -15,12 +15,12 @@ import type { FolderOffer } from "../../parts/project/addmachine-state.ts";
 import type { MachineFolder, ProjectRow } from "../../stores/project/projects-state.ts";
 
 function AddFolderView(p: {
-  machines: readonly { id: string; name: string }[]; machine: string | null; start: string | null; adding: boolean; error: string | null;
+  machines: readonly { id: string; name: string }[]; machine: string | null; start: string | undefined; adding: boolean; error: string | null;
   pick(id: string): void; noteFor(listing: MachineFolder, offer: FolderOffer | null): Promise<ReactNode>; add(listing: MachineFolder): void; close(): void;
 }) {
   if (!p.machine) return <div className="fp-wait"><h5>Add a folder</h5><div className="am-sub">No machine is online.</div></div>;
   return <>{p.machines.length > 1 && <div className="dchips fp-on">{p.machines.map(m => <ChipToggle key={m.id} label={m.name} selected={m.id === p.machine} onToggle={() => p.pick(m.id)} />)}</div>}
-    {p.start !== null && <FolderPicker key={p.machine} machine={p.machine} start={p.start} heading="Add a folder" verb="Add" prefer="" offers={folderOffers} noteFor={p.noteFor} take={(_, listing) => p.add(listing)} close={p.close} taking={p.adding} error={p.error} />}</>;
+    <FolderPicker key={p.machine} machine={p.machine} start={p.start} heading="Add a folder" verb="Add" prefer="" offers={folderOffers} noteFor={p.noteFor} take={(_, listing) => p.add(listing)} close={p.close} taking={p.adding} error={p.error} /></>;
 }
 
 /// What the window hands the sheet.
@@ -50,7 +50,7 @@ export function openAddFolder(options: AddFolderOptions = {}) {
   const draw = () => {
     if (!open) return;
     flushSync(() => render(<AddFolderView
-      machines={machines} machine={machine} start={machine ? starts.get(machine) ?? null : null} adding={adding} error={error}
+      machines={machines} machine={machine} start={machine ? starts.get(machine) : undefined} adding={adding} error={error}
       pick={pick} noteFor={noteFor} add={listing => void add(listing)} close={() => { if (adding) return; close(); options.onBack?.(); }}
     />));
   };

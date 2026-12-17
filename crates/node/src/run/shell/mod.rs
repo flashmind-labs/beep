@@ -535,11 +535,14 @@ fn is_shell_word(program: &str) -> bool {
 /// The shell that runs commands: bash, else sh; PowerShell on Windows.
 #[cfg(not(windows))]
 fn program() -> &'static str {
-    if which::which("bash").is_ok() {
-        "bash"
-    } else {
-        "sh"
-    }
+    static PROGRAM: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        if which::which("bash").is_ok() {
+            "bash"
+        } else {
+            "sh"
+        }
+    })
 }
 
 #[cfg(windows)]

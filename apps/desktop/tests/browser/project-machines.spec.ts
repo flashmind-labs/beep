@@ -268,8 +268,41 @@ test("Fix with an agent on a blocked Git sync starts the agent on that machine a
   await page.getByRole("dialog", { name: "Machine, harness, model and thinking" }).locator('[data-agh]:not(:disabled)').first().click();
   await page.getByRole("dialog", { name: "Machine, harness, model and thinking" }).locator('[data-agmo="alpha"]').click();
   await page.getByRole("dialog", { name: "Machine, harness, model and thinking" }).locator('[data-age=""]').click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_begin").length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().find(call => call.command === "agent_begin")?.args)).toMatchObject({ machineId: "studio", agent: "codex", checkout: null });
   const args = await page.evaluate(() => window.__navigation.calls().find(call => call.command === "agent_begin")?.args);
-  expect(args).toMatchObject({ machineId: "studio", agent: "codex", checkout: null });
   expect(String(args?.prompt)).toContain("commit or stash local changes");
+});
+
+test("adding a machine shows the opened folder without waiting for subfolder read-ahead", async ({ page }) => {
+  const at = (path: string, over = {}) => ({ path, parent: path.slice(0, path.lastIndexOf("/")) || "/", exists: true, folders: [], more: 0, empty: false, origin: null, repos: [], ...over });
+  await openMachines(page);
+  await page.evaluate(folders => {
+    window.__navigation.respond("machine_search", "~/");
+    window.__navigation.respond("machine_folders", folders);
+    window.__navigation.hold("machine_search");
+    window.__navigation.hold("list_machine_tree");
+  }, {
+    "~": at("/home/dev", { folders: ["projects", "scratch"] }),
+    "/srv/direct": at("/srv/direct", { empty: true }),
+  });
+
+  await page.getByRole("article", { name: "laptop", exact: true }).getByRole("button", { name: "Add", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "Add widget to laptop" });
+  const field = sheet.getByRole("combobox");
+  await expect(field).toBeFocused();
+
+  await page.evaluate(() => window.__navigation.release("machine_search"));
+  await expect(sheet.getByRole("option", { name: "projects" })).toBeVisible();
+  await expect(sheet.getByRole("option", { name: "scratch" })).toBeVisible();
+
+  const homeReads = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "list_machine_folder" && call.args.machineId === "laptop").length);
+  expect(homeReads).toBe(1);
+
+  await field.fill("/srv/direct");
+  await page.keyboard.press("Enter");
+  await expect(sheet.getByRole("option", { name: /Add here.*\/srv\/direct/ })).toBeVisible();
+
+  await page.evaluate(() => window.__navigation.release("list_machine_tree"));
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
 });

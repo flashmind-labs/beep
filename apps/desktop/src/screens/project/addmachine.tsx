@@ -38,10 +38,9 @@ export function openAddToMachine(o: AddToMachine) {
   });
 
   const draw = () => {
-    const at = start;
-    if (!open || at === undefined) return;
+    if (!open) return;
     flushSync(() => render(<AddMachineView
-      title={title} verb={change ? "Change" : "Add"} project={name} machine={machine.id} start={at} adding={adding} error={error} copying={copying}
+      title={title} verb={change ? "Change" : "Add"} project={name} machine={machine.id} start={start} adding={adding} error={error} copying={copying}
       offers={(listing, opened) => offers(listing, project, change, change ? null : opened)} noteFor={noteFor} take={offer => void add(offer)} close={close}
     />));
   };
@@ -103,5 +102,6 @@ export function openAddToMachine(o: AddToMachine) {
     return;
   }
 
+  draw();
   void projectsIn(invoke, machine.id).then(root => { start = root; draw(); });
 }

@@ -170,6 +170,70 @@ fn reads_three_levels_in_one_run() {
     assert_eq!(work.repos, ["clone"]);
 }
 
+#[test]
+fn read_ahead_skips_pruned_trees_while_direct_open_lists_them() {
+    let root = tempfile::tempdir().expect("a temp folder");
+    let home = &root.path().canonicalize().expect("a real path");
+    for dir in [
+        "Library/Caches/item",
+        "Pictures/Trips",
+        "Projects/org/widget/.git",
+        "Projects/node_modules/pkg",
+        "Projects/target/debug",
+    ] {
+        std::fs::create_dir_all(home.join(dir)).expect("folders");
+    }
+    std::fs::write(
+        home.join("Projects/org/widget/.git/config"),
+        b"[core]\r\n\trepositoryformatversion = 0\r\n[remote \"origin\"] ; note\r\n\turl = https://example.com/org/widget.git  \r\n",
+    )
+    .expect("git config");
+
+    let seen = read(&run(&script(&FolderPath::Home(String::new()), 2), home));
+    let paths: Vec<_> = seen
+        .iter()
+        .map(|seen| match seen {
+            Seen::Folder(folder) => folder
+                .path
+                .strip_prefix(&*home.to_string_lossy())
+                .unwrap_or(&folder.path)
+                .to_owned(),
+            other => panic!("a folder, not {other:?}"),
+        })
+        .collect();
+    assert_eq!(paths, ["", "/Projects", "/Projects/org"]);
+    let Seen::Folder(top) = &seen[0] else {
+        panic!("top folder");
+    };
+    assert_eq!(top.folders, ["Library", "Pictures", "Projects"]);
+
+    let Some(Seen::Folder(library)) =
+        first(&run(&script(&FolderPath::Home("Library".into()), 0), home))
+    else {
+        panic!("direct library open");
+    };
+    assert_eq!(library.folders, ["Caches"]);
+
+    // Standard `.git/config` reads origin directly without invoking `git`.
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg("PATH=/nonexistent; exec 2>&1; eval \"$BEEP_SCRIPT\" < /dev/null")
+        .env(
+            "BEEP_SCRIPT",
+            script(&FolderPath::Home("Projects/org/widget".into()), 0),
+        )
+        .env("HOME", home)
+        .output()
+        .expect("bash runs");
+    let Some(Seen::Folder(widget)) = first(&String::from_utf8_lossy(&out.stdout)) else {
+        panic!("widget checkout");
+    };
+    assert_eq!(
+        widget.origin.as_deref(),
+        Some("https://example.com/org/widget.git")
+    );
+}
+
 // A folder reached through a link is stored as the folder it is: the agents' folders and the
 // repository's main folder are real paths, so a link in the stored one would match none.
 #[cfg(unix)]
