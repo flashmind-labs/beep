@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use beep_app::state::{TodoItem, TodoStatus, ToolStep};
 use beep_app::{ChatEntry, ChatEntryKind, RowStatus, SessionDetail, TranscriptLoad};
+use gpui_kit::base::{TextView, TextViewStyle};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
@@ -133,8 +133,11 @@ pub fn todo_dock_summary(todos: &[TodoItem], status: RowStatus) -> Option<TodoDo
     })
 }
 
+/// Maximum character budget for human-readable secondary tool step details.
+const MAX_CLEAN_TOOL_DETAIL_CHARS: usize = 48;
+
 /// Formats the muted second line of the session header:
-/// `"{project} · {branch} @ {machine} ⌄"` (omitting absent segments cleanly).
+/// `"{project} · {branch} @ {machine}"` (omitting absent segments cleanly).
 pub fn format_session_location(
     project: Option<&str>,
     branch: Option<&str>,
@@ -148,10 +151,10 @@ pub fn format_session_location(
         .unwrap_or("local");
 
     match (proj, br) {
-        (Some(p), Some(b)) => format!("{p} · {b} @ {mach} ⌄"),
-        (Some(p), None) => format!("{p} @ {mach} ⌄"),
-        (None, Some(b)) => format!("{b} @ {mach} ⌄"),
-        (None, None) => format!("@ {mach} ⌄"),
+        (Some(p), Some(b)) => format!("{p} · {b} @ {mach}"),
+        (Some(p), None) => format!("{p} @ {mach}"),
+        (None, Some(b)) => format!("{b} @ {mach}"),
+        (None, None) => format!("@ {mach}"),
     }
 }
 
@@ -176,17 +179,387 @@ pub fn infer_worktree_branch(cwd: Option<&Path>) -> Option<String> {
 }
 
 /// Summarizes a turn's tool steps in Beep's compact collapsed heading format
-/// (`Thought · Ran N commands`, `Thinking · <active>`, or `Thought · <step> failed`).
+/// (`Thought · Ran N commands` or `Thinking · <active>`).
 pub fn format_thought_tool_summary(steps: &[ToolStep]) -> String {
     if let Some(active) = steps.iter().rev().find(|s| s.running) {
-        return format!("Thinking · {}", active.label);
-    }
-    if let Some(failed) = steps.iter().rev().find(|s| s.failed) {
-        return format!("Thought · {} failed", failed.label);
+        return format!("Thinking · {}", clean_tool_label(&active.label));
     }
     let count = steps.len();
     let noun = if count == 1 { "command" } else { "commands" };
     format!("Thought · Ran {count} {noun}")
+}
+
+/// Cleans a tool step label, collapsing multi-line whitespace, stripping raw JSON blobs,
+/// and shortening long `.worktrees/<branch>/...` or deep host prefixes to crisp relative paths.
+pub fn clean_tool_label(label: &str) -> String {
+    let first_line = label
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    if first_line.is_empty() {
+        return "Tool".to_owned();
+    }
+    if is_json_like_blob(first_line) {
+        return extract_human_value_from_json(first_line, None)
+            .unwrap_or_else(|| "Tool".to_owned());
+    }
+    clean_tool_text(first_line)
+}
+
+/// Formats an optional tool step detail string into a single crisp human value (up to 48 chars),
+/// stripping raw `{...}` / `[...]` JSON argument blobs and omitting details redundant with `label`.
+pub fn format_clean_tool_detail(label: &str, detail: Option<&str>) -> Option<String> {
+    let raw = detail?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+
+    let cleaned_label = clean_tool_label(label);
+
+    if is_json_like_blob(raw) {
+        return extract_human_value_from_json(raw, Some(&cleaned_label));
+    }
+
+    let first_line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    if is_json_like_blob(first_line) {
+        return extract_human_value_from_json(first_line, Some(&cleaned_label));
+    }
+
+    let cleaned = clean_tool_text(first_line);
+    if cleaned.is_empty() || is_redundant_with_label(&cleaned_label, &cleaned) {
+        return None;
+    }
+    sanitize_final_tool_detail(&cleaned)
+}
+
+fn is_json_like_blob(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with('{')
+        || trimmed.starts_with('[')
+        || trimmed.contains("\"Path\":")
+        || trimmed.contains("\"path\":")
+        || trimmed.contains("\"file_path\":")
+        || trimmed.contains("\"filePath\":")
+        || trimmed.contains("\"CommandLine\":")
+        || trimmed.contains("\"command\":")
+        || trimmed.contains("\"Edits\":")
+        || trimmed.contains("\"Replacement\":")
+        || trimmed.contains("\"Target\":")
+        || trimmed.contains("\"EndLine\":")
+        || trimmed.contains("\"StartLine\":")
+        || trimmed.contains("\":\"")
+        || trimmed.contains("\": ")
+}
+
+fn extract_human_value_from_json(raw: &str, cleaned_label: Option<&str>) -> Option<String> {
+    const COMMAND_KEYS: [&str; 6] = [
+        "CommandLine",
+        "command",
+        "cmd",
+        "toolSummary",
+        "description",
+        "ScriptPath",
+    ];
+    const PATH_KEYS: [&str; 8] = [
+        "Path",
+        "path",
+        "file_path",
+        "filePath",
+        "notebook_path",
+        "Directory",
+        "cwd",
+        "Cwd",
+    ];
+    const QUERY_KEYS: [&str; 9] = [
+        "query",
+        "Query",
+        "pattern",
+        "Pattern",
+        "url",
+        "Url",
+        "Uri",
+        "Role",
+        "Description",
+    ];
+
+    let parsed = serde_json::from_str::<serde_json::Value>(raw).ok();
+    let lookup_str = |keys: &[&str]| -> Option<String> {
+        if let Some(serde_json::Value::Object(map)) = &parsed {
+            for key in keys {
+                if let Some(val) = map.get(*key).and_then(|v| v.as_str()) {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        for key in keys {
+            if let Some(val) = extract_json_string_field_lenient(raw, key) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
+            }
+        }
+        None
+    };
+
+    let lookup_u64 = |keys: &[&str]| -> Option<u64> {
+        if let Some(serde_json::Value::Object(map)) = &parsed {
+            for key in keys {
+                if let Some(num) = map.get(*key).and_then(|v| v.as_u64()) {
+                    return Some(num);
+                }
+            }
+        }
+        for key in keys {
+            if let Some(num) = extract_json_u64_field_lenient(raw, key) {
+                return Some(num);
+            }
+        }
+        None
+    };
+
+    if let Some(cmd) = lookup_str(&COMMAND_KEYS) {
+        let cleaned = clean_tool_text(&cmd);
+        if cleaned.is_empty() {
+            return None;
+        }
+        if let Some(lbl) = cleaned_label
+            && is_redundant_with_label(lbl, &cleaned)
+        {
+            return None;
+        }
+        return sanitize_final_tool_detail(&cleaned);
+    }
+
+    if let Some(path_val) = lookup_str(&PATH_KEYS) {
+        let shortened = shorten_tool_path_str(&path_val);
+        let basename = path_basename(&shortened);
+        let start_line = lookup_u64(&["StartLine", "start_line", "offset"]);
+        let end_line = lookup_u64(&["EndLine", "end_line"]);
+
+        if let Some(lbl) = cleaned_label
+            && !basename.is_empty()
+            && contains_ascii_case_insensitive(lbl, basename)
+        {
+            return None;
+        }
+
+        let target = if shortened.chars().count() <= 36 {
+            shortened
+        } else {
+            basename.to_owned()
+        };
+        if target.is_empty() {
+            return None;
+        }
+
+        let formatted = match (start_line, end_line) {
+            (Some(s), Some(e)) if !target.contains(':') => format!("{target}:{s}-{e}"),
+            (None, Some(e)) if !target.contains(':') => format!("{target}:1-{e}"),
+            (Some(s), None) if !target.contains(':') => format!("{target}:{s}"),
+            _ => target,
+        };
+        return sanitize_final_tool_detail(&formatted);
+    }
+
+    if let Some(query_val) = lookup_str(&QUERY_KEYS) {
+        let cleaned = clean_tool_text(&query_val);
+        if cleaned.is_empty() {
+            return None;
+        }
+        if let Some(lbl) = cleaned_label
+            && is_redundant_with_label(lbl, &cleaned)
+        {
+            return None;
+        }
+        return sanitize_final_tool_detail(&cleaned);
+    }
+
+    None
+}
+
+fn extract_json_string_field_lenient(raw: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let mut search_from = 0usize;
+    while let Some(rel) = raw[search_from..].find(&needle) {
+        let after_key = search_from + rel + needle.len();
+        let rest = raw[after_key..].trim_start();
+        if let Some(after_colon) = rest.strip_prefix(':') {
+            let val_rest = after_colon.trim_start();
+            if let Some(str_body) = val_rest.strip_prefix('"') {
+                let mut out = String::new();
+                let mut chars = str_body.chars();
+                while let Some(ch) = chars.next() {
+                    if ch == '"' {
+                        break;
+                    }
+                    if ch == '\\' {
+                        match chars.next() {
+                            Some('n' | 'r' | 't') => out.push(' '),
+                            Some(escaped) => out.push(escaped),
+                            None => break,
+                        }
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                return Some(out);
+            }
+        }
+        search_from = after_key;
+    }
+    None
+}
+
+fn extract_json_u64_field_lenient(raw: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\"");
+    let mut search_from = 0usize;
+    while let Some(rel) = raw[search_from..].find(&needle) {
+        let after_key = search_from + rel + needle.len();
+        let rest = raw[after_key..].trim_start();
+        if let Some(after_colon) = rest.strip_prefix(':') {
+            let val_rest = after_colon.trim_start();
+            let digits: String = val_rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !digits.is_empty()
+                && let Ok(num) = digits.parse::<u64>()
+            {
+                return Some(num);
+            }
+        }
+        search_from = after_key;
+    }
+    None
+}
+
+fn clean_tool_text(input: &str) -> String {
+    let mut tokens = Vec::new();
+    for raw_tok in input.split_whitespace() {
+        tokens.push(shorten_tool_token(raw_tok));
+    }
+    tokens.join(" ")
+}
+
+fn shorten_tool_token(token: &str) -> String {
+    if token.contains("://") || (!token.contains('/') && !token.contains('\\')) {
+        return token.to_owned();
+    }
+    let start = token
+        .find(|c: char| !matches!(c, '(' | '[' | '"' | '\'' | '`'))
+        .unwrap_or(0);
+    let end = token
+        .rfind(|c: char| !matches!(c, ')' | ']' | '"' | '\'' | '`' | ',' | ';'))
+        .map(|idx| idx + token[idx..].chars().next().map_or(0, char::len_utf8))
+        .unwrap_or(token.len());
+    if start >= end {
+        return token.to_owned();
+    }
+    let prefix = &token[..start];
+    let core = &token[start..end];
+    let suffix = &token[end..];
+    format!("{prefix}{}{suffix}", shorten_tool_path_str(core))
+}
+
+fn shorten_tool_path_str(path: &str) -> String {
+    if path.contains("://") {
+        return path.to_owned();
+    }
+    let normalized: Cow<'_, str> = if path.contains('\\') {
+        Cow::Owned(path.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(path)
+    };
+
+    for marker in [
+        "/.worktrees/",
+        ".worktrees/",
+        "/.claude/worktrees/",
+        ".claude/worktrees/",
+    ] {
+        if let Some((before, after)) = normalized.split_once(marker)
+            && (marker.starts_with('/') || before.is_empty())
+            && let Some((_, rel)) = after.split_once('/')
+        {
+            let trimmed_rel = rel.trim_matches('/');
+            if !trimmed_rel.is_empty() {
+                return trimmed_rel.to_owned();
+            }
+        }
+    }
+
+    if normalized.starts_with('/') {
+        let segs: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+        if segs.len() >= 4 && matches!(segs[0], "home" | "Users") {
+            return segs[3..].join("/");
+        }
+        if segs.len() == 3 && matches!(segs[0], "home" | "Users") {
+            return segs[2].to_owned();
+        }
+        if segs.len() >= 3 && segs[0] == "srv" {
+            return segs[2..].join("/");
+        }
+        if segs.len() > 3 {
+            return segs[segs.len() - 3..].join("/");
+        }
+    }
+
+    normalized.into_owned()
+}
+
+fn path_basename(path: &str) -> &str {
+    let without_anchor = path
+        .split_once('#')
+        .map_or(path, |(p, _)| p)
+        .split_once(':')
+        .map_or(path, |(p, _)| p);
+    without_anchor
+        .rsplit('/')
+        .find(|s| !s.is_empty())
+        .unwrap_or(without_anchor)
+}
+
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .to_ascii_lowercase()
+        .contains(&needle.to_ascii_lowercase())
+}
+
+fn is_redundant_with_label(cleaned_label: &str, candidate: &str) -> bool {
+    cleaned_label.eq_ignore_ascii_case(candidate)
+        || contains_ascii_case_insensitive(cleaned_label, candidate)
+}
+
+fn sanitize_final_tool_detail(candidate: &str) -> Option<String> {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() || is_json_like_blob(trimmed) {
+        return None;
+    }
+    Some(truncate_clean_chars(trimmed, MAX_CLEAN_TOOL_DETAIL_CHARS))
+}
+
+fn truncate_clean_chars(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_owned();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let prefix: String = text.chars().take(keep).collect();
+    format!("{prefix}...")
+}
+
+/// Returns `true` when a transcript entry's trimmed text is a `[conversation compacted]` marker.
+pub fn is_conversation_compacted_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.eq_ignore_ascii_case("[conversation compacted]")
 }
 
 /// Renders the center session conversation pane.
@@ -380,10 +753,10 @@ fn render_header(
         );
 
     let (meter_color, status_label, status_color) = match status {
-        RowStatus::Working => (palette.ok, "• WORKING", palette.ok),
-        RowStatus::NeedsYou => (palette.warn, "• NEEDS YOU", palette.warn),
-        RowStatus::Failed => (palette.err, "• FAILED", palette.err),
-        RowStatus::Unread | RowStatus::Idle => (palette.accent, "• IDLE", palette.dim),
+        RowStatus::Working => (palette.ok, "WORKING", palette.ok),
+        RowStatus::NeedsYou => (palette.warn, "NEEDS YOU", palette.warn),
+        RowStatus::Failed => (palette.err, "FAILED", palette.err),
+        RowStatus::Unread | RowStatus::Idle => (palette.accent, "IDLE", palette.dim),
     };
 
     let fill_px = (meter_ratio.clamp(0.08, 1.0) * CONTEXT_METER_WIDTH_PX).round();
@@ -433,10 +806,21 @@ fn render_header(
 
     right = right.child(
         div()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
             .font_family(mono_font())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(10.5))
             .text_color(status_color)
+            .child(
+                div()
+                    .w(px(5.0))
+                    .h(px(5.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(status_color),
+            )
             .child(status_label),
     );
 
@@ -581,6 +965,7 @@ fn render_error_banner(
         .items_center()
         .justify_between()
         .gap(px(12.0))
+        .child(icons::alert(palette.err))
         .child(
             div()
                 .flex_1()
@@ -594,17 +979,17 @@ fn render_error_banner(
         .child(
             div()
                 .id("chat-error-dismiss")
+                .w(px(22.0))
+                .h(px(22.0))
                 .flex_shrink_0()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(RADIUS_SM))
+                .rounded(px(RADIUS_XS))
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.hover))
-                .font_family(sans_font())
-                .text_size(px(11.5))
-                .text_color(palette.err)
+                .flex()
+                .items_center()
+                .justify_center()
                 .on_click(move |_, window, cx| on_dismiss(window, cx))
-                .child("Dismiss"),
+                .child(icons::close(palette.err)),
         )
         .into_any_element()
 }
@@ -636,7 +1021,7 @@ fn render_transcript_area(
         let subtitle = if new_session_mode {
             "Type a prompt below. Prewarming starts as soon as you begin typing."
         } else {
-            "Pick a session from the sidebar or click + New to start one."
+            "Pick a session from the sidebar or start a new session."
         };
 
         return div()
@@ -971,7 +1356,6 @@ struct PreparedToolSteps {
     block_id: ElementId,
     toggle_id: ElementId,
     any_running: bool,
-    any_failed: bool,
     summary: SharedString,
     steps: Box<[PreparedToolLine]>,
 }
@@ -1180,19 +1564,18 @@ fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSt
     let base = format!("turn-tools-{entry_id}");
     let toggle = SharedString::from(format!("{base}-toggle"));
     let any_running = tools.iter().any(|step| step.running);
-    let any_failed = tools.iter().any(|step| step.failed);
     let summary = SharedString::from(format_thought_tool_summary(tools));
     let lines: Box<[PreparedToolLine]> = tools
         .iter()
-        .map(|step| PreparedToolLine {
-            label: SharedString::from(step.label.clone()),
-            detail: step
-                .detail
-                .as_deref()
-                .filter(|d| !d.is_empty())
-                .map(|d| SharedString::from(d.to_owned())),
-            running: step.running,
-            failed: step.failed,
+        .map(|step| {
+            let clean_label = clean_tool_label(&step.label);
+            let clean_detail = format_clean_tool_detail(&step.label, step.detail.as_deref());
+            PreparedToolLine {
+                label: SharedString::from(clean_label),
+                detail: clean_detail.map(SharedString::from),
+                running: step.running,
+                failed: step.failed,
+            }
         })
         .collect::<Vec<_>>()
         .into_boxed_slice();
@@ -1202,7 +1585,6 @@ fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSt
         block_id: ElementId::Name(SharedString::from(base)),
         toggle_id: ElementId::Name(toggle),
         any_running,
-        any_failed,
         summary,
         steps: lines,
     });
@@ -1223,6 +1605,13 @@ fn render_beep_transcript_entry(
     on_openui_action: &Option<OpenUiActionCallback>,
     on_link_click: &Option<MarkdownLinkCallback>,
 ) -> AnyElement {
+    if is_conversation_compacted_text(&entry.markdown)
+        && !matches!(&entry.kind, ChatEntryKind::Assistant { tools, .. } if !tools.is_empty())
+        && !matches!(entry.kind, ChatEntryKind::Error)
+    {
+        return render_compacted_divider(palette);
+    }
+
     match &entry.kind {
         ChatEntryKind::User => render_beep_user_card(entry, palette, md_styles, on_link_click),
         ChatEntryKind::Assistant { tools, .. } => render_beep_assistant_turn(
@@ -1320,6 +1709,10 @@ fn render_beep_user_card(
 }
 
 fn render_user_prompt_bubble(text: SharedString, palette: &BeepPalette) -> AnyElement {
+    if is_conversation_compacted_text(text.as_ref()) {
+        return render_compacted_divider(palette);
+    }
+
     let card_bg = if palette.dark {
         Hsla::from(rgb(0x17181B))
     } else {
@@ -1348,7 +1741,7 @@ fn render_user_prompt_bubble(text: SharedString, palette: &BeepPalette) -> AnyEl
         .into_any_element()
 }
 
-/// Compact collapsible hairline row (`▸ <name> · <state>`) for `<beep-child>` replies.
+/// Compact collapsible hairline row (`<name> · <state>`) for `<beep-child>` replies.
 #[derive(IntoElement)]
 struct PromptChildRow {
     prepared: Arc<PreparedChildPrompt>,
@@ -1471,7 +1864,7 @@ impl RenderOnce for PromptChildRow {
     }
 }
 
-/// Compact collapsible hairline row (`▸ From <name>`) for `<from-session>` messages.
+/// Compact collapsible hairline row (`From <name>`) for `<from-session>` messages.
 #[derive(IntoElement)]
 struct PromptSessionRow {
     prepared: Arc<PreparedSessionPrompt>,
@@ -1569,7 +1962,7 @@ impl RenderOnce for PromptSessionRow {
     }
 }
 
-/// Tiny dim collapsible fold (`▸ Context`) shown only when an entry carries standalone context.
+/// Tiny dim collapsible fold (`Context`) shown only when an entry carries standalone context.
 #[derive(IntoElement)]
 struct PromptContextRow {
     prepared: Arc<PreparedContextPrompt>,
@@ -1640,13 +2033,18 @@ fn render_beep_assistant_turn(
     on_openui_action: &Option<OpenUiActionCallback>,
     on_link_click: &Option<MarkdownLinkCallback>,
 ) -> AnyElement {
-    let mut root = div().w_full().flex().flex_col().gap(px(6.0));
+    let mut root = div().w_full().min_w_0().flex().flex_col().gap(px(6.0));
 
     if !tools.is_empty() {
         root = root.child(SessionToolStepsBlock {
             prepared: prepared_tool_steps(&entry.id, tools),
             palette: *palette,
         });
+    }
+
+    if is_conversation_compacted_text(&entry.markdown) {
+        root = root.child(render_compacted_divider(palette));
+        return root.into_any_element();
     }
 
     let segments = cached_assistant_segments(&entry.id, &entry.markdown);
@@ -1710,7 +2108,7 @@ impl RenderOnce for SessionToolStepsBlock {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = self.palette;
         let prepared = self.prepared;
-        let default_open = prepared.any_running || prepared.any_failed;
+        let default_open = prepared.any_running;
 
         let open_state = window.use_keyed_state(prepared.block_id.clone(), cx, |_, _| default_open);
         let is_open = *open_state.read(cx);
@@ -1720,9 +2118,7 @@ impl RenderOnce for SessionToolStepsBlock {
         } else {
             palette.muted
         };
-        let summary_color = if prepared.any_failed {
-            palette.err
-        } else if prepared.any_running {
+        let summary_color = if prepared.any_running {
             palette.ok
         } else {
             resting_muted
@@ -1733,6 +2129,8 @@ impl RenderOnce for SessionToolStepsBlock {
         let header = div()
             .id(prepared.toggle_id.clone())
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .h(px(20.0))
             .cursor_pointer()
             .flex()
@@ -1749,6 +2147,7 @@ impl RenderOnce for SessionToolStepsBlock {
             .child(icons::chevron(is_open, palette.dim))
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .font_family(sans_font())
@@ -1757,12 +2156,20 @@ impl RenderOnce for SessionToolStepsBlock {
                     .child(prepared.summary.clone()),
             );
 
-        let mut container = div().w_full().flex().flex_col().gap(px(3.0)).child(header);
+        let mut container = div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .child(header);
 
         if is_open {
             let mut list = div()
                 .w_full()
-                .ml(px(5.0))
+                .min_w_0()
+                .overflow_hidden()
                 .pl(px(11.0))
                 .py(px(2.0))
                 .border_l_1()
@@ -1774,7 +2181,14 @@ impl RenderOnce for SessionToolStepsBlock {
             for step in &prepared.steps {
                 list = list.child(render_beep_tool_command_line(step, &palette));
             }
-            container = container.child(list);
+            container = container.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .pl(px(5.0))
+                    .child(list),
+            );
         }
 
         container.into_any_element()
@@ -1790,20 +2204,27 @@ fn render_beep_tool_command_line(step: &PreparedToolLine, palette: &BeepPalette)
         palette.muted
     };
 
+    let has_detail = step.detail.is_some();
+    let mut label_el = div()
+        .min_w_0()
+        .truncate()
+        .text_color(label_color)
+        .child(step.label.clone());
+    if !has_detail {
+        label_el = label_el.flex_1();
+    }
+
     let mut line = div()
         .w_full()
-        .min_h(px(20.0))
+        .min_w_0()
+        .overflow_hidden()
+        .h(px(20.0))
         .flex()
         .items_center()
         .gap(px(7.0))
         .font_family(mono_font())
         .text_size(px(11.5))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_color(label_color)
-                .child(step.label.clone()),
-        );
+        .child(label_el);
 
     if let Some(detail) = &step.detail {
         line = line.child(
@@ -1819,7 +2240,58 @@ fn render_beep_tool_command_line(step: &PreparedToolLine, palette: &BeepPalette)
     line.into_any_element()
 }
 
+fn render_compacted_divider(palette: &BeepPalette) -> AnyElement {
+    div()
+        .w_full()
+        .min_w_0()
+        .py(px(6.0))
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(div().flex_1().h(px(1.0)).bg(palette.border))
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_family(mono_font())
+                .text_size(px(11.0))
+                .text_color(palette.dim)
+                .child("conversation compacted"),
+        )
+        .child(div().flex_1().h(px(1.0)).bg(palette.border))
+        .into_any_element()
+}
+
 fn render_beep_system_note(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
+    let trimmed = entry.markdown.trim();
+    if is_conversation_compacted_text(trimmed) {
+        return render_compacted_divider(palette);
+    }
+    if let Some((first_line, rest)) = trimmed.split_once('\n')
+        && is_conversation_compacted_text(first_line)
+    {
+        let trailing = rest.trim();
+        if trailing.is_empty() {
+            return render_compacted_divider(palette);
+        }
+        return div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(render_compacted_divider(palette))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .font_family(sans_font())
+                    .text_size(px(12.0))
+                    .text_color(palette.muted)
+                    .child(cached_entry_shared_text(&entry.id, trailing)),
+            )
+            .into_any_element();
+    }
+
     div()
         .w_full()
         .py(px(2.0))
@@ -1936,24 +2408,48 @@ fn render_todo_dock(
             .gap(px(4.0));
 
         for item in todos {
-            let (mark, mark_color, text_color) = match item.status {
-                TodoStatus::Completed => ("[x]", palette.ok, palette.muted),
-                TodoStatus::InProgress => ("[~]", palette.needs_you, palette.fg),
-                TodoStatus::Pending => ("[ ]", palette.dim, palette.muted),
+            let (mark_el, text_color) = match item.status {
+                TodoStatus::Completed => (
+                    icons::render_glyph(icons::UiGlyph::Check, 11.0, palette.ok),
+                    palette.muted,
+                ),
+                TodoStatus::InProgress => (
+                    div()
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded_full()
+                        .bg(palette.needs_you)
+                        .into_any_element(),
+                    palette.fg,
+                ),
+                TodoStatus::Pending => (
+                    div()
+                        .w(px(9.0))
+                        .h(px(9.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(palette.dim)
+                        .into_any_element(),
+                    palette.muted,
+                ),
             };
             items = items.child(
                 div()
                     .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
                     .child(
                         div()
+                            .w(px(12.0))
+                            .h(px(12.0))
                             .flex_shrink_0()
-                            .font_family(mono_font())
-                            .text_size(px(11.0))
-                            .text_color(mark_color)
-                            .child(mark),
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(mark_el),
                     )
                     .child(
                         div()
@@ -1980,9 +2476,11 @@ mod tests {
 
     use super::{
         CHAT_COLUMN_MAX_WIDTH_PX, CHAT_HEADER_HEIGHT_PX, CONTEXT_METER_COMPUTE_COUNT,
-        MAX_INITIAL_VISIBLE_ENTRIES, TodoDockSummary, cached_context_meter, estimate_context_meter,
-        format_session_location, format_thought_tool_summary, hidden_transcript_entry_count,
-        infer_worktree_branch, todo_dock_summary, visible_prompt_parts,
+        MAX_INITIAL_VISIBLE_ENTRIES, TodoDockSummary, cached_context_meter, clean_tool_label,
+        estimate_context_meter, format_clean_tool_detail, format_session_location,
+        format_thought_tool_summary, hidden_transcript_entry_count, infer_worktree_branch,
+        is_conversation_compacted_text, prepared_tool_steps, todo_dock_summary,
+        visible_prompt_parts,
     };
     use crate::markdown::{PromptPart, split_prompt_parts};
     use beep_app::state::{TodoItem, TodoStatus, ToolStep};
@@ -2046,11 +2544,11 @@ mod tests {
         assert_eq!(CHAT_COLUMN_MAX_WIDTH_PX, 720.0);
         assert_eq!(
             format_session_location(Some("acme/widget"), Some("native-gpui"), Some("build-box")),
-            "acme/widget · native-gpui @ build-box ⌄"
+            "acme/widget · native-gpui @ build-box"
         );
         assert_eq!(
             format_session_location(Some("acme/widget"), None, Some("build-box")),
-            "acme/widget @ build-box ⌄"
+            "acme/widget @ build-box"
         );
         assert_eq!(
             infer_worktree_branch(Some(Path::new("/srv/project/.worktrees/fix-ui/apps"))),
@@ -2188,5 +2686,102 @@ mod tests {
             CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get),
             after_first + 4
         );
+    }
+
+    #[test]
+    fn cleans_tool_details_never_leaks_json_and_keeps_finished_failed_turns_collapsed() {
+        // Complete JSON with Path + line bounds when label only names the tool.
+        let read_detail = format_clean_tool_detail(
+            "read_file",
+            Some(
+                r#"{"EndLine":160,"Path":"/srv/project/.worktrees/native-gpui/apps/gpui/src/chat_pane.rs","StartLine":1}"#,
+            ),
+        );
+        assert_eq!(
+            read_detail.as_deref(),
+            Some("apps/gpui/src/chat_pane.rs:1-160")
+        );
+
+        // When label already names the target file, redundant JSON Path detail is omitted cleanly.
+        assert_eq!(
+            format_clean_tool_detail(
+                "Read .worktrees/native-gpui/apps/gpui/src/chat_pane.rs",
+                Some(
+                    r#"{"EndLine":160,"Path":"/srv/project/.worktrees/native-gpui/apps/gpui/src/chat_pane.rs"}"#
+                ),
+            ),
+            None
+        );
+
+        // Truncated 240-char CommandLine JSON extracts a single <=48-char human command with zero braces.
+        let truncated_cmd = r#"{"CommandLine":"rg -n \"deferred\" /srv/project/.worktrees/native-gpui/apps/gpui/src/composer.rs /srv/project/.worktrees/native-gpui/apps/gpui/src/chat_pane.rs --color never"#;
+        let cmd_detail = format_clean_tool_detail("run_command", Some(truncated_cmd))
+            .expect("should extract short command from truncated JSON");
+        assert!(!cmd_detail.starts_with('{'));
+        assert!(!cmd_detail.contains("\":"));
+        assert!(cmd_detail.chars().count() <= 48);
+        assert!(cmd_detail.starts_with("rg -n \"deferred\" apps/gpui/src/composer.rs"));
+
+        // Truncated Edits / array JSON blobs with no extra human summary never leak verbatim.
+        assert_eq!(
+            format_clean_tool_detail(
+                "Edit apps/gpui/src/composer.rs",
+                Some(r#"{"Edits":[{"Replacemen"#),
+            ),
+            None
+        );
+        assert_eq!(
+            format_clean_tool_detail(
+                "edit_file",
+                Some(r#"[{"Target":"old","Replacement":"new"}]"#)
+            ),
+            None
+        );
+
+        // Worktree paths in labels shorten to crisp relative paths.
+        assert_eq!(
+            clean_tool_label("Edit /srv/project/.worktrees/native-gpui/apps/gpui/src/chat_pane.rs"),
+            "Edit apps/gpui/src/chat_pane.rs"
+        );
+
+        // Finished turns with failed steps stay collapsed (`any_running == false`) and keep clean count summary.
+        let finished_with_failure = vec![
+            ToolStep {
+                id: "1".into(),
+                label: "Read /srv/project/.worktrees/native-gpui/apps/gpui/src/missing.rs".into(),
+                detail: Some(
+                    r#"{"Path":"/srv/project/.worktrees/native-gpui/apps/gpui/src/missing.rs"}"#
+                        .into(),
+                ),
+                running: false,
+                failed: true,
+            },
+            ToolStep {
+                id: "2".into(),
+                label: "Read /srv/project/.worktrees/native-gpui/apps/gpui/src/chat_pane.rs".into(),
+                detail: None,
+                running: false,
+                failed: false,
+            },
+        ];
+        assert_eq!(
+            format_thought_tool_summary(&finished_with_failure),
+            "Thought · Ran 2 commands"
+        );
+        let prepared = prepared_tool_steps("entry-failed-turn", &finished_with_failure);
+        assert!(!prepared.any_running);
+        assert_eq!(prepared.summary.as_ref(), "Thought · Ran 2 commands");
+        assert_eq!(
+            prepared.steps[0].label.as_ref(),
+            "Read apps/gpui/src/missing.rs"
+        );
+        assert_eq!(prepared.steps[0].detail, None);
+
+        // Conversation compacted markers match case-insensitively.
+        assert!(is_conversation_compacted_text("[conversation compacted]"));
+        assert!(is_conversation_compacted_text(
+            "  [Conversation Compacted]\n"
+        ));
+        assert!(!is_conversation_compacted_text("Normal message"));
     }
 }

@@ -2302,14 +2302,8 @@ impl HomeView {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.step_review(-1, cx);
             }))
-            .child("Back")
-            .child(
-                div()
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child("←"),
-            );
+            .child(icons::chevron_left(palette.dim))
+            .child("Back");
 
         let next_btn = div()
             .id("home-deck-next")
@@ -2332,13 +2326,11 @@ impl HomeView {
                 this.step_review(1, cx);
             }))
             .child("Next")
-            .child(
-                div()
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child("→"),
-            );
+            .child(icons::render_glyph(
+                icons::UiGlyph::ChevronRight,
+                11.0,
+                palette.dim,
+            ));
 
         let pop_btn = div()
             .id("home-deck-popout")
@@ -2788,11 +2780,7 @@ impl HomeView {
                 this.cycle_project_filter(cx);
             }))
             .child(SharedString::from(filter_label))
-            .child(icons::render_glyph(
-                icons::UiGlyph::ChevronDown,
-                9.0,
-                palette.muted,
-            ));
+            .child(icons::chevron_down(palette.muted));
 
         let order_toggle = div()
             .h(px(24.0))
@@ -2904,15 +2892,7 @@ impl HomeView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_bucket(bucket, active_bucket, cx);
                     }))
-                    .child(icons::render_glyph(
-                        if expanded {
-                            icons::UiGlyph::ChevronDown
-                        } else {
-                            icons::UiGlyph::ChevronRight
-                        },
-                        9.0,
-                        palette.dim,
-                    ))
+                    .child(icons::chevron(expanded, palette.dim))
                     .child(
                         div()
                             .font_family(mono_font())
@@ -4476,15 +4456,8 @@ fn render_usage_pill_item(pill: &UsagePill, palette: &BeepPalette) -> AnyElement
     let mut row = div().flex().items_center().gap(px(4.0));
 
     if pill.id != "today-spend" && !pill.label.eq_ignore_ascii_case("today") {
-        let (glyph, color, account_tag) = usage_provider_mark(&pill.id, &pill.label, palette);
-        row = row.child(
-            div()
-                .font_family(mono_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.0))
-                .text_color(color)
-                .child(SharedString::from(glyph)),
-        );
+        let (mark_el, account_tag) = usage_provider_mark(&pill.id, &pill.label, palette);
+        row = row.child(mark_el);
         if let Some(tag) = account_tag {
             row = row.child(
                 div()
@@ -4512,7 +4485,7 @@ fn usage_provider_mark(
     id: &str,
     label: &str,
     palette: &BeepPalette,
-) -> (&'static str, Hsla, Option<String>) {
+) -> (AnyElement, Option<String>) {
     let lower = format!("{} {}", id.to_ascii_lowercase(), label.to_ascii_lowercase());
     let account = label
         .split_once('(')
@@ -4522,21 +4495,63 @@ fn usage_provider_mark(
         .map(str::to_owned);
 
     if lower.contains("claude") || lower.contains("anthropic") {
-        ("*", Hsla::from(rgb(0xD97757)), account)
+        (
+            icons::render_harness_icon_sized("claude", 12.0, palette),
+            account,
+        )
     } else if lower.contains("agy") || lower.contains("antigravity") || lower.contains("gemini") {
-        ("^", Hsla::from(rgb(0x7C86F5)), account)
+        (
+            icons::render_harness_icon_sized("agy", 12.0, palette),
+            account,
+        )
     } else if lower.contains("codex") || lower.contains("openai") {
-        ("o", palette.fg.opacity(0.85), account)
+        (
+            icons::render_harness_icon_sized("codex", 12.0, palette),
+            account,
+        )
+    } else if lower.contains("hermes") {
+        (
+            icons::render_harness_icon_sized("hermes", 12.0, palette),
+            account,
+        )
+    } else if lower.contains("opencode") || lower.contains("open-code") {
+        (
+            icons::render_harness_icon_sized("opencode", 12.0, palette),
+            account,
+        )
     } else if lower.contains("openrouter") {
-        ("+", Hsla::from(rgb(0xBB6BD9)), account)
+        (
+            icons::render_glyph(UiGlyph::Subagents, 12.0, Hsla::from(rgb(0xBB6BD9))),
+            account,
+        )
     } else if lower.contains("eleven") || lower.contains("voice") {
-        ("||", Hsla::from(rgb(0xF2994A)), account)
-    } else if lower.contains("flsh") {
-        ("/", Hsla::from(rgb(0x56CCF2)), account)
+        (
+            icons::render_glyph(UiGlyph::Mic, 12.0, Hsla::from(rgb(0xF2994A))),
+            account,
+        )
+    } else if lower.contains("flsh") || lower.contains("flashmind") {
+        (
+            icons::render_harness_icon_sized("flsh", 12.0, palette),
+            account,
+        )
+    } else if lower.contains(" pi ") || id.eq_ignore_ascii_case("pi") {
+        (
+            icons::render_harness_icon_sized("pi", 12.0, palette),
+            account,
+        )
     } else {
         let custom = (!label.trim().is_empty() && !pill_label_matches_value_kind(label))
             .then(|| label.trim().to_owned());
-        ("·", palette.muted, custom)
+        (
+            div()
+                .w(px(5.0))
+                .h(px(5.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(palette.muted)
+                .into_any_element(),
+            custom,
+        )
     }
 }
 
@@ -4727,6 +4742,7 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                 .cursor_pointer()
                 .flex()
                 .items_center()
+                .gap(px(5.0))
                 .font_family(sans_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(12.0))
@@ -4735,7 +4751,8 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                     let on_new = Rc::clone(&on_new);
                     move |_, window, cx| on_new(window, cx)
                 })
-                .child("+ New session"),
+                .child(icons::plus(Hsla::from(rgb(0xFFFFFF))))
+                .child("New session"),
         );
 
     let running: Vec<&SessionRow> = props

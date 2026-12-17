@@ -30,7 +30,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div, point, px, rgb,
 };
 
-use crate::icons::UiGlyph;
+use crate::icons::{self, UiGlyph};
 use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font, swatch_color};
 
 /// Fixed height of the Timeline top page header (`38px`).
@@ -1473,11 +1473,7 @@ fn cached_timeline_model(input: TimelineLayoutInput<'_>) -> Arc<CachedTimelineMo
             .iter()
             .enumerate()
             .map(|(b_idx, bar)| {
-                let snippet = if bar.clamped_before_window {
-                    SharedString::from(format!("< {}", bar.turn.prompt_preview))
-                } else {
-                    SharedString::from(bar.turn.prompt_preview.clone())
-                };
+                let snippet = SharedString::from(bar.turn.prompt_preview.clone());
                 CachedTimelineBarMeta {
                     pill_id: ElementId::Name(SharedString::from(format!(
                         "timeline-pill-{r_idx}-{b_idx}"
@@ -2673,6 +2669,14 @@ fn render_turn_pill(
         palette.fg
     };
 
+    if bar.clamped_before_window {
+        bar_el = bar_el.child(icons::render_glyph(
+            UiGlyph::ChevronLeft,
+            9.5,
+            bar_color.opacity(0.88),
+        ));
+    }
+
     bar_el = bar_el.child(dot).child(
         div()
             .flex_1()
@@ -2826,15 +2830,8 @@ fn render_usage_pill_item(pill: &UsagePill, palette: &BeepPalette) -> AnyElement
     let mut row = div().flex().items_center().gap(px(4.0));
 
     if pill.id != "today-spend" && !pill.label.eq_ignore_ascii_case("today") {
-        let (glyph, color, account_tag) = usage_provider_mark(&pill.id, &pill.label, palette);
-        row = row.child(
-            div()
-                .font_family(mono_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.0))
-                .text_color(color.opacity(0.85))
-                .child(SharedString::from(glyph)),
-        );
+        let (mark_el, account_tag) = usage_provider_mark(&pill.id, &pill.label, palette);
+        row = row.child(mark_el);
         if let Some(tag) = account_tag {
             row = row.child(
                 div()
@@ -2862,7 +2859,7 @@ fn usage_provider_mark(
     id: &str,
     label: &str,
     palette: &BeepPalette,
-) -> (&'static str, Hsla, Option<String>) {
+) -> (AnyElement, Option<String>) {
     let matches_any = |needle: &str| {
         contains_ascii_case_insensitive(id, needle)
             || contains_ascii_case_insensitive(label, needle)
@@ -2875,17 +2872,50 @@ fn usage_provider_mark(
         .map(str::to_owned);
 
     if matches_any("claude") || matches_any("anthropic") {
-        ("*", Hsla::from(rgb(0xD97757)), account)
+        (
+            icons::render_harness_icon_sized("claude", 12.0, palette),
+            account,
+        )
     } else if matches_any("agy") || matches_any("antigravity") || matches_any("gemini") {
-        ("^", Hsla::from(rgb(0x7C86F5)), account)
+        (
+            icons::render_harness_icon_sized("agy", 12.0, palette),
+            account,
+        )
     } else if matches_any("codex") || matches_any("openai") {
-        ("o", palette.fg, account)
+        (
+            icons::render_harness_icon_sized("codex", 12.0, palette),
+            account,
+        )
+    } else if matches_any("hermes") {
+        (
+            icons::render_harness_icon_sized("hermes", 12.0, palette),
+            account,
+        )
+    } else if matches_any("opencode") || matches_any("open-code") {
+        (
+            icons::render_harness_icon_sized("opencode", 12.0, palette),
+            account,
+        )
     } else if matches_any("openrouter") {
-        ("+", Hsla::from(rgb(0xBB6BD9)), account)
+        (
+            icons::render_glyph(UiGlyph::Subagents, 12.0, Hsla::from(rgb(0xBB6BD9))),
+            account,
+        )
     } else if matches_any("eleven") || matches_any("voice") {
-        ("||", Hsla::from(rgb(0xF2994A)), account)
-    } else if matches_any("flsh") {
-        ("/", Hsla::from(rgb(0x56CCF2)), account)
+        (
+            icons::render_glyph(UiGlyph::Mic, 12.0, Hsla::from(rgb(0xF2994A))),
+            account,
+        )
+    } else if matches_any("flsh") || matches_any("flashmind") {
+        (
+            icons::render_harness_icon_sized("flsh", 12.0, palette),
+            account,
+        )
+    } else if id.eq_ignore_ascii_case("pi") {
+        (
+            icons::render_harness_icon_sized("pi", 12.0, palette),
+            account,
+        )
     } else {
         let trimmed = label.trim();
         let generic_kind = trimmed.eq_ignore_ascii_case("agent")
@@ -2895,7 +2925,16 @@ fn usage_provider_mark(
             || trimmed.eq_ignore_ascii_case("spend")
             || trimmed.eq_ignore_ascii_case("today");
         let custom = (!trimmed.is_empty() && !generic_kind).then(|| trimmed.to_owned());
-        ("·", palette.muted, custom)
+        (
+            div()
+                .w(px(5.0))
+                .h(px(5.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(palette.muted)
+                .into_any_element(),
+            custom,
+        )
     }
 }
 

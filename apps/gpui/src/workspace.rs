@@ -24,9 +24,9 @@ use gpui_kit::component::input::{Escape as InputEscape, Input, InputEvent, Input
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, WindowControlArea, div, img, point, px, rgb, svg,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _,
+    Render, RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, WindowControlArea, div, img, point, px, rgb,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -86,8 +86,6 @@ pub const RIGHT_DOCK_WIDTH_PX: f32 = 496.0;
 
 /// Fixed height of the Right Dock top tab bar (`34px`).
 pub const RIGHT_DOCK_TAB_BAR_HEIGHT_PX: f32 = 34.0;
-
-const SVG_DEVICE_PHONE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>"##;
 
 /// Width of the collapsed sidebar rail on non-macOS platforms.
 const COLLAPSED_SIDEBAR_RAIL_PX: f32 = 38.0;
@@ -3959,7 +3957,7 @@ impl Render for BeepWorkspace {
             panes = panes.child(dock_el);
         }
 
-        div()
+        let mut root = div()
             .id("beep-workspace-root")
             .relative()
             .size_full()
@@ -3969,8 +3967,18 @@ impl Render for BeepWorkspace {
             .on_action(cx.listener(Self::handle_unconsumed_input_escape))
             .capture_key_down(cx.listener(Self::handle_root_key_capture))
             .on_key_down(cx.listener(Self::handle_timeline_root_key_down))
-            .child(panes)
-            .child(self.palette_modal.clone())
+            .child(panes);
+
+        if dock_visible_on_screen
+            && self.worktree_menu_open
+            && let Some(detail) = active_detail
+        {
+            let split_bottom = self.screen == MainScreen::Timeline
+                && self.timeline_state.split == TimelineSplit::SplitBottom;
+            root = root.child(self.render_worktree_popover(detail, split_bottom, &palette, cx));
+        }
+
+        root.child(self.palette_modal.clone())
             .child(self.shortcuts_sheet.clone())
     }
 }
@@ -4255,7 +4263,7 @@ impl BeepWorkspace {
 
         let body = self.render_right_dock_body(active_detail, sessions, artifacts, palette, cx)?;
 
-        let mut dock = div()
+        let dock = div()
             .relative()
             .w(px(width_px))
             .flex_shrink_0()
@@ -4275,13 +4283,6 @@ impl BeepWorkspace {
                     .overflow_hidden()
                     .child(body),
             );
-
-        if self.worktree_menu_open
-            && let Some(detail) = active_detail
-            && !detail.worktrees.is_empty()
-        {
-            dock = dock.child(self.render_worktree_popover(detail, palette, cx));
-        }
 
         Some(dock.into_any_element())
     }
@@ -4383,23 +4384,30 @@ impl BeepWorkspace {
 
         let left_tabs = div()
             .h_full()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
             .flex()
             .items_center()
-            .gap(px(1.0))
+            .gap(px(2.0))
+            .flex_shrink_0()
             .child(files_tab)
             .child(changes_tab)
             .child(artifacts_tab)
             .child(subagents_tab);
 
-        let mut right_actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
+        let mut right_actions = div()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(3.0));
 
         if let Some(branch) = branch_label {
             let menu_open = self.worktree_menu_open;
+            let chip_fg = if menu_open { palette.fg } else { palette.muted };
             let mut chip = div()
                 .id("right-dock-branch-chip")
+                .min_w_0()
+                .max_w(px(110.0))
                 .h(px(22.0))
                 .px(px(5.0))
                 .rounded(px(RADIUS_XS))
@@ -4407,6 +4415,7 @@ impl BeepWorkspace {
                 .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
                 .flex()
                 .items_center()
+                .gap(px(4.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.worktree_menu_open = !this.worktree_menu_open;
                     if this.worktree_menu_open
@@ -4422,37 +4431,43 @@ impl BeepWorkspace {
                 }))
                 .child(
                     div()
-                        .max_w(px(140.0))
+                        .min_w_0()
                         .truncate()
                         .font_family(mono_font())
                         .text_size(px(10.5))
-                        .text_color(if menu_open { palette.fg } else { palette.muted })
-                        .child(SharedString::from(format!("{branch} ⌄"))),
-                );
+                        .text_color(chip_fg)
+                        .child(SharedString::from(branch.to_owned())),
+                )
+                .child(icons::chevron_down(chip_fg));
             if menu_open {
                 chip = chip.bg(palette.active_pill);
             }
             right_actions = right_actions.child(chip);
         }
 
+        let term_fg = if terminal_active {
+            palette.fg
+        } else {
+            palette.muted
+        };
         let mut term_btn = div()
             .id("right-dock-terminal-btn")
             .h(px(22.0))
             .px(px(5.0))
+            .flex_shrink_0()
+            .whitespace_nowrap()
             .rounded(px(RADIUS_XS))
             .cursor_pointer()
             .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
             .flex()
             .items_center()
+            .gap(px(3.5))
             .font_family(mono_font())
             .text_size(px(10.5))
-            .text_color(if terminal_active {
-                palette.fg
-            } else {
-                palette.muted
-            })
+            .text_color(term_fg)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))
-            .child("+ Terminal");
+            .child(icons::render_glyph(icons::UiGlyph::Plus, 11.0, term_fg))
+            .child("Terminal");
         if terminal_active {
             term_btn = term_btn.bg(palette.active_pill);
         }
@@ -4460,8 +4475,9 @@ impl BeepWorkspace {
 
         let mut devices_btn = div()
             .id("right-dock-devices-btn")
-            .w(px(20.0))
-            .h(px(20.0))
+            .w(px(22.0))
+            .h(px(22.0))
+            .flex_shrink_0()
             .rounded(px(RADIUS_XS))
             .cursor_pointer()
             .hover(move |s| s.bg(palette.hover))
@@ -4469,17 +4485,15 @@ impl BeepWorkspace {
             .items_center()
             .justify_center()
             .on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx)))
-            .child(
-                svg()
-                    .data(SVG_DEVICE_PHONE)
-                    .size(px(12.0))
-                    .flex_shrink_0()
-                    .text_color(if devices_active {
-                        palette.accent
-                    } else {
-                        palette.muted
-                    }),
-            );
+            .child(icons::render_glyph(
+                icons::UiGlyph::SidebarToggle,
+                13.0,
+                if devices_active {
+                    palette.accent
+                } else {
+                    palette.muted
+                },
+            ));
         if devices_active {
             devices_btn = devices_btn.bg(palette.active_pill);
         }
@@ -4487,33 +4501,31 @@ impl BeepWorkspace {
 
         let close_btn = div()
             .id("right-dock-close-btn")
-            .w(px(20.0))
-            .h(px(20.0))
+            .w(px(22.0))
+            .h(px(22.0))
+            .flex_shrink_0()
             .rounded(px(RADIUS_XS))
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
+            .hover(move |s| s.bg(palette.hover))
             .flex()
             .items_center()
             .justify_center()
-            .font_family(sans_font())
-            .text_size(px(10.5))
-            .text_color(palette.muted)
             .on_click(cx.listener(|this, _, _, cx| this.close_right_dock(cx)))
-            .child("✕");
+            .child(icons::close(palette.muted));
         right_actions = right_actions.child(close_btn);
 
         div()
             .h(px(RIGHT_DOCK_TAB_BAR_HEIGHT_PX))
             .flex_shrink_0()
             .w_full()
-            .px(px(5.0))
+            .px(px(6.0))
             .bg(bar_bg)
             .border_b_1()
             .border_color(palette.border)
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(4.0))
+            .gap(px(8.0))
             .child(left_tabs)
             .child(right_actions)
             .into_any_element()
@@ -4522,6 +4534,7 @@ impl BeepWorkspace {
     fn render_worktree_popover(
         &self,
         detail: &SessionDetail,
+        split_bottom: bool,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -4535,6 +4548,20 @@ impl BeepWorkspace {
             Hsla::from(rgb(0x2D2F36))
         } else {
             palette.border_strong
+        };
+
+        let render_check_slot = |checked: bool| {
+            let mut slot = div()
+                .w(px(14.0))
+                .h(px(14.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center();
+            if checked {
+                slot = slot.child(icons::check(palette.accent));
+            }
+            slot
         };
 
         let follow_active = !detail.manual_worktree;
@@ -4555,15 +4582,7 @@ impl BeepWorkspace {
                 this.sync_diff_pane(cx);
                 cx.notify();
             }))
-            .child(
-                div()
-                    .w(px(14.0))
-                    .flex_shrink_0()
-                    .font_family(mono_font())
-                    .text_size(px(11.5))
-                    .text_color(palette.accent)
-                    .child(if follow_active { "✓" } else { "" }),
-            )
+            .child(render_check_slot(follow_active))
             .child(
                 div()
                     .flex_1()
@@ -4655,15 +4674,7 @@ impl BeepWorkspace {
                     this.sync_diff_pane(cx);
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .w(px(14.0))
-                        .flex_shrink_0()
-                        .font_family(mono_font())
-                        .text_size(px(11.5))
-                        .text_color(palette.accent)
-                        .child(if is_active { "✓" } else { "" }),
-                )
+                .child(render_check_slot(is_active))
                 .child(label_row)
                 .child(
                     div()
@@ -4682,14 +4693,26 @@ impl BeepWorkspace {
             list = list.child(wt_row);
         }
 
-        let card = div()
+        let top_offset_px = if split_bottom {
+            RIGHT_DOCK_TAB_BAR_HEIGHT_PX + 5.0
+        } else {
+            RIGHT_DOCK_TAB_BAR_HEIGHT_PX + 4.0
+        };
+
+        let mut card = div()
             .id("right-dock-worktree-menu")
             .absolute()
-            .top(px(RIGHT_DOCK_TAB_BAR_HEIGHT_PX + 4.0))
-            .right(px(8.0))
+            .top(px(top_offset_px))
+            .right(px(12.0))
             .w(px(288.0))
             .max_h(px(320.0))
             .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(|_, _, cx| {
+                cx.stop_propagation();
+            })
             .py(px(4.0))
             .rounded(px(6.0))
             .bg(menu_bg)
@@ -4699,30 +4722,44 @@ impl BeepWorkspace {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(follow_row)
-            .child(div().w_full().h(px(1.0)).my(px(4.0)).bg(menu_border))
-            .child(
-                div()
-                    .id("right-dock-worktree-menu-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scrollbar()
-                    .child(list),
-            );
+            .child(follow_row);
+
+        if !detail.worktrees.is_empty() {
+            card = card
+                .child(div().w_full().h(px(1.0)).my(px(4.0)).bg(menu_border))
+                .child(
+                    div()
+                        .id("right-dock-worktree-menu-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_y_scrollbar()
+                        .child(list),
+                );
+        }
+
+        let anchored_card = if split_bottom {
+            div()
+                .absolute()
+                .top(gpui_kit::relative(0.48))
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .child(card)
+                .into_any_element()
+        } else {
+            card.into_any_element()
+        };
 
         div()
-            .id("right-dock-worktree-backdrop")
+            .id("worktree-menu-backdrop")
             .absolute()
-            .top(px(RIGHT_DOCK_TAB_BAR_HEIGHT_PX))
-            .left_0()
-            .right_0()
-            .bottom_0()
+            .inset_0()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.worktree_menu_open = false;
                 cx.notify();
             }))
-            .child(card)
+            .child(anchored_card)
             .into_any_element()
     }
 
@@ -5252,7 +5289,8 @@ fn render_dock_tab_item(
         .id(id)
         .h_full()
         .flex_shrink_0()
-        .px(px(4.5))
+        .whitespace_nowrap()
+        .px(px(5.0))
         .cursor_pointer()
         .border_b_2()
         .border_color(if active {
@@ -5267,6 +5305,7 @@ fn render_dock_tab_item(
         .on_click(on_click)
         .child(
             div()
+                .whitespace_nowrap()
                 .font_family(mono_font())
                 .font_weight(if active {
                     FontWeight::MEDIUM
@@ -5281,6 +5320,7 @@ fn render_dock_tab_item(
     if let Some(n) = count {
         item = item.child(
             div()
+                .whitespace_nowrap()
                 .font_family(mono_font())
                 .text_size(px(10.0))
                 .text_color(if active {
@@ -5889,8 +5929,8 @@ mod tests {
     use crate::settings_view::SettingsSection;
 
     use super::{
-        MAX_NAV_HISTORY, MainScreen, NavEntry, RightDockMode, SVG_DEVICE_PHONE,
-        active_session_root, compute_attention_count, cycle_right_dock_tab, cycle_session_pair,
+        MAX_NAV_HISTORY, MainScreen, NavEntry, RightDockMode, active_session_root,
+        compute_attention_count, cycle_right_dock_tab, cycle_session_pair,
         extract_session_artifacts, find_active_worktree_summary, ordered_active_sessions,
         ordered_project_sessions, pick_approve_answer, pick_deny_answer,
         populate_default_collapsed_groups, push_nav_history, resolve_session_relative_path,
@@ -5918,9 +5958,6 @@ mod tests {
         assert!(!RightDockMode::Devices.is_preview());
         assert!(RightDockMode::PdfPreview.is_preview());
         assert!(RightDockMode::FilePreview.is_preview());
-
-        let options = resvg::usvg::Options::default();
-        assert!(resvg::usvg::Tree::from_data(SVG_DEVICE_PHONE, &options).is_ok());
     }
 
     #[test]

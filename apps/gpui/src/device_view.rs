@@ -639,12 +639,7 @@ impl DeviceMirrorPane {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_list(cx)));
 
         if !self.devices.is_empty() {
-            let chevron = if self.list_expanded {
-                UiGlyph::ChevronDown
-            } else {
-                UiGlyph::ChevronRight
-            };
-            left = left.child(icons::render_glyph(chevron, 10.0, palette.dim));
+            left = left.child(icons::chevron(self.list_expanded, palette.dim));
         }
 
         left = left.child(render_status_dot(is_booted, palette)).child(
@@ -987,7 +982,7 @@ impl DeviceMirrorPane {
             ))
             .child(render_hairline_action(
                 "device-pane-back",
-                None,
+                Some((UiGlyph::ArrowLeft, 11.5)),
                 Some("Back"),
                 is_booted,
                 tokens,

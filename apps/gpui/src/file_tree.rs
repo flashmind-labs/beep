@@ -20,9 +20,10 @@ use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, FontWeight,
     Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
     Size, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, point, px, rgb,
-    size, svg,
+    size,
 };
 
+use crate::icons::{self, UiGlyph};
 use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font};
 
 /// Default entry cap for project file scans so monorepos stay instant.
@@ -40,16 +41,6 @@ const MAX_RAW_DIRENTS_PER_DIR: usize = 4_096;
 /// Directory and worktree metadata names skipped during default project scans.
 pub const IGNORED_DIR_NAMES: &[&str] =
     &[".git", "target", "node_modules", ".worktrees", ".firecrawl"];
-
-const SVG_FOLDER_CLOSED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>"##;
-
-const SVG_FOLDER_OPEN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v2"/><path d="M3 19h15.5a2 2 0 0 0 1.9-1.4l1.6-5.6H6.2L4 19z"/></svg>"##;
-
-const SVG_FILE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>"##;
-
-const SVG_REFRESH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>"##;
-
-const SVG_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>"##;
 
 /// Events emitted by [`FileTreePane`] to the parent workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -683,6 +674,7 @@ pub struct FileTreePane {
     show_ignored: bool,
     max_entries: usize,
     collapsed_dirs: HashSet<PathBuf>,
+    expanded_dirs: HashSet<PathBuf>,
     selected_path: Option<PathBuf>,
     selected_paths: HashSet<PathBuf>,
     anchor_path: Option<PathBuf>,
@@ -723,6 +715,7 @@ impl FileTreePane {
             show_ignored: false,
             max_entries: DEFAULT_MAX_FILE_ENTRIES,
             collapsed_dirs: HashSet::new(),
+            expanded_dirs: HashSet::new(),
             selected_path: None,
             selected_paths: HashSet::new(),
             anchor_path: None,
@@ -746,9 +739,15 @@ impl FileTreePane {
     /// Scans `root` (bounded to `DEFAULT_MAX_FILE_ENTRIES = 500`), marks the pane open,
     /// and notifies GPUI to render.
     pub fn open_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.apply_open_root(root);
+        cx.notify();
+    }
+
+    fn apply_open_root(&mut self, root: PathBuf) {
         let same_root = self.root.as_ref() == Some(&root);
         if !same_root {
             self.collapsed_dirs.clear();
+            self.expanded_dirs.clear();
             self.selected_path = None;
             self.selected_paths.clear();
             self.anchor_path = None;
@@ -759,13 +758,14 @@ impl FileTreePane {
 
         let (nodes, truncated) =
             scan_project_files_inner(&root, self.max_entries, self.show_ignored);
+        self.sync_collapsed_dirs_for_nodes(&nodes);
+
         self.open = true;
         self.root = Some(root);
         self.remote_entries = None;
         self.nodes = nodes;
         self.truncated = truncated;
         self.mark_visible_cache_dirty();
-        cx.notify();
     }
 
     /// Populates the file tree from controller-fetched [`RemoteFileEntry`] records for `root`,
@@ -776,30 +776,29 @@ impl FileTreePane {
         entries: &[RemoteFileEntry],
         cx: &mut Context<Self>,
     ) {
+        self.apply_remote_entries(root, entries);
+        cx.notify();
+    }
+
+    fn apply_remote_entries(&mut self, root: PathBuf, entries: &[RemoteFileEntry]) {
         let same_root = self.root.as_ref() == Some(&root);
         let had_remote_nodes = same_root && self.remote_entries.is_some() && !self.nodes.is_empty();
         if !same_root {
+            self.collapsed_dirs.clear();
+            self.expanded_dirs.clear();
             self.selected_path = None;
             self.selected_paths.clear();
             self.anchor_path = None;
             self.scroll_handle
                 .base_handle()
                 .set_offset(point(px(0.0), px(0.0)));
+        } else if !had_remote_nodes && self.nodes.is_empty() {
+            self.collapsed_dirs.clear();
         }
 
         let (nodes, truncated) =
             remote_entries_to_file_nodes_inner(&root, entries, self.max_entries, self.show_ignored);
-
-        if had_remote_nodes {
-            self.collapsed_dirs
-                .retain(|dir| nodes.iter().any(|n| n.is_dir() && &n.path == dir));
-        } else {
-            self.collapsed_dirs = nodes
-                .iter()
-                .filter(|node| node.is_dir() && node.depth >= 2)
-                .map(|node| node.path.clone())
-                .collect();
-        }
+        self.sync_collapsed_dirs_for_nodes(&nodes);
 
         self.open = true;
         self.root = Some(root);
@@ -807,7 +806,18 @@ impl FileTreePane {
         self.nodes = nodes;
         self.truncated = truncated;
         self.mark_visible_cache_dirty();
-        cx.notify();
+    }
+
+    fn sync_collapsed_dirs_for_nodes(&mut self, nodes: &[FileNode]) {
+        if !nodes.is_empty() {
+            self.expanded_dirs
+                .retain(|dir| nodes.iter().any(|n| n.is_dir() && &n.path == dir));
+        }
+        self.collapsed_dirs = nodes
+            .iter()
+            .filter(|node| node.is_dir() && !self.expanded_dirs.contains(&node.path))
+            .map(|node| node.path.clone())
+            .collect();
     }
 
     /// Re-scans the current project root (or emits [`FileTreeEvent::Refresh`] for remote roots)
@@ -826,6 +836,7 @@ impl FileTreePane {
                 self.max_entries,
                 self.show_ignored,
             );
+            self.sync_collapsed_dirs_for_nodes(&nodes);
             self.nodes = nodes;
             self.truncated = truncated;
             self.mark_visible_cache_dirty();
@@ -834,6 +845,7 @@ impl FileTreePane {
         }
         let (nodes, truncated) =
             scan_project_files_inner(&root, self.max_entries, self.show_ignored);
+        self.sync_collapsed_dirs_for_nodes(&nodes);
         self.nodes = nodes;
         self.truncated = truncated;
         self.mark_visible_cache_dirty();
@@ -851,6 +863,7 @@ impl FileTreePane {
                 self.max_entries,
                 self.show_ignored,
             );
+            self.sync_collapsed_dirs_for_nodes(&nodes);
             self.nodes = nodes;
             self.truncated = truncated;
             self.mark_visible_cache_dirty();
@@ -906,15 +919,28 @@ impl FileTreePane {
 
     /// Toggles the collapsed/expanded state of a directory path.
     pub fn toggle_directory(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if !self.collapsed_dirs.remove(path) {
+        self.apply_toggle_directory(path);
+        cx.notify();
+    }
+
+    fn apply_toggle_directory(&mut self, path: &Path) {
+        if self.collapsed_dirs.remove(path) {
+            self.expanded_dirs.insert(path.to_path_buf());
+        } else {
+            self.expanded_dirs.remove(path);
             self.collapsed_dirs.insert(path.to_path_buf());
         }
         self.mark_visible_cache_dirty();
-        cx.notify();
     }
 
     /// Expands all directories in the tree.
     pub fn expand_all(&mut self, cx: &mut Context<Self>) {
+        self.expanded_dirs = self
+            .nodes
+            .iter()
+            .filter(|node| node.is_dir())
+            .map(|node| node.path.clone())
+            .collect();
         if !self.collapsed_dirs.is_empty() {
             self.collapsed_dirs.clear();
             self.mark_visible_cache_dirty();
@@ -924,6 +950,7 @@ impl FileTreePane {
 
     /// Collapses every directory in the scanned tree.
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.expanded_dirs.clear();
         self.collapsed_dirs = self
             .nodes
             .iter()
@@ -1026,6 +1053,7 @@ impl FileTreePane {
             self.anchor_path = Some(target_path.clone());
             if filtering {
                 if self.collapsed_dirs.remove(&target_path) {
+                    self.expanded_dirs.insert(target_path);
                     self.mark_visible_cache_dirty();
                 }
                 cx.notify();
@@ -1145,13 +1173,11 @@ impl FileTreePane {
             checkbox_box = checkbox_box
                 .bg(palette.accent)
                 .border_color(palette.accent)
-                .child(
-                    svg()
-                        .data(SVG_CHECK)
-                        .size(px(9.5))
-                        .flex_shrink_0()
-                        .text_color(Hsla::from(rgb(0xFFFFFF))),
-                );
+                .child(icons::render_glyph(
+                    UiGlyph::Check,
+                    10.0,
+                    Hsla::from(rgb(0xFFFFFF)),
+                ));
         } else {
             checkbox_box = checkbox_box.bg(palette.bg_base).border_color(palette.dim);
         }
@@ -1189,13 +1215,7 @@ impl FileTreePane {
             .items_center()
             .justify_center()
             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
-            .child(
-                svg()
-                    .data(SVG_REFRESH)
-                    .size(px(13.0))
-                    .flex_shrink_0()
-                    .text_color(palette.muted),
-            );
+            .child(icons::render_glyph(UiGlyph::Refresh, 12.0, palette.muted));
 
         div()
             .w_full()
@@ -1235,43 +1255,8 @@ impl FileTreePane {
             .filter(|s| !s.is_empty())
             .unwrap_or("workspace");
 
-        let mut left = div().flex().items_center().gap(px(6.0)).min_w_0().child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_family(mono_font())
-                .text_size(px(10.5))
-                .text_color(palette.muted)
-                .child(SharedString::from(root_label.to_owned())),
-        );
-
-        if self.truncated && !self.nodes.is_empty() {
-            left = left.child(
-                div()
-                    .flex_shrink_0()
-                    .font_family(mono_font())
-                    .text_size(px(10.5))
-                    .text_color(palette.dim)
-                    .child(SharedString::from(format!("first {}", self.nodes.len()))),
-            );
-        }
-
-        if self.selected_paths.len() > 1 {
-            left = left.child(
-                div()
-                    .flex_shrink_0()
-                    .font_family(mono_font())
-                    .text_size(px(10.5))
-                    .text_color(palette.accent)
-                    .child(SharedString::from(format!(
-                        "{} selected",
-                        self.selected_paths.len()
-                    ))),
-            );
-        }
-
-        div()
-            .h(px(26.0))
+        let mut footer = div()
+            .h(px(24.0))
             .flex_shrink_0()
             .w_full()
             .px(px(8.0))
@@ -1282,17 +1267,28 @@ impl FileTreePane {
             .items_center()
             .justify_between()
             .gap(px(8.0))
-            .child(left)
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_family(sans_font())
+                    .font_family(mono_font())
+                    .text_size(px(10.5))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(root_label.to_owned())),
+            );
+
+        if self.truncated && !self.nodes.is_empty() {
+            footer = footer.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
                     .text_size(px(10.5))
                     .text_color(palette.dim)
-                    .child("Cmd-click to select, Shift-click for a range."),
-            )
-            .into_any_element()
+                    .child(SharedString::from(format!("{}+ items", self.max_entries))),
+            );
+        }
+
+        footer.into_any_element()
     }
 
     fn render_visible_rows(
@@ -1344,22 +1340,6 @@ impl FileTreePane {
             node.rel_path
         )));
 
-        let twistie = if node.is_dir() {
-            if is_collapsed { ">" } else { "v" }
-        } else {
-            ""
-        };
-
-        let glyph_bytes = if node.is_dir() {
-            if is_collapsed {
-                SVG_FOLDER_CLOSED
-            } else {
-                SVG_FOLDER_OPEN
-            }
-        } else {
-            SVG_FILE
-        };
-
         let glyph_color = if is_selected {
             palette.accent
         } else if node.is_dir() {
@@ -1367,6 +1347,37 @@ impl FileTreePane {
         } else {
             palette.dim
         };
+
+        let twistie = div()
+            .w(px(12.0))
+            .h(px(12.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center();
+        let twistie = if node.is_dir() {
+            twistie.child(icons::chevron(!is_collapsed, palette.dim))
+        } else {
+            twistie
+        };
+
+        let entry_icon = if node.is_dir() {
+            if is_collapsed {
+                icons::folder(glyph_color)
+            } else {
+                icons::folder_open(glyph_color)
+            }
+        } else {
+            icons::file(glyph_color)
+        };
+        let icon_slot = div()
+            .w(px(14.0))
+            .h(px(14.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(entry_icon);
 
         let name_color = if is_selected || node.is_file() {
             palette.fg
@@ -1396,34 +1407,17 @@ impl FileTreePane {
             row = row.bg(palette.active_pill);
         }
 
-        row = row
-            .child(
-                div()
-                    .w(px(10.0))
-                    .flex_shrink_0()
-                    .font_family(mono_font())
-                    .text_size(px(10.5))
-                    .text_color(palette.dim)
-                    .child(twistie),
-            )
-            .child(
-                svg()
-                    .data(glyph_bytes)
-                    .size(px(13.0))
-                    .flex_shrink_0()
-                    .text_color(glyph_color),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.0))
-                    .text_color(name_color)
-                    .child(SharedString::from(node.name.clone())),
-            );
+        row = row.child(twistie).child(icon_slot).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(sans_font())
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(12.0))
+                .text_color(name_color)
+                .child(SharedString::from(node.name.clone())),
+        );
 
         if let Some(badge) = node.badge
             && node.viewer_kind().is_rich_preview()
@@ -1489,10 +1483,9 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        DEFAULT_MAX_FILE_ENTRIES, FILE_TREE_ROW_HEIGHT_PX, FileNodeKind, FileViewerKind, SVG_CHECK,
-        SVG_FILE, SVG_FOLDER_CLOSED, SVG_FOLDER_OPEN, SVG_REFRESH, extension_badge,
-        remote_entries_to_file_nodes, scan_project_files, scan_project_files_with_ignored,
-        visible_file_nodes,
+        DEFAULT_MAX_FILE_ENTRIES, FILE_TREE_ROW_HEIGHT_PX, FileNodeKind, FileTreePane,
+        FileViewerKind, extension_badge, remote_entries_to_file_nodes, scan_project_files,
+        scan_project_files_with_ignored, visible_file_nodes,
     };
 
     fn touch(path: &Path) {
@@ -1611,17 +1604,6 @@ mod tests {
             FileViewerKind::for_path(Path::new("lib.rs")),
             FileViewerKind::Code
         );
-
-        let options = resvg::usvg::Options::default();
-        for bytes in [
-            SVG_FOLDER_CLOSED,
-            SVG_FOLDER_OPEN,
-            SVG_FILE,
-            SVG_REFRESH,
-            SVG_CHECK,
-        ] {
-            assert!(resvg::usvg::Tree::from_data(bytes, &options).is_ok());
-        }
     }
 
     #[test]
@@ -1754,7 +1736,6 @@ mod tests {
     fn caches_visible_nodes_and_uniform_item_sizes_across_frames_until_inputs_change() {
         use std::rc::Rc;
 
-        use super::FileTreePane;
         use gpui_kit::px;
 
         let root = Path::new("/srv/project");
@@ -1766,32 +1747,85 @@ mod tests {
             .collect();
 
         let mut pane = FileTreePane::new_idle();
-        pane.nodes = remote_entries_to_file_nodes(root, &entries, DEFAULT_MAX_FILE_ENTRIES, false);
-        pane.mark_visible_cache_dirty();
+        pane.apply_remote_entries(root.to_path_buf(), &entries);
 
-        let total_visible = pane.visible_cache.len();
-        assert_eq!(total_visible, 1 + 12 + 120);
-        assert_eq!(pane.item_sizes.len(), total_visible);
+        // Fresh load collapses every directory so only top-level `crates` is visible initially.
+        assert_eq!(pane.visible_cache.len(), 1);
+        assert_eq!(pane.visible_cache[0].rel_path, "crates");
+        assert_eq!(pane.item_sizes.len(), 1);
+
+        // Expanding `crates` reveals its 12 module folders, each still collapsed.
+        pane.apply_toggle_directory(&root.join("crates"));
+        assert_eq!(pane.visible_cache.len(), 1 + 12);
+        assert_eq!(pane.item_sizes.len(), 1 + 12);
         assert!(
             pane.item_sizes
                 .iter()
                 .all(|sz| sz.height == px(FILE_TREE_ROW_HEIGHT_PX))
         );
 
+        // Same-root remote refresh preserves the user's expanded `crates` folder.
+        pane.apply_remote_entries(root.to_path_buf(), &entries);
+        assert_eq!(pane.visible_cache.len(), 1 + 12);
+
         // Steady-state frame check with unchanged query does zero work and keeps `Rc` identity.
         let sizes_ptr_before = Rc::clone(&pane.item_sizes);
         assert!(!pane.sync_search_query(""));
         assert!(Rc::ptr_eq(&sizes_ptr_before, &pane.item_sizes));
 
-        // Filtering rebuilds visible_cache and resizes item_sizes to exact filtered length.
+        // Filtering rebuilds visible_cache and expands matching ancestors automatically.
         assert!(pane.sync_search_query("file_042"));
         assert_eq!(
             pane.visible_cache
                 .iter()
                 .map(|n| n.rel_path.as_str())
                 .collect::<Vec<_>>(),
-            vec!["crates", "crates/mod_04", "crates/mod_04/file_042.rs",]
+            vec!["crates", "crates/mod_04", "crates/mod_04/file_042.rs"]
         );
         assert_eq!(pane.item_sizes.len(), 3);
+    }
+
+    #[test]
+    fn open_root_defaults_all_directories_collapsed_and_preserves_expanded_on_same_root_rescan() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+
+        touch(&root.join(".agents/skills/report.md"));
+        touch(&root.join("apps/gpui/src/file_tree.rs"));
+        touch(&root.join("crates/node/src/lib.rs"));
+        touch(&root.join("Cargo.toml"));
+
+        let mut pane = FileTreePane::new_idle();
+        pane.apply_open_root(root.to_path_buf());
+
+        let initial_visible: Vec<&str> = pane
+            .visible_cache
+            .iter()
+            .map(|n| n.rel_path.as_str())
+            .collect();
+        assert_eq!(
+            initial_visible,
+            vec![".agents", "apps", "crates", "Cargo.toml"]
+        );
+
+        pane.apply_toggle_directory(&root.join("apps"));
+        let expanded_visible: Vec<String> = pane
+            .visible_cache
+            .iter()
+            .map(|n| n.rel_path.clone())
+            .collect();
+        assert_eq!(
+            expanded_visible,
+            vec![".agents", "apps", "apps/gpui", "crates", "Cargo.toml"]
+        );
+
+        // Re-opening the same root preserves expanded `apps` while keeping nested `apps/gpui` collapsed.
+        pane.apply_open_root(root.to_path_buf());
+        let after_refresh: Vec<String> = pane
+            .visible_cache
+            .iter()
+            .map(|n| n.rel_path.clone())
+            .collect();
+        assert_eq!(after_refresh, expanded_visible);
     }
 }

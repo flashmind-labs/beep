@@ -62,11 +62,19 @@ const SVG_SIDEBAR_TOGGLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" w
 
 const SVG_CHEVRON_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>"##;
 
+const SVG_CHEVRON_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>"##;
+
+const SVG_CHEVRON_UP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg>"##;
+
 const SVG_CHEVRON_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>"##;
+
+const SVG_ARROW_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>"##;
 
 const SVG_PLUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>"##;
 
 const SVG_FOLDER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linejoin="round"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2.5h7.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></svg>"##;
+
+const SVG_FOLDER_OPEN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v2"/><path d="M3 19h15.5a2 2 0 0 0 1.9-1.4l1.6-5.6H6.2L4 19z"/></svg>"##;
 
 const SVG_FILE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linejoin="round"><path d="M6 2.5h8l4.5 4.5v14.5H6z"/><path d="M14 2.5V7h4.5"/></svg>"##;
 
@@ -292,10 +300,14 @@ pub enum UiGlyph {
     Bell,
     ExternalLink,
     SidebarToggle,
+    ChevronLeft,
     ChevronRight,
+    ChevronUp,
     ChevronDown,
+    ArrowLeft,
     Plus,
     Folder,
+    FolderOpen,
     File,
     Changes,
     Artifacts,
@@ -314,8 +326,8 @@ impl UiGlyph {
     #[allow(non_upper_case_globals)]
     pub const PullRequest: Self = Self::Pr;
 
-    /// All 24 UI vector glyphs.
-    pub const ALL: [Self; 24] = [
+    /// All 28 UI vector glyphs.
+    pub const ALL: [Self; 28] = [
         Self::Search,
         Self::Home,
         Self::Terminals,
@@ -325,10 +337,14 @@ impl UiGlyph {
         Self::Bell,
         Self::ExternalLink,
         Self::SidebarToggle,
+        Self::ChevronLeft,
         Self::ChevronRight,
+        Self::ChevronUp,
         Self::ChevronDown,
+        Self::ArrowLeft,
         Self::Plus,
         Self::Folder,
+        Self::FolderOpen,
         Self::File,
         Self::Changes,
         Self::Artifacts,
@@ -353,10 +369,14 @@ impl UiGlyph {
             Self::Bell => SVG_BELL,
             Self::ExternalLink => SVG_EXTERNAL_LINK,
             Self::SidebarToggle => SVG_SIDEBAR_TOGGLE,
+            Self::ChevronLeft => SVG_CHEVRON_LEFT,
             Self::ChevronRight => SVG_CHEVRON_RIGHT,
+            Self::ChevronUp => SVG_CHEVRON_UP,
             Self::ChevronDown => SVG_CHEVRON_DOWN,
+            Self::ArrowLeft => SVG_ARROW_LEFT,
             Self::Plus => SVG_PLUS,
             Self::Folder => SVG_FOLDER,
+            Self::FolderOpen => SVG_FOLDER_OPEN,
             Self::File => SVG_FILE,
             Self::Changes => SVG_CHANGES,
             Self::Artifacts => SVG_ARTIFACTS,
@@ -596,6 +616,26 @@ pub fn chevron(expanded: bool, color: Hsla) -> AnyElement {
     render_glyph(glyph, 10.0, color)
 }
 
+/// Small downward dropdown chevron (`10px`).
+pub fn chevron_down(color: Hsla) -> AnyElement {
+    render_glyph(UiGlyph::ChevronDown, 10.0, color)
+}
+
+/// Small leftward chevron (`11px`).
+pub fn chevron_left(color: Hsla) -> AnyElement {
+    render_glyph(UiGlyph::ChevronLeft, 11.0, color)
+}
+
+/// Small upward chevron (`10px`).
+pub fn chevron_up(color: Hsla) -> AnyElement {
+    render_glyph(UiGlyph::ChevronUp, 10.0, color)
+}
+
+/// Back arrow glyph (`13px`).
+pub fn arrow_left(color: Hsla) -> AnyElement {
+    render_glyph(UiGlyph::ArrowLeft, 13.0, color)
+}
+
 /// Plus action glyph (`13px`).
 pub fn plus(color: Hsla) -> AnyElement {
     render_glyph(UiGlyph::Plus, 13.0, color)
@@ -604,6 +644,11 @@ pub fn plus(color: Hsla) -> AnyElement {
 /// Folder directory glyph (`13px`).
 pub fn folder(color: Hsla) -> AnyElement {
     render_glyph(UiGlyph::Folder, 13.0, color)
+}
+
+/// Expanded folder directory glyph (`13px`).
+pub fn folder_open(color: Hsla) -> AnyElement {
+    render_glyph(UiGlyph::FolderOpen, 13.0, color)
 }
 
 /// Document file glyph (`13px`).

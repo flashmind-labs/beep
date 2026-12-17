@@ -10,14 +10,14 @@ use std::sync::Arc;
 
 use beep_app::state::ToolStep;
 use beep_app::{ChatEntry, ChatEntryKind};
-use gpui_kit::component::highlighter::HighlightTheme;
-use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::base::{TextView, TextViewStyle};
 use gpui_kit::{
     AnyElement, App, ElementId, FontStyle, FontWeight, HighlightStyle, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, div, px, rems, rgb,
 };
 
+use crate::icons;
 use crate::openui_view::{OpenUiActionCallback, OpenUiDoc, parse_openui_block, render_openui_doc};
 use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
 
@@ -350,13 +350,18 @@ pub fn render_chat_entry_interactive(
 
 /// Builds a `TextViewStyle` matching original Beep's `.dcoderen.agent.md` styling:
 /// `#1b1c1f` `12.5px` borderless inline code, `#0b0c0e` + `1px solid #212226` `12px`/`18px`
-/// fenced code blocks, `14px` semibold `h1..h4` (`13.5px` `h5..h6`) headings, and tight
-/// `0.45rem` (~`7px`) block spacing.
+/// fenced code blocks, crisp `14px` semibold `h1..h4` (`13.5px` `h5..h6`) headings with
+/// compact vertical rhythm, subtle `#7c86e8` dark link color, and tight `0.4rem` block spacing.
 pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
     let fenced_bg = if palette.dark {
         Hsla::from(rgb(FENCED_CODE_DARK_BG_HEX))
     } else {
         palette.bg_elevated
+    };
+    let link_color = if palette.dark {
+        Hsla::from(rgb(0x7C86E8))
+    } else {
+        palette.link
     };
 
     let code_block = StyleRefinement::default()
@@ -370,29 +375,45 @@ pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
         .text_size(px(12.0))
         .line_height(px(18.0));
 
-    let mut style = TextViewStyle::default()
-        .paragraph_gap(rems(0.45))
-        .heading_font_size(|level, _base| match level {
-            1..=4 => px(14.0),
-            _ => px(13.5),
+    let table = StyleRefinement::default().rounded(px(RADIUS_SM));
+    let table_head = StyleRefinement::default()
+        .bg(palette.bg_elevated)
+        .text_color(palette.muted);
+
+    TextViewStyle::default()
+        .with_foreground(palette.fg)
+        .with_muted_foreground(palette.muted)
+        .with_link(link_color)
+        .with_link_hover(palette.link)
+        .with_selection(palette.accent.opacity(0.32))
+        .with_code_background(fenced_bg)
+        .with_border(palette.border)
+        .with_paragraph_gap(rems(0.4))
+        .with_heading(|level| {
+            let size = match level {
+                1..=4 => px(14.0),
+                _ => px(13.5),
+            };
+            StyleRefinement::default()
+                .text_size(size)
+                .line_height(px(20.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .pt(px(2.0))
+                .pb(px(2.0))
         })
-        .code_block(code_block)
-        .inline_code(HighlightStyle {
+        .with_code_block(code_block)
+        .with_table(table)
+        .with_table_head(table_head)
+        .with_table_row_hover(palette.bg_hover)
+        .with_inline_code(HighlightStyle {
             background_color: Some(palette.bg_elevated),
             color: Some(palette.fg),
             font_weight: Some(FontWeight::NORMAL),
             font_style: Some(FontStyle::Normal),
             ..Default::default()
-        });
-
-    style.heading_base_font_size = px(14.0);
-    style.is_dark = palette.dark;
-    style.highlight_theme = if palette.dark {
-        HighlightTheme::default_dark()
-    } else {
-        HighlightTheme::default_light()
-    };
-    style
+        })
+        .with_inline_code_style(beep_inline_code_style(palette))
+        .with_dark(palette.dark)
 }
 
 /// Quiet borderless inline code span typography matching original Beep `.dcoderen.agent.md code`
@@ -1254,15 +1275,12 @@ impl RenderOnce for ToolStepsBlock {
             return render_tool_step_row(&self.steps[0], &palette);
         }
 
-        let default_open = self.steps.iter().any(|step| step.running || step.failed);
+        let default_open = self.steps.iter().any(|step| step.running);
         let open_state = window.use_keyed_state(self.id.clone(), cx, |_, _| default_open);
         let is_open = *open_state.read(cx);
 
         let summary = tool_group_summary(&self.steps);
-        let indicator = if is_open { "v" } else { ">" };
-        let summary_dot_color = if self.steps.iter().any(|s| s.failed) {
-            palette.err
-        } else if self.steps.iter().any(|s| s.running) {
+        let summary_dot_color = if self.steps.iter().any(|s| s.running) {
             palette.ok
         } else {
             palette.dim
@@ -1273,6 +1291,8 @@ impl RenderOnce for ToolStepsBlock {
         let header = div()
             .id(toggle_id)
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .h(px(24.0))
             .px(px(8.0))
             .rounded(px(RADIUS_SM))
@@ -1287,15 +1307,7 @@ impl RenderOnce for ToolStepsBlock {
                     cx.notify();
                 });
             })
-            .child(
-                div()
-                    .w(px(10.0))
-                    .flex_shrink_0()
-                    .font_family(mono_font())
-                    .text_size(px(10.5))
-                    .text_color(palette.dim)
-                    .child(indicator),
-            )
+            .child(icons::chevron(is_open, palette.dim))
             .child(
                 div()
                     .w(px(6.0))
@@ -1314,11 +1326,20 @@ impl RenderOnce for ToolStepsBlock {
                     .child(SharedString::from(summary)),
             );
 
-        let mut container = div().w_full().flex().flex_col().gap(px(2.0)).child(header);
+        let mut container = div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(header);
 
         if is_open {
             let mut list = div()
                 .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .pl(px(14.0))
                 .border_l_1()
                 .border_color(palette.border)
@@ -1345,8 +1366,26 @@ fn render_tool_step_row(step: &ToolStep, palette: &BeepPalette) -> AnyElement {
         palette.dim
     };
 
+    let has_detail = step.detail.as_deref().is_some_and(|d| !d.trim().is_empty());
+    let mut label_el = div()
+        .min_w_0()
+        .truncate()
+        .font_family(sans_font())
+        .text_size(px(12.0))
+        .text_color(if step.failed {
+            palette.err
+        } else {
+            palette.muted
+        })
+        .child(SharedString::from(step.label.clone()));
+    if !has_detail {
+        label_el = label_el.flex_1();
+    }
+
     let mut row = div()
         .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .h(px(24.0))
         .px(px(8.0))
         .rounded(px(RADIUS_SM))
@@ -1361,20 +1400,9 @@ fn render_tool_step_row(step: &ToolStep, palette: &BeepPalette) -> AnyElement {
                 .rounded_full()
                 .bg(dot_color),
         )
-        .child(
-            div()
-                .flex_shrink_0()
-                .font_family(sans_font())
-                .text_size(px(12.0))
-                .text_color(if step.failed {
-                    palette.err
-                } else {
-                    palette.muted
-                })
-                .child(SharedString::from(step.label.clone())),
-        );
+        .child(label_el);
 
-    if let Some(detail) = step.detail.as_deref().filter(|d| !d.is_empty()) {
+    if let Some(detail) = step.detail.as_deref().filter(|d| !d.trim().is_empty()) {
         row = row.child(
             div()
                 .flex_1()
@@ -1412,32 +1440,32 @@ mod tests {
     };
     use crate::theme::{BeepPalette, mono_font};
     use beep_app::state::ToolStep;
-    use gpui_kit::{EdgesRefinement, FontStyle, Hsla, px, rems, rgb};
+    use gpui_kit::{EdgesRefinement, FontStyle, FontWeight, Hsla, px, rems, rgb};
 
     #[test]
     fn pj_md_style_matches_original_beep_code_and_heading_tokens() {
         let dark = BeepPalette::dark();
         let style = beep_markdown_style(&dark);
 
-        assert!(style.is_dark);
-        assert_eq!(style.paragraph_gap, rems(0.45));
-        assert_eq!(style.heading_base_font_size, px(14.0));
+        assert!(style.is_dark());
+        assert_eq!(style.paragraph_gap(), rems(0.4));
+        assert_eq!(style.link(), Hsla::from(rgb(0x7C86E8)));
         assert_eq!(
-            style.inline_code.background_color,
+            style.inline_code().background_color,
             Some(Hsla::from(rgb(0x1B1C1F)))
         );
-        assert_eq!(style.inline_code.font_style, Some(FontStyle::Normal));
+        assert_eq!(style.inline_code().font_style, Some(FontStyle::Normal));
         assert_eq!(
-            style.code_block.background,
+            style.code_block().background,
             Some(Hsla::from(rgb(0x0B0C0E)).into())
         );
         assert_eq!(
-            style.code_block.border_color,
+            style.code_block().border_color,
             Some(Hsla::from(rgb(0x212226)))
         );
 
-        assert_eq!(style.code_block.text.font_family, Some(mono_font()));
-        assert_eq!(style.code_block.text.font_size, Some(px(12.0).into()));
+        assert_eq!(style.code_block().text.font_family, Some(mono_font()));
+        assert_eq!(style.code_block().text.font_size, Some(px(12.0).into()));
 
         let inline_style = beep_inline_code_style(&dark);
         assert_eq!(inline_style.text.font_family, Some(mono_font()));
@@ -1445,16 +1473,16 @@ mod tests {
         assert_eq!(inline_style.border_widths, EdgesRefinement::default());
         assert_eq!(inline_style.border_color, None);
 
-        let heading_fn = style
-            .heading_font_size
-            .as_ref()
-            .expect("dbody pins h1..h6 heading sizes");
-        assert_eq!(heading_fn(1, style.heading_base_font_size), px(14.0));
-        assert_eq!(heading_fn(2, style.heading_base_font_size), px(14.0));
-        assert_eq!(heading_fn(3, style.heading_base_font_size), px(14.0));
-        assert_eq!(heading_fn(4, style.heading_base_font_size), px(14.0));
-        assert_eq!(heading_fn(5, style.heading_base_font_size), px(13.5));
-        assert_eq!(heading_fn(6, style.heading_base_font_size), px(13.5));
+        for level in 1..=4 {
+            let h = style.heading(level);
+            assert_eq!(h.text.font_size, Some(px(14.0).into()));
+            assert_eq!(h.text.font_weight, Some(FontWeight::SEMIBOLD));
+        }
+        for level in 5..=6 {
+            let h = style.heading(level);
+            assert_eq!(h.text.font_size, Some(px(13.5).into()));
+            assert_eq!(h.text.font_weight, Some(FontWeight::SEMIBOLD));
+        }
     }
 
     #[test]

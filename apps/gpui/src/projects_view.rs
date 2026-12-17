@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use beep_app::state::{UsagePill, UsageSnapshot, UsageTone};
 use beep_app::{
@@ -24,9 +24,9 @@ use beep_app::{
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window, WindowControlArea, div, img, linear_color_stop, linear_gradient, px,
-    rgb, svg,
+    ParentElement as _, RenderImage, RenderOnce, Rgba, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, WindowControlArea, div,
+    img, linear_color_stop, linear_gradient, px, rgb,
 };
 
 use crate::icons::{self, UiGlyph};
@@ -579,9 +579,6 @@ const SVG_ISSUE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24"
 
 /// Exact pin vector glyph from `icons.tsx`.
 const SVG_PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#000"><path d="M15 3l6 6-3 1-4 4 1 5-2 2-4-4-5 5-1-1 5-5-4-4 2-2 5 1 4-4z"/></svg>"##;
-
-/// Crisp vector left-arrow glyph for rail and sub-tab back buttons.
-const SVG_ARROW_LEFT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 18l-6-6 6-6"/></svg>"##;
 
 /// Deterministic 8-slot swatch palette matching Beep's project and machine colors.
 const SWATCH_HEX: [u32; 8] = [
@@ -1274,31 +1271,117 @@ fn plural_count(count: usize, singular: &str, plural: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ProjectLocalGlyph {
+    Issue,
+    Pin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ProjectGlyphCacheKey {
+    kind: ProjectLocalGlyph,
+    raster_px: u32,
+    tint_rgba: u32,
+}
+
+static PROJECT_GLYPH_CACHE: OnceLock<RwLock<HashMap<ProjectGlyphCacheKey, Arc<RenderImage>>>> =
+    OnceLock::new();
+
+fn render_cached_project_svg(
+    kind: ProjectLocalGlyph,
+    svg_bytes: &[u8],
+    size_px: f32,
+    color: Hsla,
+) -> AnyElement {
+    let raster_px = if size_px.is_finite() && size_px > 0.0 {
+        ((size_px * 2.0).round() as u32).clamp(2, 256)
+    } else {
+        2
+    };
+    let rgba = Rgba::from(color);
+    let tint = [
+        (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.a.clamp(0.0, 1.0) * 255.0).round() as u8,
+    ];
+    let key = ProjectGlyphCacheKey {
+        kind,
+        raster_px,
+        tint_rgba: u32::from_be_bytes(tint),
+    };
+    let cache = PROJECT_GLYPH_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+
+    if let Some(hit) = cache
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        return img(hit)
+            .w(px(size_px))
+            .h(px(size_px))
+            .flex_shrink_0()
+            .into_any_element();
+    }
+
+    let rendered = (|| -> Option<Arc<RenderImage>> {
+        let options = resvg::usvg::Options::default();
+        let tree = resvg::usvg::Tree::from_data(svg_bytes, &options).ok()?;
+        let src_w = tree.size().width();
+        let src_h = tree.size().height();
+        if !(src_w > 0.0 && src_h > 0.0) {
+            return None;
+        }
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(raster_px, raster_px)?;
+        let scale = (raster_px as f32 / src_w).min(raster_px as f32 / src_h);
+        let ox = (raster_px as f32 - src_w * scale) * 0.5;
+        let oy = (raster_px as f32 - src_h * scale) * 0.5;
+        let transform = resvg::tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, ox, oy);
+        resvg::render(&tree, transform, &mut pixmap.as_mut());
+        let mut raw = pixmap.take();
+        let [tr, tg, tb, ta] = tint;
+        for px_bytes in raw.as_chunks_mut::<4>().0 {
+            let out_a = ((u32::from(px_bytes[3]) * u32::from(ta) + 127) / 255) as u8;
+            if out_a == 0 {
+                *px_bytes = [0, 0, 0, 0];
+            } else {
+                *px_bytes = [tb, tg, tr, out_a];
+            }
+        }
+        let buffer = image::RgbaImage::from_raw(raster_px, raster_px, raw)?;
+        Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
+    })();
+
+    if let Some(image_arc) = rendered {
+        let mut guard = cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let stored = Arc::clone(guard.entry(key).or_insert_with(|| Arc::clone(&image_arc)));
+        img(stored)
+            .w(px(size_px))
+            .h(px(size_px))
+            .flex_shrink_0()
+            .into_any_element()
+    } else {
+        div()
+            .w(px(size_px))
+            .h(px(size_px))
+            .flex_shrink_0()
+            .into_any_element()
+    }
+}
+
 fn render_issue_glyph(size_px: f32, color: Hsla) -> AnyElement {
-    svg()
-        .data(SVG_ISSUE)
-        .size(px(size_px))
-        .flex_shrink_0()
-        .text_color(color)
-        .into_any_element()
+    render_cached_project_svg(ProjectLocalGlyph::Issue, SVG_ISSUE, size_px, color)
 }
 
 fn render_pin_glyph(size_px: f32, color: Hsla) -> AnyElement {
-    svg()
-        .data(SVG_PIN)
-        .size(px(size_px))
-        .flex_shrink_0()
-        .text_color(color)
-        .into_any_element()
+    render_cached_project_svg(ProjectLocalGlyph::Pin, SVG_PIN, size_px, color)
 }
 
 fn render_arrow_left_glyph(size_px: f32, color: Hsla) -> AnyElement {
-    svg()
-        .data(SVG_ARROW_LEFT)
-        .size(px(size_px))
-        .flex_shrink_0()
-        .text_color(color)
-        .into_any_element()
+    icons::render_glyph(UiGlyph::ArrowLeft, size_px, color)
 }
 
 fn current_epoch_ms() -> i64 {
@@ -2347,16 +2430,8 @@ fn render_project_usage_pill_item(pill: &UsagePill, palette: &BeepPalette) -> An
     let mut row = div().flex().items_center().gap(px(4.0));
 
     if pill.id != "today-spend" && !pill.label.eq_ignore_ascii_case("today") {
-        let (glyph, color, account_tag) =
-            project_usage_provider_mark(&pill.id, &pill.label, palette);
-        row = row.child(
-            div()
-                .font_family(mono_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.0))
-                .text_color(color)
-                .child(SharedString::from(glyph)),
-        );
+        let (mark_el, account_tag) = project_usage_provider_mark(&pill.id, &pill.label, palette);
+        row = row.child(mark_el);
         if let Some(tag) = account_tag {
             row = row.child(
                 div()
@@ -2384,7 +2459,7 @@ fn project_usage_provider_mark(
     id: &str,
     label: &str,
     palette: &BeepPalette,
-) -> (&'static str, Hsla, Option<String>) {
+) -> (AnyElement, Option<String>) {
     let matches_any = |needle: &str| {
         contains_ascii_case_insensitive(id, needle)
             || contains_ascii_case_insensitive(label, needle)
@@ -2397,17 +2472,50 @@ fn project_usage_provider_mark(
         .map(str::to_owned);
 
     if matches_any("claude") || matches_any("anthropic") {
-        ("*", Hsla::from(rgb(0xD97757)), account)
+        (
+            icons::render_harness_icon_sized("claude", 12.0, palette),
+            account,
+        )
     } else if matches_any("agy") || matches_any("antigravity") || matches_any("gemini") {
-        ("^", Hsla::from(rgb(0x7C86F5)), account)
+        (
+            icons::render_harness_icon_sized("agy", 12.0, palette),
+            account,
+        )
     } else if matches_any("codex") || matches_any("openai") {
-        ("o", palette.fg.opacity(0.85), account)
+        (
+            icons::render_harness_icon_sized("codex", 12.0, palette),
+            account,
+        )
+    } else if matches_any("hermes") {
+        (
+            icons::render_harness_icon_sized("hermes", 12.0, palette),
+            account,
+        )
+    } else if matches_any("opencode") || matches_any("open-code") {
+        (
+            icons::render_harness_icon_sized("opencode", 12.0, palette),
+            account,
+        )
     } else if matches_any("openrouter") {
-        ("+", Hsla::from(rgb(0xBB6BD9)), account)
+        (
+            icons::render_glyph(UiGlyph::Subagents, 12.0, Hsla::from(rgb(0xBB6BD9))),
+            account,
+        )
     } else if matches_any("eleven") || matches_any("voice") {
-        ("||", Hsla::from(rgb(0xF2994A)), account)
-    } else if matches_any("flsh") {
-        ("/", Hsla::from(rgb(0x56CCF2)), account)
+        (
+            icons::render_glyph(UiGlyph::Mic, 12.0, Hsla::from(rgb(0xF2994A))),
+            account,
+        )
+    } else if matches_any("flsh") || matches_any("flashmind") {
+        (
+            icons::render_harness_icon_sized("flsh", 12.0, palette),
+            account,
+        )
+    } else if id.eq_ignore_ascii_case("pi") {
+        (
+            icons::render_harness_icon_sized("pi", 12.0, palette),
+            account,
+        )
     } else {
         let trimmed = label.trim();
         let generic_kind = trimmed.eq_ignore_ascii_case("agent")
@@ -2417,7 +2525,16 @@ fn project_usage_provider_mark(
             || trimmed.eq_ignore_ascii_case("spend")
             || trimmed.eq_ignore_ascii_case("today");
         let custom = (!trimmed.is_empty() && !generic_kind).then(|| trimmed.to_owned());
-        ("·", palette.muted, custom)
+        (
+            div()
+                .w(px(5.0))
+                .h(px(5.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(palette.muted)
+                .into_any_element(),
+            custom,
+        )
     }
 }
 
@@ -2807,12 +2924,14 @@ fn render_overview_header(
                 .hover(move |s| s.bg(palette.bg_hover))
                 .flex()
                 .items_center()
+                .gap(px(5.0))
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.0))
                 .text_color(palette.fg)
                 .on_click(move |_, window, cx| on_new(None, window, cx))
-                .child("+ New session"),
+                .child(icons::plus(palette.muted))
+                .child("New session"),
         );
     }
 
@@ -5727,7 +5846,7 @@ mod tests {
         DEFAULT_PROJECT_SESSIONS_LIMIT, OVERVIEW_PAST_SESSIONS_CAP, PROJECT_RAIL_WIDTH_PX,
         PROJECTS_INDEX_HAZE_HEIGHT_PX, PROJECTS_INDEX_HAZE_OPACITY_DARK,
         PROJECTS_INDEX_HAZE_OPACITY_LIGHT, ProjectBoardLaneKind, ProjectComposerMode, ProjectTab,
-        RAIL_PAST_CAP, SINGLE_PROJECT_TOP_BAR_HEIGHT_PX, SVG_ARROW_LEFT, SVG_ISSUE, SVG_PIN,
+        RAIL_PAST_CAP, SINGLE_PROJECT_TOP_BAR_HEIGHT_PX, SVG_ISSUE, SVG_PIN,
         build_project_rail_buckets, cached_project_board_lanes, cached_project_board_model,
         cached_project_index_groups, cached_project_index_model, cached_project_rail_buckets,
         cached_project_rail_model, cached_project_workspace_model, extract_forge_number_and_meta,
@@ -5799,7 +5918,6 @@ mod tests {
         let options = resvg::usvg::Options::default();
         assert!(resvg::usvg::Tree::from_data(SVG_ISSUE, &options).is_ok());
         assert!(resvg::usvg::Tree::from_data(SVG_PIN, &options).is_ok());
-        assert!(resvg::usvg::Tree::from_data(SVG_ARROW_LEFT, &options).is_ok());
         assert_eq!(OVERVIEW_PAST_SESSIONS_CAP, 5);
         assert_eq!(DEFAULT_PROJECT_SESSIONS_LIMIT, 40);
         assert_eq!(RAIL_PAST_CAP, 40);

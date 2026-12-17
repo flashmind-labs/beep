@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::icons;
 use crate::status::render_status_indicator;
 use crate::theme::{BeepPalette, CTL_HEIGHT_PX, mono_font, sans_font};
 
@@ -3665,14 +3666,11 @@ impl RenderOnce for OpenUiFormElement {
                                 .text_color(palette.fg)
                                 .child(SharedString::from(current_label)),
                         )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(mono_font())
-                                .text_size(px(OPENUI_LABEL_FONT_PX))
-                                .text_color(palette.dim)
-                                .child(if snapshot.open { "^" } else { "v" }),
-                        );
+                        .child(if snapshot.open {
+                            icons::chevron_up(palette.dim)
+                        } else {
+                            icons::chevron_down(palette.dim)
+                        });
 
                     let mut select_stack = div()
                         .w_full()
@@ -3701,40 +3699,48 @@ impl RenderOnce for OpenUiFormElement {
                                 self.id_prefix
                             )));
                             let opt_handle = sel_state.clone();
-                            menu = menu.child(
-                                div()
-                                    .id(opt_id)
-                                    .w_full()
-                                    .h(px(24.0))
-                                    .px(px(8.0))
-                                    .rounded(px(OPENUI_BADGE_RADIUS_PX))
-                                    .bg(if is_picked {
-                                        palette.bg_selected
-                                    } else {
-                                        palette.bg_elevated.opacity(0.0)
-                                    })
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(palette.bg_hover))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .on_click(move |_, _, cx| {
-                                        opt_handle.update(cx, |st, cx| {
-                                            st.selected = opt_idx;
-                                            st.open = false;
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .font_family(sans_font())
-                                            .font_weight(FontWeight::NORMAL)
-                                            .text_size(px(12.0))
-                                            .text_color(palette.fg)
-                                            .child(SharedString::from(opt_label.clone())),
-                                    ),
-                            );
+                            let mut opt_row = div()
+                                .id(opt_id)
+                                .w_full()
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .rounded(px(OPENUI_BADGE_RADIUS_PX))
+                                .bg(if is_picked {
+                                    palette.bg_selected
+                                } else {
+                                    palette.bg_elevated.opacity(0.0)
+                                })
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(palette.bg_hover))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .on_click(move |_, _, cx| {
+                                    opt_handle.update(cx, |st, cx| {
+                                        st.selected = opt_idx;
+                                        st.open = false;
+                                        cx.notify();
+                                    });
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(sans_font())
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_size(px(12.0))
+                                        .text_color(palette.fg)
+                                        .child(SharedString::from(opt_label.clone())),
+                                );
+                            if is_picked {
+                                opt_row = opt_row.child(icons::render_glyph(
+                                    icons::UiGlyph::Check,
+                                    11.5,
+                                    palette.accent,
+                                ));
+                            }
+                            menu = menu.child(opt_row);
                         }
                         select_stack = select_stack.child(menu);
                     }

@@ -14,6 +14,7 @@ use gpui_kit::{
     Styled as _, Window, div, px, rgb,
 };
 
+use crate::icons::{self, UiGlyph};
 use crate::terminal::TerminalPane;
 use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
@@ -192,13 +193,14 @@ pub fn render_terminals_view(props: TerminalsViewProps<'_>) -> AnyElement {
 
 fn render_quiet_button(
     id: &'static str,
+    leading_glyph: Option<UiGlyph>,
     label: &'static str,
     palette: &BeepPalette,
     on_click: NewLocalTerminalCallback,
 ) -> AnyElement {
     let palette = *palette;
 
-    div()
+    let mut btn = div()
         .id(id)
         .h(px(26.0))
         .px(px(10.0))
@@ -210,13 +212,18 @@ fn render_quiet_button(
         .hover(move |s| s.bg(palette.bg_hover))
         .flex()
         .items_center()
+        .gap(px(5.0))
         .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(12.0))
         .text_color(palette.fg)
-        .on_click(move |_, window, cx| on_click(window, cx))
-        .child(label)
-        .into_any_element()
+        .on_click(move |_, window, cx| on_click(window, cx));
+
+    if let Some(glyph) = leading_glyph {
+        btn = btn.child(icons::render_glyph(glyph, 12.0, palette.muted));
+    }
+
+    btn.child(label).into_any_element()
 }
 
 fn render_header(
@@ -249,7 +256,8 @@ fn render_header(
 
     let new_button = render_quiet_button(
         "terminals-new-local-btn",
-        "+ New local terminal",
+        Some(UiGlyph::Plus),
+        "New local terminal",
         &palette,
         on_new_local,
     );
@@ -411,6 +419,7 @@ fn render_machine_group(
                 .hover(move |s| s.bg(palette.bg_hover))
                 .flex()
                 .items_center()
+                .gap(px(3.5))
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.0))
@@ -422,6 +431,7 @@ fn render_machine_group(
                         on_new_local(window, cx);
                     }
                 })
+                .child(icons::render_glyph(UiGlyph::Plus, 10.5, palette.muted))
                 .child("New"),
         );
     }
@@ -603,6 +613,7 @@ fn render_right_pane(
         )
         .child(div().mt(px(4.0)).child(render_quiet_button(
             "terminals-empty-open-btn",
+            Some(UiGlyph::Plus),
             "Open terminal",
             &palette,
             on_open_terminal,

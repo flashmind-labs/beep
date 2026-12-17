@@ -588,7 +588,6 @@ impl DiffPane {
         } else {
             Hsla::from(rgb(0xF4F5F8))
         };
-        let fold_glyph = if is_folded { "▸" } else { "▾" };
         let (dir_prefix, basename) = split_file_path(&file.path);
 
         let mut path_row = div()
@@ -637,13 +636,13 @@ impl DiffPane {
             .overflow_hidden()
             .child(
                 div()
-                    .w(px(10.0))
+                    .w(px(12.0))
+                    .h(px(12.0))
                     .flex_shrink_0()
-                    .text_center()
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child(fold_glyph),
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::chevron(!is_folded, palette.dim)),
             )
             .child(
                 div()
@@ -979,7 +978,7 @@ fn render_summary_header_with_loading(
         .flex_1()
         .min_w_0()
         .overflow_hidden()
-        .child(icons::render_glyph(UiGlyph::Changes, 12.5, icon_color))
+        .child(icons::render_glyph(UiGlyph::Changes, 12.0, icon_color))
         .child(
             div()
                 .flex_shrink_0()
@@ -1160,7 +1159,7 @@ fn render_refresh_icon_button(
         .on_click(move |_, window, cx| {
             callback(window, cx);
         })
-        .child(icons::render_glyph(UiGlyph::Refresh, 11.5, icon_color))
+        .child(icons::render_glyph(UiGlyph::Refresh, 12.0, icon_color))
         .into_any_element()
 }
 
@@ -1256,7 +1255,7 @@ fn render_loading_state(palette: &BeepPalette) -> AnyElement {
                 .flex_col()
                 .items_center()
                 .gap(px(6.0))
-                .child(icons::render_glyph(UiGlyph::Changes, 15.0, palette.dim))
+                .child(icons::changes(palette.dim))
                 .child(
                     div()
                         .font_family(sans_font())
@@ -1299,7 +1298,7 @@ fn render_empty_state(
         .on_click(move |_, window, cx| {
             callback(window, cx);
         })
-        .child(icons::render_glyph(UiGlyph::Refresh, 10.5, palette.dim))
+        .child(icons::render_glyph(UiGlyph::Refresh, 12.0, palette.dim))
         .child("Refresh");
 
     div()
@@ -1317,7 +1316,7 @@ fn render_empty_state(
                 .items_center()
                 .gap(px(5.0))
                 .max_w(px(280.0))
-                .child(icons::render_glyph(UiGlyph::Changes, 15.0, palette.dim))
+                .child(icons::changes(palette.dim))
                 .child(
                     div()
                         .font_family(sans_font())
