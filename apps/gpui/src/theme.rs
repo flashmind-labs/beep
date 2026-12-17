@@ -123,14 +123,15 @@ pub struct BeepPalette {
 impl Global for BeepPalette {}
 
 impl BeepPalette {
-    /// Original Beep default Linear dark skin from `apps/desktop/dist/skins.css`.
+    /// Keep panel backings opaque and composite interaction states over each surface.
     pub fn dark() -> Self {
         let bg_base = Hsla::from(rgb(0x0F1011));
-        let bg_sidebar = Hsla::from(rgb(0x131416));
+        let bg_sidebar = Hsla::from(rgb(0x121315));
         let bg_surface = Hsla::from(rgb(0x151617));
         let bg_elevated = Hsla::from(rgb(0x1B1C1F));
-        let bg_hover = Hsla::from(rgb(0x1F2024));
-        let bg_selected = Hsla::from(rgb(0x23252A));
+        let white = Hsla::from(rgb(0xFFFFFF));
+        let bg_hover = white.opacity(0.045);
+        let bg_selected = white.opacity(0.08);
         let warn = Hsla::from(rgb(0xF2C94C));
         let ok = Hsla::from(rgb(0x4CB782));
         let err = Hsla::from(rgb(0xEB5757));
@@ -148,8 +149,8 @@ impl BeepPalette {
             elevated: bg_elevated,
             active_pill: bg_selected,
             hover: bg_hover,
-            border: Hsla::from(rgb(0x212226)),
-            border_strong: Hsla::from(rgb(0x2D2F36)),
+            border: white.opacity(0.065),
+            border_strong: white.opacity(0.11),
             fg: Hsla::from(rgb(0xE3E4E6)),
             muted: Hsla::from(rgb(0x8A8F98)),
             dim: Hsla::from(rgb(0x5E636D)),
@@ -204,6 +205,42 @@ impl BeepPalette {
             err,
             diff_add_bg: ok.opacity(0.12),
             diff_del_bg: err.opacity(0.11),
+        }
+    }
+
+    pub(crate) fn dark_tint(self, opacity: f32, light: Hsla) -> Hsla {
+        if self.dark {
+            Hsla::from(rgb(0xFFFFFF)).opacity(opacity)
+        } else {
+            light
+        }
+    }
+
+    pub(crate) fn card_border(self) -> Hsla {
+        self.dark_tint(0.07, self.border)
+    }
+
+    pub(crate) fn primary_text(self) -> Hsla {
+        if self.dark {
+            rgb(0xECEEF1).into()
+        } else {
+            self.fg
+        }
+    }
+
+    pub(crate) fn prose(self) -> Hsla {
+        if self.dark {
+            rgb(0xDCDFE4).into()
+        } else {
+            self.fg
+        }
+    }
+
+    pub(crate) fn code_background(self) -> Hsla {
+        if self.dark {
+            rgb(0x0B0C0E).into()
+        } else {
+            self.bg_elevated
         }
     }
 
@@ -445,17 +482,18 @@ mod tests {
     use gpui_kit::{FontWeight, Hsla, SharedString, rgb};
 
     #[test]
-    fn dark_skin_matches_original_beep_linear_tokens() {
+    fn dark_skin_composites_hairlines_and_selection_over_each_surface() {
+        let white = Hsla::from(rgb(0xFFFFFF));
         let p = BeepPalette::dark();
         assert!(p.dark);
         assert_eq!(p.bg_base, Hsla::from(rgb(0x0F1011)));
-        assert_eq!(p.bg_sidebar, Hsla::from(rgb(0x131416)));
+        assert_eq!(p.bg_sidebar, Hsla::from(rgb(0x121315)));
         assert_eq!(p.bg_surface, Hsla::from(rgb(0x151617)));
         assert_eq!(p.bg_elevated, Hsla::from(rgb(0x1B1C1F)));
-        assert_eq!(p.bg_hover, Hsla::from(rgb(0x1F2024)));
-        assert_eq!(p.bg_selected, Hsla::from(rgb(0x23252A)));
-        assert_eq!(p.border, Hsla::from(rgb(0x212226)));
-        assert_eq!(p.border_strong, Hsla::from(rgb(0x2D2F36)));
+        assert_eq!(p.bg_hover, white.opacity(0.045));
+        assert_eq!(p.bg_selected, white.opacity(0.08));
+        assert_eq!(p.border, white.opacity(0.065));
+        assert_eq!(p.border_strong, white.opacity(0.11));
         assert_eq!(p.fg, Hsla::from(rgb(0xE3E4E6)));
         assert_eq!(p.muted, Hsla::from(rgb(0x8A8F98)));
         assert_eq!(p.dim, Hsla::from(rgb(0x5E636D)));
@@ -478,8 +516,14 @@ mod tests {
         assert!(p.bg_base.l < p.bg_sidebar.l);
         assert!(p.bg_sidebar.l < p.bg_surface.l);
         assert!(p.bg_surface.l < p.bg_elevated.l);
-        assert!(p.bg_elevated.l < p.bg_hover.l);
-        assert!(p.bg_hover.l < p.bg_selected.l);
+        for surface in [p.bg_base, p.bg_sidebar, p.bg_surface, p.bg_elevated] {
+            assert!(surface.l < surface.blend(p.hover).l);
+            assert!(surface.blend(p.hover).l < surface.blend(p.active_pill).l);
+            assert!(surface.blend(p.border).l < surface.blend(p.border_strong).l);
+        }
+        let border = gpui_kit::Styled::border_color(gpui_kit::StyleRefinement::default(), p.border);
+        assert_eq!(border.border_color, Some(p.border));
+        assert!(p.border.opacity(0.55).a < p.border.a);
     }
 
     #[test]

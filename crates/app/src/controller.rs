@@ -127,6 +127,15 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    fn session_row(&self, machine: &str, session: &str) -> Option<&SessionRow> {
+        let matches = |row: &SessionRow| row.machine_id == machine && row.id == session;
+        self.open_session
+            .as_ref()
+            .map(|open| &open.row)
+            .filter(|row| matches(row))
+            .or_else(|| self.sessions.iter().find(|row| matches(row)))
+    }
+
     /// Recomputes merged `forge_notices` (including live `NeedsYou` session approvals) and
     /// `timeline`, returning `(notices_changed, timeline_changed)`.
     fn recompute_derived_raw(&mut self, now_ms: i64) -> (bool, bool) {
@@ -325,6 +334,23 @@ impl SnapshotGuard<'_> {
         } else {
             false
         }
+    }
+
+    fn set_session_model(&mut self, machine: &str, session: &str, model: Option<String>) {
+        self.update_open_session_if(
+            |open| open.row.machine_id == machine && open.row.id == session,
+            |open| open.row.model = model.clone(),
+        );
+        self.mutate_sessions(|rows| {
+            let Some(row) = rows
+                .iter_mut()
+                .find(|row| row.machine_id == machine && row.id == session)
+            else {
+                return false;
+            };
+            row.model = model;
+            true
+        });
     }
 
     fn set_models(&mut self, next: Vec<ModelChoice>) -> bool {
@@ -1201,9 +1227,75 @@ impl AppController {
                 .refresh_diff_for(dir.clone(), machine_id.clone(), session_id.clone(), scope);
         }
 
+        self.refresh_models_for_session(machine_id, row.agent.clone());
         let inner = Arc::clone(&self.inner);
         let handle = self.inner.runtime.spawn(async move {
             load_live_session(inner, row).await;
+        });
+        self.inner.track_task(handle.abort_handle());
+    }
+
+    /// Look up the agent's models on the session host first.
+    pub fn refresh_models_for_session(&self, machine_id: String, agent: String) {
+        let Some(core) = self.inner.live_core() else {
+            return;
+        };
+        if agent.trim().is_empty() {
+            return;
+        }
+
+        let preferred = parse_target_machine(&machine_id, core.me).ok();
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            fetch_models_for_agent(&inner, &core, preferred, &agent).await;
+        });
+        self.inner.track_task(handle.abort_handle());
+    }
+
+    /// Show the selected model immediately and ask the attached agent to use it next turn.
+    pub fn configure_session_model(&self, machine_id: String, session_id: String, model: String) {
+        if model.trim().is_empty() {
+            return;
+        }
+        let (agent, previous) = {
+            let mut snap = self.inner.write_snapshot();
+            let Some(row) = snap.session_row(&machine_id, &session_id) else {
+                return;
+            };
+            let current = (row.agent.clone(), row.model.clone());
+            snap.set_session_model(&machine_id, &session_id, Some(model.clone()));
+            current
+        };
+        self.inner.sink.emit(AppEvent::SessionsChanged);
+
+        if self.inner.offline_preview {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            let request = Request::Configure {
+                model: Some(model.clone().into()),
+                effort: None,
+                fast: None,
+            };
+            if let Err(err) =
+                send_session_order(&inner, &machine_id, &session_id, Some(agent), request).await
+            {
+                // A later selection may already have replaced this one.
+                {
+                    let mut snap = inner.write_snapshot();
+                    if snap
+                        .session_row(&machine_id, &session_id)
+                        .is_some_and(|row| row.model.as_ref() == Some(&model))
+                    {
+                        snap.set_session_model(&machine_id, &session_id, previous);
+                    }
+                }
+                inner.sink.emit(AppEvent::SessionsChanged);
+                inner
+                    .sink
+                    .emit(AppEvent::Error(format!("Could not switch model: {err:#}")));
+            }
         });
         self.inner.track_task(handle.abort_handle());
     }
@@ -1657,7 +1749,7 @@ impl AppController {
             if let Some(core) = inner.live_core()
                 && !agent.trim().is_empty()
             {
-                let _ = fetch_models_for_agent(&inner, &core, &agent).await;
+                fetch_models_for_agent(&inner, &core, None, &agent).await;
             }
         });
 
@@ -1765,21 +1857,11 @@ impl AppController {
             return;
         }
 
-        let known_agent = {
-            let snap = self.inner.read_snapshot();
-            snap.sessions
-                .iter()
-                .find(|s| s.machine_id == machine_id && s.id == session_id)
-                .map(|s| s.agent.clone())
-                .or_else(|| {
-                    snap.open_session
-                        .as_ref()
-                        .filter(|open| {
-                            open.row.machine_id == machine_id && open.row.id == session_id
-                        })
-                        .map(|open| open.row.agent.clone())
-                })
-        };
+        let known_agent = self
+            .inner
+            .read_snapshot()
+            .session_row(&machine_id, &session_id)
+            .map(|row| row.agent.clone());
 
         let inner = Arc::clone(&self.inner);
         let handle = self.inner.runtime.spawn(async move {
@@ -4131,7 +4213,7 @@ async fn start_session_live(
 
 async fn refresh_all_models(inner: Arc<Inner>, core: Arc<LiveCore>) {
     for agent in MODEL_AGENTS {
-        let _ = fetch_models_for_agent(&inner, &core, agent).await;
+        fetch_models_for_agent(&inner, &core, None, agent).await;
     }
 }
 
@@ -4216,51 +4298,58 @@ async fn answer_question_live(
     }
 }
 
+async fn send_session_order(
+    inner: &Inner,
+    machine_id: &str,
+    session_id: &str,
+    known_agent: Option<String>,
+    request: Request,
+) -> Result<()> {
+    let core = inner
+        .live_core()
+        .ok_or_else(|| anyhow!("Mesh is not open yet."))?;
+    let machine: EndpointId = machine_id
+        .parse()
+        .with_context(|| format!("invalid machine id {machine_id}"))?;
+    let client = core.machines.client(machine).await?;
+    let sid: SessionId = Into::<SessionId>::into(session_id);
+
+    let agent = match known_agent {
+        Some(agent) if !agent.is_empty() => agent,
+        _ => {
+            let listed = timeout(MACHINE_READ_LIMIT, sessions::list_all(&client))
+                .await
+                .context("timed out listing sessions")??;
+            listed
+                .into_iter()
+                .find(|info| info.id == sid)
+                .map(|info| info.agent)
+                .ok_or_else(|| anyhow!("Session {session_id} was not found on machine."))?
+        }
+    };
+
+    let mut opened = open_agent(&client, &agent, Request::Attach { session: sid })
+        .await
+        .map_err(|err| anyhow!("{err:#}"))?;
+
+    order(&mut opened, request, ORDER_WAIT).await?;
+    Ok(())
+}
+
 async fn stop_session_live(
     inner: Arc<Inner>,
     machine_id: String,
     session_id: String,
     known_agent: Option<String>,
 ) {
-    let result: Result<()> = async {
-        let core = inner
-            .live_core()
-            .ok_or_else(|| anyhow!("Mesh is not open yet."))?;
-        let machine: EndpointId = machine_id
-            .parse()
-            .with_context(|| format!("invalid machine id {machine_id}"))?;
-        let client = core.machines.client(machine).await?;
-        let sid: SessionId = Into::<SessionId>::into(session_id.as_str());
-
-        let agent = match known_agent {
-            Some(agent) if !agent.is_empty() => agent,
-            _ => {
-                let listed = timeout(MACHINE_READ_LIMIT, sessions::list_all(&client))
-                    .await
-                    .context("timed out listing sessions")??;
-                listed
-                    .into_iter()
-                    .find(|info| info.id == sid)
-                    .map(|info| info.agent)
-                    .ok_or_else(|| anyhow!("Session {session_id} was not found on machine."))?
-            }
-        };
-
-        let mut opened = open_agent(
-            &client,
-            &agent,
-            Request::Attach {
-                session: sid.clone(),
-            },
-        )
-        .await
-        .map_err(|err| anyhow!("{err:#}"))?;
-
-        order(&mut opened, Request::Cancel {}, ORDER_WAIT).await?;
-        Ok(())
-    }
+    let result = send_session_order(
+        &inner,
+        &machine_id,
+        &session_id,
+        known_agent,
+        Request::Cancel {},
+    )
     .await;
-
     match result {
         Ok(()) => {
             if let Some(core) = inner.live_core() {
@@ -4381,45 +4470,67 @@ async fn run_device_action_live(
     }
 }
 
-async fn fetch_models_for_agent(inner: &Inner, core: &LiveCore, agent: &str) -> Result<()> {
-    let target = if core.machines.hosts() {
-        Some(core.me)
-    } else {
-        online_code_hosts(core).into_iter().next()
-    };
-    let Some(machine) = target else {
-        return Ok(());
-    };
-
-    let client = core.machines.client(machine).await?;
-    let list = timeout(MODEL_READ_LIMIT, sessions::models(&client, agent))
-        .await
-        .context("timed out reading models")??;
-
-    let new_choices: Vec<ModelChoice> = list
-        .models
+async fn fetch_models_for_agent(
+    inner: &Inner,
+    core: &LiveCore,
+    preferred_machine: Option<EndpointId>,
+    agent: &str,
+) {
+    let targets = preferred_machine
         .into_iter()
-        .map(|model| ModelChoice {
-            agent: agent.to_owned(),
-            model_id: model.id.clone(),
-            label: if model.name.is_empty() {
-                model.id
-            } else {
-                model.name
-            },
-        })
-        .collect();
+        .chain(core.machines.hosts().then_some(core.me))
+        .chain(online_code_hosts(core));
+    let mut tried = HashSet::new();
+    for machine in targets.filter(|id| tried.insert(*id)) {
+        let Ok(client) = core.machines.client(machine).await else {
+            continue;
+        };
+        let Ok(Ok(list)) = timeout(MODEL_READ_LIMIT, sessions::models(&client, agent)).await else {
+            continue;
+        };
+        if list.models.is_empty() {
+            continue;
+        }
 
-    if new_choices.is_empty() {
-        return Ok(());
+        let new_choices: Vec<ModelChoice> = list
+            .models
+            .into_iter()
+            .map(|model| ModelChoice {
+                agent: agent.to_owned(),
+                model_id: model.id.clone(),
+                label: if model.name.is_empty() {
+                    model.id
+                } else {
+                    model.name
+                },
+            })
+            .collect();
+
+        let changed = {
+            let mut snap = inner.write_snapshot();
+            // Don't let a slower startup request replace the active host's catalog.
+            if let Some(open) = &snap.open_session
+                && open.row.agent == agent
+                && let Ok(active) = parse_target_machine(&open.row.machine_id, core.me)
+                && preferred_machine != Some(active)
+                && machine != active
+            {
+                return;
+            }
+            let mut models = snap.models.to_vec();
+            let index = models
+                .iter()
+                .position(|m| m.agent == agent)
+                .unwrap_or(models.len());
+            models.retain(|m| m.agent != agent);
+            models.splice(index..index, new_choices);
+            snap.set_models(models)
+        };
+        if changed {
+            inner.sink.emit(AppEvent::SessionsChanged);
+        }
+        return;
     }
-
-    let mut snap = inner.write_snapshot();
-    let mut models = snap.models.to_vec();
-    models.retain(|existing| existing.agent != agent);
-    models.extend(new_choices);
-    snap.set_models(models);
-    Ok(())
 }
 
 fn has_git_marker(cwd: &Path) -> bool {
@@ -4746,7 +4857,7 @@ fn first_line_title(prompt: &str) -> String {
 mod tests;
 
 #[cfg(test)]
-mod stop_session_tests {
+mod session_control_tests {
     use super::*;
     use crate::events::UiSink;
     use tempfile::TempDir;
@@ -4779,6 +4890,35 @@ mod stop_session_tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(event);
         }
+    }
+
+    #[tokio::test]
+    async fn configure_session_model_updates_only_the_target_and_notifies_views() {
+        let dir = TempDir::new().expect("temp dir");
+        let sink = Arc::new(EventCollector::default());
+        let ctrl = AppController::start_offline_preview(
+            AppPaths::new(dir.path().to_path_buf()).expect("paths"),
+            sink.clone(),
+            tokio::runtime::Handle::current(),
+        )
+        .expect("offline preview");
+        let mut rows = ctrl.sessions();
+        let target = &mut rows[0];
+        ctrl.select_session(target.machine_id.clone(), target.id.clone());
+        let revisions = (ctrl.session_revision(), ctrl.snapshot_revision());
+        sink.clear();
+
+        ctrl.configure_session_model(
+            target.machine_id.clone(),
+            target.id.clone(),
+            "next-model".into(),
+        );
+        target.model = Some("next-model".into());
+        assert_eq!(&ctrl.open_session_arc().expect("selected").row, target);
+        assert_eq!(ctrl.sessions(), rows);
+        assert!(ctrl.session_revision() > revisions.0);
+        assert!(ctrl.snapshot_revision() > revisions.1);
+        assert!(sink.take().contains(&AppEvent::SessionsChanged));
     }
 
     #[tokio::test]

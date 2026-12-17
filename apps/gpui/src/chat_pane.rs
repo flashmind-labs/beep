@@ -16,21 +16,20 @@ use beep_app::{
     ChatEntry, ChatEntryKind, RowStatus, SessionDetail, TranscriptLoad, UsagePill, UsageSnapshot,
     UsageTone,
 };
-use gpui_kit::base::{TextView, TextViewStyle};
+use gpui_kit::base::TextViewStyle;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Window, WindowControlArea, div, px, rgb,
+    Styled as _, Window, WindowControlArea, div, px, rgb,
 };
 
 use crate::approval_card::{ApprovalAnswerCallback, ApprovalCardData, render_approval_card};
 use crate::icons;
 use crate::markdown::{
-    AssistantMarkdownSegment, MarkdownLinkCallback, PromptPart, beep_inline_code_style,
-    beep_markdown_style, cached_assistant_segments, cached_preprocessed_markdown,
-    cached_prompt_parts,
+    AssistantMarkdownSegment, MarkdownLinkCallback, PromptPart, beep_markdown_style,
+    cached_assistant_segments, cached_preprocessed_markdown, cached_prompt_parts,
+    transcript_markdown,
 };
 use crate::openui_view::{OpenUiActionCallback, render_openui_doc};
 use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
@@ -47,8 +46,8 @@ pub const CHAT_COLUMN_MAX_WIDTH_PX: f32 = 900.0;
 /// Default tail window rendered for very large transcripts before expanding history.
 pub const MAX_INITIAL_VISIBLE_ENTRIES: usize = 36;
 
-/// Width of the subtle context meter bar in the session header (`36px`).
-const CONTEXT_METER_WIDTH_PX: f32 = 36.0;
+/// Width of the subtle context meter bar in the session header (`46px`).
+const CONTEXT_METER_WIDTH_PX: f32 = 46.0;
 
 /// Height of the subtle context meter bar in the session header (`3px`).
 const CONTEXT_METER_HEIGHT_PX: f32 = 3.0;
@@ -271,13 +270,12 @@ pub fn infer_worktree_branch(cwd: Option<&Path>) -> Option<String> {
     None
 }
 
-/// Summarizes a turn's tool steps in Beep's compact collapsed heading format
-/// (`Thought · Ran N commands` or `Thinking · <active>`).
+/// Keep the running command on its own row, outside the count of finished calls.
 pub fn format_thought_tool_summary(steps: &[ToolStep]) -> String {
-    if let Some(active) = steps.iter().rev().find(|s| s.running) {
-        return format!("Thinking · {}", clean_tool_label(&active.label));
+    let count = steps.iter().filter(|step| !step.running).count();
+    if count == 0 {
+        return "Thought".to_owned();
     }
-    let count = steps.len();
     let noun = if count == 1 { "command" } else { "commands" };
     format!("Thought · Ran {count} {noun}")
 }
@@ -720,8 +718,32 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
         .pt(px(4.0))
         .pb(px(8.0))
         .flex()
-        .flex_col()
-        .gap(px(6.0));
+        .flex_col();
+
+    if detail.is_some_and(|open| open.row.status == RowStatus::Working) {
+        let grid = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .children([[1.0, 0.6], [0.6, 1.0]].map(|row| {
+                div().flex().gap(px(2.0)).children(
+                    row.map(|opacity| div().size(px(4.0)).bg(palette.accent.opacity(opacity))),
+                )
+            }));
+        bottom_inner = bottom_inner.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .mb(px(10.0))
+                .font_family(sans_font())
+                .text_size(px(12.0))
+                .line_height(px(18.0))
+                .text_color(palette.muted)
+                .child(grid)
+                .child("Working"),
+        );
+    }
 
     if let Some(open) = detail
         && let Some(summary) = todo_dock_summary(&open.todos, open.row.status)
@@ -797,7 +819,7 @@ fn resolve_session_header_meta<'a>(
             )),
             status: RowStatus::Idle,
             changed_files: 0,
-            meter_ratio: 0.08,
+            meter_ratio: 0.0,
             token_label: None,
         },
         None => SessionHeaderMeta {
@@ -810,10 +832,144 @@ fn resolve_session_header_meta<'a>(
             )),
             status: RowStatus::Idle,
             changed_files: 0,
-            meter_ratio: 0.08,
+            meter_ratio: 0.0,
             token_label: None,
         },
     }
+}
+
+fn session_identity(meta: &SessionHeaderMeta<'_>, palette: &BeepPalette) -> gpui_kit::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(9.0))
+        .min_w(px(138.0))
+        .flex_auto()
+        .flex_basis(px(168.0))
+        .overflow_hidden()
+        .child(icons::render_harness_icon_sized(meta.agent, 16.0, palette))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .truncate()
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.5))
+                        .line_height(px(16.0))
+                        .text_color(palette.primary_text())
+                        .child(meta.title_label.clone()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .font_family(mono_font())
+                        .text_size(px(11.5))
+                        .line_height(px(14.0))
+                        .text_color(if palette.dark {
+                            rgb(0x727782).into()
+                        } else {
+                            palette.muted
+                        })
+                        .child(meta.location_label.clone()),
+                ),
+        )
+}
+
+fn session_stats(
+    meta: &SessionHeaderMeta<'_>,
+    palette: BeepPalette,
+    files_id: &'static str,
+    on_toggle_diff: ChatAction,
+) -> gpui_kit::Div {
+    let (label, color) = match meta.status {
+        RowStatus::Working => ("WORKING", palette.accent),
+        RowStatus::NeedsYou => ("NEEDS YOU", palette.hot),
+        RowStatus::Failed => ("FAILED", palette.err),
+        RowStatus::Unread | RowStatus::Idle => ("READY", palette.ok),
+    };
+    let meter = div()
+        .w(px(CONTEXT_METER_WIDTH_PX))
+        .h(px(CONTEXT_METER_HEIGHT_PX))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(palette.dark_tint(0.10, palette.border_strong))
+        .overflow_hidden()
+        .child(
+            div()
+                .w(px(if meta.meter_ratio > 0.0 {
+                    (meta.meter_ratio * CONTEXT_METER_WIDTH_PX).max(1.0)
+                } else {
+                    0.0
+                }))
+                .h_full()
+                .rounded_full()
+                .bg(palette.accent),
+        );
+    let mut stats = div()
+        .flex()
+        .min_w_0()
+        .flex_shrink_0()
+        .max_w(gpui_kit::relative(0.39))
+        .items_center()
+        .gap(px(8.0))
+        .font_family(mono_font())
+        .text_size(px(11.0))
+        .text_color(palette.muted)
+        .child(meter);
+
+    if let Some(tokens) = &meta.token_label {
+        stats = stats.child(div().min_w_0().truncate().child(tokens.clone()));
+    }
+    if meta.changed_files > 0 {
+        stats = stats.child(
+            div()
+                .id(files_id)
+                .px(px(4.0))
+                .py(px(1.0))
+                .whitespace_nowrap()
+                .rounded(px(RADIUS_XS))
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_toggle_diff(window, cx);
+                })
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(icons::changes(palette.muted))
+                .child(meta.changed_files.to_string()),
+        );
+    }
+
+    stats
+        .child(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .whitespace_nowrap()
+                .gap(px(5.0))
+                .text_color(color)
+                .child(div().size(px(5.0)).rounded_full().bg(color))
+                .child(label),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(1.5))
+                .mx(px(8.0))
+                .children(
+                    [4.0, 8.0, 12.0, 7.0, 4.0]
+                        .map(|h| div().w(px(1.5)).h(px(h)).rounded_full().bg(palette.muted)),
+                ),
+        )
 }
 
 /// Renders the unified full-width `42px` Beep Session Top Bar (`#0f1011`, `1px` bottom border,
@@ -834,139 +990,49 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
         props.new_session_mode,
     );
 
-    let (meter_color, status_label, status_color) = match meta.status {
-        RowStatus::Working => (palette.ok, "WORKING", palette.ok),
-        RowStatus::NeedsYou => (palette.warn, "NEEDS YOU", palette.warn),
-        RowStatus::Failed => (palette.err, "FAILED", palette.err),
-        RowStatus::Unread | RowStatus::Idle => (palette.accent, "IDLE", palette.dim),
-    };
-
-    let fill_px = (meta.meter_ratio.clamp(0.08, 1.0) * CONTEXT_METER_WIDTH_PX).round();
-    let meter_bar = div()
-        .w(px(CONTEXT_METER_WIDTH_PX))
-        .h(px(CONTEXT_METER_HEIGHT_PX))
-        .flex_shrink_0()
-        .rounded_full()
-        .bg(palette.border_strong.opacity(0.65))
-        .overflow_hidden()
-        .child(div().w(px(fill_px)).h_full().rounded_full().bg(meter_color));
-
-    let mut stats = div()
-        .flex()
-        .items_center()
-        .gap(px(7.0))
-        .flex_shrink_0()
-        .font_family(mono_font())
-        .text_size(px(11.0))
-        .child(meter_bar);
-
-    if let Some(tokens) = meta.token_label {
-        stats = stats.child(div().text_color(palette.muted).child(tokens));
-    }
-
-    if meta.changed_files > 0 {
-        let files_text = if meta.changed_files == 1 {
-            SharedString::from("1 file")
-        } else {
-            SharedString::from(format!("{} files", meta.changed_files))
-        };
-        let on_toggle_diff = Rc::clone(&props.on_toggle_diff);
-        stats = stats
-            .child(
-                div()
-                    .id("session-top-bar-changed-files")
-                    .px(px(4.0))
-                    .py(px(1.0))
-                    .rounded(px(RADIUS_XS))
-                    .cursor_pointer()
-                    .text_color(palette.muted)
-                    .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        on_toggle_diff(window, cx);
-                    })
-                    .child(files_text),
-            )
-            .child(div().text_color(palette.dim).child("·"));
-    }
-
-    stats = stats.child(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .font_family(mono_font())
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(10.5))
-            .text_color(status_color)
-            .child(
-                div()
-                    .w(px(5.0))
-                    .h(px(5.0))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(status_color),
-            )
-            .child(status_label),
+    let left = session_identity(&meta, &palette);
+    let stats = session_stats(
+        &meta,
+        palette,
+        "session-top-bar-changed-files",
+        props.on_toggle_diff,
     );
 
-    let left = div()
+    let mut right = div()
         .flex()
         .items_center()
-        .gap(px(9.0))
+        .justify_end()
         .min_w_0()
-        .flex_1()
-        .child(icons::render_harness_icon_sized(meta.agent, 15.0, &palette))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .overflow_hidden()
-                .gap(px(1.0))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(13.5))
-                        .line_height(px(16.0))
-                        .text_color(palette.fg)
-                        .child(meta.title_label),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(12.0))
-                        .line_height(px(14.0))
-                        .text_color(palette.muted)
-                        .child(meta.location_label),
-                ),
-        )
-        .child(stats)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(8.0))
-                .h_full()
-                .window_control_area(WindowControlArea::Drag),
-        );
-
-    let mut right = div().flex().items_center().gap(px(10.0)).flex_shrink_0();
+        .max_w(gpui_kit::relative(0.5))
+        .gap(px(12.0));
 
     if let Some(usage) = props.usage {
         if !usage.pills.is_empty() {
             let mut strip = div()
                 .id("session-usage-pill-strip")
+                .min_w_0()
+                .overflow_x_scroll()
+                .overflow_y_hidden()
+                .whitespace_nowrap()
+                .rounded(px(RADIUS_XS))
+                .border_1()
+                .border_color(palette.border)
+                .px(px(10.0))
+                .h(px(26.0))
                 .flex()
                 .items_center()
                 .gap(px(12.0));
-            for pill in &usage.pills {
-                strip = strip.child(render_session_usage_pill(pill, &palette));
+            let mut pills = usage.pills.iter().peekable();
+            while let Some(pill) = pills.next() {
+                let window = extract_short_usage_window(pill.detail.as_deref());
+                let next_window = pills
+                    .peek()
+                    .and_then(|next| extract_short_usage_window(next.detail.as_deref()));
+                strip = strip.child(render_session_usage_pill(
+                    pill,
+                    &palette,
+                    window.filter(|w| Some(w) != next_window.as_ref()),
+                ));
             }
             right = right.child(strip);
         } else if let Some(cost) = usage.today_cost_usd {
@@ -974,7 +1040,7 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
                 div()
                     .font_family(mono_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(11.0))
+                    .text_size(px(11.5))
                     .text_color(palette.muted)
                     .child(SharedString::from(format!("${cost:.2} today"))),
             );
@@ -982,61 +1048,55 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
     }
 
     let on_open_notifications = props.on_open_notifications;
-    let hover_bg = if palette.dark {
-        Hsla::from(rgb(0xFFFFFF)).opacity(0.035)
-    } else {
-        palette.bg_hover
-    };
+    let hover_bg = palette.hover;
     let mut bell = div()
         .id("session-top-bar-bell")
-        .h(px(26.0))
-        .when_else(props.bell_count > 0, |s| s.px(px(6.0)), |s| s.w(px(26.0)))
+        .debug_selector(|| "session-bell".into())
+        .relative()
+        .size(px(26.0))
+        .flex_shrink_0()
         .rounded(px(RADIUS_XS))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(4.0))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             on_open_notifications(window, cx);
         })
-        .child(icons::render_glyph(
-            icons::UiGlyph::Bell,
-            14.0,
-            if props.bell_count > 0 {
-                palette.needs_you
-            } else {
-                palette.muted
-            },
-        ));
+        .child(icons::bell(palette.muted));
 
     if props.bell_count > 0 {
-        let count_text = if props.bell_count > 99 {
-            SharedString::from("99+")
+        let count = if props.bell_count > 99 {
+            "99+".to_owned()
         } else {
-            SharedString::from(props.bell_count.to_string())
+            props.bell_count.to_string()
         };
         bell = bell.child(
             div()
-                .h(px(15.0))
-                .min_w(px(15.0))
-                .px(px(4.0))
+                .absolute()
+                .debug_selector(|| "session-unread".into())
+                .top(px(-1.0))
+                .right(px(-2.0))
+                .size(px(14.0))
                 .rounded_full()
-                .bg(palette.needs_you.opacity(0.16))
+                .bg(rgb(0xE09F3E))
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family(mono_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(10.0))
-                .text_color(palette.needs_you)
-                .child(count_text),
+                .font_family(sans_font())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(match count.len() {
+                    1 => 10.0,
+                    2 => 9.0,
+                    _ => 7.0,
+                }))
+                .line_height(px(14.0))
+                .text_color(rgb(0x0F1011))
+                .child(count),
         );
     }
-
-    right = right.child(bell);
 
     if !props.dock_open {
         let on_reopen = props.on_reopen_dock;
@@ -1068,57 +1128,55 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
         .px(px(14.0))
         .bg(palette.bg_base)
         .border_b_1()
-        .border_color(palette.border)
+        .border_color(palette.dark_tint(0.06, palette.border))
         .window_control_area(WindowControlArea::Drag)
         .flex()
         .items_center()
         .justify_between()
         .gap(px(12.0))
         .child(left)
-        .child(right)
+        .child(stats)
+        .child(right.child(bell))
         .into_any_element()
 }
 
-fn render_session_usage_pill(pill: &UsagePill, palette: &BeepPalette) -> AnyElement {
+fn render_session_usage_pill(
+    pill: &UsagePill,
+    palette: &BeepPalette,
+    window: Option<String>,
+) -> AnyElement {
     let value_color = match pill.tone {
-        UsageTone::Normal => palette.muted,
+        UsageTone::Normal | UsageTone::Ok => palette.fg,
         UsageTone::Warn => palette.warn,
         UsageTone::Err => palette.hot,
-        UsageTone::Ok => palette.ok,
     };
 
-    let mut row = div().flex().items_center().gap(px(4.0));
+    let mut row = div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .font_family(mono_font())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(11.5));
 
     if pill.id != "today-spend" && !pill.label.eq_ignore_ascii_case("today") {
         let (mark_el, account_tag) = session_usage_provider_mark(&pill.id, &pill.label, palette);
         row = row.child(mark_el);
         if let Some(tag) = account_tag {
-            row = row.child(
-                div()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child(SharedString::from(tag)),
-            );
+            row = row.child(div().text_color(palette.dim).child(SharedString::from(tag)));
         }
     }
 
     row = row.child(
         div()
-            .font_family(mono_font())
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(11.0))
             .text_color(value_color)
             .child(SharedString::from(pill.value.clone())),
     );
 
-    if let Some(window_tag) = extract_short_usage_window(pill.detail.as_deref()) {
+    if let Some(window_tag) = window {
         row = row.child(
             div()
-                .font_family(mono_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(10.5))
                 .text_color(palette.dim)
                 .child(SharedString::from(window_tag)),
         );
@@ -1186,6 +1244,15 @@ fn session_usage_provider_mark(
             icons::render_glyph(icons::UiGlyph::Subagents, 12.0, Hsla::from(rgb(0xBB6BD9))),
             account,
         )
+    } else if id == "credit:ai-credits" {
+        (
+            div()
+                .flex()
+                .gap(px(2.0))
+                .children([0, 1].map(|_| div().w(px(2.0)).h(px(10.0)).bg(palette.muted)))
+                .into_any_element(),
+            account,
+        )
     } else if lower.contains("eleven") || lower.contains("voice") {
         (
             icons::render_glyph(icons::UiGlyph::Mic, 12.0, Hsla::from(rgb(0xF2994A))),
@@ -1232,130 +1299,19 @@ fn render_header(
     handlers: &ChatPaneHandlers,
 ) -> AnyElement {
     let palette = *palette;
-    let SessionHeaderMeta {
-        agent,
-        title_label,
-        location_label,
-        status,
-        changed_files,
-        meter_ratio,
-        token_label,
-    } = resolve_session_header_meta(
+    let meta = resolve_session_header_meta(
         detail,
         draft_project_name,
         draft_machine_name,
         draft_agent,
         new_session_mode,
     );
-
-    let left = div()
-        .flex()
-        .items_center()
-        .gap(px(9.0))
-        .min_w_0()
-        .flex_1()
-        .child(icons::render_harness_icon_sized(agent, 15.0, &palette))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .flex_1()
-                .gap(px(1.0))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(13.5))
-                        .line_height(px(17.0))
-                        .text_color(palette.fg)
-                        .child(title_label),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(12.0))
-                        .line_height(px(15.0))
-                        .text_color(palette.muted)
-                        .child(location_label),
-                ),
-        );
-
-    let (meter_color, status_label, status_color) = match status {
-        RowStatus::Working => (palette.ok, "WORKING", palette.ok),
-        RowStatus::NeedsYou => (palette.warn, "NEEDS YOU", palette.warn),
-        RowStatus::Failed => (palette.err, "FAILED", palette.err),
-        RowStatus::Unread | RowStatus::Idle => (palette.accent, "IDLE", palette.dim),
-    };
-
-    let fill_px = (meter_ratio.clamp(0.08, 1.0) * CONTEXT_METER_WIDTH_PX).round();
-
-    let meter_bar = div()
-        .w(px(CONTEXT_METER_WIDTH_PX))
-        .h(px(CONTEXT_METER_HEIGHT_PX))
-        .flex_shrink_0()
-        .rounded_full()
-        .bg(palette.border_strong.opacity(0.65))
-        .overflow_hidden()
-        .child(div().w(px(fill_px)).h_full().rounded_full().bg(meter_color));
-
-    let mut right = div()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .flex_shrink_0()
-        .font_family(mono_font())
-        .text_size(px(11.0))
-        .child(meter_bar);
-
-    if let Some(tokens) = token_label {
-        right = right.child(div().text_color(palette.muted).child(tokens));
-    }
-
-    if changed_files > 0 {
-        let files_text = if changed_files == 1 {
-            SharedString::from("1 file")
-        } else {
-            SharedString::from(format!("{changed_files} files"))
-        };
-        let on_toggle_diff = Rc::clone(&handlers.on_toggle_diff);
-        right = right.child(
-            div()
-                .id("chat-header-changed-files")
-                .px(px(4.0))
-                .py(px(1.0))
-                .rounded(px(RADIUS_XS))
-                .cursor_pointer()
-                .text_color(palette.muted)
-                .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
-                .on_click(move |_, window, cx| on_toggle_diff(window, cx))
-                .child(files_text),
-        );
-    }
-
-    right = right.child(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .font_family(mono_font())
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(10.5))
-            .text_color(status_color)
-            .child(
-                div()
-                    .w(px(5.0))
-                    .h(px(5.0))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(status_color),
-            )
-            .child(status_label),
+    let left = session_identity(&meta, &palette);
+    let mut right = session_stats(
+        &meta,
+        palette,
+        "chat-header-changed-files",
+        Rc::clone(&handlers.on_toggle_diff),
     );
 
     if !dock_open {
@@ -1411,7 +1367,7 @@ thread_local! {
 
 fn cached_context_meter(session_id: &str, entries: &[ChatEntry]) -> (f32, Option<SharedString>) {
     let Some(last) = entries.last() else {
-        return (0.08, None);
+        return (0.0, None);
     };
 
     let entry_count = entries.len();
@@ -1461,23 +1417,25 @@ fn cached_context_meter(session_id: &str, entries: &[ChatEntry]) -> (f32, Option
 
 fn estimate_context_meter(entries: &[ChatEntry]) -> (f32, Option<SharedString>) {
     if entries.is_empty() {
-        return (0.08, None);
+        return (0.0, None);
     }
     let total_chars: usize = entries.iter().map(|e| e.markdown.len()).sum();
     let est_tokens = (total_chars / 4).max(entries.len() * 24);
-    // Normalize against a 128k token window for a calm visual progress fill.
-    let ratio = ((est_tokens as f32) / 128_000.0).clamp(0.12, 1.0);
-    let label = if est_tokens >= 1_000 {
-        let tenths = ((est_tokens as f64) / 100.0).round() as usize;
-        if tenths.is_multiple_of(10) {
-            format!("{}k", tenths / 10)
-        } else {
-            format!("{}.{}k", tenths / 10, tenths % 10)
-        }
+    // SessionDetail has no provider context limit or usage total.
+    let ratio = (est_tokens as f32 / 128_000.0).min(1.0);
+    let tokens = if est_tokens >= 1_000_000 {
+        format!("{:.1}M", est_tokens as f64 / 1_000_000.0)
+    } else if est_tokens >= 1_000 {
+        format!("{:.1}k", est_tokens as f64 / 1_000.0)
     } else {
-        format!("{est_tokens}t")
+        est_tokens.to_string()
     };
-    (ratio, Some(SharedString::from(label)))
+    let label = if ratio < 0.01 {
+        format!("<1% of 128k  ~{tokens} tokens")
+    } else {
+        format!("~{:.0}% of 128k  {tokens} tokens", ratio * 100.0)
+    };
+    (ratio, Some(label.into()))
 }
 
 fn render_error_banner(
@@ -1655,10 +1613,7 @@ fn render_transcript_area(
         );
     }
 
-    let md_styles = TranscriptMarkdownStyles {
-        markdown: beep_markdown_style(&palette),
-        inline_code: beep_inline_code_style(&palette),
-    };
+    let md_styles = beep_markdown_style(&palette);
 
     let find_needle_lower = find_query
         .map(str::trim)
@@ -1731,12 +1686,6 @@ fn render_transcript_area(
         .child(scroll_inner)
         .vertical_scrollbar(scroll_handle)
         .into_any_element()
-}
-
-#[derive(Clone)]
-struct TranscriptMarkdownStyles {
-    markdown: TextViewStyle,
-    inline_code: StyleRefinement,
 }
 
 const fn hidden_transcript_entry_count(total: usize, show_all_entries: bool) -> usize {
@@ -1920,7 +1869,7 @@ struct PreparedToolSteps {
     block_id: ElementId,
     override_gen_id: ElementId,
     toggle_id: ElementId,
-    any_running: bool,
+    active: Option<usize>,
     summary: SharedString,
     steps: Box<[PreparedToolLine]>,
 }
@@ -2129,13 +2078,21 @@ fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSt
     let base = format!("turn-tools-{entry_id}");
     let override_gen = SharedString::from(format!("{base}-override-gen"));
     let toggle = SharedString::from(format!("{base}-toggle"));
-    let any_running = tools.iter().any(|step| step.running);
+    let active = tools.iter().rposition(|step| step.running);
     let summary = SharedString::from(format_thought_tool_summary(tools));
     let lines: Box<[PreparedToolLine]> = tools
         .iter()
         .map(|step| {
             let clean_label = clean_tool_label(&step.label);
-            let clean_detail = format_clean_tool_detail(&step.label, step.detail.as_deref());
+            let clean_detail = match step.detail.as_deref().map(str::trim) {
+                Some(raw) if raw.contains('\n') && !raw.lines().any(is_json_like_blob) => Some(
+                    raw.lines()
+                        .map(clean_tool_text)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                detail => format_clean_tool_detail(&step.label, detail),
+            };
             PreparedToolLine {
                 label: SharedString::from(clean_label),
                 detail: clean_detail.map(SharedString::from),
@@ -2151,7 +2108,7 @@ fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSt
         block_id: ElementId::Name(SharedString::from(base)),
         override_gen_id: ElementId::Name(override_gen),
         toggle_id: ElementId::Name(toggle),
-        any_running,
+        active,
         summary,
         steps: lines,
     });
@@ -2162,15 +2119,15 @@ fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSt
 }
 
 /// Renders one transcript entry with original Beep styling:
-/// - Full-width left-aligned elevated dark card (`#17181b`, border `#25262b`, `rounded(6)`, `14px` / `22px`) for user prompts
+/// - Full-width prompt cards
 /// - Collapsible hairline rows for `<beep-child>` and `<from-session>` protocol parts
-/// - Compact `20px` collapsible `Thought · Ran N commands` and `14.5px` / `23px` prose for assistant replies
+/// - Collapsible `Thought · Ran N commands` and `14.5px` / `23px` prose for assistant replies
 fn render_beep_transcript_entry(
     entry: &ChatEntry,
     tool_fold_override: Option<(u64, ToolFoldOverride)>,
     is_last_tool_block: bool,
     palette: &BeepPalette,
-    md_styles: &TranscriptMarkdownStyles,
+    md_styles: &TextViewStyle,
     on_openui_action: &Option<OpenUiActionCallback>,
     on_link_click: &Option<MarkdownLinkCallback>,
 ) -> AnyElement {
@@ -2226,7 +2183,7 @@ fn visible_prompt_parts(parts: Vec<PromptPart>) -> Vec<PromptPart> {
 fn render_beep_user_card(
     entry: &ChatEntry,
     palette: &BeepPalette,
-    md_styles: &TranscriptMarkdownStyles,
+    md_styles: &TextViewStyle,
     on_link_click: &Option<MarkdownLinkCallback>,
 ) -> AnyElement {
     let cached_parts = cached_prompt_parts(&entry.id, &entry.markdown);
@@ -2284,32 +2241,7 @@ fn render_user_prompt_bubble(text: SharedString, palette: &BeepPalette) -> AnyEl
         return render_compacted_divider(palette);
     }
 
-    let card_bg = if palette.dark {
-        Hsla::from(rgb(0x17181B))
-    } else {
-        palette.elevated
-    };
-    let card_border = if palette.dark {
-        Hsla::from(rgb(0x25262B))
-    } else {
-        palette.border
-    };
-
-    div()
-        .w_full()
-        .rounded(px(6.0))
-        .bg(card_bg)
-        .border_1()
-        .border_color(card_border)
-        .px(px(12.0))
-        .py(px(9.0))
-        .font_family(sans_font())
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(14.0))
-        .line_height(px(22.0))
-        .text_color(palette.fg)
-        .child(text)
-        .into_any_element()
+    crate::markdown::prompt_card(text, palette)
 }
 
 /// Compact collapsible hairline row (`<name> · <state>`) for `<beep-child>` replies.
@@ -2317,7 +2249,7 @@ fn render_user_prompt_bubble(text: SharedString, palette: &BeepPalette) -> AnyEl
 struct PromptChildRow {
     prepared: Arc<PreparedChildPrompt>,
     palette: BeepPalette,
-    md_styles: TranscriptMarkdownStyles,
+    md_styles: TextViewStyle,
     on_link_click: Option<MarkdownLinkCallback>,
 }
 
@@ -2403,16 +2335,8 @@ impl RenderOnce for PromptChildRow {
         if is_open && !prepared.text.is_empty() {
             let processed =
                 cached_preprocessed_markdown(prepared.md_cache_id.as_ref(), prepared.text.as_ref());
-            let mut body_view = TextView::markdown(prepared.md_id.clone(), processed)
-                .selectable(true)
-                .style(self.md_styles.markdown)
-                .inline_code_style(self.md_styles.inline_code)
-                .w_full()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(13.5))
-                .line_height(px(21.0))
-                .text_color(palette.fg.opacity(0.82));
+            let mut body_view =
+                transcript_markdown(prepared.md_id.clone(), processed, self.md_styles, &palette);
 
             if let Some(link_cb) = self.on_link_click {
                 body_view = body_view.on_link_click(move |url, _event, window, cx| {
@@ -2440,7 +2364,7 @@ impl RenderOnce for PromptChildRow {
 struct PromptSessionRow {
     prepared: Arc<PreparedSessionPrompt>,
     palette: BeepPalette,
-    md_styles: TranscriptMarkdownStyles,
+    md_styles: TextViewStyle,
     on_link_click: Option<MarkdownLinkCallback>,
 }
 
@@ -2501,16 +2425,8 @@ impl RenderOnce for PromptSessionRow {
         if is_open && !prepared.text.is_empty() {
             let processed =
                 cached_preprocessed_markdown(prepared.md_cache_id.as_ref(), prepared.text.as_ref());
-            let mut body_view = TextView::markdown(prepared.md_id.clone(), processed)
-                .selectable(true)
-                .style(self.md_styles.markdown)
-                .inline_code_style(self.md_styles.inline_code)
-                .w_full()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(13.5))
-                .line_height(px(21.0))
-                .text_color(palette.fg.opacity(0.82));
+            let mut body_view =
+                transcript_markdown(prepared.md_id.clone(), processed, self.md_styles, &palette);
 
             if let Some(link_cb) = self.on_link_click {
                 body_view = body_view.on_link_click(move |url, _event, window, cx| {
@@ -2603,7 +2519,7 @@ fn render_beep_assistant_turn(
     tool_fold_override: Option<(u64, ToolFoldOverride)>,
     is_last_tool_block: bool,
     palette: &BeepPalette,
-    md_styles: &TranscriptMarkdownStyles,
+    md_styles: &TextViewStyle,
     on_openui_action: &Option<OpenUiActionCallback>,
     on_link_click: &Option<MarkdownLinkCallback>,
 ) -> AnyElement {
@@ -2612,6 +2528,7 @@ fn render_beep_assistant_turn(
     if !tools.is_empty() {
         root = root.child(SessionToolStepsBlock {
             prepared: prepared_tool_steps(&entry.id, tools),
+            timestamp: entry.timestamp_label.clone().map(SharedString::from),
             fold_override: tool_fold_override,
             is_last_tool_block,
             palette: *palette,
@@ -2626,22 +2543,17 @@ fn render_beep_assistant_turn(
     let segments = cached_assistant_segments(&entry.id, &entry.markdown);
     if !segments.is_empty() {
         let prepared_items = prepared_assistant_items(&entry.id, &segments);
-        let prose_color = palette.fg.opacity(0.92);
         let mut fallback_openui_cb: Option<OpenUiActionCallback> = None;
 
         for item in prepared_items.iter() {
             match item {
                 PreparedAssistantItem::Markdown { id, markdown } => {
-                    let mut view = TextView::markdown(id.clone(), markdown.clone())
-                        .selectable(true)
-                        .style(md_styles.markdown.clone())
-                        .inline_code_style(md_styles.inline_code.clone())
-                        .w_full()
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(14.5))
-                        .line_height(px(23.0))
-                        .text_color(prose_color);
+                    let mut view = transcript_markdown(
+                        id.clone(),
+                        markdown.clone(),
+                        md_styles.clone(),
+                        palette,
+                    );
 
                     if let Some(link_cb) = on_link_click.clone() {
                         view = view.on_link_click(move |url, _event, window, cx| {
@@ -2672,11 +2584,11 @@ fn render_beep_assistant_turn(
     root.into_any_element()
 }
 
-/// Collapsible `Thought · Ran N commands` block (`20px` row height, `12px` muted `#7b808a`)
-/// with hairline left border and subtle muted monospace command lines.
+/// Show only the current or most recent command until the user expands the group.
 #[derive(IntoElement)]
 struct SessionToolStepsBlock {
     prepared: Arc<PreparedToolSteps>,
+    timestamp: Option<SharedString>,
     fold_override: Option<(u64, ToolFoldOverride)>,
     is_last_tool_block: bool,
     palette: BeepPalette,
@@ -2686,9 +2598,8 @@ impl RenderOnce for SessionToolStepsBlock {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = self.palette;
         let prepared = self.prepared;
-        let default_open = prepared.any_running;
 
-        let open_state = window.use_keyed_state(prepared.block_id.clone(), cx, |_, _| default_open);
+        let open_state = window.use_keyed_state(prepared.block_id.clone(), cx, |_, _| false);
         let gen_state = window.use_keyed_state(prepared.override_gen_id.clone(), cx, |_, _| 0u64);
 
         let current_open = *open_state.read(cx);
@@ -2707,17 +2618,14 @@ impl RenderOnce for SessionToolStepsBlock {
         }
         let is_open = resolved_open;
 
-        let resting_muted = if palette.dark {
-            Hsla::from(rgb(0x7B808A))
+        let chevron = if is_open {
+            icons::UiGlyph::ChevronDown
         } else {
-            palette.muted
+            icons::UiGlyph::ChevronRight
         };
-        let summary_color = if prepared.any_running {
-            palette.ok
-        } else {
-            resting_muted
-        };
-
+        let latest = prepared
+            .active
+            .or_else(|| prepared.steps.len().checked_sub(1));
         let toggle_state = open_state.clone();
 
         let header = div()
@@ -2725,31 +2633,32 @@ impl RenderOnce for SessionToolStepsBlock {
             .w_full()
             .min_w_0()
             .overflow_hidden()
-            .h(px(20.0))
+            .px(px(6.0))
+            .py(px(3.0))
+            .rounded(px(5.0))
             .cursor_pointer()
             .flex()
             .items_center()
             .gap(px(6.0))
-            .text_color(summary_color)
-            .hover(move |s| s.text_color(palette.fg))
+            .text_color(palette.muted)
+            .hover(move |s| s.bg(palette.dark_tint(0.04, palette.hover)))
             .on_click(move |_, _, cx| {
                 toggle_state.update(cx, |open, cx| {
                     *open = !*open;
                     cx.notify();
                 });
             })
-            .child(icons::chevron(is_open, palette.dim))
             .child(
                 div()
-                    .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(sans_font())
+                    .font_family(mono_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
                     .line_height(px(18.0))
                     .child(prepared.summary.clone()),
-            );
+            )
+            .child(icons::render_glyph(chevron, 11.0, palette.muted));
 
         let mut container = div()
             .w_full()
@@ -2762,78 +2671,122 @@ impl RenderOnce for SessionToolStepsBlock {
 
         if is_open {
             let mut list = div()
-                .w_full()
                 .min_w_0()
-                .overflow_hidden()
+                .ml(px(6.0))
                 .pl(px(11.0))
-                .py(px(2.0))
                 .border_l_1()
-                .border_color(palette.border)
+                .border_color(palette.dark_tint(0.08, palette.border))
                 .flex()
                 .flex_col()
-                .gap(px(2.0));
+                .gap(px(4.0));
 
-            for step in &prepared.steps {
-                list = list.child(render_beep_tool_command_line(step, &palette));
+            for (index, step) in prepared.steps.iter().enumerate() {
+                let timestamp = self.timestamp.as_ref().filter(|_| latest == Some(index));
+                list = list.child(render_beep_tool_command_line(
+                    step, &palette, timestamp, true,
+                ));
+                if let Some(detail) = &step.detail {
+                    list = list.child(
+                        div()
+                            .rounded(px(RADIUS_SM))
+                            .bg(palette.code_background())
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .font_family(mono_font())
+                            .text_size(px(12.0))
+                            .line_height(px(19.0))
+                            .text_color(palette.muted)
+                            .child(detail.clone()),
+                    );
+                }
             }
-            container = container.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .pl(px(5.0))
-                    .child(list),
-            );
+            container = container.child(list);
+        } else if (self.is_last_tool_block || prepared.active.is_some())
+            && let Some(index) = latest
+        {
+            container = container.child(render_beep_tool_command_line(
+                &prepared.steps[index],
+                &palette,
+                self.timestamp.as_ref(),
+                false,
+            ));
         }
 
         container.into_any_element()
     }
 }
 
-fn render_beep_tool_command_line(step: &PreparedToolLine, palette: &BeepPalette) -> AnyElement {
-    let label_color = if step.failed {
-        palette.err
+fn render_beep_tool_command_line(
+    step: &PreparedToolLine,
+    palette: &BeepPalette,
+    timestamp: Option<&SharedString>,
+    expanded: bool,
+) -> AnyElement {
+    let (verb, mark) = if step.failed {
+        (
+            "Failed",
+            icons::render_glyph(icons::UiGlyph::Alert, 12.0, palette.err),
+        )
     } else if step.running {
-        palette.ok
+        (
+            "Running",
+            div()
+                .size(px(5.0))
+                .rounded_full()
+                .bg(palette.accent)
+                .into_any_element(),
+        )
     } else {
-        palette.muted
+        (
+            "Ran",
+            icons::render_glyph(icons::UiGlyph::Check, 12.0, palette.ok),
+        )
     };
-
-    let has_detail = step.detail.is_some();
-    let mut label_el = div()
-        .min_w_0()
-        .truncate()
-        .text_color(label_color)
-        .child(step.label.clone());
-    if !has_detail {
-        label_el = label_el.flex_1();
-    }
-
-    let mut line = div()
+    let command = match step.label.as_ref() {
+        "Bash" | "Shell" | "run_command" | "exec_command" if !expanded => step
+            .detail
+            .as_ref()
+            .filter(|detail| !detail.contains('\n'))
+            .unwrap_or(&step.label),
+        _ => &step.label,
+    };
+    div()
         .w_full()
         .min_w_0()
         .overflow_hidden()
-        .h(px(20.0))
+        .h(px(24.0))
         .flex()
         .items_center()
-        .gap(px(7.0))
+        .gap(px(8.0))
         .font_family(mono_font())
         .text_size(px(12.0))
         .line_height(px(18.0))
-        .child(label_el);
-
-    if let Some(detail) = &step.detail {
-        line = line.child(
+        .text_color(if palette.dark {
+            rgb(0x9AA0AA).into()
+        } else {
+            palette.muted
+        })
+        .child(
             div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
+                .flex_shrink_0()
+                .text_color(if palette.dark {
+                    rgb(0x6E737E).into()
+                } else {
+                    palette.dim
+                })
+                .child(">_"),
+        )
+        .child(div().flex_shrink_0().child(verb))
+        .child(div().flex_1().min_w_0().truncate().child(command.clone()))
+        .child(mark)
+        .children(timestamp.map(|ts| {
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.0))
                 .text_color(palette.dim)
-                .child(detail.clone()),
-        );
-    }
-
-    line.into_any_element()
+                .child(ts.clone())
+        }))
+        .into_any_element()
 }
 
 fn render_compacted_divider(palette: &BeepPalette) -> AnyElement {
@@ -2945,8 +2898,9 @@ fn render_todo_dock(
     let header = div()
         .id("chat-todo-dock-toggle")
         .w_full()
-        .h(px(28.0))
-        .px(px(10.0))
+        .py(px(6.0))
+        .line_height(px(18.0))
+        .px(px(12.0))
         .cursor_pointer()
         .hover(move |s| s.bg(palette.hover))
         .flex()
@@ -2984,9 +2938,10 @@ fn render_todo_dock(
     let mut container = div()
         .w_full()
         .rounded(px(RADIUS_MD))
-        .bg(palette.elevated)
+        .mb(px(8.0))
+        .bg(palette.dark_tint(0.03, palette.bg_surface))
         .border_1()
-        .border_color(palette.border)
+        .border_color(palette.card_border())
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -2997,7 +2952,7 @@ fn render_todo_dock(
             .w_full()
             .border_t_1()
             .border_color(palette.border)
-            .px(px(10.0))
+            .px(px(12.0))
             .py(px(6.0))
             .flex()
             .flex_col()
@@ -3152,7 +3107,7 @@ mod tests {
             Some("fix-ui".to_owned())
         );
 
-        let steps = vec![
+        let mut steps = vec![
             ToolStep {
                 id: "1".into(),
                 label: "Read".into(),
@@ -3172,6 +3127,11 @@ mod tests {
             format_thought_tool_summary(&steps),
             "Thought · Ran 2 commands"
         );
+        steps[1].running = true;
+        let running = prepared_tool_steps("in-flight", &steps);
+        assert_eq!(running.active, Some(1));
+        assert_eq!(running.summary.as_ref(), "Thought · Ran 1 command");
+        assert_eq!(running.steps[1].detail.as_deref(), Some("cargo test"));
     }
 
     #[test]
@@ -3222,13 +3182,15 @@ mod tests {
             }
         }
 
-        assert_eq!(cached_context_meter("s-empty", &[]), (0.08, None));
+        assert_eq!(cached_context_meter("s-empty", &[]), (0.0, None));
 
         let mut entries = vec![entry("e-1", 4_000), entry("e-2", 8_000)];
         let start_computes = CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get);
 
         let first = cached_context_meter("sess-alpha", &entries);
         assert_eq!(first, estimate_context_meter(&entries));
+        assert_eq!(first.0, 3_000.0 / 128_000.0);
+        assert_eq!(first.1.as_deref(), Some("~2% of 128k  3.0k tokens"));
         let after_first = CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get);
         assert_eq!(after_first, start_computes + 1);
 
@@ -3341,7 +3303,7 @@ mod tests {
             "Edit apps/gpui/src/chat_pane.rs"
         );
 
-        // Finished turns with failed steps stay collapsed (`any_running == false`) and keep clean count summary.
+        // A failure alone does not force the group open.
         let finished_with_failure = vec![
             ToolStep {
                 id: "1".into(),
@@ -3366,7 +3328,7 @@ mod tests {
             "Thought · Ran 2 commands"
         );
         let prepared = prepared_tool_steps("entry-failed-turn", &finished_with_failure);
-        assert!(!prepared.any_running);
+        assert!(prepared.active.is_none());
         assert_eq!(prepared.summary.as_ref(), "Thought · Ran 2 commands");
         assert_eq!(
             prepared.steps[0].label.as_ref(),
@@ -3380,6 +3342,47 @@ mod tests {
             "  [Conversation Compacted]\n"
         ));
         assert!(!is_conversation_compacted_text("Normal message"));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn unread_badge_overlays_the_bell_without_widening_it(cx: &mut gpui_kit::TestAppContext) {
+        use super::{SessionTopBarProps, render_session_top_bar};
+        use crate::theme::BeepPalette;
+        use gpui_kit::{
+            Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
+        };
+        use std::rc::Rc;
+        struct Header;
+        impl Render for Header {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(760.0))
+                    .child(render_session_top_bar(SessionTopBarProps {
+                        detail: None,
+                        draft_project_name: None,
+                        draft_machine_name: None,
+                        draft_agent: None,
+                        new_session_mode: true,
+                        dock_open: true,
+                        usage: None,
+                        bell_count: 7,
+                        palette: &BeepPalette::dark(),
+                        on_reopen_dock: Rc::new(|_, _| {}),
+                        on_toggle_diff: Rc::new(|_, _| {}),
+                        on_open_notifications: Rc::new(|_, _| {}),
+                    }))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| Header);
+        cx.run_until_parked();
+        let bell = cx.debug_bounds("session-bell").expect("bell");
+        let badge = cx.debug_bounds("session-unread").expect("unread count");
+        assert_eq!(bell.size, gpui_kit::size(px(26.0), px(26.0)));
+        assert_eq!(badge.size, gpui_kit::size(px(14.0), px(14.0)));
+        assert_eq!(badge.top(), bell.top() - px(1.0));
+        assert_eq!(badge.right(), bell.right() + px(2.0));
     }
 
     #[test]

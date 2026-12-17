@@ -30,7 +30,9 @@ use gpui_kit::{
 
 use crate::icons::{self, UiGlyph};
 use crate::painted_art;
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{
+    BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font,
+};
 
 /// Height of the top Home window header bar (`40px`).
 pub const HOME_TOP_HEADER_HEIGHT_PX: f32 = 40.0;
@@ -60,7 +62,6 @@ pub const HOME_PAIRING_QR_SLOT_PX: f32 = 148.0;
 pub const HOME_MAX_WIDTH_PX: f32 = 1080.0;
 
 const LINEAR_INDIGO_HEX: u32 = 0x5E6AD2;
-const MACHINE_STRIP_DARK_HEX: u32 = 0x121315;
 
 const SWATCH_HEX: [u32; 8] = [
     0x4CB782, // 0: emerald
@@ -744,7 +745,7 @@ fn opt_arc_ptr_eq<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
 }
 
 struct ComputedHomeDerived {
-    needs_you: Vec<usize>,
+    attention_count: usize,
     needs_you_items: Vec<NeedsYouItem>,
     running: Vec<usize>,
     has_any_idle: bool,
@@ -937,7 +938,7 @@ fn compute_derived_home_state(
         + notice_counts[NoticeFilter::Issues.slot_index()];
     let filtered_notices = compute_filtered_notice_indices(forge_notices, notice_filter);
 
-    let mut needs_you = Vec::new();
+    let mut uncovered_failures = 0;
     let mut running = Vec::new();
     let mut has_any_idle = false;
     let mut session_colors = Vec::with_capacity(sessions.len());
@@ -968,9 +969,13 @@ fn compute_derived_home_state(
             }
         }
 
-        if row.status == RowStatus::NeedsYou {
-            needs_you.push(idx);
-            if !covered_sessions.contains(&(row.machine_id.as_str(), row.id.as_str())) {
+        if matches!(row.status, RowStatus::NeedsYou | RowStatus::Failed)
+            && !covered_sessions.contains(&(row.machine_id.as_str(), row.id.as_str()))
+        {
+            if row.status == RowStatus::Failed {
+                // Failed sessions count toward the bell but have no approval action.
+                uncovered_failures += 1;
+            } else {
                 let project_name = project_label.to_owned();
                 let prompt = row
                     .doing
@@ -1053,7 +1058,7 @@ fn compute_derived_home_state(
     );
 
     ComputedHomeDerived {
-        needs_you,
+        attention_count: needs_you_items.len() + uncovered_failures,
         needs_you_items,
         running,
         has_any_idle,
@@ -1083,8 +1088,7 @@ pub struct HomeView {
     sessions_fingerprint: u64,
     notices_fingerprint: u64,
     derived_dirty: bool,
-    #[allow(dead_code)]
-    cached_needs_you: Vec<usize>,
+    cached_attention_count: usize,
     cached_needs_you_items: Vec<NeedsYouItem>,
     cached_running: Vec<usize>,
     cached_has_any_idle: bool,
@@ -1160,7 +1164,7 @@ impl HomeView {
             sessions_fingerprint: fingerprint_sessions(&[]),
             notices_fingerprint: fingerprint_forge_notices(&[]),
             derived_dirty: false,
-            cached_needs_you: Vec::new(),
+            cached_attention_count: 0,
             cached_needs_you_items: Vec::new(),
             cached_running: Vec::new(),
             cached_has_any_idle: false,
@@ -1488,7 +1492,7 @@ impl HomeView {
             self.idle_bucket_limits.clear();
             self.project_filter = computed.effective_project_filter;
         }
-        self.cached_needs_you = computed.needs_you;
+        self.cached_attention_count = computed.attention_count;
         self.cached_needs_you_items = computed.needs_you_items;
         self.cached_running = computed.running;
         self.cached_has_any_idle = computed.has_any_idle;
@@ -1607,12 +1611,7 @@ impl HomeView {
         }
     }
 
-    fn render_top_header(
-        &self,
-        needs_you_count: usize,
-        palette: &BeepPalette,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn render_top_header(&self, palette: &BeepPalette, cx: &Context<Self>) -> AnyElement {
         let palette = *palette;
         let hover_bg = home_row_hover_bg(&palette);
         let date_str = format_today_date();
@@ -1667,8 +1666,8 @@ impl HomeView {
         let mut bell = div()
             .id("home-header-bell")
             .relative()
-            .w(px(26.0))
-            .h(px(26.0))
+            .size(px(26.0))
+            .flex_shrink_0()
             .rounded(px(RADIUS_XS))
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
@@ -1680,22 +1679,35 @@ impl HomeView {
                 this.tab = HomeTab::Board;
                 cx.notify();
             }))
-            .child(crate::icons::render_glyph(
-                UiGlyph::Bell,
-                14.0,
-                palette.muted,
-            ));
+            .child(icons::bell(palette.muted));
 
-        if needs_you_count > 0 {
+        if self.cached_attention_count > 0 {
+            let count = if self.cached_attention_count > 99 {
+                "99+".to_owned()
+            } else {
+                self.cached_attention_count.to_string()
+            };
             bell = bell.child(
                 div()
                     .absolute()
-                    .top(px(4.0))
-                    .right(px(4.0))
-                    .w(px(6.0))
-                    .h(px(6.0))
+                    .top(px(-1.0))
+                    .right(px(-2.0))
+                    .size(px(14.0))
                     .rounded_full()
-                    .bg(palette.needs_you),
+                    .bg(rgb(0xE09F3E))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(match count.len() {
+                        1 => 10.0,
+                        2 => 9.0,
+                        _ => 7.0,
+                    }))
+                    .line_height(px(14.0))
+                    .text_color(rgb(0x0F1011))
+                    .child(count),
             );
         }
 
@@ -1723,22 +1735,16 @@ impl HomeView {
     fn render_machine_strip(&self, palette: &BeepPalette, cx: &Context<Self>) -> AnyElement {
         let palette = *palette;
         let hover_bg = home_row_hover_bg(&palette);
-        let strip_bg = if palette.dark {
-            Hsla::from(rgb(MACHINE_STRIP_DARK_HEX))
-        } else {
-            palette.bg_sidebar
-        };
-
         let mut row = div()
             .id("home-machine-strip")
             .h(px(HOME_MACHINE_STRIP_HEIGHT_PX))
             .flex_shrink_0()
             .w_full()
             .px(px(16.0))
-            .bg(strip_bg)
+            .bg(palette.bg_sidebar)
             .border_b_1()
             .border_color(palette.border)
-            .overflow_x_hidden()
+            .overflow_x_scroll()
             .flex()
             .flex_row()
             .items_center()
@@ -1757,7 +1763,7 @@ impl HomeView {
                         .whitespace_nowrap()
                         .font_family(mono_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(12.0))
+                        .text_size(px(11.5))
                         .text_color(palette.muted)
                         .child(SharedString::from(banner_text.to_owned())),
                 )
@@ -1779,7 +1785,8 @@ impl HomeView {
                     "home-mstrip-{}",
                     machine.id
                 ))))
-                .h(px(HOME_MACHINE_STRIP_HEIGHT_PX))
+                .h(px(24.0))
+                .rounded(px(RADIUS_XS))
                 .px(px(4.0))
                 .flex_shrink_0()
                 .whitespace_nowrap()
@@ -1803,13 +1810,9 @@ impl HomeView {
                     div()
                         .whitespace_nowrap()
                         .font_family(sans_font())
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_size(px(12.0))
-                        .text_color(if online {
-                            palette.fg.opacity(0.9)
-                        } else {
-                            palette.muted
-                        })
+                        .text_color(if online { palette.fg } else { palette.muted })
                         .child(SharedString::from(machine.name.clone())),
                 )
                 .child(
@@ -1817,7 +1820,7 @@ impl HomeView {
                         .whitespace_nowrap()
                         .font_family(mono_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(12.0))
+                        .text_size(px(11.5))
                         .text_color(if online { palette.muted } else { palette.dim })
                         .child(SharedString::from(stats_label)),
                 );
@@ -1918,7 +1921,7 @@ impl HomeView {
                 .h(px(24.0))
                 .p(px(2.0))
                 .rounded(px(5.0))
-                .bg(home_running_card_bg(&palette))
+                .bg(home_action_btn_bg(&palette))
                 .border_1()
                 .border_color(palette.border)
                 .flex()
@@ -2077,12 +2080,9 @@ impl HomeView {
         let btn_bg = home_action_btn_bg(&palette);
         let btn_border = home_action_btn_border(&palette);
 
-        let mut container = div()
+        let mut container = home_card(&palette)
             .w_full()
-            .rounded(px(RADIUS_SM))
-            .bg(home_deck_bg(&palette))
-            .border_1()
-            .border_color(palette.border)
+            .overflow_hidden()
             .flex()
             .flex_col();
 
@@ -2108,7 +2108,7 @@ impl HomeView {
                 .id(ElementId::Name(SharedString::from(format!(
                     "home-needs-act-{idx}"
                 ))))
-                .h(px(24.0))
+                .h(px(CTL_HEIGHT_PX))
                 .px(px(9.0))
                 .rounded(px(RADIUS_XS))
                 .bg(btn_bg)
@@ -2186,7 +2186,7 @@ impl HomeView {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_size(px(13.0))
                                 .line_height(px(18.0))
-                                .text_color(palette.fg.opacity(0.94))
+                                .text_color(palette.fg)
                                 .child(SharedString::from(item.title.clone())),
                         )
                         .child(
@@ -2209,7 +2209,7 @@ impl HomeView {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .font_family(sans_font())
+                                        .font_family(mono_font())
                                         .font_weight(FontWeight::NORMAL)
                                         .text_size(px(11.5))
                                         .text_color(palette.muted)
@@ -2220,7 +2220,7 @@ impl HomeView {
                 .child(action_btn);
 
             if idx + 1 < items.len() {
-                row = row.border_b_1().border_color(palette.border.opacity(0.6));
+                row = row.border_b_1().border_color(palette.border);
             }
             container = container.child(row);
         }
@@ -2265,7 +2265,7 @@ impl HomeView {
 
         let close_btn = div()
             .id("home-deck-close")
-            .h(px(24.0))
+            .h(px(CTL_HEIGHT_PX))
             .px(px(6.0))
             .rounded(px(RADIUS_XS))
             .cursor_pointer()
@@ -2284,7 +2284,7 @@ impl HomeView {
 
         let back_btn = div()
             .id("home-deck-back")
-            .h(px(24.0))
+            .h(px(CTL_HEIGHT_PX))
             .px(px(8.0))
             .rounded(px(RADIUS_XS))
             .bg(btn_bg)
@@ -2307,7 +2307,7 @@ impl HomeView {
 
         let next_btn = div()
             .id("home-deck-next")
-            .h(px(24.0))
+            .h(px(CTL_HEIGHT_PX))
             .px(px(8.0))
             .rounded(px(RADIUS_XS))
             .bg(btn_bg)
@@ -2334,8 +2334,8 @@ impl HomeView {
 
         let pop_btn = div()
             .id("home-deck-popout")
-            .w(px(24.0))
-            .h(px(24.0))
+            .w(px(CTL_HEIGHT_PX))
+            .h(px(CTL_HEIGHT_PX))
             .rounded(px(RADIUS_XS))
             .bg(btn_bg)
             .border_1()
@@ -2422,7 +2422,7 @@ impl HomeView {
                     .child(
                         div()
                             .truncate()
-                            .font_family(sans_font())
+                            .font_family(mono_font())
                             .font_weight(FontWeight::NORMAL)
                             .text_size(px(11.5))
                             .text_color(palette.muted)
@@ -2446,7 +2446,7 @@ impl HomeView {
             .hover(move |s| s.text_color(palette.fg.opacity(0.85)))
             .font_family(sans_font())
             .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(14.0))
+            .text_size(px(13.0))
             .line_height(px(20.0))
             .text_color(palette.fg)
             .on_click(cx.listener(move |_this, _, _, cx| {
@@ -2536,12 +2536,8 @@ impl HomeView {
             )
             .child(send_btn);
 
-        let card = div()
+        let card = home_card(&palette)
             .w_full()
-            .rounded(px(RADIUS_SM))
-            .bg(home_deck_bg(&palette))
-            .border_1()
-            .border_color(palette.border)
             .p(px(12.0))
             .flex()
             .flex_col()
@@ -2584,12 +2580,8 @@ impl HomeView {
 
         if running_indices.is_empty() {
             list = list.child(
-                div()
+                home_card(&palette)
                     .w_full()
-                    .rounded(px(RADIUS_SM))
-                    .bg(home_running_card_bg(&palette))
-                    .border_1()
-                    .border_color(palette.border)
                     .px(px(12.0))
                     .py(px(9.0))
                     .font_family(sans_font())
@@ -2687,27 +2679,26 @@ impl HomeView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(sans_font())
+                    .font_family(mono_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.5))
                     .text_color(palette.muted)
                     .child(SharedString::from(meta_line)),
             );
 
-        let mut card = div()
+        let mut card = home_card(&palette)
             .id(ElementId::Name(SharedString::from(format!(
                 "home-run-{}-{}",
                 row.machine_id, row.id
             ))))
             .w_full()
-            .rounded(px(RADIUS_SM))
-            .bg(home_running_card_bg(&palette))
-            .border_1()
-            .border_color(palette.border)
             .px(px(12.0))
             .py(px(9.0))
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.bg_surface).border_color(palette.border_strong))
+            .hover(move |s| {
+                s.bg(palette.dark_tint(0.055, palette.bg_surface))
+                    .border_color(palette.border_strong)
+            })
             .flex()
             .flex_col()
             .gap(px(5.0))
@@ -2750,7 +2741,7 @@ impl HomeView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
-        let ctl_bg = home_running_card_bg(&palette);
+        let ctl_bg = home_action_btn_bg(&palette);
         let row_hover = home_row_hover_bg(&palette);
         let total_idle = self.cached_review_idle.len();
 
@@ -2847,15 +2838,7 @@ impl HomeView {
                     .child(order_toggle),
             );
 
-        let mut panel = div()
-            .w_full()
-            .rounded(px(RADIUS_SM))
-            .bg(home_deck_bg(&palette))
-            .border_1()
-            .border_color(palette.border)
-            .py(px(3.0))
-            .flex()
-            .flex_col();
+        let mut panel = home_card(&palette).w_full().py(px(3.0)).flex().flex_col();
 
         if self.cached_idle_buckets.is_empty() {
             panel = panel.child(
@@ -3294,13 +3277,9 @@ impl HomeView {
                 );
             }
 
-            let lane_col = div()
+            let lane_col = home_card(&palette)
                 .w(px(HOME_LANE_WIDTH_PX))
                 .flex_shrink_0()
-                .rounded(px(RADIUS_SM))
-                .bg(home_deck_bg(&palette))
-                .border_1()
-                .border_color(palette.border)
                 .flex()
                 .flex_col()
                 .child(lane_header)
@@ -3416,20 +3395,19 @@ impl HomeView {
                     .child(SharedString::from(session_time_label(row, now_ms))),
             );
 
-        let mut card = div()
+        let mut card = home_card(&palette)
             .id(ElementId::Name(SharedString::from(format!(
                 "home-lane-card-{}-{}",
                 row.machine_id, row.id
             ))))
             .w_full()
-            .rounded(px(RADIUS_SM))
-            .bg(home_running_card_bg(&palette))
-            .border_1()
-            .border_color(palette.border)
             .px(px(10.0))
             .py(px(8.0))
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.bg_surface).border_color(palette.border_strong))
+            .hover(move |s| {
+                s.bg(palette.dark_tint(0.055, palette.bg_surface))
+                    .border_color(palette.border_strong)
+            })
             .flex()
             .flex_col()
             .gap(px(4.5))
@@ -3476,7 +3454,9 @@ impl HomeView {
             .px(px(22.0))
             .py(px(18.0))
             .rounded(px(RADIUS_MD))
-            .bg(home_running_card_bg(&palette).opacity(if palette.dark { 0.88 } else { 0.92 }))
+            .bg(palette
+                .bg_surface
+                .opacity(if palette.dark { 0.88 } else { 0.92 }))
             .border_1()
             .border_color(palette.border)
             .flex()
@@ -3554,7 +3534,7 @@ impl HomeView {
             .h(px(24.0))
             .p(px(2.0))
             .rounded(px(5.0))
-            .bg(home_running_card_bg(&palette))
+            .bg(home_action_btn_bg(&palette))
             .border_1()
             .border_color(palette.border)
             .flex()
@@ -3626,12 +3606,8 @@ impl HomeView {
 
         if visible_len == 0 {
             column = column.child(
-                div()
+                home_card(&palette)
                     .w_full()
-                    .rounded(px(RADIUS_SM))
-                    .bg(home_deck_bg(&palette))
-                    .border_1()
-                    .border_color(palette.border)
                     .p(px(20.0))
                     .flex()
                     .items_center()
@@ -3643,14 +3619,7 @@ impl HomeView {
                     .child("No open pull requests, issues, or approvals match this filter."),
             );
         } else {
-            let mut panel = div()
-                .w_full()
-                .rounded(px(RADIUS_SM))
-                .bg(home_deck_bg(&palette))
-                .border_1()
-                .border_color(palette.border)
-                .flex()
-                .flex_col();
+            let mut panel = home_card(&palette).w_full().flex().flex_col();
 
             for (idx, &notice_idx) in self.cached_filtered_notices[..visible_len]
                 .iter()
@@ -3751,7 +3720,7 @@ impl HomeView {
                     .id(ElementId::Name(SharedString::from(format!(
                         "home-git-act-{idx}"
                     ))))
-                    .h(px(24.0))
+                    .h(px(CTL_HEIGHT_PX))
                     .px(px(9.0))
                     .rounded(px(RADIUS_XS))
                     .bg(btn_bg)
@@ -3820,7 +3789,7 @@ impl HomeView {
                     .child(action_btn);
 
                 if idx + 1 < visible_len {
-                    row = row.border_b_1().border_color(palette.border.opacity(0.6));
+                    row = row.border_b_1().border_color(palette.border);
                 }
                 panel = panel.child(row);
             }
@@ -3883,12 +3852,8 @@ impl HomeView {
 
         if self.machines.is_empty() {
             body = body.child(
-                div()
+                home_card(&palette)
                     .w_full()
-                    .rounded(px(RADIUS_SM))
-                    .bg(home_deck_bg(&palette))
-                    .border_1()
-                    .border_color(palette.border)
                     .p(px(18.0))
                     .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
@@ -4026,20 +3991,19 @@ impl HomeView {
                     .child(SharedString::from(agents_label)),
             );
 
-        let mut card = div()
+        let mut card = home_card(&palette)
             .id(ElementId::Name(SharedString::from(format!(
                 "home-machine-card-{}",
                 machine.id
             ))))
             .min_w(px(300.0))
             .flex_1()
-            .rounded(px(RADIUS_SM))
-            .bg(home_running_card_bg(&palette))
-            .border_1()
-            .border_color(palette.border)
             .p(px(13.0))
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.bg_surface).border_color(palette.border_strong))
+            .hover(move |s| {
+                s.bg(palette.dark_tint(0.055, palette.bg_surface))
+                    .border_color(palette.border_strong)
+            })
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -4234,12 +4198,8 @@ impl HomeView {
                 .into_any_element(),
         };
 
-        div()
+        home_card(&palette)
             .w_full()
-            .rounded(px(RADIUS_SM))
-            .bg(home_deck_bg(&palette))
-            .border_1()
-            .border_color(palette.border)
             .p(px(16.0))
             .flex()
             .items_center()
@@ -4274,7 +4234,7 @@ impl Render for HomeView {
             });
         }
 
-        let header = self.render_top_header(self.cached_needs_you_items.len(), &palette, cx);
+        let header = self.render_top_header(&palette, cx);
         let machine_strip = self.render_machine_strip(&palette, cx);
         let tab_bar = self.render_sub_nav_bar(&palette, cx);
 
@@ -4304,36 +4264,26 @@ impl Render for HomeView {
     }
 }
 
-fn home_deck_bg(palette: &BeepPalette) -> Hsla {
-    if palette.dark {
-        Hsla::from(rgb(0x121315))
+fn home_card(palette: &BeepPalette) -> gpui_kit::Div {
+    let fill = if palette.dark {
+        Hsla::from(rgb(0x15161A)).opacity(0.84)
     } else {
         palette.bg_surface
-    }
-}
+    };
 
-fn home_running_card_bg(palette: &BeepPalette) -> Hsla {
-    if palette.dark {
-        Hsla::from(rgb(0x131416))
-    } else {
-        palette.bg_surface
-    }
+    div()
+        .rounded(px(RADIUS_MD))
+        .bg(fill)
+        .border_1()
+        .border_color(palette.dark_tint(0.08, palette.border))
 }
 
 fn home_action_btn_bg(palette: &BeepPalette) -> Hsla {
-    if palette.dark {
-        Hsla::from(rgb(0x18191C))
-    } else {
-        palette.bg_elevated
-    }
+    palette.dark_tint(0.035, palette.bg_elevated)
 }
 
 fn home_action_btn_border(palette: &BeepPalette) -> Hsla {
-    if palette.dark {
-        Hsla::from(rgb(0x27292E))
-    } else {
-        palette.border_strong
-    }
+    palette.dark_tint(0.095, palette.border_strong)
 }
 
 fn home_idle_selected_bg(palette: &BeepPalette) -> Hsla {
@@ -4801,11 +4751,9 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                             .px(px(20.0))
                             .py(px(16.0))
                             .rounded(px(RADIUS_MD))
-                            .bg(home_running_card_bg(&palette).opacity(if palette.dark {
-                                0.88
-                            } else {
-                                0.92
-                            }))
+                            .bg(palette
+                                .bg_surface
+                                .opacity(if palette.dark { 0.88 } else { 0.92 }))
                             .border_1()
                             .border_color(palette.border)
                             .font_family(sans_font())
@@ -5136,6 +5084,23 @@ mod tests {
                 updated_ms: now_ms,
             },
         ];
+        let sessions = [
+            sample_session_at("s1", RowStatus::NeedsYou, now_ms, None),
+            sample_session_at("s2", RowStatus::Failed, now_ms, None),
+        ];
+        let board = compute_derived_home_state(
+            &[],
+            &sessions,
+            &notices,
+            IdleOrder::Latest,
+            None,
+            NoticeFilter::All,
+            now_ms,
+        );
+        // The approval already covers s1. The failure adds a badge count only.
+        assert_eq!(board.needs_you_items.len(), 2);
+        assert_eq!(board.attention_count, 3);
+
         assert_eq!(pr_and_issue_count(&notices), 1);
         assert_eq!(
             notice_button_spec(&notices[0]),

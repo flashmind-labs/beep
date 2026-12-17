@@ -10,7 +10,10 @@ use std::sync::Arc;
 
 use beep_app::state::ToolStep;
 use beep_app::{ChatEntry, ChatEntryKind};
-use gpui_kit::base::{TextView, TextViewStyle};
+use gpui_kit::base::{
+    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, SelectableText,
+    TextView, TextViewStyle, markdown_ast::Node,
+};
 use gpui_kit::{
     AnyElement, App, ElementId, FontStyle, FontWeight, HighlightStyle, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
@@ -20,9 +23,6 @@ use gpui_kit::{
 use crate::icons;
 use crate::openui_view::{OpenUiActionCallback, OpenUiDoc, parse_openui_block, render_openui_doc};
 use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
-
-/// Original Beep `--deep` (`#0b0c0e`) fenced code block surface in dark mode (`.pj-md pre`).
-const FENCED_CODE_DARK_BG_HEX: u32 = 0x0B0C0E;
 
 /// Maximum entries retained per thread-local transcript Markdown/prompt parse cache.
 const MARKDOWN_CACHE_CAPACITY: usize = 256;
@@ -348,67 +348,89 @@ pub fn render_chat_entry_interactive(
     }
 }
 
-/// Builds a `TextViewStyle` matching Beep's `.dcoderen.agent.md` styling at the `14.5px / 23px`
-/// Retina reading scale: `#1b1c1f` `13px` borderless inline code, `#0b0c0e` + `1px solid #212226`
-/// `12.5px`/`19px` fenced code blocks, crisp `16px`/`15px`/`14.5px` semibold headings, subtle
-/// `#7c86e8` dark link color, and `0.45rem` paragraph spacing.
-pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
-    let fenced_bg = if palette.dark {
-        Hsla::from(rgb(FENCED_CODE_DARK_BG_HEX))
+fn emphasis_color(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        rgb(0xF0F2F5).into()
     } else {
-        palette.bg_elevated
-    };
-    let link_color = if palette.dark {
-        Hsla::from(rgb(0x7C86E8))
-    } else {
-        palette.link
-    };
+        palette.fg
+    }
+}
 
+fn inline_code_colors(palette: &BeepPalette) -> (Hsla, Hsla) {
+    if palette.dark {
+        (
+            rgb(0xD2D7E0).into(),
+            Hsla::from(rgb(0xFFFFFF)).opacity(0.068),
+        )
+    } else {
+        (palette.fg, Hsla::from(rgb(0)).opacity(0.06))
+    }
+}
+
+/// Transcript styles at the workspace's 16px root size.
+pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
+    let link = Hsla::from(rgb(if palette.dark { 0x7E8CE8 } else { 0x4E5AC8 }));
+    let heading = emphasis_color(palette);
+    let (code_fg, code_bg) = inline_code_colors(palette);
+    let marker = if palette.dark {
+        rgb(0x707580).into()
+    } else {
+        palette.muted
+    };
     let code_block = StyleRefinement::default()
-        .bg(fenced_bg)
+        .bg(palette.code_background())
         .border_1()
-        .border_color(palette.border)
-        .rounded(px(RADIUS_SM))
-        .px(px(10.0))
-        .py(px(8.0))
+        .border_color(palette.card_border())
+        .rounded(px(7.0))
+        .px(px(14.0))
+        .py(px(11.0))
         .font_family(mono_font())
         .text_size(px(12.5))
         .line_height(px(19.0));
 
-    let table = StyleRefinement::default().rounded(px(RADIUS_SM));
-    let table_head = StyleRefinement::default()
-        .bg(palette.bg_elevated)
-        .text_color(palette.muted);
-
     TextViewStyle::default()
-        .with_foreground(palette.fg)
+        .with_foreground(palette.prose())
         .with_muted_foreground(palette.muted)
-        .with_link(link_color)
-        .with_link_hover(palette.link)
+        .with_link(link)
+        .with_link_hover(link)
         .with_selection(palette.accent.opacity(0.32))
-        .with_code_background(fenced_bg)
+        .with_code_background(palette.code_background())
         .with_border(palette.border)
-        .with_paragraph_gap(rems(0.45))
-        .with_heading(|level| {
+        .with_paragraph_gap(rems(10.0 / 16.0))
+        .with_list_style(
+            StyleRefinement::default()
+                .min_w(px(16.0))
+                .pr(px(6.0))
+                // GPUI adds a quarter em before each subsequent item.
+                .pb(px(6.0 - 14.5 * 0.25))
+                .text_color(marker),
+        )
+        .with_heading(move |level| {
             let (size, line_height) = match level {
                 1..=2 => (px(16.0), px(23.0)),
                 3..=4 => (px(15.0), px(22.0)),
-                _ => (px(14.5), px(21.0)),
+                _ => (px(14.0), px(21.0)),
             };
             StyleRefinement::default()
                 .text_size(size)
+                .text_color(heading)
                 .line_height(line_height)
                 .font_weight(FontWeight::SEMIBOLD)
-                .pt(px(2.0))
-                .pb(px(2.0))
+                // The preceding paragraph already contributes 10px.
+                .pt(px(4.0))
+                .pb(px(6.0))
         })
         .with_code_block(code_block)
-        .with_table(table)
-        .with_table_head(table_head)
+        .with_table(StyleRefinement::default().rounded(px(RADIUS_SM)))
+        .with_table_head(
+            StyleRefinement::default()
+                .bg(palette.bg_elevated)
+                .text_color(palette.muted),
+        )
         .with_table_row_hover(palette.bg_hover)
         .with_inline_code(HighlightStyle {
-            background_color: Some(palette.bg_elevated),
-            color: Some(palette.fg),
+            background_color: Some(code_bg),
+            color: Some(code_fg),
             font_weight: Some(FontWeight::NORMAL),
             font_style: Some(FontStyle::Normal),
             ..Default::default()
@@ -417,17 +439,146 @@ pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
         .with_dark(palette.dark)
 }
 
-/// Quiet borderless inline code span typography matching original Beep `.dcoderen.agent.md code`
-/// (`13.0px` `IBM Plex Mono`, `#1b1c1f` subtle surface tint, tight `1.5px` horizontal padding).
+/// Borderless code chips keep the surrounding paragraph's line height.
 pub fn beep_inline_code_style(palette: &BeepPalette) -> StyleRefinement {
+    let (fg, bg) = inline_code_colors(palette);
     StyleRefinement::default()
         .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(13.0))
-        .text_color(palette.fg)
-        .bg(palette.bg_elevated)
-        .rounded(px(3.0))
-        .px(px(1.5))
+        .text_size(px(12.5))
+        .text_color(fg)
+        .bg(bg)
+        .rounded(px(4.0))
+        .px(px(5.0))
+        .py(px(1.0))
+}
+
+// Inline plugins wrap as one unit. Leave long or mixed-format emphasis to TextView.
+struct LeadIn(Hsla);
+
+impl MarkdownPlugin for LeadIn {
+    fn name(&self) -> &str {
+        "lead-in"
+    }
+
+    fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::Strong(strong) = node else {
+            return None;
+        };
+        let [Node::Text(text)] = strong.children.as_slice() else {
+            return None;
+        };
+        let prefix = cx
+            .source()
+            .get(..node.position()?.start.offset)?
+            .rsplit('\n')
+            .next()?
+            .trim();
+        if !matches!(prefix, "" | "-" | "*" | "+") && !prefix.ends_with('.') {
+            return None;
+        }
+        if text.value.len() > 36 || text.value.contains('\n') {
+            return None;
+        }
+        Some(MarkdownNode::new(self.name(), ()).text(text.value.clone()))
+    }
+
+    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(self.0)
+            .child(node.as_text().to_owned())
+    }
+}
+
+struct NamedFence {
+    language: SharedString,
+    code: SharedString,
+}
+
+fn transcript_extensions(palette: BeepPalette) -> MarkdownExtensions {
+    MarkdownExtensions::default()
+        .plugin(LeadIn(emphasis_color(&palette)))
+        .block_parser(|node, cx| {
+            let Node::Code(block) = node else { return None };
+            let language = block.lang.as_ref().filter(|lang| !lang.is_empty())?;
+            let code = SharedString::from(block.value.clone());
+            Some(
+                MarkdownNode::new(
+                    "named-fence",
+                    NamedFence {
+                        language: language.clone().into(),
+                        code: code.clone(),
+                    },
+                )
+                .text(code)
+                .markdown(cx.node_source(node)?.to_owned()),
+            )
+        })
+        .block_renderer("named-fence", move |node, _, _| {
+            let Some(fence) = node.data::<NamedFence>() else {
+                return div().child(node.as_text().to_owned());
+            };
+            let offset = node.source_range().map_or(0, |span| span.start);
+            div()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .border_1()
+                .border_color(palette.card_border())
+                .rounded(px(7.0))
+                .bg(palette.code_background())
+                .font_family(mono_font())
+                .child(
+                    div()
+                        .w_full()
+                        .debug_selector(|| "fence-language".into())
+                        .truncate()
+                        .px(px(14.0))
+                        .py(px(4.0))
+                        .bg(if palette.dark {
+                            rgb(0x121316).into()
+                        } else {
+                            palette.bg_sidebar
+                        })
+                        .text_size(px(11.0))
+                        .line_height(px(16.0))
+                        .text_color(palette.muted)
+                        .child(fence.language.clone()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .text_size(px(12.5))
+                        .line_height(px(19.0))
+                        .text_color(palette.prose())
+                        .child(
+                            SelectableText::new(("fence", offset), fence.code.clone())
+                                .selection_color(palette.accent.opacity(0.32)),
+                        ),
+                )
+        })
+        .parser_revision(1)
+}
+
+pub(crate) fn transcript_markdown(
+    id: ElementId,
+    text: SharedString,
+    style: TextViewStyle,
+    palette: &BeepPalette,
+) -> TextView {
+    TextView::markdown(id, text)
+        .selectable(true)
+        .style(style)
+        .markdown_extensions(transcript_extensions(*palette))
+        .w_full()
+        .font_family(sans_font())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(14.5))
+        .line_height(px(23.0))
+        .text_color(palette.prose())
 }
 
 /// Segment of a user prompt entry split around Beep and Claude protocol XML tags
@@ -851,11 +1002,7 @@ fn rewrite_file_code_span(span: &str) -> Option<String> {
         (span, "")
     };
 
-    if !path_part.contains('/')
-        || path_part.starts_with('/')
-        || path_part.ends_with('/')
-        || path_part.contains("//")
-    {
+    if path_part.starts_with('/') || path_part.ends_with('/') || path_part.contains("//") {
         return None;
     }
 
@@ -882,7 +1029,10 @@ fn rewrite_file_code_span(span: &str) -> Option<String> {
         seg_count += 1;
     }
 
-    if seg_count < 2 || basename == "." || basename == ".." {
+    if (seg_count < 2 && (anchor.is_empty() || !has_known_file_extension(basename)))
+        || basename == "."
+        || basename == ".."
+    {
         return None;
     }
 
@@ -1052,23 +1202,30 @@ fn has_known_file_extension(basename: &str) -> bool {
     )
 }
 
-fn render_user_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
-    let bubble = div()
-        .max_w(px(560.0))
-        .rounded(px(RADIUS_SM))
-        .bg(palette.bg_surface)
+pub(crate) fn prompt_card(text: SharedString, palette: &BeepPalette) -> AnyElement {
+    div()
+        .w_full()
+        .mt(px(6.0))
+        .mb(px(4.0))
+        .rounded(px(RADIUS_MD))
+        .bg(palette.dark_tint(0.035, palette.bg_surface))
         .border_1()
-        .border_color(palette.border)
-        .px(px(12.0))
-        .py(px(8.0))
+        .border_color(palette.card_border())
+        .px(px(14.0))
+        .py(px(10.0))
         .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(14.0))
         .line_height(px(22.0))
-        .text_color(palette.fg)
-        .child(SharedString::from(entry.markdown.clone()));
+        .text_color(palette.primary_text())
+        .child(text)
+        .into_any_element()
+}
 
+fn render_user_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
+    let bubble = prompt_card(SharedString::from(entry.markdown.clone()), palette);
     let mut column = div()
+        .w_full()
         .flex()
         .flex_col()
         .items_end()
@@ -1086,12 +1243,7 @@ fn render_user_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
         );
     }
 
-    div()
-        .w_full()
-        .flex()
-        .justify_end()
-        .child(column)
-        .into_any_element()
+    column.into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1167,16 +1319,12 @@ fn render_assistant_entry(
                         "chat-md-{}-{seg_idx}",
                         entry.id
                     )));
-                    let mut view = TextView::markdown(md_id, processed.clone())
-                        .selectable(true)
-                        .style(beep_markdown_style(palette))
-                        .inline_code_style(beep_inline_code_style(palette))
-                        .w_full()
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(14.5))
-                        .line_height(px(23.0))
-                        .text_color(palette.fg.opacity(0.92));
+                    let mut view = transcript_markdown(
+                        md_id,
+                        processed.clone().into(),
+                        beep_markdown_style(palette),
+                        palette,
+                    );
 
                     if let Some(link_cb) = on_link_click.clone() {
                         view = view.on_link_click(move |url, _event, window, cx| {
@@ -1282,7 +1430,7 @@ impl RenderOnce for ToolStepsBlock {
 
         let summary = tool_group_summary(&self.steps);
         let summary_dot_color = if self.steps.iter().any(|s| s.running) {
-            palette.ok
+            palette.accent
         } else {
             palette.dim
         };
@@ -1362,7 +1510,7 @@ fn render_tool_step_row(step: &ToolStep, palette: &BeepPalette) -> AnyElement {
     let dot_color = if step.failed {
         palette.err
     } else if step.running {
-        palette.ok
+        palette.accent
     } else {
         palette.dim
     };
@@ -1445,16 +1593,28 @@ mod tests {
     use gpui_kit::{EdgesRefinement, FontStyle, FontWeight, Hsla, px, rems, rgb};
 
     #[test]
-    fn pj_md_style_matches_original_beep_code_and_heading_tokens() {
+    fn transcript_style_uses_semantic_colors_and_borderless_inline_code() {
         let dark = BeepPalette::dark();
         let style = beep_markdown_style(&dark);
 
         assert!(style.is_dark());
-        assert_eq!(style.paragraph_gap(), rems(0.45));
-        assert_eq!(style.link(), Hsla::from(rgb(0x7C86E8)));
+        assert_eq!(style.foreground(), Hsla::from(rgb(0xDCDFE4)));
+        assert_eq!(
+            style.list_style().text.color,
+            Some(Hsla::from(rgb(0x707580)))
+        );
+        assert_eq!(style.heading(1).text.color, Some(Hsla::from(rgb(0xF0F2F5))));
+        let light = beep_markdown_style(&BeepPalette::light());
+        assert_eq!(light.link(), Hsla::from(rgb(0x4E5AC8)));
+        assert_eq!(
+            light.inline_code().background_color,
+            Some(Hsla::from(rgb(0)).opacity(0.06))
+        );
+        assert_eq!(style.paragraph_gap(), rems(10.0 / 16.0));
+        assert_eq!(style.link(), Hsla::from(rgb(0x7E8CE8)));
         assert_eq!(
             style.inline_code().background_color,
-            Some(Hsla::from(rgb(0x1B1C1F)))
+            Some(Hsla::from(rgb(0xFFFFFF)).opacity(0.068))
         );
         assert_eq!(style.inline_code().font_style, Some(FontStyle::Normal));
         assert_eq!(
@@ -1463,7 +1623,7 @@ mod tests {
         );
         assert_eq!(
             style.code_block().border_color,
-            Some(Hsla::from(rgb(0x212226)))
+            Some(Hsla::from(rgb(0xFFFFFF)).opacity(0.07))
         );
 
         assert_eq!(style.code_block().text.font_family, Some(mono_font()));
@@ -1472,9 +1632,11 @@ mod tests {
 
         let inline_style = beep_inline_code_style(&dark);
         assert_eq!(inline_style.text.font_family, Some(mono_font()));
-        assert_eq!(inline_style.text.font_size, Some(px(13.0).into()));
+        assert_eq!(inline_style.text.font_size, Some(px(12.5).into()));
         assert_eq!(inline_style.border_widths, EdgesRefinement::default());
         assert_eq!(inline_style.border_color, None);
+        assert_eq!(inline_style.padding.left, Some(px(5.0).into()));
+        assert_eq!(inline_style.padding.top, Some(px(1.0).into()));
 
         for level in 1..=2 {
             let h = style.heading(level);
@@ -1490,10 +1652,47 @@ mod tests {
         }
         for level in 5..=6 {
             let h = style.heading(level);
-            assert_eq!(h.text.font_size, Some(px(14.5).into()));
+            assert_eq!(h.text.font_size, Some(px(14.0).into()));
             assert_eq!(h.text.line_height, Some(px(21.0).into()));
             assert_eq!(h.text.font_weight, Some(FontWeight::SEMIBOLD));
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn named_fence_header_spans_the_code_block(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{
+            Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
+        };
+        struct Transcript;
+        impl Render for Transcript {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let palette = BeepPalette::dark();
+                div().w(px(360.0)).child(super::transcript_markdown(
+                    "test-transcript".into(),
+                    "- **Build** with `cargo`\n\n```rust\nlet value = 2;\n```".into(),
+                    beep_markdown_style(&palette),
+                    &palette,
+                ))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| Transcript);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let header = cx.debug_bounds("fence-language").expect("language header");
+        assert_eq!(header.size.width, px(358.0));
+        assert_eq!(header.size.height, px(24.0));
+    }
+
+    #[test]
+    fn anchored_filenames_are_links_and_plain_tokens_remain_code() {
+        assert_eq!(
+            preprocess_beep_markdown("`lib.rs:42` `main.rs` `host:42`"),
+            "[lib.rs:42](lib.rs:42) `main.rs` `host:42`"
+        );
     }
 
     #[test]

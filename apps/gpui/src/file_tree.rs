@@ -24,16 +24,16 @@ use gpui_kit::{
 };
 
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
 
 /// Default entry cap for project file scans so monorepos stay instant.
 pub const DEFAULT_MAX_FILE_ENTRIES: usize = 500;
 
 /// Compact filter bar height inside the Files tab.
-pub const FILE_TREE_TOOLBAR_HEIGHT_PX: f32 = 34.0;
+pub const FILE_TREE_TOOLBAR_HEIGHT_PX: f32 = 42.0;
 
-/// Compact single-line height for each file or directory row (`24px`).
-pub const FILE_TREE_ROW_HEIGHT_PX: f32 = 24.0;
+/// Compact single-line height for each file or directory row (`25px`).
+pub const FILE_TREE_ROW_HEIGHT_PX: f32 = 25.0;
 
 /// Safety bound on raw directory entries inspected in a single folder.
 const MAX_RAW_DIRENTS_PER_DIR: usize = 4_096;
@@ -1088,7 +1088,7 @@ impl FileTreePane {
             return existing.clone();
         }
 
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files..."));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
         let sub = cx.subscribe(&input, |this, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let next_query = state.read(cx).value().to_string();
@@ -1177,7 +1177,7 @@ impl FileTreePane {
             .w(px(13.0))
             .h(px(13.0))
             .flex_shrink_0()
-            .rounded(px(2.5))
+            .rounded(px(3.0))
             .border_1()
             .flex()
             .items_center()
@@ -1187,22 +1187,17 @@ impl FileTreePane {
             checkbox_box = checkbox_box
                 .bg(palette.accent)
                 .border_color(palette.accent)
-                .child(icons::render_glyph(
-                    UiGlyph::Check,
-                    10.0,
-                    Hsla::from(rgb(0xFFFFFF)),
-                ));
+                .child(icons::check(Hsla::white()));
         } else {
-            checkbox_box = checkbox_box.bg(palette.bg_base).border_color(palette.dim);
+            checkbox_box = checkbox_box.border_color(palette.dark_tint(0.22, palette.dim));
         }
 
         let show_ignored_toggle = div()
             .id("file-tree-show-ignored")
             .h(px(24.0))
-            .px(px(4.0))
-            .rounded(px(RADIUS_XS))
+            .rounded(px(5.0))
             .cursor_pointer()
-            .hover(move |s| s.text_color(palette.fg))
+            .hover(move |s| s.bg(palette.hover))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -1211,9 +1206,9 @@ impl FileTreePane {
             .child(checkbox_box)
             .child(
                 div()
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(if checked { palette.fg } else { palette.muted })
+                    .font_family(sans_font())
+                    .text_size(px(11.5))
+                    .text_color(palette.muted)
                     .child("Show ignored"),
             );
 
@@ -1222,23 +1217,21 @@ impl FileTreePane {
             .w(px(24.0))
             .h(px(24.0))
             .flex_shrink_0()
-            .rounded(px(RADIUS_XS))
+            .rounded(px(5.0))
             .cursor_pointer()
             .hover(move |s| s.bg(palette.hover))
             .flex()
             .items_center()
             .justify_center()
             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
-            .child(icons::render_glyph(UiGlyph::Refresh, 12.0, palette.muted));
+            .child(icons::refresh(palette.muted));
 
         div()
             .w_full()
             .flex_shrink_0()
-            .px(px(8.0))
-            .py(px(6.0))
-            .bg(palette.sheet)
-            .border_b_1()
-            .border_color(palette.border)
+            .h(px(FILE_TREE_TOOLBAR_HEIGHT_PX))
+            .px(px(10.0))
+            .py(px(7.0))
             .flex()
             .items_center()
             .gap(px(6.0))
@@ -1247,8 +1240,14 @@ impl FileTreePane {
                     Input::new(search_input)
                         .cleanable(true)
                         .xsmall()
-                        .bg(palette.elevated)
-                        .border_color(palette.border),
+                        .h(px(28.0))
+                        .px(px(8.0))
+                        .font_family(sans_font())
+                        .text_size(px(12.0))
+                        .rounded(px(RADIUS_SM))
+                        .bg(palette.dark_tint(0.035, palette.elevated))
+                        .border_1()
+                        .border_color(palette.dark_tint(0.075, palette.border)),
                 ),
             )
             .child(show_ignored_toggle)
@@ -1257,52 +1256,62 @@ impl FileTreePane {
     }
 
     fn render_footer(&self, palette: &BeepPalette) -> AnyElement {
-        let palette = *palette;
         let root_label = self
             .root
             .as_deref()
-            .and_then(|p| {
-                p.file_name()
-                    .or_else(|| p.as_os_str().to_str().map(std::ffi::OsStr::new))
-            })
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("workspace");
-
-        let mut footer = div()
-            .h(px(24.0))
-            .flex_shrink_0()
+            .map_or_else(|| "workspace".to_owned(), |root| root.display().to_string());
+        let mut path_row = div()
             .w_full()
-            .px(px(8.0))
-            .bg(palette.sheet)
-            .border_t_1()
-            .border_color(palette.border)
             .flex()
             .items_center()
-            .justify_between()
             .gap(px(8.0))
+            .font_family(mono_font())
+            .text_size(px(11.0))
+            .text_color(if palette.dark {
+                rgb(0x727782).into()
+            } else {
+                palette.muted
+            })
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(mono_font())
-                    .text_size(px(10.5))
-                    .text_color(palette.muted)
-                    .child(SharedString::from(root_label.to_owned())),
+                    .child(SharedString::from(root_label)),
             );
 
         if self.truncated && !self.nodes.is_empty() {
-            footer = footer.child(
+            path_row = path_row.child(
                 div()
                     .flex_shrink_0()
-                    .font_family(mono_font())
-                    .text_size(px(10.5))
-                    .text_color(palette.dim)
                     .child(SharedString::from(format!("{}+ items", self.max_entries))),
             );
         }
 
-        footer.into_any_element()
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .px(px(12.0))
+            .py(px(8.0))
+            .border_t_1()
+            .border_color(palette.dark_tint(0.06, palette.border))
+            .flex()
+            .flex_col()
+            .child(path_row)
+            .child(
+                div()
+                    .mt(px(2.0))
+                    .truncate()
+                    .font_family(sans_font())
+                    .text_size(px(10.5))
+                    .text_color(if palette.dark {
+                        rgb(0x525762).into()
+                    } else {
+                        palette.dim
+                    })
+                    .child("Cmd-click to select, Shift-click for a range."),
+            )
+            .into_any_element()
     }
 
     fn render_visible_rows(
@@ -1348,7 +1357,7 @@ impl FileTreePane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
-        let indent_px = 6.0 + (node.depth.min(10) as f32) * 14.0;
+        let indent_px = 10.0 + (node.depth.min(10) as f32) * 14.0;
         let row_id = ElementId::Name(SharedString::from(format!(
             "file-tree-row-{idx}-{}",
             node.rel_path
@@ -1356,47 +1365,33 @@ impl FileTreePane {
 
         let glyph_color = if is_selected {
             palette.accent
-        } else if node.is_dir() {
+        } else if palette.dark {
+            rgb(0x7B808A).into()
+        } else {
             palette.muted
-        } else {
-            palette.dim
         };
-
-        let twistie = div()
-            .w(px(12.0))
-            .h(px(12.0))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center();
-        let twistie = if node.is_dir() {
-            twistie.child(icons::chevron(!is_collapsed, palette.dim))
-        } else {
-            twistie
-        };
-
-        let entry_icon = if node.is_dir() {
-            if is_collapsed {
-                icons::folder(glyph_color)
+        let mut twistie = div().size(px(11.0)).flex_shrink_0();
+        if node.is_dir() {
+            let arrow = if is_collapsed {
+                UiGlyph::ChevronRight
             } else {
-                icons::folder_open(glyph_color)
-            }
-        } else {
-            icons::file(glyph_color)
-        };
-        let icon_slot = div()
-            .w(px(14.0))
-            .h(px(14.0))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(entry_icon);
+                UiGlyph::ChevronDown
+            };
+            twistie = twistie.child(icons::render_glyph(arrow, 11.0, glyph_color));
+        }
 
-        let name_color = if is_selected || node.is_file() {
-            palette.fg
+        let glyph = if !node.is_dir() {
+            UiGlyph::File
+        } else if is_collapsed {
+            UiGlyph::Folder
         } else {
-            palette.fg.opacity(0.88)
+            UiGlyph::FolderOpen
+        };
+        let icon_slot = icons::render_glyph(glyph, 13.5, glyph_color);
+        let name_color = if palette.dark && !is_selected {
+            rgb(0xD8DBE0).into()
+        } else {
+            palette.fg
         };
 
         let hover_bg = if is_selected {
@@ -1409,8 +1404,8 @@ impl FileTreePane {
             .id(row_id)
             .size_full()
             .pl(px(indent_px))
-            .pr(px(8.0))
-            .rounded(px(RADIUS_XS))
+            .pr(px(10.0))
+            .rounded(px(5.0))
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .flex()
@@ -1428,7 +1423,7 @@ impl FileTreePane {
                 .truncate()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.0))
+                .text_size(px(12.5))
                 .text_color(name_color)
                 .child(SharedString::from(node.name.clone())),
         );
@@ -1461,7 +1456,6 @@ impl FileTreePane {
         div()
             .w_full()
             .h(px(FILE_TREE_ROW_HEIGHT_PX))
-            .px(px(4.0))
             .overflow_hidden()
             .child(row)
             .into_any_element()
@@ -1590,7 +1584,7 @@ mod tests {
 
     #[test]
     fn classifies_extension_badges_native_viewers_and_parses_svgs() {
-        assert_eq!(FILE_TREE_ROW_HEIGHT_PX, 24.0);
+        assert_eq!(FILE_TREE_ROW_HEIGHT_PX, 25.0);
         assert_eq!(extension_badge(Path::new("spec.pdf")), Some("PDF"));
         assert_eq!(extension_badge(Path::new("part.GLB")), Some("3D"));
         assert_eq!(extension_badge(Path::new("diagram.svg")), Some("SVG"));

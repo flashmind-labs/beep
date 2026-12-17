@@ -5,6 +5,7 @@
 //! `cx.notify()` when state actually changes (0 fps while idle).
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
@@ -117,8 +118,8 @@ const RESIZE_SPLITTER_THICKNESS_PX: f32 = 6.0;
 /// Local JSON file under `AppPaths::root()` persisting dock widths, split height, and tab order.
 const DOCK_LAYOUT_FILENAME: &str = "dock-layout.json";
 
-/// Fixed height of the Right Dock top tab bar (`34px`).
-pub const RIGHT_DOCK_TAB_BAR_HEIGHT_PX: f32 = 34.0;
+/// Fixed height of the Right Dock top tab bar (`36px`).
+pub const RIGHT_DOCK_TAB_BAR_HEIGHT_PX: f32 = 36.0;
 
 /// Fixed height of the inline Find in Conversation bar (`34px`).
 pub const CHAT_FIND_BAR_HEIGHT_PX: f32 = 34.0;
@@ -324,6 +325,22 @@ enum DockSlot {
     Bottom,
 }
 
+#[derive(Default)]
+struct DockTabScroll {
+    handle: ScrollHandle,
+    selected: Cell<Option<(RightDockMode, usize)>>,
+}
+
+impl DockTabScroll {
+    // Reveal keyboard selections and reordered tabs without undoing manual scrolling.
+    fn reveal(&self, mode: RightDockMode, index: usize) {
+        let selection = Some((mode, index));
+        if self.selected.replace(selection) != selection {
+            self.handle.scroll_to_item(index);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct DraggedDockTab {
     tab: DockTabKind,
@@ -468,6 +485,8 @@ pub struct BeepWorkspace {
     active_resize: Option<ActivePaneResize>,
     top_dock_tabs: Vec<DockTabKind>,
     bottom_dock_tabs: Vec<DockTabKind>,
+    top_tab_scroll: DockTabScroll,
+    bottom_tab_scroll: DockTabScroll,
     right_bottom_dock: Option<RightDockMode>,
     machine_id: Option<String>,
     session_id: Option<String>,
@@ -919,6 +938,8 @@ impl BeepWorkspace {
             active_resize: None,
             top_dock_tabs: saved_layout.top_tabs,
             bottom_dock_tabs: saved_layout.bottom_tabs,
+            top_tab_scroll: DockTabScroll::default(),
+            bottom_tab_scroll: DockTabScroll::default(),
             right_bottom_dock: initial_bottom_dock,
             machine_id: initial_machine,
             session_id: initial_session,
@@ -4932,7 +4953,7 @@ impl Render for BeepWorkspace {
                     active_tab: self.project_tab,
                     sessions_limit: self.project_sessions_limit,
                     show_subagents: self.project_show_subagents,
-                    usage: Some(usage.as_ref()),
+                    usage: Some(&usage),
                     attention_count,
                     composer: project_composer_props,
                     palette: &palette,
@@ -5695,18 +5716,20 @@ impl BeepWorkspace {
         &self,
         id: &'static str,
         axis: ResizeAxis,
-        transparent_at_rest: bool,
+        overlaps_sidebar: bool,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
         let is_dragging = self.active_resize.is_some_and(|r| r.axis == axis);
+        let highlight = palette.accent.opacity(0.45);
+        // Both sidebar variants draw their own right edge under the resize target.
         let line_color = if is_dragging {
-            palette.accent
-        } else if transparent_at_rest {
-            Hsla::from(rgb(0x000000)).opacity(0.0)
+            highlight
+        } else if overlaps_sidebar {
+            Hsla::transparent_black()
         } else {
-            palette.border
+            palette.dark_tint(0.06, palette.border)
         };
 
         let mut splitter = div()
@@ -5731,10 +5754,10 @@ impl BeepWorkspace {
                     .w(px(1.0))
                     .h_full()
                     .bg(line_color)
-                    .group_hover(id, move |s| s.bg(palette.accent)),
+                    .group_hover(id, move |s| s.bg(highlight)),
             );
 
-        if transparent_at_rest {
+        if overlaps_sidebar {
             splitter = splitter.ml(px(-3.0));
         }
 
@@ -5751,10 +5774,11 @@ impl BeepWorkspace {
         let is_dragging = self
             .active_resize
             .is_some_and(|r| r.axis == ResizeAxis::RightBottomSplit);
+        let highlight = palette.accent.opacity(0.45);
         let line_color = if is_dragging {
-            palette.accent
+            highlight
         } else {
-            palette.border
+            palette.dark_tint(0.06, palette.border)
         };
 
         div()
@@ -5779,7 +5803,7 @@ impl BeepWorkspace {
                     .h(px(1.0))
                     .w_full()
                     .bg(line_color)
-                    .group_hover(id, move |s| s.bg(palette.accent)),
+                    .group_hover(id, move |s| s.bg(highlight)),
             )
             .into_any_element()
     }
@@ -6201,28 +6225,30 @@ impl BeepWorkspace {
             palette.frame
         };
 
-        let visual_slot_offset = match slot {
-            DockSlot::Top => 0,
-            DockSlot::Bottom => self.top_dock_tabs.len(),
+        let (tabs_id, scroll, visual_slot_offset) = match slot {
+            DockSlot::Top => ("right-dock-tabs", &self.top_tab_scroll, 0),
+            DockSlot::Bottom => (
+                "right-bottom-dock-tabs",
+                &self.bottom_tab_scroll,
+                self.top_dock_tabs.len(),
+            ),
         };
 
         let mut left_tabs = div()
+            .id(tabs_id)
+            .track_scroll(&scroll.handle)
             .h_full()
-            .min_w_0()
-            .overflow_hidden()
+            .min_w(px(84.0))
+            .overflow_x_scroll()
             .flex()
             .items_center()
-            .gap(px(1.0));
+            .gap(px(2.0));
 
         for (idx, &tab) in tabs.iter().enumerate() {
-            let active = match tab {
-                DockTabKind::Files => slot_mode == RightDockMode::Files,
-                DockTabKind::Changes => slot_mode == RightDockMode::Diff,
-                DockTabKind::Artifacts => slot_mode == RightDockMode::Artifacts,
-                DockTabKind::Agents => slot_mode == RightDockMode::Subagents,
-                DockTabKind::Terminal => slot_mode == RightDockMode::Terminal,
-                DockTabKind::Devices => slot_mode == RightDockMode::Devices,
-            };
+            let active = tab.to_dock_mode() == slot_mode;
+            if active {
+                scroll.reveal(slot_mode, idx);
+            }
             let count = match tab {
                 DockTabKind::Changes => (changes_count > 0).then_some(changes_count),
                 DockTabKind::Artifacts => (artifacts_count > 0).then_some(artifacts_count),
@@ -6244,30 +6270,23 @@ impl BeepWorkspace {
         }
 
         if slot_mode.is_preview() {
+            scroll.reveal(slot_mode, tabs.len());
             let preview_id = match slot {
                 DockSlot::Top => "right-dock-tab-preview",
                 DockSlot::Bottom => "right-bottom-dock-tab-preview",
             };
+            let fg = dock_tab_color(true, &palette);
             left_tabs = left_tabs.child(
-                div()
+                dock_tab_pill(true, &palette)
                     .id(preview_id)
-                    .h_full()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .px(px(5.0))
-                    .border_b_2()
-                    .border_color(accent)
-                    .flex()
-                    .items_center()
-                    .gap(px(3.5))
-                    .child(icons::render_glyph(icons::UiGlyph::File, 11.0, palette.fg))
+                    .child(icons::render_glyph(icons::UiGlyph::File, 11.0, fg))
                     .child(
                         div()
                             .whitespace_nowrap()
                             .font_family(mono_font())
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(px(10.0))
-                            .text_color(palette.fg)
+                            .text_color(fg)
                             .child("PREVIEW"),
                     ),
             );
@@ -6288,7 +6307,8 @@ impl BeepWorkspace {
             }));
 
         let mut right_actions = div()
-            .min_w_0()
+            .flex_shrink_0()
+            .max_w(gpui_kit::relative(0.66))
             .flex()
             .items_center()
             .justify_end()
@@ -6302,12 +6322,16 @@ impl BeepWorkspace {
                     let mut chip = div()
                         .id("right-dock-branch-chip")
                         .min_w_0()
-                        .max_w(px(86.0))
-                        .h(px(22.0))
+                        .max_w(px(110.0))
+                        .bg(palette.dark_tint(0.035, palette.elevated))
+                        .h(px(24.0))
                         .px(px(5.0))
-                        .rounded(px(RADIUS_XS))
+                        .rounded(px(5.0))
                         .cursor_pointer()
-                        .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
+                        .hover(move |s| {
+                            s.bg(palette.dark_tint(0.05, palette.hover))
+                                .text_color(palette.fg)
+                        })
                         .flex()
                         .items_center()
                         .gap(px(4.0))
@@ -6349,13 +6373,16 @@ impl BeepWorkspace {
                     };
                     let mut term_btn = div()
                         .id("right-dock-terminal-btn")
-                        .h(px(22.0))
+                        .h(px(24.0))
                         .px(px(5.0))
                         .flex_shrink_0()
                         .whitespace_nowrap()
-                        .rounded(px(RADIUS_XS))
+                        .rounded(px(5.0))
                         .cursor_pointer()
-                        .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
+                        .hover(move |s| {
+                            s.bg(palette.dark_tint(0.05, palette.hover))
+                                .text_color(palette.fg)
+                        })
                         .flex()
                         .items_center()
                         .gap(px(3.5))
@@ -6375,17 +6402,8 @@ impl BeepWorkspace {
 
                 if !self.has_dock_tab(DockTabKind::Devices) {
                     let devices_active = self.is_dock_mode_open(RightDockMode::Devices);
-                    let mut devices_btn = div()
+                    let mut devices_btn = dock_icon_button(&palette)
                         .id("right-dock-devices-btn")
-                        .w(px(22.0))
-                        .h(px(22.0))
-                        .flex_shrink_0()
-                        .rounded(px(RADIUS_XS))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(palette.hover))
-                        .flex()
-                        .items_center()
-                        .justify_center()
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx)))
                         .child(render_device_phone_glyph(if devices_active {
                             palette.accent
@@ -6405,17 +6423,8 @@ impl BeepWorkspace {
                     } else {
                         palette.muted
                     };
-                    let split_btn = div()
+                    let split_btn = dock_icon_button(&palette)
                         .id("right-dock-split-btn")
-                        .w(px(22.0))
-                        .h(px(22.0))
-                        .flex_shrink_0()
-                        .rounded(px(RADIUS_XS))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(palette.hover))
-                        .flex()
-                        .items_center()
-                        .justify_center()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.split_active_top_tab_down(cx);
                         }))
@@ -6423,33 +6432,15 @@ impl BeepWorkspace {
                     right_actions = right_actions.child(split_btn);
                 }
 
-                let close_btn = div()
+                let close_btn = dock_icon_button(&palette)
                     .id("right-dock-close-btn")
-                    .w(px(22.0))
-                    .h(px(22.0))
-                    .flex_shrink_0()
-                    .rounded(px(RADIUS_XS))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover))
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| this.close_right_dock(cx)))
                     .child(icons::close(palette.muted));
                 right_actions = right_actions.child(close_btn);
             }
             DockSlot::Bottom => {
-                let merge_btn = div()
+                let merge_btn = dock_icon_button(&palette)
                     .id("right-bottom-dock-merge-btn")
-                    .w(px(22.0))
-                    .h(px(22.0))
-                    .flex_shrink_0()
-                    .rounded(px(RADIUS_XS))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover))
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.merge_bottom_dock_up(true, cx);
                     }))
@@ -6459,17 +6450,8 @@ impl BeepWorkspace {
                         palette.muted,
                     ));
 
-                let close_bottom_btn = div()
+                let close_bottom_btn = dock_icon_button(&palette)
                     .id("right-bottom-dock-close-btn")
-                    .w(px(22.0))
-                    .h(px(22.0))
-                    .flex_shrink_0()
-                    .rounded(px(RADIUS_XS))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover))
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.merge_bottom_dock_up(false, cx);
                     }))
@@ -6486,7 +6468,7 @@ impl BeepWorkspace {
             .px(px(6.0))
             .bg(bar_bg)
             .border_b_1()
-            .border_color(palette.border)
+            .border_color(palette.dark_tint(0.06, palette.border))
             .flex()
             .items_center()
             .gap(px(4.0))
@@ -6511,26 +6493,17 @@ impl BeepWorkspace {
         let accent = palette.accent;
         let id = tab.element_id(slot);
         let label = tab.label();
-        let fg = if active { palette.fg } else { palette.muted };
-        let icon_color = if active { palette.fg } else { palette.muted };
+        let fg = dock_tab_color(active, &palette);
+        let hint_color = match (palette.dark, active) {
+            (true, true) => Hsla::from(rgb(0x757A85)),
+            (true, false) => Hsla::from(rgb(0x565B66)),
+            (false, true) => palette.muted,
+            (false, false) => palette.dim,
+        };
 
-        let mut item = div()
+        let mut item = dock_tab_pill(active, &palette)
             .id(id)
-            .h_full()
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .px(px(4.5))
             .cursor_pointer()
-            .border_b_2()
-            .border_color(if active {
-                accent
-            } else {
-                Hsla::from(rgb(0x000000)).opacity(0.0)
-            })
-            .hover(move |s| s.text_color(palette.fg))
-            .flex()
-            .items_center()
-            .gap(px(3.0))
             .on_click(cx.listener(move |this, _, window, cx| match tab {
                 DockTabKind::Files => this.open_files_dock(cx),
                 DockTabKind::Changes => this.open_diff_dock(cx),
@@ -6552,7 +6525,7 @@ impl BeepWorkspace {
             .on_drop(cx.listener(move |this, drag: &DraggedDockTab, _, cx| {
                 this.drop_dock_tab(*drag, slot, Some(tab), cx);
             }))
-            .child(render_dock_tab_icon(tab, icon_color))
+            .child(render_dock_tab_icon(tab, fg))
             .child(
                 div()
                     .whitespace_nowrap()
@@ -6573,7 +6546,7 @@ impl BeepWorkspace {
                     .whitespace_nowrap()
                     .font_family(mono_font())
                     .text_size(px(10.0))
-                    .text_color(if active { accent } else { palette.muted })
+                    .text_color(hint_color)
                     .child(SharedString::from(n.to_string())),
             );
         }
@@ -6584,7 +6557,7 @@ impl BeepWorkspace {
                     .whitespace_nowrap()
                     .font_family(mono_font())
                     .text_size(px(9.5))
-                    .text_color(palette.dim.opacity(0.85))
+                    .text_color(hint_color)
                     .child(hint),
             );
         }
@@ -7345,6 +7318,48 @@ impl BeepWorkspace {
             .child(body)
             .into_any_element()
     }
+}
+
+fn dock_tab_color(active: bool, palette: &BeepPalette) -> Hsla {
+    match (palette.dark, active) {
+        (true, true) => Hsla::from(rgb(0xE6E8EC)),
+        (false, true) => palette.fg,
+        (_, false) => palette.muted,
+    }
+}
+
+fn dock_tab_pill(active: bool, palette: &BeepPalette) -> gpui_kit::Div {
+    let hover = palette.dark_tint(0.05, palette.hover);
+    let tab = div()
+        .h(px(24.0))
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .rounded(px(5.0))
+        .flex()
+        .items_center()
+        .gap(px(4.0));
+
+    if active {
+        tab.px(px(8.0))
+            .bg(palette.dark_tint(0.085, palette.active_pill))
+            .border_1()
+            .border_color(palette.dark_tint(0.095, palette.border))
+    } else {
+        tab.px(px(7.0)).hover(move |s| s.bg(hover))
+    }
+}
+
+fn dock_icon_button(palette: &BeepPalette) -> gpui_kit::Div {
+    let hover = palette.dark_tint(0.05, palette.hover);
+    div()
+        .size(px(24.0))
+        .flex_shrink_0()
+        .rounded(px(5.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .flex()
+        .items_center()
+        .justify_center()
 }
 
 fn render_dock_tab_icon(tab: DockTabKind, color: Hsla) -> AnyElement {

@@ -32,8 +32,8 @@ pub const TITLEBAR_SPACER_HEIGHT_PX: f32 = if cfg!(target_os = "macos") {
     10.0
 };
 
-/// Height of the subtle warm dawn haze tint at the top of the sidebar (`~110px`).
-pub const TOP_HAZE_HEIGHT_PX: f32 = 110.0;
+/// Height of the still Monet backdrop behind the brand and navigation.
+pub const TOP_HAZE_HEIGHT_PX: f32 = painted_art::RAIL_BACKDROP_HEIGHT_PX;
 
 /// Fixed height of primary navigation rows (`Search`, `Home`, `Terminals`, `Timeline`, `Settings`).
 pub const NAV_ROW_HEIGHT_PX: f32 = 28.0;
@@ -47,8 +47,8 @@ pub const GROUP_ROW_HEIGHT_PX: f32 = 25.0;
 /// Fixed height of session rows in scoped session lists.
 pub const SESSION_ROW_HEIGHT_PX: f32 = 34.0;
 
-/// Fixed height of the bordered bottom mesh status footer bar (`34px`).
-pub const STATUS_BAR_HEIGHT_PX: f32 = 34.0;
+/// Fixed height of the bordered bottom mesh status footer bar (`36px`).
+pub const STATUS_BAR_HEIGHT_PX: f32 = 36.0;
 
 /// Keyboard shortcut hint shown on the `Search` row.
 pub const SHORTCUT_SEARCH: &str = "⌘K";
@@ -865,7 +865,7 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
             .h_full()
             .bg(palette.bg_sidebar)
             .border_r_1()
-            .border_color(palette.border)
+            .border_color(palette.dark_tint(0.06, palette.border))
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -879,18 +879,15 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
 }
 
 fn sidebar_active_fill(palette: &BeepPalette) -> Hsla {
-    if palette.dark {
-        Hsla::from(rgb(0xFFFFFF)).opacity(0.06)
-    } else {
-        palette.bg_selected
-    }
+    palette.dark_tint(0.075, palette.bg_selected)
 }
 
-fn sidebar_hover_fill(palette: &BeepPalette) -> Hsla {
-    if palette.dark {
-        Hsla::from(rgb(0xFFFFFF)).opacity(0.04)
-    } else {
-        palette.bg_hover
+fn sidebar_item_color(active: bool, palette: &BeepPalette) -> Hsla {
+    match (palette.dark, active) {
+        (true, true) => rgb(0xE8EAEE).into(),
+        (true, false) => rgb(0xCFD3DB).into(),
+        (false, true) => palette.fg,
+        (false, false) => palette.fg.opacity(0.86),
     }
 }
 
@@ -906,7 +903,7 @@ fn render_sidebar_dot(color: Hsla) -> AnyElement {
 
 fn render_brand_row(palette: &BeepPalette, on_toggle_sidebar: SidebarAction) -> AnyElement {
     let palette = *palette;
-    let hover_bg = sidebar_hover_fill(&palette);
+    let hover_bg = palette.bg_hover;
 
     let collapse_btn = div()
         .id("sidebar-collapse-btn")
@@ -960,14 +957,14 @@ fn render_primary_nav(
     on_navigate: NavigateAction,
 ) -> AnyElement {
     let palette = *palette;
-    let hover_bg = sidebar_hover_fill(&palette);
+    let hover_bg = palette.bg_hover;
 
     let search_row = div()
         .id("sidebar-nav-search")
         .w_full()
         .h(px(NAV_ROW_HEIGHT_PX))
         .px(px(8.0))
-        .rounded(px(RADIUS_XS))
+        .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .flex()
@@ -988,7 +985,7 @@ fn render_primary_nav(
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(13.0))
-                        .text_color(palette.fg.opacity(0.86))
+                        .text_color(sidebar_item_color(false, &palette))
                         .child("Search"),
                 ),
         )
@@ -1050,19 +1047,15 @@ fn render_screen_nav_row(
 ) -> AnyElement {
     let palette = *palette;
     let active_bg = sidebar_active_fill(&palette);
-    let hover_bg = sidebar_hover_fill(&palette);
-    let text_color = if is_active {
-        palette.fg
-    } else {
-        palette.fg.opacity(0.86)
-    };
+    let hover_bg = palette.bg_hover;
+    let text_color = sidebar_item_color(is_active, &palette);
 
     let mut row = div()
         .id(id)
         .w_full()
         .h(px(NAV_ROW_HEIGHT_PX))
         .px(px(8.0))
-        .rounded(px(RADIUS_XS))
+        .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .flex()
         .items_center()
@@ -1228,14 +1221,14 @@ fn render_group_heading_row(
     };
 
     let active_bg = sidebar_active_fill(&palette);
-    let hover_bg = sidebar_hover_fill(&palette);
+    let hover_bg = palette.bg_hover;
 
     let mut row = div()
         .id(row_id)
         .w_full()
         .h(px(GROUP_ROW_HEIGHT_PX))
         .px(px(8.0))
-        .rounded(px(RADIUS_XS))
+        .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .flex()
         .items_center()
@@ -1283,15 +1276,11 @@ fn render_project_row(
 ) -> AnyElement {
     let palette = *palette;
     let active_bg = sidebar_active_fill(&palette);
-    let hover_bg = sidebar_hover_fill(&palette);
+    let hover_bg = palette.bg_hover;
     let project_id = project.id.clone();
     let row_id = project.element_id.clone();
     let left_pad = if indented { 20.0 } else { 8.0 };
-    let text_color = if is_selected {
-        palette.fg
-    } else {
-        palette.fg.opacity(0.86)
-    };
+    let text_color = sidebar_item_color(is_selected, &palette);
 
     let mut row = div()
         .id(row_id)
@@ -1299,7 +1288,7 @@ fn render_project_row(
         .h(px(ITEM_ROW_HEIGHT_PX))
         .pl(px(left_pad))
         .pr(px(8.0))
-        .rounded(px(RADIUS_XS))
+        .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .flex()
         .items_center()
@@ -1391,23 +1380,17 @@ fn render_machine_row(
 ) -> AnyElement {
     let palette = *palette;
     let active_bg = sidebar_active_fill(&palette);
-    let hover_bg = sidebar_hover_fill(&palette);
+    let hover_bg = palette.bg_hover;
     let machine_id = machine.id.clone();
     let row_id = machine.element_id.clone();
-    let text_color = if is_selected {
-        palette.fg
-    } else if machine.online {
-        palette.fg.opacity(0.86)
-    } else {
-        palette.muted
-    };
+    let text_color = sidebar_item_color(is_selected, &palette);
 
     let mut row = div()
         .id(row_id)
         .w_full()
         .h(px(ITEM_ROW_HEIGHT_PX))
         .px(px(8.0))
-        .rounded(px(RADIUS_XS))
+        .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .flex()
         .items_center()
@@ -1484,28 +1467,27 @@ fn render_section_header(
     palette: &BeepPalette,
 ) -> AnyElement {
     let palette = *palette;
-    let hover_bg = sidebar_hover_fill(&palette);
+    let hover_bg = palette.bg_hover;
 
+    let label = div()
+        .font_family(mono_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(10.0))
+        .text_color(if palette.dark {
+            rgb(0x5F646F).into()
+        } else {
+            palette.dim
+        })
+        .child(title);
     let title_el = if let Some((id, action)) = on_title {
-        div()
+        label
             .id(id)
             .cursor_pointer()
-            .font_family(mono_font())
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(10.5))
-            .text_color(palette.dim)
             .hover(move |s| s.text_color(palette.fg))
             .on_click(move |_, window, cx| action(window, cx))
-            .child(title)
             .into_any_element()
     } else {
-        div()
-            .font_family(mono_font())
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(10.5))
-            .text_color(palette.dim)
-            .child(title)
-            .into_any_element()
+        label.into_any_element()
     };
 
     let mut header = div()
@@ -1535,7 +1517,11 @@ fn render_section_header(
                     cx.stop_propagation();
                     plus_action(window, cx);
                 })
-                .child(icons::render_glyph(icons::UiGlyph::Plus, 11.0, palette.dim)),
+                .child(icons::render_glyph(
+                    icons::UiGlyph::Plus,
+                    12.0,
+                    palette.muted,
+                )),
         );
     }
 
@@ -1550,7 +1536,7 @@ fn render_footer_bar(
     on_new_session: SidebarAction,
 ) -> AnyElement {
     let palette = *palette;
-    let hover_bg = sidebar_hover_fill(&palette);
+    let hover_bg = palette.bg_hover;
     let (status_label, dot_color) =
         mesh_status_summary_counts(banner, total_machines, online_machines, &palette);
 
@@ -1579,7 +1565,7 @@ fn render_footer_bar(
         .px(px(12.0))
         .bg(palette.bg_sidebar)
         .border_t_1()
-        .border_color(palette.border)
+        .border_color(palette.dark_tint(0.06, palette.border))
         .flex()
         .items_center()
         .justify_between()
@@ -1608,14 +1594,9 @@ fn render_footer_bar(
 
 fn render_shortcut_chip(label: &'static str, palette: &BeepPalette) -> AnyElement {
     let chip_bg = if palette.dark {
-        Hsla::from(rgb(0xFFFFFF)).opacity(0.02)
+        Hsla::from(rgb(0x26282E))
     } else {
         palette.bg_elevated
-    };
-    let chip_border = if palette.dark {
-        Hsla::from(rgb(0x242529))
-    } else {
-        palette.border
     };
 
     div()
@@ -1625,7 +1606,7 @@ fn render_shortcut_chip(label: &'static str, palette: &BeepPalette) -> AnyElemen
         .rounded(px(3.5))
         .bg(chip_bg)
         .border_1()
-        .border_color(chip_border)
+        .border_color(palette.dark_tint(0.06, palette.border))
         .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(10.0))
@@ -1644,7 +1625,11 @@ fn render_muted_count_label(label: SharedString, palette: &BeepPalette) -> AnyEl
         .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
-        .text_color(palette.muted)
+        .text_color(if palette.dark {
+            rgb(0x757A85).into()
+        } else {
+            palette.muted
+        })
         .child(label)
         .into_any_element()
 }
@@ -1870,8 +1855,8 @@ mod tests {
         assert_eq!(MACOS_TITLEBAR_SPACER_PX, 36.0);
         assert_eq!(NAV_ROW_HEIGHT_PX, 28.0);
         assert_eq!(ITEM_ROW_HEIGHT_PX, 26.0);
-        assert_eq!(STATUS_BAR_HEIGHT_PX, 34.0);
-        assert_eq!(TOP_HAZE_HEIGHT_PX, 110.0);
+        assert_eq!(STATUS_BAR_HEIGHT_PX, 36.0);
+        assert_eq!(TOP_HAZE_HEIGHT_PX, 140.0);
 
         let projects = vec![
             sample_project("p1", "acme/widget", Some("Core"), true, 2, 0),

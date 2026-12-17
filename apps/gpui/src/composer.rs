@@ -1,6 +1,4 @@
-//! Sleek compact Beep session composer bar (`#151619`, hairline `#25272d` border)
-//! with inline attach button, single-row `Input`, interactive machine and model dropdown
-//! popovers, bare quiet mic toggle, `26px` Send/Stop icon button, and `22px` bottom hints strip.
+//! Prompt composer with model and machine pickers.
 
 use std::path::PathBuf;
 
@@ -10,14 +8,14 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    deferred, div, px, rgb,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable as _, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
+    ParentElement as _, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred, div, px, rgb,
 };
 
 use crate::icons::{self, HarnessKind, classify_harness};
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font};
 use crate::voice_view::{VoiceControls, VoiceControlsEvent, VoiceUiState};
 
 /// Destination for submitted composer prompts.
@@ -68,6 +66,18 @@ pub fn display_agent_name(agent: &str) -> String {
     }
 }
 
+fn model_index(models: &[ModelChoice], selected: &ModelChoice) -> Option<usize> {
+    models
+        .iter()
+        .position(|m| m.agent == selected.agent && m.model_id == selected.model_id)
+}
+
+fn matches_agent(choice: &ModelChoice, agent: &str) -> bool {
+    let kind = classify_harness(agent);
+    choice.agent.trim().eq_ignore_ascii_case(agent.trim())
+        || (kind != HarnessKind::Other && classify_harness(&choice.agent) == kind)
+}
+
 /// Filters `(catalog_index, ModelChoice)` items for `agent_filter`, falling back to all `models`
 /// when `agent_filter` is `None` or has no matching entries in `models`.
 pub fn available_models_for_agent(
@@ -75,15 +85,10 @@ pub fn available_models_for_agent(
     agent_filter: Option<&str>,
 ) -> Vec<(usize, ModelChoice)> {
     if let Some(agent) = agent_filter.map(str::trim).filter(|a| !a.is_empty()) {
-        let target_kind = classify_harness(agent);
-        let filtered: Vec<(usize, ModelChoice)> = models
+        let filtered: Vec<_> = models
             .iter()
             .enumerate()
-            .filter(|(_, m)| {
-                m.agent.trim().eq_ignore_ascii_case(agent)
-                    || (target_kind != HarnessKind::Other
-                        && classify_harness(&m.agent) == target_kind)
-            })
+            .filter(|(_, m)| matches_agent(m, agent))
             .map(|(idx, m)| (idx, m.clone()))
             .collect();
         if !filtered.is_empty() {
@@ -100,8 +105,8 @@ pub fn available_models_for_agent(
 #[derive(Debug, Clone)]
 struct ComposerPickerState {
     target: ComposerTarget,
-    selected_model_idx: usize,
-    user_cycled_model: bool,
+    selected_model: Option<ModelChoice>,
+    highlighted_model: Option<ModelChoice>,
     selected_machine_id: Option<String>,
     open_menu: Option<ComposerMenu>,
 }
@@ -111,14 +116,15 @@ impl ComposerPickerState {
         let default_machine = machines.iter().find(|m| m.is_local).map(|m| m.id.clone());
         Self {
             target,
-            selected_model_idx: 0,
-            user_cycled_model: false,
+            selected_model: None,
+            highlighted_model: None,
             selected_machine_id: default_machine,
             open_menu: None,
         }
     }
 
     fn toggle_menu(&mut self, menu: ComposerMenu) -> Option<ComposerMenu> {
+        self.highlighted_model = None;
         if self.open_menu == Some(menu) {
             self.open_menu = None;
         } else {
@@ -128,6 +134,7 @@ impl ComposerPickerState {
     }
 
     fn close_menu(&mut self) -> bool {
+        self.highlighted_model = None;
         self.open_menu.take().is_some()
     }
 
@@ -138,23 +145,21 @@ impl ComposerPickerState {
             && !ks.modifiers.alt
             && (ks.key.eq_ignore_ascii_case("escape") || ks.key.eq_ignore_ascii_case("esc"))
         {
-            self.open_menu = None;
-            true
+            self.close_menu()
         } else {
             false
         }
     }
 
     fn select_model(&mut self, model_idx: usize, models: &[ModelChoice]) -> bool {
-        let updated = if model_idx < models.len() {
-            self.selected_model_idx = model_idx;
-            self.user_cycled_model = true;
-            true
-        } else {
-            false
+        self.close_menu();
+        let Some(choice) = models.get(model_idx) else {
+            return false;
         };
-        self.open_menu = None;
-        updated
+        if matches!(self.target, ComposerTarget::NewDraft { .. }) {
+            self.selected_model = Some(choice.clone());
+        }
+        true
     }
 
     fn select_machine(&mut self, machine_id: String, machines: &[MachineSummary]) -> bool {
@@ -172,27 +177,9 @@ impl ComposerPickerState {
         if self.target == target {
             return false;
         }
-        self.open_menu = None;
-        self.user_cycled_model = false;
+        self.close_menu();
         self.target = target;
         true
-    }
-
-    fn cycle_model(&mut self, models: &[ModelChoice], visible: &[(usize, ModelChoice)]) {
-        if models.is_empty() {
-            return;
-        }
-        if let Some(pos) = visible
-            .iter()
-            .position(|(idx, _)| *idx == self.selected_model_idx % models.len())
-        {
-            self.selected_model_idx = visible[(pos + 1) % visible.len()].0;
-        } else if let Some((first_idx, _)) = visible.first() {
-            self.selected_model_idx = *first_idx;
-        } else {
-            self.selected_model_idx = (self.selected_model_idx + 1) % models.len();
-        }
-        self.user_cycled_model = true;
     }
 
     fn cycle_machine(&mut self, machines: &[MachineSummary]) {
@@ -208,16 +195,21 @@ impl ComposerPickerState {
         self.selected_machine_id = Some(machines[next_idx].id.clone());
     }
 
-    fn current_model_choice(&self, models: &[ModelChoice]) -> Option<ModelChoice> {
-        if models.is_empty() {
-            return None;
-        }
-        Some(models[self.selected_model_idx % models.len()].clone())
+    fn draft_model_index(&self, models: &[ModelChoice]) -> Option<usize> {
+        self.selected_model
+            .as_ref()
+            .and_then(|choice| model_index(models, choice))
+            .or_else(|| (!models.is_empty()).then_some(0))
+    }
+
+    fn current_model_choice<'a>(&self, models: &'a [ModelChoice]) -> Option<&'a ModelChoice> {
+        self.draft_model_index(models)
+            .and_then(|idx| models.get(idx))
     }
 
     fn resolved_agent_and_model(&self, models: &[ModelChoice]) -> (String, Option<String>) {
         match self.current_model_choice(models) {
-            Some(choice) => (choice.agent, Some(choice.model_id)),
+            Some(choice) => (choice.agent.clone(), Some(choice.model_id.clone())),
             None => ("claude".to_owned(), None),
         }
     }
@@ -259,6 +251,7 @@ pub struct Composer {
     voice_controls: Entity<VoiceControls>,
     picker: ComposerPickerState,
     menu_focus: FocusHandle,
+    menu_scroll: ScrollHandle,
     prewarmed: bool,
     show_more_hints: bool,
     _subscriptions: Vec<Subscription>,
@@ -291,7 +284,7 @@ impl Composer {
                         this.submit(window, cx);
                     }
                 }
-                InputEvent::Focus | InputEvent::Blur => {}
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
             },
         );
 
@@ -328,7 +321,7 @@ impl Composer {
             },
         );
 
-        let picker = ComposerPickerState::new(target, &controller.machines());
+        let picker = ComposerPickerState::new(target, &controller.machines_arc());
 
         Self {
             controller,
@@ -337,6 +330,7 @@ impl Composer {
             voice_controls,
             picker,
             menu_focus: cx.focus_handle(),
+            menu_scroll: ScrollHandle::new(),
             prewarmed: false,
             show_more_hints: false,
             _subscriptions: vec![sub, voice_sub],
@@ -351,6 +345,22 @@ impl Composer {
     /// Opens or closes `menu`, focusing the menu handle while open so `Escape` dismisses cleanly.
     pub fn toggle_menu(&mut self, menu: ComposerMenu, window: &mut Window, cx: &mut Context<Self>) {
         if self.picker.toggle_menu(menu).is_some() {
+            self.menu_scroll = ScrollHandle::new();
+            if menu == ComposerMenu::Model {
+                let (agent, _, _) = self.active_session_meta();
+                if !self
+                    .controller
+                    .models_arc()
+                    .iter()
+                    .any(|m| matches_agent(m, &agent))
+                {
+                    let machine = match &self.picker.target {
+                        ComposerTarget::Existing { machine_id, .. } => machine_id.clone(),
+                        ComposerTarget::NewDraft { .. } => self.resolved_machine_id(),
+                    };
+                    self.controller.refresh_models_for_session(machine, agent);
+                }
+            }
             self.menu_focus.focus(window, cx);
         } else {
             self.input.update(cx, |state, cx| state.focus(window, cx));
@@ -383,19 +393,38 @@ impl Composer {
         }
     }
 
-    /// Selects a specific `ModelChoice` by its catalog index in `controller.models()` and closes the menu.
+    /// Selects a specific `ModelChoice` by its catalog index in `controller.models_arc()` and closes the menu.
     pub fn select_model(&mut self, model_idx: usize, cx: &mut Context<Self>) {
-        let models = self.controller.models();
-        if self.picker.select_model(model_idx, &models) && self.prewarmed {
-            self.controller.cancel_prewarm();
-            self.prewarmed = false;
+        let models = self.controller.models_arc();
+        if self.picker.select_model(model_idx, &models) {
+            if let ComposerTarget::Existing {
+                machine_id,
+                session_id,
+            } = &self.picker.target
+            {
+                let choice = &models[model_idx];
+                if self
+                    .existing_session_agent_and_model()
+                    .is_some_and(|(agent, _, _)| matches_agent(choice, &agent))
+                {
+                    self.controller.configure_session_model(
+                        machine_id.clone(),
+                        session_id.clone(),
+                        choice.model_id.clone(),
+                    );
+                }
+            }
+            if self.prewarmed {
+                self.controller.cancel_prewarm();
+                self.prewarmed = false;
+            }
         }
         cx.notify();
     }
 
     /// Selects a specific mesh machine by `machine_id` for new draft sessions and closes the menu.
     pub fn select_machine(&mut self, machine_id: String, cx: &mut Context<Self>) {
-        let machines = self.controller.machines();
+        let machines = self.controller.machines_arc();
         self.picker.select_machine(machine_id, &machines);
         cx.notify();
     }
@@ -415,15 +444,14 @@ impl Composer {
 
     /// Cycles to the next available agent/model choice from the controller.
     pub fn cycle_model(&mut self, cx: &mut Context<Self>) {
-        let models = self.controller.models();
-        let visible = self.visible_model_choices(&models);
-        self.picker.cycle_model(&models, &visible);
-        cx.notify();
+        if let Some(idx) = self.next_model_index(&self.controller.models_arc(), 1) {
+            self.select_model(idx, cx);
+        }
     }
 
     /// Cycles to the next known machine in the mesh.
     pub fn cycle_machine(&mut self, cx: &mut Context<Self>) {
-        let machines = self.controller.machines();
+        let machines = self.controller.machines_arc();
         if machines.is_empty() {
             return;
         }
@@ -482,11 +510,14 @@ impl Composer {
             } => {
                 let pending_free_text_id = self
                     .controller
-                    .open_session()
+                    .open_session_arc()
                     .filter(|open| open.row.machine_id == machine_id && open.row.id == session_id)
-                    .and_then(|open| open.pending_question)
-                    .filter(|q| q.allow_free_text)
-                    .map(|q| q.id);
+                    .and_then(|open| {
+                        open.pending_question
+                            .as_ref()
+                            .filter(|q| q.allow_free_text)
+                            .map(|q| q.id.clone())
+                    });
 
                 if let Some(question_id) = pending_free_text_id {
                     self.controller
@@ -564,7 +595,13 @@ impl Composer {
                 window.prevent_default();
                 cx.stop_propagation();
             } else if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
-                self.picker.close_menu();
+                if let Some(choice) = &self.picker.highlighted_model
+                    && let Some(idx) = model_index(&self.controller.models_arc(), choice)
+                {
+                    self.select_model(idx, cx);
+                } else {
+                    self.picker.close_menu();
+                }
                 self.input.update(cx, |state, cx| state.focus(window, cx));
                 window.prevent_default();
                 cx.stop_propagation();
@@ -574,27 +611,28 @@ impl Composer {
     }
 
     fn step_open_model_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let all_models = self.controller.models();
-        if all_models.is_empty() {
-            return;
-        }
-        let visible = self.visible_model_choices(&all_models);
-        if visible.is_empty() {
-            return;
-        }
-        let active_idx = self.active_model_catalog_index(&all_models, &visible);
-        let cur_pos = active_idx
-            .and_then(|idx| visible.iter().position(|(c_idx, _)| *c_idx == idx))
-            .unwrap_or(0);
-        let len = visible.len() as isize;
-        let next_pos = (cur_pos as isize + delta).rem_euclid(len) as usize;
-        self.picker.selected_model_idx = visible[next_pos].0;
-        self.picker.user_cycled_model = true;
-        if self.prewarmed {
-            self.controller.cancel_prewarm();
-            self.prewarmed = false;
-        }
+        let models = self.controller.models_arc();
+        self.picker.highlighted_model = self
+            .next_model_index(&models, delta)
+            .map(|idx| models[idx].clone());
         cx.notify();
+    }
+
+    fn next_model_index(&self, models: &[ModelChoice], delta: isize) -> Option<usize> {
+        let (visible, active) = self.model_options(models);
+        if visible.is_empty() {
+            return None;
+        }
+        let position = visible.iter().position(|(idx, _)| Some(*idx) == active);
+        let next = match position {
+            Some(pos) => (pos as isize + delta).rem_euclid(visible.len() as isize) as usize,
+            None if delta < 0 => visible.len() - 1,
+            None => 0,
+        };
+        if visible.len() > MENU_ROWS {
+            self.menu_scroll.scroll_to_item(next);
+        }
+        Some(visible[next].0)
     }
 
     fn existing_session_agent_and_model(&self) -> Option<(String, Option<String>, bool)> {
@@ -605,113 +643,92 @@ impl Composer {
         else {
             return None;
         };
-
-        if let Some(open) = self
-            .controller
-            .open_session()
-            .filter(|d| &d.row.machine_id == machine_id && &d.row.id == session_id)
-        {
-            let running = open.row.is_running || open.row.status == RowStatus::Working;
-            let model = open
-                .row
-                .model
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(str::to_owned);
-            return Some((open.row.agent, model, running));
-        }
-
-        self.controller
-            .sessions()
-            .into_iter()
-            .find(|row| &row.machine_id == machine_id && &row.id == session_id)
-            .map(|row| {
-                let running = row.is_running || row.status == RowStatus::Working;
-                let model = row
-                    .model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-                    .map(str::to_owned);
-                (row.agent, model, running)
-            })
+        let open = self.controller.open_session_arc();
+        let sessions = self.controller.sessions_arc();
+        let matches =
+            |row: &beep_app::SessionRow| &row.machine_id == machine_id && &row.id == session_id;
+        let row = open
+            .as_ref()
+            .map(|detail| &detail.row)
+            .filter(|row| matches(row))
+            .or_else(|| sessions.iter().find(|row| matches(row)))?;
+        let running = row.is_running || row.status == RowStatus::Working;
+        let model = row
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned);
+        Some((row.agent.clone(), model, running))
     }
 
-    fn visible_model_choices(&self, all_models: &[ModelChoice]) -> Vec<(usize, ModelChoice)> {
-        let agent_filter = self
-            .existing_session_agent_and_model()
-            .map(|(agent, _, _)| agent);
-        available_models_for_agent(all_models, agent_filter.as_deref())
-    }
-
-    fn active_model_catalog_index(
+    fn model_options<'a>(
         &self,
-        all_models: &[ModelChoice],
-        visible: &[(usize, ModelChoice)],
-    ) -> Option<usize> {
-        if all_models.is_empty() {
-            return None;
-        }
-        if self.picker.user_cycled_model
-            || matches!(self.picker.target, ComposerTarget::NewDraft { .. })
-        {
-            return Some(self.picker.selected_model_idx % all_models.len());
-        }
-        if let Some((_, session_model, _)) = self.existing_session_agent_and_model() {
-            if let Some(model_str) = session_model {
-                if let Some((idx, _)) = visible.iter().find(|(_, choice)| {
-                    choice.model_id.eq_ignore_ascii_case(&model_str)
-                        || choice.label.eq_ignore_ascii_case(&model_str)
-                }) {
-                    return Some(*idx);
-                }
-                return None;
-            }
-            return visible.first().map(|(idx, _)| *idx);
-        }
-        Some(self.picker.selected_model_idx % all_models.len())
-    }
-
-    fn current_model_choice(&self) -> Option<ModelChoice> {
-        self.picker.current_model_choice(&self.controller.models())
+        models: &'a [ModelChoice],
+    ) -> (Vec<(usize, &'a ModelChoice)>, Option<usize>) {
+        let session = self.existing_session_agent_and_model();
+        let visible: Vec<_> = models
+            .iter()
+            .enumerate()
+            .filter(|(_, choice)| match &self.picker.target {
+                ComposerTarget::Existing { .. } => session
+                    .as_ref()
+                    .is_some_and(|(agent, _, _)| matches_agent(choice, agent)),
+                ComposerTarget::NewDraft { .. } => true,
+            })
+            .collect();
+        let active = self
+            .picker
+            .highlighted_model
+            .as_ref()
+            .and_then(|choice| model_index(models, choice))
+            .or_else(|| match session {
+                Some((_, Some(model), _)) => visible
+                    .iter()
+                    .find(|(_, m)| {
+                        m.model_id.eq_ignore_ascii_case(&model)
+                            || m.label.eq_ignore_ascii_case(&model)
+                    })
+                    .map(|(idx, _)| *idx),
+                Some(_) => visible.first().map(|(idx, _)| *idx),
+                None => self.picker.draft_model_index(models),
+            });
+        (visible, active)
     }
 
     fn resolved_agent_and_model(&self) -> (String, Option<String>) {
         self.picker
-            .resolved_agent_and_model(&self.controller.models())
+            .resolved_agent_and_model(&self.controller.models_arc())
     }
 
-    /// Resolves `(agent_id, model_chip_label, is_running)` for the active session or new draft.
     fn active_session_meta(&self) -> (String, String, bool) {
-        if let Some((session_agent, session_model, running)) =
-            self.existing_session_agent_and_model()
-        {
-            if !self.picker.user_cycled_model {
-                let model_text =
-                    session_model.unwrap_or_else(|| display_agent_name(&session_agent));
-                return (session_agent, model_text, running);
-            }
-            let (agent, label) = match self.current_model_choice() {
-                Some(choice) => (choice.agent, choice.label),
-                None => (session_agent.clone(), display_agent_name(&session_agent)),
-            };
+        let models = self.controller.models_arc();
+        if let Some((agent, model, running)) = self.existing_session_agent_and_model() {
+            let label = model
+                .map(|id| {
+                    models
+                        .iter()
+                        .find(|m| matches_agent(m, &agent) && m.model_id.eq_ignore_ascii_case(&id))
+                        .map(|m| m.label.clone())
+                        .unwrap_or(id)
+                })
+                .unwrap_or_else(|| display_agent_name(&agent));
             return (agent, label, running);
         }
-
-        match self.current_model_choice() {
-            Some(choice) => (choice.agent, choice.label, false),
-            None => ("claude".to_owned(), "Sonnet 4.6".to_owned(), false),
+        match self.picker.current_model_choice(&models) {
+            Some(choice) => (choice.agent.clone(), choice.label.clone(), false),
+            None => ("claude".to_owned(), "Claude".to_owned(), false),
         }
     }
 
     fn resolved_machine_id(&self) -> String {
-        self.picker.resolved_machine_id(&self.controller.machines())
+        self.picker
+            .resolved_machine_id(&self.controller.machines_arc())
     }
 
     fn resolved_machine_label(&self) -> (String, bool) {
         self.picker
-            .resolved_machine_label(&self.controller.machines())
+            .resolved_machine_label(&self.controller.machines_arc())
     }
 
     fn render_model_menu_popover(
@@ -721,158 +738,43 @@ impl Composer {
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let palette = *palette;
-        let popover_bg = if palette.dark {
-            Hsla::from(rgb(0x18191D))
-        } else {
-            palette.bg_surface
-        };
-
-        let all_models = self.controller.models();
-        let visible = self.visible_model_choices(&all_models);
-        let active_idx = self.active_model_catalog_index(&all_models, &visible);
-
-        let mut list = div()
-            .id("composer-model-menu-list")
-            .w_full()
-            .max_h(px(264.0))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(2.0));
-
+        let models = self.controller.models_arc();
+        let (visible, active) = self.model_options(&models);
+        let mut list = self.menu_list("composer-model-menu-list", visible.len());
         if visible.is_empty() {
-            list = list.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .h(px(28.0))
-                    .px(px(8.0))
-                    .rounded(px(RADIUS_XS))
-                    .bg(palette.active_pill.opacity(0.65))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .flex_1()
-                            .min_w_0()
-                            .child(icons::render_harness_icon_sized(
-                                fallback_agent,
-                                14.0,
-                                &palette,
-                            ))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(sans_font())
-                                    .text_size(px(12.5))
-                                    .text_color(palette.fg)
-                                    .child(SharedString::from(fallback_label.to_owned())),
-                            ),
-                    )
-                    .child(icons::check(palette.accent)),
-            );
-        } else {
-            for (catalog_idx, choice) in visible {
-                let is_selected = active_idx == Some(catalog_idx);
-                let show_model_id = !choice.model_id.trim().is_empty()
-                    && !choice.model_id.eq_ignore_ascii_case(&choice.label);
-
-                let mut left = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
-                    .flex_1()
-                    .min_w_0()
-                    .child(icons::render_harness_icon_sized(
-                        &choice.agent,
-                        14.0,
-                        &palette,
-                    ))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(sans_font())
-                            .text_size(px(12.5))
-                            .text_color(palette.fg)
-                            .child(SharedString::from(choice.label.clone())),
-                    );
-
-                if show_model_id {
-                    left = left.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono_font())
-                            .text_size(px(11.0))
-                            .text_color(palette.dim)
-                            .child(SharedString::from(choice.model_id.clone())),
-                    );
-                }
-
-                let mut right_slot = div()
-                    .w(px(14.0))
-                    .h(px(14.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center();
-                if is_selected {
-                    right_slot = right_slot.child(icons::check(palette.accent));
-                }
-
-                list = list.child(
-                    div()
-                        .id(("composer-model-option", catalog_idx))
-                        .w_full()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .h(px(28.0))
-                        .px(px(8.0))
-                        .rounded(px(RADIUS_XS))
-                        .cursor_pointer()
-                        .when(is_selected, |s| s.bg(palette.active_pill.opacity(0.65)))
-                        .hover(move |s| s.bg(palette.hover))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select_model(catalog_idx, cx);
-                            this.input.update(cx, |state, cx| state.focus(window, cx));
-                        }))
-                        .child(left)
-                        .child(right_slot),
-                );
-            }
+            list = list.child(menu_row(
+                icons::render_harness_icon_sized(fallback_agent, 14.0, palette),
+                fallback_label,
+                None,
+                true,
+                palette,
+            ));
         }
-
-        div()
-            .id("composer-model-menu")
-            .absolute()
-            .bottom(px(36.0))
-            .right(px(0.0))
-            .w(px(280.0))
-            .p(px(4.0))
-            .rounded(px(RADIUS_MD))
-            .bg(popover_bg)
-            .border_1()
-            .border_color(palette.border_strong)
-            .shadow_md()
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.close_menu(cx);
-            }))
-            .child(list)
-            .into_any_element()
+        for (index, choice) in visible {
+            let detail = (!choice.model_id.eq_ignore_ascii_case(&choice.label))
+                .then_some(choice.model_id.as_str());
+            let catalog = models.clone();
+            list = list.child(
+                menu_row(
+                    icons::render_harness_icon_sized(&choice.agent, 14.0, palette),
+                    &choice.label,
+                    detail,
+                    active == Some(index),
+                    palette,
+                )
+                .id(("composer-model-option", index))
+                .debug_selector(|| choice.model_id.clone())
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // A background catalog refresh can move the clicked row.
+                    if let Some(idx) = model_index(&this.controller.models_arc(), &catalog[index]) {
+                        this.select_model(idx, cx);
+                    }
+                    this.focus_input(window, cx);
+                })),
+            );
+        }
+        self.menu_panel("composer-model-menu", "MODEL", 280.0, list, palette, cx)
     }
 
     fn render_machine_menu_popover(
@@ -880,167 +782,175 @@ impl Composer {
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let palette = *palette;
-        let popover_bg = if palette.dark {
-            Hsla::from(rgb(0x18191D))
-        } else {
-            palette.bg_surface
+        let machines = self.controller.machines_arc();
+        let selected = self.picker.resolved_machine_id(&machines);
+        let mut list = self.menu_list("composer-machine-menu-list", machines.len());
+        let dot = |online| {
+            div()
+                .size(px(6.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(if online { palette.ok } else { palette.dim })
+                .into_any_element()
         };
+        if machines.is_empty() {
+            list = list.child(menu_row(dot(true), "local", None, true, palette));
+        }
+        for (idx, machine) in machines.iter().enumerate() {
+            let id = machine.id.clone();
+            let detail = if !machine.online {
+                Some("offline")
+            } else {
+                machine.is_local.then_some("local")
+            };
+            list = list.child(
+                menu_row(
+                    dot(machine.online),
+                    &machine.name,
+                    detail,
+                    id == selected,
+                    palette,
+                )
+                .id(("composer-machine-option", idx))
+                .debug_selector(|| machine.id.clone())
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_machine(id.clone(), cx);
+                    this.focus_input(window, cx);
+                })),
+            );
+        }
+        self.menu_panel("composer-machine-menu", "MACHINE", 224.0, list, palette, cx)
+    }
 
-        let machines: Vec<MachineSummary> = self.controller.machines();
-        let selected_id = self.resolved_machine_id();
-
-        let mut list = div()
-            .id("composer-machine-menu-list")
+    fn menu_list(&self, id: &'static str, count: usize) -> Stateful<Div> {
+        // Deferred scroll masks need a definite viewport. Short menus size to their rows.
+        div()
+            .id(id)
             .w_full()
-            .max_h(px(240.0))
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(2.0));
+            .gap(px(MENU_GAP))
+            .when(count > MENU_ROWS, |list| {
+                let height = (ROW_HEIGHT + MENU_GAP) * MENU_ROWS as f32 - MENU_GAP;
+                list.h(px(height))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.menu_scroll)
+            })
+    }
 
-        if machines.is_empty() {
-            list = list.child(
-                div()
-                    .w_full()
-                    .h(px(28.0))
-                    .px(px(8.0))
-                    .rounded(px(RADIUS_XS))
-                    .bg(palette.active_pill.opacity(0.65))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .w(px(6.5))
-                                    .h(px(6.5))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(palette.ok),
-                            )
-                            .child(
-                                div()
-                                    .font_family(mono_font())
-                                    .text_size(px(12.5))
-                                    .text_color(palette.fg)
-                                    .child("local"),
-                            ),
-                    )
-                    .child(icons::check(palette.accent)),
-            );
+    fn menu_panel(
+        &self,
+        id: &'static str,
+        heading: &'static str,
+        width: f32,
+        list: Stateful<Div>,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (background, border, dim) = if palette.dark {
+            (
+                Hsla::from(rgb(0x18191E)).opacity(0.98),
+                Hsla::from(rgb(0xffffff)).opacity(0.11),
+                Hsla::from(rgb(0x666b76)),
+            )
         } else {
-            for (idx, machine) in machines.into_iter().enumerate() {
-                let is_selected = machine.id == selected_id;
-                let machine_id = machine.id.clone();
-                let dot_color = if machine.online {
-                    palette.ok
-                } else {
-                    palette.dim
-                };
-                let name_color = if machine.online {
-                    palette.fg
-                } else {
-                    palette.muted
-                };
-
-                let mut left = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .w(px(6.5))
-                            .h(px(6.5))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(dot_color),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono_font())
-                            .text_size(px(12.5))
-                            .text_color(name_color)
-                            .child(SharedString::from(machine.name)),
-                    );
-
-                if !machine.online {
-                    left = left.child(
-                        div()
-                            .flex_shrink_0()
-                            .font_family(mono_font())
-                            .text_size(px(10.5))
-                            .text_color(palette.dim)
-                            .child("offline"),
-                    );
-                }
-
-                let mut right_slot = div()
-                    .w(px(14.0))
-                    .h(px(14.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center();
-                if is_selected {
-                    right_slot = right_slot.child(icons::check(palette.accent));
-                }
-
-                list = list.child(
-                    div()
-                        .id(("composer-machine-option", idx))
-                        .w_full()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .h(px(28.0))
-                        .px(px(8.0))
-                        .rounded(px(RADIUS_XS))
-                        .cursor_pointer()
-                        .when(is_selected, |s| s.bg(palette.active_pill.opacity(0.65)))
-                        .hover(move |s| s.bg(palette.hover))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select_machine(machine_id.clone(), cx);
-                            this.input.update(cx, |state, cx| state.focus(window, cx));
-                        }))
-                        .child(left)
-                        .child(right_slot),
-                );
-            }
-        }
-
+            (palette.bg_surface, palette.border_strong, palette.dim)
+        };
         div()
-            .id("composer-machine-menu")
+            .id(id)
             .absolute()
             .bottom(px(36.0))
             .right(px(0.0))
-            .w(px(224.0))
-            .p(px(4.0))
-            .rounded(px(RADIUS_MD))
-            .bg(popover_bg)
+            .w(px(width))
+            .p(px(5.0))
+            .rounded(px(9.0))
+            .bg(background)
             .border_1()
-            .border_color(palette.border_strong)
-            .shadow_md()
+            .border_color(border)
+            .shadow_lg()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.close_menu(cx);
             }))
+            .child(
+                div()
+                    .px(px(9.0))
+                    .py(px(4.0))
+                    .font_family(mono_font())
+                    .text_size(px(10.0))
+                    .text_color(dim)
+                    .child(heading),
+            )
             .child(list)
             .into_any_element()
     }
+}
+
+const MENU_ROWS: usize = 14;
+const ROW_HEIGHT: f32 = 30.0;
+const MENU_GAP: f32 = 2.0;
+
+fn menu_row(
+    icon: AnyElement,
+    label: &str,
+    detail: Option<&str>,
+    selected: bool,
+    palette: &BeepPalette,
+) -> Div {
+    let (fg, fill) = if palette.dark {
+        (
+            Hsla::from(rgb(0xe6e8ec)),
+            Hsla::from(rgb(0xffffff)).opacity(0.065),
+        )
+    } else {
+        (palette.fg, palette.hover)
+    };
+    div()
+        .w_full()
+        .min_w_0()
+        .h(px(ROW_HEIGHT))
+        .flex_shrink_0()
+        .px(px(9.0))
+        .rounded(px(6.0))
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .when(selected, |row| row.bg(fill))
+        .hover(move |row| row.bg(fill))
+        .child(icon)
+        .child(
+            div()
+                .debug_selector(|| format!("picker-label-{label}"))
+                .min_w_0()
+                .truncate()
+                .font_family(sans_font())
+                .text_size(px(12.5))
+                .text_color(fg)
+                .child(label.to_owned()),
+        )
+        .when_some(detail, |row, text| {
+            row.child(
+                div()
+                    .min_w_0()
+                    .max_w(px(95.0))
+                    .truncate()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
+                    .child(text.to_owned()),
+            )
+        })
+        .child(div().flex_1())
+        .child(
+            div()
+                .size(px(14.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(selected, |slot| slot.child(icons::check(palette.accent))),
+        )
 }
 
 impl Render for Composer {
@@ -1059,16 +969,28 @@ impl Render for Composer {
         }
 
         let bar_bg = if palette.dark {
-            Hsla::from(rgb(0x151619))
+            Hsla::from(rgb(0x141519)).opacity(0.96)
         } else {
             palette.elevated
         };
-        let bar_border = if palette.dark {
-            Hsla::from(rgb(0x25272D))
+        let bar_border = if self.is_input_focused(window, cx) {
+            palette.accent.opacity(0.50)
+        } else if palette.dark {
+            Hsla::from(rgb(0xffffff)).opacity(0.09)
         } else {
             palette.border
         };
 
+        let muted = if palette.dark {
+            Hsla::from(rgb(0x8a8f98))
+        } else {
+            palette.muted
+        };
+        let hint_color = if palette.dark {
+            Hsla::from(rgb(0x5e636d))
+        } else {
+            palette.dim
+        };
         let attach_btn = div()
             .id("composer-attach-btn")
             .w(px(24.0))
@@ -1083,7 +1005,7 @@ impl Render for Composer {
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(ComposerEvent::AttachFiles);
             }))
-            .child(icons::plus(palette.muted));
+            .child(icons::render_glyph(icons::UiGlyph::Plus, 15.0, muted));
 
         let input_el = div().flex_1().min_w_0().child(
             Input::new(&self.input)
@@ -1103,6 +1025,7 @@ impl Render for Composer {
 
             let mut machine_btn = div()
                 .id("composer-machine-cycle")
+                .debug_selector(|| "machine-picker".into())
                 .h(px(24.0))
                 .px(px(6.0))
                 .rounded(px(RADIUS_XS))
@@ -1149,7 +1072,7 @@ impl Render for Composer {
             let mut machine_anchor = div().relative().flex_shrink_0().child(machine_btn);
             if machine_menu_open {
                 let popover = self.render_machine_menu_popover(&palette, cx);
-                machine_anchor = machine_anchor.child(deferred(popover).with_priority(8));
+                machine_anchor = machine_anchor.child(deferred(popover).with_priority(20));
             }
             right_controls = right_controls.child(machine_anchor);
         }
@@ -1157,6 +1080,7 @@ impl Render for Composer {
         let model_menu_open = self.picker.open_menu == Some(ComposerMenu::Model);
         let mut model_btn = div()
             .id("composer-model-cycle")
+            .debug_selector(|| "model-picker".into())
             .h(px(24.0))
             .px(px(6.0))
             .rounded(px(RADIUS_XS))
@@ -1193,7 +1117,7 @@ impl Render for Composer {
         let mut model_anchor = div().relative().flex_shrink_0().child(model_btn);
         if model_menu_open {
             let popover = self.render_model_menu_popover(&agent_id, &model_name, &palette, cx);
-            model_anchor = model_anchor.child(deferred(popover).with_priority(8));
+            model_anchor = model_anchor.child(deferred(popover).with_priority(20));
         }
         right_controls = right_controls.child(model_anchor);
 
@@ -1209,7 +1133,7 @@ impl Render for Composer {
             let mic_color = if voice_unavailable {
                 palette.dim.opacity(0.45)
             } else {
-                palette.muted
+                muted
             };
             let mut mic_btn = div()
                 .id("composer-mic-toggle")
@@ -1236,54 +1160,48 @@ impl Render for Composer {
         }
 
         let show_stop = !has_text && session_running;
-        let send_or_stop_btn = if show_stop {
-            div()
-                .id("composer-send-btn")
-                .w(px(26.0))
-                .h(px(26.0))
-                .flex_shrink_0()
-                .rounded(px(RADIUS_SM))
-                .bg(palette.active_pill)
-                .border_1()
-                .border_color(palette.border_strong)
-                .cursor_pointer()
-                .hover(move |s| s.bg(palette.err.opacity(0.18)).border_color(palette.err))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icons::stop(palette.fg))
+        let enabled = has_text || show_stop;
+        let (action_bg, action_fg) = if enabled {
+            (Hsla::from(rgb(0xe6e8ec)), Hsla::from(rgb(0x141519)))
+        } else if palette.dark {
+            (Hsla::from(rgb(0xffffff)).opacity(0.06), palette.dim)
         } else {
-            let send_bg = if has_text {
-                Hsla::from(rgb(0x5E6AD2))
-            } else {
-                palette.active_pill
-            };
-            let send_fg = if has_text {
-                Hsla::from(rgb(0xFFFFFF))
-            } else {
-                palette.dim
-            };
-            div()
-                .id("composer-send-btn")
-                .w(px(26.0))
-                .h(px(26.0))
-                .flex_shrink_0()
-                .rounded(px(RADIUS_SM))
-                .bg(send_bg)
-                .cursor_pointer()
-                .hover(move |s| {
-                    s.bg(if has_text {
-                        Hsla::from(rgb(0x5E6AD2)).opacity(0.9)
-                    } else {
-                        palette.hover
-                    })
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-                .child(icons::send(send_fg))
+            (palette.active_pill, palette.dim)
         };
+        let send_or_stop_btn = div()
+            .id("composer-send-btn")
+            .debug_selector(|| "composer-action".into())
+            .size(px(26.0))
+            .flex_shrink_0()
+            .rounded(px(6.0))
+            .bg(action_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(enabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(action_bg.opacity(0.9)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if show_stop {
+                            if let ComposerTarget::Existing {
+                                machine_id,
+                                session_id,
+                            } = &this.picker.target
+                            {
+                                this.controller
+                                    .stop_session(machine_id.clone(), session_id.clone());
+                            }
+                        } else {
+                            this.submit(window, cx);
+                        }
+                    }))
+            })
+            .child(if show_stop {
+                icons::stop(action_fg)
+            } else {
+                icons::send(action_fg)
+            });
 
         right_controls = right_controls.child(send_or_stop_btn);
 
@@ -1299,11 +1217,15 @@ impl Render for Composer {
 
         let container = div()
             .w_full()
-            .rounded(px(RADIUS_MD))
+            .min_h(px(44.0))
+            .flex()
+            .items_center()
+            .rounded(px(10.0))
+            .shadow_sm()
             .bg(bar_bg)
             .border_1()
             .border_color(bar_border)
-            .px(px(10.0))
+            .px(px(12.0))
             .py(px(7.0))
             .child(main_row);
 
@@ -1322,7 +1244,7 @@ impl Render for Composer {
             .w_full()
             .h(px(22.0))
             .px(px(4.0))
-            .pt(px(4.0))
+            .pt(px(5.0))
             .flex()
             .items_center()
             .justify_between()
@@ -1332,8 +1254,8 @@ impl Render for Composer {
                     .min_w_0()
                     .truncate()
                     .font_family(mono_font())
-                    .text_size(px(11.5))
-                    .text_color(palette.dim)
+                    .text_size(px(11.0))
+                    .text_color(hint_color)
                     .child(hints_left_text),
             )
             .child(
@@ -1341,9 +1263,9 @@ impl Render for Composer {
                     .id("composer-hints-show-more")
                     .flex_shrink_0()
                     .cursor_pointer()
-                    .font_family(sans_font())
-                    .text_size(px(11.5))
-                    .text_color(palette.dim)
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(hint_color)
                     .hover(move |s| s.text_color(palette.muted))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_more_hints = !this.show_more_hints;
@@ -1373,6 +1295,123 @@ mod tests {
     };
     use beep_app::state::{MachineSummary, ModelChoice};
     use gpui_kit::{Keystroke, Modifiers};
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn select_model_from_existing_session_menu_and_stop(cx: &mut gpui_kit::TestAppContext) {
+        use super::Composer;
+        use beep_app::{AppController, AppPaths, NullSink, RowStatus};
+        use gpui_kit::{
+            AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+            Window, div, px,
+        };
+        use std::sync::Arc;
+
+        struct TestView(Entity<Composer>);
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(self.0.clone())
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let dir = tempfile::tempdir().expect("preview directory");
+        let controller = AppController::start_offline_preview(
+            AppPaths::new(dir.path().to_path_buf()).expect("paths"),
+            Arc::new(NullSink),
+            runtime.handle().clone(),
+        )
+        .expect("preview controller");
+        let sessions = controller.sessions_arc();
+        let row = sessions
+            .iter()
+            .find(|row| {
+                row.status == RowStatus::Working
+                    && row.model.as_deref() == Some("claude-sonnet-4-6")
+            })
+            .expect("working session");
+        controller.select_session(row.machine_id.clone(), row.id.clone());
+        let target = ComposerTarget::Existing {
+            machine_id: row.machine_id.clone(),
+            session_id: row.id.clone(),
+        };
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply_beep_theme(true, cx);
+        });
+        let handle = controller.clone();
+        let (root, cx) = cx.add_window_view(move |window, cx| {
+            TestView(cx.new(|cx| Composer::new(handle, target, window, cx)))
+        });
+        let composer = root.update(cx, |view, _| view.0.clone());
+        let trigger = cx.debug_bounds("model-picker").expect("model chip");
+        cx.simulate_click(trigger.center(), Modifiers::default());
+        let current = cx.debug_bounds("claude-sonnet-4-6").expect("current model");
+        let choice = cx.debug_bounds("claude-opus-4-6").expect("other model");
+        let label = cx
+            .debug_bounds("picker-label-Claude Opus 4.6")
+            .expect("model text");
+        assert!(label.size.width > px(0.0) && label.size.height > px(0.0));
+        assert!(choice.contains(&label.center()));
+        assert_eq!(choice.size.height, px(30.0));
+        assert!(current.bottom() <= choice.top() && choice.bottom() < trigger.top());
+        assert!(cx.debug_bounds("gpt-5.4").is_none());
+        cx.simulate_click(choice.center(), Modifiers::default());
+        assert_eq!(
+            controller
+                .open_session_arc()
+                .expect("selected")
+                .row
+                .model
+                .as_deref(),
+            Some("claude-opus-4-6")
+        );
+        assert_eq!(
+            composer.update(cx, |composer, _| composer.open_menu()),
+            None
+        );
+        let trigger = cx.debug_bounds("model-picker").expect("model chip");
+        cx.simulate_click(trigger.center(), Modifiers::default());
+        cx.simulate_keystrokes("up enter");
+        assert_eq!(
+            controller.open_session_arc().expect("selected").row.model,
+            row.model
+        );
+        let stop = cx.debug_bounds("composer-action").expect("stop button");
+        cx.simulate_click(stop.center(), Modifiers::default());
+        assert_eq!(
+            controller.open_session_arc().expect("selected").row.status,
+            RowStatus::Idle
+        );
+
+        composer.update(cx, |composer, cx| {
+            composer.set_target(
+                ComposerTarget::NewDraft {
+                    project_id: None,
+                    cwd: None,
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let machine = cx.debug_bounds("machine-picker").expect("machine chip");
+        cx.simulate_click(machine.center(), Modifiers::default());
+        let remote = cx.debug_bounds("gpu-box-preview").expect("remote machine");
+        assert_eq!(remote.size.height, px(30.0));
+        cx.simulate_click(remote.center(), Modifiers::default());
+        assert_eq!(
+            composer.update(cx, |composer, _| composer.resolved_machine_id()),
+            "gpu-box-preview"
+        );
+    }
 
     #[test]
     fn formats_agent_names_and_filters_models_with_fallback() {
@@ -1511,7 +1550,7 @@ mod tests {
         );
         assert!(picker.select_model(2, &models));
         assert_eq!(picker.open_menu, None);
-        assert!(picker.user_cycled_model);
+        assert_eq!(picker.selected_model.as_ref(), Some(&models[2]));
         let (agent, model_id) = picker.resolved_agent_and_model(&models);
         assert_eq!(agent, "agy");
         assert_eq!(model_id.as_deref(), Some("gemini-3.1-pro"));
@@ -1529,13 +1568,13 @@ mod tests {
             ("gpu-box".to_owned(), true)
         );
 
-        // Changing target closes any open menu and resets manual model override.
+        // Changing target closes the menu and clears the keyboard highlight.
         picker.toggle_menu(ComposerMenu::Model);
         assert!(picker.set_target(ComposerTarget::Existing {
             machine_id: "local-box".to_owned(),
             session_id: "sess-1".to_owned(),
         }));
         assert_eq!(picker.open_menu, None);
-        assert!(!picker.user_cycled_model);
+        assert_eq!(picker.highlighted_model, None);
     }
 }
