@@ -18,6 +18,9 @@ use gpui_kit::{
 /// Height of the top-left sidebar Monet dawn haze backdrop (`140px`, `280px` physical at 2x).
 pub const RAIL_BACKDROP_HEIGHT_PX: f32 = 140.0;
 
+/// Height of the full-bleed bottom-right `HorizonArt` backdrop on the single-project board (`520px`).
+pub const PROJECT_HORIZON_BACKDROP_HEIGHT_PX: f32 = 520.0;
+
 /// Nearest-neighbor pixel block side for Monet brush-stroke scenes (`const PIXEL = 4` in `painted-art.tsx`).
 const PIXEL_BLOCK: u32 = 4;
 
@@ -402,6 +405,46 @@ pub fn render_horizon_banner(project_name: &str, dark: bool) -> AnyElement {
                 .object_fit(ObjectFit::Cover)
                 .opacity(if dark { 0.46 } else { 0.26 }),
         );
+    }
+
+    layer.into_any_element()
+}
+
+/// Renders the 2x crisp pixel-art [`HorizonScene`] (`1280x720`, nearest-neighbor crisp blocks)
+/// anchored at the bottom-right of the single-project board (`520px` tall, `ObjectFit::Cover`,
+/// `0.36` dark / `0.24` light opacity) with a soft top linear gradient into `#0f1011` / `#fafafa`.
+pub fn render_project_horizon_backdrop(project_name: &str, dark: bool) -> AnyElement {
+    let scene = HorizonScene::for_project(project_name);
+    let surface = if dark {
+        Hsla::from(rgb(0x0F1011))
+    } else {
+        Hsla::from(rgb(0xFAFAFA))
+    };
+
+    let mut layer = div()
+        .absolute()
+        .bottom_0()
+        .right_0()
+        .w_full()
+        .h(px(PROJECT_HORIZON_BACKDROP_HEIGHT_PX))
+        .overflow_hidden();
+
+    if let Some(image) = horizon_art_image(scene, dark) {
+        layer =
+            layer
+                .child(
+                    img(image)
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .opacity(if dark { 0.36 } else { 0.24 }),
+                )
+                .child(div().absolute().top_0().left_0().right_0().h(px(160.0)).bg(
+                    linear_gradient(
+                        180.0,
+                        linear_color_stop(surface, 0.0),
+                        linear_color_stop(surface.opacity(0.0), 1.0),
+                    ),
+                ));
     }
 
     layer.into_any_element()

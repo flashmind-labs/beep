@@ -13,17 +13,18 @@ use std::sync::Arc;
 use beep_app::diff::parse_unified_diff;
 use beep_app::state::{MeshBanner, SendPromptRequest, StartSessionRequest};
 use beep_app::{
-    AppEvent, ControllerHandle, DeviceAction, DiffScope, ForgeNotice, ProjectSummary, RowStatus,
-    SessionDetail, SessionRow, VoiceState, VoiceStatus, WorktreeDiff,
+    AppEvent, ControllerHandle, DeviceAction, DiffScope, ForgeNotice, PendingQuestion,
+    ProjectSummary, RowStatus, SessionDetail, SessionRow, VoiceState, VoiceStatus, WorktreeDiff,
 };
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Escape as InputEscape, Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
     Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
     RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, WindowControlArea, div, img, px, rgb, svg,
+    Subscription, Window, WindowControlArea, div, img, point, px, rgb, svg,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -31,14 +32,14 @@ use crate::artifact_router::{
     ArtifactKind, classify_artifact_path, extract_artifact_links, strip_artifact_anchor,
 };
 use crate::chat_pane::{ChatPaneHandlers, ChatPaneProps, infer_worktree_branch, render_chat_pane};
-use crate::composer::{Composer, ComposerEvent, ComposerTarget};
+use crate::composer::{Composer, ComposerEvent, ComposerTarget, display_agent_name};
 use crate::device_view::{
     DeviceMirrorPane, DevicePaneEvent, DevicePaneItem, decode_frame_render_image,
     fit_screenshot_dimensions,
 };
 use crate::diff_view::{DiffPaneProps, render_diff_pane};
 use crate::file_tree::{FileTreeEvent, FileTreePane};
-use crate::home_view::{HomeView, HomeViewEvent};
+use crate::home_view::{HomeTab, HomeView, HomeViewEvent};
 use crate::icons;
 use crate::machines_view::{MachinesViewProps, render_machines_view};
 use crate::openui_view::OpenUiAction;
@@ -48,10 +49,15 @@ use crate::platform::{
     Autostart, SavedWindowBounds, open_external, open_external_url, send_notification,
 };
 use crate::projects_view::{
-    DEFAULT_PROJECT_SESSIONS_LIMIT, ProjectTab, ProjectsViewProps, render_projects_view,
+    DEFAULT_PROJECT_SESSIONS_LIMIT, ProjectComposerMode, ProjectFloatingComposerProps,
+    ProjectRailProps, ProjectTab, ProjectsViewProps, render_project_rail, render_projects_view,
 };
 use crate::settings_view::{
     SettingsHandlers, SettingsSection, SettingsState, SettingsViewProps, render_settings_view,
+};
+use crate::shortcuts::{
+    ShortcutContext, ShortcutsSheet, ShortcutsSheetEvent, WorkspaceShortcut,
+    resolve_workspace_shortcut,
 };
 pub use crate::sidebar::MainScreen;
 use crate::sidebar::{
@@ -92,6 +98,41 @@ const MAX_LOCAL_PREVIEW_BYTES: usize = 256 * 1024;
 
 /// Line cap when rendering local source code files in the native right-dock preview.
 const MAX_LOCAL_CODE_LINES: usize = 1_000;
+
+/// Maximum number of entries retained in the back/forward navigation stack.
+pub const MAX_NAV_HISTORY: usize = 50;
+
+/// Ordered primary Right Dock tabs cycled via `Ctrl+Tab` / `Ctrl+Shift+Tab`.
+const DOCK_CYCLE_TABS: [RightDockMode; 5] = [
+    RightDockMode::Files,
+    RightDockMode::Diff,
+    RightDockMode::Artifacts,
+    RightDockMode::Subagents,
+    RightDockMode::Terminal,
+];
+
+/// Destination recorded in the lightweight back/forward navigation stack (`Cmd+[` / `Cmd+]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NavEntry {
+    Home(HomeTab),
+    Terminals,
+    Timeline,
+    Projects {
+        project_id: Option<String>,
+        tab: ProjectTab,
+    },
+    Machines {
+        machine_id: Option<String>,
+    },
+    Settings(SettingsSection),
+    Session {
+        machine_id: String,
+        session_id: String,
+    },
+    NewSession {
+        project_id: Option<String>,
+    },
+}
 
 /// Active panel mounted in the optional right dock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -162,6 +203,10 @@ pub struct BeepWorkspace {
     project_tab: ProjectTab,
     project_sessions_limit: usize,
     project_show_subagents: bool,
+    project_rail_filter_input: Entity<InputState>,
+    project_composer_input: Entity<InputState>,
+    project_composer_placeholder: SharedString,
+    project_composer_mode: ProjectComposerMode,
     selected_machine_id: Option<String>,
     selected_terminal_id: Option<String>,
     timeline_state: TimelineViewState,
@@ -185,6 +230,10 @@ pub struct BeepWorkspace {
     custom_diff: Option<WorktreeDiff>,
     file_preview: Option<LocalFilePreview>,
     palette_modal: Entity<CommandPalette>,
+    shortcuts_sheet: Entity<ShortcutsSheet>,
+    nav_history: Vec<NavEntry>,
+    nav_history_idx: usize,
+    applying_nav_history: bool,
     composer: Entity<Composer>,
     chat_scroll: ScrollHandle,
     focus_handle: FocusHandle,
@@ -194,6 +243,7 @@ pub struct BeepWorkspace {
     settings_section: SettingsSection,
     autostart: Option<Autostart>,
     todos_expanded: bool,
+    tool_details_expanded: bool,
     show_all_entries: bool,
     dark: bool,
     new_session_mode: bool,
@@ -300,11 +350,43 @@ impl BeepWorkspace {
         let model_3d_preview = cx.new(|_| Viewer3dPane::new());
         let svg_preview = cx.new(|_| SvgPreviewPane::new());
         let palette_modal = cx.new(|cx| CommandPalette::new(window, cx));
+        let shortcuts_sheet = cx.new(|cx| ShortcutsSheet::new(window, cx));
         let composer = cx.new(|cx| Composer::new(controller.clone(), initial_target, window, cx));
+        let project_rail_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions"));
+        let project_composer_placeholder = SharedString::from("Describe a task for a coding agent");
+        let project_composer_placeholder_init = project_composer_placeholder.clone();
+        let project_composer_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(project_composer_placeholder_init));
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
         let mut subscriptions = Vec::new();
+
+        subscriptions.push(cx.subscribe(
+            &project_rail_filter_input,
+            |_this, _state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
+
+        subscriptions.push(cx.subscribe_in(
+            &project_composer_input,
+            window,
+            |this, _state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    cx.notify();
+                }
+                InputEvent::PressEnter { shift, .. } => {
+                    if !shift {
+                        this.submit_project_composer(window, cx);
+                    }
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        ));
 
         subscriptions.push(cx.subscribe_in(
             &home_view,
@@ -318,12 +400,14 @@ impl BeepWorkspace {
             &composer,
             |this, _composer, event: &ComposerEvent, cx| match event {
                 ComposerEvent::Submitted => {
+                    this.sync_current_nav_substate(cx);
                     if this.screen != MainScreen::Timeline {
                         this.screen = MainScreen::Session;
                     }
                     this.new_session_mode = false;
                     this.ensure_default_files_dock(cx);
                     this.sync_selection_from_controller(cx);
+                    this.record_current_nav(cx);
                     this.chat_scroll.scroll_to_bottom();
                     cx.notify();
                 }
@@ -341,6 +425,17 @@ impl BeepWorkspace {
                     this.execute_palette_command(command.clone(), window, cx);
                 }
                 PaletteEvent::Dismissed => {
+                    this.focus_handle.focus(window, cx);
+                    cx.notify();
+                }
+            },
+        ));
+
+        subscriptions.push(cx.subscribe_in(
+            &shortcuts_sheet,
+            window,
+            |this, _sheet, event: &ShortcutsSheetEvent, window, cx| match event {
+                ShortcutsSheetEvent::Dismissed => {
                     this.focus_handle.focus(window, cx);
                     cx.notify();
                 }
@@ -476,6 +571,10 @@ impl BeepWorkspace {
             project_tab: ProjectTab::Overview,
             project_sessions_limit: DEFAULT_PROJECT_SESSIONS_LIMIT,
             project_show_subagents: false,
+            project_rail_filter_input,
+            project_composer_input,
+            project_composer_placeholder,
+            project_composer_mode: ProjectComposerMode::Agent,
             selected_machine_id: None,
             selected_terminal_id: initial_terminal_id,
             timeline_state: TimelineViewState::new(cx),
@@ -499,6 +598,10 @@ impl BeepWorkspace {
             custom_diff: None,
             file_preview: None,
             palette_modal,
+            shortcuts_sheet,
+            nav_history: vec![NavEntry::Home(HomeTab::Board)],
+            nav_history_idx: 0,
+            applying_nav_history: false,
             composer,
             chat_scroll: ScrollHandle::new(),
             focus_handle,
@@ -508,6 +611,7 @@ impl BeepWorkspace {
             settings_section: SettingsSection::General,
             autostart,
             todos_expanded: false,
+            tool_details_expanded: false,
             show_all_entries: false,
             dark,
             new_session_mode: initial_open.is_none(),
@@ -528,6 +632,7 @@ impl BeepWorkspace {
 
     /// Switches to a top-level `MainScreen`.
     pub fn navigate(&mut self, screen: MainScreen, cx: &mut Context<Self>) {
+        self.sync_current_nav_substate(cx);
         if screen == MainScreen::Projects {
             self.projects_view_selection = None;
             self.project_tab = ProjectTab::Overview;
@@ -553,13 +658,16 @@ impl BeepWorkspace {
             self.ensure_default_files_dock(cx);
         }
         self.screen = screen;
+        self.record_current_nav(cx);
         cx.notify();
     }
 
     /// Switches to `MainScreen::Terminals`, auto-opening and focusing the local terminal pane.
     pub fn open_terminals_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_current_nav_substate(cx);
         self.prepare_terminals_screen(cx);
         self.screen = MainScreen::Terminals;
+        self.record_current_nav(cx);
         self.terminal.update(cx, |term, cx| term.focus(window, cx));
         cx.notify();
     }
@@ -600,6 +708,7 @@ impl BeepWorkspace {
 
     /// Opens a single project's workspace view inside `MainScreen::Projects`.
     pub fn open_project_view(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.sync_current_nav_substate(cx);
         if self.projects_view_selection.as_deref() != Some(project_id.as_str()) {
             self.project_tab = ProjectTab::Overview;
             self.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
@@ -607,13 +716,16 @@ impl BeepWorkspace {
         self.project_id = Some(project_id.clone());
         self.projects_view_selection = Some(project_id);
         self.screen = MainScreen::Projects;
+        self.record_current_nav(cx);
         cx.notify();
     }
 
     /// Selects a machine in the sidebar or Home strip and switches to `MainScreen::Machines`.
     pub fn open_machine_view(&mut self, machine_id: String, cx: &mut Context<Self>) {
+        self.sync_current_nav_substate(cx);
         self.selected_machine_id = Some(machine_id);
         self.screen = MainScreen::Machines;
+        self.record_current_nav(cx);
         cx.notify();
     }
 
@@ -698,12 +810,30 @@ impl BeepWorkspace {
 
     /// Toggles the instant `Cmd+K` / `Ctrl+K` Command Palette overlay.
     pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts_sheet.read(cx).is_open() {
+            self.shortcuts_sheet.update(cx, |sheet, cx| sheet.close(cx));
+        }
         let projects = self.controller.projects();
         let sessions = self.controller.sessions();
         let closing = self.palette_modal.read(cx).is_open();
         self.palette_modal.update(cx, |palette, cx| {
             palette.toggle(projects, sessions, window, cx);
         });
+        if closing {
+            self.focus_handle.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Toggles the instant `Cmd+/` / `Ctrl+/` Keyboard Shortcuts sheet overlay.
+    pub fn toggle_shortcuts_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_modal.read(cx).is_open() {
+            self.palette_modal
+                .update(cx, |palette, cx| palette.close(cx));
+        }
+        let closing = self.shortcuts_sheet.read(cx).is_open();
+        self.shortcuts_sheet
+            .update(cx, |sheet, cx| sheet.toggle(window, cx));
         if closing {
             self.focus_handle.focus(window, cx);
         }
@@ -785,6 +915,7 @@ impl BeepWorkspace {
         session_id: String,
         cx: &mut Context<Self>,
     ) {
+        self.sync_current_nav_substate(cx);
         self.screen = MainScreen::Session;
         self.new_session_mode = false;
         self.show_all_entries = false;
@@ -839,12 +970,14 @@ impl BeepWorkspace {
                 cx,
             );
         });
+        self.record_current_nav(cx);
         self.chat_scroll.scroll_to_bottom();
         cx.notify();
     }
 
     /// Enters new-session draft mode targeted at the currently selected project.
     pub fn enter_new_session_mode(&mut self, project_id: Option<String>, cx: &mut Context<Self>) {
+        self.sync_current_nav_substate(cx);
         if project_id.is_some() {
             self.project_id = project_id;
         } else if self.project_id.is_none() {
@@ -880,6 +1013,7 @@ impl BeepWorkspace {
                 cx,
             );
         });
+        self.record_current_nav(cx);
         cx.notify();
     }
 
@@ -889,6 +1023,7 @@ impl BeepWorkspace {
         if trimmed.is_empty() {
             return;
         }
+        self.sync_current_nav_substate(cx);
         if self.project_id.is_none() {
             self.project_id = self.controller.projects().into_iter().next().map(|p| p.id);
         }
@@ -910,6 +1045,7 @@ impl BeepWorkspace {
         self.new_session_mode = false;
         self.ensure_default_files_dock(cx);
         self.sync_selection_from_controller(cx);
+        self.record_current_nav(cx);
         self.chat_scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -1582,10 +1718,440 @@ impl BeepWorkspace {
         }
     }
 
-    fn ensure_dock_host_screen(&mut self) {
+    fn ensure_dock_host_screen(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.screen, MainScreen::Session | MainScreen::Timeline) {
+            self.sync_current_nav_substate(cx);
             self.screen = MainScreen::Session;
+            self.record_current_nav(cx);
         }
+    }
+
+    fn close_project_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_current_nav_substate(cx);
+        self.projects_view_selection = None;
+        self.project_tab = ProjectTab::Overview;
+        self.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
+        self.project_rail_filter_input
+            .update(cx, |state, cx| state.clean(window, cx));
+        self.record_current_nav(cx);
+        cx.notify();
+    }
+
+    fn close_overlays(&mut self, cx: &mut Context<Self>) {
+        if self.shortcuts_sheet.read(cx).is_open() {
+            self.shortcuts_sheet.update(cx, |sheet, cx| sheet.close(cx));
+        }
+        if self.palette_modal.read(cx).is_open() {
+            self.palette_modal
+                .update(cx, |palette, cx| palette.close(cx));
+        }
+    }
+
+    fn snapshot_nav_entry(&self, cx: &gpui_kit::App) -> NavEntry {
+        match self.screen {
+            MainScreen::Home => NavEntry::Home(self.home_view.read(cx).active_tab()),
+            MainScreen::Terminals => NavEntry::Terminals,
+            MainScreen::Timeline => NavEntry::Timeline,
+            MainScreen::Projects => NavEntry::Projects {
+                project_id: self.projects_view_selection.clone(),
+                tab: self.project_tab,
+            },
+            MainScreen::Machines => NavEntry::Machines {
+                machine_id: self.selected_machine_id.clone(),
+            },
+            MainScreen::Settings => NavEntry::Settings(self.settings_section),
+            MainScreen::Session => {
+                if !self.new_session_mode
+                    && let (Some(machine_id), Some(session_id)) =
+                        (self.machine_id.clone(), self.session_id.clone())
+                {
+                    NavEntry::Session {
+                        machine_id,
+                        session_id,
+                    }
+                } else {
+                    NavEntry::NewSession {
+                        project_id: self.project_id.clone(),
+                    }
+                }
+            }
+        }
+    }
+
+    fn sync_current_nav_substate(&mut self, cx: &gpui_kit::App) {
+        if self.applying_nav_history || self.nav_history.is_empty() {
+            return;
+        }
+        let idx = self.nav_history_idx.min(self.nav_history.len() - 1);
+        let current = self.snapshot_nav_entry(cx);
+        let same_slot = match (&self.nav_history[idx], &current) {
+            (NavEntry::Home(_), NavEntry::Home(_))
+            | (NavEntry::Settings(_), NavEntry::Settings(_)) => true,
+            (
+                NavEntry::Projects {
+                    project_id: left_pid,
+                    ..
+                },
+                NavEntry::Projects {
+                    project_id: right_pid,
+                    ..
+                },
+            ) => left_pid == right_pid,
+            _ => false,
+        };
+        if same_slot {
+            self.nav_history[idx] = current;
+        }
+    }
+
+    fn record_current_nav(&mut self, cx: &gpui_kit::App) {
+        if self.applying_nav_history {
+            return;
+        }
+        let entry = self.snapshot_nav_entry(cx);
+        push_nav_history(&mut self.nav_history, &mut self.nav_history_idx, entry);
+    }
+
+    /// Steps backward in `nav_history` (`Cmd+[` / `Ctrl+[`).
+    pub fn history_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.sync_current_nav_substate(cx);
+        let Some(target) =
+            step_nav_history_back(&self.nav_history, &mut self.nav_history_idx).cloned()
+        else {
+            return false;
+        };
+        self.apply_nav_entry(target, window, cx);
+        true
+    }
+
+    /// Steps forward in `nav_history` (`Cmd+]` / `Ctrl+]`).
+    pub fn history_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.sync_current_nav_substate(cx);
+        let Some(target) =
+            step_nav_history_forward(&self.nav_history, &mut self.nav_history_idx).cloned()
+        else {
+            return false;
+        };
+        self.apply_nav_entry(target, window, cx);
+        true
+    }
+
+    fn apply_nav_entry(&mut self, entry: NavEntry, window: &mut Window, cx: &mut Context<Self>) {
+        self.applying_nav_history = true;
+        match entry {
+            NavEntry::Home(tab) => {
+                self.home_view.update(cx, |hv, cx| hv.set_tab(tab, cx));
+                self.navigate(MainScreen::Home, cx);
+            }
+            NavEntry::Terminals => {
+                self.open_terminals_view(window, cx);
+            }
+            NavEntry::Timeline => {
+                self.navigate(MainScreen::Timeline, cx);
+            }
+            NavEntry::Projects {
+                project_id: Some(pid),
+                tab,
+            } => {
+                self.open_project_view(pid, cx);
+                self.project_tab = tab;
+                cx.notify();
+            }
+            NavEntry::Projects {
+                project_id: None, ..
+            } => {
+                self.navigate(MainScreen::Projects, cx);
+            }
+            NavEntry::Machines {
+                machine_id: Some(mid),
+            } => {
+                self.open_machine_view(mid, cx);
+            }
+            NavEntry::Machines { machine_id: None } => {
+                self.selected_machine_id = None;
+                self.navigate(MainScreen::Machines, cx);
+            }
+            NavEntry::Settings(section) => {
+                self.settings_section = section;
+                self.settings.active_section = section;
+                self.navigate(MainScreen::Settings, cx);
+            }
+            NavEntry::Session {
+                machine_id,
+                session_id,
+            } => {
+                self.select_session(machine_id, session_id, cx);
+            }
+            NavEntry::NewSession { project_id } => {
+                self.enter_new_session_mode(project_id, cx);
+            }
+        }
+        self.applying_nav_history = false;
+    }
+
+    fn focus_chat_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let already_on_session = self.screen == MainScreen::Session;
+        self.focus_handle.focus(window, cx);
+        if already_on_session {
+            window.focus_next(cx);
+        }
+        let root_focus = self.focus_handle.clone();
+        window.on_next_frame(move |window, cx| {
+            root_focus.focus(window, cx);
+            window.focus_next(cx);
+        });
+    }
+
+    fn open_or_toggle_contextual_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen == MainScreen::Terminals {
+            self.open_or_restart_local_terminal(window, cx);
+            return;
+        }
+
+        if matches!(self.screen, MainScreen::Session | MainScreen::Timeline) {
+            self.toggle_terminal(window, cx);
+            return;
+        }
+
+        let cwd = if self.screen == MainScreen::Projects {
+            self.projects_view_selection
+                .as_deref()
+                .and_then(|pid| project_cwd(&self.controller, Some(pid)))
+                .filter(|p| p.exists())
+                .or_else(|| self.active_session_cwd())
+        } else {
+            self.active_session_cwd()
+        };
+
+        if let Some(dir) = cwd {
+            self.terminal.update(cx, |term, cx| {
+                if term.is_open() {
+                    term.set_cwd(Some(dir));
+                } else {
+                    term.open(Some(dir), cx);
+                }
+            });
+        }
+        self.open_terminals_view(window, cx);
+    }
+
+    fn cycle_active_sessions(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let sessions = self.controller.sessions();
+        let ordered = ordered_active_sessions(&sessions);
+        if ordered.is_empty() {
+            return;
+        }
+
+        let current = (self.screen == MainScreen::Session && !self.new_session_mode)
+            .then(|| self.machine_id.as_deref().zip(self.session_id.as_deref()))
+            .flatten();
+
+        if let Some((machine_id, session_id)) = cycle_session_pair(&ordered, current, forward) {
+            self.select_session(machine_id, session_id, cx);
+        }
+    }
+
+    fn cycle_project_sessions_or_dock(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scoped_pid = if self.screen == MainScreen::Projects {
+            self.projects_view_selection
+                .clone()
+                .or_else(|| self.project_id.clone())
+        } else {
+            self.project_id.clone()
+        };
+
+        if let Some(pid) = scoped_pid {
+            let sessions = self.controller.sessions();
+            let ordered = ordered_project_sessions(&sessions, &pid);
+            let current = (self.screen == MainScreen::Session && !self.new_session_mode)
+                .then(|| self.machine_id.as_deref().zip(self.session_id.as_deref()))
+                .flatten();
+            let current_in_project = current
+                .is_some_and(|(m, s)| ordered.iter().any(|row| row.machine_id == m && row.id == s));
+
+            let has_target = if current_in_project {
+                ordered.len() >= 2
+            } else {
+                !ordered.is_empty()
+            };
+
+            if has_target
+                && let Some((machine_id, session_id)) =
+                    cycle_session_pair(&ordered, current, forward)
+            {
+                self.select_session(machine_id, session_id, cx);
+                return;
+            }
+        }
+
+        self.ensure_dock_host_screen(cx);
+        let next_tab = cycle_right_dock_tab(self.right_dock, self.preview_origin, forward);
+        match next_tab {
+            RightDockMode::Files => self.open_files_dock(cx),
+            RightDockMode::Diff => self.open_diff_dock(cx),
+            RightDockMode::Artifacts => self.open_artifacts_dock(cx),
+            RightDockMode::Subagents => self.open_subagents_dock(cx),
+            RightDockMode::Terminal if self.right_dock != RightDockMode::Terminal => {
+                self.toggle_terminal(window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn toggle_notifications_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next_tab = if self.screen == MainScreen::Home
+            && self.home_view.read(cx).active_tab() == HomeTab::PrsAndIssues
+        {
+            HomeTab::Board
+        } else {
+            HomeTab::PrsAndIssues
+        };
+
+        if self.screen == MainScreen::Home {
+            self.home_view.update(cx, |hv, cx| hv.set_tab(next_tab, cx));
+            self.record_current_nav(cx);
+        } else {
+            self.sync_current_nav_substate(cx);
+            self.home_view.update(cx, |hv, cx| hv.set_tab(next_tab, cx));
+            self.navigate(MainScreen::Home, cx);
+        }
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn open_active_folder_external(&mut self, cx: &mut Context<Self>) {
+        let target = if self.screen == MainScreen::Projects {
+            self.projects_view_selection
+                .as_deref()
+                .and_then(|pid| project_cwd(&self.controller, Some(pid)))
+                .filter(|p| p.exists())
+                .unwrap_or_else(|| self.active_workspace_root())
+        } else {
+            self.active_workspace_root()
+        };
+
+        if let Err(err) = open_external(&target.to_string_lossy()) {
+            self.last_error = Some(format!("{err}"));
+            cx.notify();
+        }
+    }
+
+    fn has_active_text_or_terminal_focus(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        let Some(focused) = window.focused(cx) else {
+            return false;
+        };
+        focused != self.focus_handle
+            && focused != self.home_view.read(cx).focus_handle(cx)
+            && focused != self.timeline_state.focus_handle
+    }
+
+    fn step_up_level(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.screen {
+            MainScreen::Session => {
+                let valid_project = self.project_id.clone().filter(|pid| {
+                    self.controller
+                        .projects()
+                        .iter()
+                        .any(|proj| &proj.id == pid)
+                });
+                if let Some(pid) = valid_project {
+                    self.open_project_view(pid, cx);
+                } else {
+                    self.navigate(MainScreen::Home, cx);
+                }
+                self.focus_handle.focus(window, cx);
+                true
+            }
+            MainScreen::Projects => {
+                if self.projects_view_selection.is_some() {
+                    if self.project_tab != ProjectTab::Overview {
+                        self.project_tab = ProjectTab::Overview;
+                        self.sync_current_nav_substate(cx);
+                        cx.notify();
+                    } else {
+                        self.close_project_selection(window, cx);
+                    }
+                } else {
+                    self.navigate(MainScreen::Home, cx);
+                }
+                self.focus_handle.focus(window, cx);
+                true
+            }
+            MainScreen::Home => {
+                if self.home_view.read(cx).active_tab() != HomeTab::Board {
+                    self.home_view
+                        .update(cx, |hv, cx| hv.set_tab(HomeTab::Board, cx));
+                    self.record_current_nav(cx);
+                    self.focus_handle.focus(window, cx);
+                    cx.notify();
+                    true
+                } else {
+                    false
+                }
+            }
+            MainScreen::Terminals
+            | MainScreen::Timeline
+            | MainScreen::Machines
+            | MainScreen::Settings => {
+                self.navigate(MainScreen::Home, cx);
+                self.focus_handle.focus(window, cx);
+                true
+            }
+        }
+    }
+
+    fn submit_project_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.project_composer_input.read(cx).value().to_string();
+        let trimmed = raw.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+
+        self.sync_current_nav_substate(cx);
+        self.project_composer_input
+            .update(cx, |state, cx| state.clean(window, cx));
+
+        let project_id = self
+            .projects_view_selection
+            .clone()
+            .or_else(|| self.project_id.clone());
+        let cwd = project_cwd(&self.controller, project_id.as_deref());
+        let (machine_id, agent, model) = self.composer.read(cx).new_session_defaults();
+
+        self.controller.start_session(StartSessionRequest {
+            machine_id,
+            project_id,
+            cwd,
+            agent,
+            model,
+            prompt: trimmed,
+        });
+
+        self.screen = MainScreen::Session;
+        self.new_session_mode = false;
+        self.ensure_default_files_dock(cx);
+        self.sync_selection_from_controller(cx);
+        self.record_current_nav(cx);
+        self.chat_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    fn handle_unconsumed_input_escape(
+        &mut self,
+        _: &InputEscape,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shortcuts_sheet.read(cx).is_open() || self.palette_modal.read(cx).is_open() {
+            return;
+        }
+        self.focus_handle.focus(window, cx);
+        cx.notify();
     }
 
     fn handle_root_key_capture(
@@ -1595,39 +2161,305 @@ impl BeepWorkspace {
         cx: &mut Context<Self>,
     ) {
         let ks = &event.keystroke;
-        let cmd_or_ctrl = (ks.modifiers.platform && !ks.modifiers.control)
-            || (ks.modifiers.control && !ks.modifiers.platform);
-        if cmd_or_ctrl && !ks.modifiers.alt && !ks.modifiers.shift {
-            if ks.key.eq_ignore_ascii_case("k") {
+        let overlay_open =
+            self.shortcuts_sheet.read(cx).is_open() || self.palette_modal.read(cx).is_open();
+        let on_session = self.screen == MainScreen::Session
+            || (self.screen == MainScreen::Timeline
+                && self.timeline_state.split != TimelineSplit::None);
+        let has_pending_question = on_session
+            && !self.new_session_mode
+            && self
+                .controller
+                .open_session()
+                .is_some_and(|open| open.pending_question.is_some());
+
+        // Let interactive terminal shells keep raw Escape, Alt+Tab, and non-macOS Ctrl line-editing keys.
+        if !overlay_open && self.terminal.read(cx).focus_handle(cx).is_focused(window) {
+            let terminal_bypass = (!ks.modifiers.platform
+                && !ks.modifiers.control
+                && (ks.key.eq_ignore_ascii_case("escape")
+                    || ks.key.eq_ignore_ascii_case("esc")
+                    || ks.key.eq_ignore_ascii_case("tab")))
+                || (!cfg!(target_os = "macos")
+                    && ks.modifiers.control
+                    && !ks.modifiers.platform
+                    && !matches!(
+                        ks.key.as_str(),
+                        "`" | "backquote"
+                            | "/"
+                            | "slash"
+                            | ","
+                            | "comma"
+                            | "["
+                            | "]"
+                            | "1"
+                            | "2"
+                            | "3"
+                            | "4"
+                            | "5"
+                    ));
+            if terminal_bypass {
+                return;
+            }
+        }
+
+        let ctx = ShortcutContext {
+            overlay_open,
+            has_pending_question,
+            on_session,
+        };
+
+        let Some(shortcut) = resolve_workspace_shortcut(ks, ctx) else {
+            let cmd_or_ctrl = (ks.modifiers.platform && !ks.modifiers.control)
+                || (ks.modifiers.control && !ks.modifiers.platform);
+            if !overlay_open
+                && cmd_or_ctrl
+                && !ks.modifiers.alt
+                && (ks.modifiers.shift
+                    || (self.screen == MainScreen::Projects
+                        && self.projects_view_selection.is_some()))
+                && ks.key.eq_ignore_ascii_case("m")
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.composer
+                    .update(cx, |composer, cx| composer.cycle_model(cx));
+                cx.notify();
+            }
+            return;
+        };
+
+        match shortcut {
+            WorkspaceShortcut::TogglePalette => {
                 window.prevent_default();
                 cx.stop_propagation();
                 self.toggle_command_palette(window, cx);
-            } else if ks.key == "," {
+            }
+            WorkspaceShortcut::OpenSettings => {
                 window.prevent_default();
                 cx.stop_propagation();
+                self.close_overlays(cx);
                 self.navigate(MainScreen::Settings, cx);
-            } else if ks.key == "2" {
+                self.focus_handle.focus(window, cx);
+            }
+            WorkspaceShortcut::ToggleShortcuts => {
                 window.prevent_default();
                 cx.stop_propagation();
-                self.ensure_dock_host_screen();
+                self.toggle_shortcuts_sheet(window, cx);
+            }
+            WorkspaceShortcut::ToggleSidebar => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.toggle_sidebar(cx);
+            }
+            WorkspaceShortcut::NewSession => {
+                window.prevent_default();
+                cx.stop_propagation();
+                if self.screen == MainScreen::Projects && self.projects_view_selection.is_some() {
+                    self.project_composer_input
+                        .update(cx, |state, cx| state.focus(window, cx));
+                    cx.notify();
+                } else {
+                    let target_project = self.project_id.clone();
+                    self.enter_new_session_mode(target_project, cx);
+                    self.focus_chat_composer(window, cx);
+                }
+            }
+            WorkspaceShortcut::NewTerminal => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.open_or_toggle_contextual_terminal(window, cx);
+            }
+            WorkspaceShortcut::HistoryBack => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.history_back(window, cx);
+            }
+            WorkspaceShortcut::HistoryForward => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.history_forward(window, cx);
+            }
+            WorkspaceShortcut::NextActiveSession => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.cycle_active_sessions(true, cx);
+            }
+            WorkspaceShortcut::PrevActiveSession => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.cycle_active_sessions(false, cx);
+            }
+            WorkspaceShortcut::NextProjectSession => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.cycle_project_sessions_or_dock(true, window, cx);
+            }
+            WorkspaceShortcut::PrevProjectSession => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.cycle_project_sessions_or_dock(false, window, cx);
+            }
+            WorkspaceShortcut::ToggleNotifications => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.toggle_notifications_screen(window, cx);
+            }
+            WorkspaceShortcut::FocusChat => {
+                window.prevent_default();
+                cx.stop_propagation();
+                if self.screen != MainScreen::Session {
+                    if !self.new_session_mode
+                        && let (Some(m), Some(s)) =
+                            (self.machine_id.clone(), self.session_id.clone())
+                    {
+                        self.select_session(m, s, cx);
+                    } else if let Some(first) = self.controller.sessions().into_iter().next() {
+                        self.select_session(first.machine_id, first.id, cx);
+                    } else {
+                        let target_project = self.project_id.clone();
+                        self.enter_new_session_mode(target_project, cx);
+                    }
+                }
+                self.focus_chat_composer(window, cx);
+            }
+            WorkspaceShortcut::ToggleFiles => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.ensure_dock_host_screen(cx);
                 self.toggle_files(cx);
-            } else if ks.key == "3" {
+            }
+            WorkspaceShortcut::ToggleDiff => {
                 window.prevent_default();
                 cx.stop_propagation();
-                self.ensure_dock_host_screen();
+                self.ensure_dock_host_screen(cx);
                 self.toggle_diff(cx);
-            } else if ks.key == "4" {
+            }
+            WorkspaceShortcut::ToggleArtifacts => {
                 window.prevent_default();
                 cx.stop_propagation();
-                self.ensure_dock_host_screen();
+                self.ensure_dock_host_screen(cx);
                 self.toggle_artifacts(cx);
-            } else if ks.key.eq_ignore_ascii_case("j") {
+            }
+            WorkspaceShortcut::ToggleAgents => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.ensure_dock_host_screen(cx);
+                self.toggle_subagents(cx);
+            }
+            WorkspaceShortcut::ToggleTerminal => {
                 window.prevent_default();
                 cx.stop_propagation();
                 if self.screen != MainScreen::Terminals {
-                    self.ensure_dock_host_screen();
+                    self.ensure_dock_host_screen(cx);
                 }
                 self.toggle_terminal(window, cx);
+            }
+            WorkspaceShortcut::OpenInExternal => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.open_active_folder_external(cx);
+            }
+            WorkspaceShortcut::ApprovePending => {
+                if let Some(question) = self
+                    .controller
+                    .open_session()
+                    .and_then(|open| open.pending_question)
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    let answer = pick_approve_answer(&question);
+                    self.answer_active_question(question.id, answer, cx);
+                }
+            }
+            WorkspaceShortcut::DenyPending => {
+                if let Some(question) = self
+                    .controller
+                    .open_session()
+                    .and_then(|open| open.pending_question)
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    let answer = pick_deny_answer(&question);
+                    self.answer_active_question(question.id, answer, cx);
+                }
+            }
+            WorkspaceShortcut::StopTurn => {
+                window.prevent_default();
+                cx.stop_propagation();
+                if matches!(
+                    self.controller.voice_state().status,
+                    VoiceStatus::Listening | VoiceStatus::Transcribing
+                ) {
+                    self.controller.toggle_dictation();
+                    cx.notify();
+                } else if self.new_session_mode {
+                    self.controller.cancel_prewarm();
+                    cx.notify();
+                } else if let Some(open) = self.controller.open_session() {
+                    if let Some(question) = open.pending_question {
+                        let answer = pick_deny_answer(&question);
+                        self.answer_active_question(question.id, answer, cx);
+                    } else {
+                        self.controller.cancel_prewarm();
+                        tracing::info!(
+                            machine_id = %open.row.machine_id,
+                            session_id = %open.row.id,
+                            "stop turn requested"
+                        );
+                        cx.notify();
+                    }
+                }
+            }
+            WorkspaceShortcut::ScrollChatTop => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.chat_scroll.scroll_to_item(0);
+                self.chat_scroll.set_offset(point(px(0.0), px(0.0)));
+                cx.notify();
+            }
+            WorkspaceShortcut::ScrollChatBottom => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.chat_scroll.scroll_to_bottom();
+                cx.notify();
+            }
+            WorkspaceShortcut::ToggleToolDetails => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.tool_details_expanded = !self.tool_details_expanded;
+                self.todos_expanded = self.tool_details_expanded;
+                tracing::debug!(
+                    expanded = self.tool_details_expanded,
+                    "toggled session tool details"
+                );
+                cx.notify();
+            }
+            WorkspaceShortcut::Escape => {
+                if self.shortcuts_sheet.read(cx).is_open() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    self.shortcuts_sheet
+                        .update(cx, |sheet, cx| sheet.dismiss(cx));
+                } else if self.palette_modal.read(cx).is_open() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    self.palette_modal
+                        .update(cx, |palette, cx| palette.dismiss(cx));
+                } else if matches!(
+                    self.controller.voice_state().status,
+                    VoiceStatus::Listening | VoiceStatus::Transcribing
+                ) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    self.controller.toggle_dictation();
+                    cx.notify();
+                } else if !self.has_active_text_or_terminal_focus(window, cx)
+                    && self.step_up_level(window, cx)
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
             }
         }
     }
@@ -1801,7 +2633,7 @@ impl BeepWorkspace {
 }
 
 impl Render for BeepWorkspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = BeepPalette::current(cx);
         let banner = self.controller.banner();
         let machines = self.controller.machines();
@@ -1812,12 +2644,25 @@ impl Render for BeepWorkspace {
         let open_session = self.controller.open_session();
         let open_diff = self.controller.open_diff();
 
-        let (draft_machine_id, draft_agent_owned, _) =
+        let (draft_machine_id, draft_agent_owned, draft_model_id) =
             self.composer.read(cx).new_session_defaults();
-        let draft_machine_name = machines
+        let draft_machine = machines
             .iter()
             .find(|m| m.id == draft_machine_id)
-            .map(|m| m.name.as_str());
+            .or_else(|| machines.iter().find(|m| m.is_local))
+            .or_else(|| machines.first());
+        let draft_machine_name = draft_machine.map(|m| m.name.as_str());
+        let models_catalog = self.controller.models();
+        let draft_model_label = draft_model_id
+            .as_deref()
+            .and_then(|mid| {
+                models_catalog
+                    .iter()
+                    .find(|m| m.agent == draft_agent_owned && m.model_id == mid)
+                    .map(|m| m.label.clone())
+            })
+            .or_else(|| draft_model_id.clone())
+            .unwrap_or_else(|| display_agent_name(&draft_agent_owned));
 
         self.settings.active_section = self.settings_section;
         self.settings.machines_count = machines.len();
@@ -2145,10 +2990,92 @@ impl Render for BeepWorkspace {
                 }
             }
             MainScreen::Projects => {
+                let usage = self.controller.usage();
                 let scoped_project = self
                     .projects_view_selection
                     .as_deref()
                     .and_then(|pid| projects.iter().find(|p| p.id == pid));
+
+                let project_composer_props = if let Some(proj) = scoped_project {
+                    let desired_placeholder = SharedString::from(format!(
+                        "Describe a task for a coding agent in {}",
+                        proj.name
+                    ));
+                    if self.project_composer_placeholder != desired_placeholder {
+                        self.project_composer_placeholder = desired_placeholder.clone();
+                        self.project_composer_input.update(cx, |state, cx| {
+                            state.set_placeholder(desired_placeholder, window, cx);
+                        });
+                    }
+
+                    let composer_input_el = Input::new(&self.project_composer_input)
+                        .appearance(false)
+                        .xsmall()
+                        .w_full()
+                        .font_family(sans_font())
+                        .text_size(px(13.0))
+                        .text_color(palette.fg)
+                        .into_any_element();
+                    let has_text = !self
+                        .project_composer_input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .is_empty();
+
+                    Some(ProjectFloatingComposerProps {
+                        input_element: Some(composer_input_el),
+                        has_text,
+                        mode: self.project_composer_mode,
+                        machine_name: draft_machine.map_or("local", |m| m.name.as_str()),
+                        machine_online: draft_machine.is_none_or(|m| m.online),
+                        machine_color_index: draft_machine
+                            .map_or(proj.color_index, |m| m.color_index),
+                        agent_id: draft_agent_owned.as_str(),
+                        model_label: draft_model_label.as_str(),
+                        on_set_mode: Some(Rc::new({
+                            let workspace = workspace.clone();
+                            move |mode, _, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.project_composer_mode = mode;
+                                    cx.notify();
+                                });
+                            }
+                        })),
+                        on_cycle_machine: Some(Rc::new({
+                            let workspace = workspace.clone();
+                            move |_, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.composer.update(cx, |composer, cx| {
+                                        composer.cycle_machine(cx);
+                                    });
+                                    cx.notify();
+                                });
+                            }
+                        })),
+                        on_cycle_model: Some(Rc::new({
+                            let workspace = workspace.clone();
+                            move |_, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.composer.update(cx, |composer, cx| {
+                                        composer.cycle_model(cx);
+                                    });
+                                    cx.notify();
+                                });
+                            }
+                        })),
+                        on_submit: Some(Rc::new({
+                            let workspace = workspace.clone();
+                            move |window, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.submit_project_composer(window, cx);
+                                });
+                            }
+                        })),
+                    })
+                } else {
+                    None
+                };
 
                 render_projects_view(ProjectsViewProps {
                     projects: &projects,
@@ -2159,6 +3086,9 @@ impl Render for BeepWorkspace {
                     active_tab: self.project_tab,
                     sessions_limit: self.project_sessions_limit,
                     show_subagents: self.project_show_subagents,
+                    usage: Some(&usage),
+                    attention_count,
+                    composer: project_composer_props,
                     palette: &palette,
                     on_select_project: Rc::new({
                         let workspace = workspace.clone();
@@ -2188,12 +3118,9 @@ impl Render for BeepWorkspace {
                     })),
                     on_back_to_projects: Some(Rc::new({
                         let workspace = workspace.clone();
-                        move |_, cx| {
+                        move |window, cx| {
                             let _ = workspace.update(cx, |this, cx| {
-                                this.projects_view_selection = None;
-                                this.project_tab = ProjectTab::Overview;
-                                this.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
-                                cx.notify();
+                                this.close_project_selection(window, cx);
                             });
                         }
                     })),
@@ -2390,6 +3317,14 @@ impl Render for BeepWorkspace {
 
         let mut panes = div().size_full().flex().flex_row().overflow_hidden();
 
+        let open_project_for_rail = (self.screen == MainScreen::Projects)
+            .then(|| {
+                self.projects_view_selection
+                    .as_deref()
+                    .and_then(|pid| projects.iter().find(|p| p.id == pid))
+            })
+            .flatten();
+
         if self.sidebar_collapsed {
             if cfg!(target_os = "macos") {
                 panes = panes.child(render_macos_collapsed_sidebar_shell(
@@ -2402,6 +3337,76 @@ impl Render for BeepWorkspace {
                     .child(render_collapsed_sidebar_rail(&palette, cx))
                     .child(center_pane);
             }
+        } else if let Some(rail_project) = open_project_for_rail {
+            let rail_filter_query = self.project_rail_filter_input.read(cx).value().to_string();
+            let rail_filter_el = Input::new(&self.project_rail_filter_input)
+                .appearance(false)
+                .xsmall()
+                .w_full()
+                .font_family(sans_font())
+                .text_size(px(12.0))
+                .text_color(palette.fg)
+                .into_any_element();
+            let active_session = match (self.machine_id.as_deref(), self.session_id.as_deref()) {
+                (Some(m), Some(s)) if !self.new_session_mode => Some((m, s)),
+                _ => None,
+            };
+            let active_diff_stats = match (open_session.as_ref(), open_diff.as_ref()) {
+                (Some(open), Some(diff)) if !self.new_session_mode => Some((
+                    open.row.machine_id.as_str(),
+                    open.row.id.as_str(),
+                    diff.total_additions,
+                    diff.total_deletions,
+                )),
+                _ => None,
+            };
+
+            let project_rail = render_project_rail(ProjectRailProps {
+                project: rail_project,
+                sessions: &sessions,
+                forge_notices: &forge_notices,
+                machines: &machines,
+                active_tab: self.project_tab,
+                active_session,
+                active_diff_stats,
+                filter_query: &rail_filter_query,
+                filter_input: Some(rail_filter_el),
+                palette: &palette,
+                on_back_to_projects: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |window, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.close_project_selection(window, cx);
+                        });
+                    }
+                })),
+                on_toggle_sidebar: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |_, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.toggle_sidebar(cx);
+                        });
+                    }
+                })),
+                on_select_tab: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |tab, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.project_tab = tab;
+                            cx.notify();
+                        });
+                    }
+                })),
+                on_open_session: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |machine_id, session_id, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.select_session(machine_id, session_id, cx);
+                        });
+                    }
+                })),
+            });
+            panes = panes.child(project_rail).child(center_pane);
         } else {
             let sidebar = render_sidebar(SidebarProps {
                 active_screen: self.screen,
@@ -2440,10 +3445,12 @@ impl Render for BeepWorkspace {
             .bg(palette.sheet)
             .text_color(palette.fg)
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::handle_unconsumed_input_escape))
             .capture_key_down(cx.listener(Self::handle_root_key_capture))
             .on_key_down(cx.listener(Self::handle_timeline_root_key_down))
             .child(panes)
             .child(self.palette_modal.clone())
+            .child(self.shortcuts_sheet.clone())
     }
 }
 
@@ -3749,6 +4756,196 @@ fn render_macos_collapsed_sidebar_shell(
         .into_any_element()
 }
 
+fn push_nav_history(history: &mut Vec<NavEntry>, idx: &mut usize, entry: NavEntry) {
+    if history.is_empty() {
+        history.push(entry);
+        *idx = 0;
+        return;
+    }
+
+    let clamped = (*idx).min(history.len() - 1);
+    if history[clamped] == entry {
+        *idx = clamped;
+        return;
+    }
+
+    if clamped + 1 < history.len() {
+        history.truncate(clamped + 1);
+    }
+
+    history.push(entry);
+    if history.len() > MAX_NAV_HISTORY {
+        let overflow = history.len() - MAX_NAV_HISTORY;
+        history.drain(0..overflow);
+    }
+    *idx = history.len() - 1;
+}
+
+fn step_nav_history_back<'a>(history: &'a [NavEntry], idx: &mut usize) -> Option<&'a NavEntry> {
+    if history.is_empty() {
+        return None;
+    }
+    let clamped = (*idx).min(history.len() - 1);
+    if clamped == 0 {
+        *idx = 0;
+        return None;
+    }
+    *idx = clamped - 1;
+    history.get(*idx)
+}
+
+fn step_nav_history_forward<'a>(history: &'a [NavEntry], idx: &mut usize) -> Option<&'a NavEntry> {
+    if history.is_empty() {
+        return None;
+    }
+    let clamped = (*idx).min(history.len() - 1);
+    if clamped + 1 >= history.len() {
+        *idx = clamped;
+        return None;
+    }
+    *idx = clamped + 1;
+    history.get(*idx)
+}
+
+fn session_priority_rank(row: &SessionRow) -> u8 {
+    if row.status == RowStatus::NeedsYou {
+        0
+    } else if row.is_running || row.status == RowStatus::Working {
+        1
+    } else if row.status == RowStatus::Failed {
+        2
+    } else if row.status == RowStatus::Unread {
+        3
+    } else {
+        4
+    }
+}
+
+fn ordered_active_sessions(sessions: &[SessionRow]) -> Vec<&SessionRow> {
+    let mut ordered: Vec<&SessionRow> = sessions.iter().collect();
+    ordered.sort_by(|left, right| {
+        session_priority_rank(left)
+            .cmp(&session_priority_rank(right))
+            .then_with(|| right.updated_ms.cmp(&left.updated_ms))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    ordered
+}
+
+fn ordered_project_sessions<'a>(
+    sessions: &'a [SessionRow],
+    project_id: &str,
+) -> Vec<&'a SessionRow> {
+    let mut ordered: Vec<&SessionRow> = sessions
+        .iter()
+        .filter(|row| row.project_id.as_deref() == Some(project_id))
+        .collect();
+    ordered.sort_by(|left, right| {
+        session_priority_rank(left)
+            .cmp(&session_priority_rank(right))
+            .then_with(|| right.updated_ms.cmp(&left.updated_ms))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    ordered
+}
+
+fn cycle_session_pair(
+    ordered: &[&SessionRow],
+    current: Option<(&str, &str)>,
+    forward: bool,
+) -> Option<(String, String)> {
+    if ordered.is_empty() {
+        return None;
+    }
+
+    let target_idx = match current.and_then(|(m, s)| {
+        ordered
+            .iter()
+            .position(|row| row.machine_id == m && row.id == s)
+    }) {
+        Some(idx) if forward => (idx + 1) % ordered.len(),
+        Some(idx) => (idx + ordered.len() - 1) % ordered.len(),
+        None if forward => 0,
+        None => ordered.len() - 1,
+    };
+
+    let row = ordered[target_idx];
+    Some((row.machine_id.clone(), row.id.clone()))
+}
+
+fn cycle_right_dock_tab(
+    current: RightDockMode,
+    preview_origin: RightDockMode,
+    forward: bool,
+) -> RightDockMode {
+    let effective = if current.is_preview() {
+        preview_origin
+    } else {
+        current
+    };
+
+    match DOCK_CYCLE_TABS.iter().position(|tab| *tab == effective) {
+        Some(idx) if forward => DOCK_CYCLE_TABS[(idx + 1) % DOCK_CYCLE_TABS.len()],
+        Some(idx) => DOCK_CYCLE_TABS[(idx + DOCK_CYCLE_TABS.len() - 1) % DOCK_CYCLE_TABS.len()],
+        None if forward => DOCK_CYCLE_TABS[0],
+        None => DOCK_CYCLE_TABS[DOCK_CYCLE_TABS.len() - 1],
+    }
+}
+
+fn is_deny_keyword(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    lower.starts_with("deny")
+        || lower.starts_with("decline")
+        || lower.starts_with("reject")
+        || lower.starts_with("cancel")
+        || lower == "no"
+}
+
+fn is_allow_keyword(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    (lower.starts_with("allow")
+        || lower.starts_with("approve")
+        || lower.starts_with("accept")
+        || lower == "yes")
+        && !is_deny_keyword(&lower)
+}
+
+fn pick_approve_answer(question: &PendingQuestion) -> String {
+    if let Some(opt) = question.options.iter().find(|opt| {
+        is_allow_keyword(&opt.id)
+            || is_allow_keyword(&opt.label)
+            || opt.description.as_deref().is_some_and(is_allow_keyword)
+    }) {
+        return opt.id.clone();
+    }
+
+    if let Some(opt) = question
+        .options
+        .iter()
+        .find(|opt| !is_deny_keyword(&opt.id) && !is_deny_keyword(&opt.label))
+    {
+        return opt.id.clone();
+    }
+
+    question
+        .options
+        .first()
+        .map(|opt| opt.id.clone())
+        .unwrap_or_else(|| "Allow".to_owned())
+}
+
+fn pick_deny_answer(question: &PendingQuestion) -> String {
+    if let Some(opt) = question.options.iter().find(|opt| {
+        is_deny_keyword(&opt.id)
+            || is_deny_keyword(&opt.label)
+            || opt.description.as_deref().is_some_and(is_deny_keyword)
+    }) {
+        return opt.id.clone();
+    }
+
+    "Decline".to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -3756,13 +4953,20 @@ mod tests {
     use std::path::Path;
 
     use beep_app::{
-        ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind, ProjectSummary, RowStatus,
-        SessionDetail, SessionRow, TranscriptLoad,
+        ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind, PendingQuestion, ProjectSummary,
+        QuestionOption, RowStatus, SessionDetail, SessionRow, TranscriptLoad,
     };
 
+    use crate::home_view::HomeTab;
+    use crate::projects_view::ProjectTab;
+    use crate::settings_view::SettingsSection;
+
     use super::{
-        MainScreen, RightDockMode, SVG_DEVICE_PHONE, compute_attention_count,
-        extract_session_artifacts, populate_default_collapsed_groups, strip_artifact_anchor,
+        MAX_NAV_HISTORY, MainScreen, NavEntry, RightDockMode, SVG_DEVICE_PHONE,
+        compute_attention_count, cycle_right_dock_tab, cycle_session_pair,
+        extract_session_artifacts, ordered_active_sessions, ordered_project_sessions,
+        pick_approve_answer, pick_deny_answer, populate_default_collapsed_groups, push_nav_history,
+        step_nav_history_back, step_nav_history_forward, strip_artifact_anchor,
     };
 
     #[test]
@@ -3938,5 +5142,166 @@ mod tests {
             },
         ];
         assert_eq!(compute_attention_count(&sessions, &notices), 2);
+    }
+
+    #[test]
+    fn nav_history_steps_back_forward_truncates_branches_and_caps_at_fifty() {
+        let mut history = vec![NavEntry::Home(HomeTab::Board)];
+        let mut idx = 0usize;
+
+        // Consecutive duplicate entries are ignored.
+        push_nav_history(&mut history, &mut idx, NavEntry::Home(HomeTab::Board));
+        assert_eq!(history.len(), 1);
+        assert_eq!(idx, 0);
+        assert_eq!(step_nav_history_back(&history, &mut idx), None);
+
+        let proj = NavEntry::Projects {
+            project_id: Some("p1".into()),
+            tab: ProjectTab::Overview,
+        };
+        let sess = NavEntry::Session {
+            machine_id: "m1".into(),
+            session_id: "s1".into(),
+        };
+        let settings = NavEntry::Settings(SettingsSection::General);
+
+        push_nav_history(&mut history, &mut idx, proj.clone());
+        push_nav_history(&mut history, &mut idx, sess.clone());
+        push_nav_history(&mut history, &mut idx, settings.clone());
+        assert_eq!(history.len(), 4);
+        assert_eq!(idx, 3);
+
+        assert_eq!(step_nav_history_back(&history, &mut idx), Some(&sess));
+        assert_eq!(step_nav_history_back(&history, &mut idx), Some(&proj));
+        assert_eq!(step_nav_history_forward(&history, &mut idx), Some(&sess));
+        assert_eq!(idx, 2);
+
+        // Navigating to a new screen after stepping back truncates forward entries.
+        push_nav_history(&mut history, &mut idx, NavEntry::Timeline);
+        assert_eq!(history.len(), 4);
+        assert_eq!(history[3], NavEntry::Timeline);
+        assert_eq!(step_nav_history_forward(&history, &mut idx), None);
+
+        // Exceeding MAX_NAV_HISTORY evicts the oldest entries and stays capped at 50.
+        for n in 0..60 {
+            push_nav_history(
+                &mut history,
+                &mut idx,
+                NavEntry::Session {
+                    machine_id: "m1".into(),
+                    session_id: format!("s-cap-{n}"),
+                },
+            );
+        }
+        assert_eq!(history.len(), MAX_NAV_HISTORY);
+        assert_eq!(idx, MAX_NAV_HISTORY - 1);
+        assert_eq!(
+            history[0],
+            NavEntry::Session {
+                machine_id: "m1".into(),
+                session_id: "s-cap-10".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn cycles_active_and_project_sessions_and_right_dock_tabs() {
+        let make_row =
+            |id: &str, project_id: &str, status: RowStatus, running: bool, ms: i64| SessionRow {
+                id: id.into(),
+                machine_id: "m1".into(),
+                machine_name: "build-box".into(),
+                project_id: Some(project_id.into()),
+                project_name: Some("acme/app".into()),
+                parent_id: None,
+                title: id.into(),
+                agent: "claude".into(),
+                model: None,
+                status,
+                doing: None,
+                updated_label: "now".into(),
+                updated_ms: ms,
+                changed_files: 0,
+                cwd: None,
+                branch: None,
+                last_message_preview: None,
+                last_command: None,
+                is_running: running,
+            };
+
+        let sessions = vec![
+            make_row("s-idle-new", "p1", RowStatus::Idle, false, 500),
+            make_row("s-running", "p2", RowStatus::Working, true, 200),
+            make_row("s-needs-you", "p1", RowStatus::NeedsYou, false, 100),
+            make_row("s-idle-old", "p1", RowStatus::Idle, false, 50),
+        ];
+
+        let active = ordered_active_sessions(&sessions);
+        let ids: Vec<&str> = active.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["s-needs-you", "s-running", "s-idle-new", "s-idle-old"]
+        );
+
+        assert_eq!(
+            cycle_session_pair(&active, Some(("m1", "s-needs-you")), true),
+            Some(("m1".into(), "s-running".into()))
+        );
+        assert_eq!(
+            cycle_session_pair(&active, Some(("m1", "s-needs-you")), false),
+            Some(("m1".into(), "s-idle-old".into()))
+        );
+
+        let p1_sessions = ordered_project_sessions(&sessions, "p1");
+        let p1_ids: Vec<&str> = p1_sessions.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(p1_ids, vec!["s-needs-you", "s-idle-new", "s-idle-old"]);
+
+        assert_eq!(
+            cycle_right_dock_tab(RightDockMode::Files, RightDockMode::Files, true),
+            RightDockMode::Diff
+        );
+        assert_eq!(
+            cycle_right_dock_tab(RightDockMode::Files, RightDockMode::Files, false),
+            RightDockMode::Terminal
+        );
+        assert_eq!(
+            cycle_right_dock_tab(RightDockMode::PdfPreview, RightDockMode::Artifacts, true),
+            RightDockMode::Subagents
+        );
+    }
+
+    #[test]
+    fn picks_allow_and_deny_answers_from_pending_questions() {
+        let question = PendingQuestion {
+            id: "q1".into(),
+            text: "Run cargo test?".into(),
+            detail: None,
+            options: vec![
+                QuestionOption {
+                    id: "reject_once".into(),
+                    label: "Reject".into(),
+                    description: Some("Decline this action".into()),
+                },
+                QuestionOption {
+                    id: "allow_once".into(),
+                    label: "Allow once".into(),
+                    description: Some("Allow this action once".into()),
+                },
+            ],
+            allow_free_text: true,
+        };
+
+        assert_eq!(pick_approve_answer(&question), "allow_once");
+        assert_eq!(pick_deny_answer(&question), "reject_once");
+
+        let free_text_only = PendingQuestion {
+            id: "q2".into(),
+            text: "Confirm?".into(),
+            detail: None,
+            options: Vec::new(),
+            allow_free_text: true,
+        };
+        assert_eq!(pick_approve_answer(&free_text_only), "Allow");
+        assert_eq!(pick_deny_answer(&free_text_only), "Decline");
     }
 }

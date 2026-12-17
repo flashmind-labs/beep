@@ -17,10 +17,12 @@ use beep_gpui::platform::{
 use beep_gpui::theme::apply_beep_theme;
 use beep_gpui::workspace::BeepWorkspace;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, TitlebarOptions, WindowBackgroundAppearance,
-    WindowOptions, point, px,
+    AnyWindowHandle, App, AppContext as _, Entity, KeyBinding, Menu, MenuItem, TitlebarOptions,
+    WindowBackgroundAppearance, WindowOptions, actions, point, px,
 };
 use tokio::sync::mpsc;
+
+actions!(beep, [Quit, CloseWindow]);
 
 type LiveWindowSlot = Rc<RefCell<Option<(AnyWindowHandle, Entity<BeepWorkspace>)>>>;
 
@@ -289,6 +291,28 @@ fn main() -> Result<()> {
         .run(move |cx| {
             gpui_kit::init(cx);
             apply_beep_theme(true, cx);
+
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(|_: &CloseWindow, cx| {
+                if let Some(window) = cx.active_window() {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
+            });
+            cx.on_window_closed(|cx, _window_id| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.bind_keys([
+                KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("ctrl-q", Quit, None),
+                KeyBinding::new("cmd-w", CloseWindow, None),
+            ]);
+            cx.set_menus(vec![
+                Menu::new("Beep").items([MenuItem::action("Quit Beep", Quit)]),
+                Menu::new("Window").items([MenuItem::action("Close Window", CloseWindow)]),
+            ]);
 
             let window_bounds = SavedWindowBounds::load_gpui_bounds(&data_dir, cx);
             let options = WindowOptions {

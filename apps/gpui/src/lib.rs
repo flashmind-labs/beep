@@ -20,6 +20,7 @@ pub mod pdf_view;
 pub mod platform;
 pub mod projects_view;
 pub mod settings_view;
+pub mod shortcuts;
 pub mod sidebar;
 pub mod status;
 pub mod svg_view;
