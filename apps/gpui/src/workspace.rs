@@ -3357,6 +3357,11 @@ impl BeepWorkspace {
             self.open_files_dock(cx);
         }
         self.right_dock_zoomed = next_zoomed;
+        if next_zoomed {
+            self.focus_handle.focus(window, cx);
+        } else if self.screen == MainScreen::Session {
+            self.focus_chat_composer(window, cx);
+        }
         cx.notify();
     }
 
@@ -10819,7 +10824,7 @@ mod tests {
             cx.run_until_parked();
 
             // Type a non-empty draft: Esc must NOT leave `NewDraft`.
-            cx.simulate_keystrokes("draft");
+            cx.simulate_input("draft");
             cx.run_until_parked();
             workspace.update(cx, |ws, cx| {
                 assert!(!ws.composer.read(cx).is_draft_empty(cx));
