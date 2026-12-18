@@ -3029,3 +3029,21 @@ async fn dock_transcript_keeps_primary_selection_and_uses_the_requested_machine(
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn offline_attachment_never_reports_a_local_path_as_a_remote_upload() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        RecordingSink::new(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("preview");
+    let mut events = ctrl.upload_attachment("remote".into(), None, dir.path().join("notes.txt"));
+    assert!(matches!(
+        events.recv().await,
+        Some(AttachmentUpload::Failed(_))
+    ));
+    assert!(events.recv().await.is_none());
+}

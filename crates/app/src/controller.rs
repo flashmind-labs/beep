@@ -127,6 +127,12 @@ pub struct SessionMoveStatus {
     pub destination: Option<String>,
 }
 
+pub enum AttachmentUpload {
+    Progress { done: u64, total: u64 },
+    Complete(String),
+    Failed(String),
+}
+
 pub enum DesktopSetting {
     FlshZdr(bool),
     SkillSync(bool),
@@ -3162,6 +3168,29 @@ impl AppController {
 
     pub fn cancel_prewarm(&self) {
         self.inner.cancel_prewarm();
+    }
+
+    pub fn upload_attachment(
+        &self,
+        machine: String,
+        session: Option<String>,
+        path: PathBuf,
+    ) -> tokio::sync::mpsc::Receiver<AttachmentUpload> {
+        let inner = self.inner.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        let task = self.inner.runtime.spawn(async move {
+            let result = tokio::select! {
+                ()=tx.closed()=>return,
+                result=upload_attachment(&inner,&machine,session.as_deref(),&path,&tx)=>result,
+            };
+            let event = match result {
+                Ok(path) => AttachmentUpload::Complete(path),
+                Err(error) => AttachmentUpload::Failed(format!("{error:#}")),
+            };
+            let _ = tx.send(event).await;
+        });
+        self.inner.track_task(task.abort_handle());
+        rx
     }
 
     pub fn dock_transcript(&self, row: SessionRow) -> oneshot::Receiver<Result<Vec<ChatEntry>>> {
@@ -8372,6 +8401,87 @@ async fn load_session_image_full_live(
             });
             bail!("session image not found: {key}")
         }
+    }
+}
+
+async fn upload_attachment(
+    inner: &Inner,
+    machine: &str,
+    session: Option<&str>,
+    path: &Path,
+    progress: &tokio::sync::mpsc::Sender<AttachmentUpload>,
+) -> Result<String> {
+    use tokio::io::AsyncReadExt;
+    let core = inner.live_core().context("Mesh unavailable")?;
+    let endpoint = machine.parse::<EndpointId>()?;
+    let (agent, sid, root) = match session {
+        Some(id) => {
+            let snap = inner.read_snapshot();
+            let row = snap
+                .session_row(machine, id)
+                .context("Session is no longer available")?;
+            let root = row
+                .cwd
+                .as_deref()
+                .and_then(Path::to_str)
+                .context("Session folder unavailable")?;
+            (row.agent.clone(), SessionId::from(id), root.to_owned())
+        }
+        None => (
+            "draft".into(),
+            SessionId::from(Uuid::new_v4().to_string()),
+            String::new(),
+        ),
+    };
+    let mut name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Invalid attachment name")?
+        .to_owned();
+    let meta = tokio::fs::symlink_metadata(path).await?;
+    anyhow::ensure!(meta.is_file(), "Choose a regular file");
+    let mut file = tokio::fs::File::open(path).await?;
+    let size = file.metadata().await?.len();
+    anyhow::ensure!(
+        size <= 512 * 1024 * 1024,
+        "Attachments must be 512 MB or smaller"
+    );
+    let client = core.machines.client(endpoint).await?;
+    let mut offset = 0u64;
+    loop {
+        let len = usize::try_from((size - offset).min(u64::try_from(AGENT_FILE_CHUNK)?))?;
+        let mut data = vec![0; len];
+        file.read_exact(&mut data)
+            .await
+            .context("Attachment changed during upload")?;
+        let write = WorkWrite {
+            root: root.clone(),
+            path: name,
+            offset,
+            size,
+            data,
+        };
+        let reply = timeout(
+            ORDER_WAIT,
+            sessions::upload_file(&client, agent.clone(), sid.clone(), write),
+        )
+        .await
+        .context("Upload timed out")??;
+        name = match reply {
+            NodeWork::Done(path) => path,
+            NodeWork::Refused(reason) => bail!("{reason}"),
+        };
+        offset += u64::try_from(len)?;
+        if offset == size {
+            return Ok(name);
+        }
+        progress
+            .send(AttachmentUpload::Progress {
+                done: offset,
+                total: size,
+            })
+            .await
+            .context("Upload cancelled")?;
     }
 }
 

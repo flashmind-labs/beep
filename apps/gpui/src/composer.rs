@@ -1444,6 +1444,12 @@ fn expand_pastes(text: &str, pastes: &[(String, String)]) -> String {
     out
 }
 
+struct PendingFile {
+    name: String,
+    percent: u64,
+    _task: gpui_kit::Task<()>,
+}
+
 /// Compact bottom prompt composer entity.
 pub struct Composer {
     controller: ControllerHandle,
@@ -1463,6 +1469,7 @@ pub struct Composer {
     stashes: HashMap<String, Vec<Draft>>,
     pastes: Vec<(String, String)>,
     pending_images: Vec<PendingImage>,
+    uploads: HashMap<u64, PendingFile>,
     next_attachment_id: u64,
     pending_mentions: Vec<String>,
     attachment_notice: Option<String>,
@@ -1587,6 +1594,7 @@ impl Composer {
             stashes: HashMap::new(),
             pastes: Vec::new(),
             pending_images: Vec::new(),
+            uploads: HashMap::new(),
             next_attachment_id: 1,
             pending_mentions: Vec::new(),
             attachment_notice: None,
@@ -1717,7 +1725,12 @@ impl Composer {
     /// Selects a specific mesh machine by `machine_id` for new draft sessions and closes the menu.
     pub fn select_machine(&mut self, machine_id: String, cx: &mut Context<Self>) {
         let machines = self.controller.machines_arc();
+        let before = self.file_target();
         self.picker.select_machine(machine_id, &machines);
+        if !self.uploads.is_empty() && before != self.file_target() {
+            self.uploads.clear();
+            self.attachment_notice = Some("Uploads cancelled after switching machines.".into());
+        }
         cx.notify();
     }
 
@@ -1727,6 +1740,7 @@ impl Composer {
         if !self.picker.set_target(target) {
             return;
         }
+        self.uploads.clear();
         self.clear_search_deferred(cx);
         self.attachment_notice = None;
         self.existing_effort_override = None;
@@ -1758,7 +1772,12 @@ impl Composer {
         if machines.is_empty() {
             return;
         }
+        let before = self.file_target();
         self.picker.cycle_machine(&machines);
+        if !self.uploads.is_empty() && before != self.file_target() {
+            self.uploads.clear();
+            self.attachment_notice = Some("Uploads cancelled after switching machines.".into());
+        }
         cx.notify();
     }
 
@@ -1799,9 +1818,12 @@ impl Composer {
         }
     }
 
-    /// Clears all pending image attachments and dismisses any inline attachment notice.
+    /// Cancels pending file uploads and clears image attachments and notices.
     pub fn clear_attachments(&mut self, cx: &mut Context<Self>) {
-        let had_any = !self.pending_images.is_empty() || self.attachment_notice.is_some();
+        let had_any = !self.uploads.is_empty()
+            || !self.pending_images.is_empty()
+            || self.attachment_notice.is_some();
+        self.uploads.clear();
         self.pending_images.clear();
         self.attachment_notice = None;
         if had_any {
@@ -1810,14 +1832,100 @@ impl Composer {
         }
     }
 
+    fn file_target(&self) -> (String, Option<String>) {
+        match &self.picker.target {
+            ComposerTarget::Existing {
+                machine_id,
+                session_id,
+            } => (machine_id.clone(), Some(session_id.clone())),
+            ComposerTarget::NewDraft { .. } => (self.resolved_machine_id(), None),
+        }
+    }
+
+    fn upload_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let target = self.file_target();
+        let id = self.alloc_attachment_id();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mut rx = self.controller.upload_attachment(
+            target.0.clone(),
+            target.1.clone(),
+            path.to_path_buf(),
+        );
+        let task = cx.spawn(async move |weak, cx| {
+            use beep_app::AttachmentUpload;
+            while let Some(event) = rx.recv().await {
+                let done = !matches!(event, AttachmentUpload::Progress { .. });
+                let _ = weak.update(cx, |this, cx| {
+                    if this.file_target() != target {
+                        this.uploads.remove(&id);
+                        this.attachment_notice =
+                            Some("The upload destination changed. Attach the file again.".into());
+                        cx.notify();
+                        return;
+                    }
+                    match event {
+                        AttachmentUpload::Progress { done, total } => {
+                            if let Some(file) = this.uploads.get_mut(&id) {
+                                file.percent = done
+                                    .saturating_mul(100)
+                                    .checked_div(total)
+                                    .unwrap_or_default();
+                            }
+                        }
+                        AttachmentUpload::Complete(path) => {
+                            if this.uploads.remove(&id).is_some() {
+                                this.enqueue_or_insert_mentions(
+                                    vec![format_path_mention(Path::new(&path), None)],
+                                    cx,
+                                );
+                            }
+                        }
+                        AttachmentUpload::Failed(error) => {
+                            this.uploads.remove(&id);
+                            this.attachment_notice = Some(error);
+                        }
+                    }
+                    cx.notify();
+                });
+                if done {
+                    return;
+                }
+            }
+            let _ = weak.update(cx, |this, cx| {
+                if this.uploads.remove(&id).is_some() {
+                    this.attachment_notice = Some("File upload interrupted.".into());
+                    cx.notify();
+                }
+            });
+        });
+        self.uploads.insert(
+            id,
+            PendingFile {
+                name,
+                percent: 0,
+                _task: task,
+            },
+        );
+        cx.notify();
+    }
+
     /// Attaches dropped or selected external `paths`: supported image files become pending
-    /// thumbnail attachments, and non-image files or folders insert `@path` references into the
-    /// composer prompt. Returns the total count of attached images and inserted path mentions.
+    /// thumbnails. Remote files become mentions after the node confirms the upload.
     pub fn attach_external_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> usize {
         if paths.is_empty() {
             return 0;
         }
 
+        let target = self.file_target().0;
+        let remote = self
+            .controller
+            .machines_arc()
+            .iter()
+            .any(|m| m.id == target && !m.is_local);
         let workdir = self.active_local_workdir();
         let mut attached_count = 0usize;
         let mut new_mentions = Vec::new();
@@ -1848,6 +1956,17 @@ impl Composer {
                     Err(err) => {
                         latest_error = Some(err);
                     }
+                }
+            } else if remote {
+                if is_dir {
+                    latest_error =
+                        Some("Choose individual files to upload to a remote session.".into());
+                } else if self.uploads.len() >= MAX_ATTACHMENTS {
+                    latest_error =
+                        Some("Wait for pending uploads before adding more files.".into());
+                } else {
+                    self.upload_file(path, cx);
+                    attached_count += 1;
                 }
             } else {
                 let mention = format_path_mention(path, workdir.as_deref());
@@ -2326,6 +2445,10 @@ impl Composer {
 
     /// Sends the current prompt text and/or pending images to the active session or a new session.
     pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.uploads.is_empty() {
+            cx.notify();
+            return;
+        }
         self.flush_pending_mentions(window, cx);
         let raw = self.input.read(cx).value().to_string();
         let trimmed = expand_pastes(&raw, &self.pastes).trim().to_owned();
@@ -4200,6 +4323,37 @@ impl Render for Composer {
             container = container.child(self.render_attachment_strip(&palette, muted, cx));
         }
 
+        if !self.uploads.is_empty() {
+            container = container.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(palette.muted)
+                    .child("Uploading files. Send when complete."),
+            );
+        }
+        for (&id, file) in &self.uploads {
+            container = container.child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .items_center()
+                    .text_size(px(12.))
+                    .text_color(palette.fg)
+                    .child(div().min_w_0().flex_1().truncate().child(file.name.clone()))
+                    .child(format!("{}%", file.percent))
+                    .child(
+                        div()
+                            .id(("cancel-upload", id))
+                            .cursor_pointer()
+                            .text_color(palette.accent)
+                            .child("Cancel")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.uploads.remove(&id);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
         if let Some(notice) = self.attachment_notice.clone() {
             let notice_err = palette.err;
             let notice_hover = palette.hover;
