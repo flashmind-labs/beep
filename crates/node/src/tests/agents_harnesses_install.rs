@@ -2,33 +2,6 @@ use super::*;
 use std::sync::Mutex;
 
 #[test]
-fn hermes_uses_its_own_updater_without_an_npm_package() {
-    let cli = Path::new("/srv/tools/hermes");
-    assert_eq!(
-        plan(
-            &Target {
-                agent: "hermes",
-                cli: Some(cli),
-                npm_adapter: None
-            },
-            &npm_none()
-        ),
-        [Step::new(cli.display().to_string(), &["update"])]
-    );
-    assert!(
-        plan(
-            &Target {
-                agent: "hermes",
-                cli: None,
-                npm_adapter: None
-            },
-            &npm_none()
-        )
-        .is_empty()
-    );
-}
-
-#[test]
 fn a_missing_claude_installs_with_npm_then_its_own_installer() {
     let missing = Target {
         agent: "claude",

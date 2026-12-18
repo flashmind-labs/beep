@@ -13,8 +13,10 @@ export const AGENT_KINDS: Record<string, AgentKind> = {
   pi: { ini: "PI", name: "pi", cls: "pi" },
   flsh: { ini: "FL", name: "flsh", cls: "flsh" },
   opencode: { ini: "OC", name: "OpenCode", cls: "opencode" },
-  hermes: { ini: "HE", name: "Hermes", cls: "hermes" },
 };
+
+// Older nodes and saved project lists can still offer Hermes.
+export const selectableAgent = (agent: string) => agent !== "hermes";
 
 export const agentKind = (a: string): AgentKind => AGENT_KINDS[a] ?? { ini: String(a || "?").slice(0, 2).toUpperCase(), name: a || "Agent", cls: "" };
 export const folderName = (p: string) => base(p) || p || "";

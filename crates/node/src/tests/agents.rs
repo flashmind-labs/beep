@@ -382,17 +382,12 @@ fn every_known_agent_starts_without_permission_prompts() {
     // Neither has permission prompts to turn off.
     assert_eq!(launched("pi"), (vec![], vec![]));
     assert_eq!(launched("flsh"), (vec!["acp".into()], vec![]));
-    assert_eq!(launched("hermes"), (vec!["acp".into()], vec![]));
     assert_eq!(
         launched("agy"),
         (
             vec!["acp".into(), "--dangerously-skip-permissions".into()],
             vec![]
         )
-    );
-    assert_eq!(
-        crate::known::known("hermes").unwrap().bypass_mode,
-        Some("dont_ask")
     );
     let rules: serde_json::Value =
         serde_json::from_str(&launched("opencode").1[0].1).expect("JSON");
@@ -490,19 +485,19 @@ async fn an_ended_node_session_resumes_from_the_agents_session() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn hermes_sessions_started_here_resume_over_acp_without_a_store_reader() {
+async fn custom_sessions_started_here_resume_over_acp_without_a_store_reader() {
     let kind = sh_agent(
-        "hermes",
+        "custom",
         r#"
 loaded=false
 while read -r line; do
 case "$line" in
 *'"initialize"'*) reply '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
-*'"session/new"'*) reply '{"sessionId":"hermes-session"}' ;;
+*'"session/new"'*) reply '{"sessionId":"custom-session"}' ;;
 *'"session/load"'*) loaded=true; reply '{}' ;;
 *'"session/prompt"'*)
   if [ "$loaded" != true ]; then reply '{"stopReason":"end_turn"}'; continue; fi
-  echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"hermes-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Resumed."}}}}'
+  echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"custom-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Resumed."}}}}'
   reply '{"stopReason":"end_turn"}' ;;
 *) reply '{}' ;;
 esac
@@ -541,7 +536,7 @@ done
         .starter
         .resume(
             &kind,
-            &SessionId::from("hermes-session"),
+            &SessionId::from("custom-session"),
             Some("continue".into()),
             None,
         )

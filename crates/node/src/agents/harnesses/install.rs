@@ -77,7 +77,7 @@ pub(super) struct Npm {
 /// The arguments that make `agent`'s CLI at `cli` update itself, when it can.
 fn own_updater(agent: &str, cli: &Path) -> Option<&'static [&'static str]> {
     match agent {
-        "claude" | "hermes" => Some(&["update"]),
+        "claude" => Some(&["update"]),
         // Only Codex's standalone install, under `~/.codex/packages`, updates
         // itself; npm and Homebrew update theirs.
         "codex" if standalone_codex(cli) => Some(&["update"]),

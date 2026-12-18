@@ -438,12 +438,6 @@ test("mode pill hides only in each harness's own full-access mode", async t => {
   drawModes();
   assert.equal(bar.querySelector("#agmodeb")?.textContent, "Plan");
 
-  page.session.agent = "hermes";
-  AG.open = { machine_id: "m1", agent: "hermes", session: "steer-render" };
-  setModes({ current: "dont_ask", modes: [{ id: "dont_ask", name: "Full access" }, { id: "accept_edits", name: "Accept edits" }], plan: null });
-  drawModes();
-  assert.equal(bar.querySelector("#agmodeb"), null);
-
   page.session.agent = "claude";
   AG.open = { machine_id: "m1", agent: "claude", session: "steer-render" };
   setModes({ current: "bypassPermissions", modes: [{ id: "bypassPermissions", name: "Full access" }, { id: "default", name: "Default" }], plan: null });

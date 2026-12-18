@@ -50,28 +50,11 @@ fn copies_alike_list_once_and_beeps_own_are_left_out() {
 }
 
 #[test]
-fn hermes_skills_sync_both_ways_without_replacing_local_edits() {
-    let source = tempfile::tempdir().unwrap();
-    skill(source.path(), ".hermes/skills", "notes", "A\n");
-    let listed = scan(source.path(), &mut Hashes::default()).listed;
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].folders, ["~/.hermes/skills"]);
-    let files = files_of(source.path(), "notes", &listed[0].hash);
-    let target = tempfile::tempdir().unwrap();
-    fs::create_dir_all(target.path().join(".hermes")).unwrap();
-    assert!(install(target.path(), "notes", &files).unwrap());
-    assert!(
-        target
-            .path()
-            .join(".hermes/skills/notes/SKILL.md")
-            .is_file()
-    );
-    skill(target.path(), ".hermes/skills", "notes", "Local edits\n");
-    assert!(!install(target.path(), "notes", &files).unwrap());
-    assert_eq!(
-        fs::read_to_string(target.path().join(".hermes/skills/notes/SKILL.md")).unwrap(),
-        "Local edits\n"
-    );
+fn hermes_skills_are_ignored() {
+    let home = tempfile::tempdir().unwrap();
+    skill(home.path(), ".hermes/skills", "notes", "Local edits\n");
+    assert!(scan(home.path(), &mut Hashes::default()).listed.is_empty());
+    assert!(!targets(home.path()).contains(&home.path().join(".hermes/skills")));
 }
 
 #[test]

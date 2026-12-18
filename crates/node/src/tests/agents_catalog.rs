@@ -152,50 +152,50 @@ async fn refreshing_harnesses_detects_a_harness_installed_while_running() {
     *crate::lock(&catalog.detector) = Some(detector);
 
     let before = catalog.harnesses_with(false, &find_in_bin).await;
-    let hermes_before = before
+    let opencode_before = before
         .harnesses
         .iter()
-        .find(|info| info.agent == "hermes")
-        .expect("hermes in report");
-    assert!(!hermes_before.installed);
-    assert!(!hermes_before.runnable);
-    assert!(catalog.named("hermes").is_none());
-    assert!(!catalog.offers().iter().any(|offer| offer == "hermes/1"));
+        .find(|info| info.agent == "opencode")
+        .expect("opencode in report");
+    assert!(!opencode_before.installed);
+    assert!(!opencode_before.runnable);
+    assert!(catalog.named("opencode").is_none());
+    assert!(!catalog.offers().iter().any(|offer| offer == "opencode/1"));
 
     let mut changed = catalog.kinds_changed();
     watched::read_and_update(&mut changed, |_| ());
 
-    // Install hermes while the node is running.
-    let cli = bin_dir.path().join("hermes");
-    std::fs::write(&cli, "#!/bin/sh\necho 'hermes 1.2.3'\n").expect("write hermes");
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod hermes");
+    // Install OpenCode while the node is running.
+    let cli = bin_dir.path().join("opencode");
+    std::fs::write(&cli, "#!/bin/sh\necho 'opencode 1.2.3'\n").expect("write opencode");
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod opencode");
 
     // Non-refresh read uses the cached report and does not re-detect.
     let cached = catalog.harnesses_with(false, &find_in_bin).await;
-    let hermes_cached = cached
+    let opencode_cached = cached
         .harnesses
         .iter()
-        .find(|info| info.agent == "hermes")
-        .expect("hermes in cached report");
-    assert!(!hermes_cached.runnable);
+        .find(|info| info.agent == "opencode")
+        .expect("opencode in cached report");
+    assert!(!opencode_cached.runnable);
     assert!(!changed.has_changed().unwrap());
-    assert!(catalog.named("hermes").is_none());
+    assert!(catalog.named("opencode").is_none());
 
     // Refresh re-runs detection, updates the offered list, and reports it runnable.
     let after = catalog.harnesses_with(true, &find_in_bin).await;
-    let hermes_after = after
+    let opencode_after = after
         .harnesses
         .iter()
-        .find(|info| info.agent == "hermes")
-        .expect("hermes in refreshed report");
-    assert!(hermes_after.installed);
-    assert!(hermes_after.runnable);
-    assert_eq!(hermes_after.version.as_deref(), Some("1.2.3"));
-    assert!(hermes_after.program.is_some());
+        .find(|info| info.agent == "opencode")
+        .expect("opencode in refreshed report");
+    assert!(opencode_after.installed);
+    assert!(opencode_after.runnable);
+    assert_eq!(opencode_after.version.as_deref(), Some("1.2.3"));
+    assert!(opencode_after.program.is_some());
     assert!(changed.has_changed().unwrap());
-    assert!(catalog.named("hermes").is_some());
+    assert!(catalog.named("opencode").is_some());
     assert!(catalog.named("custom").is_some());
-    assert!(catalog.offers().iter().any(|offer| offer == "hermes/1"));
+    assert!(catalog.offers().iter().any(|offer| offer == "opencode/1"));
 }
 
 #[tokio::test]

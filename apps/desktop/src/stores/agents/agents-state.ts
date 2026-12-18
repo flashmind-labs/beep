@@ -5,6 +5,7 @@ import type { ProviderCredits } from "../../ui/credits.ts";
 // answer it: `agentnew` is the start form, `agent` one session, `agents`
 // every session. They run in the bar and in the window's pane alike. This
 // file holds their shared types and state, and the Every session list.
+import { selectableAgent } from "./agent-kind.ts";
 import { preloadModels } from "./model-store.ts";
 import type { CheckoutPick } from "./agentpick.ts";
 import type { Attached, OutboxRow } from "./agentqueue.ts";
@@ -362,8 +363,8 @@ export function onAgentHosts(redraw: () => void) {
 }
 
 function takeHosts(list: AgentHost[]) {
-  AG.hosts = list;
-  preloadModels(list);
+  AG.hosts = list.map(host => ({ ...host, agents: host.agents.filter(selectableAgent) }));
+  preloadModels(AG.hosts);
   for (const redraw of hostListeners) redraw();
 }
 

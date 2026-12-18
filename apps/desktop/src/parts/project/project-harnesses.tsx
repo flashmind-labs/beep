@@ -6,6 +6,7 @@ import { invoke } from "../../ui/tauri.ts";
 import { reason } from "../../ui/format.ts";
 import { Button, ChipToggle, SheetHead } from "../../ui/kit.tsx";
 import { HARNESS_SLUGS, harnessName } from "../../stores/settings/providers-state.ts";
+import { selectableAgent } from "../../stores/agents/agent-kind.ts";
 import type { Allowed as AllowedList } from "../../stores/agents/agentpick.ts";
 
 /// The harnesses a project allows: any, or the ones picked.
@@ -44,7 +45,7 @@ export function openProjectHarnesses(project: string) {
 
   flushSync(() => render(<>{head}<div className="dmuted">Loading…</div></>));
   invoke<string[] | null>("project_harnesses", { project }).then(
-    saved => flushSync(() => render(<ProjectHarnessesView head={head} saved={saved ? { kind: "only", agents: saved } : { kind: "any" }} save={save} cancel={() => { if (!busy) close(); }} />)),
+    saved => flushSync(() => render(<ProjectHarnessesView head={head} saved={saved ? { kind: "only", agents: saved.filter(selectableAgent) } : { kind: "any" }} save={save} cancel={() => { if (!busy) close(); }} />)),
     error => flushSync(() => render(<>{head}<div className="am-msg bad" role="status">{reason(error)}</div><div className="am-line ip-acts"><Button look="quiet" onClick={close}>Close</Button></div></>)),
   );
 }

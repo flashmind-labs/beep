@@ -49,7 +49,6 @@ const FULL_MODES: Record<string, string> = {
   claude: "bypassPermissions",
   codex: "agent-full-access",
   agy: "default",
-  hermes: "dont_ask",
 };
 
 export function drawModes() {

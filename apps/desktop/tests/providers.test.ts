@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compactOf, compactProblem, draftChanged, draftOf, envProblem, hasUpdate, joinArgs, settingsInput, splitArgs, toggledInput, updatable, versionLine, type HarnessView, type HarnessesView } from "../src/stores/settings/providers-state.ts";
+import { compactOf, compactProblem, draftChanged, draftOf, envProblem, hasUpdate, joinArgs, listRows, settingsInput, splitArgs, toggledInput, updatable, versionLine, type HarnessView, type HarnessesView } from "../src/stores/settings/providers-state.ts";
 import { isNewer } from "../src/ui/format.ts";
 
 const settings = { enabled: true, program: "", home: "", args: [], env: [] };
@@ -31,6 +31,12 @@ test("versions compare by number and show what is out", () => {
   assert.ok(!hasUpdate(harness("flsh", { latest: null })));
   assert.deepEqual(updatable(view), ["claude"]);
   assert.deepEqual(updatable({ ...view, harnesses: [harness("claude", { latest: "9.0.0", install: null })] }), []);
+});
+
+test("older nodes cannot add Hermes to settings or Update all", () => {
+  const legacy = { ...view, harnesses: [...view.harnesses, harness("hermes", { latest: "2.0.0" })] };
+  assert.deepEqual(listRows(legacy), listRows(view));
+  assert.deepEqual(updatable(legacy), updatable(view));
 });
 
 test("launch arguments split and join like a shell line", () => {

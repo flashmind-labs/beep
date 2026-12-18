@@ -208,21 +208,6 @@ pub(crate) const KNOWN: &[Known] = &[
         compact: Route::OwnTrigger,
         async_tasks: false,
     },
-    // Hermes speaks ACP itself and keeps its provider setup and memory.
-    Known {
-        name: "hermes",
-        title: "Hermes",
-        cli: "hermes",
-        adapter: Adapter::Flags(&["acp"]),
-        env: &[],
-        thinking_env: &[],
-        bypass_mode: Some("dont_ask"),
-        full_mode: Some("dont_ask"),
-        read_only_mode: None,
-        model_flag: false,
-        compact: Route::OwnTrigger,
-        async_tasks: false,
-    },
     // Merged over its config as the last rule, which wins over the defaults
     // that ask (`doom_loop`, `external_directory`, reading `.env` files).
     Known {

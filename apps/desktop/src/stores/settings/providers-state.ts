@@ -92,10 +92,10 @@ interface SettingsInput {
   env: { name: string; value: string | null }[];
 }
 
-import { agentKind } from "../agents/agent-kind.ts";
+import { agentKind, selectableAgent } from "../agents/agent-kind.ts";
 
 /// The harnesses Beep knows, by slug.
-export const HARNESS_SLUGS: readonly string[] = ["claude", "codex", "pi", "agy", "flsh", "opencode", "hermes"];
+export const HARNESS_SLUGS: readonly string[] = ["claude", "codex", "pi", "agy", "flsh", "opencode"];
 
 /// What each harness is called on screen.
 export function harnessName(agent: string) { return agentKind(agent).name; }
@@ -132,6 +132,7 @@ export function summaryLine(h: HarnessView): { text: string; bad: boolean } {
 /// has it.
 export function listRows(view: HarnessesView): HarnessRow[] {
   return view.harnesses
+    .filter(h => selectableAgent(h.agent))
     .filter(h => h.agent !== "opencode" || h.installed || h.runnable)
     .map(h => {
       const status = statusLine(h);
@@ -168,7 +169,7 @@ export function checkedLabel(checkedAt: number | null | undefined, now: number) 
 
 /// The harnesses Update all updates: installed, behind, and with a command.
 export function updatable(view: HarnessesView | null | undefined) {
-  return (view?.harnesses ?? []).filter(h => hasUpdate(h) && !!h.install).map(h => h.agent);
+  return (view?.harnesses ?? []).filter(h => selectableAgent(h.agent) && hasUpdate(h) && !!h.install).map(h => h.agent);
 }
 
 /// Splits launch arguments as a shell would for plain words and quotes:

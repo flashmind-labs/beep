@@ -45,7 +45,7 @@ function byOrder(order: readonly string[]) {
 }
 
 /// The harnesses in the order a form prefers them.
-export const AGENT_ORDER = ["claude", "codex", "agy", "opencode", "pi", "flsh", "hermes"];
+export const AGENT_ORDER = ["claude", "codex", "agy", "opencode", "pi", "flsh"];
 export const byPreference = byOrder(AGENT_ORDER);
 
 /// The harness the form starts on: the one picked when the machine has

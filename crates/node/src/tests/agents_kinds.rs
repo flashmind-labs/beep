@@ -19,7 +19,7 @@ fn own() -> adapters::Installed {
 
 #[test]
 fn a_native_cli_with_no_adapter_and_no_npx_lacks_its_adapter_or_runs_direct() {
-    let natives = has(&["claude", "codex", "pi", "agy", "hermes"]);
+    let natives = has(&["claude", "codex", "pi", "agy"]);
 
     assert_eq!(
         launch(known("pi"), &natives, None),
@@ -45,11 +45,6 @@ fn a_native_cli_with_no_adapter_and_no_npx_lacks_its_adapter_or_runs_direct() {
         launch(known("agy"), &natives, None),
         Some(Launch::Ready(_))
     ));
-    assert!(matches!(
-        launch(known("hermes"), &natives, None),
-        Some(Launch::Ready(_))
-    ));
-    assert_eq!(launch(known("hermes"), &has(&["npx"]), None), None);
     // No CLI, nothing to install.
     assert_eq!(launch(known("opencode"), &natives, None), None);
     assert_eq!(launch(known("claude"), &has(&["npx"]), None), None);

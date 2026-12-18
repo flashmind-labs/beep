@@ -23,3 +23,9 @@ test("a failed first read of the hosts is not kept and the next call reads again
   assert.equal(reads(), 2);
   assert.deepEqual(AG.hosts, [host]);
 });
+
+test("older hosts still offer their other agents when they advertise Hermes", async () => {
+  AG.hosts = null;
+  answers.agent_hosts = [{ ...host, agents: ["custom", "hermes", "codex"] }];
+  assert.deepEqual(await ensureAgentHosts(), [{ ...host, agents: ["custom", "codex"] }]);
+});

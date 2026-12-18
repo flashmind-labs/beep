@@ -17,14 +17,13 @@ use std::{
 /// The skills folders the agents Beep runs read, under the home folder:
 /// Claude Code's, the shared `~/.agents/skills` (Codex, pi, Antigravity and
 /// OpenCode read it), and each agent's own.
-const READ: [&str; 7] = [
+const READ: [&str; 6] = [
     ".claude/skills",
     ".agents/skills",
     ".codex/skills",
     ".pi/agent/skills",
     ".gemini/skills",
     ".config/opencode/skills",
-    ".hermes/skills",
 ];
 /// The agents' folders that make `~/.agents/skills` worth writing to.
 const AGENTS_READERS: [&str; 5] = [".agents", ".codex", ".pi", ".gemini", ".config/opencode"];
@@ -382,9 +381,6 @@ pub(crate) fn targets(home: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if home.join(".claude").is_dir() {
         out.push(home.join(".claude/skills"));
-    }
-    if home.join(".hermes").is_dir() {
-        out.push(home.join(".hermes/skills"));
     }
     if AGENTS_READERS.iter().any(|rel| home.join(rel).is_dir()) {
         out.push(home.join(".agents/skills"));

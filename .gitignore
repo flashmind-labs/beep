@@ -50,7 +50,6 @@ admin.sock
 *.bmp
 *.tiff
 !apps/desktop/src-tauri/icons/**
-!apps/desktop/dist/hermes.png
 !plugins/examples/composer-cat/art/**
 !/imgs/first-run-macos.png
 !/imgs/agent-work-macos.png
