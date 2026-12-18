@@ -198,11 +198,75 @@ impl DiffSummary {
 /// Flattened row inside [`DiffPane`]'s virtualized list, each with an exact pixel height.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffRow {
-    FileHeader { file_idx: usize },
-    HunkHeader { file_idx: usize, line_idx: usize },
-    CodeLine { file_idx: usize, line_idx: usize },
-    FoldedNotice { file_idx: usize, line_count: usize },
+    FileHeader {
+        file_idx: usize,
+    },
+    HunkHeader {
+        file_idx: usize,
+        line_idx: usize,
+    },
+    CodeLine {
+        file_idx: usize,
+        line_idx: usize,
+    },
+    Replacement {
+        file_idx: usize,
+        old: usize,
+        new: usize,
+    },
+    FoldedNotice {
+        file_idx: usize,
+        line_count: usize,
+    },
     FileSpacer,
+}
+
+fn pair_replacements(rows: &[DiffRow], diff: &WorktreeDiff) -> Vec<DiffRow> {
+    let mut output = Vec::with_capacity(rows.len());
+    let mut cursor = 0;
+    while cursor < rows.len() {
+        let DiffRow::CodeLine { file_idx, .. } = rows[cursor] else {
+            output.push(rows[cursor]);
+            cursor += 1;
+            continue;
+        };
+        let line_at = |index: usize, kind: DiffLineKind| {
+            let DiffRow::CodeLine {
+                file_idx: file,
+                line_idx,
+            } = *rows.get(index)?
+            else {
+                return None;
+            };
+            (file == file_idx && diff.files[file].lines[line_idx].kind == kind).then_some(line_idx)
+        };
+        let start = cursor;
+        while line_at(cursor, DiffLineKind::Removed).is_some() {
+            cursor += 1;
+        }
+        if cursor == start {
+            output.push(rows[cursor]);
+            cursor += 1;
+            continue;
+        }
+        let middle = cursor;
+        while line_at(cursor, DiffLineKind::Added).is_some() {
+            cursor += 1;
+        }
+        for index in 0..(middle - start).max(cursor - middle) {
+            match (
+                line_at(start + index, DiffLineKind::Removed),
+                line_at(middle + index, DiffLineKind::Added),
+            ) {
+                (Some(old), Some(new)) => output.push(DiffRow::Replacement { file_idx, old, new }),
+                (Some(line_idx), None) | (None, Some(line_idx)) => {
+                    output.push(DiffRow::CodeLine { file_idx, line_idx })
+                }
+                _ => {}
+            }
+        }
+    }
+    output
 }
 
 impl DiffRow {
@@ -211,7 +275,7 @@ impl DiffRow {
         match self {
             Self::FileHeader { .. } => FILE_HEADER_HEIGHT_PX,
             Self::HunkHeader { .. } => HUNK_ROW_HEIGHT_PX,
-            Self::CodeLine { .. } => DIFF_ROW_HEIGHT_PX,
+            Self::CodeLine { .. } | Self::Replacement { .. } => DIFF_ROW_HEIGHT_PX,
             Self::FoldedNotice { .. } => FOLDED_NOTICE_HEIGHT_PX,
             Self::FileSpacer => FILE_SPACER_HEIGHT_PX,
         }
@@ -837,6 +901,9 @@ impl DiffPane {
     fn rebuild_rows(&mut self) {
         if let Some(worktree) = self.diff.as_deref() {
             let (mut rows, mut sizes) = flatten_diff_rows(worktree, &self.folded_files);
+            if self.split {
+                rows = pair_replacements(&rows, worktree);
+            }
             self.matches.clear();
             self.current_match = 0;
             if !self.query.is_empty() {
@@ -848,6 +915,15 @@ impl DiffPane {
                 let mut visible = paths.clone();
                 let mut keep = vec![false; rows.len()];
                 for (idx, row) in rows.iter().enumerate() {
+                    if let DiffRow::Replacement { file_idx, old, new } = *row {
+                        keep[idx] = [old, new].iter().any(|&index| {
+                            worktree.files[file_idx].lines[index]
+                                .text
+                                .to_lowercase()
+                                .contains(&self.query)
+                        });
+                        visible[file_idx] |= keep[idx];
+                    }
                     if let DiffRow::CodeLine { file_idx, line_idx }
                     | DiffRow::HunkHeader { file_idx, line_idx } = *row
                     {
@@ -864,6 +940,7 @@ impl DiffPane {
                         DiffRow::FileHeader { file_idx } => (visible[file_idx], paths[file_idx]),
                         DiffRow::FoldedNotice { file_idx, .. } => (paths[file_idx], false),
                         DiffRow::CodeLine { file_idx, .. }
+                        | DiffRow::Replacement { file_idx, .. }
                         | DiffRow::HunkHeader { file_idx, .. } => {
                             (paths[file_idx] || keep[idx], keep[idx])
                         }
@@ -877,6 +954,8 @@ impl DiffPane {
                     }
                 }
                 rows = retained;
+            }
+            if self.split || !self.query.is_empty() {
                 sizes = Rc::new(
                     rows.iter()
                         .map(|row| size(px(0.), px(row.height_px())))
@@ -908,6 +987,47 @@ impl DiffPane {
             Some(span.file_idx)
         } else {
             None
+        }
+    }
+
+    fn with_comment(
+        &self,
+        file: &DiffFile,
+        file_idx: usize,
+        line_idx: usize,
+        rendered: AnyElement,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(target) = &self.review_target
+            && let Some(location) = review_location(&file.path, &file.lines[line_idx])
+        {
+            let pending = self
+                .reviews
+                .get(target)
+                .is_some_and(|r| r.comments.contains_key(&location));
+            div()
+                .flex()
+                .h(px(DIFF_ROW_HEIGHT_PX))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("review-{file_idx}-{line_idx}")))
+                        .w(px(18.))
+                        .cursor_pointer()
+                        .text_color(if pending {
+                            palette.accent
+                        } else {
+                            palette.muted
+                        })
+                        .child(if pending { "*" } else { "+" })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.edit_comment(location.clone(), window, cx)
+                        })),
+                )
+                .child(div().flex_1().min_w_0().child(rendered))
+                .into_any_element()
+        } else {
+            rendered
         }
     }
 
@@ -994,36 +1114,25 @@ impl DiffPane {
                     } else {
                         render_diff_line(line, gutter_px, palette)
                     };
-                    if let Some(target) = &self.review_target
-                        && let Some(location) = review_location(&file.path, line)
-                    {
-                        let pending = self
-                            .reviews
-                            .get(target)
-                            .is_some_and(|r| r.comments.contains_key(&location));
-                        div()
-                            .flex()
-                            .h(px(DIFF_ROW_HEIGHT_PX))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("review-{file_idx}-{line_idx}")))
-                                    .w(px(18.))
-                                    .cursor_pointer()
-                                    .text_color(if pending {
-                                        palette.accent
-                                    } else {
-                                        palette.muted
-                                    })
-                                    .child(if pending { "*" } else { "+" })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.edit_comment(location.clone(), window, cx)
-                                    })),
-                            )
-                            .child(div().flex_1().min_w_0().child(rendered))
-                            .into_any_element()
-                    } else {
-                        rendered
+                    self.with_comment(file, file_idx, line_idx, rendered, palette, cx)
+                }
+                DiffRow::Replacement { file_idx, old, new } => {
+                    let file = &worktree.files[file_idx];
+                    let gutter = self.file_metas[file_idx].gutter_cell_px;
+                    let mut pair = div().flex().w_full().h(px(DIFF_ROW_HEIGHT_PX));
+                    for idx in [old, new] {
+                        let line = render_diff_line(&file.lines[idx], gutter, palette);
+                        pair = pair.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .border_r_1()
+                                .border_color(palette.border)
+                                .child(self.with_comment(file, file_idx, idx, line, palette, cx)),
+                        );
                     }
+                    pair.into_any_element()
                 }
                 DiffRow::FoldedNotice {
                     file_idx,
@@ -1380,6 +1489,7 @@ impl Render for DiffPane {
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.split = !this.split;
+                                this.rebuild_rows();
                                 cx.notify();
                             })),
                     ),
@@ -2567,6 +2677,7 @@ fn compute_file_vertical_spans(rows: &[DiffRow]) -> Vec<FileVerticalSpan> {
             }
             DiffRow::HunkHeader { file_idx, .. }
             | DiffRow::CodeLine { file_idx, .. }
+            | DiffRow::Replacement { file_idx, .. }
             | DiffRow::FoldedNotice { file_idx, .. } => {
                 if let Some(last) = spans.last_mut()
                     && last.file_idx == file_idx
@@ -3214,6 +3325,42 @@ diff --git a/src/lib.rs b/src/lib.rs
             pane.item_sizes[first_omitted_spacer + 2].height,
             px(FOLDED_NOTICE_HEIGHT_PX)
         );
+    }
+
+    #[test]
+    fn split_view_aligns_replacements_without_losing_context_or_extra_lines() {
+        use super::{DiffPane, DiffRow};
+        let mut pane = DiffPane::new_idle();
+        pane.diff = Some(std::sync::Arc::new(parse_unified_diff(
+            "diff --git a/test b/test\n--- a/test\n+++ b/test\n@@ -1,4 +1,4 @@\n-old\n-removed\n+new\n context\n-before\n+after\n+extra\n",
+            None,
+        )));
+        pane.split = true;
+        pane.rebuild_rows();
+        assert_eq!(
+            pane.rows
+                .iter()
+                .filter(|row| matches!(row, DiffRow::Replacement { .. }))
+                .count(),
+            2
+        );
+        assert_eq!(
+            pane.rows
+                .iter()
+                .filter(|row| matches!(row, DiffRow::CodeLine { .. }))
+                .count(),
+            3
+        );
+        assert_eq!(pane.rows.len(), pane.item_sizes.len());
+        for needle in ["old", "new", "after"] {
+            pane.query = needle.to_owned();
+            pane.rebuild_rows();
+            assert!(matches!(
+                pane.rows.as_slice(),
+                [DiffRow::FileHeader { .. }, DiffRow::Replacement { .. }]
+            ));
+            assert_eq!(pane.matches, [1]);
+        }
     }
 
     #[test]
