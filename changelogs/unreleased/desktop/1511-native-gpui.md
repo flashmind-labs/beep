@@ -3,3 +3,4 @@
 - Desktop (macOS, Windows, and Linux): rebuilt the desktop app as a native GPUI application with GPU-rendered views, native Ghostty VT and Alacritty terminal emulation, and on-demand HTML previews for lower memory use and faster startup (#1511).
 - Desktop users can create and clone projects on connected machines, attach remote terminals, comment on diffs, stream devices and dictate text.
 - Desktop users can search Git history and view patches, open conversations side by side, move sessions to another host and track file upload progress.
+- Desktop users can review redacted diagnostic reports before sending them. Panels fade in when motion is enabled.

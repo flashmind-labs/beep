@@ -270,7 +270,7 @@ pub type SettingsToggleCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 pub type SettingsThemeCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 /// Callback invoked when the user opens a local folder or file path.
-pub type EditInstructions = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type SettingsAction = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type SettingsOpenPathCallback = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
 
 /// Interactive callbacks emitted by [`render_settings_view`].
@@ -284,7 +284,8 @@ pub struct SettingsHandlers {
     pub on_toggle_skills_sync: Option<SettingsToggleCallback>,
     pub on_toggle_push_to_talk: Option<SettingsToggleCallback>,
     pub on_open_data_folder: Option<SettingsOpenPathCallback>,
-    pub on_edit_instructions: Option<EditInstructions>,
+    pub on_report: Option<SettingsAction>,
+    pub on_edit_instructions: Option<SettingsAction>,
 }
 
 impl SettingsHandlers {
@@ -300,6 +301,7 @@ impl SettingsHandlers {
             on_toggle_skills_sync: None,
             on_toggle_push_to_talk: None,
             on_open_data_folder: None,
+            on_report: None,
             on_edit_instructions: None,
         }
     }
@@ -845,6 +847,21 @@ fn render_general_section(
         Rc::clone(&handlers.on_set_dark_theme),
     )];
 
+    let mut report = div()
+        .id("report-problem")
+        .text_color(palette.accent)
+        .child("Review diagnostics");
+    if let Some(open) = handlers.on_report.clone() {
+        report = report
+            .cursor_pointer()
+            .on_click(move |_, window, cx| open(window, cx));
+    }
+    let report_rows = [render_row_shell(
+        "Report a problem",
+        "Inspect diagnostic files before sending them to Beep.",
+        report.into_any_element(),
+        palette,
+    )];
     let startup_rows = [
         render_switch_row(
             "settings-launch-at-login",
@@ -885,6 +902,11 @@ fn render_general_section(
         .child(render_st_group(
             "Appearance",
             setting_rows(appearance_rows, palette),
+            palette,
+        ))
+        .child(render_st_group(
+            "Support",
+            setting_rows(report_rows, palette),
             palette,
         ))
         .child(render_st_group(

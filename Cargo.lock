@@ -1122,6 +1122,7 @@ dependencies = [
  "beep-node",
  "beep-projects",
  "beep-proto",
+ "beep-report",
  "bytes",
  "chrono",
  "cpal",

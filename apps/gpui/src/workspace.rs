@@ -560,6 +560,25 @@ struct DockConversation {
     _subscription: gpui_kit::Subscription,
 }
 
+fn panel_entry(
+    panel: impl IntoElement + gpui_kit::Styled + 'static,
+    id: &'static str,
+    cx: &gpui_kit::App,
+) -> AnyElement {
+    use gpui_kit::{Animation, AnimationExt as _};
+    if crate::status::still_animations_enabled() || cx.reduce_motion() {
+        return panel.into_any_element();
+    }
+    panel
+        .with_animation(
+            id,
+            Animation::new(std::time::Duration::from_millis(140))
+                .with_easing(gpui_kit::base::animation::cubic_bezier(0.23, 1., 0.32, 1.)),
+            |panel, t| panel.opacity(t),
+        )
+        .into_any_element()
+}
+
 enum WorkspaceDialog {
     Question {
         machine: String,
@@ -567,6 +586,7 @@ enum WorkspaceDialog {
         question: PendingQuestion,
         input: Entity<InputState>,
     },
+    Report(Entity<crate::report_view::ReportView>),
     History(Entity<crate::git_history::HistoryView>),
     Move {
         row: Box<SessionRow>,
@@ -6754,6 +6774,22 @@ impl Render for BeepWorkspace {
                             }
                         }
                     })),
+                    on_report: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |window, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                let view = cx.new(|cx| {
+                                    crate::report_view::ReportView::new(
+                                        this.controller.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                });
+                                this.workspace_dialog = Some(WorkspaceDialog::Report(view));
+                                cx.notify();
+                            });
+                        }
+                    })),
                     on_edit_instructions: Some(Rc::new({
                         let workspace = workspace.clone();
                         move |window, cx| {
@@ -7758,6 +7794,7 @@ impl BeepWorkspace {
                     self.answer_home_question(&id, text, window, cx);
                 }
             }
+            Some(WorkspaceDialog::Report(_)) => {}
             Some(WorkspaceDialog::History(view)) => view.update(cx, |view, cx| view.search(cx)),
             Some(WorkspaceDialog::Move { .. }) => self.run_move(SessionMoveAction::Status, cx),
             Some(WorkspaceDialog::AddProject {
@@ -8557,6 +8594,29 @@ impl BeepWorkspace {
                         })),
                 )
             }
+            WorkspaceDialog::Report(view) => div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .p(px(14.))
+                .text_color(palette.fg)
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .child("Report a problem")
+                        .child(
+                            div()
+                                .id("close-report")
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .child("Close")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.dismiss_workspace_dialog(window, cx)
+                                })),
+                        ),
+                )
+                .child(view.clone()),
             WorkspaceDialog::History(view) => div()
                 .flex()
                 .flex_col()
@@ -9210,11 +9270,16 @@ impl BeepWorkspace {
         let card = div()
             .id("file-dialog-card")
             .debug_selector(|| "file-dialog-card".into())
-            .w(px(if matches!(dialog_state, WorkspaceDialog::History(_)) {
-                780.
-            } else {
-                FILE_DIALOG_WIDTH_PX
-            }))
+            .w(px(
+                if matches!(
+                    dialog_state,
+                    WorkspaceDialog::History(_) | WorkspaceDialog::Report(_)
+                ) {
+                    780.
+                } else {
+                    FILE_DIALOG_WIDTH_PX
+                },
+            ))
             .max_w(gpui_kit::relative(0.94))
             .rounded(px(RADIUS_MD))
             .border_1()
@@ -9246,7 +9311,7 @@ impl BeepWorkspace {
                     this.dismiss_workspace_dialog(window, cx);
                 }),
             )
-            .child(card)
+            .child(panel_entry(card, "dialog-entry", cx))
             .into_any_element()
     }
 
@@ -9795,7 +9860,7 @@ impl BeepWorkspace {
             }
         }
 
-        Some(dock.into_any_element())
+        Some(panel_entry(dock, "dock-entry", cx))
     }
 
     fn render_dock_mode_body(

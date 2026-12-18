@@ -127,6 +127,12 @@ pub struct SessionMoveStatus {
     pub destination: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadDestination {
+    Temporary,
+    SessionFolder,
+}
+
 pub enum AttachmentUpload {
     Progress { done: u64, total: u64 },
     Complete(String),
@@ -794,6 +800,8 @@ impl SnapshotGuard<'_> {
 
 /// Live mesh/node handles held once background boot completes.
 struct LiveCore {
+    #[cfg(feature = "desktop")]
+    endpoint: iroh::Endpoint,
     me: EndpointId,
     machine_name: String,
     machines: Arc<Machines>,
@@ -3203,6 +3211,38 @@ impl AppController {
         self.inner.cancel_prewarm();
     }
 
+    #[cfg(feature = "desktop")]
+    pub fn collect_report(
+        &self,
+        period: beep_report::Period,
+        version: String,
+    ) -> oneshot::Receiver<Result<beep_report::Draft>> {
+        let (tx, rx) = oneshot::channel();
+        let inner = self.inner.clone();
+        let task = self.inner.runtime.spawn(async move {
+            let result = collect_report(&inner, period, version).await;
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(task.abort_handle());
+        rx
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn submit_report(
+        &self,
+        draft: beep_report::Draft,
+        text: String,
+    ) -> oneshot::Receiver<Result<String>> {
+        let (tx, rx) = oneshot::channel();
+        let inner = self.inner.clone();
+        let task = self.inner.runtime.spawn(async move {
+            let result = submit_report(&inner, draft, text).await;
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(task.abort_handle());
+        rx
+    }
+
     pub fn history_machines(&self, project: &str) -> Vec<MachineSummary> {
         let snap = self.inner.read_snapshot();
         let mut machines: Vec<_> = snap
@@ -3242,13 +3282,14 @@ impl AppController {
         machine: String,
         session: Option<String>,
         path: PathBuf,
+        destination: UploadDestination,
     ) -> tokio::sync::mpsc::Receiver<AttachmentUpload> {
         let inner = self.inner.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(2);
         let task = self.inner.runtime.spawn(async move {
             let result = tokio::select! {
                 ()=tx.closed()=>return,
-                result=upload_attachment(&inner,&machine,session.as_deref(),&path,&tx)=>result,
+                result=upload_attachment(&inner,&machine,session.as_deref(),&path,destination,&tx)=>result,
             };
             let event = match result {
                 Ok(path) => AttachmentUpload::Complete(path),
@@ -4586,6 +4627,8 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
 
     let desk = Desk::open(Arc::clone(&machines)).await?;
     let core = Arc::new(LiveCore {
+        #[cfg(feature = "desktop")]
+        endpoint: endpoint.clone(),
         me,
         machine_name,
         machines,
@@ -8471,6 +8514,73 @@ async fn load_session_image_full_live(
     }
 }
 
+#[cfg(feature = "desktop")]
+async fn collect_report(
+    inner: &Inner,
+    period: beep_report::Period,
+    version: String,
+) -> Result<beep_report::Draft> {
+    use futures::{StreamExt as _, stream};
+    let core = inner
+        .live_core()
+        .context("Reports require a connected desktop")?;
+    let since = period.since_now();
+    let targets = stream::iter(core.mesh.code_hosts())
+        .map(|status| {
+            let core = &core;
+            async move {
+                let device = status.device;
+                let client =
+                    match timeout(MACHINE_READ_LIMIT, core.machines.client(device.id)).await {
+                        Ok(result) => result.map_err(|error| error.to_string()),
+                        Err(_) => Err("Connection timed out".into()),
+                    };
+                beep_report::Target {
+                    id: device.id,
+                    name: device.name,
+                    kind: device.kind,
+                    client,
+                }
+            }
+        })
+        .buffered(LIST_CONCURRENCY)
+        .collect()
+        .await;
+    let shares = beep_report::collect(targets, since).await;
+    let sender = beep_report::Sender {
+        id: core.me,
+        mesh: Some(core.mesh.id()),
+        app: "desktop",
+        app_version: version,
+    };
+    Ok(
+        tokio::task::spawn_blocking(move || beep_report::draft("", period, since, sender, shares))
+            .await??,
+    )
+}
+
+#[cfg(feature = "desktop")]
+async fn submit_report(
+    inner: &Inner,
+    mut draft: beep_report::Draft,
+    text: String,
+) -> Result<String> {
+    let core = inner.live_core().context("Mesh unavailable")?;
+    anyhow::ensure!(
+        draft.manifest.mesh == Some(core.mesh.id()),
+        "Mesh changed. Collect a new report."
+    );
+    let body = tokio::task::spawn_blocking(move || -> Result<_> {
+        draft.manifest.text = beep_report::redact(&text)?;
+        Ok(beep_report::zip(&draft)?)
+    })
+    .await??;
+    let url = beep_report::server_url()?;
+    Ok(beep_report::send(&url, body, core.endpoint.secret_key())
+        .await?
+        .reference)
+}
+
 async fn run_git_query(
     inner: &Inner,
     project: &str,
@@ -8528,11 +8638,16 @@ async fn upload_attachment(
     machine: &str,
     session: Option<&str>,
     path: &Path,
+    destination: UploadDestination,
     progress: &tokio::sync::mpsc::Sender<AttachmentUpload>,
 ) -> Result<String> {
     use tokio::io::AsyncReadExt;
     let core = inner.live_core().context("Mesh unavailable")?;
     let endpoint = machine.parse::<EndpointId>()?;
+    anyhow::ensure!(
+        session.is_some() || destination == UploadDestination::Temporary,
+        "Select a session folder first"
+    );
     let (agent, sid, root) = match session {
         Some(id) => {
             let snap = inner.read_snapshot();
@@ -8580,10 +8695,14 @@ async fn upload_attachment(
             size,
             data,
         };
-        let reply = timeout(
-            ORDER_WAIT,
-            sessions::upload_file(&client, agent.clone(), sid.clone(), write),
-        )
+        let reply = timeout(ORDER_WAIT, async {
+            match destination {
+                UploadDestination::Temporary => {
+                    sessions::upload_file(&client, agent.clone(), sid.clone(), write).await
+                }
+                UploadDestination::SessionFolder => sessions::write_file(&client, write).await,
+            }
+        })
         .await
         .context("Upload timed out")??;
         name = match reply {

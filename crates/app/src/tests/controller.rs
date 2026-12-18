@@ -3059,10 +3059,33 @@ async fn offline_attachment_never_reports_a_local_path_as_a_remote_upload() {
         tokio::runtime::Handle::current(),
     )
     .expect("preview");
-    let mut events = ctrl.upload_attachment("remote".into(), None, dir.path().join("notes.txt"));
+    let mut events = ctrl.upload_attachment(
+        "remote".into(),
+        None,
+        dir.path().join("notes.txt"),
+        crate::UploadDestination::Temporary,
+    );
     assert!(matches!(
         events.recv().await,
         Some(AttachmentUpload::Failed(_))
     ));
     assert!(events.recv().await.is_none());
+}
+
+#[cfg(feature = "desktop")]
+#[tokio::test]
+async fn offline_reports_require_a_live_mesh() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        RecordingSink::new(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("preview");
+    let result = ctrl
+        .collect_report(crate::ReportPeriod::Hour, "test".into())
+        .await
+        .expect("response");
+    assert!(result.is_err());
 }
