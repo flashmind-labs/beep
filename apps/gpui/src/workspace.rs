@@ -10755,7 +10755,11 @@ mod tests {
 
             // `leavePane`: focused right-dock terminal yields back to composer on Esc.
             workspace.update_in(cx, |ws, window, cx| {
+                ws.set_dock_slot_mode(DockSlot::Top, RightDockMode::Terminal, cx);
                 ws.terminal.update(cx, |term, cx| term.focus(window, cx));
+            });
+            cx.run_until_parked();
+            workspace.update_in(cx, |ws, window, cx| {
                 assert!(ws.terminal.read(cx).focus_handle(cx).is_focused(window));
             });
             cx.simulate_keystrokes("escape");
@@ -10831,14 +10835,20 @@ mod tests {
             });
 
             cx.simulate_keystrokes("escape");
-            workspace.update(cx, |ws, cx| {
+            workspace.update_in(cx, |ws, window, cx| {
                 assert_eq!(ws.active_screen(), MainScreen::Session);
                 assert!(ws.new_session_mode);
+                assert!(
+                    ws.composer.read(cx).is_input_focused(window, cx),
+                    "composer should stay focused after Esc on non-empty draft"
+                );
                 assert!(!ws.composer.read(cx).is_draft_empty(cx));
             });
 
             // Clear the draft back to empty: Esc now steps back to Home, and Cmd+] returns to NewDraft.
-            cx.simulate_keystrokes("backspace backspace backspace backspace backspace");
+            for _ in 0..5 {
+                cx.simulate_keystrokes("backspace");
+            }
             cx.run_until_parked();
             workspace.update(cx, |ws, cx| {
                 assert!(ws.composer.read(cx).is_draft_empty(cx));
