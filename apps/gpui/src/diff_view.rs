@@ -2107,7 +2107,11 @@ fn render_file_header_path(raw_path: &str, palette: &BeepPalette) -> gpui_kit::D
     )
 }
 
-fn render_file_section(file: &DiffFile, index: usize, palette: &BeepPalette) -> AnyElement {
+pub(crate) fn render_file_section(
+    file: &DiffFile,
+    index: usize,
+    palette: &BeepPalette,
+) -> AnyElement {
     let status = FileChangeStatus::for_file(file);
     let header = file_header(file, status, None, false, false, None, palette);
     let cell_width_px = gutter_cell_width_px(file);

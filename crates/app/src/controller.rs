@@ -133,6 +133,20 @@ pub enum AttachmentUpload {
     Failed(String),
 }
 
+pub enum GitQuery {
+    History {
+        revision: Option<crate::CommitId>,
+        offset: u32,
+        search: String,
+    },
+    Patch(crate::CommitId),
+}
+
+pub enum GitResult {
+    History(crate::History),
+    Patch(WorktreeDiff),
+}
+
 pub enum DesktopSetting {
     FlshZdr(bool),
     SkillSync(bool),
@@ -3168,6 +3182,40 @@ impl AppController {
 
     pub fn cancel_prewarm(&self) {
         self.inner.cancel_prewarm();
+    }
+
+    pub fn history_machines(&self, project: &str) -> Vec<MachineSummary> {
+        let snap = self.inner.read_snapshot();
+        let mut machines: Vec<_> = snap
+            .machines
+            .iter()
+            .filter(|m| {
+                m.online
+                    && snap
+                        .project_places
+                        .iter()
+                        .any(|(id, host, _)| id == project && host == &m.id)
+            })
+            .cloned()
+            .collect();
+        machines.sort_by_key(|m| !m.is_local);
+        machines
+    }
+
+    pub fn git_query(
+        &self,
+        project: String,
+        machine: String,
+        query: GitQuery,
+    ) -> oneshot::Receiver<Result<GitResult>> {
+        let (tx, rx) = oneshot::channel();
+        let inner = self.inner.clone();
+        let task = self.inner.runtime.spawn(async move {
+            let result = run_git_query(&inner, &project, &machine, query).await;
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(task.abort_handle());
+        rx
     }
 
     pub fn upload_attachment(
@@ -8400,6 +8448,58 @@ async fn load_session_image_full_live(
                 key: key.clone(),
             });
             bail!("session image not found: {key}")
+        }
+    }
+}
+
+async fn run_git_query(
+    inner: &Inner,
+    project: &str,
+    machine: &str,
+    query: GitQuery,
+) -> Result<GitResult> {
+    use beep_projects::history;
+    let core = inner.live_core().context("Mesh unavailable")?;
+    let (folder, windows) = {
+        let snap = inner.read_snapshot();
+        let (_, _, folder) = snap
+            .project_places
+            .iter()
+            .find(|(id, host, _)| id == project && host == machine)
+            .context("No checkout on this machine")?;
+        let windows = snap
+            .machines
+            .iter()
+            .find(|m| m.id == machine)
+            .and_then(|m| m.platform.as_deref())
+            .is_some_and(|p| p.eq_ignore_ascii_case("windows"));
+        (folder.clone(), windows)
+    };
+    let client = core.machines.client(machine.parse::<EndpointId>()?).await?;
+    let shell = beep_fleet::PeerShell::new(client, windows).complete_output();
+    match query {
+        GitQuery::History {
+            revision,
+            offset,
+            search,
+        } => {
+            let script = history::history_script(&history::HistoryAsk {
+                folder: &folder,
+                revision: revision.as_ref(),
+                offset,
+                search: &search,
+            });
+            let parts = history::run(&shell, &script).await?;
+            Ok(GitResult::History(history::parse_history(parts, offset)?))
+        }
+        GitQuery::Patch(id) => {
+            let script = history::patch_context_script(&folder, &id, &[], 3);
+            let mut parts = history::run(&shell, &script).await?;
+            let patch = parts.remove("patch").context("Missing commit patch")?;
+            Ok(GitResult::Patch(crate::diff::parse_unified_diff(
+                &patch,
+                Some(id.as_ref()[..10].to_owned()),
+            )))
         }
     }
 }

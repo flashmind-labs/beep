@@ -561,6 +561,7 @@ struct DockConversation {
 }
 
 enum WorkspaceDialog {
+    History(Entity<crate::git_history::HistoryView>),
     Move {
         row: Box<SessionRow>,
         busy: bool,
@@ -6294,6 +6295,24 @@ impl Render for BeepWorkspace {
                 };
 
                 self.project_index.render(ProjectsViewProps {
+                    on_history: scoped_project.map(|project| {
+                        let project = project.id.clone();
+                        let workspace = workspace.clone();
+                        Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                let view = cx.new(|cx| {
+                                    crate::git_history::HistoryView::new(
+                                        this.controller.clone(),
+                                        project.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                });
+                                this.workspace_dialog = Some(WorkspaceDialog::History(view));
+                                cx.notify();
+                            });
+                        }) as crate::projects_view::ProjectsActionCallback
+                    }),
                     projects: &projects,
                     sessions: &sessions,
                     forge_notices: &forge_notices,
@@ -7668,6 +7687,7 @@ impl BeepWorkspace {
 
     fn confirm_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &mut self.workspace_dialog {
+            Some(WorkspaceDialog::History(view)) => view.update(cx, |view, cx| view.search(cx)),
             Some(WorkspaceDialog::Move { .. }) => self.run_move(SessionMoveAction::Status, cx),
             Some(WorkspaceDialog::AddProject {
                 source,
@@ -8410,6 +8430,25 @@ impl BeepWorkspace {
             .bg(palette.dark_tint(0.08, palette.border));
 
         let body = match dialog_state {
+            WorkspaceDialog::History(view) => div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .p(px(14.))
+                .text_color(palette.fg)
+                .child(
+                    div().flex().justify_between().child("Git history").child(
+                        div()
+                            .id("close-history")
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .child("Close")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.dismiss_workspace_dialog(window, cx)
+                            })),
+                    ),
+                )
+                .child(view.clone()),
             WorkspaceDialog::Move { row, busy, status } => {
                 let mut content = div()
                     .flex()
@@ -9044,7 +9083,12 @@ impl BeepWorkspace {
         let card = div()
             .id("file-dialog-card")
             .debug_selector(|| "file-dialog-card".into())
-            .w(px(FILE_DIALOG_WIDTH_PX))
+            .w(px(if matches!(dialog_state, WorkspaceDialog::History(_)) {
+                780.
+            } else {
+                FILE_DIALOG_WIDTH_PX
+            }))
+            .max_w(gpui_kit::relative(0.94))
             .rounded(px(RADIUS_MD))
             .border_1()
             .border_color(palette.border_strong)

@@ -27,11 +27,12 @@ pub mod voice;
 pub mod worktree;
 
 pub use approvals::{PendingQuestion, QuestionOption};
+pub use beep_projects::history::{CommitId, History};
 pub use beep_proto::node::agent::StopReason;
 pub use controller::{
-    AppController, AttachmentUpload, ControllerHandle, DesktopSetting, DesktopSettings,
-    PairingTarget, ProjectIndexSnapshot, ProjectSource, SessionMoveAction, SessionMoveStatus,
-    TerminalConnection, TerminalInput, TimelineHistory,
+    AppController, AttachmentUpload, ControllerHandle, DesktopSetting, DesktopSettings, GitQuery,
+    GitResult, PairingTarget, ProjectIndexSnapshot, ProjectSource, SessionMoveAction,
+    SessionMoveStatus, TerminalConnection, TerminalInput, TimelineHistory,
 };
 pub use devices::{DeviceAction, DeviceKind, DeviceScreenFrame, DeviceSummary};
 pub use diff::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};

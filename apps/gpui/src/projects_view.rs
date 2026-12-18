@@ -834,6 +834,7 @@ pub struct SingleProjectHeaderProps<'a> {
     pub on_back_to_projects: Option<ProjectsActionCallback>,
     pub on_select_tab: Option<SelectProjectTabCallback>,
     pub on_toggle_pin: Option<ToggleProjectPinCallback>,
+    pub on_history: Option<ProjectsActionCallback>,
     pub on_new_session: Option<ProjectNewSessionCallback>,
 }
 
@@ -855,6 +856,7 @@ pub struct ProjectsViewProps<'a> {
     pub on_select_tab: Option<SelectProjectTabCallback>,
     pub on_toggle_pin: Option<ToggleProjectPinCallback>,
     pub on_back_to_projects: Option<ProjectsActionCallback>,
+    pub on_history: Option<ProjectsActionCallback>,
     pub on_new_session: Option<ProjectNewSessionCallback>,
     pub on_open_session: Option<ProjectSessionCallback>,
     pub on_open_forge_url: Option<ProjectOpenUrlCallback>,
@@ -2678,6 +2680,17 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
         );
     }
 
+    if let Some(history) = props.on_history {
+        right = right.child(
+            div()
+                .id("project-history")
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(palette.fg)
+                .child("Git history")
+                .on_click(move |_, window, cx| history(window, cx)),
+        );
+    }
     if let Some(on_new) = props.on_new_session {
         let project_id = project.id.clone();
         right = right.child(
@@ -5516,6 +5529,7 @@ fn render_single_project_screen(
         on_back_to_projects: props.on_back_to_projects.clone(),
         on_select_tab: props.on_select_tab.clone(),
         on_toggle_pin: props.on_toggle_pin.clone(),
+        on_history: props.on_history.clone(),
         on_new_session: props.on_new_session.clone(),
     });
 
