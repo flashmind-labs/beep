@@ -8,7 +8,7 @@ use beep_projects::{
     imports::{
         flow::{self, Env, Import, Nesting},
         found::{self, MachineFound},
-        host_repos::read_hosts,
+        host_repos::{HostSources, has_github_tokens, read_hosts},
         hosts::{find_fork, forgejo_of, project_forges},
         machine::Machine,
         preview as previews,
@@ -205,24 +205,28 @@ impl Desk {
 
     /// The user's repositories per git host, newest update first, without those imported.
     pub async fn host_repos(&self) -> Result<Vec<HostRepos>> {
-        let servers = forgejo_of(&self.opened());
+        let credentials = self.opened();
+        let need_gh = !has_github_tokens(&credentials);
+        let need_tea = !forgejo_of(&credentials).is_empty();
         let (mut gh, mut tea) = (Vec::new(), Vec::new());
 
-        for seen in self.seen().await {
-            let (Some(shell), Some(env)) = (seen.machine.shell, seen.env) else {
-                continue;
-            };
-            let has = |tool: &str| env.tools.iter().any(|known| known.name == tool);
-            let signed_in = |tool: &str| {
-                env.logins
-                    .iter()
-                    .any(|login| login.tool == tool && login.signed_in)
-            };
-            if has("gh") {
-                gh.push((!signed_in("gh"), shell.clone()));
-            }
-            if has("teacli") {
-                tea.push((!signed_in("teacli"), shell));
+        if need_gh || need_tea {
+            for seen in self.seen().await {
+                let (Some(shell), Some(env)) = (seen.machine.shell, seen.env) else {
+                    continue;
+                };
+                let has = |tool: &str| env.tools.iter().any(|known| known.name == tool);
+                let signed_in = |tool: &str| {
+                    env.logins
+                        .iter()
+                        .any(|login| login.tool == tool && login.signed_in)
+                };
+                if need_gh && has("gh") {
+                    gh.push((!signed_in("gh"), shell.clone()));
+                }
+                if need_tea && has("teacli") {
+                    tea.push((!signed_in("teacli"), shell));
+                }
             }
         }
 
@@ -233,7 +237,16 @@ impl Desk {
                 .map(|(_, shell)| shell)
                 .collect::<Vec<_>>()
         };
-        let mut hosts = read_hosts(&signed_in_first(gh), &signed_in_first(tea), &servers).await;
+        let gh = signed_in_first(gh);
+        let tea = signed_in_first(tea);
+        let mut hosts = read_hosts(HostSources {
+            hosts: &self.hosts.http,
+            credentials: &credentials,
+            github_api: self.github_api.as_deref(),
+            gh: &gh,
+            tea: &tea,
+        })
+        .await;
         let imported: Vec<String> = self
             .import_rows()
             .into_iter()

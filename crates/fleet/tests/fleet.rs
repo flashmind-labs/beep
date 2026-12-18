@@ -4360,3 +4360,89 @@ async fn follow_usage_streams_updates_and_sends_refresh_plan_usage() {
         .expect("follower exits when active channel closes")
         .expect("follower task clean");
 }
+
+#[tokio::test]
+async fn host_repos_reads_every_saved_github_account_and_skips_imported() {
+    use beep_proto::node::mesh_state::{Place, ProjectRecord};
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let base = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut head = vec![0; 2048];
+            let read = socket.read(&mut head).await.unwrap_or(0);
+            let head = String::from_utf8_lossy(&head[..read]);
+            let lower = head.to_ascii_lowercase();
+            let is_work = lower.contains("authorization: token ghp_worktoken1234567890")
+                || lower.contains("authorization: bearer ghp_worktoken1234567890");
+            let is_personal = lower.contains("authorization: token ghp_persontoken123456")
+                || lower.contains("authorization: bearer ghp_persontoken123456");
+            let body = if head.starts_with("GET /user/orgs") {
+                if is_work {
+                    r#"[{"login":"acme"}]"#
+                } else {
+                    r#"[]"#
+                }
+            } else if head.starts_with("GET /user/repos") {
+                if is_work {
+                    r#"[{"full_name":"acme/app","archived":false,"updated_at":"2026-01-01T00:00:30Z"},{"full_name":"acme/imported","archived":false,"updated_at":"2026-01-01T00:00:40Z"}]"#
+                } else if is_personal {
+                    r#"[{"full_name":"me/tool","archived":false,"updated_at":"2026-01-01T00:00:20Z"}]"#
+                } else {
+                    r#"[]"#
+                }
+            } else if is_work {
+                r#"{"login":"work"}"#
+            } else {
+                r#"{"login":"me"}"#
+            };
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.ok();
+        }
+    });
+
+    let dev = create("Desktop").await;
+    let desk = desk(&dev, &[]).await.github_api(&base);
+    desk.save_credential(
+        &Service::GitHub,
+        &SecretText::new("ghp_worktoken1234567890"),
+    )
+    .await
+    .expect("work token saved");
+    desk.save_credential(&Service::GitHub, &SecretText::new("ghp_persontoken123456"))
+        .await
+        .expect("personal token saved");
+
+    let record = ProjectRecord {
+        url: "https://github.com/acme/imported".into(),
+        ..ProjectRecord::default()
+    };
+    dev.mesh
+        .set(
+            Key::Project("acme/imported".into()),
+            Some(record.to_bytes().unwrap()),
+        )
+        .await
+        .unwrap();
+    let place = Place {
+        folder: "/srv/imported".into(),
+        imported_ms: 42,
+        fork: None,
+    };
+    dev.mesh
+        .set(
+            Key::Project(format!("acme/imported/{}", dev.id)),
+            Some(place.to_bytes().unwrap()),
+        )
+        .await
+        .unwrap();
+
+    let hosts = desk.host_repos().await.expect("host_repos answers");
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].host, "github.com");
+    assert_eq!(hosts[0].error, None);
+    let names: Vec<&str> = hosts[0].repos.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, vec!["acme/app", "me/tool"]);
+}

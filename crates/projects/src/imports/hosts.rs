@@ -24,7 +24,7 @@ use reqwest::{Client, Method};
 use secrecy::ExposeSecret;
 use std::str::FromStr;
 
-const GITHUB_API: &str = "https://api.github.com";
+pub(super) const GITHUB_API: &str = "https://api.github.com";
 
 /// The user's fork of an imported repository.
 #[derive(Debug, Clone)]

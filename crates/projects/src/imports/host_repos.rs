@@ -1,48 +1,87 @@
-//! The user's repositories on their git hosts, read with `gh` and `teacli` on their machines, for
-//! cloning from the Add a project sheet.
+//! The user's repositories on their git hosts, read from every saved GitHub account (or `gh` when
+//! none are saved) and `teacli` on their machines, for cloning from the Add a project sheet.
 
+use super::hosts::{GITHUB_API, Hosts, forgejo_of};
 use crate::{
     Shell,
-    git_items::github::HOST as GITHUB,
+    credentials::Opened,
+    git_items::{github::HOST as GITHUB, host::Page},
     issues::{read_first, run_rendered},
     model::ForgejoUrl,
     quote,
 };
 use anyhow::{Result, anyhow};
-use beep_proto::{GitHostKind, HostRepo, HostRepos};
+use beep_proto::{GitHostKind, HostRepo, HostRepos, Service};
 use chrono::DateTime;
 use futures::future::join_all;
+use reqwest::{Client, Url};
+use secrecy::ExposeSecret;
 use serde::Deserialize;
 use serde_json::Value;
-use std::{cmp::Reverse, sync::Arc, time::SystemTime};
+use std::{cmp::Reverse, collections::HashSet, sync::Arc, time::SystemTime};
 
+/// The GitHub API path for the authenticated user's repositories and their organizations', newest
+/// first.
+const GH_REPOS_QUERY: &str =
+    "user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100";
 /// The user's GitHub repositories and their organizations', one `name<TAB>updated` line each,
 /// archived ones left out. Single quotes only: on Windows it runs in Git's sh all the same.
 const GH_REPOS: &str = "gh api --paginate \
      'user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100' \
      --jq '.[] | select(.archived | not) | [.full_name, .updated_at] | @tsv'";
-/// The most GitHub repositories listed, newest first.
+/// The most GitHub repositories listed per account, newest first.
 const GH_MOST: usize = 200;
+/// The most GitHub pages read per account when archived entries sit ahead of active ones.
+const GH_MAX_PAGES: usize = 20;
 
-/// Reads GitHub, when a machine has `gh`, and every Forgejo server in `servers`, all at once.
-pub async fn read_hosts(
-    gh: &[Arc<dyn Shell>],
-    tea: &[Arc<dyn Shell>],
-    servers: &[ForgejoUrl],
-) -> Vec<HostRepos> {
+/// Where [`read_hosts`] reads repositories: saved tokens via HTTP, and machine CLIs.
+pub struct HostSources<'a> {
+    pub hosts: &'a dyn Hosts,
+    pub credentials: &'a [Opened],
+    /// Overrides `https://api.github.com` in tests.
+    pub github_api: Option<&'a str>,
+    pub gh: &'a [Arc<dyn Shell>],
+    pub tea: &'a [Arc<dyn Shell>],
+}
+
+/// Whether `credentials` holds any usable GitHub token.
+pub fn has_github_tokens(credentials: &[Opened]) -> bool {
+    credentials.iter().any(is_usable_github)
+}
+
+fn is_usable_github(opened: &Opened) -> bool {
+    matches!(opened.service, Service::GitHub) && !opened.secret.expose_secret().is_empty()
+}
+
+/// Reads GitHub (every saved GitHub account via HTTP, or `gh` on machines when none are saved) and
+/// every Forgejo server in `sources.credentials`, all at once.
+pub async fn read_hosts(sources: HostSources<'_>) -> Vec<HostRepos> {
+    let mut github_accounts: Vec<&Opened> = sources
+        .credentials
+        .iter()
+        .filter(|opened| is_usable_github(opened))
+        .collect();
+    github_accounts
+        .sort_by_key(|opened| !opened.github.as_ref().is_some_and(|login| login.default));
+    let servers = forgejo_of(sources.credentials);
+
     let github = async {
-        if gh.is_empty() {
+        let read = if !github_accounts.is_empty() {
+            read_github_accounts(sources.hosts, &github_accounts, sources.github_api).await
+        } else if !sources.gh.is_empty() {
+            let runs: Vec<Run> = sources
+                .gh
+                .iter()
+                .map(|shell| Run {
+                    shell: shell.clone(),
+                    command: GH_REPOS.to_owned(),
+                })
+                .collect();
+            read_any(&runs, parse_gh).await
+        } else {
             return None;
-        }
+        };
 
-        let runs: Vec<Run> = gh
-            .iter()
-            .map(|shell| Run {
-                shell: shell.clone(),
-                command: GH_REPOS.to_owned(),
-            })
-            .collect();
-        let read = read_any(&runs, parse_gh).await;
         Some(listed(
             GITHUB.to_owned(),
             GitHostKind::GitHub {},
@@ -51,10 +90,15 @@ pub async fn read_hosts(
         ))
     };
     let forgejo = async {
+        if servers.is_empty() {
+            return Vec::new();
+        }
+
         // teacli takes a server by the name its config gives it, so each machine's config is
         // read once, for every server.
-        let configs = join_all(tea.iter().map(|shell| tea_servers(shell.as_ref()))).await;
-        let machines: Vec<TeaMachine> = tea
+        let configs = join_all(sources.tea.iter().map(|shell| tea_servers(shell.as_ref()))).await;
+        let machines: Vec<TeaMachine> = sources
+            .tea
             .iter()
             .zip(configs)
             .map(|(shell, servers)| TeaMachine {
@@ -78,6 +122,102 @@ pub async fn read_hosts(
     };
     let (github, forgejo) = tokio::join!(github, forgejo);
     github.into_iter().chain(forgejo).collect()
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubRepo {
+    full_name: String,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+/// Reads every saved GitHub account in parallel, merging and deduplicating newest first. A failing
+/// account is logged and ignored while another answers; when none do, their errors are joined.
+async fn read_github_accounts(
+    hosts: &dyn Hosts,
+    accounts: &[&Opened],
+    github_api: Option<&str>,
+) -> Result<Vec<Listed>> {
+    let client = hosts.client()?;
+    let base = github_api.unwrap_or(GITHUB_API).trim_end_matches('/');
+    let answers = join_all(
+        accounts
+            .iter()
+            .map(|opened| read_github_account(hosts, &client, base, opened)),
+    )
+    .await;
+    let mut repos = Vec::new();
+    let mut errors = Vec::new();
+
+    for answer in answers {
+        match answer {
+            Ok(found) => repos.extend(found),
+            Err(e) => {
+                log::info!("projects: GitHub repositories not read for one account: {e:#}");
+                let message = format!("{e:#}");
+                if !errors.contains(&message) {
+                    errors.push(message);
+                }
+            }
+        }
+    }
+
+    if repos.is_empty() && !errors.is_empty() {
+        return Err(anyhow!("{}", errors.join("; ")));
+    }
+
+    Ok(repos)
+}
+
+/// Reads up to [`GH_MOST`] non-archived repositories for one GitHub token.
+async fn read_github_account(
+    hosts: &dyn Hosts,
+    client: &Client,
+    base: &str,
+    opened: &Opened,
+) -> Result<Vec<Listed>> {
+    let caller = hosts.caller(client, GITHUB, &opened.secret);
+    let first = format!("{base}/{GH_REPOS_QUERY}");
+    let origin = Url::parse(&first).ok().map(|url| url.origin());
+    let mut repos = Vec::new();
+    let mut url = Some(first);
+
+    for _ in 0..GH_MAX_PAGES {
+        let Some(at) = url.take() else {
+            break;
+        };
+        let page: Page<Vec<GitHubRepo>> = caller.get_page(&at).await?;
+
+        for repo in page.items {
+            if repo.archived || repo.full_name.is_empty() {
+                continue;
+            }
+            let Some(updated_at) = repo
+                .updated_at
+                .as_deref()
+                .and_then(|at| DateTime::parse_from_rfc3339(at.trim()).ok())
+                .map(SystemTime::from)
+            else {
+                continue;
+            };
+            repos.push(Listed {
+                name: repo.full_name,
+                updated_at,
+            });
+            if repos.len() >= GH_MOST {
+                return Ok(repos);
+            }
+        }
+
+        url = page.next.filter(|next| {
+            let next = Url::parse(next).ok().map(|url| url.origin());
+            next.is_some() && next == origin
+        });
+    }
+
+    Ok(repos)
 }
 
 /// Prints the servers teacli is set up for, as `[{"name", "url", ...}]`.
@@ -189,11 +329,19 @@ async fn read_any(runs: &[Run], parse: fn(&str) -> Result<Vec<Listed>>) -> Resul
     }
 }
 
-/// One host's answer, newest first, with web pages under `base`.
+/// One host's answer, newest first and deduplicated, with web pages under `base`.
 fn listed(host: String, kind: GitHostKind, base: &str, read: Result<Vec<Listed>>) -> HostRepos {
     match read {
         Ok(mut repos) => {
-            repos.sort_by_key(|repo| Reverse(repo.updated_at));
+            repos.sort_by(|a, b| {
+                b.updated_at.cmp(&a.updated_at).then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
+            });
+            let mut seen = HashSet::new();
+            repos.retain(|repo| seen.insert(repo.name.to_ascii_lowercase()));
             HostRepos {
                 host,
                 kind,
