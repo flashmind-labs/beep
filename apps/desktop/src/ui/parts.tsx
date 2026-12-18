@@ -1,6 +1,6 @@
 // Shared command-center controls, dialog lifetimes, focus and clipboard behavior.
 import { createRef, useCallback, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
-import { createDocumentScope } from "./document-root.tsx";
+import { createDocumentScope, Guarded } from "./document-root.tsx";
 
 /// Gives focus back to what had it before a sheet opened.
 export function focusBack(was: Element | null) {
@@ -61,7 +61,7 @@ export function mountSheetFrame(label: string, cls: string, options: SheetFrameO
     <div className={options.scrimClass} ref={rootRef}
       onMouseDown={(event: ReactMouseEvent) => { if (event.target === event.currentTarget) options.onScrim(); }}>
       <div className={cls} role="dialog" aria-modal aria-label={named} ref={sheetRef}
-        {...options.ownKeys ? { tabIndex: -1, onKeyDown: (event: ReactKeyboardEvent) => event.stopPropagation() } : {}}>{content}</div>
+        {...options.ownKeys ? { tabIndex: -1, onKeyDown: (event: ReactKeyboardEvent) => event.stopPropagation() } : {}}><Guarded>{content}</Guarded></div>
     </div>
   );
   owner.set([{ slot: "sheet", host: options.host, content: frame(null) }]);

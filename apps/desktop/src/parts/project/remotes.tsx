@@ -13,6 +13,7 @@ import {
   describeMachineOutcomes,
   describePushOutcome,
   editExistingRemote,
+  pickMoveOrigin,
   pickRemoteHost,
   pickRemoteMode,
   resetToAddRemote,
@@ -283,24 +284,19 @@ function ProjectRemotesSheet({
                 <div className="dchips">
                   <ChipToggle
                     label="Move origin"
-                    selected={form.name === "origin"}
-                    onToggle={() => setForm(current => ({ ...current, name: "origin" }))}
+                    selected={form.moveOrigin}
+                    onToggle={() => setForm(current => pickMoveOrigin(current, true))}
                   />
                   <ChipToggle
                     label="Add another remote"
-                    selected={form.name !== "origin"}
-                    onToggle={() =>
-                      setForm(current => ({
-                        ...current,
-                        name: current.name === "origin" ? "" : current.name,
-                      }))
-                    }
+                    selected={!form.moveOrigin}
+                    onToggle={() => setForm(current => pickMoveOrigin(current, false))}
                   />
                 </div>
               </div>
             )}
 
-            {!form.editing && (!hasOrigin || form.name !== "origin") && (
+            {!form.editing && (!hasOrigin || !form.moveOrigin) && (
               <div className="rm-row-field">
                 <label className="pr-label" htmlFor="rm-name">
                   Remote name
@@ -313,7 +309,10 @@ function ProjectRemotesSheet({
                   disabled={busy}
                   maxLength={100}
                   {...NO_AUTO}
-                  onChange={event => setForm(current => ({ ...current, name: event.currentTarget.value }))}
+                  onChange={event => {
+                    const name = event.currentTarget.value;
+                    setForm(current => ({ ...current, name }));
+                  }}
                 />
               </div>
             )}
@@ -397,7 +396,10 @@ function ProjectRemotesSheet({
                     disabled={busy}
                     maxLength={100}
                     {...NO_AUTO}
-                    onChange={event => setForm(current => ({ ...current, repo: event.currentTarget.value }))}
+                    onChange={event => {
+                      const repo = event.currentTarget.value;
+                      setForm(current => ({ ...current, repo }));
+                    }}
                   />
                 </div>
               </>
@@ -413,7 +415,10 @@ function ProjectRemotesSheet({
                   placeholder="https://github.com/org/repo.git or git@host:org/repo.git"
                   disabled={busy}
                   {...NO_AUTO}
-                  onChange={event => setForm(current => ({ ...current, url: event.currentTarget.value }))}
+                  onChange={event => {
+                    const url = event.currentTarget.value;
+                    setForm(current => ({ ...current, url }));
+                  }}
                 />
               </div>
             )}

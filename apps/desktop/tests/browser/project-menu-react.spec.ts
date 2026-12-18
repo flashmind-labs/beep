@@ -221,6 +221,22 @@ test("Git remotes sheet adds a remote, moves origin and removes a remote", async
   await expect(dialog.getByText("https://example.test/example/widget.git")).toBeVisible();
   await expect(dialog.getByText(/Offline: gpu-box/)).toBeVisible();
 
+  const remoteName = dialog.getByLabel("Remote name");
+  await remoteName.pressSequentially("origin-mirror");
+  await expect(dialog).toBeVisible();
+  await expect(remoteName).toHaveValue("origin-mirror");
+
+  await dialog.getByRole("button", { name: "Existing URL", exact: true }).click();
+  const remoteUrl = dialog.getByLabel("Remote URL");
+  await remoteUrl.pressSequentially("https://forge.example.test/team/widget-mirror.git");
+  await expect(remoteUrl).toHaveValue("https://forge.example.test/team/widget-mirror.git");
+
+  await dialog.getByRole("button", { name: "Create repository", exact: true }).click();
+  const repoName = dialog.getByLabel("Repository name");
+  await repoName.fill("");
+  await repoName.pressSequentially("widget-mirror");
+  await expect(repoName).toHaveValue("widget-mirror");
+
   await dialog.getByRole("button", { name: "Move", exact: true }).click();
   await dialog.getByRole("button", { name: "Create repository", exact: true }).click();
   await dialog.getByRole("button", { name: "forge.example.test", exact: true }).click();
@@ -235,7 +251,7 @@ test("Git remotes sheet adds a remote, moves origin and removes a remote", async
       project: projectName,
       request: {
         name: "origin",
-        source: { kind: "create", host: "forge.example.test", owner: "team", repo: "widget", private: true },
+        source: { kind: "create", host: "forge.example.test", owner: "team", repo: "widget-mirror", private: true },
         push: true,
       },
     },

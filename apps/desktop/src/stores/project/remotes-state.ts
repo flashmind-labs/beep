@@ -56,6 +56,8 @@ export type RemoteMode = "create" | "url";
 export interface RemoteForm {
   /// Remote name being created or edited (e.g. "origin", "mirror").
   name: string;
+  /// True when the user picked the "Move origin" toggle on a project that already has origin.
+  moveOrigin: boolean;
   /// Non-null when editing/moving an existing remote by name.
   editing: string | null;
   mode: RemoteMode;
@@ -107,6 +109,7 @@ export function startRemoteForm(
   const mode: RemoteMode = firstForge ? "create" : "url";
   return {
     name: hasOrigin ? "" : "origin",
+    moveOrigin: false,
     editing: null,
     mode,
     url: "",
@@ -128,6 +131,7 @@ export function editExistingRemote(
   return {
     ...form,
     name: remote.name,
+    moveOrigin: false,
     editing: remote.name,
     mode: "url",
     url: remote.url,
@@ -144,6 +148,16 @@ export function resetToAddRemote(
   forges: readonly Forge[],
 ): RemoteForm {
   return startRemoteForm(project, remotes, forges);
+}
+
+/// Switches between moving `origin` and adding another named remote.
+export function pickMoveOrigin(form: RemoteForm, moveOrigin: boolean): RemoteForm {
+  if (moveOrigin) return { ...form, moveOrigin: true, name: "origin" };
+  return {
+    ...form,
+    moveOrigin: false,
+    name: form.moveOrigin ? "" : form.name,
+  };
 }
 
 /// Picks a connected host in Create mode and selects its first owner.

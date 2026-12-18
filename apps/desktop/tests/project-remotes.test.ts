@@ -7,6 +7,7 @@ import {
   describeMachineOutcomes,
   describePushOutcome,
   editExistingRemote,
+  pickMoveOrigin,
   pickRemoteHost,
   pickRemoteMode,
   startRemoteForm,
@@ -44,7 +45,21 @@ test("local projects start on origin in create mode when a forge is available", 
 test("projects with origin leave remote name empty for adding another remote", () => {
   const form = startRemoteForm("octo/widget", [ORIGIN], FORGES);
   assert.equal(form.name, "");
+  assert.equal(form.moveOrigin, false);
   assert.equal(canSaveRemote(form), false);
+
+  // Typing "origin" on the way to "origin-mirror" keeps Add another remote mode active.
+  const typedOrigin = { ...form, name: "origin" };
+  assert.equal(typedOrigin.moveOrigin, false);
+  assert.equal(pickMoveOrigin(typedOrigin, false).name, "origin");
+
+  const moving = pickMoveOrigin(form, true);
+  assert.equal(moving.moveOrigin, true);
+  assert.equal(moving.name, "origin");
+  const backToAdd = pickMoveOrigin(moving, false);
+  assert.equal(backToAdd.moveOrigin, false);
+  assert.equal(backToAdd.name, "");
+
   const named = { ...form, name: "mirror" };
   assert.equal(canSaveRemote(named), true);
   assert.deepEqual(buildSaveRequest(named), {

@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDocumentScope, createDocumentView } from "../src/ui/document-root.tsx";
+import { openSheet } from "../src/ui/parts.tsx";
 
 test("document scopes synchronously update only their own portals and dispose independently", () => {
   const context = createContext("missing"), first = document.createElement("div"), second = document.createElement("div");
@@ -43,5 +44,33 @@ test("document view renders synchronously inside its caller's flush and cannot r
   flushSync(() => view.render(createElement("span", null, "late")));
   assert.equal(host.childElementCount, 0);
   host.remove();
+});
+
+test("portaled scope entries and sheets keep render errors inside their host", t => {
+  t.mock.method(console, "error", () => {});
+  const first = document.createElement("div"), second = document.createElement("div");
+  document.body.append(first, second);
+  const scope = createDocumentScope<"bad" | "good">();
+  function Boom(): never { throw new Error("boom"); }
+  const sheet = openSheet("Broken sheet", "am-sheet");
+  try {
+    scope.set([
+      { slot: "bad", host: first, content: createElement(Boom) },
+      { slot: "good", host: second, content: createElement("span", null, "intact") },
+    ]);
+    assert.match(first.textContent ?? "", /This part failed to draw/);
+    assert.equal(second.textContent, "intact");
+
+    flushSync(() => sheet.render(createElement(Boom)));
+    assert.equal(sheet.sheet.isConnected, true);
+    assert.match(sheet.sheet.textContent ?? "", /This part failed to draw/);
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    assert.equal(sheet.root.isConnected, false);
+  } finally {
+    sheet.close();
+    scope.dispose();
+    first.remove();
+    second.remove();
+  }
 });
 

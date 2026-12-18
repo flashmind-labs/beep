@@ -60,8 +60,8 @@ export function createDocumentScope<Slot extends string>(wrap: (children: ReactN
     subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     snapshot: () => revision,
     render: () => wrap(<>{[...entries.values()].map(entry => entry.host
-      ? createPortal(entry.content, entry.host, `${entry.slot}:${entry.identity ?? entry.slot}`)
-      : <Fragment key={`${entry.slot}:${entry.identity ?? entry.slot}`}>{entry.content}</Fragment>)}</>),
+      ? createPortal(<Guarded>{entry.content}</Guarded>, entry.host, `${entry.slot}:${entry.identity ?? entry.slot}`)
+      : <Fragment key={`${entry.slot}:${entry.identity ?? entry.slot}`}><Guarded>{entry.content}</Guarded></Fragment>)}</>),
   };
   const mount = () => {
     if (mounted || disposed) return;
