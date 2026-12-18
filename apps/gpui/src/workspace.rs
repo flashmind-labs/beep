@@ -4136,6 +4136,12 @@ impl BeepWorkspace {
         if self.shortcuts_sheet.read(cx).is_open() || self.palette_modal.read(cx).is_open() {
             return;
         }
+        // `handle_root_key_capture` already owns `Esc` when the session composer is focused
+        // (preserving non-empty drafts and stepping back on empty drafts/sessions).
+        if self.screen == MainScreen::Session && self.composer.read(cx).is_input_focused(window, cx)
+        {
+            return;
+        }
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -10755,8 +10761,7 @@ mod tests {
 
             // `leavePane`: focused right-dock terminal yields back to composer on Esc.
             workspace.update_in(cx, |ws, window, cx| {
-                ws.set_dock_slot_mode(DockSlot::Top, RightDockMode::Terminal, cx);
-                ws.terminal.update(cx, |term, cx| term.focus(window, cx));
+                ws.open_terminal_dock(window, cx);
             });
             cx.run_until_parked();
             workspace.update_in(cx, |ws, window, cx| {
