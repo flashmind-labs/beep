@@ -63,3 +63,55 @@ fn aggregate_remotes_orders_origin_first_and_flags_conflicts() {
     assert_eq!(rows[1].conflicts.len(), 1);
     assert_eq!(rows[1].conflicts[0].machine, "box-b");
 }
+
+#[test]
+fn set_remote_script_skips_config_write_when_url_already_matches() {
+    use std::process::Command;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+    let folder = root.to_str().unwrap();
+
+    let status = Command::new("git")
+        .args(["-C", folder, "init", "-q"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let run_sh = |script: &str| {
+        Command::new("sh")
+            .args(["-c", script])
+            .output()
+            .expect("sh runs")
+    };
+
+    let url = "https://forge.example.com/team/app.git";
+    let added = run_sh(&set_remote_script(folder, "origin", url));
+    assert!(added.status.success(), "{added:?}");
+
+    // Holding `.git/config.lock` proves a matching URL does not invoke `git remote set-url`.
+    let lock = root.join(".git/config.lock");
+    std::fs::write(&lock, "").unwrap();
+    let unchanged = run_sh(&set_remote_script(folder, "origin", url));
+    assert!(unchanged.status.success(), "{unchanged:?}");
+    std::fs::remove_file(&lock).unwrap();
+
+    let moved_url = "https://github.com/team/app.git";
+    let moved = run_sh(&set_remote_script(folder, "origin", moved_url));
+    assert!(moved.status.success(), "{moved:?}");
+
+    let current = Command::new("git")
+        .args(["-C", folder, "remote", "get-url", "origin"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(current.stdout).unwrap().trim(), moved_url);
+
+    let removed = run_sh(&remove_remote_script(folder, "origin"));
+    assert!(removed.status.success(), "{removed:?}");
+
+    let gone = Command::new("git")
+        .args(["-C", folder, "remote", "get-url", "origin"])
+        .status()
+        .unwrap();
+    assert!(!gone.success());
+}

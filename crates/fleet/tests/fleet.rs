@@ -3,8 +3,8 @@
 //! members of one mesh. Waits ride on `updates()` and outer timeouts; nothing sleeps.
 
 use beep_fleet::{
-    Desk, FleetError, ImportJob, Machines, MeshState, Options, RepositoryRename,
-    RepositoryRenameResult, Session, StandIn, project_id,
+    Desk, FleetError, ImportJob, Machines, MeshState, Options, RemoteOutcomeStatus, RemoteSource,
+    RepositoryRename, RepositoryRenameResult, SaveRemoteRequest, Session, StandIn, project_id,
 };
 use beep_mesh::{
     DeviceKind, JOIN_ALPN, Key, Mesh, PEER_ALPN, PeerClient, SessionFn, transport_config,
@@ -124,6 +124,8 @@ fn online(mesh: &Mesh, id: EndpointId) -> bool {
     mesh.devices().iter().any(|d| d.device.id == id && d.online)
 }
 
+type ShellHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// A machine's side of its sessions: what it prints for a command, and what its agents spent.
 #[derive(Default)]
 struct FakeNode {
@@ -131,6 +133,8 @@ struct FakeNode {
     skill_reads: Option<mpsc::UnboundedSender<oneshot::Sender<skill_library::Reply>>>,
     /// Commands the shell ran.
     ran: Mutex<Vec<String>>,
+    /// Optional hook called when `shell/1` receives a command, before replying.
+    on_shell: Option<ShellHook>,
     /// What a command prints, by a word it contains.
     prints: Vec<(&'static str, &'static str)>,
     /// What `FollowUsage` says.
@@ -230,6 +234,9 @@ impl FakeNode {
             }
             "shell/1" => {
                 while let Ok(Some(Request::Run { command, .. })) = rx.recv::<Request>().await {
+                    if let Some(hook) = &self.on_shell {
+                        hook(&command);
+                    }
                     let text = self.prints_for(&command);
                     self.ran.lock().expect("log").push(command);
                     let done = Event::Done {
@@ -4445,4 +4452,94 @@ async fn host_repos_reads_every_saved_github_account_and_skips_imported() {
     assert_eq!(hosts[0].error, None);
     let names: Vec<&str> = hosts[0].repos.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, vec!["acme/app", "me/tool"]);
+}
+
+#[tokio::test]
+async fn project_remote_updates_online_checkouts_before_writing_mesh_change() {
+    use beep_proto::node::mesh_state::{Place, ProjectRecord};
+
+    let f = fleet().await;
+    let project = "local/app";
+    let key = Key::Project(project.into());
+    f.studio
+        .mesh
+        .set(
+            key.clone(),
+            Some(ProjectRecord::default().to_bytes().unwrap()),
+        )
+        .await
+        .unwrap();
+    f.studio
+        .mesh
+        .set(
+            Key::Project(format!("{project}/{}", f.build.id)),
+            Some(
+                Place {
+                    folder: "/srv/local-app".into(),
+                    imported_ms: 1,
+                    fork: None,
+                }
+                .to_bytes()
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+
+    let observed_during_apply = Arc::new(Mutex::new(Vec::<usize>::new()));
+    let mesh_for_hook = f.studio.mesh.clone();
+    let key_for_hook = key.clone();
+    let observed = observed_during_apply.clone();
+    let node = Arc::new(FakeNode {
+        on_shell: Some(Arc::new(move |command| {
+            if command.contains("remote add") || command.contains("remote remove") {
+                let record =
+                    ProjectRecord::from_bytes(&mesh_for_hook.get(&key_for_hook).unwrap()).unwrap();
+                observed
+                    .lock()
+                    .expect("observed")
+                    .push(record.remote_changes.len());
+            }
+        })),
+        prints: vec![(
+            "get-regexp",
+            "@@dir /srv/local-app\nremote.origin.url https://github.com/acme/local-app.git\n",
+        )],
+        ..FakeNode::default()
+    });
+    let desk = desk(&f.studio, &[(&f.build, &node)]).await;
+
+    let saved = desk
+        .save_project_remote(
+            project,
+            &SaveRemoteRequest {
+                name: "origin".into(),
+                source: RemoteSource::Url {
+                    url: "https://github.com/acme/local-app.git".into(),
+                },
+                push: false,
+            },
+        )
+        .await
+        .expect("remote saved");
+    assert_eq!(saved.machines.len(), 1);
+    assert_eq!(saved.machines[0].status, RemoteOutcomeStatus::Updated);
+
+    let after_save = ProjectRecord::from_bytes(&f.studio.mesh.get(&key).unwrap()).unwrap();
+    assert_eq!(after_save.url, "https://github.com/acme/local-app");
+    assert_eq!(after_save.remote_changes.len(), 1);
+
+    let removed = desk
+        .remove_project_remote(project, "origin")
+        .await
+        .expect("remote removed");
+    assert_eq!(removed.machines.len(), 1);
+    assert_eq!(removed.machines[0].status, RemoteOutcomeStatus::Updated);
+
+    let after_remove = ProjectRecord::from_bytes(&f.studio.mesh.get(&key).unwrap()).unwrap();
+    assert!(after_remove.url.is_empty());
+    assert_eq!(after_remove.remote_changes.len(), 2);
+
+    // Neither shell write saw the mesh `RemoteChange` yet, so nodes cannot race `.git/config`.
+    assert_eq!(*observed_during_apply.lock().unwrap(), vec![0, 1]);
 }

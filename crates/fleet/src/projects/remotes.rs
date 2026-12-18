@@ -198,32 +198,8 @@ impl Desk {
         let previous = previous_url_of(&scanned, name);
         let web_url = parsed_repo.as_ref().map(RepoRef::web_url);
 
-        {
-            let _write = WRITES.lock().await;
-            let mut latest = find_project(&self.mesh, project).ok_or(FleetError::NotFound)?;
-            let change = RemoteChange {
-                name: name.to_owned(),
-                from: previous.clone(),
-                to: Some(remote_url.clone()),
-            };
-            if latest.record.remote_changes.last() != Some(&change) {
-                latest.record.remote_changes.push(change);
-            }
-            if name == "origin" {
-                if let Some(new_web) = &web_url {
-                    let taken = projects(&self.mesh).iter().any(|other| {
-                        other.name != latest.name && other.record.url.eq_ignore_ascii_case(new_web)
-                    });
-                    if !taken {
-                        latest.record.url.clone_from(new_web);
-                    }
-                } else {
-                    latest.record.url.clear();
-                }
-            }
-            write(&self.mesh, project_key(&latest.name), Some(&latest.record)).await?;
-        }
-
+        // Update online checkouts before writing `RemoteChange` to the mesh so nodes'
+        // mesh-driven remote sync sees the finished state instead of racing `.git/config`.
         let script_name = name.to_owned();
         let script_url = remote_url.clone();
         let outcomes: Vec<(EndpointId, String, RemoteMachineOutcome)> = stream::iter(scanned)
@@ -257,6 +233,32 @@ impl Desk {
             .buffer_unordered(4)
             .collect()
             .await;
+
+        {
+            let _write = WRITES.lock().await;
+            let mut latest = find_project(&self.mesh, project).ok_or(FleetError::NotFound)?;
+            let change = RemoteChange {
+                name: name.to_owned(),
+                from: previous.clone(),
+                to: Some(remote_url.clone()),
+            };
+            if latest.record.remote_changes.last() != Some(&change) {
+                latest.record.remote_changes.push(change);
+            }
+            if name == "origin" {
+                if let Some(new_web) = &web_url {
+                    let taken = projects(&self.mesh).iter().any(|other| {
+                        other.name != latest.name && other.record.url.eq_ignore_ascii_case(new_web)
+                    });
+                    if !taken {
+                        latest.record.url.clone_from(new_web);
+                    }
+                } else {
+                    latest.record.url.clear();
+                }
+            }
+            write(&self.mesh, project_key(&latest.name), Some(&latest.record)).await?;
+        }
 
         let pushed = if request.push {
             self.push_first_updated(&outcomes, name, parsed_repo.as_ref(), &credentials)
@@ -294,25 +296,8 @@ impl Desk {
         let scanned = self.scan_checkouts(&stored).await;
         let previous = previous_url_of(&scanned, name);
 
-        {
-            let _write = WRITES.lock().await;
-            let mut latest = find_project(&self.mesh, project).ok_or(FleetError::NotFound)?;
-            if let Some(from) = previous {
-                let change = RemoteChange {
-                    name: name.to_owned(),
-                    from: Some(from),
-                    to: None,
-                };
-                if latest.record.remote_changes.last() != Some(&change) {
-                    latest.record.remote_changes.push(change);
-                }
-            }
-            if name == "origin" {
-                latest.record.url.clear();
-            }
-            write(&self.mesh, project_key(&latest.name), Some(&latest.record)).await?;
-        }
-
+        // Remove from online checkouts before writing `RemoteChange` to the mesh so nodes'
+        // mesh-driven remote sync sees the finished state instead of racing `.git/config`.
         let script_name = name.to_owned();
         let machines: Vec<RemoteMachineOutcome> = stream::iter(scanned)
             .map(|entry| {
@@ -332,6 +317,25 @@ impl Desk {
             .buffer_unordered(4)
             .collect()
             .await;
+
+        {
+            let _write = WRITES.lock().await;
+            let mut latest = find_project(&self.mesh, project).ok_or(FleetError::NotFound)?;
+            if let Some(from) = previous {
+                let change = RemoteChange {
+                    name: name.to_owned(),
+                    from: Some(from),
+                    to: None,
+                };
+                if latest.record.remote_changes.last() != Some(&change) {
+                    latest.record.remote_changes.push(change);
+                }
+            }
+            if name == "origin" {
+                latest.record.url.clear();
+            }
+            write(&self.mesh, project_key(&latest.name), Some(&latest.record)).await?;
+        }
 
         Ok(SaveRemoteResult {
             name: name.to_owned(),
@@ -565,8 +569,8 @@ fn set_remote_script(folder: &str, name: &str, url: &str) -> String {
     format!(
         "d={folder}; n={name}; u={url}; \
          test -e \"$d/.git\" || {{ echo 'Not a git repository'; exit 1; }}; \
-         if git -C \"$d\" remote get-url -- \"$n\" >/dev/null 2>&1; then \
-           git -C \"$d\" remote set-url -- \"$n\" \"$u\"; \
+         if cur=$(git -C \"$d\" remote get-url -- \"$n\" 2>/dev/null); then \
+           [ \"$cur\" = \"$u\" ] || git -C \"$d\" remote set-url -- \"$n\" \"$u\"; \
          else \
            git -C \"$d\" remote add -- \"$n\" \"$u\"; \
          fi",
