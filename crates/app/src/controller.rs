@@ -114,6 +114,19 @@ pub enum ProjectSource {
     Checkout,
 }
 
+#[derive(Clone, Debug)]
+pub enum SessionMoveAction {
+    Start(String),
+    Status,
+    Cancel,
+}
+
+pub struct SessionMoveStatus {
+    pub message: String,
+    pub can_cancel: bool,
+    pub destination: Option<String>,
+}
+
 pub enum DesktopSetting {
     FlshZdr(bool),
     SkillSync(bool),
@@ -3149,6 +3162,60 @@ impl AppController {
 
     pub fn cancel_prewarm(&self) {
         self.inner.cancel_prewarm();
+    }
+
+    pub fn dock_transcript(&self, row: SessionRow) -> oneshot::Receiver<Result<Vec<ChatEntry>>> {
+        let (tx, rx) = oneshot::channel();
+        let inner = self.inner.clone();
+        let task = self.inner.runtime.spawn(async move {
+            let result: Result<Vec<ChatEntry>> = async {
+                if inner.offline_preview {
+                    return Ok(inner
+                        .read_snapshot()
+                        .preview_transcripts
+                        .get(&(row.machine_id, row.id))
+                        .map(|pair| pair.0.clone())
+                        .unwrap_or_default());
+                }
+                let core = inner.live_core().context("Mesh unavailable")?;
+                let client = core
+                    .machines
+                    .client(parse_target_machine(&row.machine_id, core.me)?)
+                    .await?;
+                let id = SessionId::from(row.id.as_str());
+                let page = timeout(
+                    MACHINE_READ_LIMIT,
+                    sessions::transcript_before(&client, &id, MAX_TRANSCRIPT_ENTRIES, false, None),
+                )
+                .await
+                .context("Timed out loading the conversation")??;
+                Ok(transcript::chat_entries(
+                    entries_for(page.entries, false),
+                    &row.agent,
+                    row.model.as_deref(),
+                ))
+            }
+            .await;
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(task.abort_handle());
+        rx
+    }
+
+    pub fn session_move(
+        &self,
+        row: SessionRow,
+        action: SessionMoveAction,
+    ) -> oneshot::Receiver<Result<SessionMoveStatus>> {
+        let (tx, rx) = oneshot::channel();
+        let inner = self.inner.clone();
+        let task = self.inner.runtime.spawn(async move {
+            let result = run_session_move(&inner, &row, action).await;
+
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(task.abort_handle());
+        rx
     }
 
     pub fn close_session(&self, machine_id: String, session_id: String) {
@@ -6774,6 +6841,118 @@ async fn answer_question_live(
             )));
         }
     }
+}
+
+async fn run_session_move(
+    inner: &Inner,
+    row: &SessionRow,
+    action: SessionMoveAction,
+) -> Result<SessionMoveStatus> {
+    use beep_proto::node::agent::MovePhase;
+    let core = inner.live_core().context("Mesh unavailable")?;
+    let from = row.machine_id.parse::<EndpointId>()?;
+    let id = SessionId::from(row.id.as_str());
+    let existing = core.desk.moves().into_iter().find(|m| m.id == id);
+    if let SessionMoveAction::Start(target) = &action {
+        let to = target.parse::<EndpointId>()?;
+        anyhow::ensure!(to != from, "Choose a different machine");
+        if let Some(record) = &existing {
+            anyhow::ensure!(
+                record.to == from
+                    && record.agent == row.agent.as_str()
+                    && matches!(core.desk.move_state(&id).await?,beep_fleet::MoveState::Known(progress) if progress.phase==MovePhase::Done),
+                "A move already exists. Refresh its status first."
+            );
+        }
+        anyhow::ensure!(
+            core.desk.takes_moves(to).await?,
+            "The destination needs a node update"
+        );
+        let client = core.machines.client(from).await?;
+        let info = timeout(MACHINE_READ_LIMIT, sessions::list_all(&client))
+            .await
+            .context("Timed out reading the source session")??
+            .into_iter()
+            .find(|info| info.id == id && info.agent == row.agent)
+            .context("Source session is no longer available")?;
+        core.desk
+            .move_session(beep_fleet::MoveAsk {
+                agent: &info.agent,
+                id: &id,
+                from,
+                to,
+                project: row
+                    .project_name
+                    .as_deref()
+                    .context("Import this session's project first")?,
+                cwd: &info.cwd,
+                mode: info.mode,
+                model: info.model,
+                worktrees: info.worktrees,
+                stop: false,
+            })
+            .await?;
+        return Ok(SessionMoveStatus {
+            message: "Move requested. The current turn can finish first.".into(),
+            can_cancel: true,
+            destination: None,
+        });
+    }
+    let Some(record) = existing.filter(|m| m.from == from && m.agent == row.agent.as_str()) else {
+        return Ok(SessionMoveStatus {
+            message: "Choose a machine with a checkout of this project.".into(),
+            can_cancel: false,
+            destination: None,
+        });
+    };
+    let mut can_cancel = true;
+    let mut destination = None;
+    let message = match core.desk.move_state(&id).await? {
+        beep_fleet::MoveState::Unknown => "Waiting for the destination".into(),
+        beep_fleet::MoveState::NeedsUpdate => "The destination needs a node update".into(),
+        beep_fleet::MoveState::Known(progress) => {
+            can_cancel = progress.phase != MovePhase::Done;
+            if !can_cancel {
+                destination = Some(record.to.to_string());
+            }
+            let stage = match progress.phase {
+                MovePhase::Waiting => "Waiting for the source",
+                MovePhase::Conversation => "Copying conversation",
+                MovePhase::Files => "Preparing checkouts",
+                MovePhase::Resuming => "Resuming",
+                MovePhase::Done => "Session moved",
+                MovePhase::Cancelled => "Move cancelled",
+                MovePhase::Failed => "Move failed",
+            };
+            if let Some(reason) = progress.reason {
+                format!("{stage}. {reason}")
+            } else if progress.total > 0 {
+                format!("{stage} ({} of {} bytes)", progress.copied, progress.total)
+            } else {
+                stage.to_owned()
+            }
+        }
+    };
+    if matches!(action, SessionMoveAction::Cancel) && can_cancel {
+        anyhow::ensure!(
+            core.desk
+                .moves()
+                .iter()
+                .any(|m| m.id == id && m.at == record.at && m.from == from && m.to == record.to),
+            "Move changed. Refresh first."
+        );
+        core.desk.cancel_move(&id).await?;
+        return Ok(SessionMoveStatus {
+            message: "Move cancelled".into(),
+            can_cancel: false,
+            destination: None,
+        });
+    }
+    Ok(SessionMoveStatus {
+        message,
+        can_cancel,
+        destination,
+    })
 }
 
 async fn send_session_order(

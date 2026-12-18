@@ -372,6 +372,7 @@ fn entry_matches_lower_query(entry: &ChatEntry, needle_lower: &str) -> bool {
 
 /// Props for the unified full-width `42px` Beep session top bar spanning Chat + Right Dock.
 pub struct SessionTopBarProps<'a> {
+    pub on_move: ChatAction,
     pub detail: Option<&'a SessionDetail>,
     pub draft_project_name: Option<&'a str>,
     pub draft_machine_name: Option<&'a str>,
@@ -1606,6 +1607,19 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
         .min_w_0()
         .max_w(gpui_kit::relative(0.5))
         .gap(px(12.0));
+
+    if detail.is_some_and(|d| d.row.project_name.is_some()) {
+        right = right.child(
+            div()
+                .id("session-move")
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(palette.muted)
+                .hover(move |s| s.text_color(palette.fg))
+                .child("Move...")
+                .on_click(move |_, window, cx| (props.on_move)(window, cx)),
+        );
+    }
 
     let cluster = render_top_bar_right_cluster(
         &TopBarCluster {
@@ -4248,6 +4262,7 @@ mod tests {
                         on_open_usage: Rc::new(|_, _| {}),
                         palette: &BeepPalette::dark(),
                         on_reopen_dock: Rc::new(|_, _| {}),
+                        on_move: Rc::new(|_, _| {}),
                         on_toggle_diff: Rc::new(|_, _| {}),
                         on_open_notifications: Rc::new(|_, _| {}),
                     }))

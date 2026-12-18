@@ -30,7 +30,8 @@ pub use approvals::{PendingQuestion, QuestionOption};
 pub use beep_proto::node::agent::StopReason;
 pub use controller::{
     AppController, ControllerHandle, DesktopSetting, DesktopSettings, PairingTarget,
-    ProjectIndexSnapshot, ProjectSource, TerminalConnection, TerminalInput, TimelineHistory,
+    ProjectIndexSnapshot, ProjectSource, SessionMoveAction, SessionMoveStatus, TerminalConnection,
+    TerminalInput, TimelineHistory,
 };
 pub use devices::{DeviceAction, DeviceKind, DeviceScreenFrame, DeviceSummary};
 pub use diff::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};

@@ -18,8 +18,8 @@ use beep_app::state::{
 };
 use beep_app::{
     AppEvent, ChatEntry, ControllerHandle, DesktopSetting, DeviceAction, DiffScope, ForgeNotice,
-    PendingQuestion, ProjectSource, ProjectSummary, RowStatus, SessionDetail, SessionRow,
-    VoiceState, VoiceStatus, WorktreeDiff, WorktreeSummary,
+    PendingQuestion, ProjectSource, ProjectSummary, RowStatus, SessionDetail, SessionMoveAction,
+    SessionMoveStatus, SessionRow, VoiceState, VoiceStatus, WorktreeDiff, WorktreeSummary,
 };
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -550,7 +550,22 @@ impl DesktopPreferences {
     }
 }
 
+struct DockConversation {
+    row: SessionRow,
+    input: Entity<InputState>,
+    entries: Vec<ChatEntry>,
+    loading: bool,
+    pending: bool,
+    error: Option<String>,
+    _subscription: gpui_kit::Subscription,
+}
+
 enum WorkspaceDialog {
+    Move {
+        row: Box<SessionRow>,
+        busy: bool,
+        status: SessionMoveStatus,
+    },
     AddProject {
         source: ProjectSource,
         machine: String,
@@ -627,6 +642,9 @@ pub struct BeepWorkspace {
     diff_pane: Entity<DiffPane>,
     device_pane: Entity<DeviceMirrorPane>,
     device_stream: Option<DeviceStream>,
+    conversation: Option<DockConversation>,
+    pick_conversation: bool,
+    hidden_children: HashSet<(String, String)>,
     attached_terminal: Option<Entity<TerminalPane>>,
     terminal: Entity<TerminalPane>,
     preview: Entity<LazyHtmlPreview>,
@@ -1176,6 +1194,9 @@ impl BeepWorkspace {
             diff_pane,
             device_pane,
             device_stream: None,
+            conversation: None,
+            pick_conversation: false,
+            hidden_children: HashSet::new(),
             attached_terminal: None,
             terminal,
             preview,
@@ -5294,6 +5315,16 @@ impl BeepWorkspace {
                     );
                 }
                 AppEvent::SessionsChanged => {
+                    if self.is_dock_mode_open(RightDockMode::Subagents)
+                        && let Some(chat) = &mut self.conversation
+                        && let Some(row) = self.controller.sessions_arc().iter().find(|row| {
+                            row.machine_id == chat.row.machine_id && row.id == chat.row.id
+                        })
+                        && row != &chat.row
+                    {
+                        chat.row = row.clone();
+                        self.refresh_conversation(cx);
+                    }
                     if self.screen == MainScreen::Timeline {
                         self.controller.refresh_turn_history();
                     }
@@ -6372,6 +6403,25 @@ impl Render for BeepWorkspace {
             MainScreen::Session => {
                 let usage = self.controller.usage_arc();
                 let top_bar = render_session_top_bar(SessionTopBarProps {
+                    on_move: Rc::new({
+                        let workspace = workspace.clone();
+                        move |_, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                if let Some(detail) = this.controller.open_session_arc() {
+                                    this.workspace_dialog = Some(WorkspaceDialog::Move {
+                                        row: Box::new(detail.row.clone()),
+                                        busy: false,
+                                        status: SessionMoveStatus {
+                                            message: String::new(),
+                                            can_cancel: false,
+                                            destination: None,
+                                        },
+                                    });
+                                    this.run_move(SessionMoveAction::Status, cx);
+                                }
+                            });
+                        }
+                    }),
                     detail: open_session.as_deref(),
                     draft_project_name,
                     draft_machine_name,
@@ -7582,8 +7632,43 @@ impl BeepWorkspace {
         }
     }
 
+    fn run_move(&mut self, action: SessionMoveAction, cx: &mut Context<Self>) {
+        let Some(WorkspaceDialog::Move { row, busy, .. }) = &mut self.workspace_dialog else {
+            return;
+        };
+        if *busy {
+            return;
+        }
+        *busy = true;
+        let key = (row.machine_id.clone(), row.id.clone());
+        let reply = self.controller.session_move(row.as_ref().clone(), action);
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let result = reply
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Move request interrupted")));
+            let _ = weak.update(cx, |this, cx| {
+                let Some(WorkspaceDialog::Move { row, busy, status }) = &mut this.workspace_dialog
+                else {
+                    return;
+                };
+                if row.machine_id != key.0 || row.id != key.1 {
+                    return;
+                }
+                *busy = false;
+                match result {
+                    Ok(next) => *status = next,
+                    Err(error) => status.message = format!("{error:#}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn confirm_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &mut self.workspace_dialog {
+            Some(WorkspaceDialog::Move { .. }) => self.run_move(SessionMoveAction::Status, cx),
             Some(WorkspaceDialog::AddProject {
                 source,
                 machine,
@@ -8325,6 +8410,104 @@ impl BeepWorkspace {
             .bg(palette.dark_tint(0.08, palette.border));
 
         let body = match dialog_state {
+            WorkspaceDialog::Move { row, busy, status } => {
+                let mut content = div()
+                    .flex()
+                    .flex_col()
+                    .p(px(16.))
+                    .gap(px(12.))
+                    .text_color(palette.fg)
+                    .child(format!("Move from {}", row.machine_name))
+                    .child(row.title.clone())
+                    .child(if *busy {
+                        "Checking move...".into()
+                    } else {
+                        status.message.clone()
+                    });
+                if !busy {
+                    if let Some(target) = &status.destination {
+                        let target = target.clone();
+                        let id = row.id.clone();
+                        content = content.child(
+                            div()
+                                .id("open-moved")
+                                .cursor_pointer()
+                                .text_color(palette.accent)
+                                .child("Open moved session")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.dismiss_workspace_dialog(window, cx);
+                                    this.activate_session_preserving_screen(
+                                        target.clone(),
+                                        id.clone(),
+                                        cx,
+                                    );
+                                })),
+                        );
+                    } else if status.can_cancel {
+                        content = content.child(
+                            div()
+                                .id("cancel-move")
+                                .cursor_pointer()
+                                .text_color(palette.err)
+                                .child("Cancel move")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.run_move(SessionMoveAction::Cancel, cx)
+                                })),
+                        );
+                    } else {
+                        let mut hosts = div()
+                            .id("move-hosts")
+                            .max_h(px(215.))
+                            .overflow_y_scrollbar()
+                            .flex()
+                            .flex_col();
+                        for host in self
+                            .controller
+                            .machines_arc()
+                            .iter()
+                            .filter(|m| m.online && m.id != row.machine_id)
+                        {
+                            let id = host.id.clone();
+                            hosts = hosts.child(
+                                div()
+                                    .id(SharedString::from(format!("move-{id}")))
+                                    .cursor_pointer()
+                                    .p(px(6.))
+                                    .text_color(palette.accent)
+                                    .child(format!("Move to {}", host.name))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.run_move(SessionMoveAction::Start(id.clone()), cx)
+                                    })),
+                            );
+                        }
+                        content = content.child(hosts);
+                    }
+                }
+                content.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(16.))
+                        .child(
+                            div()
+                                .id("refresh-move")
+                                .cursor_pointer()
+                                .child("Refresh")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.run_move(SessionMoveAction::Status, cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("close-move")
+                                .cursor_pointer()
+                                .child("Close")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.dismiss_workspace_dialog(window, cx)
+                                })),
+                        ),
+                )
+            }
             WorkspaceDialog::AddProject {
                 source,
                 machine,
@@ -10270,6 +10453,195 @@ impl BeepWorkspace {
             .into_any_element()
     }
 
+    fn show_conversation(&mut self, row: SessionRow, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Message this session"));
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
+                    this.send_conversation(window, cx);
+                }
+            });
+        input.update(cx, |field, cx| field.focus(window, cx));
+        self.conversation = Some(DockConversation {
+            row,
+            input,
+            entries: Vec::new(),
+            loading: false,
+            pending: false,
+            error: None,
+            _subscription: subscription,
+        });
+        self.pick_conversation = false;
+        self.refresh_conversation(cx);
+    }
+
+    fn send_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = &self.conversation else {
+            return;
+        };
+        let text = chat.input.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        self.controller.send_prompt(SendPromptRequest {
+            machine_id: chat.row.machine_id.clone(),
+            session_id: chat.row.id.clone(),
+            text,
+            images: Vec::new(),
+        });
+        chat.input.update(cx, |field, cx| field.clean(window, cx));
+        self.refresh_conversation(cx);
+    }
+
+    fn refresh_conversation(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = &mut self.conversation else {
+            return;
+        };
+        if chat.loading {
+            chat.pending = true;
+            return;
+        }
+        chat.loading = true;
+        chat.error = None;
+        let key = chat.input.entity_id();
+        let reply = self.controller.dock_transcript(chat.row.clone());
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let result = reply
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Conversation request interrupted")));
+            let _ = weak.update(cx, |this, cx| {
+                let Some(chat) = &mut this.conversation else {
+                    return;
+                };
+                if chat.input.entity_id() != key {
+                    return;
+                }
+                chat.loading = false;
+                match result {
+                    Ok(entries) => chat.entries = entries,
+                    Err(error) => chat.error = Some(format!("{error:#}")),
+                }
+                if std::mem::take(&mut chat.pending) {
+                    this.refresh_conversation(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_conversation(
+        &self,
+        chat: &DockConversation,
+        palette: BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut messages = div()
+            .id("second-transcript")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .flex()
+            .flex_col()
+            .gap(px(12.));
+        for entry in &chat.entries {
+            if entry.markdown.trim().is_empty() {
+                continue;
+            }
+            let author = match &entry.kind {
+                beep_app::ChatEntryKind::User => "You",
+                beep_app::ChatEntryKind::Assistant { agent, .. } => agent.as_str(),
+                beep_app::ChatEntryKind::SystemNote => "System",
+                beep_app::ChatEntryKind::Error => "Error",
+            };
+            let markdown = crate::markdown::transcript_markdown(
+                SharedString::from(format!(
+                    "dock-{}-{}-{}",
+                    chat.row.machine_id, chat.row.id, entry.id
+                ))
+                .into(),
+                SharedString::from(entry.markdown.clone()),
+                crate::markdown::beep_markdown_style(&palette),
+                &palette,
+            );
+            messages = messages.child(
+                div()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(palette.muted)
+                            .child(author.to_owned()),
+                    )
+                    .child(markdown),
+            );
+        }
+        let mut root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(px(10.))
+            .gap(px(10.))
+            .text_color(palette.fg)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .id("back-agents")
+                            .cursor_pointer()
+                            .text_color(palette.accent)
+                            .child("Agents")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.conversation = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1().truncate().child(chat.row.title.clone()))
+                    .child(
+                        div()
+                            .id("reload-secondary")
+                            .cursor_pointer()
+                            .child(if chat.loading {
+                                "Loading..."
+                            } else {
+                                "Refresh"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_conversation(cx))),
+                    ),
+            )
+            .child(messages);
+        if let Some(error) = &chat.error {
+            root = root.child(div().text_color(palette.err).child(error.clone()));
+        }
+        root.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&chat.input).w_full()),
+                )
+                .child(
+                    div()
+                        .id("send-secondary")
+                        .cursor_pointer()
+                        .text_color(palette.accent)
+                        .child("Send")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.send_conversation(window, cx)),
+                        ),
+                ),
+        )
+        .into_any_element()
+    }
+
     fn render_subagents_dock_body(
         &self,
         active_detail: Option<&SessionDetail>,
@@ -10284,26 +10656,80 @@ impl BeepWorkspace {
             .and_then(|d| d.row.parent_id.as_deref())
             .and_then(|pid| all_sessions.iter().find(|r| r.id == pid));
 
-        if subagents.is_empty() && parent_row.is_none() {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(20.0))
-                .child(
-                    div()
-                        .font_family(sans_font())
-                        .text_size(px(12.5))
-                        .text_color(palette.muted)
-                        .child("Subagents spawned by this session appear here."),
-                )
-                .into_any_element();
+        if let Some(chat) = &self.conversation {
+            return self.render_conversation(chat, palette, cx);
         }
 
         let row_hover = palette.dark_tint(0.05, palette.hover);
         let hairline = palette.dark_tint(0.065, palette.border);
         let mut list = div().w_full().p(px(6.0)).flex().flex_col().gap(px(2.0));
+
+        list = list.child(
+            div()
+                .id("choose-conversation")
+                .cursor_pointer()
+                .p(px(8.))
+                .text_size(px(12.))
+                .text_color(palette.accent)
+                .child(if self.pick_conversation {
+                    "Back to agents"
+                } else {
+                    "Open another conversation..."
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.pick_conversation = !this.pick_conversation;
+                    cx.notify();
+                })),
+        );
+        if self.pick_conversation {
+            for (idx, row) in all_sessions.iter().enumerate().filter(|(_, r)| {
+                active_detail.is_none_or(|d| d.row.id != r.id || d.row.machine_id != r.machine_id)
+            }) {
+                let row = row.clone();
+                list = list.child(
+                    div()
+                        .id(("second-session", idx))
+                        .cursor_pointer()
+                        .p(px(8.))
+                        .text_size(px(12.))
+                        .text_color(palette.fg)
+                        .hover(move |s| s.bg(row_hover))
+                        .child(format!("{} · {}", row.machine_name, row.title))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_conversation(row.clone(), window, cx)
+                        })),
+                );
+            }
+            return div()
+                .id("choose-session-list")
+                .size_full()
+                .overflow_y_scrollbar()
+                .child(list)
+                .into_any_element();
+        }
+        if !self.hidden_children.is_empty() {
+            list = list.child(
+                div()
+                    .id("show-hidden-children")
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(palette.muted)
+                    .child("Show dismissed agents")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.hidden_children.clear();
+                        cx.notify();
+                    })),
+            );
+        }
+        if subagents.is_empty() && parent_row.is_none() {
+            list = list.child(
+                div()
+                    .p(px(8.))
+                    .text_size(px(12.))
+                    .text_color(palette.muted)
+                    .child("Subagents spawned by this session appear here."),
+            );
+        }
 
         if let Some(parent) = parent_row {
             let p_machine = parent.machine_id.clone();
@@ -10368,6 +10794,10 @@ impl BeepWorkspace {
         }
 
         for (idx, sub) in subagents.iter().enumerate() {
+            let child_key = (sub.machine_id.clone(), sub.id.clone());
+            if !sub.is_running && self.hidden_children.contains(&child_key) {
+                continue;
+            }
             let row_id = ElementId::Name(SharedString::from(format!(
                 "dock-subagent-row-{idx}-{}",
                 sub.id
@@ -10420,6 +10850,34 @@ impl BeepWorkspace {
                 );
             }
 
+            let row = (*sub).clone();
+            title_row = title_row.child(
+                div()
+                    .id(("child-details", idx))
+                    .text_size(px(11.))
+                    .cursor_pointer()
+                    .text_color(palette.accent)
+                    .child("Transcript")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.show_conversation(row.clone(), window, cx);
+                    })),
+            );
+            if !sub.is_running && sub.status != RowStatus::Working {
+                title_row = title_row.child(
+                    div()
+                        .id(("child-dismiss", idx))
+                        .text_size(px(11.))
+                        .cursor_pointer()
+                        .text_color(palette.muted)
+                        .child("Dismiss")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.hidden_children.insert(child_key.clone());
+                            cx.notify();
+                        })),
+                );
+            }
             if sub.is_running || sub.status == RowStatus::Working {
                 let machine = sub_machine.clone();
                 let session = sub_id.clone();
@@ -13209,6 +13667,37 @@ mod tests {
             cx.add_window_view(move |window, cx| BeepWorkspace::new(controller, rx, window, cx));
 
         test(workspace, cx);
+    }
+
+    #[gpui_kit::test]
+    fn opening_an_add_project_dialog_or_secondary_conversation_preserves_the_main_session(
+        cx: &mut TestAppContext,
+    ) {
+        with_preview_workspace(cx, |workspace, cx| {
+            workspace.update_in(cx, |ws, window, cx| {
+                let rows = ws.controller.sessions_arc();
+                let first = &rows[0];
+                ws.select_session(first.machine_id.clone(), first.id.clone(), cx);
+                ws.add_project(window, cx);
+                assert!(matches!(
+                    ws.workspace_dialog,
+                    Some(super::WorkspaceDialog::AddProject { .. })
+                ));
+                ws.dismiss_workspace_dialog(window, cx);
+                ws.open_subagents_dock(cx);
+                ws.show_conversation(rows[1].clone(), window, cx);
+                assert_eq!(
+                    ws.conversation.as_ref().expect("secondary").row.id,
+                    rows[1].id
+                );
+                assert_eq!(
+                    ws.controller.open_session_arc().expect("primary").row.id,
+                    first.id
+                );
+                assert!(!ws.new_session_mode);
+            });
+            cx.run_until_parked();
+        });
     }
 
     #[cfg(debug_assertions)]

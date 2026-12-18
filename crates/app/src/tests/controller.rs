@@ -2981,3 +2981,51 @@ fn clearing_missing_images_preserves_cached_and_in_flight_images() {
     assert_eq!(cache.order.len(), 2);
     assert!(cache.begin_request("session", "missing", false));
 }
+
+#[tokio::test]
+async fn dock_transcript_keeps_primary_selection_and_uses_the_requested_machine() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        RecordingSink::new(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("preview");
+    let rows = ctrl.sessions_arc();
+    let first = &rows[0];
+    ctrl.select_session(first.machine_id.clone(), first.id.clone());
+    let other = rows
+        .iter()
+        .find(|row| {
+            row.id != first.id
+                && ctrl
+                    .inner
+                    .read_snapshot()
+                    .preview_transcripts
+                    .contains_key(&(row.machine_id.clone(), row.id.clone()))
+        })
+        .expect("other session");
+    let entries = ctrl
+        .dock_transcript(other.clone())
+        .await
+        .expect("reply")
+        .expect("history");
+    assert!(!entries.is_empty());
+    assert_eq!(ctrl.open_session_arc().expect("primary").row.id, first.id);
+    let mut missing = other.clone();
+    missing.machine_id = "unknown".into();
+    assert!(
+        ctrl.dock_transcript(missing)
+            .await
+            .expect("reply")
+            .expect("history")
+            .is_empty()
+    );
+    assert!(
+        ctrl.session_move(other.clone(), SessionMoveAction::Start("offline".into()))
+            .await
+            .expect("reply")
+            .is_err()
+    );
+}
