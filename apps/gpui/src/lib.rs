@@ -14,6 +14,7 @@ pub mod home_view;
 pub mod icons;
 pub mod machines_view;
 pub mod markdown;
+mod mcp_view;
 pub mod openui_view;
 pub mod painted_art;
 pub mod palette_view;

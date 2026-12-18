@@ -30,6 +30,7 @@ pub const PAIRING_QR_SLOT_PX: f32 = 148.0;
 const MACHINE_STATUS_DOT_PX: f32 = 7.0;
 
 /// Callback invoked when requesting or refreshing a one-use pairing ticket.
+pub type McpCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub type RemoveMachineCallback = Rc<dyn Fn(String)>;
 pub type MachineActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -43,6 +44,7 @@ pub struct MachinesViewProps<'a> {
     pub banner: Option<&'a MeshBanner>,
     pub pairing_qr: Option<Arc<RenderImage>>,
     pub pairing_ticket: Option<&'a str>,
+    pub on_mcp: McpCallback,
     pub on_remove: RemoveMachineCallback,
     pub on_request_pairing: Option<MachineActionCallback>,
     pub palette: &'a BeepPalette,
@@ -203,6 +205,7 @@ pub fn render_machines_view(props: MachinesViewProps<'_>) -> AnyElement {
         column = column.child(render_machines_section(
             props.machines,
             props.sessions,
+            props.on_mcp,
             props.on_remove,
             props.on_request_pairing,
             &palette,
@@ -350,6 +353,7 @@ fn render_empty_machines_state(
 fn render_machines_section(
     machines: &[MachineSummary],
     sessions: &[beep_app::SessionRow],
+    on_mcp: McpCallback,
     on_remove: RemoveMachineCallback,
     on_request_pairing: Option<MachineActionCallback>,
     palette: &BeepPalette,
@@ -385,6 +389,7 @@ fn render_machines_section(
                 .filter(|row| row.machine_id == machine.id && !row.agent.is_empty())
                 .map(|row| row.agent.clone())
                 .collect(),
+            on_mcp: on_mcp.clone(),
             on_remove: on_remove.clone(),
             on_request_pairing: on_request_pairing.clone(),
             palette: *palette,
@@ -404,6 +409,7 @@ fn render_machines_section(
 #[derive(IntoElement)]
 struct MachineCardRow {
     agents: std::collections::BTreeSet<String>,
+    on_mcp: McpCallback,
     on_remove: RemoveMachineCallback,
     machine: MachineSummary,
     on_request_pairing: Option<MachineActionCallback>,
@@ -415,6 +421,7 @@ impl RenderOnce for MachineCardRow {
         let Self {
             machine,
             agents,
+            on_mcp,
             on_remove,
             on_request_pairing,
             palette,
@@ -647,6 +654,19 @@ impl RenderOnce for MachineCardRow {
             card = card.child(bottom_row);
         } else if let Some(disk_el) = render_disk_stat(&machine, &palette) {
             card = card.child(disk_el);
+        }
+
+        if machine.online && !mobile_only {
+            let id = machine.id.clone();
+            card = card.child(
+                div()
+                    .id(SharedString::from(format!("mcp-{}", id)))
+                    .cursor_pointer()
+                    .text_color(palette.accent)
+                    .text_size(px(12.))
+                    .child("Manage MCP servers")
+                    .on_click(move |_, window, cx| on_mcp(id.clone(), window, cx)),
+            );
         }
 
         // Inline `RemoveAsk` confirmation bar matching `RemoveAsk` in `list-view.tsx`.
@@ -1010,6 +1030,7 @@ mod tests {
                     invite_node: Rc::new(|_, _| {}),
                     sessions: &[],
                     machines: &[],
+                    on_mcp: Rc::new(|_, _, _| {}),
                     on_remove: Rc::new(|_| {}),
                     banner: None,
                     pairing_qr: None,

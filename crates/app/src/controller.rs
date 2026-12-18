@@ -3243,6 +3243,37 @@ impl AppController {
         rx
     }
 
+    pub fn machine_mcp(
+        &self,
+        machine: String,
+        request: crate::mcp_servers::Request,
+    ) -> oneshot::Receiver<Result<crate::mcp_servers::Reply>> {
+        use crate::mcp_servers::{PROTOCOL, Reply};
+        let (tx, rx) = oneshot::channel();
+        let inner = self.inner.clone();
+        let task = self.inner.runtime.spawn(async move {
+            let result = async {
+                let core = inner
+                    .live_core()
+                    .context("MCP servers require a connected machine")?;
+                let client = timeout(MACHINE_READ_LIMIT, core.machines.client(machine.parse()?))
+                    .await
+                    .context("Machine connection timed out")??;
+                match client
+                    .call_within(MACHINE_READ_LIMIT, PROTOCOL, &request)
+                    .await?
+                {
+                    Reply::Refused(error) => bail!("{error}"),
+                    reply => Ok(reply),
+                }
+            }
+            .await;
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(task.abort_handle());
+        rx
+    }
+
     pub fn history_machines(&self, project: &str) -> Vec<MachineSummary> {
         let snap = self.inner.read_snapshot();
         let mut machines: Vec<_> = snap

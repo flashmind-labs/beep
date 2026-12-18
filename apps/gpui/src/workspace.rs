@@ -586,7 +586,10 @@ enum WorkspaceDialog {
         question: PendingQuestion,
         input: Entity<InputState>,
     },
-    Report(Entity<crate::report_view::ReportView>),
+    Panel {
+        title: &'static str,
+        view: gpui_kit::AnyView,
+    },
     History(Entity<crate::git_history::HistoryView>),
     Move {
         row: Box<SessionRow>,
@@ -6669,6 +6672,26 @@ impl Render for BeepWorkspace {
                         });
                     }
                 }),
+                on_mcp: Rc::new({
+                    let ws = workspace.clone();
+                    move |id, window, cx| {
+                        let _ = ws.update(cx, |this, cx| {
+                            let view = cx.new(|cx| {
+                                crate::mcp_view::McpView::new(
+                                    this.controller.clone(),
+                                    id,
+                                    window,
+                                    cx,
+                                )
+                            });
+                            this.workspace_dialog = Some(WorkspaceDialog::Panel {
+                                title: "MCP servers",
+                                view: view.into(),
+                            });
+                            cx.notify();
+                        });
+                    }
+                }),
                 on_remove: Rc::new({
                     let controller = self.controller.clone();
                     move |id| controller.remove_machine(id)
@@ -6785,7 +6808,10 @@ impl Render for BeepWorkspace {
                                         cx,
                                     )
                                 });
-                                this.workspace_dialog = Some(WorkspaceDialog::Report(view));
+                                this.workspace_dialog = Some(WorkspaceDialog::Panel {
+                                    title: "Report a problem",
+                                    view: view.into(),
+                                });
                                 cx.notify();
                             });
                         }
@@ -7794,7 +7820,7 @@ impl BeepWorkspace {
                     self.answer_home_question(&id, text, window, cx);
                 }
             }
-            Some(WorkspaceDialog::Report(_)) => {}
+            Some(WorkspaceDialog::Panel { .. }) => {}
             Some(WorkspaceDialog::History(view)) => view.update(cx, |view, cx| view.search(cx)),
             Some(WorkspaceDialog::Move { .. }) => self.run_move(SessionMoveAction::Status, cx),
             Some(WorkspaceDialog::AddProject {
@@ -8594,27 +8620,23 @@ impl BeepWorkspace {
                         })),
                 )
             }
-            WorkspaceDialog::Report(view) => div()
+            WorkspaceDialog::Panel { title, view } => div()
                 .flex()
                 .flex_col()
                 .gap(px(10.))
                 .p(px(14.))
                 .text_color(palette.fg)
                 .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .child("Report a problem")
-                        .child(
-                            div()
-                                .id("close-report")
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .child("Close")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.dismiss_workspace_dialog(window, cx)
-                                })),
-                        ),
+                    div().flex().justify_between().child(*title).child(
+                        div()
+                            .id("close-panel")
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .child("Close")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.dismiss_workspace_dialog(window, cx)
+                            })),
+                    ),
                 )
                 .child(view.clone()),
             WorkspaceDialog::History(view) => div()
@@ -9273,7 +9295,7 @@ impl BeepWorkspace {
             .w(px(
                 if matches!(
                     dialog_state,
-                    WorkspaceDialog::History(_) | WorkspaceDialog::Report(_)
+                    WorkspaceDialog::History(_) | WorkspaceDialog::Panel { .. }
                 ) {
                     780.
                 } else {

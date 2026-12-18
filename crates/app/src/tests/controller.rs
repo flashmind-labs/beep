@@ -3089,3 +3089,20 @@ async fn offline_reports_require_a_live_mesh() {
         .expect("response");
     assert!(result.is_err());
 }
+
+#[tokio::test]
+async fn offline_mcp_list_reports_connection_failure() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        RecordingSink::new(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("preview");
+    let result = ctrl
+        .machine_mcp("remote".into(), crate::mcp_servers::Request::Harnesses)
+        .await
+        .expect("response");
+    assert!(result.is_err());
+}
