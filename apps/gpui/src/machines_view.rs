@@ -1,5 +1,4 @@
-//! Calm Machines screen: mesh peer rows with single-slot online/offline indicator,
-//! local machine label, mono running session counts, and decoupled Pairing QR slot.
+//! Paired machines, their resource summaries, and phone pairing.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -8,10 +7,12 @@ use beep_app::state::MeshBanner;
 use beep_app::{MachineSummary, RowStatus};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img, px,
+    AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, img, px, rgb,
 };
 
+use crate::icons::{self, UiGlyph, format_bytes_compact};
 use crate::status::STATUS_SLOT_PX;
 use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
 
@@ -91,7 +92,25 @@ pub fn render_machines_view(props: MachinesViewProps<'_>) -> AnyElement {
     let palette = *props.palette;
     let online_count = props.machines.iter().filter(|m| m.online).count();
 
-    let header = render_header(online_count, props.banner, &palette);
+    let mut header = div()
+        .h(px(MACHINES_HEADER_HEIGHT_PX))
+        .flex_shrink_0()
+        .w_full()
+        .px(px(20.0))
+        .border_b_1()
+        .border_color(palette.border)
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .child(render_header(online_count, props.banner, &palette));
+
+    if let Some(request) = props.on_request_pairing.clone() {
+        header = header.child(
+            pairing_button("machines-request-pairing-qr", request, &palette)
+                .child(icons::render_glyph(UiGlyph::Plus, 12.0, palette.muted))
+                .child("Pair phone"),
+        );
+    }
 
     let mut column = div()
         .w_full()
@@ -103,32 +122,26 @@ pub fn render_machines_view(props: MachinesViewProps<'_>) -> AnyElement {
         .flex_col()
         .gap(px(20.0));
 
+    if props.pairing_qr.is_some() || props.pairing_ticket.is_some() {
+        column = column.child(render_pairing_section(
+            props.pairing_qr,
+            props.pairing_ticket,
+            props.on_request_pairing,
+            &palette,
+        ));
+    }
+
     if props.machines.is_empty() {
         column = column.child(
-            div()
-                .w_full()
-                .rounded(px(RADIUS_SM))
-                .bg(palette.bg_surface)
-                .border_1()
-                .border_color(palette.border)
-                .px(px(14.0))
-                .py(px(12.0))
+            machine_card(&palette)
                 .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.5))
+                .text_size(px(13.0))
                 .text_color(palette.muted)
                 .child("No paired machines yet."),
         );
     } else {
         column = column.child(render_machines_section(props.machines, &palette));
     }
-
-    column = column.child(render_pairing_section(
-        props.pairing_qr,
-        props.pairing_ticket,
-        props.on_request_pairing,
-        &palette,
-    ));
 
     let scroll = div()
         .flex_1()
@@ -155,17 +168,19 @@ fn render_header(
     banner: Option<&MeshBanner>,
     palette: &BeepPalette,
 ) -> AnyElement {
-    let mut left = div().flex().items_baseline().gap(px(8.0)).child(
-        div()
-            .font_family(sans_font())
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(13.5))
-            .text_color(palette.fg)
-            .child("Machines"),
-    );
-
-    if online_count > 0 {
-        left = left.child(
+    let left = div()
+        .flex()
+        .items_baseline()
+        .gap(px(8.0))
+        .child(
+            div()
+                .font_family(sans_font())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(14.0))
+                .text_color(palette.fg)
+                .child("Machines"),
+        )
+        .child(
             div()
                 .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
@@ -173,7 +188,6 @@ fn render_header(
                 .text_color(palette.muted)
                 .child(SharedString::from(format!("{online_count} online"))),
         );
-    }
 
     let banner_note = match banner {
         Some(MeshBanner::Opening) => Some(("Connecting to mesh...", palette.needs_you)),
@@ -183,13 +197,10 @@ fn render_header(
     };
 
     let mut header = div()
-        .h(px(MACHINES_HEADER_HEIGHT_PX))
-        .flex_shrink_0()
-        .w_full()
-        .px(px(20.0))
-        .bg(palette.sheet)
-        .border_b_1()
-        .border_color(palette.border)
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
         .flex()
         .items_center()
         .justify_between()
@@ -233,15 +244,7 @@ fn render_machines_section(machines: &[MachineSummary], palette: &BeepPalette) -
                 .child(SharedString::from(machines.len().to_string())),
         );
 
-    let mut list = div()
-        .w_full()
-        .rounded(px(RADIUS_SM))
-        .bg(palette.bg_surface)
-        .border_1()
-        .border_color(palette.border)
-        .overflow_hidden()
-        .flex()
-        .flex_col();
+    let mut list = div().w_full().flex().flex_col();
 
     let last_idx = machines.len().saturating_sub(1);
     for (idx, machine) in machines.iter().enumerate() {
@@ -263,12 +266,13 @@ fn render_machine_row(
     is_last: bool,
     palette: &BeepPalette,
 ) -> AnyElement {
-    let mut name_row = div().flex().items_baseline().gap(px(8.0)).min_w_0().child(
+    let mut identity = div().flex().items_center().gap(px(8.0)).min_w_0().child(
         div()
+            .min_w_0()
             .truncate()
             .font_family(sans_font())
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(14.0))
             .text_color(if machine.online {
                 palette.fg
             } else {
@@ -277,63 +281,136 @@ fn render_machine_row(
             .child(SharedString::from(machine.name.clone())),
     );
 
-    if machine.is_local {
-        name_row = name_row.child(
+    if let Some(platform) = platform_label(machine.platform.as_deref(), machine.is_local) {
+        identity = identity.child(
             div()
                 .flex_shrink_0()
+                .px(px(6.0))
+                .rounded(px(4.0))
+                .bg(palette.dark_tint(0.045, palette.bg_elevated))
+                .border_1()
+                .border_color(palette.border)
                 .font_family(mono_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.0))
-                .text_color(palette.dim)
-                .child("local"),
-        );
-    }
-
-    let state_label = if machine.online { "Online" } else { "Offline" };
-
-    let mut trailing = div().flex().items_center().gap(px(12.0)).flex_shrink_0();
-
-    if let Some(running) = format_running_sessions(machine.running_sessions) {
-        trailing = trailing.child(
-            div()
-                .font_family(mono_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.5))
+                .text_size(px(10.5))
+                .line_height(px(16.0))
                 .text_color(palette.muted)
-                .child(SharedString::from(running)),
+                .child(SharedString::from(platform)),
         );
     }
 
-    trailing = trailing.child(
-        div()
-            .font_family(sans_font())
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(12.0))
-            .text_color(if machine.online {
-                palette.muted
+    let mut metrics = vec![if machine.is_local { "Local" } else { "Remote" }.to_owned()];
+    if let Some(free) = machine.free_disk_bytes {
+        metrics.push(format!("{} free", format_bytes_compact(free)));
+    }
+    if let Some(running) = format_running_sessions(machine.running_sessions) {
+        metrics.push(format!(
+            "{running} {}",
+            if machine.running_sessions == 1 {
+                "session"
             } else {
-                palette.dim
-            })
-            .child(state_label),
-    );
+                "sessions"
+            }
+        ));
+    }
 
-    let mut row = div()
-        .w_full()
-        .px(px(12.0))
-        .py(px(10.0))
-        .bg(palette.bg_surface)
-        .flex()
+    let mut card = machine_card(palette);
+    if !is_last {
+        card = card.mb(px(8.0));
+    }
+    card.flex()
         .items_center()
         .gap(px(10.0))
-        .child(render_machine_indicator(machine.online, palette))
-        .child(div().flex_1().min_w_0().child(name_row))
-        .child(trailing);
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(identity)
+                .child(
+                    div()
+                        .font_family(mono_font())
+                        .text_size(px(11.0))
+                        .text_color(palette.muted)
+                        .child(SharedString::from(metrics.join("  ·  "))),
+                ),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(3.0))
+                .font_family(sans_font())
+                .text_size(px(12.0))
+                .text_color(if machine.online {
+                    palette.muted
+                } else {
+                    palette.dim
+                })
+                .child(render_machine_indicator(machine.online, palette))
+                .child(if machine.online { "Online" } else { "Offline" }),
+        )
+        .into_any_element()
+}
 
-    if !is_last {
-        row = row.border_b_1().border_color(palette.border);
-    }
+fn platform_label(platform: Option<&str>, local: bool) -> Option<String> {
+    let platform = platform.map(str::trim).filter(|name| !name.is_empty());
+    let name = match platform.or(local.then_some(std::env::consts::OS))? {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "ios" => "iOS",
+        "android" => "Android",
+        other => other,
+    };
+    Some(if local {
+        format!("{name} / {}", std::env::consts::ARCH)
+    } else {
+        name.to_owned()
+    })
+}
 
-    row.into_any_element()
+fn machine_card(palette: &BeepPalette) -> Div {
+    div()
+        .w_full()
+        .rounded(px(9.0))
+        .bg(if palette.dark {
+            Hsla::from(rgb(0x141519)).opacity(0.86)
+        } else {
+            palette.bg_surface
+        })
+        .border_1()
+        .border_color(palette.border)
+        .p(px(14.0))
+}
+
+fn pairing_button(
+    id: &'static str,
+    request: MachineActionCallback,
+    palette: &BeepPalette,
+) -> gpui_kit::Stateful<Div> {
+    let palette = *palette;
+    div()
+        .id(id)
+        .debug_selector(|| id.into())
+        .flex_shrink_0()
+        .h(px(26.0))
+        .px(px(10.0))
+        .rounded(px(RADIUS_SM))
+        .bg(palette.dark_tint(0.045, palette.bg_elevated))
+        .border_1()
+        .border_color(palette.border_strong)
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.dark_tint(0.085, palette.bg_hover)))
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .font_family(sans_font())
+        .text_size(px(12.0))
+        .text_color(palette.fg)
+        .on_click(move |_, window, cx| request(window, cx))
 }
 
 fn render_pairing_section(
@@ -356,7 +433,7 @@ fn render_pairing_section(
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(13.0))
                 .text_color(palette.fg)
-                .child("Pair a phone or node"),
+                .child("Pair a phone"),
         )
         .child(
             div()
@@ -366,7 +443,7 @@ fn render_pairing_section(
                 .line_height(px(18.0))
                 .text_color(palette.muted)
                 .child(
-                    "Scan this one-use mesh ticket from Beep on iOS or Android. Tickets expire after five minutes.",
+                    "In Beep on your phone, open Linked devices and tap Link workspace. This ticket works once and expires in five minutes.",
                 ),
         );
 
@@ -378,7 +455,7 @@ fn render_pairing_section(
                 .px(px(10.0))
                 .py(px(5.0))
                 .rounded(px(RADIUS_SM))
-                .bg(palette.bg_base)
+                .bg(palette.code_background())
                 .border_1()
                 .border_color(palette.border)
                 .font_family(mono_font())
@@ -390,93 +467,96 @@ fn render_pairing_section(
     }
 
     if let Some(on_request) = on_request_pairing {
-        let btn_label = if pairing_qr.is_some() {
-            "New pairing ticket"
-        } else {
-            "Show pairing QR"
-        };
         details = details.child(
             div().pt(px(4.0)).flex().child(
-                div()
-                    .id("machines-request-pairing-qr")
-                    .h(px(26.0))
-                    .px(px(10.0))
-                    .rounded(px(RADIUS_SM))
-                    .bg(palette.bg_elevated)
-                    .border_1()
-                    .border_color(palette.border_strong)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(palette.bg_hover))
-                    .flex()
-                    .items_center()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.0))
-                    .text_color(palette.fg)
-                    .on_click(move |_, window, cx| on_request(window, cx))
-                    .child(btn_label),
+                pairing_button("machines-refresh-pairing-qr", on_request, &palette)
+                    .child("New pairing ticket"),
             ),
         );
     }
 
-    let qr_slot = match pairing_qr {
-        Some(texture) => div()
-            .w(px(PAIRING_QR_SLOT_PX))
-            .h(px(PAIRING_QR_SLOT_PX))
-            .flex_shrink_0()
-            .rounded(px(RADIUS_SM))
-            .bg(palette.bg_elevated)
-            .border_1()
-            .border_color(palette.border)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(img(texture).w(px(132.0)).h(px(132.0)))
-            .into_any_element(),
-        None => div()
-            .w(px(PAIRING_QR_SLOT_PX))
-            .h(px(PAIRING_QR_SLOT_PX))
-            .flex_shrink_0()
-            .rounded(px(RADIUS_SM))
-            .bg(palette.bg_base)
-            .border_1()
-            .border_color(palette.border)
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(12.0))
-            .child(
-                div()
-                    .text_center()
-                    .font_family(mono_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child("QR slot"),
-            )
-            .into_any_element(),
-    };
-
-    div()
-        .w_full()
-        .rounded(px(RADIUS_SM))
-        .bg(palette.bg_surface)
-        .border_1()
-        .border_color(palette.border)
-        .p(px(16.0))
+    let mut panel = machine_card(&palette)
         .flex()
         .items_center()
-        .justify_between()
         .gap(px(20.0))
-        .child(details)
-        .child(qr_slot)
-        .into_any_element()
+        .child(details);
+    if let Some(texture) = pairing_qr {
+        panel = panel.child(
+            div()
+                .w(px(PAIRING_QR_SLOT_PX))
+                .h(px(PAIRING_QR_SLOT_PX))
+                .flex_shrink_0()
+                .rounded(px(8.0))
+                .bg(palette.dark_tint(0.035, palette.bg_base))
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(img(texture).w(px(132.0)).h(px(132.0))),
+        );
+    }
+
+    panel.into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{format_running_sessions, machine_row_status};
+    use super::{format_running_sessions, machine_row_status, platform_label};
     use beep_app::RowStatus;
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn header_pairing_action_reveals_ticket_controls(cx: &mut gpui_kit::TestAppContext) {
+        use super::{BeepPalette, MachinesViewProps, render_machines_view};
+        use gpui_kit::{Context, IntoElement, Modifiers, Render, Window, px};
+        use std::rc::Rc;
+
+        struct Preview(bool);
+        impl Render for Preview {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let view = cx.entity().downgrade();
+                render_machines_view(MachinesViewProps {
+                    machines: &[],
+                    banner: None,
+                    pairing_qr: None,
+                    pairing_ticket: self.0.then_some("test-ticket"),
+                    on_request_pairing: Some(Rc::new(move |_, cx| {
+                        let _ = view.update(cx, |preview, cx| {
+                            preview.0 = true;
+                            cx.notify();
+                        });
+                    })),
+                    palette: &BeepPalette::dark(),
+                })
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply_beep_theme(true, cx);
+        });
+        let (_view, cx) = cx.add_window_view(|_, _| Preview(false));
+        let button = cx
+            .debug_bounds("machines-request-pairing-qr")
+            .expect("pairing action");
+        assert_eq!(button.size.height, px(26.0));
+        assert!(cx.debug_bounds("machines-refresh-pairing-qr").is_none());
+        cx.simulate_click(button.center(), Modifiers::default());
+        assert!(cx.debug_bounds("machines-refresh-pairing-qr").is_some());
+    }
+
+    #[test]
+    fn only_local_badges_include_the_host_architecture() {
+        assert_eq!(platform_label(None, false), None);
+        assert_eq!(
+            platform_label(Some("macos"), false).as_deref(),
+            Some("macOS")
+        );
+        assert!(
+            platform_label(None, true).is_some_and(|label| label.ends_with(std::env::consts::ARCH))
+        );
+    }
 
     #[test]
     fn maps_online_state_and_suppresses_zero_running_counts() {

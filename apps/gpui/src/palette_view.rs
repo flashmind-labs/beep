@@ -12,8 +12,8 @@ use beep_app::{ProjectSummary, RowStatus, SessionRow};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, BoxShadow, Context, ElementId, Entity, EventEmitter, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent,
+    AnyElement, AppContext as _, Context, ElementId, Entity, EventEmitter, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent,
     ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, point, px, rgb,
 };
@@ -233,55 +233,41 @@ pub const fn action_glyph(command: &PaletteCommand) -> UiGlyph {
     }
 }
 
-/// Panel fill for `.cc-pal` (`#151617` in Linear dark).
+/// Panel fill for the command palette and keyboard shortcuts.
 pub fn palette_panel_bg(palette: &BeepPalette) -> Hsla {
-    palette.bg_surface
+    if palette.dark {
+        rgb(0x141519).into()
+    } else {
+        palette.bg_surface
+    }
 }
 
-/// Hairline `1px` outer border color for `.cc-pal` (`#2d2f36` in Linear dark).
+/// Outer hairline for floating keyboard panels.
 pub fn palette_panel_border(palette: &BeepPalette) -> Hsla {
     palette.border_strong
 }
 
-/// Active/selected `32px` row background fill (`#1f2127` in Linear dark).
+/// Selection wash behind the active command.
 pub fn palette_row_selected_bg(palette: &BeepPalette) -> Hsla {
-    if palette.dark {
-        Hsla::from(rgb(0x1F2127))
-    } else {
-        palette.bg_selected
-    }
+    palette.dark_tint(0.07, palette.bg_selected)
 }
 
 /// Unselected row hover fill.
 pub fn palette_row_hover_bg(palette: &BeepPalette) -> Hsla {
-    if palette.dark {
-        Hsla::from(rgb(0x1A1C21))
-    } else {
-        palette.bg_hover
-    }
+    palette.bg_hover
 }
 
-/// Keycap fill for subtle `11px` monospace shortcut keys (`#1b1c1f` in Linear dark).
+/// Translucent keycap fill.
 pub fn palette_kbd_bg(palette: &BeepPalette) -> Hsla {
-    if palette.dark {
-        Hsla::from(rgb(0x1B1C1F))
-    } else {
-        palette.bg_elevated
-    }
+    palette.dark_tint(0.055, palette.bg_elevated)
 }
 
-/// Keycap border for subtle `11px` monospace shortcut keys (`#27292e` in Linear dark).
+/// The selected command gets a slightly brighter keycap outline.
 pub fn palette_kbd_border(palette: &BeepPalette, selected: bool) -> Hsla {
-    if palette.dark {
-        if selected {
-            palette.border_strong
-        } else {
-            Hsla::from(rgb(0x27292E))
-        }
-    } else if selected {
+    if selected {
         palette.border_strong
     } else {
-        palette.border
+        palette.dark_tint(0.09, palette.border)
     }
 }
 
@@ -1771,11 +1757,11 @@ impl Render for CommandPalette {
         let dialog = div()
             .id("command-palette-dialog")
             .w(px(PALETTE_WIDTH_PX))
-            .rounded(px(RADIUS_SM))
+            .rounded(px(10.0))
             .bg(palette_panel_bg(&palette))
             .border_1()
             .border_color(palette_panel_border(&palette))
-            .shadow(palette_panel_shadows(&palette))
+            .shadow_lg()
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -1854,7 +1840,7 @@ impl CommandPalette {
             .w_full()
             .h(px(PALETTE_ROW_HEIGHT_PX))
             .px(px(10.0))
-            .rounded(px(RADIUS_XS))
+            .rounded(px(RADIUS_SM))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -1906,32 +1892,6 @@ impl CommandPalette {
     }
 }
 
-fn palette_panel_shadows(palette: &BeepPalette) -> Vec<BoxShadow> {
-    let (drop_alpha, contact_alpha) = if palette.dark {
-        (0.54, 0.28)
-    } else {
-        (0.16, 0.08)
-    };
-    let ink = Hsla::from(rgb(0x000000));
-
-    vec![
-        BoxShadow {
-            color: ink.opacity(drop_alpha),
-            offset: point(px(0.0), px(22.0)),
-            blur_radius: px(54.0),
-            spread_radius: px(-8.0),
-            inset: false,
-        },
-        BoxShadow {
-            color: ink.opacity(contact_alpha),
-            offset: point(px(0.0), px(4.0)),
-            blur_radius: px(12.0),
-            spread_radius: px(-2.0),
-            inset: false,
-        },
-    ]
-}
-
 fn render_section_label(label: SharedString, is_first: bool, palette: &BeepPalette) -> AnyElement {
     let mut header = div()
         .w_full()
@@ -1941,8 +1901,8 @@ fn render_section_label(label: SharedString, is_first: bool, palette: &BeepPalet
         .truncate()
         .font_family(mono_font())
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(11.5))
-        .text_color(palette.dim)
+        .text_size(px(10.5))
+        .text_color(palette.muted)
         .child(label);
 
     if is_first {
@@ -2077,7 +2037,7 @@ fn render_kbd_key(label: &str, selected: bool, palette: &BeepPalette) -> AnyElem
         .flex_shrink_0()
         .px(px(4.5))
         .py(px(1.0))
-        .rounded(px(3.5))
+        .rounded(px(4.0))
         .bg(palette_kbd_bg(palette))
         .border_1()
         .border_color(palette_kbd_border(palette, selected))
@@ -2117,9 +2077,9 @@ mod tests {
         PALETTE_VISIBLE_CAP, PALETTE_WIDTH_PX, PaletteCommand, PaletteDrilldownNavigator,
         PaletteEntry, PaletteEntryKind, action_glyph, builtin_palette_entries,
         clamp_selection_index, entry_vertical_bounds, format_truncation_footer, palette_kbd_bg,
-        palette_kbd_border, palette_panel_bg, palette_panel_border, palette_row_selected_bg,
-        rank_palette_catalog, rank_palette_items, split_shortcut_keys, step_selection_index,
-        sync_palette_results_cache,
+        palette_kbd_border, palette_panel_bg, palette_panel_border, palette_row_hover_bg,
+        palette_row_selected_bg, rank_palette_catalog, rank_palette_items, split_shortcut_keys,
+        step_selection_index, sync_palette_results_cache,
     };
     use crate::icons::UiGlyph;
     use crate::theme::BeepPalette;
@@ -2579,13 +2539,27 @@ mod tests {
         assert_eq!(PALETTE_ROW_HEIGHT_PX, 32.0);
         assert_eq!(PALETTE_ACCENT_BAR_WIDTH_PX, 2.0);
 
-        assert_eq!(palette_panel_bg(&dark), Hsla::from(rgb(0x151617)));
+        assert_eq!(palette_panel_bg(&dark), Hsla::from(rgb(0x141519)));
+        assert_eq!(
+            palette_panel_bg(&BeepPalette::light()),
+            BeepPalette::light().bg_surface
+        );
+        assert_eq!(palette_row_hover_bg(&dark), dark.bg_hover);
         assert_eq!(palette_panel_border(&dark), dark.border_strong);
         assert_eq!(dark.fg, Hsla::from(rgb(0xE3E4E6)));
-        assert_eq!(palette_row_selected_bg(&dark), Hsla::from(rgb(0x1F2127)));
+        assert_eq!(
+            palette_row_selected_bg(&dark),
+            Hsla::from(rgb(0xFFFFFF)).opacity(0.07)
+        );
         assert_eq!(dark.accent, Hsla::from(rgb(0x5E6AD2)));
-        assert_eq!(palette_kbd_bg(&dark), Hsla::from(rgb(0x1B1C1F)));
-        assert_eq!(palette_kbd_border(&dark, false), Hsla::from(rgb(0x27292E)));
+        assert_eq!(
+            palette_kbd_bg(&dark),
+            Hsla::from(rgb(0xFFFFFF)).opacity(0.055)
+        );
+        assert_eq!(
+            palette_kbd_border(&dark, false),
+            Hsla::from(rgb(0xFFFFFF)).opacity(0.09)
+        );
         assert_eq!(palette_kbd_border(&dark, true), dark.border_strong);
 
         assert_eq!(PaletteEntryKind::Session.section_label(), "SESSIONS");

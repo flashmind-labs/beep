@@ -8,7 +8,7 @@
 //! - `BOARD` `Lanes` mode: horizontal project columns (`300px`)
 //! - `PRS AND ISSUES` filterable forge notice list and `MACHINES` grid with phone pairing QR slot.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use beep_app::RowStatus;
 use beep_app::state::{
     AppSnapshot, ForgeNotice, ForgeNoticeKind, MachineSummary, MeshBanner, ProjectSummary,
-    SessionRow, UsagePill, UsageSnapshot, UsageTone, deterministic_color_index,
+    SessionRow, UsageSnapshot, deterministic_color_index,
 };
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -28,10 +28,14 @@ use gpui_kit::{
     Styled as _, Subscription, Window, WindowControlArea, div, img, px, rgb,
 };
 
-use crate::icons::{self, UiGlyph};
+use crate::icons;
 use crate::painted_art;
 use crate::theme::{
     BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font,
+};
+use crate::top_bar_popovers::{
+    NotificationItem, TopBarAction, TopBarCluster, TopBarPopover, notice_button_spec,
+    notification_items, render_notice_kind_glyph, render_top_bar_right_cluster, session_prompt,
 };
 
 /// Height of the top Home window header bar (`40px`).
@@ -237,6 +241,7 @@ impl NoticeFilter {
 /// Events emitted by [`HomeView`] to the parent workspace controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HomeViewEvent {
+    TogglePopover(TopBarPopover),
     OpenSession {
         machine_id: String,
         session_id: String,
@@ -745,7 +750,6 @@ fn opt_arc_ptr_eq<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
 }
 
 struct ComputedHomeDerived {
-    attention_count: usize,
     needs_you_items: Vec<NeedsYouItem>,
     running: Vec<usize>,
     has_any_idle: bool,
@@ -897,31 +901,59 @@ fn compute_derived_home_state(
     };
 
     let mut notice_counts = [0usize; 4];
-    let mut covered_sessions: HashSet<(&str, &str)> = HashSet::new();
     let mut needs_you_items = Vec::new();
+    for item in notification_items(sessions, forge_notices) {
+        match item {
+            NotificationItem::Notice(notice) => {
+                let (action_label, action_has_menu) = notice_button_spec(notice);
+                needs_you_items.push(NeedsYouItem {
+                    id: notice.id.clone(),
+                    kind: notice.kind,
+                    title: notice.title.clone(),
+                    project_name: notice.project_name.clone(),
+                    project_color_index: notice.project_color_index,
+                    subtitle: notice.subtitle.clone(),
+                    action_label,
+                    action_has_menu,
+                    url: notice.url.clone(),
+                    machine_id: notice.machine_id.clone(),
+                    session_id: notice.session_id.clone(),
+                });
+            }
+            NotificationItem::Session(row) => {
+                let project_name = row
+                    .project_name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&row.machine_name)
+                    .to_owned();
+                let swatch_idx = resolve_color_fast(Some(&project_name));
+                let prompt = session_prompt(row);
+                needs_you_items.push(NeedsYouItem {
+                    id: format!("approval:{}:{}", row.machine_id, row.id),
+                    kind: ForgeNoticeKind::Approval,
+                    title: row.title.clone(),
+                    project_name,
+                    project_color_index: swatch_idx,
+                    subtitle: format!(
+                        "{} on {} · {prompt}",
+                        friendly_agent_name(&row.agent),
+                        row.machine_name
+                    ),
+                    action_label: "Allow once".to_owned(),
+                    action_has_menu: false,
+                    url: None,
+                    machine_id: Some(row.machine_id.clone()),
+                    session_id: Some(row.id.clone()),
+                });
+            }
+        }
+    }
 
     for notice in forge_notices {
         notice_counts[NoticeFilter::All.slot_index()] += 1;
         if notice.needs_you {
             notice_counts[NoticeFilter::NeedsYou.slot_index()] += 1;
-            if let (Some(m), Some(s)) = (notice.machine_id.as_deref(), notice.session_id.as_deref())
-            {
-                covered_sessions.insert((m, s));
-            }
-            let (action_label, action_has_menu) = notice_button_spec(notice);
-            needs_you_items.push(NeedsYouItem {
-                id: notice.id.clone(),
-                kind: notice.kind,
-                title: notice.title.clone(),
-                project_name: notice.project_name.clone(),
-                project_color_index: notice.project_color_index,
-                subtitle: notice.subtitle.clone(),
-                action_label,
-                action_has_menu,
-                url: notice.url.clone(),
-                machine_id: notice.machine_id.clone(),
-                session_id: notice.session_id.clone(),
-            });
         }
         match notice.kind {
             ForgeNoticeKind::PullRequest => {
@@ -938,7 +970,6 @@ fn compute_derived_home_state(
         + notice_counts[NoticeFilter::Issues.slot_index()];
     let filtered_notices = compute_filtered_notice_indices(forge_notices, notice_filter);
 
-    let mut uncovered_failures = 0;
     let mut running = Vec::new();
     let mut has_any_idle = false;
     let mut session_colors = Vec::with_capacity(sessions.len());
@@ -966,41 +997,6 @@ fn compute_derived_home_state(
                 chip_by_lower
                     .entry(name.to_ascii_lowercase())
                     .or_insert_with(|| name.to_owned());
-            }
-        }
-
-        if matches!(row.status, RowStatus::NeedsYou | RowStatus::Failed)
-            && !covered_sessions.contains(&(row.machine_id.as_str(), row.id.as_str()))
-        {
-            if row.status == RowStatus::Failed {
-                // Failed sessions count toward the bell but have no approval action.
-                uncovered_failures += 1;
-            } else {
-                let project_name = project_label.to_owned();
-                let prompt = row
-                    .doing
-                    .as_deref()
-                    .or(row.last_message_preview.as_deref())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("Waiting for approval");
-
-                needs_you_items.push(NeedsYouItem {
-                    id: format!("approval:{}:{}", row.machine_id, row.id),
-                    kind: ForgeNoticeKind::Approval,
-                    title: row.title.clone(),
-                    project_name,
-                    project_color_index: swatch_idx,
-                    subtitle: format!(
-                        "{} on {} · {prompt}",
-                        friendly_agent_name(&row.agent),
-                        row.machine_name
-                    ),
-                    action_label: "Allow once".to_owned(),
-                    action_has_menu: false,
-                    url: None,
-                    machine_id: Some(row.machine_id.clone()),
-                    session_id: Some(row.id.clone()),
-                });
             }
         }
 
@@ -1058,7 +1054,6 @@ fn compute_derived_home_state(
     );
 
     ComputedHomeDerived {
-        attention_count: needs_you_items.len() + uncovered_failures,
         needs_you_items,
         running,
         has_any_idle,
@@ -1088,7 +1083,7 @@ pub struct HomeView {
     sessions_fingerprint: u64,
     notices_fingerprint: u64,
     derived_dirty: bool,
-    cached_attention_count: usize,
+    top_bar_popover: Option<TopBarPopover>,
     cached_needs_you_items: Vec<NeedsYouItem>,
     cached_running: Vec<usize>,
     cached_has_any_idle: bool,
@@ -1164,7 +1159,7 @@ impl HomeView {
             sessions_fingerprint: fingerprint_sessions(&[]),
             notices_fingerprint: fingerprint_forge_notices(&[]),
             derived_dirty: false,
-            cached_attention_count: 0,
+            top_bar_popover: None,
             cached_needs_you_items: Vec::new(),
             cached_running: Vec::new(),
             cached_has_any_idle: false,
@@ -1194,6 +1189,15 @@ impl HomeView {
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![reply_sub],
         }
+    }
+
+    pub(crate) fn set_top_bar_popover(
+        &mut self,
+        popover: Option<TopBarPopover>,
+        cx: &mut Context<Self>,
+    ) {
+        self.top_bar_popover = popover;
+        cx.notify();
     }
 
     /// Synchronizes domain state into [`HomeView`], calling `cx.notify()` strictly when values change.
@@ -1492,7 +1496,6 @@ impl HomeView {
             self.idle_bucket_limits.clear();
             self.project_filter = computed.effective_project_filter;
         }
-        self.cached_attention_count = computed.attention_count;
         self.cached_needs_you_items = computed.needs_you_items;
         self.cached_running = computed.running;
         self.cached_has_any_idle = computed.has_any_idle;
@@ -1613,7 +1616,6 @@ impl HomeView {
 
     fn render_top_header(&self, palette: &BeepPalette, cx: &Context<Self>) -> AnyElement {
         let palette = *palette;
-        let hover_bg = home_row_hover_bg(&palette);
         let date_str = format_today_date();
 
         let left = div()
@@ -1639,79 +1641,23 @@ impl HomeView {
                     .child(SharedString::from(date_str)),
             );
 
-        let mut right = div().flex().items_center().gap(px(12.0)).flex_shrink_0();
-
-        if !self.usage.pills.is_empty() {
-            let mut strip = div()
-                .id("home-usage-pill-strip")
-                .flex()
-                .items_center()
-                .gap(px(12.0));
-
-            for pill in &self.usage.pills {
-                strip = strip.child(render_usage_pill_item(pill, &palette));
-            }
-            right = right.child(strip);
-        } else if let Some(cost) = self.usage.today_cost_usd {
-            right = right.child(
-                div()
-                    .font_family(mono_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(11.0))
-                    .text_color(palette.muted)
-                    .child(SharedString::from(format!("${cost:.2} today"))),
-            );
-        }
-
-        let mut bell = div()
-            .id("home-header-bell")
-            .relative()
-            .size(px(26.0))
-            .flex_shrink_0()
-            .rounded(px(RADIUS_XS))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.tab = HomeTab::Board;
-                cx.notify();
-            }))
-            .child(icons::bell(palette.muted));
-
-        if self.cached_attention_count > 0 {
-            let count = if self.cached_attention_count > 99 {
-                "99+".to_owned()
-            } else {
-                self.cached_attention_count.to_string()
-            };
-            bell = bell.child(
-                div()
-                    .absolute()
-                    .top(px(-1.0))
-                    .right(px(-2.0))
-                    .size(px(14.0))
-                    .rounded_full()
-                    .bg(rgb(0xE09F3E))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(match count.len() {
-                        1 => 10.0,
-                        2 => 9.0,
-                        _ => 7.0,
-                    }))
-                    .line_height(px(14.0))
-                    .text_color(rgb(0x0F1011))
-                    .child(count),
-            );
-        }
-
-        right = right.child(bell);
+        let toggle = |popover| -> TopBarAction {
+            let view = cx.entity().downgrade();
+            Rc::new(move |_, cx| {
+                let _ = view.update(cx, |_, cx| cx.emit(HomeViewEvent::TogglePopover(popover)));
+            })
+        };
+        let right = render_top_bar_right_cluster(
+            &TopBarCluster {
+                usage: Some(&self.usage),
+                bell_count: self.cached_needs_you_items.len(),
+                usage_open: self.top_bar_popover == Some(TopBarPopover::Usage),
+                notifications_open: self.top_bar_popover == Some(TopBarPopover::Notifications),
+                on_toggle_usage: toggle(TopBarPopover::Usage),
+                on_toggle_notifications: toggle(TopBarPopover::Notifications),
+            },
+            &palette,
+        );
 
         div()
             .id("home-top-header")
@@ -4310,23 +4256,6 @@ fn home_segment_pill_active_bg(palette: &BeepPalette) -> Hsla {
     }
 }
 
-fn notice_button_spec(notice: &ForgeNotice) -> (String, bool) {
-    let trimmed = notice.action_label.trim();
-    let cleaned = trimmed.trim_end_matches(" v").trim_end_matches(" ⌄").trim();
-    if cleaned.is_empty() {
-        return match notice.kind {
-            ForgeNoticeKind::PullRequest => ("Review".to_owned(), true),
-            ForgeNoticeKind::Issue => ("Open".to_owned(), false),
-            ForgeNoticeKind::Approval => ("Allow once".to_owned(), false),
-        };
-    }
-    let has_menu = notice.kind == ForgeNoticeKind::PullRequest
-        && (notice.secondary_action.is_some()
-            || trimmed.ends_with(" v")
-            || trimmed.ends_with(" ⌄"));
-    (cleaned.to_owned(), has_menu)
-}
-
 fn clamp_preview_text(raw: &str, max_chars: usize, max_lines: usize) -> String {
     let mut lines_out = Vec::with_capacity(max_lines);
     let mut total_chars = 0usize;
@@ -4395,157 +4324,11 @@ fn render_micro_section_header(
         .into_any_element()
 }
 
-fn render_usage_pill_item(pill: &UsagePill, palette: &BeepPalette) -> AnyElement {
-    let value_color = match pill.tone {
-        UsageTone::Normal => palette.muted,
-        UsageTone::Warn => palette.needs_you,
-        UsageTone::Err => palette.err,
-        UsageTone::Ok => palette.ok,
-    };
-
-    let mut row = div().flex().items_center().gap(px(4.0));
-
-    if pill.id != "today-spend" && !pill.label.eq_ignore_ascii_case("today") {
-        let (mark_el, account_tag) = usage_provider_mark(&pill.id, &pill.label, palette);
-        row = row.child(mark_el);
-        if let Some(tag) = account_tag {
-            row = row.child(
-                div()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child(SharedString::from(tag)),
-            );
-        }
-    }
-
-    row.child(
-        div()
-            .font_family(mono_font())
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(11.0))
-            .text_color(value_color)
-            .child(SharedString::from(pill.value.clone())),
-    )
-    .into_any_element()
-}
-
-fn usage_provider_mark(
-    id: &str,
-    label: &str,
-    palette: &BeepPalette,
-) -> (AnyElement, Option<String>) {
-    let lower = format!("{} {}", id.to_ascii_lowercase(), label.to_ascii_lowercase());
-    let account = label
-        .split_once('(')
-        .and_then(|(_, rest)| rest.strip_suffix(')'))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
-    if lower.contains("claude") || lower.contains("anthropic") {
-        (
-            icons::render_harness_icon_sized("claude", 12.0, palette),
-            account,
-        )
-    } else if lower.contains("agy") || lower.contains("antigravity") || lower.contains("gemini") {
-        (
-            icons::render_harness_icon_sized("agy", 12.0, palette),
-            account,
-        )
-    } else if lower.contains("codex") || lower.contains("openai") {
-        (
-            icons::render_harness_icon_sized("codex", 12.0, palette),
-            account,
-        )
-    } else if lower.contains("hermes") {
-        (
-            icons::render_harness_icon_sized("hermes", 12.0, palette),
-            account,
-        )
-    } else if lower.contains("opencode") || lower.contains("open-code") {
-        (
-            icons::render_harness_icon_sized("opencode", 12.0, palette),
-            account,
-        )
-    } else if lower.contains("openrouter") {
-        (
-            icons::render_glyph(UiGlyph::Subagents, 12.0, Hsla::from(rgb(0xBB6BD9))),
-            account,
-        )
-    } else if lower.contains("eleven") || lower.contains("voice") {
-        (
-            icons::render_glyph(UiGlyph::Mic, 12.0, Hsla::from(rgb(0xF2994A))),
-            account,
-        )
-    } else if lower.contains("flsh") || lower.contains("flashmind") {
-        (
-            icons::render_harness_icon_sized("flsh", 12.0, palette),
-            account,
-        )
-    } else if lower.contains(" pi ") || id.eq_ignore_ascii_case("pi") {
-        (
-            icons::render_harness_icon_sized("pi", 12.0, palette),
-            account,
-        )
-    } else {
-        let custom = (!label.trim().is_empty() && !pill_label_matches_value_kind(label))
-            .then(|| label.trim().to_owned());
-        (
-            div()
-                .w(px(5.0))
-                .h(px(5.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(palette.muted)
-                .into_any_element(),
-            custom,
-        )
-    }
-}
-
-fn pill_label_matches_value_kind(label: &str) -> bool {
-    matches!(
-        label.trim().to_ascii_lowercase().as_str(),
-        "agent" | "plan" | "credits" | "balance" | "spend" | "today"
-    )
-}
-
 fn render_bare_harness_icon(agent: &str, palette: &BeepPalette) -> AnyElement {
     let mut bare = *palette;
     bare.bg_elevated = bare.bg_elevated.opacity(0.0);
     bare.border = bare.border.opacity(0.0);
     icons::render_harness_icon_sized(agent, 13.0, &bare)
-}
-
-fn render_notice_kind_glyph(kind: ForgeNoticeKind, palette: &BeepPalette) -> AnyElement {
-    match kind {
-        ForgeNoticeKind::PullRequest => {
-            icons::render_glyph(icons::UiGlyph::PullRequest, 13.0, palette.muted)
-        }
-        ForgeNoticeKind::Approval => icons::render_glyph(icons::UiGlyph::Bell, 13.0, palette.muted),
-        ForgeNoticeKind::Issue => div()
-            .w(px(13.0))
-            .h(px(13.0))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .w(px(9.5))
-                    .h(px(9.5))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(palette.muted)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().w(px(2.5)).h(px(2.5)).rounded_full().bg(palette.muted)),
-            )
-            .into_any_element(),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -5097,9 +4880,8 @@ mod tests {
             NoticeFilter::All,
             now_ms,
         );
-        // The approval already covers s1. The failure adds a badge count only.
+        // The approval covers s1. The failed session does not need a response.
         assert_eq!(board.needs_you_items.len(), 2);
-        assert_eq!(board.attention_count, 3);
 
         assert_eq!(pr_and_issue_count(&notices), 1);
         assert_eq!(

@@ -1,10 +1,4 @@
 //! Interactive approval and question card for sessions in the `NeedsYou` state.
-//!
-//! Renders a quiet `#151617` (`palette.bg_surface`) card with a `1px` `#212226` hairline
-//! border, `2px` amber `palette.needs_you` left accent, bare `10px` uppercase mono header,
-//! `FontWeight::NORMAL` prompt prose, optional `#0b0c0e` hairline mono command block, and a
-//! compact horizontal `.bd-answers` button row (`28px` height, `12px` horizontal padding)
-//! with `#5e6ad2` primary allow, `#1b1c1f` hairline secondary, and `#eb5757` hairline deny tones.
 
 use std::rc::Rc;
 
@@ -17,7 +11,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
 
 /// Compact horizontal `.bd-answers` option button height (`28px`).
 pub const APPROVAL_BUTTON_HEIGHT_PX: f32 = 28.0;
@@ -240,9 +234,7 @@ pub fn resolve_approval_options(
     (layout, resolved)
 }
 
-/// Renders a quiet `#151617` (`palette.bg_surface`) Linear-dark approval card with a `1px`
-/// `#212226` border, `2px` amber left accent (`palette.needs_you`), `10px` uppercase mono
-/// header, `#0b0c0e` hairline command block, and compact `28px` `.bd-answers` option buttons.
+/// Render the pending prompt, optional command and answer buttons.
 pub fn render_approval_card(
     data: &ApprovalCardData,
     palette: &BeepPalette,
@@ -315,10 +307,10 @@ pub fn render_approval_card(
                 .w_full()
                 .px(px(10.0))
                 .py(px(7.0))
-                .rounded(px(RADIUS_XS))
+                .rounded(px(RADIUS_SM))
                 .bg(command_bg)
                 .border_1()
-                .border_color(card_border)
+                .border_color(palette.border)
                 .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.0))
@@ -358,7 +350,7 @@ pub fn render_approval_card(
 
     div()
         .w_full()
-        .rounded(px(RADIUS_SM))
+        .rounded(px(9.0))
         .bg(card_bg)
         .border_1()
         .border_color(card_border)
@@ -373,9 +365,9 @@ pub fn render_approval_card(
 fn card_surface_colors(palette: &BeepPalette) -> (Hsla, Hsla, Hsla) {
     if palette.dark {
         (
-            Hsla::from(rgb(0x151617)),
-            Hsla::from(rgb(0x212226)),
-            Hsla::from(rgb(0x0B0C0E)),
+            Hsla::from(rgb(0x15161A)),
+            palette.needs_you.opacity(0.28),
+            palette.code_background(),
         )
     } else {
         (palette.bg_surface, palette.border, palette.bg_sidebar)
@@ -442,54 +434,28 @@ fn classify_button_tone(opt: &ResolvedApprovalOption) -> ApprovalButtonTone {
 }
 
 fn button_paint(tone: ApprovalButtonTone, palette: &BeepPalette) -> ButtonPaint {
-    let on_accent = Hsla::from(rgb(0xFFFFFF));
-    let quiet_bg = if palette.dark {
-        Hsla::from(rgb(0x1B1C1F))
-    } else {
-        palette.bg_elevated
-    };
-    let hairline = if palette.dark {
-        Hsla::from(rgb(0x212226))
-    } else {
-        palette.border
-    };
-
     match tone {
-        ApprovalButtonTone::Primary => {
-            let primary_bg = if palette.dark {
-                Hsla::from(rgb(0x5E6AD2))
-            } else {
-                palette.accent
-            };
-            ButtonPaint {
-                bg: primary_bg,
-                hover_bg: primary_bg.opacity(0.9),
-                border: primary_bg,
-                hover_border: primary_bg,
-                fg: on_accent,
-            }
-        }
+        ApprovalButtonTone::Primary => ButtonPaint {
+            bg: palette.accent,
+            hover_bg: palette.accent.opacity(0.9),
+            border: palette.accent,
+            hover_border: palette.accent,
+            fg: Hsla::from(rgb(0xFFFFFF)),
+        },
         ApprovalButtonTone::Secondary => ButtonPaint {
-            bg: quiet_bg,
-            hover_bg: palette.bg_hover,
-            border: hairline,
+            bg: palette.dark_tint(0.06, palette.bg_elevated),
+            hover_bg: palette.dark_tint(0.10, palette.bg_hover),
+            border: palette.border,
             hover_border: palette.border_strong,
             fg: palette.fg,
         },
-        ApprovalButtonTone::Deny => {
-            let deny_fg = if palette.dark {
-                Hsla::from(rgb(0xEB5757))
-            } else {
-                palette.err
-            };
-            ButtonPaint {
-                bg: quiet_bg,
-                hover_bg: palette.bg_hover,
-                border: hairline,
-                hover_border: deny_fg.opacity(0.42),
-                fg: deny_fg,
-            }
-        }
+        ApprovalButtonTone::Deny => ButtonPaint {
+            bg: palette.err.opacity(0.06),
+            hover_bg: palette.err.opacity(0.12),
+            border: palette.err.opacity(0.22),
+            hover_border: palette.err.opacity(0.42),
+            fg: palette.err,
+        },
     }
 }
 
@@ -548,9 +514,11 @@ fn render_option_button(
 
     let mut btn = div()
         .id(btn_id)
+        .max_w_full()
+        .min_w_0()
         .h(px(APPROVAL_BUTTON_HEIGHT_PX))
         .px(px(APPROVAL_BUTTON_PAD_X_PX))
-        .rounded(px(RADIUS_XS))
+        .rounded(px(RADIUS_SM))
         .bg(paint.bg)
         .border_1()
         .border_color(paint.border)
@@ -571,7 +539,12 @@ fn render_option_button(
         .on_click(move |_, window, cx| {
             cb(owned_card_id.clone(), owned_option_id.clone(), window, cx);
         })
-        .child(SharedString::from(opt.label.clone()));
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(SharedString::from(opt.label.clone())),
+        );
 
     if let Some(tip) = option_tooltip_text(opt) {
         let tip_str = SharedString::from(tip);
@@ -717,8 +690,8 @@ mod tests {
     fn linear_dark_surfaces_and_button_tones_match_original_beep_spec() {
         let dark = BeepPalette::dark();
         let (card_bg, card_border, command_bg) = card_surface_colors(&dark);
-        assert_eq!(card_bg, Hsla::from(rgb(0x151617)));
-        assert_eq!(card_border, Hsla::from(rgb(0x212226)));
+        assert_eq!(card_bg, Hsla::from(rgb(0x15161A)));
+        assert_eq!(card_border, Hsla::from(rgb(0xF2C94C)).opacity(0.28));
         assert_eq!(command_bg, Hsla::from(rgb(0x0B0C0E)));
         assert_eq!(CTL_HEIGHT_PX, 26.0);
 
@@ -743,13 +716,13 @@ mod tests {
         assert_eq!(allow_paint.fg, Hsla::from(rgb(0xFFFFFF)));
 
         let secondary_paint = button_paint(ApprovalButtonTone::Secondary, &dark);
-        assert_eq!(secondary_paint.bg, Hsla::from(rgb(0x1B1C1F)));
-        assert_eq!(secondary_paint.border, Hsla::from(rgb(0x212226)));
+        assert_eq!(secondary_paint.bg, Hsla::from(rgb(0xFFFFFF)).opacity(0.06));
+        assert_eq!(secondary_paint.border, dark.border);
         assert_eq!(secondary_paint.fg, dark.fg);
 
         let deny_paint = button_paint(ApprovalButtonTone::Deny, &dark);
-        assert_eq!(deny_paint.bg, Hsla::from(rgb(0x1B1C1F)));
-        assert_eq!(deny_paint.border, Hsla::from(rgb(0x212226)));
+        assert_eq!(deny_paint.bg, dark.err.opacity(0.06));
+        assert_eq!(deny_paint.border, dark.err.opacity(0.22));
         assert_eq!(deny_paint.fg, Hsla::from(rgb(0xEB5757)));
 
         let approval_card = ApprovalCardData {

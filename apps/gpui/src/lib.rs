@@ -28,6 +28,7 @@ pub mod terminal;
 pub mod terminals_view;
 pub mod theme;
 pub mod timeline_view;
+pub mod top_bar_popovers;
 pub mod viewer_3d;
 pub mod voice_view;
 pub mod webview;

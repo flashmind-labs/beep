@@ -12,10 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use beep_app::state::{TodoItem, TodoStatus, ToolStep};
-use beep_app::{
-    ChatEntry, ChatEntryKind, RowStatus, SessionDetail, TranscriptLoad, UsagePill, UsageSnapshot,
-    UsageTone,
-};
+use beep_app::{ChatEntry, ChatEntryKind, RowStatus, SessionDetail, TranscriptLoad, UsageSnapshot};
 use gpui_kit::base::TextViewStyle;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
@@ -33,6 +30,7 @@ use crate::markdown::{
 };
 use crate::openui_view::{OpenUiActionCallback, render_openui_doc};
 use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::top_bar_popovers::{TopBarCluster, render_top_bar_right_cluster};
 
 /// Fixed height of the Beep session header (`44px`).
 pub const CHAT_HEADER_HEIGHT_PX: f32 = 44.0;
@@ -153,6 +151,9 @@ pub struct SessionTopBarProps<'a> {
     pub dock_open: bool,
     pub usage: Option<&'a UsageSnapshot>,
     pub bell_count: usize,
+    pub usage_open: bool,
+    pub notifications_open: bool,
+    pub on_open_usage: ChatAction,
     pub palette: &'a BeepPalette,
     pub on_reopen_dock: ChatAction,
     pub on_toggle_diff: ChatAction,
@@ -1006,97 +1007,18 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
         .max_w(gpui_kit::relative(0.5))
         .gap(px(12.0));
 
-    if let Some(usage) = props.usage {
-        if !usage.pills.is_empty() {
-            let mut strip = div()
-                .id("session-usage-pill-strip")
-                .min_w_0()
-                .overflow_x_scroll()
-                .overflow_y_hidden()
-                .whitespace_nowrap()
-                .rounded(px(RADIUS_XS))
-                .border_1()
-                .border_color(palette.border)
-                .px(px(10.0))
-                .h(px(26.0))
-                .flex()
-                .items_center()
-                .gap(px(12.0));
-            let mut pills = usage.pills.iter().peekable();
-            while let Some(pill) = pills.next() {
-                let window = extract_short_usage_window(pill.detail.as_deref());
-                let next_window = pills
-                    .peek()
-                    .and_then(|next| extract_short_usage_window(next.detail.as_deref()));
-                strip = strip.child(render_session_usage_pill(
-                    pill,
-                    &palette,
-                    window.filter(|w| Some(w) != next_window.as_ref()),
-                ));
-            }
-            right = right.child(strip);
-        } else if let Some(cost) = usage.today_cost_usd {
-            right = right.child(
-                div()
-                    .font_family(mono_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(11.5))
-                    .text_color(palette.muted)
-                    .child(SharedString::from(format!("${cost:.2} today"))),
-            );
-        }
-    }
-
-    let on_open_notifications = props.on_open_notifications;
+    let cluster = render_top_bar_right_cluster(
+        &TopBarCluster {
+            usage: props.usage,
+            bell_count: props.bell_count,
+            usage_open: props.usage_open,
+            notifications_open: props.notifications_open,
+            on_toggle_usage: props.on_open_usage,
+            on_toggle_notifications: props.on_open_notifications,
+        },
+        &palette,
+    );
     let hover_bg = palette.hover;
-    let mut bell = div()
-        .id("session-top-bar-bell")
-        .debug_selector(|| "session-bell".into())
-        .relative()
-        .size(px(26.0))
-        .flex_shrink_0()
-        .rounded(px(RADIUS_XS))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            on_open_notifications(window, cx);
-        })
-        .child(icons::bell(palette.muted));
-
-    if props.bell_count > 0 {
-        let count = if props.bell_count > 99 {
-            "99+".to_owned()
-        } else {
-            props.bell_count.to_string()
-        };
-        bell = bell.child(
-            div()
-                .absolute()
-                .debug_selector(|| "session-unread".into())
-                .top(px(-1.0))
-                .right(px(-2.0))
-                .size(px(14.0))
-                .rounded_full()
-                .bg(rgb(0xE09F3E))
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(sans_font())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(match count.len() {
-                    1 => 10.0,
-                    2 => 9.0,
-                    _ => 7.0,
-                }))
-                .line_height(px(14.0))
-                .text_color(rgb(0x0F1011))
-                .child(count),
-        );
-    }
 
     if !props.dock_open {
         let on_reopen = props.on_reopen_dock;
@@ -1136,155 +1058,8 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
         .gap(px(12.0))
         .child(left)
         .child(stats)
-        .child(right.child(bell))
+        .child(right.child(cluster))
         .into_any_element()
-}
-
-fn render_session_usage_pill(
-    pill: &UsagePill,
-    palette: &BeepPalette,
-    window: Option<String>,
-) -> AnyElement {
-    let value_color = match pill.tone {
-        UsageTone::Normal | UsageTone::Ok => palette.fg,
-        UsageTone::Warn => palette.warn,
-        UsageTone::Err => palette.hot,
-    };
-
-    let mut row = div()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .font_family(mono_font())
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(11.5));
-
-    if pill.id != "today-spend" && !pill.label.eq_ignore_ascii_case("today") {
-        let (mark_el, account_tag) = session_usage_provider_mark(&pill.id, &pill.label, palette);
-        row = row.child(mark_el);
-        if let Some(tag) = account_tag {
-            row = row.child(div().text_color(palette.dim).child(SharedString::from(tag)));
-        }
-    }
-
-    row = row.child(
-        div()
-            .text_color(value_color)
-            .child(SharedString::from(pill.value.clone())),
-    );
-
-    if let Some(window_tag) = window {
-        row = row.child(
-            div()
-                .text_color(palette.dim)
-                .child(SharedString::from(window_tag)),
-        );
-    }
-
-    row.into_any_element()
-}
-
-fn extract_short_usage_window(detail: Option<&str>) -> Option<String> {
-    let raw = detail?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    for seg in raw.split('·').map(str::trim) {
-        if let Some(win) = seg.strip_suffix(" window") {
-            let trimmed = win.trim();
-            if !trimmed.is_empty() && trimmed.len() <= 6 {
-                return Some(trimmed.to_owned());
-            }
-        }
-    }
-    None
-}
-
-fn session_usage_provider_mark(
-    id: &str,
-    label: &str,
-    palette: &BeepPalette,
-) -> (AnyElement, Option<String>) {
-    let lower = format!("{} {}", id.to_ascii_lowercase(), label.to_ascii_lowercase());
-    let account = label
-        .split_once('(')
-        .and_then(|(_, rest)| rest.strip_suffix(')'))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
-    if lower.contains("claude") || lower.contains("anthropic") {
-        (
-            icons::render_harness_icon_sized("claude", 12.0, palette),
-            account,
-        )
-    } else if lower.contains("agy") || lower.contains("antigravity") || lower.contains("gemini") {
-        (
-            icons::render_harness_icon_sized("agy", 12.0, palette),
-            account,
-        )
-    } else if lower.contains("codex") || lower.contains("openai") {
-        (
-            icons::render_harness_icon_sized("codex", 12.0, palette),
-            account,
-        )
-    } else if lower.contains("hermes") {
-        (
-            icons::render_harness_icon_sized("hermes", 12.0, palette),
-            account,
-        )
-    } else if lower.contains("opencode") || lower.contains("open-code") {
-        (
-            icons::render_harness_icon_sized("opencode", 12.0, palette),
-            account,
-        )
-    } else if lower.contains("openrouter") {
-        (
-            icons::render_glyph(icons::UiGlyph::Subagents, 12.0, Hsla::from(rgb(0xBB6BD9))),
-            account,
-        )
-    } else if id == "credit:ai-credits" {
-        (
-            div()
-                .flex()
-                .gap(px(2.0))
-                .children([0, 1].map(|_| div().w(px(2.0)).h(px(10.0)).bg(palette.muted)))
-                .into_any_element(),
-            account,
-        )
-    } else if lower.contains("eleven") || lower.contains("voice") {
-        (
-            icons::render_glyph(icons::UiGlyph::Mic, 12.0, Hsla::from(rgb(0xF2994A))),
-            account,
-        )
-    } else if lower.contains("flsh") || lower.contains("flashmind") {
-        (
-            icons::render_harness_icon_sized("flsh", 12.0, palette),
-            account,
-        )
-    } else if lower.contains(" pi ") || id.eq_ignore_ascii_case("pi") {
-        (
-            icons::render_harness_icon_sized("pi", 12.0, palette),
-            account,
-        )
-    } else {
-        let is_generic = matches!(
-            label.trim().to_ascii_lowercase().as_str(),
-            "agent" | "plan" | "credits" | "balance" | "spend" | "today"
-        );
-        let custom = (!label.trim().is_empty() && !is_generic).then(|| label.trim().to_owned());
-        (
-            div()
-                .w(px(5.0))
-                .h(px(5.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(palette.muted)
-                .into_any_element(),
-            custom,
-        )
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3029,10 +2804,9 @@ mod tests {
         CHAT_COLUMN_MAX_WIDTH_PX, CHAT_HEADER_HEIGHT_PX, CONTEXT_METER_COMPUTE_COUNT,
         MAX_INITIAL_VISIBLE_ENTRIES, SESSION_TOP_BAR_HEIGHT_PX, TodoDockSummary, ToolFoldOverride,
         cached_context_meter, chat_entry_matches_query, clean_tool_label, estimate_context_meter,
-        extract_short_usage_window, format_clean_tool_detail, format_session_location,
-        format_thought_tool_summary, hidden_transcript_entry_count, infer_worktree_branch,
-        is_conversation_compacted_text, prepared_tool_steps, resolve_tool_fold_override,
-        todo_dock_summary, visible_prompt_parts,
+        format_clean_tool_detail, format_session_location, format_thought_tool_summary,
+        hidden_transcript_entry_count, infer_worktree_branch, is_conversation_compacted_text,
+        prepared_tool_steps, resolve_tool_fold_override, todo_dock_summary, visible_prompt_parts,
     };
     use crate::markdown::{PromptPart, split_prompt_parts};
     use beep_app::state::{TodoItem, TodoStatus, ToolStep};
@@ -3367,6 +3141,9 @@ mod tests {
                         dock_open: true,
                         usage: None,
                         bell_count: 7,
+                        usage_open: false,
+                        notifications_open: false,
+                        on_open_usage: Rc::new(|_, _| {}),
                         palette: &BeepPalette::dark(),
                         on_reopen_dock: Rc::new(|_, _| {}),
                         on_toggle_diff: Rc::new(|_, _| {}),
@@ -3377,26 +3154,19 @@ mod tests {
         cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(|_, _| Header);
         cx.run_until_parked();
-        let bell = cx.debug_bounds("session-bell").expect("bell");
-        let badge = cx.debug_bounds("session-unread").expect("unread count");
-        assert_eq!(bell.size, gpui_kit::size(px(26.0), px(26.0)));
-        assert_eq!(badge.size, gpui_kit::size(px(14.0), px(14.0)));
-        assert_eq!(badge.top(), bell.top() - px(1.0));
-        assert_eq!(badge.right(), bell.right() + px(2.0));
+        let bell = cx.debug_bounds("top-bar-notifications-btn").expect("bell");
+        let badge = cx
+            .debug_bounds("top-bar-notifications-count")
+            .expect("unread count");
+        assert_eq!(bell.size, gpui_kit::size(px(28.0), px(28.0)));
+        assert_eq!(badge.size, gpui_kit::size(px(16.0), px(16.0)));
+        assert_eq!(badge.top(), bell.top() - px(2.0));
+        assert_eq!(badge.right(), bell.right() + px(3.0));
     }
 
     #[test]
     fn resolves_tool_fold_overrides_find_matches_and_top_bar_metrics() {
         assert_eq!(SESSION_TOP_BAR_HEIGHT_PX, 42.0);
-        assert_eq!(
-            extract_short_usage_window(Some("max · 5h window · build-box")),
-            Some("5h".to_owned())
-        );
-        assert_eq!(
-            extract_short_usage_window(Some("Week $214.80 · Month $682.10")),
-            None
-        );
-
         // No override or generation 0 preserves current open state.
         assert_eq!(resolve_tool_fold_override(false, 0, None, true), (false, 0));
         assert_eq!(

@@ -29,7 +29,8 @@ pub use state::{
     AppSnapshot, ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind, MachineSummary,
     MeshBanner, ModelChoice, ProjectSummary, RemoteFileEntry, RemoteTreeEntry, SendPromptRequest,
     SessionDetail, SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem,
-    TodoStatus, ToolStep, TranscriptLoad, UsagePill, UsageSnapshot, UsageTone, WorktreeSummary,
+    TodoStatus, ToolStep, TranscriptLoad, UsageCreditDetail, UsageHarnessSpend, UsagePeriodDetail,
+    UsagePill, UsagePlanDetail, UsageSnapshot, UsageTone, UsageWindowDetail, WorktreeSummary,
     deterministic_color_index,
 };
 pub use status::{RowStatus, RowStatusFacts};

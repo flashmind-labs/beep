@@ -21,7 +21,9 @@ use beep_app::{
 };
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Escape as InputEscape, Input, InputEvent, InputState};
+use gpui_kit::component::input::{
+    Escape as InputEscape, Input, InputEvent, InputState, Textarea, TextareaState,
+};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
@@ -84,6 +86,11 @@ use crate::timeline_view::{
     TimelineKeyOutcome, TimelineLayoutInput, TimelineSplit, TimelineViewHandlers,
     TimelineViewProps, TimelineViewState, build_timeline_layout, handle_timeline_key_down,
     render_timeline_view,
+};
+pub use crate::top_bar_popovers::TopBarPopover;
+use crate::top_bar_popovers::{
+    PopoverAction, PopoverHandler, TopBarAction, TopBarCluster, UsagePeriodTab, notification_items,
+    render_notifications_popover, render_usage_popover,
 };
 use crate::viewer_3d::{Viewer3dPane, load_gltf_bytes, load_obj_bytes, load_stl_bytes};
 use crate::webview::LazyHtmlPreview;
@@ -450,8 +457,13 @@ pub struct SessionArtifactItem {
 enum LocalFilePreview {
     Code {
         title: String,
+        machine_id: String,
+        root: String,
+        rel_path: String,
+        text: String,
         lines: Vec<String>,
         truncated: bool,
+        binary: bool,
     },
     Image {
         title: String,
@@ -464,6 +476,8 @@ pub struct BeepWorkspace {
     controller: ControllerHandle,
     screen: MainScreen,
     home_view: Entity<HomeView>,
+    pub top_bar_popover: Option<TopBarPopover>,
+    pub usage_popover_period: UsagePeriodTab,
     projects_view_selection: Option<String>,
     project_tab: ProjectTab,
     project_sessions_limit: usize,
@@ -507,6 +521,13 @@ pub struct BeepWorkspace {
     custom_diff: Option<Arc<WorktreeDiff>>,
     custom_diff_rev: u64,
     file_preview: Option<LocalFilePreview>,
+    file_edit_active: bool,
+    file_edit_dirty: bool,
+    file_edit_saving: bool,
+    file_edit_status: Option<String>,
+    file_edit_textarea: Option<Entity<TextareaState>>,
+    file_edit_sub: Option<Subscription>,
+    file_edit_save_seq: u64,
     worktree_menu_open: bool,
     remote_file_seq: u64,
     synced_home_snapshot_rev: u64,
@@ -917,6 +938,8 @@ impl BeepWorkspace {
             controller,
             screen: initial_screen,
             home_view,
+            top_bar_popover: None,
+            usage_popover_period: UsagePeriodTab::default(),
             projects_view_selection: None,
             project_tab: ProjectTab::Overview,
             project_sessions_limit: DEFAULT_PROJECT_SESSIONS_LIMIT,
@@ -960,14 +983,24 @@ impl BeepWorkspace {
             custom_diff: None,
             custom_diff_rev: 0,
             file_preview: None,
+            file_edit_active: false,
+            file_edit_dirty: false,
+            file_edit_saving: false,
+            file_edit_status: None,
+            file_edit_textarea: None,
+            file_edit_sub: None,
+            file_edit_save_seq: 0,
             worktree_menu_open: false,
             remote_file_seq: 0,
             synced_home_snapshot_rev: initial_snapshot_rev,
             cached_artifacts_rev: 0,
             cached_artifacts_project_id: None,
             cached_artifacts: Vec::new(),
-            cached_attention_rev: 0,
-            cached_attention_count: 0,
+            cached_attention_rev: initial_snapshot_rev,
+            cached_attention_count: compute_attention_count(
+                &initial_sessions,
+                &initial_forge_notices,
+            ),
             cached_subagents_revs: (0, 0),
             cached_subagents_count: 0,
             palette_modal,
@@ -1268,6 +1301,7 @@ impl BeepWorkspace {
         cx: &mut Context<Self>,
     ) {
         match event {
+            HomeViewEvent::TogglePopover(popover) => self.toggle_top_bar_popover(*popover, cx),
             HomeViewEvent::OpenSession {
                 machine_id,
                 session_id,
@@ -1325,6 +1359,7 @@ impl BeepWorkspace {
 
     /// Toggles the instant `Cmd+K` / `Ctrl+K` Command Palette overlay.
     pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_top_bar_popover(None, cx);
         if self.shortcuts_sheet.read(cx).is_open() {
             self.shortcuts_sheet.update(cx, |sheet, cx| sheet.close(cx));
         }
@@ -1345,6 +1380,7 @@ impl BeepWorkspace {
 
     /// Toggles the instant `Cmd+/` / `Ctrl+/` Keyboard Shortcuts sheet overlay.
     pub fn toggle_shortcuts_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_top_bar_popover(None, cx);
         if self.palette_modal.read(cx).is_open() {
             self.palette_modal
                 .update(cx, |palette, cx| palette.close(cx));
@@ -2065,6 +2101,7 @@ impl BeepWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.right_dock_dismissed = false;
+        self.reset_file_edit_state();
 
         if !path.is_file()
             && let Some(machine_id) = self.active_remote_file_machine_id()
@@ -2148,14 +2185,20 @@ impl BeepWorkspace {
                     return;
                 }
 
-                match read_bounded_utf8(path, MAX_LOCAL_PREVIEW_BYTES) {
-                    Ok((raw, byte_truncated)) => {
+                match read_bounded_utf8_checked(path, MAX_LOCAL_PREVIEW_BYTES) {
+                    Ok((raw, byte_truncated, binary)) => {
                         let (lines, line_truncated) =
                             collect_bounded_code_lines(&raw, byte_truncated, MAX_LOCAL_CODE_LINES);
+                        let (root, rel_path) = self.resolve_preview_root_and_rel(path);
                         self.file_preview = Some(LocalFilePreview::Code {
                             title,
+                            machine_id: "local".to_owned(),
+                            root,
+                            rel_path,
+                            text: raw,
                             lines,
                             truncated: line_truncated,
+                            binary,
                         });
                         self.switch_right_dock(RightDockMode::FilePreview, cx);
                         cx.notify();
@@ -2204,7 +2247,7 @@ impl BeepWorkspace {
 
         let rx = self
             .controller
-            .load_file_bytes(machine_id, resolved_str.clone());
+            .load_file_bytes(machine_id.clone(), resolved_str.clone());
 
         cx.spawn_in(window, async move |weak, cx| {
             let Ok(outcome) = rx.await else {
@@ -2217,6 +2260,7 @@ impl BeepWorkspace {
                 match outcome {
                     Ok(bytes) => {
                         this.present_loaded_file_bytes(
+                            machine_id,
                             &resolved_str,
                             title,
                             kind,
@@ -2239,6 +2283,7 @@ impl BeepWorkspace {
     #[allow(clippy::too_many_arguments)]
     fn present_loaded_file_bytes(
         &mut self,
+        machine_id: String,
         display_path: &str,
         title: String,
         kind: ArtifactKind,
@@ -2248,6 +2293,7 @@ impl BeepWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.right_dock_dismissed = false;
+        self.reset_file_edit_state();
         match kind {
             ArtifactKind::Pdf => {
                 self.switch_right_dock(RightDockMode::PdfPreview, cx);
@@ -2307,13 +2353,20 @@ impl BeepWorkspace {
                 }
             },
             ArtifactKind::CodeText => {
-                let (raw, byte_truncated) = decode_bounded_utf8(&bytes, MAX_LOCAL_PREVIEW_BYTES);
+                let (raw, byte_truncated, binary) =
+                    decode_bounded_utf8_checked(&bytes, MAX_LOCAL_PREVIEW_BYTES);
                 let (lines, truncated) =
                     collect_bounded_code_lines(&raw, byte_truncated, MAX_LOCAL_CODE_LINES);
+                let (root, rel_path) = self.resolve_preview_root_and_rel(Path::new(display_path));
                 self.file_preview = Some(LocalFilePreview::Code {
                     title,
+                    machine_id,
+                    root,
+                    rel_path,
+                    text: raw,
                     lines,
                     truncated,
+                    binary,
                 });
                 self.switch_right_dock(RightDockMode::FilePreview, cx);
             }
@@ -2512,6 +2565,7 @@ impl BeepWorkspace {
                 self.svg_preview.update(cx, |pane, cx| pane.close(cx));
             }
             RightDockMode::FilePreview => {
+                self.reset_file_edit_state();
                 self.file_preview = None;
             }
             RightDockMode::Closed
@@ -3042,6 +3096,7 @@ impl BeepWorkspace {
     }
 
     fn close_overlays(&mut self, cx: &mut Context<Self>) {
+        self.set_top_bar_popover(None, cx);
         self.worktree_menu_open = false;
         if self.shortcuts_sheet.read(cx).is_open() {
             self.shortcuts_sheet.update(cx, |sheet, cx| sheet.close(cx));
@@ -3476,25 +3531,54 @@ impl BeepWorkspace {
         }
     }
 
-    fn toggle_notifications_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next_tab = if self.screen == MainScreen::Home
-            && self.home_view.read(cx).active_tab() == HomeTab::PrsAndIssues
-        {
-            HomeTab::Board
-        } else {
-            HomeTab::PrsAndIssues
-        };
-
-        if self.screen == MainScreen::Home {
-            self.home_view.update(cx, |hv, cx| hv.set_tab(next_tab, cx));
-            self.record_current_nav(cx);
-        } else {
-            self.sync_current_nav_substate(cx);
-            self.home_view.update(cx, |hv, cx| hv.set_tab(next_tab, cx));
-            self.navigate(MainScreen::Home, cx);
+    fn set_top_bar_popover(&mut self, next: Option<TopBarPopover>, cx: &mut Context<Self>) {
+        if self.top_bar_popover == next {
+            return;
         }
-        self.focus_handle.focus(window, cx);
+        self.top_bar_popover = next;
+        self.home_view
+            .update(cx, |home, cx| home.set_top_bar_popover(next, cx));
         cx.notify();
+    }
+
+    fn toggle_top_bar_popover(&mut self, popover: TopBarPopover, cx: &mut Context<Self>) {
+        let next = (self.top_bar_popover != Some(popover)).then_some(popover);
+        self.worktree_menu_open = false;
+        self.set_top_bar_popover(next, cx);
+        if next == Some(TopBarPopover::Usage) {
+            self.controller.refresh_usage();
+        }
+    }
+
+    fn handle_popover_action(
+        &mut self,
+        action: PopoverAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            PopoverAction::Refresh => self.controller.refresh_usage(),
+            PopoverAction::Period(period) => {
+                self.usage_popover_period = period;
+                cx.notify();
+            }
+            PopoverAction::Close => self.set_top_bar_popover(None, cx),
+            PopoverAction::Home => {
+                self.set_top_bar_popover(None, cx);
+                self.sync_current_nav_substate(cx);
+                self.home_view
+                    .update(cx, |home, cx| home.set_tab(HomeTab::Board, cx));
+                self.navigate(MainScreen::Home, cx);
+                self.focus_handle.focus(window, cx);
+            }
+            PopoverAction::Session {
+                machine_id,
+                session_id,
+            } => {
+                self.set_top_bar_popover(None, cx);
+                self.select_session(machine_id, session_id, cx);
+            }
+        }
     }
 
     fn open_active_folder_external(&mut self, cx: &mut Context<Self>) {
@@ -3524,6 +3608,11 @@ impl BeepWorkspace {
     fn is_any_text_input_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
         if self.composer.read(cx).is_input_focused(window, cx)
             || self.file_tree.read(cx).is_filter_focused(window, cx)
+            || (self.file_edit_active
+                && self
+                    .file_edit_textarea
+                    .as_ref()
+                    .is_some_and(|ta| ta.read(cx).focus_handle(cx).is_focused(window)))
             || (self.chat_find_open
                 && self
                     .chat_find_input
@@ -3672,7 +3761,10 @@ impl BeepWorkspace {
         let ks = &event.keystroke;
         let shortcuts_open = self.shortcuts_sheet.read(cx).is_open();
         let palette_open = self.palette_modal.read(cx).is_open();
-        let overlay_open = shortcuts_open || palette_open || self.worktree_menu_open;
+        let overlay_open = shortcuts_open
+            || palette_open
+            || self.worktree_menu_open
+            || self.top_bar_popover.is_some();
 
         if palette_open
             && !ks.modifiers.platform
@@ -3777,9 +3869,22 @@ impl BeepWorkspace {
             find_open: self.chat_find_open,
         };
 
+        let cmd_or_ctrl = (ks.modifiers.platform && !ks.modifiers.control)
+            || (ks.modifiers.control && !ks.modifiers.platform);
+        if !overlay_open
+            && self.file_edit_active
+            && cmd_or_ctrl
+            && !ks.modifiers.alt
+            && !ks.modifiers.shift
+            && ks.key.eq_ignore_ascii_case("s")
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            self.save_file_edit(cx);
+            return;
+        }
+
         let Some(shortcut) = resolve_workspace_shortcut(ks, ctx) else {
-            let cmd_or_ctrl = (ks.modifiers.platform && !ks.modifiers.control)
-                || (ks.modifiers.control && !ks.modifiers.platform);
             if !overlay_open
                 && cmd_or_ctrl
                 && !ks.modifiers.alt
@@ -3871,7 +3976,7 @@ impl BeepWorkspace {
             WorkspaceShortcut::ToggleNotifications => {
                 window.prevent_default();
                 cx.stop_propagation();
-                self.toggle_notifications_screen(window, cx);
+                self.toggle_top_bar_popover(TopBarPopover::Notifications, cx);
             }
             WorkspaceShortcut::FocusChat => {
                 window.prevent_default();
@@ -4097,6 +4202,10 @@ impl BeepWorkspace {
                     cx.stop_propagation();
                     self.palette_modal
                         .update(cx, |palette, cx| palette.dismiss(cx));
+                } else if self.top_bar_popover.is_some() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    self.set_top_bar_popover(None, cx);
                 } else if self.worktree_menu_open {
                     window.prevent_default();
                     cx.stop_propagation();
@@ -4112,6 +4221,11 @@ impl BeepWorkspace {
                     window.prevent_default();
                     cx.stop_propagation();
                     self.close_chat_find(window, cx);
+                } else if self.file_edit_active {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    self.end_file_edit(cx);
+                    self.focus_handle.focus(window, cx);
                 } else if matches!(
                     self.controller.voice_state().status,
                     VoiceStatus::Listening | VoiceStatus::Transcribing
@@ -4501,6 +4615,14 @@ impl Render for BeepWorkspace {
                     .is_some_and(RightDockMode::is_preview));
 
         let workspace = cx.entity().downgrade();
+        let toggle = |popover| -> TopBarAction {
+            let workspace = workspace.clone();
+            Rc::new(move |_, cx| {
+                let _ = workspace.update(cx, |this, cx| this.toggle_top_bar_popover(popover, cx));
+            })
+        };
+        let usage_open = self.top_bar_popover == Some(TopBarPopover::Usage);
+        let notifications_open = self.top_bar_popover == Some(TopBarPopover::Notifications);
         let sidebar_handlers = SidebarHandlers {
             on_navigate: Rc::new({
                 let workspace = workspace.clone();
@@ -4643,6 +4765,10 @@ impl Render for BeepWorkspace {
                     open_session: open_session.as_deref(),
                     usage: &usage,
                     attention_count,
+                    usage_open,
+                    notifications_open,
+                    on_open_usage: Some(toggle(TopBarPopover::Usage)),
+                    on_open_notifications: Some(toggle(TopBarPopover::Notifications)),
                     filter: self.timeline_state.filter,
                     density: self.timeline_state.density,
                     split: self.timeline_state.split,
@@ -4953,8 +5079,14 @@ impl Render for BeepWorkspace {
                     active_tab: self.project_tab,
                     sessions_limit: self.project_sessions_limit,
                     show_subagents: self.project_show_subagents,
-                    usage: Some(&usage),
-                    attention_count,
+                    top_bar: TopBarCluster {
+                        usage: Some(&usage),
+                        bell_count: attention_count,
+                        usage_open,
+                        notifications_open,
+                        on_toggle_usage: toggle(TopBarPopover::Usage),
+                        on_toggle_notifications: toggle(TopBarPopover::Notifications),
+                    },
                     composer: project_composer_props,
                     palette: &palette,
                     on_select_project: Rc::new({
@@ -5065,14 +5197,10 @@ impl Render for BeepWorkspace {
                             let _ = workspace.update(cx, |this, cx| this.toggle_diff(cx));
                         }
                     }),
-                    on_open_notifications: Rc::new({
-                        let workspace = workspace.clone();
-                        move |window, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.toggle_notifications_screen(window, cx);
-                            });
-                        }
-                    }),
+                    usage_open,
+                    notifications_open,
+                    on_open_usage: toggle(TopBarPopover::Usage),
+                    on_open_notifications: toggle(TopBarPopover::Notifications),
                 });
 
                 let dock_el = self.render_active_right_dock(
@@ -5475,6 +5603,40 @@ impl Render for BeepWorkspace {
             let split_bottom = self.screen == MainScreen::Timeline
                 && self.timeline_state.split == TimelineSplit::SplitBottom;
             root = root.child(self.render_worktree_popover(detail, split_bottom, &palette, cx));
+        }
+
+        if let Some(popover) = self.top_bar_popover {
+            let dispatch: PopoverHandler = Rc::new(cx.processor(Self::handle_popover_action));
+            let max_height = (window.viewport_size().height - px(54.0)).max(px(0.0));
+            let panel = match popover {
+                TopBarPopover::Usage => render_usage_popover(
+                    &self.controller.usage_arc(),
+                    self.usage_popover_period,
+                    max_height,
+                    palette,
+                    dispatch,
+                ),
+                TopBarPopover::Notifications => render_notifications_popover(
+                    &sessions,
+                    &forge_notices,
+                    max_height,
+                    palette,
+                    dispatch,
+                ),
+            };
+            root = root
+                .child(
+                    div()
+                        .id("top-bar-popover-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_top_bar_popover(None, cx);
+                        })),
+                )
+                .child(div().absolute().top(px(46.0)).right(px(12.0)).child(panel));
         }
 
         root.child(self.palette_modal.clone())
@@ -7121,6 +7283,245 @@ impl BeepWorkspace {
         }
     }
 
+    fn reset_file_edit_state(&mut self) {
+        self.file_edit_active = false;
+        self.file_edit_dirty = false;
+        self.file_edit_saving = false;
+        self.file_edit_status = None;
+        self.file_edit_textarea = None;
+        self.file_edit_sub = None;
+        self.file_edit_save_seq = self.file_edit_save_seq.wrapping_add(1);
+    }
+
+    fn can_edit_preview_file(&self) -> bool {
+        matches!(
+            &self.file_preview,
+            Some(LocalFilePreview::Code {
+                truncated: false,
+                binary: false,
+                root,
+                rel_path,
+                ..
+            }) if !rel_path.is_empty() && (!root.is_empty() || Path::new(rel_path).is_absolute())
+        )
+    }
+
+    fn resolve_preview_root_and_rel(&self, path: &Path) -> (String, String) {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        let mut push_root = |opt: Option<PathBuf>| {
+            if let Some(buf) = opt
+                && !buf.as_os_str().is_empty()
+                && !candidates
+                    .iter()
+                    .any(|existing| paths_match_ui(existing, &buf))
+            {
+                candidates.push(buf);
+            }
+        };
+
+        if !self.new_session_mode
+            && let Some(detail) = self.controller.open_session_arc()
+        {
+            push_root(active_session_root(&detail));
+            for wt in &detail.worktrees {
+                push_root(Some(wt.path.clone()));
+            }
+            push_root(detail.row.cwd.clone());
+        }
+        push_root(self.controller.open_files_root());
+        push_root(project_cwd(&self.controller, self.project_id.as_deref()));
+
+        if path.is_absolute() {
+            if let Some((root_str, rel_str)) = candidates
+                .iter()
+                .filter_map(|cand| {
+                    path.strip_prefix(cand)
+                        .ok()
+                        .filter(|rel| !rel.as_os_str().is_empty())
+                        .map(|rel| {
+                            (
+                                cand.to_string_lossy().into_owned(),
+                                rel.to_string_lossy().replace('\\', "/"),
+                            )
+                        })
+                })
+                .max_by_key(|(root_str, _)| root_str.len())
+            {
+                return (root_str, rel_str);
+            }
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                return (
+                    parent.to_string_lossy().into_owned(),
+                    name.to_string_lossy().into_owned(),
+                );
+            }
+            return (String::new(), path.to_string_lossy().into_owned());
+        }
+
+        let clean_rel = path
+            .to_string_lossy()
+            .trim_start_matches("./")
+            .replace('\\', "/");
+        if let Some(primary) = candidates.first() {
+            return (primary.to_string_lossy().into_owned(), clean_rel);
+        }
+        (String::new(), clean_rel)
+    }
+
+    fn handle_file_preview_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.click_count == 3 {
+            self.start_file_edit(window, cx);
+        }
+    }
+
+    pub fn start_file_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_edit_active || !self.can_edit_preview_file() {
+            return;
+        }
+        let Some(LocalFilePreview::Code { text, .. }) = &self.file_preview else {
+            return;
+        };
+        let initial_text = text.clone();
+        let textarea = cx.new(|cx| TextareaState::new(window, cx).default_value(initial_text));
+        textarea.update(cx, |state, cx| state.focus(window, cx));
+        let sub = cx.subscribe(
+            &textarea,
+            |this, state, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    let current = state.read(cx).value();
+                    let matches_saved = matches!(
+                        &this.file_preview,
+                        Some(LocalFilePreview::Code { text, .. }) if text == current.as_ref()
+                    );
+                    let next_dirty = !matches_saved;
+                    if this.file_edit_dirty != next_dirty
+                        || (next_dirty && this.file_edit_status.is_some())
+                    {
+                        this.file_edit_dirty = next_dirty;
+                        if next_dirty {
+                            this.file_edit_status = None;
+                        }
+                        cx.notify();
+                    }
+                }
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::PressEnter { .. } => {}
+            },
+        );
+
+        self.file_edit_active = true;
+        self.file_edit_dirty = false;
+        self.file_edit_saving = false;
+        self.file_edit_status = None;
+        self.file_edit_textarea = Some(textarea);
+        self.file_edit_sub = Some(sub);
+        cx.notify();
+    }
+
+    pub fn end_file_edit(&mut self, cx: &mut Context<Self>) {
+        if !self.file_edit_active {
+            return;
+        }
+        self.reset_file_edit_state();
+        cx.notify();
+    }
+
+    pub fn save_file_edit(&mut self, cx: &mut Context<Self>) {
+        if !self.file_edit_active || self.file_edit_saving {
+            return;
+        }
+        let Some(ref textarea) = self.file_edit_textarea else {
+            return;
+        };
+        let new_text = textarea.read(cx).value().to_string();
+        let Some(LocalFilePreview::Code {
+            machine_id,
+            root,
+            rel_path,
+            ..
+        }) = &self.file_preview
+        else {
+            return;
+        };
+        let machine_id = machine_id.clone();
+        let root = root.clone();
+        let rel_path = rel_path.clone();
+
+        self.file_edit_saving = true;
+        self.file_edit_status = Some("Saving...".to_owned());
+        self.file_edit_save_seq = self.file_edit_save_seq.wrapping_add(1);
+        let seq = self.file_edit_save_seq;
+        cx.notify();
+
+        let mut rx = self.controller.save_file_bytes(
+            machine_id,
+            root,
+            rel_path,
+            new_text.as_bytes().to_vec(),
+        );
+        if let Ok(outcome) = rx.try_recv() {
+            self.finish_file_edit_save(seq, new_text, outcome, cx);
+            return;
+        }
+
+        cx.spawn(async move |weak, cx| {
+            let Ok(outcome) = rx.await else {
+                return;
+            };
+            let _ = weak.update(cx, |this, cx| {
+                this.finish_file_edit_save(seq, new_text, outcome, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_file_edit_save(
+        &mut self,
+        seq: u64,
+        saved_text: String,
+        outcome: anyhow::Result<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_edit_save_seq != seq {
+            return;
+        }
+        self.file_edit_saving = false;
+        match outcome {
+            Ok(_) => {
+                if let Some(LocalFilePreview::Code {
+                    text,
+                    lines,
+                    truncated,
+                    ..
+                }) = &mut self.file_preview
+                {
+                    let (new_lines, new_truncated) =
+                        collect_bounded_code_lines(&saved_text, false, MAX_LOCAL_CODE_LINES);
+                    *text = saved_text.clone();
+                    *lines = new_lines;
+                    *truncated = new_truncated;
+                }
+                let still_matches = self
+                    .file_edit_textarea
+                    .as_ref()
+                    .is_none_or(|ta| ta.read(cx).value().as_ref() == saved_text);
+                self.file_edit_dirty = !still_matches;
+                self.file_edit_status = Some("Saved".to_owned());
+                self.refresh_active_diff(cx);
+            }
+            Err(err) => {
+                self.file_edit_status = Some(format!("Save failed: {err}"));
+                self.last_error = Some(format!("{err}"));
+                cx.notify();
+            }
+        }
+    }
+
     fn render_local_file_preview(
         &self,
         palette: &BeepPalette,
@@ -7133,6 +7534,8 @@ impl BeepWorkspace {
             }
             None => "Preview".to_owned(),
         };
+        let editable = self.can_edit_preview_file();
+        let editing = self.file_edit_active && self.file_edit_textarea.is_some();
 
         let back_label = if self.preview_origin == RightDockMode::Artifacts {
             "Back to Artifacts"
@@ -7140,24 +7543,114 @@ impl BeepWorkspace {
             "Back to Files"
         };
 
-        let controls = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .flex_shrink_0()
-            .child(
-                Button::new("local-file-preview-back")
+        let mut controls = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
+
+        if editing {
+            let can_save = !self.file_edit_saving;
+            let save_border = if self.file_edit_dirty && !self.file_edit_saving {
+                palette.accent
+            } else {
+                palette.border_strong
+            };
+            let save_bg = if self.file_edit_dirty && !self.file_edit_saving {
+                palette.active_pill
+            } else {
+                palette.elevated
+            };
+            let save_fg = if self.file_edit_dirty && !self.file_edit_saving {
+                palette.fg
+            } else {
+                palette.muted
+            };
+            let mut save_btn = div()
+                .id("local-file-preview-save")
+                .debug_selector(|| "local-file-preview-save".into())
+                .h(px(22.0))
+                .px(px(8.0))
+                .rounded(px(RADIUS_XS))
+                .bg(save_bg)
+                .border_1()
+                .border_color(save_border)
+                .flex()
+                .items_center()
+                .font_family(sans_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(11.5))
+                .text_color(save_fg)
+                .child("Save");
+            if can_save {
+                save_btn = save_btn
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover).border_color(palette.accent))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.save_file_edit(cx);
+                    }));
+            }
+
+            controls = controls.child(save_btn).child(
+                Button::new("local-file-preview-done")
                     .ghost()
                     .xsmall()
-                    .label(back_label)
+                    .label("Done")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if this.preview_origin == RightDockMode::Artifacts {
-                            this.open_artifacts_dock(cx);
-                        } else {
-                            this.open_files_dock(cx);
-                        }
+                        this.end_file_edit(cx);
                     })),
             );
+        } else if editable {
+            controls = controls.child(
+                Button::new("local-file-preview-edit")
+                    .ghost()
+                    .xsmall()
+                    .label("Edit")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_file_edit(window, cx);
+                    })),
+            );
+        }
+
+        controls = controls.child(
+            Button::new("local-file-preview-back")
+                .ghost()
+                .xsmall()
+                .label(back_label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.preview_origin == RightDockMode::Artifacts {
+                        this.open_artifacts_dock(cx);
+                    } else {
+                        this.open_files_dock(cx);
+                    }
+                })),
+        );
+
+        let mut left_title = div().min_w_0().flex().items_center().gap(px(6.0)).child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_family(mono_font())
+                .text_size(px(11.5))
+                .text_color(palette.fg)
+                .child(SharedString::from(title)),
+        );
+
+        if editing {
+            let status_text = if self.file_edit_saving {
+                "Saving..."
+            } else if let Some(ref status) = self.file_edit_status {
+                status.as_str()
+            } else if self.file_edit_dirty {
+                "Editing · Unsaved"
+            } else {
+                "Editing"
+            };
+            left_title = left_title.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(status_text.to_owned())),
+            );
+        }
 
         let toolbar = div()
             .h(px(30.0))
@@ -7171,19 +7664,40 @@ impl BeepWorkspace {
             .items_center()
             .justify_between()
             .gap(px(8.0))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(mono_font())
-                    .text_size(px(11.5))
-                    .text_color(palette.fg)
-                    .child(SharedString::from(title)),
-            )
+            .child(left_title)
             .child(controls);
 
-        let body = match &self.file_preview {
-            Some(LocalFilePreview::Image { image, .. }) => {
+        let body = match (&self.file_preview, &self.file_edit_textarea) {
+            (Some(LocalFilePreview::Code { .. }), Some(textarea)) if self.file_edit_active => {
+                let editor_bg = if palette.dark {
+                    Hsla::from(rgb(0x0B0C0E))
+                } else {
+                    palette.bg_base
+                };
+                div()
+                    .id("local-file-preview-editor")
+                    .debug_selector(|| "local-file-preview-editor".into())
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .p(px(8.0))
+                    .bg(editor_bg)
+                    .flex()
+                    .flex_col()
+                    .child(
+                        Textarea::new(textarea)
+                            .size_full()
+                            .flex_1()
+                            .min_h_0()
+                            .bg(editor_bg)
+                            .rounded(px(RADIUS_XS))
+                            .font_family(mono_font())
+                            .text_size(px(12.5))
+                            .text_color(palette.fg),
+                    )
+                    .into_any_element()
+            }
+            (Some(LocalFilePreview::Image { image, .. }), _) => {
                 let sz = image.size(0);
                 let raw_w = i32::from(sz.width).max(1) as u32;
                 let raw_h = i32::from(sz.height).max(1) as u32;
@@ -7214,9 +7728,12 @@ impl BeepWorkspace {
                     )
                     .into_any_element()
             }
-            Some(LocalFilePreview::Code {
-                lines, truncated, ..
-            }) => {
+            (
+                Some(LocalFilePreview::Code {
+                    lines, truncated, ..
+                }),
+                _,
+            ) => {
                 let mut code_list = div().w_full().py(px(8.0)).flex().flex_col();
                 for (idx, line) in lines.iter().enumerate() {
                     code_list = code_list.child(
@@ -7262,14 +7779,19 @@ impl BeepWorkspace {
 
                 div()
                     .id("local-file-preview-scroll")
+                    .debug_selector(|| "local-file-preview-scroll".into())
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .overflow_y_scrollbar()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(Self::handle_file_preview_mouse_down),
+                    )
                     .child(code_list)
                     .into_any_element()
             }
-            None => div()
+            (None, _) => div()
                 .flex_1()
                 .min_h_0()
                 .w_full()
@@ -7582,14 +8104,28 @@ fn resolve_session_relative_path(
     clean_path.to_path_buf()
 }
 
-fn decode_bounded_utf8(bytes: &[u8], max_bytes: usize) -> (String, bool) {
+fn decode_bounded_utf8_checked(bytes: &[u8], max_bytes: usize) -> (String, bool, bool) {
     let truncated = bytes.len() > max_bytes;
     let slice = if truncated {
         &bytes[..max_bytes]
     } else {
         bytes
     };
-    (String::from_utf8_lossy(slice).into_owned(), truncated)
+    let binary = if truncated {
+        slice.contains(&0)
+    } else {
+        bytes.contains(&0) || std::str::from_utf8(bytes).is_err()
+    };
+    (
+        String::from_utf8_lossy(slice).into_owned(),
+        truncated,
+        binary,
+    )
+}
+
+fn decode_bounded_utf8(bytes: &[u8], max_bytes: usize) -> (String, bool) {
+    let (text, truncated, _) = decode_bounded_utf8_checked(bytes, max_bytes);
+    (text, truncated)
 }
 
 fn collect_bounded_code_lines(
@@ -7609,11 +8145,19 @@ fn collect_bounded_code_lines(
     (lines, line_truncated)
 }
 
-fn read_bounded_utf8(path: &Path, max_bytes: usize) -> std::io::Result<(String, bool)> {
+fn read_bounded_utf8_checked(
+    path: &Path,
+    max_bytes: usize,
+) -> std::io::Result<(String, bool, bool)> {
     let file = std::fs::File::open(path)?;
     let mut buf = Vec::with_capacity(max_bytes.min(16 * 1024));
     file.take((max_bytes + 1) as u64).read_to_end(&mut buf)?;
-    Ok(decode_bounded_utf8(&buf, max_bytes))
+    Ok(decode_bounded_utf8_checked(&buf, max_bytes))
+}
+
+fn read_bounded_utf8(path: &Path, max_bytes: usize) -> std::io::Result<(String, bool)> {
+    let (text, truncated, _) = read_bounded_utf8_checked(path, max_bytes)?;
+    Ok((text, truncated))
 }
 
 fn compute_active_branch_label<'a>(
@@ -7685,29 +8229,7 @@ fn populate_default_collapsed_groups(
 }
 
 fn compute_attention_count(sessions: &[SessionRow], forge_notices: &[ForgeNotice]) -> usize {
-    let mut covered_sessions: HashSet<(&str, &str)> = HashSet::new();
-    let mut total = 0usize;
-
-    for notice in forge_notices {
-        if !notice.needs_you {
-            continue;
-        }
-        if let (Some(m), Some(s)) = (notice.machine_id.as_deref(), notice.session_id.as_deref()) {
-            covered_sessions.insert((m, s));
-        }
-        total += 1;
-    }
-
-    for row in sessions {
-        if !matches!(row.status, RowStatus::NeedsYou | RowStatus::Failed) {
-            continue;
-        }
-        if !covered_sessions.contains(&(row.machine_id.as_str(), row.id.as_str())) {
-            total += 1;
-        }
-    }
-
-    total
+    notification_items(sessions, forge_notices).len()
 }
 
 fn format_local_node_status(banner: &MeshBanner) -> String {
@@ -8432,9 +8954,9 @@ mod tests {
     use std::sync::Arc;
 
     use beep_app::{
-        AppController, AppEvent, AppPaths, ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind,
-        NullSink, PendingQuestion, ProjectSummary, QuestionOption, RowStatus, SessionDetail,
-        SessionRow, TranscriptLoad, WorktreeSummary,
+        AppController, AppEvent, AppPaths, ChatEntry, ChatEntryKind, NullSink, PendingQuestion,
+        ProjectSummary, QuestionOption, RowStatus, SessionDetail, SessionRow, TranscriptLoad,
+        WorktreeSummary,
     };
     use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, TestAppContext, point, px};
     use tokio::sync::mpsc;
@@ -8450,11 +8972,10 @@ mod tests {
         RightDockMode, SIDEBAR_WIDTH_PX, SavedDockLayout, UI_ZOOM_DEFAULT, UI_ZOOM_MAX,
         UI_ZOOM_MIN, UI_ZOOM_STEP, active_session_root, apply_dock_tab_drop,
         clamp_right_bottom_height, clamp_right_dock_width, clamp_sidebar_width, clamp_ui_zoom,
-        compute_attention_count, compute_resized_pane_size, cycle_right_dock_tab,
-        cycle_session_pair, default_pane_size, dock_tab_shortcut_label, extract_session_artifacts,
-        find_active_worktree_summary, find_matching_visible_entry_indices,
-        format_chat_find_counter, merge_bottom_slot_into_top, ordered_active_sessions,
-        ordered_project_sessions, pick_approve_answer, pick_deny_answer,
+        compute_resized_pane_size, cycle_right_dock_tab, cycle_session_pair, default_pane_size,
+        dock_tab_shortcut_label, extract_session_artifacts, find_active_worktree_summary,
+        find_matching_visible_entry_indices, format_chat_find_counter, merge_bottom_slot_into_top,
+        ordered_active_sessions, ordered_project_sessions, pick_approve_answer, pick_deny_answer,
         populate_default_collapsed_groups, push_nav_history, resolve_session_project,
         resolve_session_relative_path, resolve_visual_dock_tab, session_diff_root,
         split_tab_to_bottom_slot, step_chat_find_match, step_nav_history_back,
@@ -8543,7 +9064,7 @@ mod tests {
     }
 
     #[test]
-    fn folds_idle_groups_by_default_and_deduplicates_attention_count() {
+    fn folds_idle_groups_by_default() {
         let projects = vec![
             ProjectSummary {
                 id: "p1".into(),
@@ -8579,61 +9100,6 @@ mod tests {
         collapsed.remove("idle-org");
         populate_default_collapsed_groups(&projects, &mut collapsed, &mut seen);
         assert!(!collapsed.contains("idle-org"));
-
-        let sessions = vec![SessionRow {
-            id: "s1".into(),
-            machine_id: "m1".into(),
-            machine_name: "build-box".into(),
-            project_id: Some("p1".into()),
-            project_name: Some("active-org/api".into()),
-            parent_id: None,
-            title: "Approval needed".into(),
-            agent: "claude".into(),
-            model: None,
-            status: RowStatus::NeedsYou,
-            doing: None,
-            updated_label: "now".into(),
-            updated_ms: 100,
-            changed_files: 0,
-            cwd: None,
-            branch: None,
-            last_message_preview: None,
-            last_command: None,
-            is_running: false,
-        }];
-        let notices = vec![
-            ForgeNotice {
-                id: "n-approval".into(),
-                kind: ForgeNoticeKind::Approval,
-                title: "Approval needed".into(),
-                project_name: "active-org/api".into(),
-                project_color_index: 0,
-                subtitle: "build-box".into(),
-                action_label: "Review".into(),
-                secondary_action: None,
-                url: None,
-                needs_you: true,
-                machine_id: Some("m1".into()),
-                session_id: Some("s1".into()),
-                updated_ms: 100,
-            },
-            ForgeNotice {
-                id: "n-pr".into(),
-                kind: ForgeNoticeKind::PullRequest,
-                title: "Review requested".into(),
-                project_name: "active-org/api".into(),
-                project_color_index: 0,
-                subtitle: "#42".into(),
-                action_label: "Open PR".into(),
-                secondary_action: None,
-                url: Some("https://example.invalid/pr/42".into()),
-                needs_you: true,
-                machine_id: None,
-                session_id: None,
-                updated_ms: 90,
-            },
-        ];
-        assert_eq!(compute_attention_count(&sessions, &notices), 2);
     }
 
     #[test]
@@ -9399,9 +9865,9 @@ mod tests {
         );
     }
 
-    #[gpui_kit::test]
-    fn workspace_zoom_pane_ui_zoom_and_reordered_dock_slots_work_end_to_end(
+    fn with_preview_workspace(
         cx: &mut TestAppContext,
+        test: impl FnOnce(gpui_kit::Entity<BeepWorkspace>, &mut gpui_kit::VisualTestContext),
     ) {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -9423,57 +9889,205 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(move |window, cx| BeepWorkspace::new(controller, rx, window, cx));
 
-        workspace.update_in(cx, |ws, window, cx| {
-            ws.navigate(MainScreen::Session, cx);
-            ws.close_right_dock(cx);
-            assert!(!ws.right_dock_open());
-            assert!(!ws.is_right_dock_zoomed());
+        test(workspace, cx);
+    }
 
-            // Shift+Esc when dock is closed opens Files and zooms right dock.
-            ws.toggle_zoom_pane(window, cx);
-            assert!(ws.right_dock_open());
-            assert_eq!(ws.right_dock_mode(), RightDockMode::Files);
-            assert!(ws.is_right_dock_zoomed());
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn top_bar_popovers_switch_and_dismiss_on_each_header(cx: &mut TestAppContext) {
+        use super::{TopBarPopover, UsagePeriodTab};
 
-            // Shift+Esc again unzooms while keeping dock open.
-            ws.toggle_zoom_pane(window, cx);
-            assert!(ws.right_dock_open());
-            assert!(!ws.is_right_dock_zoomed());
+        with_preview_workspace(cx, |workspace, cx| {
+            let click = |cx: &mut gpui_kit::VisualTestContext, selector| {
+                let bounds = cx.debug_bounds(selector).expect("visible control");
+                cx.simulate_click(bounds.center(), Modifiers::default());
+            };
+            for screen in [
+                MainScreen::Home,
+                MainScreen::Session,
+                MainScreen::Projects,
+                MainScreen::Timeline,
+            ] {
+                workspace.update(cx, |ws, cx| ws.navigate(screen, cx));
+                cx.run_until_parked();
+                click(cx, "top-bar-usage-pill");
+                assert_eq!(
+                    workspace.update(cx, |ws, _| ws.top_bar_popover),
+                    Some(TopBarPopover::Usage)
+                );
+                click(cx, "popover-header-action");
+                click(cx, "This week");
+                assert_eq!(
+                    workspace.update(cx, |ws, _| ws.usage_popover_period),
+                    UsagePeriodTab::Week
+                );
+                click(cx, "top-bar-notifications-btn");
+                assert_eq!(
+                    workspace.update(cx, |ws, _| ws.top_bar_popover),
+                    Some(TopBarPopover::Notifications)
+                );
+                cx.simulate_keystrokes("escape");
+                assert_eq!(workspace.update(cx, |ws, _| ws.top_bar_popover), None);
+            }
 
-            // Closing dock or changing screen resets zoom.
-            ws.toggle_zoom_pane(window, cx);
-            assert!(ws.is_right_dock_zoomed());
-            ws.close_right_dock(cx);
-            assert!(!ws.is_right_dock_zoomed());
-
-            ws.toggle_zoom_pane(window, cx);
-            assert!(ws.is_right_dock_zoomed());
-            ws.navigate(MainScreen::Home, cx);
-            assert!(!ws.is_right_dock_zoomed());
-
-            // Drag Artifacts to visual slot 0 and select via SelectDockTab(0).
-            ws.navigate(MainScreen::Session, cx);
-            ws.drop_dock_tab(
-                DraggedDockTab {
-                    tab: DockTabKind::Artifacts,
-                    from: DockSlot::Top,
-                },
-                DockSlot::Top,
-                Some(DockTabKind::Files),
-                cx,
+            workspace.update(cx, |ws, cx| {
+                let project = ws.controller.projects_arc()[0].id.clone();
+                ws.open_project_view(project, cx);
+            });
+            cx.run_until_parked();
+            click(cx, "top-bar-usage-pill");
+            click(cx, "popover-close");
+            assert_eq!(workspace.update(cx, |ws, _| ws.top_bar_popover), None);
+            click(cx, "top-bar-notifications-btn");
+            assert_eq!(
+                workspace.update(cx, |ws, _| ws.top_bar_popover),
+                Some(TopBarPopover::Notifications)
             );
-            ws.close_right_dock(cx);
-            ws.select_dock_tab_by_visual_slot(0, window, cx);
-            assert!(ws.right_dock_open());
-            assert_eq!(ws.right_dock_mode(), RightDockMode::Artifacts);
+            cx.simulate_click(point(px(10.0), px(120.0)), Modifiers::default());
+            assert_eq!(workspace.update(cx, |ws, _| ws.top_bar_popover), None);
+        });
+    }
 
-            // UI zoom clamps and resets cleanly.
-            ws.apply_ui_zoom(2.0, window, cx);
-            assert_eq!(ws.ui_zoom(), UI_ZOOM_MAX);
-            ws.apply_ui_zoom(0.4, window, cx);
-            assert_eq!(ws.ui_zoom(), UI_ZOOM_MIN);
-            ws.apply_ui_zoom(UI_ZOOM_DEFAULT, window, cx);
-            assert_eq!(ws.ui_zoom(), UI_ZOOM_DEFAULT);
+    #[gpui_kit::test]
+    fn workspace_zoom_pane_ui_zoom_and_reordered_dock_slots_work_end_to_end(
+        cx: &mut TestAppContext,
+    ) {
+        with_preview_workspace(cx, |workspace, cx| {
+            workspace.update_in(cx, |ws, window, cx| {
+                ws.navigate(MainScreen::Session, cx);
+                ws.close_right_dock(cx);
+                assert!(!ws.right_dock_open());
+                assert!(!ws.is_right_dock_zoomed());
+
+                // Shift+Esc when dock is closed opens Files and zooms right dock.
+                ws.toggle_zoom_pane(window, cx);
+                assert!(ws.right_dock_open());
+                assert_eq!(ws.right_dock_mode(), RightDockMode::Files);
+                assert!(ws.is_right_dock_zoomed());
+
+                // Shift+Esc again unzooms while keeping dock open.
+                ws.toggle_zoom_pane(window, cx);
+                assert!(ws.right_dock_open());
+                assert!(!ws.is_right_dock_zoomed());
+
+                // Closing dock or changing screen resets zoom.
+                ws.toggle_zoom_pane(window, cx);
+                assert!(ws.is_right_dock_zoomed());
+                ws.close_right_dock(cx);
+                assert!(!ws.is_right_dock_zoomed());
+
+                ws.toggle_zoom_pane(window, cx);
+                assert!(ws.is_right_dock_zoomed());
+                ws.navigate(MainScreen::Home, cx);
+                assert!(!ws.is_right_dock_zoomed());
+
+                // Drag Artifacts to visual slot 0 and select via SelectDockTab(0).
+                ws.navigate(MainScreen::Session, cx);
+                ws.drop_dock_tab(
+                    DraggedDockTab {
+                        tab: DockTabKind::Artifacts,
+                        from: DockSlot::Top,
+                    },
+                    DockSlot::Top,
+                    Some(DockTabKind::Files),
+                    cx,
+                );
+                ws.close_right_dock(cx);
+                ws.select_dock_tab_by_visual_slot(0, window, cx);
+                assert!(ws.right_dock_open());
+                assert_eq!(ws.right_dock_mode(), RightDockMode::Artifacts);
+
+                // UI zoom clamps and resets cleanly.
+                ws.apply_ui_zoom(2.0, window, cx);
+                assert_eq!(ws.ui_zoom(), UI_ZOOM_MAX);
+                ws.apply_ui_zoom(0.4, window, cx);
+                assert_eq!(ws.ui_zoom(), UI_ZOOM_MIN);
+                ws.apply_ui_zoom(UI_ZOOM_DEFAULT, window, cx);
+                assert_eq!(ws.ui_zoom(), UI_ZOOM_DEFAULT);
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn file_preview_triple_click_enters_edit_mode_and_saving_updates_code_lines(
+        cx: &mut TestAppContext,
+    ) {
+        let work_dir = tempfile::tempdir().expect("temp workdir");
+        let file_path = work_dir.path().join("notes.rs");
+        std::fs::write(&file_path, "fn greet() {\n    println!(\"old\");\n}\n").expect("seed file");
+
+        with_preview_workspace(cx, |workspace, cx| {
+            workspace.update_in(cx, |ws, window, cx| {
+                ws.navigate(MainScreen::Session, cx);
+                ws.open_artifact_path(&file_path, false, window, cx);
+                assert_eq!(ws.right_dock_mode(), RightDockMode::FilePreview);
+                assert!(!ws.file_edit_active);
+
+                // Single and double clicks do NOT enter edit mode.
+                for count in [1usize, 2usize] {
+                    let ev = MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: point(px(120.0), px(120.0)),
+                        modifiers: Modifiers::default(),
+                        click_count: count,
+                        first_mouse: false,
+                    };
+                    ws.handle_file_preview_mouse_down(&ev, window, cx);
+                    assert!(!ws.file_edit_active, "click_count={count} must not edit");
+                }
+
+                // Triple-click enters edit mode on LocalFilePreview::Code.
+                let triple = MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(120.0), px(120.0)),
+                    modifiers: Modifiers::default(),
+                    click_count: 3,
+                    first_mouse: false,
+                };
+                ws.handle_file_preview_mouse_down(&triple, window, cx);
+                assert!(ws.file_edit_active);
+                assert!(!ws.file_edit_dirty);
+                assert!(ws.file_edit_textarea.is_some());
+
+                // Modify buffer in textarea and save.
+                let updated = "fn greet() {\n    println!(\"new\");\n    println!(\"done\");\n}\n";
+                if let Some(ref ta) = ws.file_edit_textarea {
+                    ta.update(cx, |state, cx| {
+                        state.set_value(updated, window, cx);
+                    });
+                }
+                ws.file_edit_dirty = true;
+                ws.save_file_edit(cx);
+
+                assert!(!ws.file_edit_dirty);
+                assert!(!ws.file_edit_saving);
+                assert_eq!(ws.file_edit_status.as_deref(), Some("Saved"));
+                assert_eq!(
+                    std::fs::read_to_string(&file_path).expect("saved disk content"),
+                    updated
+                );
+
+                match &ws.file_preview {
+                    Some(super::LocalFilePreview::Code { lines, text, .. }) => {
+                        assert_eq!(text, updated);
+                        assert_eq!(
+                            lines,
+                            &vec![
+                                "fn greet() {".to_owned(),
+                                "    println!(\"new\");".to_owned(),
+                                "    println!(\"done\");".to_owned(),
+                                "}".to_owned(),
+                            ]
+                        );
+                    }
+                    _ => panic!("expected LocalFilePreview::Code"),
+                }
+
+                // Exiting edit mode resets edit state cleanly while keeping updated preview lines.
+                ws.end_file_edit(cx);
+                assert!(!ws.file_edit_active);
+                assert!(ws.file_edit_textarea.is_none());
+            });
         });
     }
 }

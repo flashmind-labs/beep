@@ -8,12 +8,21 @@ use crate::{
     state::{
         ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind, MachineSummary, MeshBanner,
         ModelChoice, ProjectSummary, SessionDetail, SessionRow, TerminalSummary, TodoItem,
-        TodoStatus, ToolStep, TranscriptLoad, UsagePill, UsageSnapshot, UsageTone,
+        TodoStatus, ToolStep, TranscriptLoad, UsageSnapshot,
     },
     status::{RowStatus, RowStatusFacts},
     transcript::now_epoch_ms,
+    usage::{Subscription, snapshot_from_spend},
 };
-use std::{collections::HashMap, path::PathBuf};
+use beep_proto::{
+    CreditScope, CreditUnit, HarnessBill, PlanLimits, PlanWindow, ProviderCredits, SpendPeriod,
+    SpendReport,
+};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    time::{Duration, SystemTime},
+};
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -49,6 +58,98 @@ struct IdleSeed<'a> {
     preview: &'a str,
     last_cmd: Option<&'a str>,
     branch: &'a str,
+}
+
+fn preview_usage() -> UsageSnapshot {
+    let now = SystemTime::now();
+    let window = |minutes, used_percent, scope: Option<&str>, hours: u64| PlanWindow {
+        minutes,
+        used_percent,
+        scope: scope.map(str::to_owned),
+        resets_at: now.checked_add(Duration::from_secs(hours * 3600)),
+    };
+    let plan = |agent: &str, tier: &str, windows| PlanLimits {
+        agent: agent.into(),
+        plan: Some(tier.to_owned()),
+        windows,
+        machine_name: "build-box".to_owned(),
+        account: None,
+        as_of: now,
+        credits: Vec::new(),
+    };
+    let mut router = plan("flsh", "API", Vec::new());
+    router.credits.push(ProviderCredits {
+        provider: "openrouter".to_owned(),
+        scope: CreditScope::Account,
+        unit: CreditUnit::Usd,
+        remaining: Some("1256.28".to_owned()),
+        total: Some("2000".to_owned()),
+        used: Some("743.72".to_owned()),
+        resets: None,
+    });
+
+    let mut usage = snapshot_from_spend(&SpendReport {
+        limits: vec![
+            plan(
+                "claude",
+                "max",
+                vec![
+                    window(300, 0.0, None, 3),
+                    window(10080, 47.0, None, 65),
+                    window(10080, 2.0, Some("Fable"), 65),
+                ],
+            ),
+            plan("codex", "pro", vec![window(10080, 78.0, None, 42)]),
+            plan(
+                "agy",
+                "ultra",
+                vec![
+                    window(1440, 1.0, Some("Flash"), 9),
+                    window(1440, 81.0, Some("Pro"), 9),
+                ],
+            ),
+            router,
+        ],
+        today: preview_period(0.0, 0, 875_000, 490_000),
+        week: preview_period(24.68, 685_000, 4_520_000, 2_280_000),
+        month: preview_period(118.32, 3_120_000, 16_600_000, 8_970_000),
+        historical: Vec::new(),
+    });
+    usage.set_voice_balance(Some(
+        Subscription {
+            tier: Some("creator".to_owned()),
+            character_count: 66_200,
+            character_limit: 100_000,
+            next_character_count_reset_unix: Some(now_epoch_ms() / 1000 + 12 * 86400),
+        }
+        .into(),
+    ));
+
+    usage
+}
+
+fn preview_period(cost_usd: f64, metered_tokens: u64, claude: u64, codex: u64) -> SpendPeriod {
+    let bill = |agent: &str, tokens, subscription, cost_usd| HarnessBill {
+        agent: agent.into(),
+        tokens,
+        subscription,
+        cost_usd,
+        models: Vec::new(),
+    };
+    let mut harnesses = Vec::new();
+    if metered_tokens > 0 {
+        harnesses.push(bill("flsh", metered_tokens, false, Some(cost_usd)));
+    }
+    harnesses.push(bill("claude", claude, true, None));
+    harnesses.push(bill("codex", codex, true, None));
+
+    SpendPeriod {
+        cost_usd,
+        metered_tokens,
+        subscription_tokens: claude + codex,
+        harnesses,
+        ..SpendPeriod::default()
+    }
 }
 
 pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
@@ -769,59 +870,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
         });
     }
 
-    let usage = UsageSnapshot {
-        today_cost_usd: Some(54.49),
-        pills: vec![
-            UsagePill {
-                id: "plan:claude".to_owned(),
-                label: "Claude".to_owned(),
-                value: "24%".to_owned(),
-                detail: Some("max · 5h window · build-box".to_owned()),
-                percent: Some(24),
-                tone: UsageTone::Normal,
-            },
-            UsagePill {
-                id: "plan:codex".to_owned(),
-                label: "Codex".to_owned(),
-                value: "72%".to_owned(),
-                detail: Some("pro · 5h window · build-box".to_owned()),
-                percent: Some(72),
-                tone: UsageTone::Warn,
-            },
-            UsagePill {
-                id: "plan:gemini".to_owned(),
-                label: "Gemini".to_owned(),
-                value: "39%".to_owned(),
-                detail: Some("pro · 5h window · build-box".to_owned()),
-                percent: Some(39),
-                tone: UsageTone::Normal,
-            },
-            UsagePill {
-                id: "credit:openrouter".to_owned(),
-                label: "OpenRouter".to_owned(),
-                value: "$1317 left".to_owned(),
-                detail: Some("of $2000".to_owned()),
-                percent: None,
-                tone: UsageTone::Ok,
-            },
-            UsagePill {
-                id: "credit:ai-credits".to_owned(),
-                label: "AI Credits".to_owned(),
-                value: "34.1K left".to_owned(),
-                detail: Some("of 50K · resets monthly".to_owned()),
-                percent: None,
-                tone: UsageTone::Normal,
-            },
-            UsagePill {
-                id: "today-spend".to_owned(),
-                label: "Today".to_owned(),
-                value: "$54.49 today".to_owned(),
-                detail: Some("Week $214.80 · Month $682.10".to_owned()),
-                percent: None,
-                tone: UsageTone::Normal,
-            },
-        ],
-    };
+    let usage = preview_usage();
 
     let git_notices = vec![
         ForgeNotice {

@@ -11,14 +11,14 @@ use std::sync::OnceLock;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, BoxShadow, Context, ElementId, Entity, EventEmitter,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, MouseButton,
-    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, point, px, rgb,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement as _,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, point, px, rgb,
 };
 
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, mono_font, sans_font};
 
 /// Fixed width of the centered 2-column Keyboard Shortcuts dialog (`760px`).
 pub const SHORTCUTS_SHEET_WIDTH_PX: f32 = 760.0;
@@ -805,58 +805,14 @@ pub fn split_sections_two_columns<T>(sections: &[(&'static str, Vec<T>)]) -> usi
     best_split
 }
 
-/// Panel fill for the Keyboard Shortcuts sheet (`#151617` in Linear dark).
-pub fn shortcuts_panel_bg(palette: &BeepPalette) -> Hsla {
-    palette.bg_surface
-}
+pub use crate::palette_view::{
+    palette_kbd_bg as shortcuts_kbd_bg, palette_panel_bg as shortcuts_panel_bg,
+    palette_panel_border as shortcuts_panel_border,
+};
 
-/// Hairline `1px` outer border for the Keyboard Shortcuts sheet (`#2d2f36` in Linear dark).
-pub fn shortcuts_panel_border(palette: &BeepPalette) -> Hsla {
-    palette.border_strong
-}
-
-/// `<kbd>` keycap background fill (`#1b1c1f` in Linear dark).
-pub fn shortcuts_kbd_bg(palette: &BeepPalette) -> Hsla {
-    if palette.dark {
-        Hsla::from(rgb(0x1B1C1F))
-    } else {
-        palette.bg_elevated
-    }
-}
-
-/// `<kbd>` keycap `1px` border (`#27292e` in Linear dark).
+/// Shortcut keys use the same resting outline as command hints.
 pub fn shortcuts_kbd_border(palette: &BeepPalette) -> Hsla {
-    if palette.dark {
-        Hsla::from(rgb(0x27292E))
-    } else {
-        palette.border
-    }
-}
-
-fn shortcuts_panel_shadows(palette: &BeepPalette) -> Vec<BoxShadow> {
-    let (drop_alpha, contact_alpha) = if palette.dark {
-        (0.54, 0.28)
-    } else {
-        (0.16, 0.08)
-    };
-    let ink = Hsla::from(rgb(0x000000));
-
-    vec![
-        BoxShadow {
-            color: ink.opacity(drop_alpha),
-            offset: point(px(0.0), px(22.0)),
-            blur_radius: px(54.0),
-            spread_radius: px(-8.0),
-            inset: false,
-        },
-        BoxShadow {
-            color: ink.opacity(contact_alpha),
-            offset: point(px(0.0), px(4.0)),
-            blur_radius: px(12.0),
-            spread_radius: px(-2.0),
-            inset: false,
-        },
-    ]
+    crate::palette_view::palette_kbd_border(palette, false)
 }
 
 /// Events emitted by [`ShortcutsSheet`] to the parent workspace.
@@ -1132,11 +1088,11 @@ impl Render for ShortcutsSheet {
         let dialog = div()
             .id("shortcuts-sheet-dialog")
             .w(px(SHORTCUTS_SHEET_WIDTH_PX))
-            .rounded(px(RADIUS_SM))
+            .rounded(px(10.0))
             .bg(shortcuts_panel_bg(&palette))
             .border_1()
             .border_color(shortcuts_panel_border(&palette))
-            .shadow(shortcuts_panel_shadows(&palette))
+            .shadow_lg()
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -1225,11 +1181,11 @@ pub fn render_shortcuts_sheet(
     let dialog = div()
         .id("shortcuts-sheet-stateless-dialog")
         .w(px(SHORTCUTS_SHEET_WIDTH_PX))
-        .rounded(px(RADIUS_SM))
+        .rounded(px(10.0))
         .bg(shortcuts_panel_bg(palette))
         .border_1()
         .border_color(shortcuts_panel_border(palette))
-        .shadow(shortcuts_panel_shadows(palette))
+        .shadow_lg()
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -1436,8 +1392,8 @@ fn render_shortcut_section(
         .pb(px(3.0))
         .font_family(mono_font())
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(11.0))
-        .text_color(palette.dim)
+        .text_size(px(10.5))
+        .text_color(palette.muted)
         .child(upper_title);
 
     let mut block = div()
@@ -1537,7 +1493,7 @@ fn render_kbd_cap(label: SharedString, subtle: bool, palette: &BeepPalette) -> A
         .flex_shrink_0()
         .px(px(5.0))
         .py(px(1.0))
-        .rounded(px(3.5))
+        .rounded(px(4.0))
         .bg(shortcuts_kbd_bg(palette))
         .border_1()
         .border_color(shortcuts_kbd_border(palette))
@@ -2169,10 +2125,16 @@ mod tests {
     #[test]
     fn sheet_tokens_keycap_formatting_and_column_split_match_linear_dark_spec() {
         let dark = BeepPalette::dark();
-        assert_eq!(shortcuts_panel_bg(&dark), Hsla::from(rgb(0x151617)));
+        assert_eq!(shortcuts_panel_bg(&dark), Hsla::from(rgb(0x141519)));
         assert_eq!(shortcuts_panel_border(&dark), dark.border_strong);
-        assert_eq!(shortcuts_kbd_bg(&dark), Hsla::from(rgb(0x1B1C1F)));
-        assert_eq!(shortcuts_kbd_border(&dark), Hsla::from(rgb(0x27292E)));
+        assert_eq!(
+            shortcuts_kbd_bg(&dark),
+            Hsla::from(rgb(0xFFFFFF)).opacity(0.055)
+        );
+        assert_eq!(
+            shortcuts_kbd_border(&dark),
+            Hsla::from(rgb(0xFFFFFF)).opacity(0.09)
+        );
 
         assert_eq!(format_keys_for_platform("⌘K", true), "⌘K");
         assert_eq!(format_keys_for_platform("⌘K", false), "Ctrl+K");

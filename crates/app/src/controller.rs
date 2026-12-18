@@ -13,7 +13,7 @@ use crate::{
         AppSnapshot, ChatEntry, ChatEntryKind, ForgeNotice, MachineSummary, MeshBanner,
         ModelChoice, ProjectSummary, RemoteFileEntry, SendPromptRequest, SessionDetail, SessionRow,
         StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TranscriptLoad,
-        UsageSnapshot, WorktreeSummary, deterministic_color_index,
+        UsageCreditDetail, UsageSnapshot, WorktreeSummary, deterministic_color_index,
     },
     status::{RowStatus, RowStatusFacts},
     transcript, usage,
@@ -29,16 +29,17 @@ use beep_mesh::{JOIN_ALPN, PEER_ALPN};
 use beep_mesh::{
     Key, Mesh,
     machine::{
-        Host, NodeFile, NodeWork, WorkRead, beep_session, beep_view, entries_for,
+        Host, NodeFile, NodeWork, WorkRead, WorkWrite, beep_session, beep_view, entries_for,
         listing::{self, Linked},
         open_agent, open_agent_staged, order, sessions,
         terminals::{self as mesh_terminals, Kept as KeptTerminal},
     },
 };
 use beep_proto::{
-    AGENT_FILE_CHUNK, ListWorkTree, MAX_TREE_DEPTH, MachineSession, SessionId, TerminalState,
+    AGENT_FILE_CHUNK, ApiKey, ListWorkTree, MAX_TREE_DEPTH, MachineSession, SessionId,
+    TerminalState,
     node::{
-        agent::{DiffAsk, Request},
+        agent::{DiffAsk, FileAction, RelPath, Request},
         mesh_state::{StateValue, TerminalRecord},
         process::{Task as NodeProcessTask, TaskState},
         status::{PROTOCOL as STATUS_PROTOCOL, Report as StatusReport},
@@ -47,11 +48,12 @@ use beep_proto::{
     watched,
 };
 use iroh::{EndpointId, protocol::Router};
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     ops::Deref,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -59,7 +61,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Semaphore, broadcast, mpsc, watch},
+    sync::{Notify, Semaphore, broadcast, mpsc, watch},
     task::{AbortHandle, JoinSet},
     time::timeout,
 };
@@ -74,6 +76,7 @@ const ORDER_WAIT: Duration = Duration::from_secs(10);
 const MODEL_READ_LIMIT: Duration = Duration::from_secs(8);
 const MAX_TRANSCRIPT_ENTRIES: u32 = 200;
 const MAX_REMOTE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const REMOTE_WRITE_CHUNK_BYTES: usize = 256 * 1024;
 const LIST_CONCURRENCY: usize = 4;
 const MODEL_AGENTS: [&str; 5] = ["claude", "codex", "flsh", "pi", "opencode"];
 
@@ -467,6 +470,7 @@ struct LiveCore {
     mesh: Mesh,
     fleet_session: Arc<FleetSession>,
     _usage_active: watch::Sender<bool>,
+    refresh_usage: Notify,
     _router: Option<Router>,
     #[cfg(feature = "desktop")]
     _local_peers: Option<beep_node::link::peers::Peers>,
@@ -879,6 +883,15 @@ impl AppController {
             voice.clone()
         };
         self.inner.emit_voice_changed(next);
+    }
+
+    /// Requests fresh plan limits from online nodes and rereads the voice balance.
+    pub fn refresh_usage(&self) {
+        if self.inner.offline_preview {
+            self.inner.sink.emit(AppEvent::UsageChanged);
+        } else if let Some(core) = self.inner.live_core() {
+            core.refresh_usage.notify_one();
+        }
     }
 
     /// Refreshes simulators, emulators, and connected devices across online mesh nodes.
@@ -1469,6 +1482,46 @@ impl AppController {
         self.load_file_bytes(machine_id, path)
             .await
             .map_err(|_| anyhow!("remote file read task was cancelled"))?
+    }
+
+    /// Saves raw file bytes to `rel_path` inside `root` on `machine_id`, writing locally when
+    /// offline or targeting the local machine and streaming over `beep_mesh::machine::sessions`
+    /// on live remote machines, returning a `oneshot::Receiver` safe to await from any executor.
+    pub fn save_file_bytes(
+        &self,
+        machine_id: String,
+        root: String,
+        rel_path: String,
+        bytes: Vec<u8>,
+    ) -> tokio::sync::oneshot::Receiver<Result<String>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if is_local_or_offline_machine(&self.inner, &machine_id) {
+            let _ = tx.send(write_local_file_sync(&root, &rel_path, &bytes));
+            return rx;
+        }
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            let result = write_remote_file_live(inner, machine_id, root, rel_path, bytes).await;
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(handle.abort_handle());
+        rx
+    }
+
+    /// Writes raw file bytes to `rel_path` inside `root` on `machine_id`.
+    pub async fn write_remote_file(
+        &self,
+        machine_id: String,
+        root: String,
+        rel_path: String,
+        bytes: Vec<u8>,
+    ) -> Result<String> {
+        if is_local_or_offline_machine(&self.inner, &machine_id) {
+            return write_local_file_async(&root, &rel_path, &bytes).await;
+        }
+        self.save_file_bytes(machine_id, root, rel_path, bytes)
+            .await
+            .map_err(|_| anyhow!("remote file write task was cancelled"))?
     }
 
     /// Sends a follow-up prompt to an existing session, updating optimistic state immediately.
@@ -2710,6 +2763,7 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
         mesh,
         fleet_session,
         _usage_active: usage_active_tx,
+        refresh_usage: Notify::new(),
         _router: router,
         #[cfg(feature = "desktop")]
         _local_peers: local_peers,
@@ -2743,7 +2797,7 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
     let usage_inner = Arc::clone(inner);
     let usage_core = Arc::clone(&core);
     let usage_handle = inner.runtime.spawn(async move {
-        refresh_usage_live(usage_inner, usage_core).await;
+        watch_usage(usage_inner, usage_core).await;
     });
     inner.track_task(usage_handle.abort_handle());
 
@@ -3258,7 +3312,7 @@ async fn watch_mesh(inner: Arc<Inner>, core: Arc<LiveCore>) {
                     refresh_sessions(Arc::clone(&inner), Arc::clone(&core)).await;
                     refresh_terminals_live(Arc::clone(&inner), Arc::clone(&core)).await;
                     refresh_devices_live(Arc::clone(&inner), Arc::clone(&core)).await;
-                    refresh_usage_live(Arc::clone(&inner), Arc::clone(&core)).await;
+                    refresh_usage_live(&inner, &core, false).await;
                 }
             }
             change = changes.recv() => match change {
@@ -3301,7 +3355,7 @@ async fn watch_fleet_changes(
     while let Some(changed) = changes.recv().await {
         match changed {
             Changed::Usage => {
-                refresh_usage_live(Arc::clone(&inner), Arc::clone(&core)).await;
+                refresh_usage_live(&inner, &core, false).await;
             }
             Changed::Project { .. } => {
                 refresh_git_notices_live(Arc::clone(&inner), Arc::clone(&core)).await;
@@ -3311,16 +3365,108 @@ async fn watch_fleet_changes(
     }
 }
 
-async fn refresh_usage_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
-    let Ok(report) = core.fleet_session.spend(false).await else {
+async fn watch_usage(inner: Arc<Inner>, core: Arc<LiveCore>) {
+    let mut changes = core.mesh.changes();
+    let mut held: Option<SecretString> = None;
+    let mut manual = false;
+    refresh_usage_live(&inner, &core, false).await;
+
+    loop {
+        // A refresh or credential change can interrupt a slow subscription request.
+        let sync = sync_voice_balance(&inner, &core, &mut held, manual);
+        tokio::pin!(sync);
+        let mut finished = false;
+
+        let refresh_requested = loop {
+            tokio::select! {
+                _ = core.refresh_usage.notified() => break true,
+                event = changes.recv() => match event {
+                    Ok(Key::Credential(_)) | Err(broadcast::error::RecvError::Lagged(_)) => break false,
+                    Ok(_) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                },
+                changed = &mut sync, if !finished => {
+                    finished = true;
+                    if manual || changed {
+                        inner.sink.emit(AppEvent::UsageChanged);
+                    }
+                }
+            }
+        };
+
+        if refresh_requested {
+            refresh_usage_live(&inner, &core, true).await;
+        }
+        manual = refresh_requested || (manual && !finished);
+    }
+}
+
+async fn sync_voice_balance(
+    inner: &Inner,
+    core: &LiveCore,
+    held: &mut Option<SecretString>,
+    refresh: bool,
+) -> bool {
+    let Ok(desk) = core.fleet_session.desk().await else {
+        return false;
+    };
+    let key = desk.api_key_secret(ApiKey::ElevenLabs);
+    if held.as_ref().map(ExposeSecret::expose_secret)
+        != key.as_ref().map(ExposeSecret::expose_secret)
+    {
+        *held = None;
+        if replace_voice_balance(inner, None) {
+            inner.sink.emit(AppEvent::UsageChanged);
+        }
+    } else if !refresh {
+        return false;
+    }
+
+    let Some(key) = key else {
+        return false;
+    };
+    let Ok(balance) = usage::voice_balance(&key).await else {
+        return false;
+    };
+    if desk
+        .api_key_secret(ApiKey::ElevenLabs)
+        .is_none_or(|current| current.expose_secret() != key.expose_secret())
+    {
+        return false;
+    }
+
+    *held = Some(key);
+    replace_voice_balance(inner, balance)
+}
+
+fn replace_voice_balance(inner: &Inner, balance: Option<UsageCreditDetail>) -> bool {
+    let mut snapshot = inner.write_snapshot();
+    let mut next = (*snapshot.usage).clone();
+    next.set_voice_balance(balance);
+    snapshot.set_usage(next)
+}
+
+async fn refresh_usage_live(inner: &Inner, core: &LiveCore, refresh: bool) {
+    let Ok(report) = core.fleet_session.spend(refresh).await else {
         return;
     };
-    let next_usage = usage::snapshot_from_spend(&report);
-    if next_usage.pills.is_empty() && next_usage.today_cost_usd.is_none() {
+    let mut next = usage::snapshot_from_spend(&report);
+    if next == UsageSnapshot::default() {
         return;
     }
 
-    let changed = inner.write_snapshot().set_usage(next_usage);
+    let changed = {
+        let mut snapshot = inner.write_snapshot();
+        if let Some(voice) = snapshot
+            .usage
+            .credits
+            .iter()
+            .find(|row| row.provider == "elevenlabs")
+        {
+            next.set_voice_balance(Some(voice.clone()));
+        }
+        snapshot.set_usage(next)
+    };
     if changed {
         inner.sink.emit(AppEvent::UsageChanged);
     }
@@ -4812,6 +4958,256 @@ async fn read_media_file_chunks(client: &beep_mesh::PeerClient, path: &str) -> R
     }
 }
 
+fn is_local_or_offline_machine(inner: &Inner, machine_id: &str) -> bool {
+    if inner.offline_preview {
+        return true;
+    }
+    let Some(core) = inner.live_core() else {
+        return true;
+    };
+    let trimmed = machine_id.trim();
+    if trimmed.is_empty() || trimmed == "local" {
+        return true;
+    }
+    parse_target_machine(trimmed, core.me).is_ok_and(|target| target == core.me)
+}
+
+fn resolve_safe_local_write_path(root: &str, rel_path: &str) -> Result<PathBuf> {
+    let rel_trimmed = rel_path.trim();
+    if rel_trimmed.is_empty() {
+        bail!("file path cannot be empty");
+    }
+    let rel_p = Path::new(rel_trimmed);
+    if rel_p
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        bail!("file path cannot traverse parent directories: {rel_trimmed}");
+    }
+
+    let root_trimmed = root.trim();
+    if rel_p.is_absolute() {
+        if !root_trimmed.is_empty() {
+            let root_norm = worktree::normalize_path_str(root_trimmed);
+            let path_norm = worktree::normalize_path_str(rel_trimmed);
+            if !root_norm.is_empty()
+                && !(path_norm.len() > root_norm.len()
+                    && worktree::path_is_within_norm(&path_norm, &root_norm))
+            {
+                bail!("file path {rel_trimmed} is outside root {root_trimmed}");
+            }
+        }
+        return Ok(rel_p.to_path_buf());
+    }
+
+    if root_trimmed.is_empty() {
+        bail!("file root cannot be empty for relative path: {rel_trimmed}");
+    }
+    Ok(Path::new(root_trimmed).join(rel_p))
+}
+
+fn write_local_file_sync(root: &str, rel_path: &str, bytes: &[u8]) -> Result<String> {
+    let target = resolve_safe_local_write_path(root, rel_path)?;
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+    }
+    std::fs::write(&target, bytes)
+        .with_context(|| format!("failed to write {}", target.display()))?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
+async fn write_local_file_async(root: &str, rel_path: &str, bytes: &[u8]) -> Result<String> {
+    let target = resolve_safe_local_write_path(root, rel_path)?;
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+    }
+    tokio::fs::write(&target, bytes)
+        .await
+        .with_context(|| format!("failed to write {}", target.display()))?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
+async fn write_remote_file_live(
+    inner: Arc<Inner>,
+    machine_id: String,
+    root: String,
+    rel_path: String,
+    bytes: Vec<u8>,
+) -> Result<String> {
+    let Some(core) = inner.live_core() else {
+        return write_local_file_async(&root, &rel_path, &bytes).await;
+    };
+    let machine = parse_target_machine(&machine_id, core.me)?;
+    if machine == core.me {
+        return write_local_file_async(&root, &rel_path, &bytes).await;
+    }
+
+    let rel_trimmed = rel_path.trim();
+    if rel_trimmed.is_empty() {
+        bail!("file path cannot be empty");
+    }
+    if Path::new(rel_trimmed)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        bail!("file path cannot traverse parent directories: {rel_trimmed}");
+    }
+
+    let root_trimmed = root.trim();
+    let (remote_root, remote_rel) =
+        if rel_trimmed.starts_with('/') || Path::new(rel_trimmed).is_absolute() {
+            let path_norm = worktree::normalize_path_str(rel_trimmed);
+            if !root_trimmed.is_empty() {
+                let root_norm = worktree::normalize_path_str(root_trimmed);
+                if !(path_norm.len() > root_norm.len()
+                    && worktree::path_is_within_norm(&path_norm, &root_norm))
+                {
+                    bail!("file path {rel_trimmed} is outside root {root_trimmed}");
+                }
+                let rel = path_norm[root_norm.len() + 1..].to_owned();
+                (root_norm, rel)
+            } else {
+                let candidate_roots = {
+                    let snap = inner.read_snapshot();
+                    let mut roots: Vec<PathBuf> = Vec::new();
+                    if let Some(open) = snap
+                        .open_session
+                        .as_ref()
+                        .filter(|o| o.row.machine_id == machine_id)
+                    {
+                        if let Some(ref wt) = open.active_worktree {
+                            roots.push(wt.clone());
+                        }
+                        for wt in &open.worktrees {
+                            roots.push(wt.path.clone());
+                        }
+                        if let Some(ref cwd) = open.row.cwd {
+                            roots.push(cwd.clone());
+                        }
+                    }
+                    if let Some(ref ofr) = snap.open_files_root {
+                        roots.push(ofr.clone());
+                    }
+                    for (_, place_machine, folder) in &snap.project_places {
+                        if place_machine == &machine_id {
+                            roots.push(PathBuf::from(folder));
+                        }
+                    }
+                    roots
+                };
+                candidate_roots
+                    .iter()
+                    .filter_map(|cand| {
+                        let root_norm = worktree::normalize_path_str(&cand.to_string_lossy());
+                        (path_norm.len() > root_norm.len()
+                            && worktree::path_is_within_norm(&path_norm, &root_norm))
+                        .then(|| {
+                            let rel = path_norm[root_norm.len() + 1..].to_owned();
+                            (root_norm, rel)
+                        })
+                    })
+                    .max_by_key(|(root_norm, _)| root_norm.len())
+                    .ok_or_else(|| anyhow!("cannot resolve remote work root for {rel_trimmed}"))?
+            }
+        } else {
+            if root_trimmed.is_empty() {
+                bail!("remote file root cannot be empty for relative path: {rel_trimmed}");
+            }
+            let clean = rel_trimmed
+                .trim_start_matches("./")
+                .replace('\\', "/")
+                .trim_start_matches('/')
+                .to_owned();
+            if clean.is_empty() {
+                bail!("file path cannot be empty");
+            }
+            (root_trimmed.to_owned(), clean)
+        };
+
+    let client = core.machines.client(machine).await?;
+
+    if let Ok(text) = std::str::from_utf8(&bytes)
+        && let Ok(rel) = RelPath::try_from(remote_rel.clone())
+        && !rel.is_root()
+    {
+        match sessions::edit_files(
+            &client,
+            remote_root.clone(),
+            FileAction::Write {
+                path: rel,
+                text: text.to_owned(),
+            },
+        )
+        .await
+        {
+            Ok(NodeWork::Done(())) => return Ok(remote_rel),
+            Ok(NodeWork::Refused(reason))
+                if reason.contains("no longer a file")
+                    || reason.contains("No such file")
+                    || reason.contains("not found") => {}
+            Ok(NodeWork::Refused(reason)) => {
+                bail!("remote node refused saving {remote_rel}: {reason}");
+            }
+            Err(_) => {}
+        }
+    }
+
+    write_work_file_chunks(&client, &remote_root, &remote_rel, &bytes).await
+}
+
+async fn write_work_file_chunks(
+    client: &beep_mesh::PeerClient,
+    root: &str,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<String> {
+    let total_size = bytes.len() as u64;
+    let chunks: Vec<&[u8]> = if bytes.is_empty() {
+        vec![&[]]
+    } else {
+        bytes.chunks(REMOTE_WRITE_CHUNK_BYTES).collect()
+    };
+
+    let mut offset = 0u64;
+    let mut written_path = rel_path.to_owned();
+    for chunk in chunks {
+        let reply = timeout(
+            ORDER_WAIT,
+            sessions::write_file(
+                client,
+                WorkWrite {
+                    root: root.to_owned(),
+                    path: written_path.clone(),
+                    offset,
+                    size: total_size,
+                    data: chunk.to_vec(),
+                },
+            ),
+        )
+        .await
+        .with_context(|| format!("timed out writing {rel_path} at offset {offset}"))??;
+
+        match reply {
+            NodeWork::Done(path) => {
+                written_path = path;
+            }
+            NodeWork::Refused(reason) => {
+                bail!("remote node refused writing {rel_path}: {reason}");
+            }
+        }
+        offset += chunk.len() as u64;
+    }
+
+    Ok(written_path)
+}
+
 fn placeholder_row(machine_id: &str, session_id: &str) -> SessionRow {
     SessionRow {
         id: session_id.to_owned(),
@@ -4969,5 +5365,73 @@ mod session_control_tests {
             machine_id,
             session_id,
         }));
+    }
+
+    #[tokio::test]
+    async fn local_save_file_bytes_writes_overwrites_and_truncates_utf8_text() {
+        let dir = TempDir::new().expect("temp dir");
+        let work = TempDir::new().expect("work dir");
+        let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+        let sink = Arc::new(EventCollector::default());
+        let ctrl =
+            AppController::start_offline_preview(paths, sink, tokio::runtime::Handle::current())
+                .expect("offline preview starts");
+
+        let root_str = work.path().to_string_lossy().into_owned();
+        let rel = "src/example.rs".to_owned();
+        let expected_path = work.path().join("src/example.rs");
+
+        // Initial UTF-8 write creates parent folder and writes content cleanly.
+        let written = ctrl
+            .save_file_bytes(
+                "local".to_owned(),
+                root_str.clone(),
+                rel.clone(),
+                b"fn main() {\n    println!(\"v1\");\n}\n".to_vec(),
+            )
+            .await
+            .expect("oneshot rx")
+            .expect("initial save");
+        assert_eq!(PathBuf::from(&written), expected_path);
+        assert_eq!(
+            std::fs::read_to_string(&expected_path).expect("read v1"),
+            "fn main() {\n    println!(\"v1\");\n}\n"
+        );
+
+        // Overwrite existing file with shorter UTF-8 content via write_remote_file.
+        ctrl.write_remote_file(
+            "local".to_owned(),
+            root_str.clone(),
+            rel.clone(),
+            "fn main() {}\n".as_bytes().to_vec(),
+        )
+        .await
+        .expect("overwrite save");
+        assert_eq!(
+            std::fs::read_to_string(&expected_path).expect("read v2"),
+            "fn main() {}\n"
+        );
+
+        // Truncate existing file to empty bytes.
+        ctrl.save_file_bytes("local".to_owned(), root_str.clone(), rel, Vec::new())
+            .await
+            .expect("oneshot rx")
+            .expect("empty save");
+        assert_eq!(
+            std::fs::read_to_string(&expected_path).expect("read empty"),
+            ""
+        );
+
+        // Reject path traversal outside root.
+        let traversal = ctrl
+            .save_file_bytes(
+                "local".to_owned(),
+                root_str,
+                "../escape.txt".to_owned(),
+                b"nope".to_vec(),
+            )
+            .await
+            .expect("oneshot rx");
+        assert!(traversal.is_err());
     }
 }

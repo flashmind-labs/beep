@@ -7,14 +7,16 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px, rgb,
+    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px, rgb,
 };
 
+use crate::icons::{self, UiGlyph};
 use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
 /// Fixed height of the Settings top page header (`42px`).
@@ -430,6 +432,17 @@ fn render_category_rail(
             _ => None,
         };
 
+        let glyph = match section {
+            SettingsSection::General => UiGlyph::Settings,
+            SettingsSection::Accounts => UiGlyph::Subagents,
+            SettingsSection::Providers => UiGlyph::Terminals,
+            SettingsSection::Instructions => UiGlyph::File,
+            SettingsSection::Skills => UiGlyph::Artifacts,
+            SettingsSection::Voice => UiGlyph::Mic,
+            SettingsSection::Mesh => UiGlyph::Changes,
+        };
+        let text = if active { palette.fg } else { palette.muted };
+
         let mut row = div()
             .id(item_id)
             .w_full()
@@ -437,7 +450,7 @@ fn render_category_rail(
             .px(px(8.0))
             .rounded(px(RADIUS_SM))
             .bg(if active {
-                palette.bg_selected
+                palette.dark_tint(0.075, palette.bg_selected)
             } else {
                 palette.frame.opacity(0.0)
             })
@@ -445,15 +458,16 @@ fn render_category_rail(
             .hover(move |s| if active { s } else { s.bg(palette.bg_hover) })
             .flex()
             .items_center()
-            .justify_between()
             .gap(px(8.0))
             .on_click(move |_, window, cx| cb(section, window, cx))
+            .child(icons::render_glyph(glyph, 14.0, text))
             .child(
                 div()
+                    .flex_1()
                     .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(13.0))
-                    .text_color(if active { palette.fg } else { palette.muted })
+                    .text_color(text)
                     .child(section.label()),
             );
 
@@ -485,13 +499,20 @@ fn render_category_rail(
         .w(px(SETTINGS_RAIL_WIDTH_PX))
         .flex_shrink_0()
         .h_full()
-        .bg(palette.frame)
+        .bg(palette.frame.opacity(0.6))
         .border_r_1()
         .border_color(palette.border)
         .flex()
         .flex_col()
         .justify_between()
-        .child(nav)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .id("settings-rail")
+                .child(nav),
+        )
         .child(footer)
         .into_any_element()
 }
@@ -502,26 +523,11 @@ fn render_active_section_pane(
     handlers: &SettingsHandlers,
 ) -> AnyElement {
     let section_heading = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(3.0))
-        .child(
-            div()
-                .font_family(sans_font())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(14.0))
-                .text_color(palette.fg)
-                .child(state.active_section.label()),
-        )
-        .child(
-            div()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.0))
-                .text_color(palette.muted)
-                .child(state.active_section.subtitle()),
-        );
+        .font_family(sans_font())
+        .text_size(px(12.0))
+        .line_height(px(17.0))
+        .text_color(palette.muted)
+        .child(state.active_section.subtitle());
 
     let content = match state.active_section {
         SettingsSection::General => render_general_section(state, palette, handlers),
@@ -548,7 +554,7 @@ fn render_active_section_pane(
     div()
         .flex_1()
         .min_h_0()
-        .w_full()
+        .min_w_0()
         .overflow_y_scrollbar()
         .id("settings-view-scroll")
         .child(column)
@@ -565,52 +571,43 @@ fn render_general_section(
         .clone()
         .unwrap_or_else(|| Rc::new(|_, _, _| {}));
 
-    let rows = div()
-        .w_full()
-        .border_t_1()
-        .border_color(palette.border)
-        .flex()
-        .flex_col()
-        .child(render_theme_row(
+    let rows = [
+        render_theme_row(
             state.dark_theme,
             palette,
             Rc::clone(&handlers.on_set_dark_theme),
-        ))
-        .child(render_switch_row(
+        ),
+        render_switch_row(
             "settings-launch-at-login",
             "Launch at login",
             "Keep Beep ready in the menu bar after signing in to this computer.",
             state.launch_at_login,
             palette,
             Rc::clone(&handlers.on_toggle_launch_at_login),
-        ))
-        .child(render_switch_row(
+        ),
+        render_switch_row(
             "settings-agent-notifications",
             "Agent notifications",
             "Desktop alert when a coding agent asks a question or finishes a turn.",
             state.agent_notifications,
             palette,
             Rc::clone(&handlers.on_toggle_notifications),
-        ))
-        .child(render_switch_row(
+        ),
+        render_switch_row(
             "settings-window-restoration",
             "Window restoration",
             "Reopen your last active project, session, and window bounds on launch.",
             state.window_restoration,
             palette,
             restore_cb,
-        ));
+        ),
+    ];
 
-    render_section("Preferences", rows.into_any_element(), palette)
+    render_section("Preferences", setting_rows(rows, palette), palette)
 }
 
 fn render_accounts_section(state: &SettingsState, palette: &BeepPalette) -> AnyElement {
-    let mut rows = div()
-        .w_full()
-        .border_t_1()
-        .border_color(palette.border)
-        .flex()
-        .flex_col();
+    let mut rows = Vec::new();
 
     for account in &state.accounts {
         let dot_color = if account.connected {
@@ -655,7 +652,7 @@ fn render_accounts_section(state: &SettingsState, palette: &BeepPalette) -> AnyE
                     ),
             );
 
-        rows = rows.child(render_row_shell(
+        rows.push(render_row_shell(
             &account.name,
             &account.status_label,
             badge.into_any_element(),
@@ -663,7 +660,7 @@ fn render_accounts_section(state: &SettingsState, palette: &BeepPalette) -> AnyE
         ));
     }
 
-    render_section("Coding harnesses", rows.into_any_element(), palette)
+    render_section("Coding harnesses", setting_rows(rows, palette), palette)
 }
 
 fn render_providers_section(
@@ -682,36 +679,32 @@ fn render_providers_section(
         state.provider_priority.join(" -> ")
     };
 
-    let rows = div()
-        .w_full()
-        .border_t_1()
-        .border_color(palette.border)
-        .flex()
-        .flex_col()
-        .child(render_static_value_row(
+    let rows = [
+        render_static_value_row(
             "API routing",
             "How model requests route across direct provider keys and mesh proxies.",
             &state.api_routing_mode,
             false,
             palette,
-        ))
-        .child(render_switch_row(
+        ),
+        render_switch_row(
             "settings-openrouter-zdr",
             "Zero Data Retention (ZDR)",
             "Restrict OpenRouter fallback routes to endpoints with zero prompt retention.",
             state.openrouter_zdr_only,
             palette,
             zdr_cb,
-        ))
-        .child(render_static_value_row(
+        ),
+        render_static_value_row(
             "Provider priority",
             "Preferred upstream order when multiple providers serve the selected model.",
             &priority_chain,
             true,
             palette,
-        ));
+        ),
+    ];
 
-    render_section("Routing & privacy", rows.into_any_element(), palette)
+    render_section("Routing & privacy", setting_rows(rows, palette), palette)
 }
 
 fn render_instructions_section(
@@ -719,28 +712,18 @@ fn render_instructions_section(
     palette: &BeepPalette,
     handlers: &SettingsHandlers,
 ) -> AnyElement {
-    let path_rows = div()
-        .w_full()
-        .border_t_1()
-        .border_color(palette.border)
-        .flex()
-        .flex_col()
-        .child(render_path_row(
-            "settings-open-instructions",
-            "Instructions file",
-            "Layered between each harness's local AGENTS.md and repository rules.",
-            &state.instructions_path,
-            palette,
-            handlers.on_open_instructions_path.clone(),
-        ));
+    let path_rows = [render_path_row(
+        "settings-open-instructions",
+        "Instructions file",
+        "Layered between each harness's local AGENTS.md and repository rules.",
+        &state.instructions_path,
+        palette,
+        handlers.on_open_instructions_path.clone(),
+    )];
 
     let preview_box = div()
         .w_full()
         .p(px(12.0))
-        .rounded(px(RADIUS_SM))
-        .bg(palette.bg_surface)
-        .border_1()
-        .border_color(palette.border)
         .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.5))
@@ -761,7 +744,7 @@ fn render_instructions_section(
         .gap(px(18.0))
         .child(render_section(
             "Location",
-            path_rows.into_any_element(),
+            setting_rows(path_rows, palette),
             palette,
         ))
         .child(render_section(
@@ -782,27 +765,16 @@ fn render_skills_section(
         .clone()
         .unwrap_or_else(|| Rc::new(|_, _, _| {}));
 
-    let sync_rows = div()
-        .w_full()
-        .border_t_1()
-        .border_color(palette.border)
-        .flex()
-        .flex_col()
-        .child(render_switch_row(
-            "settings-skills-sync",
-            "Sync coding agent skills",
-            "Keep global SKILL.md libraries synchronized across paired machines.",
-            state.skills_sync_enabled,
-            palette,
-            sync_cb,
-        ));
+    let sync_rows = [render_switch_row(
+        "settings-skills-sync",
+        "Sync coding agent skills",
+        "Keep global SKILL.md libraries synchronized across paired machines.",
+        state.skills_sync_enabled,
+        palette,
+        sync_cb,
+    )];
 
-    let mut skill_rows = div()
-        .w_full()
-        .border_t_1()
-        .border_color(palette.border)
-        .flex()
-        .flex_col();
+    let mut skill_rows = Vec::new();
 
     for skill in &state.skills {
         let scope_label = div()
@@ -812,7 +784,7 @@ fn render_skills_section(
             .text_color(palette.dim)
             .child(SharedString::from(skill.scope.clone()));
 
-        skill_rows = skill_rows.child(render_row_shell(
+        skill_rows.push(render_row_shell(
             &skill.name,
             &skill.description,
             scope_label.into_any_element(),
@@ -827,12 +799,12 @@ fn render_skills_section(
         .gap(px(18.0))
         .child(render_section(
             "Synchronization",
-            sync_rows.into_any_element(),
+            setting_rows(sync_rows, palette),
             palette,
         ))
         .child(render_section(
             "Installed skills",
-            skill_rows.into_any_element(),
+            setting_rows(skill_rows, palette),
             palette,
         ))
         .into_any_element()
@@ -872,35 +844,31 @@ fn render_voice_section(
                 .child(SharedString::from(state.voice_model_label.clone())),
         );
 
-    let rows = div()
-        .w_full()
-        .border_t_1()
-        .border_color(palette.border)
-        .flex()
-        .flex_col()
-        .child(render_row_shell(
+    let rows = [
+        render_row_shell(
             "Local Whisper model",
             "On-device dictation engine used for composer voice input.",
             model_status.into_any_element(),
             palette,
-        ))
-        .child(render_switch_row(
+        ),
+        render_switch_row(
             "settings-push-to-talk",
             "Push-to-talk dictation",
             "Hold the dictation shortcut to transcribe speech directly into the composer.",
             state.push_to_talk,
             palette,
             ptt_cb,
-        ))
-        .child(render_static_value_row(
+        ),
+        render_static_value_row(
             "Push-to-talk key",
             "Keyboard shortcut monitored while Beep is focused.",
             &state.push_to_talk_shortcut,
             true,
             palette,
-        ));
+        ),
+    ];
 
-    render_section("Dictation & Whisper", rows.into_any_element(), palette)
+    render_section("Dictation & Whisper", setting_rows(rows, palette), palette)
 }
 
 fn render_mesh_section(
@@ -914,50 +882,63 @@ fn render_mesh_section(
         format!("{} paired machines", state.machines_count)
     };
 
-    let rows = div()
-        .w_full()
-        .border_t_1()
-        .border_color(palette.border)
-        .flex()
-        .flex_col()
-        .child(render_path_row(
+    let rows = [
+        render_path_row(
             "settings-open-data-folder",
             "Data folder",
             "Local mesh keys, replicated state store, and cached logs.",
             &state.data_folder,
             palette,
             handlers.on_open_data_folder.clone(),
-        ))
-        .child(render_static_value_row(
+        ),
+        render_static_value_row(
             "Local node status",
             "Signed iroh mesh membership and embedded desktop agent host.",
             &state.local_node_status,
             false,
             palette,
-        ))
-        .child(render_static_value_row(
+        ),
+        render_static_value_row(
             "Mesh machines",
             "Paired desktops, phones, and Linux/macOS compute nodes.",
             &machines_value,
             true,
             palette,
-        ))
-        .child(render_static_value_row(
+        ),
+        render_static_value_row(
             "GPUI backend",
             "Native GPU renderer and component kit version.",
             &state.gpui_backend,
             true,
             palette,
-        ))
-        .child(render_static_value_row(
+        ),
+        render_static_value_row(
             "Plugin UI policy",
             "Declarative extension rendering policy.",
             &state.plugin_ui_policy,
             false,
             palette,
-        ));
+        ),
+    ];
 
-    render_section("Mesh & runtime", rows.into_any_element(), palette)
+    render_section("Mesh & runtime", setting_rows(rows, palette), palette)
+}
+
+fn setting_rows(rows: impl IntoIterator<Item = AnyElement>, palette: &BeepPalette) -> AnyElement {
+    let mut list = div().w_full().flex().flex_col();
+    for (index, row) in rows.into_iter().enumerate() {
+        if index != 0 {
+            list = list.child(
+                div()
+                    .mx(px(14.0))
+                    .h(px(1.0))
+                    .flex_shrink_0()
+                    .bg(palette.dark_tint(0.05, palette.border)),
+            );
+        }
+        list = list.child(row);
+    }
+    list.into_any_element()
 }
 
 fn render_section(title: &str, list: AnyElement, palette: &BeepPalette) -> AnyElement {
@@ -970,11 +951,24 @@ fn render_section(title: &str, list: AnyElement, palette: &BeepPalette) -> AnyEl
             div()
                 .font_family(mono_font())
                 .font_weight(FontWeight::MEDIUM)
-                .text_size(px(10.5))
-                .text_color(palette.dim)
+                .text_size(px(10.0))
+                .text_color(palette.muted)
                 .child(SharedString::from(title.to_ascii_uppercase())),
         )
-        .child(list)
+        .child(
+            div()
+                .w_full()
+                .rounded(px(9.0))
+                .bg(if palette.dark {
+                    Hsla::from(rgb(0x141519)).opacity(0.86)
+                } else {
+                    palette.bg_surface
+                })
+                .border_1()
+                .border_color(palette.border)
+                .overflow_hidden()
+                .child(list),
+        )
         .into_any_element()
 }
 
@@ -984,94 +978,49 @@ fn render_theme_row(
     on_set_dark: SettingsThemeCallback,
 ) -> AnyElement {
     let palette = *palette;
-    let on_dark = Rc::clone(&on_set_dark);
-    let on_light = on_set_dark;
-
-    let dark_segment = div()
-        .id("settings-theme-dark")
-        .h(px(22.0))
-        .px(px(10.0))
-        .rounded(px(RADIUS_XS))
-        .bg(if dark_theme {
-            palette.bg_selected
-        } else {
-            palette.sheet.opacity(0.0)
-        })
-        .cursor_pointer()
-        .hover(move |s| {
-            if dark_theme {
-                s
-            } else {
-                s.bg(palette.bg_hover)
-            }
-        })
-        .flex()
-        .items_center()
-        .font_family(sans_font())
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(12.0))
-        .text_color(if dark_theme {
-            palette.fg
-        } else {
-            palette.muted
-        })
-        .on_click(move |_, window, cx| {
-            if !dark_theme {
-                on_dark(true, window, cx);
-            }
-        })
-        .child("Dark");
-
-    let light_segment = div()
-        .id("settings-theme-light")
-        .h(px(22.0))
-        .px(px(10.0))
-        .rounded(px(RADIUS_XS))
-        .bg(if !dark_theme {
-            palette.bg_selected
-        } else {
-            palette.sheet.opacity(0.0)
-        })
-        .cursor_pointer()
-        .hover(move |s| {
-            if !dark_theme {
-                s
-            } else {
-                s.bg(palette.bg_hover)
-            }
-        })
-        .flex()
-        .items_center()
-        .font_family(sans_font())
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(12.0))
-        .text_color(if !dark_theme {
-            palette.fg
-        } else {
-            palette.muted
-        })
-        .on_click(move |_, window, cx| {
-            if dark_theme {
-                on_light(false, window, cx);
-            }
-        })
-        .child("Light");
-
-    let control = div()
+    let mut control = div()
         .p(px(2.0))
         .rounded(px(RADIUS_SM))
-        .bg(palette.bg_surface)
+        .bg(palette.dark_tint(0.025, palette.bg_surface))
         .border_1()
         .border_color(palette.border)
         .flex()
         .items_center()
-        .gap(px(2.0))
-        .child(dark_segment)
-        .child(light_segment);
+        .gap(px(2.0));
+
+    for (id, label, dark) in [
+        ("settings-theme-dark", "Dark", true),
+        ("settings-theme-light", "Light", false),
+    ] {
+        let active = dark_theme == dark;
+        let select = Rc::clone(&on_set_dark);
+        let mut segment = div()
+            .id(id)
+            .h(px(22.0))
+            .px(px(10.0))
+            .rounded(px(RADIUS_XS))
+            .flex()
+            .items_center()
+            .font_family(sans_font())
+            .text_size(px(12.0))
+            .child(label);
+        segment = if active {
+            segment
+                .bg(palette.dark_tint(0.085, palette.bg_selected))
+                .text_color(palette.fg)
+        } else {
+            segment
+                .text_color(palette.muted)
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.bg_hover))
+                .on_click(move |_, window, cx| select(dark, window, cx))
+        };
+        control = control.child(segment);
+    }
 
     render_row_shell(
         "Theme",
-        "Pure achromatic dark or light surface ladder.",
+        "Choose a dark or light appearance.",
         control.into_any_element(),
         &palette,
     )
@@ -1085,48 +1034,81 @@ fn render_switch_row(
     palette: &BeepPalette,
     on_toggle: SettingsToggleCallback,
 ) -> AnyElement {
-    let palette = *palette;
-    let track_bg = if enabled {
-        palette.accent
-    } else {
-        palette.border_strong
+    let switch = SettingsSwitch {
+        id,
+        enabled,
+        palette: *palette,
+        on_toggle,
     };
-    let hover_bg = if enabled {
-        palette.accent.opacity(0.88)
-    } else {
-        palette.muted.opacity(0.55)
-    };
-    let thumb = div()
-        .w(px(12.0))
-        .h(px(12.0))
-        .rounded_full()
-        .bg(Hsla::from(rgb(0xFFFFFF)));
+    render_row_shell(label, description, switch.into_any_element(), palette)
+}
 
-    let mut switch = div()
-        .id(id)
-        .w(px(30.0))
-        .h(px(16.0))
-        .px(px(2.0))
-        .rounded(px(8.0))
-        .bg(track_bg)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .flex()
-        .items_center()
-        .on_click(move |_, window, cx| on_toggle(!enabled, window, cx));
+#[derive(IntoElement)]
+struct SettingsSwitch {
+    id: &'static str,
+    enabled: bool,
+    palette: BeepPalette,
+    on_toggle: SettingsToggleCallback,
+}
 
-    switch = if enabled {
-        switch.justify_end()
-    } else {
-        switch.justify_start()
-    };
+impl RenderOnce for SettingsSwitch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            enabled,
+            palette,
+            on_toggle,
+        } = self;
+        let track = if enabled {
+            palette.accent
+        } else {
+            palette.dark_tint(0.12, palette.border_strong)
+        };
+        let hover = if enabled {
+            palette.accent.opacity(0.88)
+        } else {
+            palette.dark_tint(0.17, palette.muted.opacity(0.55))
+        };
 
-    render_row_shell(
-        label,
-        description,
-        switch.child(thumb).into_any_element(),
-        &palette,
-    )
+        // Remember only the thumb's position at the last press. The setting owns the target.
+        let press = window.use_keyed_state(id, cx, |_, _| None::<(Instant, f32)>);
+        let target = if enabled { 14.0 } else { 0.0 };
+        let mut offset = target;
+        if !cx.reduce_motion()
+            && let Some((start, from)) = *press.read(cx)
+        {
+            let progress = start.elapsed().as_secs_f32() / 0.14;
+            if progress < 1.0 && from != target {
+                offset = target + (from - target) * (1.0 - progress).powi(3);
+                window.request_animation_frame();
+            }
+        }
+
+        div()
+            .id(id)
+            .debug_selector(|| id.into())
+            .w(px(32.0))
+            .h(px(18.0))
+            .relative()
+            .rounded_full()
+            .bg(track)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(move |_, window, cx| {
+                press.update(cx, |state, _| *state = Some((Instant::now(), offset)));
+                on_toggle(!enabled, window, cx);
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top(px(2.0))
+                    .left(px(2.0 + offset))
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .rounded_full()
+                    .bg(Hsla::from(rgb(0xFFFFFF))),
+            )
+    }
 }
 
 fn render_path_row(
@@ -1142,7 +1124,14 @@ fn render_path_row(
 
     let mut trailing = div().flex().items_center().gap(px(10.0)).min_w_0().child(
         div()
+            .min_w_0()
             .max_w(px(320.0))
+            .px(px(8.0))
+            .rounded(px(RADIUS_SM))
+            .bg(palette.code_background())
+            .border_1()
+            .border_color(palette.border)
+            .line_height(px(24.0))
             .truncate()
             .font_family(mono_font())
             .font_weight(FontWeight::NORMAL)
@@ -1156,14 +1145,15 @@ fn render_path_row(
         trailing = trailing.child(
             div()
                 .id(button_id)
+                .flex_shrink_0()
                 .h(px(26.0))
                 .px(px(10.0))
                 .rounded(px(RADIUS_SM))
-                .bg(palette.bg_elevated)
+                .bg(palette.dark_tint(0.045, palette.bg_elevated))
                 .border_1()
                 .border_color(palette.border_strong)
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.bg_hover))
+                .hover(move |s| s.bg(palette.dark_tint(0.085, palette.bg_hover)))
                 .flex()
                 .items_center()
                 .font_family(sans_font())
@@ -1204,8 +1194,7 @@ fn render_row_shell(
     div()
         .w_full()
         .py(px(10.0))
-        .border_b_1()
-        .border_color(palette.border)
+        .px(px(14.0))
         .flex()
         .items_center()
         .justify_between()
@@ -1220,8 +1209,8 @@ fn render_row_shell(
                 .child(
                     div()
                         .font_family(sans_font())
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(13.5))
                         .text_color(palette.fg)
                         .child(SharedString::from(label.to_owned())),
                 )
@@ -1230,11 +1219,17 @@ fn render_row_shell(
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(12.0))
+                        .line_height(px(17.0))
                         .text_color(palette.muted)
                         .child(SharedString::from(description.to_owned())),
                 ),
         )
-        .child(div().flex_shrink_0().child(control))
+        .child(
+            div()
+                .min_w_0()
+                .max_w(gpui_kit::relative(0.55))
+                .child(control),
+        )
         .into_any_element()
 }
 
@@ -1245,6 +1240,51 @@ mod tests {
         SettingsState,
     };
     use std::path::PathBuf;
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn switch_keeps_its_size_across_toggles(cx: &mut gpui_kit::TestAppContext) {
+        use super::{BeepPalette, SettingsHandlers, SettingsViewProps, render_settings_view};
+        use gpui_kit::{Context, IntoElement, Modifiers, Render, Window, px, size};
+        use std::rc::Rc;
+
+        struct Preview(SettingsState);
+        impl Render for Preview {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let view = cx.entity().downgrade();
+                render_settings_view(SettingsViewProps {
+                    state: &self.0,
+                    handlers: SettingsHandlers {
+                        on_toggle_launch_at_login: Rc::new(move |enabled, _, cx| {
+                            let _ = view.update(cx, |preview, cx| {
+                                preview.0.launch_at_login = enabled;
+                                cx.notify();
+                            });
+                        }),
+                        ..SettingsHandlers::noop()
+                    },
+                    palette: &BeepPalette::dark(),
+                })
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply_beep_theme(true, cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, _| Preview(SettingsState::default()));
+        for enabled in [true, false] {
+            let switch = cx
+                .debug_bounds("settings-launch-at-login")
+                .expect("login switch");
+            assert_eq!(switch.size, size(px(32.0), px(18.0)));
+            cx.simulate_click(switch.center(), Modifiers::default());
+            assert_eq!(
+                view.update(cx, |preview, _| preview.0.launch_at_login),
+                enabled
+            );
+        }
+    }
 
     #[test]
     fn initializes_phase_one_runtime_defaults() {

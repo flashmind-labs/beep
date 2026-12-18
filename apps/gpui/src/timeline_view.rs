@@ -1,14 +1,4 @@
-//! Native GPUI Horizontal Session & Prompt Timeline (`MainScreen::Timeline`).
-//!
-//! Matches Beep's horizontal Gantt swimlane Timeline:
-//! - `38px` top header bar with title, subtitle, inline `11px` mono usage items, and bare bell
-//! - `34px` toolbar with `TimelineFilter` (`All` / `Active` / `Attention`), `TimelineDensity`
-//!   (`Tight` / `Normal` / `Wide`), `TimelineSplit` (`Split bottom` / `Split right` / `None`),
-//!   and compact `24px` `"Now"` action
-//! - Sticky `236px` left session column (`SESSION` / `STATE`) paired with a horizontally and
-//!   vertically scrollable Gantt time canvas (`10m` / `15m` / `30m` ticks, `"Now"` pill badge +
-//!   vertical playhead hairline, inter-turn connectors, and flat translucent `20px` turn bars)
-//! - `24px` `#0d0e10` bottom mono keyboard hints bar.
+//! Horizontal session timeline with a fixed session column and scrollable turn tracks.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -20,21 +10,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use beep_app::RowStatus;
 use beep_app::state::{
-    ChatEntryKind, ProjectSummary, SessionDetail, SessionRow, UsagePill, UsageSnapshot, UsageTone,
+    ChatEntryKind, ProjectSummary, SessionDetail, SessionRow, UsageSnapshot,
     deterministic_color_index,
 };
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{scroll::ScrollableElement as _, tooltip::Tooltip};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div, point, px, rgb,
+    svg,
 };
 
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font, swatch_color};
+use crate::theme::{BeepPalette, mono_font, sans_font, swatch_color};
+use crate::top_bar_popovers::{TopBarCluster, render_top_bar_right_cluster};
 
-/// Fixed height of the Timeline top page header (`38px`).
-pub const TIMELINE_HEADER_HEIGHT_PX: f32 = 38.0;
+/// Fixed height of the Timeline top page header (`40px`).
+pub const TIMELINE_HEADER_HEIGHT_PX: f32 = 40.0;
 
 /// Fixed height of the Timeline filter/zoom/split toolbar (`34px`).
 pub const TIMELINE_TOOLBAR_HEIGHT_PX: f32 = 34.0;
@@ -45,8 +37,8 @@ pub const TIMELINE_LEFT_COL_WIDTH_PX: f32 = 236.0;
 /// Fixed height of the Gantt header row (`SESSION | STATE` + time axis ticks, `26px`).
 pub const TIMELINE_AXIS_HEADER_HEIGHT_PX: f32 = 26.0;
 
-/// Fixed height of each session swimlane row (`34px`).
-pub const TIMELINE_ROW_HEIGHT_PX: f32 = 34.0;
+/// Fixed height of each session swimlane row (`44px`).
+pub const TIMELINE_ROW_HEIGHT_PX: f32 = 44.0;
 
 /// Fixed height of the bottom keyboard hints bar (`24px`).
 pub const TIMELINE_FOOTER_HEIGHT_PX: f32 = 24.0;
@@ -63,8 +55,8 @@ pub const TURN_DETAIL_MIN_WIDTH_PX: f32 = 136.0;
 /// Default initial and step count of visible session swimlane rows mounted in the Gantt grid (`50`).
 pub const DEFAULT_TIMELINE_VISIBLE_ROWS: usize = 50;
 
-/// Height of each horizontal turn bar inside a `34px` swimlane row (`20px`).
-const TURN_BAR_HEIGHT_PX: f32 = 20.0;
+/// Height of each horizontal turn bar inside a `44px` swimlane row (`26px`).
+const TURN_BAR_HEIGHT_PX: f32 = 26.0;
 
 /// Corner radius of each horizontal turn bar (`3.5px`).
 const TURN_BAR_RADIUS_PX: f32 = 3.5;
@@ -85,9 +77,6 @@ const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const TIMELINE_LIVE_NOW_QUANTUM_MS: i64 = 1_000;
 const TIMELINE_CACHE_CAPACITY: usize = 32;
-
-/// Bright selection ring color (`#e3e4e6`) used on the active turn pill in dark mode.
-const SELECTED_RING_DARK_HEX: u32 = 0xE3E4E6;
 
 struct FastHasher {
     state: u64,
@@ -217,20 +206,6 @@ where
 
         self.entries.insert(key, (value, tick));
     }
-}
-
-#[inline]
-fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
-    let needle = needle_lower.as_bytes();
-    if needle.is_empty() {
-        return true;
-    }
-    let hay = haystack.as_bytes();
-    if needle.len() > hay.len() {
-        return false;
-    }
-    hay.windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 #[inline]
@@ -392,7 +367,7 @@ impl TimelineFilter {
         match self {
             Self::All => "All",
             Self::Active => "Active",
-            Self::Attention => "Attention",
+            Self::Attention => "Needs you",
         }
     }
 
@@ -526,7 +501,7 @@ impl TimelineRowState {
     }
 }
 
-/// Session counts rendered inside the `All`, `Active`, and `Attention` filter pills.
+/// Session counts rendered inside the `All`, `Active`, and `Needs you` filter pills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TimelineFilterCounts {
     pub total: usize,
@@ -684,6 +659,9 @@ pub type TimelineSplitCallback = Rc<dyn Fn(TimelineSplit, &mut Window, &mut App)
 /// Callback invoked when clicking `"Now"`.
 pub type TimelineNowCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Callback invoked for header popover actions (such as Usage or Notifications).
+pub type TimelineActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Callback invoked when clicking a session row or turn pill:
 /// `(machine_id, session_id, optional_turn_key, optional_window_anchor_ms)`.
 pub type TimelineSelectTurnCallback =
@@ -723,6 +701,10 @@ pub struct TimelineViewProps<'a> {
     pub open_session: Option<&'a SessionDetail>,
     pub usage: &'a UsageSnapshot,
     pub attention_count: usize,
+    pub usage_open: bool,
+    pub notifications_open: bool,
+    pub on_open_usage: Option<TimelineActionCallback>,
+    pub on_open_notifications: Option<TimelineActionCallback>,
     pub filter: TimelineFilter,
     pub density: TimelineDensity,
     pub split: TimelineSplit,
@@ -1440,7 +1422,11 @@ fn cached_timeline_model(input: TimelineLayoutInput<'_>) -> Arc<CachedTimelineMo
     let filter_button_labels = [
         SharedString::from(format!("All {}", layout.counts.total)),
         SharedString::from(format!("Active {}", layout.counts.active)),
-        SharedString::from(format!("Attention {}", layout.counts.attention)),
+        SharedString::from(format!(
+            "{} {}",
+            TimelineFilter::Attention.label(),
+            layout.counts.attention
+        )),
     ];
     let tick_labels: Vec<SharedString> = layout
         .ticks
@@ -1619,12 +1605,28 @@ pub fn render_timeline_view(props: TimelineViewProps<'_>) -> AnyElement {
         now_ms,
     });
 
+    let on_toggle_usage = props.on_open_usage.unwrap_or_else(|| Rc::new(|_, _| {}));
+    let on_toggle_notifications = props.on_open_notifications.unwrap_or_else(|| {
+        let on_set_filter = Rc::clone(&props.handlers.on_set_filter);
+        let next_bell_filter = if props.filter == TimelineFilter::Attention {
+            TimelineFilter::All
+        } else {
+            TimelineFilter::Attention
+        };
+        Rc::new(move |window, cx| {
+            on_set_filter(next_bell_filter, window, cx);
+        })
+    });
     let header = render_top_header(
-        props.usage,
-        props.attention_count,
-        props.filter,
+        &TopBarCluster {
+            usage: Some(props.usage),
+            bell_count: props.attention_count,
+            usage_open: props.usage_open,
+            notifications_open: props.notifications_open,
+            on_toggle_usage,
+            on_toggle_notifications,
+        },
         &palette,
-        Rc::clone(&props.handlers.on_set_filter),
     );
 
     let toolbar = render_toolbar(
@@ -1685,107 +1687,34 @@ pub fn render_timeline_view(props: TimelineViewProps<'_>) -> AnyElement {
         .into_any_element()
 }
 
-fn render_top_header(
-    usage: &UsageSnapshot,
-    attention_count: usize,
-    active_filter: TimelineFilter,
-    palette: &BeepPalette,
-    on_set_filter: TimelineFilterCallback,
-) -> AnyElement {
+fn render_top_header(top_bar: &TopBarCluster<'_>, palette: &BeepPalette) -> AnyElement {
     let palette = *palette;
 
     let left = div()
         .flex()
         .items_baseline()
-        .gap(px(8.0))
-        .min_w_0()
+        .gap(px(9.0))
+        .min_w(px(60.0))
         .child(
             div()
+                .flex_shrink_0()
                 .font_family(sans_font())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(14.0))
-                .text_color(palette.fg)
+                .text_color(palette.primary_text())
                 .child("Timeline"),
         )
         .child(
             div()
+                .min_w_0()
                 .truncate()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.0))
+                .font_family(mono_font())
+                .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child("Sessions and prompts across your machines"),
         );
 
-    let mut right = div().flex().items_center().gap(px(10.0)).flex_shrink_0();
-
-    if !usage.pills.is_empty() {
-        let mut strip = div()
-            .id("timeline-usage-pill-strip")
-            .flex()
-            .items_center()
-            .gap(px(10.0));
-
-        for pill in &usage.pills {
-            strip = strip.child(render_usage_pill_item(pill, &palette));
-        }
-        right = right.child(strip);
-    } else if let Some(cost) = usage.today_cost_usd {
-        right = right.child(
-            div()
-                .font_family(mono_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.0))
-                .text_color(palette.muted)
-                .child(SharedString::from(format!("${cost:.2} today"))),
-        );
-    }
-
-    let next_bell_filter = if active_filter == TimelineFilter::Attention {
-        TimelineFilter::All
-    } else {
-        TimelineFilter::Attention
-    };
-    let hover_bg = if palette.dark {
-        Hsla::from(rgb(0xFFFFFF)).opacity(0.035)
-    } else {
-        palette.bg_hover
-    };
-    let mut bell = div()
-        .id("timeline-header-bell")
-        .relative()
-        .w(px(26.0))
-        .h(px(26.0))
-        .rounded(px(RADIUS_XS))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            on_set_filter(next_bell_filter, window, cx);
-        })
-        .child(crate::icons::render_glyph(
-            UiGlyph::Bell,
-            14.0,
-            palette.muted,
-        ));
-
-    if attention_count > 0 {
-        bell = bell.child(
-            div()
-                .absolute()
-                .top(px(4.0))
-                .right(px(4.0))
-                .w(px(6.0))
-                .h(px(6.0))
-                .rounded_full()
-                .bg(palette.needs_you),
-        );
-    }
-
-    right = right.child(bell);
+    let right = render_top_bar_right_cluster(top_bar, &palette);
 
     div()
         .id("timeline-top-header")
@@ -1795,7 +1724,7 @@ fn render_top_header(
         .px(px(16.0))
         .bg(palette.sheet)
         .border_b_1()
-        .border_color(palette.border.opacity(0.6))
+        .border_color(palette.border)
         .window_control_area(WindowControlArea::Drag)
         .flex()
         .items_center()
@@ -1820,18 +1749,14 @@ fn render_toolbar(
 ) -> AnyElement {
     let palette = *palette;
 
-    let mut filter_group = div()
-        .h(px(24.0))
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .flex_shrink_0();
+    let mut filter_group = render_segment_container(&palette);
     for (idx, mode) in TimelineFilter::ALL.into_iter().enumerate() {
         let cb = Rc::clone(&on_set_filter);
         let id = ElementId::Name(SharedString::from(mode.element_id()));
         filter_group = filter_group.child(render_segment_button(
             id,
             filter_labels[idx].clone(),
+            None,
             active_filter == mode,
             &palette,
             Rc::new(move |window, cx| cb(mode, window, cx)),
@@ -1845,6 +1770,11 @@ fn render_toolbar(
         density_group = density_group.child(render_segment_button(
             id,
             SharedString::from(mode.label()),
+            Some(match mode {
+                TimelineDensity::Tight => "M2 3h12M2 6.5h12M2 10h12M2 13.5h12",
+                TimelineDensity::Normal => "M2 3h12M2 8h12M2 13h12",
+                TimelineDensity::Wide => "M2 4h12M2 12h12",
+            }),
             active_density == mode,
             &palette,
             Rc::new(move |window, cx| cb(mode, window, cx)),
@@ -1858,43 +1788,27 @@ fn render_toolbar(
         split_group = split_group.child(render_segment_button(
             id,
             SharedString::from(mode.label()),
+            Some(match mode {
+                TimelineSplit::SplitBottom => "M2 2h12v12H2zM2 9h12",
+                TimelineSplit::SplitRight => "M2 2h12v12H2zM9 2v12",
+                TimelineSplit::None => "M2 2h12v12H2z",
+            }),
             active_split == mode,
             &palette,
             Rc::new(move |window, cx| cb(mode, window, cx)),
         ));
     }
 
-    let now_bg = if palette.dark {
-        Hsla::from(rgb(0x181A1F))
-    } else {
-        palette.elevated
-    };
-    let now_border = if palette.dark {
-        Hsla::from(rgb(0x2A2D36))
-    } else {
-        palette.border
-    };
-    let now_hover_bg = if palette.dark {
-        Hsla::from(rgb(0x1F2127))
-    } else {
-        palette.hover
-    };
-    let now_hover_border = if palette.dark {
-        Hsla::from(rgb(0x333640))
-    } else {
-        palette.border_strong
-    };
-
     let now_btn = div()
         .id("timeline-now-btn")
         .h(px(24.0))
         .px(px(9.0))
         .rounded(px(4.0))
-        .bg(now_bg)
+        .bg(palette.dark_tint(0.04, palette.elevated))
         .border_1()
-        .border_color(now_border)
+        .border_color(palette.border)
         .cursor_pointer()
-        .hover(move |s| s.bg(now_hover_bg).border_color(now_hover_border))
+        .hover(move |s| s.bg(palette.dark_tint(0.075, palette.hover)))
         .flex()
         .items_center()
         .justify_center()
@@ -1916,13 +1830,14 @@ fn render_toolbar(
 
     div()
         .id("timeline-toolbar")
+        .overflow_x_scroll()
         .h(px(TIMELINE_TOOLBAR_HEIGHT_PX))
         .flex_shrink_0()
         .w_full()
         .px(px(12.0))
         .bg(palette.sheet)
         .border_b_1()
-        .border_color(palette.border.opacity(0.55))
+        .border_color(palette.border)
         .flex()
         .items_center()
         .justify_between()
@@ -1933,16 +1848,10 @@ fn render_toolbar(
 }
 
 fn render_segment_container(palette: &BeepPalette) -> gpui_kit::Div {
-    let track_bg = if palette.dark {
-        Hsla::from(rgb(0xFFFFFF)).opacity(0.024)
-    } else {
-        palette.bg_elevated
-    };
-
     div()
         .h(px(24.0))
         .rounded(px(4.0))
-        .bg(track_bg)
+        .bg(palette.dark_tint(0.04, palette.bg_elevated))
         .flex()
         .items_center()
         .gap(px(1.0))
@@ -1954,24 +1863,17 @@ type SegmentClick = Rc<dyn Fn(&mut Window, &mut App)>;
 fn render_segment_button(
     id: ElementId,
     label: SharedString,
+    icon_path: Option<&'static str>,
     active: bool,
     palette: &BeepPalette,
     on_click: SegmentClick,
 ) -> AnyElement {
     let palette = *palette;
-    let active_bg = if palette.dark {
-        Hsla::from(rgb(0x1F2127))
-    } else {
-        palette.active_pill
-    };
-    let active_border = if palette.dark {
-        Hsla::from(rgb(0x333640))
-    } else {
-        palette.border_strong
-    };
+    let active_bg = palette.dark_tint(0.085, palette.active_pill);
+    let active_border = palette.dark_tint(0.09, palette.border_strong);
     let transparent = palette.sheet.opacity(0.0);
 
-    div()
+    let segment = div()
         .id(id)
         .h(px(24.0))
         .px(px(8.0))
@@ -1994,9 +1896,28 @@ fn render_segment_button(
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
         .text_color(if active { palette.fg } else { palette.muted })
-        .on_click(move |_, window, cx| on_click(window, cx))
-        .child(label)
-        .into_any_element()
+        .on_click(move |_, window, cx| on_click(window, cx));
+
+    if let Some(path) = icon_path {
+        let icon = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><path d="{path}" fill="none" stroke="black" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></svg>"#
+        );
+        segment
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .child(
+                svg()
+                    .data(icon.as_bytes())
+                    .size(px(14.0))
+                    .text_color(if active {
+                        palette.primary_text()
+                    } else {
+                        palette.muted
+                    }),
+            )
+            .into_any_element()
+    } else {
+        segment.child(label).into_any_element()
+    }
 }
 
 #[derive(IntoElement)]
@@ -2057,11 +1978,12 @@ fn render_gantt_grid(
     let corner_header = div()
         .h(px(TIMELINE_AXIS_HEADER_HEIGHT_PX))
         .w(px(TIMELINE_LEFT_COL_WIDTH_PX))
+        .border_r_1()
         .flex_shrink_0()
         .px(px(10.0))
         .bg(palette.sheet)
         .border_b_1()
-        .border_color(palette.border.opacity(0.55))
+        .border_color(palette.border)
         .flex()
         .items_center()
         .justify_between()
@@ -2077,10 +1999,9 @@ fn render_gantt_grid(
         .flex_shrink_0()
         .bg(palette.sheet)
         .border_r_1()
-        .border_color(palette.border.opacity(0.65))
+        .border_color(palette.border)
         .flex()
-        .flex_col()
-        .child(corner_header);
+        .flex_col();
 
     for idx in 0..shown_rows {
         left_col = left_col.child(render_left_session_cell(
@@ -2093,27 +2014,44 @@ fn render_gantt_grid(
         ));
     }
 
-    let axis_header = render_time_axis_header(layout, &cached.tick_labels, &palette);
+    // Give the ruler its own viewport so it stays visible during vertical
+    // scrolling. Both horizontal viewports clamp the same offset to the canvas.
+    let ruler_scroll = ScrollHandle::new();
+    ruler_scroll.set_offset(h_scroll.offset());
+    let header = div()
+        .flex()
+        .w_full()
+        .flex_shrink_0()
+        .child(corner_header)
+        .child(
+            div()
+                .id("timeline-ruler-viewport")
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .track_scroll(&ruler_scroll)
+                .child(render_time_axis_header(
+                    layout,
+                    &cached.tick_labels,
+                    &palette,
+                )),
+        );
 
     let mut canvas = div()
         .w(px(layout.canvas_width_px))
         .min_w_full()
+        .min_h_full()
         .bg(palette.sheet)
         .relative()
         .flex()
-        .flex_col()
-        .child(axis_header);
+        .flex_col();
 
-    let gridline_color = if palette.dark {
-        Hsla::from(rgb(0xFFFFFF)).opacity(0.03)
-    } else {
-        Hsla::from(rgb(0x000000)).opacity(0.035)
-    };
+    let gridline_color = palette.border.opacity(0.55);
     for tick in &layout.ticks {
         canvas = canvas.child(
             div()
                 .absolute()
-                .top(px(TIMELINE_AXIS_HEADER_HEIGHT_PX))
+                .top_0()
                 .bottom_0()
                 .left(px(tick.x_px))
                 .w(px(1.0))
@@ -2133,15 +2071,11 @@ fn render_gantt_grid(
     }
 
     if let Some(now_x) = layout.now_x_px {
-        let playhead_color = if palette.dark {
-            Hsla::from(rgb(0xFFFFFF)).opacity(0.22)
-        } else {
-            palette.fg.opacity(0.22)
-        };
+        let playhead_color = palette.primary_text().opacity(0.36);
         canvas = canvas.child(
             div()
                 .absolute()
-                .top(px(TIMELINE_AXIS_HEADER_HEIGHT_PX))
+                .top_0()
                 .bottom_0()
                 .left(px(now_x))
                 .w(px(1.0))
@@ -2190,7 +2124,7 @@ fn render_gantt_grid(
                 .bg(palette.sheet)
                 .border_t_1()
                 .border_b_1()
-                .border_color(palette.border.opacity(0.55))
+                .border_color(palette.border)
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.hover.opacity(0.65)).text_color(palette.fg))
                 .flex()
@@ -2209,7 +2143,7 @@ fn render_gantt_grid(
         );
     }
 
-    div()
+    let body = div()
         .id("timeline-gantt-v-scroll")
         .flex_1()
         .min_h_0()
@@ -2217,7 +2151,15 @@ fn render_gantt_grid(
         .overflow_y_scroll()
         .track_scroll(v_scroll)
         .vertical_scrollbar(v_scroll)
-        .child(v_content)
+        .child(v_content);
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(body)
         .into_any_element()
 }
 
@@ -2227,18 +2169,16 @@ fn render_time_axis_header(
     palette: &BeepPalette,
 ) -> AnyElement {
     let palette = *palette;
-    let notch_color = if palette.dark {
-        Hsla::from(rgb(0xFFFFFF)).opacity(0.08)
-    } else {
-        palette.border
-    };
+    let notch_color = palette.dark_tint(0.08, palette.border);
 
     let mut ruler = div()
         .h(px(TIMELINE_AXIS_HEADER_HEIGHT_PX))
-        .w_full()
+        .flex_shrink_0()
+        .w(px(layout.canvas_width_px))
+        .min_w_full()
         .bg(palette.sheet)
         .border_b_1()
-        .border_color(palette.border.opacity(0.55))
+        .border_color(palette.border)
         .relative();
 
     for (idx, tick) in layout.ticks.iter().enumerate() {
@@ -2274,16 +2214,8 @@ fn render_time_axis_header(
     }
 
     if let Some(now_x) = layout.now_x_px {
-        let pill_bg = if palette.dark {
-            Hsla::from(rgb(SELECTED_RING_DARK_HEX))
-        } else {
-            palette.fg
-        };
-        let pill_fg = if palette.dark {
-            Hsla::from(rgb(0x0F1011))
-        } else {
-            palette.sheet
-        };
+        let pill_bg = palette.primary_text();
+        let pill_fg = palette.sheet;
         let pill_left = (now_x - 13.5).clamp(4.0, layout.canvas_width_px - 32.0);
 
         ruler = ruler.child(
@@ -2342,7 +2274,7 @@ fn render_left_session_cell(
         .flex()
         .flex_col()
         .justify_center()
-        .gap(px(0.5))
+        .gap(px(2.0))
         .child(
             div()
                 .truncate()
@@ -2370,26 +2302,23 @@ fn render_left_session_cell(
 
     let badge = render_row_state_pill(row.state, &palette);
 
-    let selected_bg = if palette.dark {
-        Hsla::from(rgb(0x16181C))
-    } else {
-        palette.active_pill.opacity(0.55)
-    };
-
-    div()
+    let selected_bg = palette.dark_tint(0.055, palette.active_pill);
+    let mut cell = div()
         .id(row_meta.left_cell_id.clone())
-        .w(px(TIMELINE_LEFT_COL_WIDTH_PX))
+        .relative()
+        .w_full()
+        .flex_shrink_0()
         .h(px(TIMELINE_ROW_HEIGHT_PX))
-        .pr(px(9.0))
+        .px(px(10.0))
         .bg(if is_selected {
             selected_bg
         } else {
             palette.sheet
         })
         .border_b_1()
-        .border_color(palette.border.opacity(0.45))
+        .border_color(palette.border.opacity(0.55))
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.hover.opacity(0.65)))
+        .hover(move |s| if is_selected { s } else { s.bg(palette.hover) })
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -2410,54 +2339,48 @@ fn render_left_session_cell(
                 cx,
             );
         })
-        .child(div().w(px(2.0)).h_full().flex_shrink_0().bg(stripe_color))
+        .child(
+            div()
+                .w(px(3.0))
+                .h(px(22.0))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(stripe_color),
+        )
         .child(info)
-        .child(badge)
-        .into_any_element()
+        .child(badge);
+
+    if is_selected {
+        cell = cell.child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(2.0))
+                .bg(palette.accent),
+        );
+    }
+
+    cell.into_any_element()
 }
 
 fn render_row_state_pill(state: TimelineRowState, palette: &BeepPalette) -> AnyElement {
-    if state == TimelineRowState::Idle {
-        return div()
-            .flex_shrink_0()
-            .py(px(1.0))
-            .font_family(mono_font())
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(10.0))
-            .line_height(px(13.0))
-            .text_color(palette.dim)
-            .child(state.label())
-            .into_any_element();
-    }
-
-    let (badge_bg, badge_fg) = match state {
-        TimelineRowState::Working => {
-            if palette.dark {
-                (Hsla::from(rgb(0x11221A)), Hsla::from(rgb(0x4CB782)))
-            } else {
-                (palette.ok.opacity(0.12), palette.ok)
-            }
-        }
-        TimelineRowState::Failed => {
-            if palette.dark {
-                (Hsla::from(rgb(0x241215)), Hsla::from(rgb(0xEB5757)))
-            } else {
-                (palette.err.opacity(0.12), palette.err)
-            }
-        }
-        TimelineRowState::NeedsYou => {
-            if palette.dark {
-                (Hsla::from(rgb(0x241D10)), Hsla::from(rgb(0xF2C94C)))
-            } else {
-                (palette.needs_you.opacity(0.14), palette.needs_you)
-            }
-        }
-        TimelineRowState::Idle => (palette.sheet.opacity(0.0), palette.dim),
+    let badge_fg = match state {
+        TimelineRowState::Working => palette.ok,
+        TimelineRowState::Failed => palette.err,
+        TimelineRowState::NeedsYou => palette.needs_you,
+        TimelineRowState::Idle => palette.dim,
     };
+    let badge_bg = badge_fg.opacity(if state == TimelineRowState::Idle {
+        0.06
+    } else {
+        0.12
+    });
 
     div()
         .flex_shrink_0()
-        .px(px(6.0))
+        .px(px(5.0))
         .py(px(1.0))
         .rounded(px(3.0))
         .bg(badge_bg)
@@ -2493,8 +2416,9 @@ fn render_swimlane_track(
         .id(row_meta.track_id.clone())
         .w_full()
         .h(px(TIMELINE_ROW_HEIGHT_PX))
+        .flex_shrink_0()
         .border_b_1()
-        .border_color(palette.border.opacity(0.45))
+        .border_color(palette.border.opacity(0.55))
         .relative()
         .cursor_pointer()
         .on_click(move |_, window, cx| {
@@ -2516,15 +2440,10 @@ fn render_swimlane_track(
         });
 
     if is_selected {
-        let selected_track_bg = if palette.dark {
-            Hsla::from(rgb(0xFFFFFF)).opacity(0.018)
-        } else {
-            palette.fg.opacity(0.025)
-        };
-        track = track.bg(selected_track_bg);
+        track = track.bg(palette.dark_tint(0.03, palette.fg.opacity(0.025)));
     }
 
-    let connector_y = (TIMELINE_ROW_HEIGHT_PX - 1.0) * 0.5;
+    let connector_y = TIMELINE_ROW_HEIGHT_PX * 0.5;
     for pair in row.bars.windows(2) {
         let seg_left = pair[0].left_px + pair[0].width_px;
         let seg_width = pair[1].left_px - seg_left;
@@ -2577,14 +2496,6 @@ fn render_turn_pill(
         swatch
     };
 
-    let fill_alpha = if bar.selected {
-        0.14
-    } else if faint {
-        0.08
-    } else {
-        0.11
-    };
-
     let machine_id = row.machine_id.clone();
     let session_id = row.session_id.clone();
     let turn_key = bar.turn.key.clone();
@@ -2610,10 +2521,15 @@ fn render_turn_pill(
         .left(px(bar.left_px))
         .w(px(bar.width_px))
         .h(px(TURN_BAR_HEIGHT_PX))
-        .px(px(6.5))
+        .px(px(7.0))
         .rounded(px(TURN_BAR_RADIUS_PX))
-        .bg(bar_color.opacity(fill_alpha))
-        .hover(move |s| s.bg(bar_color.opacity((fill_alpha + 0.05).min(0.20))))
+        .bg(bar_color.opacity(0.12))
+        .border_1()
+        .border_color(bar_color.opacity(0.42))
+        .hover(move |s| {
+            s.bg(bar_color.opacity(0.18))
+                .border_color(bar_color.opacity(0.68))
+        })
         .cursor_pointer()
         .overflow_hidden()
         .flex()
@@ -2634,19 +2550,6 @@ fn render_turn_pill(
             );
         });
 
-    if bar.selected {
-        let ring_color = if palette.dark {
-            Hsla::from(rgb(SELECTED_RING_DARK_HEX))
-        } else {
-            palette.fg
-        };
-        bar_el = bar_el.border(px(1.5)).border_color(ring_color);
-    } else {
-        bar_el = bar_el
-            .border_1()
-            .border_color(bar_color.opacity(if faint { 0.28 } else { 0.42 }));
-    }
-
     if bar.width_px >= TURN_TICK_MIN_WIDTH_PX {
         for &pct in &bar.turn.tool_tick_pcts {
             let tick_x =
@@ -2657,17 +2560,13 @@ fn render_turn_pill(
                     .top_0()
                     .left(px(tick_x))
                     .w(px(1.0))
-                    .h(px(3.0))
-                    .bg(bar_color.opacity(0.32)),
+                    .h(px(5.0))
+                    .bg(bar_color.opacity(0.55)),
             );
         }
     }
 
-    let prompt_fg = if palette.dark {
-        Hsla::from(rgb(0xD8DADE))
-    } else {
-        palette.fg
-    };
+    let prompt_fg = palette.prose();
 
     if bar.clamped_before_window {
         bar_el = bar_el.child(icons::render_glyph(
@@ -2694,7 +2593,10 @@ fn render_turn_pill(
             .child(bar_meta.snippet.clone()),
     );
 
-    if bar.width_px >= TURN_DETAIL_MIN_WIDTH_PX && !bar_meta.meta_label.is_empty() {
+    if bar.width_px
+        >= TURN_DETAIL_MIN_WIDTH_PX.max(70.0 + bar_meta.meta_label.chars().count() as f32 * 6.0)
+        && !bar_meta.meta_label.is_empty()
+    {
         bar_el = bar_el.child(
             div()
                 .flex_shrink_0()
@@ -2705,6 +2607,20 @@ fn render_turn_pill(
                 .text_color(palette.dim)
                 .child(bar_meta.meta_label.clone()),
         );
+    }
+
+    if bar.selected {
+        return div()
+            .absolute()
+            .top(px(bar_top - 2.0))
+            .left(px(bar.left_px - 2.0))
+            .w(px(bar.width_px + 4.0))
+            .h(px(TURN_BAR_HEIGHT_PX + 4.0))
+            .rounded(px(TURN_BAR_RADIUS_PX + 2.0))
+            .border_1()
+            .border_color(palette.primary_text())
+            .child(bar_el.top(px(1.0)).left(px(1.0)))
+            .into_any_element();
     }
 
     bar_el.into_any_element()
@@ -2756,16 +2672,6 @@ fn render_empty_state(
         );
 
     if has_unfiltered_sessions {
-        let btn_bg = if palette.dark {
-            Hsla::from(rgb(0x1F2127))
-        } else {
-            palette.elevated
-        };
-        let btn_border = if palette.dark {
-            Hsla::from(rgb(0x333640))
-        } else {
-            palette.border
-        };
         box_el = box_el.child(
             div()
                 .id("timeline-empty-reset-all")
@@ -2773,9 +2679,9 @@ fn render_empty_state(
                 .h(px(24.0))
                 .px(px(9.0))
                 .rounded(px(4.0))
-                .bg(btn_bg)
+                .bg(palette.dark_tint(0.04, palette.elevated))
                 .border_1()
-                .border_color(btn_border)
+                .border_color(palette.border)
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
                 .flex()
@@ -2808,134 +2714,40 @@ fn render_keyboard_hints_footer(palette: &BeepPalette) -> AnyElement {
         .px(px(12.0))
         .bg(footer_bg)
         .border_t_1()
-        .border_color(palette.border.opacity(0.55))
+        .border_color(palette.border)
         .flex()
         .items_center()
         .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(10.5))
         .text_color(palette.dim)
-        .child("↑↓ sessions   ←→ turns   ↵ open")
-        .into_any_element()
-}
-
-fn render_usage_pill_item(pill: &UsagePill, palette: &BeepPalette) -> AnyElement {
-    let value_color = match pill.tone {
-        UsageTone::Normal => palette.fg.opacity(0.88),
-        UsageTone::Warn => palette.needs_you,
-        UsageTone::Err => palette.err,
-        UsageTone::Ok => palette.ok,
-    };
-
-    let mut row = div().flex().items_center().gap(px(4.0));
-
-    if pill.id != "today-spend" && !pill.label.eq_ignore_ascii_case("today") {
-        let (mark_el, account_tag) = usage_provider_mark(&pill.id, &pill.label, palette);
-        row = row.child(mark_el);
-        if let Some(tag) = account_tag {
-            row = row.child(
+        .gap(px(14.0))
+        .children(
+            [
+                ("Up/Down", "sessions"),
+                ("Left/Right", "turns"),
+                ("Enter", "open"),
+            ]
+            .map(|(key, action)| {
                 div()
-                    .font_family(mono_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child(SharedString::from(tag)),
-            );
-        }
-    }
-
-    row.child(
-        div()
-            .font_family(mono_font())
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(11.0))
-            .text_color(value_color)
-            .child(SharedString::from(pill.value.clone())),
-    )
-    .into_any_element()
-}
-
-fn usage_provider_mark(
-    id: &str,
-    label: &str,
-    palette: &BeepPalette,
-) -> (AnyElement, Option<String>) {
-    let matches_any = |needle: &str| {
-        contains_ascii_case_insensitive(id, needle)
-            || contains_ascii_case_insensitive(label, needle)
-    };
-    let account = label
-        .split_once('(')
-        .and_then(|(_, rest)| rest.strip_suffix(')'))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
-    if matches_any("claude") || matches_any("anthropic") {
-        (
-            icons::render_harness_icon_sized("claude", 12.0, palette),
-            account,
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .px(px(4.0))
+                            .rounded(px(3.0))
+                            .border_1()
+                            .border_color(palette.border)
+                            .bg(palette.dark_tint(0.04, palette.bg_elevated))
+                            .text_color(palette.muted)
+                            .line_height(px(14.0))
+                            .child(key),
+                    )
+                    .child(action)
+            }),
         )
-    } else if matches_any("agy") || matches_any("antigravity") || matches_any("gemini") {
-        (
-            icons::render_harness_icon_sized("agy", 12.0, palette),
-            account,
-        )
-    } else if matches_any("codex") || matches_any("openai") {
-        (
-            icons::render_harness_icon_sized("codex", 12.0, palette),
-            account,
-        )
-    } else if matches_any("hermes") {
-        (
-            icons::render_harness_icon_sized("hermes", 12.0, palette),
-            account,
-        )
-    } else if matches_any("opencode") || matches_any("open-code") {
-        (
-            icons::render_harness_icon_sized("opencode", 12.0, palette),
-            account,
-        )
-    } else if matches_any("openrouter") {
-        (
-            icons::render_glyph(UiGlyph::Subagents, 12.0, Hsla::from(rgb(0xBB6BD9))),
-            account,
-        )
-    } else if matches_any("eleven") || matches_any("voice") {
-        (
-            icons::render_glyph(UiGlyph::Mic, 12.0, Hsla::from(rgb(0xF2994A))),
-            account,
-        )
-    } else if matches_any("flsh") || matches_any("flashmind") {
-        (
-            icons::render_harness_icon_sized("flsh", 12.0, palette),
-            account,
-        )
-    } else if id.eq_ignore_ascii_case("pi") {
-        (
-            icons::render_harness_icon_sized("pi", 12.0, palette),
-            account,
-        )
-    } else {
-        let trimmed = label.trim();
-        let generic_kind = trimmed.eq_ignore_ascii_case("agent")
-            || trimmed.eq_ignore_ascii_case("plan")
-            || trimmed.eq_ignore_ascii_case("credits")
-            || trimmed.eq_ignore_ascii_case("balance")
-            || trimmed.eq_ignore_ascii_case("spend")
-            || trimmed.eq_ignore_ascii_case("today");
-        let custom = (!trimmed.is_empty() && !generic_kind).then(|| trimmed.to_owned());
-        (
-            div()
-                .w(px(5.0))
-                .h(px(5.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(palette.muted)
-                .into_any_element(),
-            custom,
-        )
-    }
+        .into_any_element()
 }
 
 fn resolve_session_project_color(row: &SessionRow, projects: &[ProjectSummary]) -> u8 {
@@ -3102,12 +2914,11 @@ fn scroll_row_into_view(v_scroll: &ScrollHandle, row_idx: usize) {
         return;
     }
     let cur_top = (-f32::from(v_scroll.offset().y)).max(0.0);
-    let row_top = TIMELINE_AXIS_HEADER_HEIGHT_PX + (row_idx as f32) * TIMELINE_ROW_HEIGHT_PX;
+    let row_top = row_idx as f32 * TIMELINE_ROW_HEIGHT_PX;
     let row_bottom = row_top + TIMELINE_ROW_HEIGHT_PX;
 
-    if row_top < cur_top + TIMELINE_AXIS_HEADER_HEIGHT_PX {
-        let next_top = (row_top - TIMELINE_AXIS_HEADER_HEIGHT_PX).max(0.0);
-        v_scroll.set_offset(point(px(0.0), px(-next_top)));
+    if row_top < cur_top {
+        v_scroll.set_offset(point(px(0.0), px(-row_top)));
     } else if row_bottom > cur_top + viewport_h {
         let next_top = (row_bottom - viewport_h).max(0.0);
         v_scroll.set_offset(point(px(0.0), px(-next_top)));

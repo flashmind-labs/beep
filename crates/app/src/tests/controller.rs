@@ -72,8 +72,39 @@ async fn offline_preview_seeds_snapshot_and_delivers_sink_events() {
     assert!(ctrl.open_session().is_some());
     assert!(ctrl.open_diff().is_some());
     assert!(!ctrl.models().is_empty());
-    assert_eq!(ctrl.usage().pills.len(), 6);
-    assert_eq!(ctrl.usage().today_cost_usd, Some(54.49));
+    let usage = ctrl.usage();
+    assert_eq!(
+        usage
+            .pills
+            .iter()
+            .map(|pill| (pill.id.as_str(), pill.label.as_str(), pill.value.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("plan:claude", "Claude", "47%"),
+            ("plan:claude:scope:fable", "Fable", "2%"),
+            ("plan:codex", "Codex", "78%"),
+            ("plan:agy", "Antigravity", "81%"),
+            ("credit:openrouter", "OpenRouter", "$1256 left"),
+            ("credit:elevenlabs", "ElevenLabs", "33.8K left"),
+        ]
+    );
+    assert_eq!(usage.today_cost_usd, Some(0.0));
+    assert_eq!(usage.credits.len(), 2);
+    assert_eq!(usage.plans[0].windows[2].scope.as_deref(), Some("Fable"));
+    assert!(
+        usage.plans[0].windows[2]
+            .resets_at
+            .is_some_and(|at| at > usage.plans[0].as_of)
+    );
+    for period in [&usage.today, &usage.week, &usage.month] {
+        assert!(!period.harnesses.is_empty());
+        assert_eq!(
+            period.tokens,
+            period.harnesses.iter().map(|bill| bill.tokens).sum::<u64>()
+        );
+    }
+    assert!(usage.today.harnesses.iter().all(|bill| bill.subscription));
+    assert!(usage.month.cost_usd > usage.week.cost_usd && usage.week.cost_usd > 0.0);
     assert!(ctrl.forge_notices().len() >= 6);
     assert!(ctrl.forge_notices().iter().any(|n| n.needs_you));
     assert!(!ctrl.terminals().is_empty());
@@ -93,6 +124,9 @@ async fn offline_preview_seeds_snapshot_and_delivers_sink_events() {
     assert!(events.contains(&AppEvent::ProjectsChanged));
     assert!(events.contains(&AppEvent::SessionsChanged));
     assert!(events.contains(&AppEvent::UsageChanged));
+    ctrl.refresh_usage();
+    assert_eq!(&sink.snapshot()[events.len()..], &[AppEvent::UsageChanged]);
+    assert_eq!(ctrl.usage(), usage);
     assert!(events.contains(&AppEvent::NoticesChanged));
     assert!(events.contains(&AppEvent::TerminalsChanged));
     assert!(

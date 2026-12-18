@@ -17,7 +17,6 @@ use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock, RwLock};
 
-use beep_app::state::{UsagePill, UsageSnapshot, UsageTone};
 use beep_app::{
     ForgeNotice, ForgeNoticeKind, MachineSummary, ProjectSummary, RowStatus, SessionRow,
 };
@@ -36,6 +35,7 @@ use gpui_kit::{
 use crate::icons::{self, UiGlyph};
 use crate::painted_art;
 use crate::theme::{BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::top_bar_popovers::{TopBarCluster, render_top_bar_right_cluster};
 
 /// Fixed height of the Projects index header (`40px`).
 pub const PROJECTS_HEADER_HEIGHT_PX: f32 = 40.0;
@@ -822,8 +822,7 @@ pub struct ProjectFloatingComposerProps<'a> {
 pub struct SingleProjectHeaderProps<'a> {
     pub project: &'a ProjectSummary,
     pub active_tab: ProjectTab,
-    pub usage: Option<&'a UsageSnapshot>,
-    pub attention_count: usize,
+    pub top_bar: TopBarCluster<'a>,
     pub palette: &'a BeepPalette,
     pub on_back_to_projects: Option<ProjectsActionCallback>,
     pub on_select_tab: Option<SelectProjectTabCallback>,
@@ -842,8 +841,7 @@ pub struct ProjectsViewProps<'a> {
     pub active_tab: ProjectTab,
     pub sessions_limit: usize,
     pub show_subagents: bool,
-    pub usage: Option<&'a UsageSnapshot>,
-    pub attention_count: usize,
+    pub top_bar: TopBarCluster<'a>,
     pub composer: Option<ProjectFloatingComposerProps<'a>>,
     pub palette: &'a BeepPalette,
     pub on_select_project: SelectProjectCallback,
@@ -2418,129 +2416,7 @@ fn cached_project_workspace_model(
     computed
 }
 
-fn render_project_usage_pill_item(pill: &UsagePill, palette: &BeepPalette) -> AnyElement {
-    let value_color = match pill.tone {
-        UsageTone::Normal => palette.muted,
-        UsageTone::Warn => palette.needs_you,
-        UsageTone::Err => palette.err,
-        UsageTone::Ok => palette.ok,
-    };
-
-    let mut row = div().flex().items_center().gap(px(4.0));
-
-    if pill.id != "today-spend" && !pill.label.eq_ignore_ascii_case("today") {
-        let (mark_el, account_tag) = project_usage_provider_mark(&pill.id, &pill.label, palette);
-        row = row.child(mark_el);
-        if let Some(tag) = account_tag {
-            row = row.child(
-                div()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
-                    .child(SharedString::from(tag)),
-            );
-        }
-    }
-
-    row.child(
-        div()
-            .font_family(mono_font())
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(11.0))
-            .text_color(value_color)
-            .child(SharedString::from(pill.value.clone())),
-    )
-    .into_any_element()
-}
-
-fn project_usage_provider_mark(
-    id: &str,
-    label: &str,
-    palette: &BeepPalette,
-) -> (AnyElement, Option<String>) {
-    let matches_any = |needle: &str| {
-        contains_ascii_case_insensitive(id, needle)
-            || contains_ascii_case_insensitive(label, needle)
-    };
-    let account = label
-        .split_once('(')
-        .and_then(|(_, rest)| rest.strip_suffix(')'))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
-    if matches_any("claude") || matches_any("anthropic") {
-        (
-            icons::render_harness_icon_sized("claude", 12.0, palette),
-            account,
-        )
-    } else if matches_any("agy") || matches_any("antigravity") || matches_any("gemini") {
-        (
-            icons::render_harness_icon_sized("agy", 12.0, palette),
-            account,
-        )
-    } else if matches_any("codex") || matches_any("openai") {
-        (
-            icons::render_harness_icon_sized("codex", 12.0, palette),
-            account,
-        )
-    } else if matches_any("hermes") {
-        (
-            icons::render_harness_icon_sized("hermes", 12.0, palette),
-            account,
-        )
-    } else if matches_any("opencode") || matches_any("open-code") {
-        (
-            icons::render_harness_icon_sized("opencode", 12.0, palette),
-            account,
-        )
-    } else if matches_any("openrouter") {
-        (
-            icons::render_glyph(UiGlyph::Subagents, 12.0, Hsla::from(rgb(0xBB6BD9))),
-            account,
-        )
-    } else if matches_any("eleven") || matches_any("voice") {
-        (
-            icons::render_glyph(UiGlyph::Mic, 12.0, Hsla::from(rgb(0xF2994A))),
-            account,
-        )
-    } else if matches_any("flsh") || matches_any("flashmind") {
-        (
-            icons::render_harness_icon_sized("flsh", 12.0, palette),
-            account,
-        )
-    } else if id.eq_ignore_ascii_case("pi") {
-        (
-            icons::render_harness_icon_sized("pi", 12.0, palette),
-            account,
-        )
-    } else {
-        let trimmed = label.trim();
-        let generic_kind = trimmed.eq_ignore_ascii_case("agent")
-            || trimmed.eq_ignore_ascii_case("plan")
-            || trimmed.eq_ignore_ascii_case("credits")
-            || trimmed.eq_ignore_ascii_case("balance")
-            || trimmed.eq_ignore_ascii_case("spend")
-            || trimmed.eq_ignore_ascii_case("today");
-        let custom = (!trimmed.is_empty() && !generic_kind).then(|| trimmed.to_owned());
-        (
-            div()
-                .w(px(5.0))
-                .h(px(5.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(palette.muted)
-                .into_any_element(),
-            custom,
-        )
-    }
-}
-
-/// Renders the crisp `38px` single-project `.cc-top` window bar (`#0f1011`, `border_b_1()` `#212226`)
-/// with `project.name` (`14px` semibold) + subtle muted host/group (`github.com` or group name in
-/// `12px` dim), quiet hairline `Board` / `Pin` actions, live inline `IBM Plex Mono` `UsageSnapshot`
-/// pills, and outline bell icon with `6px` amber dot.
+/// Single-project header with navigation, pinning and the shared title bar controls.
 pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyElement {
     let palette = *props.palette;
     let project = props.project;
@@ -2568,7 +2444,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
         );
     }
 
-    let mut right = div().flex().items_center().gap(px(10.0)).flex_shrink_0();
+    let mut right = div().flex().items_center().gap(px(10.0)).min_w_0();
 
     if props.active_tab != ProjectTab::Overview
         && let Some(on_select_tab) = props.on_select_tab.clone()
@@ -2627,41 +2503,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
         );
     }
 
-    right = right.children(project_usage_strip(props.usage, &palette));
-
-    let bell_tab_cb = props.on_select_tab;
-    let mut bell = div()
-        .id("single-project-header-bell")
-        .relative()
-        .w(px(26.0))
-        .h(px(26.0))
-        .rounded(px(RADIUS_XS))
-        .cursor_pointer()
-        .hover(move |s| s.bg(palette.bg_hover))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(move |_, window, cx| {
-            if let Some(ref cb) = bell_tab_cb {
-                cb(ProjectTab::Overview, window, cx);
-            }
-        })
-        .child(icons::render_glyph(UiGlyph::Bell, 14.0, palette.muted));
-
-    if props.attention_count > 0 {
-        bell = bell.child(
-            div()
-                .absolute()
-                .top(px(4.0))
-                .right(px(4.0))
-                .w(px(6.0))
-                .h(px(6.0))
-                .rounded_full()
-                .bg(palette.needs_you),
-        );
-    }
-
-    right = right.child(bell);
+    right = right.child(render_top_bar_right_cluster(&props.top_bar, &palette));
 
     div()
         .id("single-project-top-bar")
@@ -2813,38 +2655,6 @@ fn render_projects_index_haze_backdrop(palette: &BeepPalette) -> AnyElement {
     layer.into_any_element()
 }
 
-fn project_usage_strip(usage: Option<&UsageSnapshot>, palette: &BeepPalette) -> Option<AnyElement> {
-    let usage = usage?;
-    let mut strip = div()
-        .id("project-usage-pill-strip")
-        .min_w_0()
-        .overflow_hidden()
-        .h(px(26.0))
-        .px(px(8.0))
-        .rounded(px(5.0))
-        .border_1()
-        .border_color(project_tint(palette, 0.06))
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .whitespace_nowrap();
-    if usage.pills.is_empty() {
-        let cost = usage.today_cost_usd?;
-        strip = strip.child(
-            div()
-                .font_family(mono_font())
-                .text_size(px(11.0))
-                .text_color(palette.muted)
-                .child(format!("${cost:.2} today")),
-        );
-    } else {
-        for pill in &usage.pills {
-            strip = strip.child(render_project_usage_pill_item(pill, palette));
-        }
-    }
-    Some(strip.into_any_element())
-}
-
 fn render_overview_header(props: &ProjectsViewProps<'_>, summary: SharedString) -> AnyElement {
     let palette = *props.palette;
     let mut bar = div()
@@ -2916,41 +2726,13 @@ fn render_overview_header(props: &ProjectsViewProps<'_>, summary: SharedString) 
         bar = bar.child(button);
     }
 
-    let mut bell = div()
-        .relative()
-        .flex_shrink_0()
-        .size(px(26.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(icons::render_glyph(UiGlyph::Bell, 14.0, palette.muted));
-    if props.attention_count > 0 {
-        bell = bell.child(
-            div()
-                .absolute()
-                .top(px(-3.0))
-                .right(px(-3.0))
-                .min_w(px(13.0))
-                .px(px(3.0))
-                .rounded(px(4.0))
-                .bg(palette.hot)
-                .font_family(mono_font())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(9.0))
-                .line_height(px(13.0))
-                .text_center()
-                .text_color(rgb(0x15161a))
-                .child(props.attention_count.to_string()),
-        );
-    }
     bar.child(
         div()
             .flex_1()
             .h_full()
             .window_control_area(WindowControlArea::Drag),
     )
-    .children(project_usage_strip(props.usage, &palette))
-    .child(bell)
+    .child(render_top_bar_right_cluster(&props.top_bar, &palette))
     .into_any_element()
 }
 
@@ -4359,8 +4141,7 @@ fn render_single_project_screen(
     let header = render_single_project_header(SingleProjectHeaderProps {
         project,
         active_tab: props.active_tab,
-        usage: props.usage,
-        attention_count: props.attention_count,
+        top_bar: props.top_bar.clone(),
         palette: &palette,
         on_back_to_projects: props.on_back_to_projects.clone(),
         on_select_tab: props.on_select_tab.clone(),

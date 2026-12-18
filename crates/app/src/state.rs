@@ -124,6 +124,62 @@ pub struct UsageSnapshot {
     pub pills: Vec<UsagePill>,
     #[serde(default)]
     pub today_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub plans: Vec<UsagePlanDetail>,
+    #[serde(default)]
+    pub credits: Vec<UsageCreditDetail>,
+    #[serde(default)]
+    pub today: UsagePeriodDetail,
+    #[serde(default)]
+    pub week: UsagePeriodDetail,
+    #[serde(default)]
+    pub month: UsagePeriodDetail,
+}
+
+/// A plan as reported by a machine. Times are Unix milliseconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsagePlanDetail {
+    pub agent: String,
+    pub account: Option<String>,
+    pub plan: Option<String>,
+    pub machine_name: String,
+    pub as_of: i64,
+    pub windows: Vec<UsageWindowDetail>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageWindowDetail {
+    pub minutes: u32,
+    pub used_percent: f64,
+    pub resets_at: Option<i64>,
+    pub scope: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageCreditDetail {
+    pub provider: String,
+    pub display_name: String,
+    pub value_label: String,
+    pub suffix_label: String,
+    pub detail: Option<String>,
+    pub percent_used: Option<u8>,
+    pub tone: UsageTone,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct UsagePeriodDetail {
+    pub cost_usd: f64,
+    pub tokens: u64,
+    pub harnesses: Vec<UsageHarnessSpend>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageHarnessSpend {
+    pub agent: String,
+    /// Subscription estimates are excluded from the period total.
+    pub cost_usd: Option<f64>,
+    pub tokens: u64,
+    pub subscription: bool,
 }
 
 /// Discriminator for a Home review deck or forge item card.
