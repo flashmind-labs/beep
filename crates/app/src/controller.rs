@@ -39,7 +39,9 @@ use beep_proto::{
     AGENT_FILE_CHUNK, ApiKey, ListWorkTree, MAX_TREE_DEPTH, MachineSession, SessionId,
     TerminalState, Upload, check_agent_images,
     node::{
-        agent::{DiffAsk, FileAction, RelPath, Request, SessionInfo, Status as NodeSessionStatus},
+        agent::{
+            DiffAsk, Effort, FileAction, RelPath, Request, SessionInfo, Status as NodeSessionStatus,
+        },
         mesh_state::{StateValue, TerminalRecord},
         process::{Task as NodeProcessTask, TaskState},
         status::{PROTOCOL as STATUS_PROTOCOL, Report as StatusReport},
@@ -79,6 +81,17 @@ const MAX_REMOTE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const REMOTE_WRITE_CHUNK_BYTES: usize = 256 * 1024;
 const LIST_CONCURRENCY: usize = 4;
 const MODEL_AGENTS: [&str; 5] = ["claude", "codex", "flsh", "pi", "opencode"];
+const UI_STARTUP_CACHE_FILE: &str = "ui-cache.msgpack";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct UiStartupCache {
+    #[serde(default)]
+    machines: Vec<MachineSummary>,
+    #[serde(default)]
+    projects: Vec<ProjectSummary>,
+    #[serde(default)]
+    sessions: Vec<SessionRow>,
+}
 
 /// Replicated sidebar project group (`group/<id>`), decoded leniently from mesh state.
 #[derive(Debug, Clone, Deserialize)]
@@ -357,6 +370,18 @@ impl SnapshotGuard<'_> {
         });
     }
 
+    fn touch_session_config(&mut self, machine: &str, session: &str) {
+        self.snapshot_dirty = true;
+        if self
+            .guard
+            .open_session
+            .as_ref()
+            .is_some_and(|open| open.row.machine_id == machine && open.row.id == session)
+        {
+            self.session_dirty = true;
+        }
+    }
+
     fn set_models(&mut self, next: Vec<ModelChoice>) -> bool {
         if self.guard.models.as_ref() == next.as_slice() {
             false
@@ -442,16 +467,8 @@ impl SnapshotGuard<'_> {
         &mut self.guard.pending_questions
     }
 
-    fn set_pending_questions(&mut self, next: HashMap<(String, String), PendingQuestion>) {
-        self.guard.pending_questions = next;
-    }
-
     fn queued_messages_mut(&mut self) -> &mut HashMap<(String, String), Vec<String>> {
         &mut self.guard.queued_messages
-    }
-
-    fn set_queued_messages(&mut self, next: HashMap<(String, String), Vec<String>>) {
-        self.guard.queued_messages = next;
     }
 
     fn set_devices(&mut self, next: Vec<DeviceSummary>) {
@@ -492,6 +509,8 @@ struct Inner {
     sink: SharedSink,
     runtime: tokio::runtime::Handle,
     snapshot: RwLock<Snapshot>,
+    effort: RwLock<HashMap<(String, String), String>>,
+    fast: RwLock<HashMap<(String, String), bool>>,
     core: RwLock<Option<Arc<LiveCore>>>,
     tasks: Mutex<Vec<AbortHandle>>,
     prewarm: Mutex<Option<AbortHandle>>,
@@ -501,6 +520,8 @@ struct Inner {
     diff_rev: AtomicU64,
     session_rev: AtomicU64,
     snapshot_rev: AtomicU64,
+    ui_cache_dirty: AtomicBool,
+    ui_cache_saving: AtomicBool,
     offline_preview: bool,
 }
 
@@ -543,6 +564,8 @@ impl AppController {
                 voice,
                 ..Snapshot::default()
             }),
+            effort: RwLock::new(HashMap::new()),
+            fast: RwLock::new(HashMap::new()),
             core: RwLock::new(None),
             tasks: Mutex::new(Vec::new()),
             prewarm: Mutex::new(None),
@@ -552,6 +575,8 @@ impl AppController {
             diff_rev: AtomicU64::new(1),
             session_rev: AtomicU64::new(1),
             snapshot_rev: AtomicU64::new(1),
+            ui_cache_dirty: AtomicBool::new(false),
+            ui_cache_saving: AtomicBool::new(false),
             offline_preview: false,
         });
 
@@ -615,6 +640,8 @@ impl AppController {
             sink,
             runtime,
             snapshot: RwLock::new(snapshot),
+            effort: RwLock::new(HashMap::new()),
+            fast: RwLock::new(HashMap::new()),
             core: RwLock::new(None),
             tasks: Mutex::new(Vec::new()),
             prewarm: Mutex::new(None),
@@ -624,6 +651,8 @@ impl AppController {
             diff_rev: AtomicU64::new(1),
             session_rev: AtomicU64::new(1),
             snapshot_rev: AtomicU64::new(1),
+            ui_cache_dirty: AtomicBool::new(false),
+            ui_cache_saving: AtomicBool::new(false),
             offline_preview: true,
         });
 
@@ -1283,20 +1312,84 @@ impl AppController {
         self.inner.track_task(handle.abort_handle());
     }
 
+    /// Returns the configured thinking effort for `(machine_id, session_id)`, when known.
+    pub fn session_effort(&self, machine_id: &str, session_id: &str) -> Option<String> {
+        self.inner
+            .read_effort()
+            .get(&(machine_id.to_owned(), session_id.to_owned()))
+            .cloned()
+    }
+
+    /// Returns whether fast mode is enabled for `(machine_id, session_id)`, when known.
+    pub fn session_fast(&self, machine_id: &str, session_id: &str) -> Option<bool> {
+        self.inner
+            .read_fast()
+            .get(&(machine_id.to_owned(), session_id.to_owned()))
+            .copied()
+    }
+
     /// Show the selected model immediately and ask the attached agent to use it next turn.
     pub fn configure_session_model(&self, machine_id: String, session_id: String, model: String) {
         if model.trim().is_empty() {
             return;
         }
-        let (agent, previous) = {
-            let mut snap = self.inner.write_snapshot();
-            let Some(row) = snap.session_row(&machine_id, &session_id) else {
-                return;
-            };
-            let current = (row.agent.clone(), row.model.clone());
-            snap.set_session_model(&machine_id, &session_id, Some(model.clone()));
-            current
+        self.configure_session(machine_id, session_id, Some(model), None, None);
+    }
+
+    /// Updates model, thinking effort, and/or fast mode optimistically for `(machine_id, session_id)`,
+    /// emitting `AppEvent::SessionsChanged` and forwarding `Request::Configure` when live.
+    pub fn configure_session(
+        &self,
+        machine_id: String,
+        session_id: String,
+        model: Option<String>,
+        effort: Option<String>,
+        fast: Option<bool>,
+    ) {
+        if machine_id.trim().is_empty() || session_id.trim().is_empty() {
+            return;
+        }
+
+        let clean_model = model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+        let parsed_effort = parse_effort(effort.as_deref());
+        let effort_label = parsed_effort.map(|eff| eff.as_ref().to_owned());
+
+        if clean_model.is_none() && effort_label.is_none() && fast.is_none() {
+            return;
+        }
+
+        let key = (machine_id.clone(), session_id.clone());
+        let prev_effort = if let Some(ref next_effort) = effort_label {
+            self.inner
+                .write_effort()
+                .insert(key.clone(), next_effort.clone())
+        } else {
+            None
         };
+        let prev_fast = if let Some(next_fast) = fast {
+            self.inner.write_fast().insert(key.clone(), next_fast)
+        } else {
+            None
+        };
+
+        let (known_agent, prev_model) = {
+            let mut snap = self.inner.write_snapshot();
+            let existing = snap
+                .session_row(&machine_id, &session_id)
+                .map(|row| (row.agent.clone(), row.model.clone()));
+            if existing.is_none() && effort_label.is_none() && fast.is_none() {
+                return;
+            }
+            if let Some(ref next_model) = clean_model {
+                snap.set_session_model(&machine_id, &session_id, Some(next_model.clone()));
+            }
+            snap.touch_session_config(&machine_id, &session_id);
+            match existing {
+                Some((agent, prev_model)) => (Some(agent), prev_model),
+                None => (None, None),
+            }
+        };
+
         self.inner.sink.emit(AppEvent::SessionsChanged);
 
         if self.inner.offline_preview {
@@ -1305,27 +1398,58 @@ impl AppController {
         let inner = Arc::clone(&self.inner);
         let handle = self.inner.runtime.spawn(async move {
             let request = Request::Configure {
-                model: Some(model.clone().into()),
-                effort: None,
-                fast: None,
+                model: clean_model.clone().map(Into::into),
+                effort: parsed_effort,
+                fast,
             };
             if let Err(err) =
-                send_session_order(&inner, &machine_id, &session_id, Some(agent), request).await
+                send_session_order(&inner, &machine_id, &session_id, known_agent, request).await
             {
                 // A later selection may already have replaced this one.
-                {
-                    let mut snap = inner.write_snapshot();
-                    if snap
-                        .session_row(&machine_id, &session_id)
-                        .is_some_and(|row| row.model.as_ref() == Some(&model))
-                    {
-                        snap.set_session_model(&machine_id, &session_id, previous);
+                if let Some(ref attempted_effort) = effort_label {
+                    let mut efforts = inner.write_effort();
+                    if efforts.get(&key) == Some(attempted_effort) {
+                        match prev_effort {
+                            Some(prev) => {
+                                efforts.insert(key.clone(), prev);
+                            }
+                            None => {
+                                efforts.remove(&key);
+                            }
+                        }
                     }
                 }
+                if let Some(attempted_fast) = fast {
+                    let mut fasts = inner.write_fast();
+                    if fasts.get(&key) == Some(&attempted_fast) {
+                        match prev_fast {
+                            Some(prev) => {
+                                fasts.insert(key.clone(), prev);
+                            }
+                            None => {
+                                fasts.remove(&key);
+                            }
+                        }
+                    }
+                }
+                {
+                    let mut snap = inner.write_snapshot();
+                    if let Some(ref attempted_model) = clean_model
+                        && snap
+                            .session_row(&machine_id, &session_id)
+                            .is_some_and(|row| row.model.as_ref() == Some(attempted_model))
+                    {
+                        snap.set_session_model(&machine_id, &session_id, prev_model);
+                    }
+                    snap.touch_session_config(&machine_id, &session_id);
+                }
                 inner.sink.emit(AppEvent::SessionsChanged);
-                inner
-                    .sink
-                    .emit(AppEvent::Error(format!("Could not switch model: {err:#}")));
+                let msg = if effort_label.is_none() && fast.is_none() {
+                    format!("Could not switch model: {err:#}")
+                } else {
+                    format!("Could not configure session: {err:#}")
+                };
+                inner.sink.emit(AppEvent::Error(msg));
             }
         });
         self.inner.track_task(handle.abort_handle());
@@ -1791,6 +1915,16 @@ impl AppController {
 
     /// Starts a new coding-agent session in a project or directory.
     pub fn start_session(&self, req: StartSessionRequest) {
+        self.start_session_with_options(req, None, None);
+    }
+
+    /// Starts a new coding-agent session with optional initial thinking `effort` and `fast` mode.
+    pub fn start_session_with_options(
+        &self,
+        req: StartSessionRequest,
+        effort: Option<String>,
+        fast: Option<bool>,
+    ) {
         let prompt = req.prompt.trim().to_owned();
         if prompt.is_empty() && req.images.is_empty() {
             self.inner
@@ -1798,6 +1932,7 @@ impl AppController {
                 .emit(AppEvent::Error("Prompt cannot be empty.".to_owned()));
             return;
         }
+        let parsed_effort = parse_effort(effort.as_deref());
         let display_prompt = prompt_display_text(&prompt, &req.images);
         let uploads: Vec<Upload> = req.images.into_iter().map(Into::into).collect();
 
@@ -1847,6 +1982,16 @@ impl AppController {
 
             (m_id, m_name, cwd, project.map(|p| p.name.clone()))
         };
+
+        let pending_key = (resolved_machine_id.clone(), pending_id.clone());
+        if let Some(eff) = parsed_effort {
+            self.inner
+                .write_effort()
+                .insert(pending_key.clone(), eff.as_ref().to_owned());
+        }
+        if let Some(is_fast) = fast {
+            self.inner.write_fast().insert(pending_key, is_fast);
+        }
 
         let row = SessionRow {
             id: pending_id.clone(),
@@ -1937,6 +2082,8 @@ impl AppController {
                 resolved_machine_id,
                 agent,
                 model,
+                parsed_effort,
+                fast,
                 resolved_cwd,
                 prompt,
                 uploads,
@@ -2158,6 +2305,73 @@ impl Inner {
             session_dirty: false,
             snapshot_dirty: false,
         }
+    }
+
+    fn read_effort(&self) -> RwLockReadGuard<'_, HashMap<(String, String), String>> {
+        self.effort.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write_effort(&self) -> RwLockWriteGuard<'_, HashMap<(String, String), String>> {
+        self.effort.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn read_fast(&self) -> RwLockReadGuard<'_, HashMap<(String, String), bool>> {
+        self.fast.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write_fast(&self) -> RwLockWriteGuard<'_, HashMap<(String, String), bool>> {
+        self.fast.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn schedule_ui_cache_save(self: &Arc<Self>) {
+        if self.offline_preview {
+            return;
+        }
+        self.ui_cache_dirty.store(true, Ordering::Release);
+        if self
+            .ui_cache_saving
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+
+        let inner = Arc::clone(self);
+        let handle = self.runtime.spawn(async move {
+            loop {
+                if !inner.ui_cache_dirty.swap(false, Ordering::AcqRel) {
+                    inner.ui_cache_saving.store(false, Ordering::Release);
+                    if inner.ui_cache_dirty.load(Ordering::Acquire)
+                        && inner
+                            .ui_cache_saving
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                    {
+                        continue;
+                    }
+                    break;
+                }
+
+                let cache = {
+                    let snap = inner.read_snapshot();
+                    UiStartupCache {
+                        machines: snap.machines.to_vec(),
+                        projects: snap.projects.to_vec(),
+                        sessions: snap
+                            .sessions
+                            .iter()
+                            .filter(|row| !row.id.starts_with("pending-"))
+                            .cloned()
+                            .collect(),
+                    }
+                };
+                let path = ui_cache_path(&inner.paths);
+                let _ =
+                    tokio::task::spawn_blocking(move || save_ui_startup_cache_sync(&path, &cache))
+                        .await;
+            }
+        });
+        self.track_task(handle.abort_handle());
     }
 
     fn live_core(&self) -> Option<Arc<LiveCore>> {
@@ -2765,7 +2979,7 @@ impl Inner {
         self.track_task(handle.abort_handle());
     }
 
-    fn sync_mesh_snapshot(&self, core: &LiveCore) {
+    fn sync_mesh_snapshot(self: &Arc<Self>, core: &LiveCore) {
         let MeshView {
             mut machines,
             mut projects,
@@ -2821,6 +3035,74 @@ impl Inner {
         if notices_changed {
             self.sink.emit(AppEvent::NoticesChanged);
         }
+        if machines_changed || projects_changed {
+            self.schedule_ui_cache_save();
+        }
+    }
+}
+
+fn ui_cache_path(paths: &AppPaths) -> PathBuf {
+    paths.root().join(UI_STARTUP_CACHE_FILE)
+}
+
+fn load_ui_startup_cache(path: &Path) -> Option<UiStartupCache> {
+    let bytes = std::fs::read(path).ok()?;
+    beep_proto::lenient::from_slice::<UiStartupCache>(&bytes).ok()
+}
+
+fn save_ui_startup_cache_sync(path: &Path, cache: &UiStartupCache) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating ui cache dir {}", parent.display()))?;
+    }
+    let bytes = rmp_serde::to_vec(cache).context("encoding ui startup cache")?;
+    let tmp_path = path.with_file_name(format!(
+        ".{UI_STARTUP_CACHE_FILE}.tmp.{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::write(&tmp_path, &bytes)
+        .with_context(|| format!("writing temp ui cache {}", tmp_path.display()))?;
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| format!("renaming ui cache to {}", path.display()));
+    }
+    Ok(())
+}
+
+fn hydrate_ui_startup_cache(inner: &Inner, cached: UiStartupCache) {
+    let now_ms = transcript::now_epoch_ms();
+    {
+        let mut snap = inner.write_snapshot();
+        snap.set_machines(cached.machines);
+        snap.set_projects(cached.projects);
+        snap.set_sessions(cached.sessions);
+        let _ = snap.recompute_derived(now_ms);
+    }
+    inner.sink.emit(AppEvent::MachinesChanged);
+    inner.sink.emit(AppEvent::ProjectsChanged);
+    inner.sink.emit(AppEvent::SessionsChanged);
+    inner.sink.emit(AppEvent::NoticesChanged);
+}
+
+fn parse_effort(raw: Option<&str>) -> Option<Effort> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "off" => Some(Effort::Off),
+        "minimal" => Some(Effort::Minimal),
+        "low" => Some(Effort::Low),
+        "medium" => Some(Effort::Medium),
+        "high" => Some(Effort::High),
+        "xhigh" | "x-high" | "x_high" => Some(Effort::Xhigh),
+        "max" => Some(Effort::Max),
+        "none" => Some(Effort::None),
+        "ultra" => Some(Effort::Ultra),
+        _ => lower.parse::<Effort>().ok(),
     }
 }
 
@@ -2834,6 +3116,15 @@ async fn boot_live(inner: Arc<Inner>) {
 }
 
 async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
+    // Hydrate cached machines, projects, and sessions first so the UI renders populated in < 5ms
+    // before spawning CLI probes, binding sockets, or dialing QUIC peers.
+    let ui_cache_file = ui_cache_path(&inner.paths);
+    if let Ok(Some(cached_ui)) =
+        tokio::task::spawn_blocking(move || load_ui_startup_cache(&ui_cache_file)).await
+    {
+        hydrate_ui_startup_cache(inner, cached_ui);
+    }
+
     #[cfg(feature = "desktop")]
     let detect_handle = if local_node_disabled() {
         None
@@ -2845,31 +3136,31 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
         }))
     };
 
-    // Hydrate cached usage.msgpack and local dictation counters immediately off the async workers
-    // so the top bar renders saved numbers before network handshakes finish.
+    // Hydrate cached usage.msgpack, load identity, and query hostname concurrently off async workers.
     let cached_usage_path = inner.paths.usage_file();
     let voice_root = inner.paths.root().to_path_buf();
-    if let Ok(Some(cached_usage)) = tokio::task::spawn_blocking(move || {
+    let usage_task = tokio::task::spawn_blocking(move || {
         let (today_ms, month_ms) = usage::load_dictated_voice_ms(&voice_root);
         let mut snap = usage::load_cached_usage_file(&cached_usage_path).unwrap_or_default();
         snap.set_dictated_voice_ms(today_ms, month_ms);
         (snap != UsageSnapshot::default()).then_some(snap)
-    })
-    .await
-    {
+    });
+    let key_path = inner.paths.identity_key();
+    let identity_task = tokio::task::spawn_blocking(move || identity::load_or_create(&key_path));
+    let name_task = tokio::task::spawn_blocking(identity::computer_name);
+
+    let (cached_usage_res, identity_res, name_res) =
+        tokio::join!(usage_task, identity_task, name_task);
+
+    if let Ok(Some(cached_usage)) = cached_usage_res {
         let changed = inner.write_snapshot().set_usage(cached_usage);
         if changed {
             inner.sink.emit(AppEvent::UsageChanged);
         }
     }
 
-    let key_path = inner.paths.identity_key();
-    let identity = tokio::task::spawn_blocking(move || identity::load_or_create(&key_path))
-        .await
-        .context("identity task panicked")??;
-    let machine_name = tokio::task::spawn_blocking(identity::computer_name)
-        .await
-        .unwrap_or_else(|_| "Computer".to_owned());
+    let identity = identity_res.context("identity task panicked")??;
+    let machine_name = name_res.unwrap_or_else(|_| "Computer".to_owned());
 
     let endpoint = bind_endpoint(
         identity::secret_key(&identity),
@@ -2883,13 +3174,31 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
         .await
         .with_context(|| format!("creating mesh directory {}", mesh_dir.display()))?;
 
+    // Open the mesh concurrently with local node CLI detection so remote peers begin QUIC
+    // handshakes immediately instead of waiting on PATH subprocess probes.
     #[cfg(feature = "desktop")]
-    let local_node = match detect_handle {
-        Some(detect_handle) => {
-            Some(start_local_node(inner, &endpoint, &machine_name, detect_handle).await?)
-        }
-        None => None,
+    let (local_node, maybe_mesh) = {
+        let local_fut = async {
+            match detect_handle {
+                Some(detect_handle) => Ok::<_, anyhow::Error>(Some(
+                    start_local_node(inner, &endpoint, &machine_name, detect_handle).await?,
+                )),
+                None => Ok(None),
+            }
+        };
+        let mesh_fut = async {
+            let mesh = match Mesh::open(&mesh_dir, endpoint.clone()).await? {
+                Some(mesh) => mesh,
+                None => Mesh::create(&mesh_dir, endpoint.clone(), &machine_name).await?,
+            };
+            Ok::<_, anyhow::Error>(Some(mesh))
+        };
+        let (local_res, mesh_res) = tokio::join!(local_fut, mesh_fut);
+        (local_res?, mesh_res?)
     };
+
+    #[cfg(not(feature = "desktop"))]
+    let maybe_mesh = Mesh::open(&mesh_dir, endpoint.clone()).await?;
 
     #[cfg(feature = "desktop")]
     let (local_session, local_peers, mut router) = match local_node {
@@ -2911,20 +3220,10 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
     let fleet_changes = fleet_session.changes();
     let (usage_active_tx, usage_active_rx) = watch::channel(true);
 
-    let mesh = match Mesh::open(&mesh_dir, endpoint.clone()).await? {
-        Some(mesh) => mesh,
-        None => {
-            #[cfg(feature = "desktop")]
-            {
-                Mesh::create(&mesh_dir, endpoint.clone(), &machine_name).await?
-            }
-            #[cfg(not(feature = "desktop"))]
-            {
-                machines.set_opened(MeshState::Unpaired);
-                inner.set_banner(MeshBanner::Unpaired);
-                return Ok(());
-            }
-        }
+    let Some(mesh) = maybe_mesh else {
+        machines.set_opened(MeshState::Unpaired);
+        inner.set_banner(MeshBanner::Unpaired);
+        return Ok(());
     };
 
     #[cfg(feature = "desktop")]
@@ -3910,13 +4209,19 @@ fn online_code_hosts(core: &LiveCore) -> Vec<EndpointId> {
         .collect()
 }
 
-async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
-    let targets = online_code_hosts(&core);
-    let (projects, places) = {
-        let snap = inner.read_snapshot();
-        (snap.projects.clone(), snap.project_places.clone())
-    };
+type RawMachineSession = (
+    MachineSession,
+    Option<beep_proto::node::agent::ParentLink>,
+    Vec<String>,
+);
 
+async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
+    let mut targets = online_code_hosts(&core);
+    // Prioritize the local embedded node so local sessions stream immediately without waiting on
+    // remote peer dials when more than `LIST_CONCURRENCY` hosts are online.
+    targets.sort_by_key(|id| *id != core.me);
+
+    let places = inner.read_snapshot().project_places.clone();
     let mut folders_by_machine: HashMap<EndpointId, Vec<String>> = HashMap::new();
     for (_, machine_id, folder) in &places {
         if let Ok(ep) = machine_id.parse::<EndpointId>() {
@@ -3940,48 +4245,145 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
         let folders = folders_by_machine.remove(&machine).unwrap_or_default();
 
         set.spawn(async move {
+            let machine_id = machine.to_string();
             let Ok(_permit) = permit_pool.acquire_owned().await else {
-                return Vec::new();
+                return (machine_id, Vec::new());
             };
-            fetch_machine_sessions(&core_ref, machine, folders).await
+            let rows = fetch_machine_sessions(&core_ref, machine, folders).await;
+            (machine_id, rows)
         });
     }
 
-    let mut collected: Vec<(
-        MachineSession,
-        Option<beep_proto::node::agent::ParentLink>,
-        Vec<String>,
-    )> = Vec::new();
     while let Some(joined) = set.join_next().await {
-        if let Ok(rows) = joined {
-            collected.extend(rows);
+        let Ok((machine_id, collected)) = joined else {
+            continue;
+        };
+        let (projects, places) = {
+            let snap = inner.read_snapshot();
+            (snap.projects.clone(), snap.project_places.clone())
+        };
+        let now_ms = transcript::now_epoch_ms();
+        let batch = build_machine_session_rows(&core.mesh, collected, &projects, &places, now_ms);
+        apply_machine_session_rows(
+            &inner,
+            &machine_id,
+            batch.rows,
+            batch.questions,
+            batch.queued,
+            now_ms,
+        );
+    }
+
+    let still_online: HashSet<String> = online_code_hosts(&core)
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect();
+    prune_stale_machine_sessions(&inner, &still_online, transcript::now_epoch_ms());
+    inner.schedule_ui_cache_save();
+}
+
+struct MachineSessionBatch {
+    rows: Vec<SessionRow>,
+    questions: HashMap<(String, String), PendingQuestion>,
+    queued: HashMap<(String, String), Vec<String>>,
+}
+
+fn build_machine_session_rows(
+    mesh: &Mesh,
+    collected: Vec<RawMachineSession>,
+    projects: &[ProjectSummary],
+    places: &[(String, String, String)],
+    now_ms: i64,
+) -> MachineSessionBatch {
+    let mut questions: HashMap<(String, String), PendingQuestion> = HashMap::new();
+    let mut queued: HashMap<(String, String), Vec<String>> = HashMap::new();
+    let rows = collected
+        .into_iter()
+        .map(|(mut session, parent, queued_messages)| {
+            beep_fleet::session_titles::apply(mesh, &mut session);
+            let key = (session.machine_id.clone(), session.id.to_string());
+            if let Some(q) = session.question.as_ref() {
+                questions.insert(key.clone(), PendingQuestion::from(q));
+            }
+            if !queued_messages.is_empty() {
+                queued.insert(key, queued_messages);
+            }
+            transcript::session_row(&session, parent.as_ref(), projects, places, false, now_ms)
+        })
+        .collect();
+    MachineSessionBatch {
+        rows,
+        questions,
+        queued,
+    }
+}
+
+fn reconcile_session_counts(snap: &mut SnapshotGuard<'_>, rows: &[SessionRow]) -> (bool, bool) {
+    let mut running_by_machine: HashMap<&str, usize> = HashMap::new();
+    let mut active_by_project: HashMap<&str, usize> = HashMap::new();
+    let mut needs_by_project: HashMap<&str, usize> = HashMap::new();
+
+    for row in rows {
+        if matches!(row.status, RowStatus::Working | RowStatus::NeedsYou) {
+            *running_by_machine
+                .entry(row.machine_id.as_str())
+                .or_default() += 1;
+        }
+        if let Some(pid) = row.project_id.as_deref() {
+            if matches!(row.status, RowStatus::Working | RowStatus::NeedsYou) {
+                *active_by_project.entry(pid).or_default() += 1;
+            }
+            if row.status == RowStatus::NeedsYou {
+                *needs_by_project.entry(pid).or_default() += 1;
+            }
         }
     }
 
-    let now_ms = transcript::now_epoch_ms();
-    let mut fresh_questions: HashMap<(String, String), PendingQuestion> = HashMap::new();
-    let mut fresh_queued: HashMap<(String, String), Vec<String>> = HashMap::new();
-    let mut rows: Vec<SessionRow> = collected
-        .into_iter()
-        .map(|(mut session, parent, queued_messages)| {
-            beep_fleet::session_titles::apply(&core.mesh, &mut session);
-            let key = (session.machine_id.clone(), session.id.to_string());
-            if let Some(q) = session.question.as_ref() {
-                fresh_questions.insert(key.clone(), PendingQuestion::from(q));
+    let machines_changed = snap.mutate_machines(|machines| {
+        let mut any = false;
+        for machine in machines {
+            let next = running_by_machine
+                .get(machine.id.as_str())
+                .copied()
+                .unwrap_or(0);
+            if machine.running_sessions != next {
+                machine.running_sessions = next;
+                any = true;
             }
-            if !queued_messages.is_empty() {
-                fresh_queued.insert(key, queued_messages);
-            }
-            transcript::session_row(&session, parent.as_ref(), &projects, &places, false, now_ms)
-        })
-        .collect();
-    rows.sort_by(|a, b| {
-        b.updated_ms
-            .cmp(&a.updated_ms)
-            .then_with(|| a.id.cmp(&b.id))
+        }
+        any
     });
+    let projects_changed = snap.mutate_projects(|projects| {
+        let mut any = false;
+        for project in projects {
+            let next_active = active_by_project
+                .get(project.id.as_str())
+                .copied()
+                .unwrap_or(0);
+            let next_needs = needs_by_project
+                .get(project.id.as_str())
+                .copied()
+                .unwrap_or(0);
+            if project.active_count != next_active || project.needs_you_count != next_needs {
+                project.active_count = next_active;
+                project.needs_you_count = next_needs;
+                any = true;
+            }
+        }
+        any
+    });
+    (machines_changed, projects_changed)
+}
 
-    let (notices_changed, open_transcript_changed) = {
+fn apply_machine_session_rows(
+    inner: &Inner,
+    machine_id: &str,
+    mut machine_rows: Vec<SessionRow>,
+    machine_questions: HashMap<(String, String), PendingQuestion>,
+    machine_queued: HashMap<(String, String), Vec<String>>,
+    now_ms: i64,
+) {
+    let (machines_changed, projects_changed, notices_changed, open_transcript_changed) = {
         let mut snap = inner.write_snapshot();
         // Preserve already-computed file change counts per session (falling back to matching cwd).
         let prev_by_session: HashMap<(String, String), usize> = snap
@@ -3994,7 +4396,7 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
             .iter()
             .filter_map(|row| Some((row.cwd.clone()?, row.changed_files)))
             .collect();
-        for row in &mut rows {
+        for row in &mut machine_rows {
             if let Some(&count) = prev_by_session.get(&(row.machine_id.clone(), row.id.clone())) {
                 row.changed_files = count;
             } else if let Some(cwd) = &row.cwd
@@ -4004,70 +4406,45 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
             }
         }
 
-        // Recompute per-machine running counts and per-project attention counts.
-        let mut running_by_machine: HashMap<&str, usize> = HashMap::new();
-        let mut active_by_project: HashMap<&str, usize> = HashMap::new();
-        let mut needs_by_project: HashMap<&str, usize> = HashMap::new();
-
-        for row in &rows {
-            if matches!(row.status, RowStatus::Working | RowStatus::NeedsYou) {
-                *running_by_machine
-                    .entry(row.machine_id.as_str())
-                    .or_default() += 1;
-            }
-            if let Some(pid) = row.project_id.as_deref() {
-                if matches!(row.status, RowStatus::Working | RowStatus::NeedsYou) {
-                    *active_by_project.entry(pid).or_default() += 1;
-                }
-                if row.status == RowStatus::NeedsYou {
-                    *needs_by_project.entry(pid).or_default() += 1;
-                }
-            }
-        }
-
-        snap.mutate_machines(|machines| {
-            let mut any = false;
-            for machine in machines {
-                let next = running_by_machine
-                    .get(machine.id.as_str())
-                    .copied()
-                    .unwrap_or(0);
-                if machine.running_sessions != next {
-                    machine.running_sessions = next;
-                    any = true;
-                }
-            }
-            any
+        let incoming_ids: HashSet<&str> = machine_rows.iter().map(|r| r.id.as_str()).collect();
+        let mut rows: Vec<SessionRow> = snap
+            .sessions
+            .iter()
+            .filter(|row| {
+                row.machine_id != machine_id
+                    || (row.id.starts_with("pending-") && !incoming_ids.contains(row.id.as_str()))
+            })
+            .cloned()
+            .collect();
+        rows.extend(machine_rows);
+        rows.sort_by(|a, b| {
+            b.updated_ms
+                .cmp(&a.updated_ms)
+                .then_with(|| a.id.cmp(&b.id))
         });
-        snap.mutate_projects(|projects| {
-            let mut any = false;
-            for project in projects {
-                let next_active = active_by_project
-                    .get(project.id.as_str())
-                    .copied()
-                    .unwrap_or(0);
-                let next_needs = needs_by_project
-                    .get(project.id.as_str())
-                    .copied()
-                    .unwrap_or(0);
-                if project.active_count != next_active || project.needs_you_count != next_needs {
-                    project.active_count = next_active;
-                    project.needs_you_count = next_needs;
-                    any = true;
-                }
-            }
-            any
-        });
+
+        snap.pending_questions_mut()
+            .retain(|(m_id, s_id), _| m_id != machine_id || s_id.starts_with("pending-"));
+        snap.pending_questions_mut().extend(machine_questions);
+
+        snap.queued_messages_mut()
+            .retain(|(m_id, s_id), _| m_id != machine_id || s_id.starts_with("pending-"));
+        snap.queued_messages_mut().extend(machine_queued);
+
+        let (m_changed, p_changed) = reconcile_session_counts(&mut snap, &rows);
 
         let mut open_queued_updated: Option<(String, String)> = None;
         if let Some((fresh_row, fresh_q, fresh_q_msgs, queued_changed)) =
             snap.open_session.as_ref().and_then(|open| {
+                if open.row.machine_id != machine_id {
+                    return None;
+                }
                 let fresh = rows
                     .iter()
                     .find(|r| r.machine_id == open.row.machine_id && r.id == open.row.id)?;
                 let key = (fresh.machine_id.clone(), fresh.id.clone());
-                let next_q = fresh_questions.get(&key).cloned();
-                let next_queued = fresh_queued.get(&key).cloned().unwrap_or_default();
+                let next_q = snap.pending_questions.get(&key).cloned();
+                let next_queued = snap.queued_messages.get(&key).cloned().unwrap_or_default();
                 let queued_changed = open.queued_messages != next_queued;
                 (&open.row != fresh || open.pending_question != next_q || queued_changed)
                     .then(|| (fresh.clone(), next_q, next_queued, queued_changed))
@@ -4086,15 +4463,18 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
             );
         }
 
-        snap.set_pending_questions(fresh_questions);
-        snap.set_queued_messages(fresh_queued);
         snap.set_sessions(rows);
-        (snap.recompute_derived(now_ms), open_queued_updated)
+        let n_changed = snap.recompute_derived(now_ms);
+        (m_changed, p_changed, n_changed, open_queued_updated)
     };
 
     inner.sink.emit(AppEvent::SessionsChanged);
-    inner.sink.emit(AppEvent::MachinesChanged);
-    inner.sink.emit(AppEvent::ProjectsChanged);
+    if machines_changed {
+        inner.sink.emit(AppEvent::MachinesChanged);
+    }
+    if projects_changed {
+        inner.sink.emit(AppEvent::ProjectsChanged);
+    }
     if notices_changed {
         inner.sink.emit(AppEvent::NoticesChanged);
     }
@@ -4106,15 +4486,55 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
     }
 }
 
+fn prune_stale_machine_sessions(inner: &Inner, keep_machines: &HashSet<String>, now_ms: i64) {
+    let (sessions_changed, machines_changed, projects_changed, notices_changed) = {
+        let mut snap = inner.write_snapshot();
+        let mut rows: Vec<SessionRow> = snap
+            .sessions
+            .iter()
+            .filter(|row| keep_machines.contains(&row.machine_id) || row.id.starts_with("pending-"))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| {
+            b.updated_ms
+                .cmp(&a.updated_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        snap.pending_questions_mut()
+            .retain(|(m_id, s_id), _| keep_machines.contains(m_id) || s_id.starts_with("pending-"));
+        snap.queued_messages_mut()
+            .retain(|(m_id, s_id), _| keep_machines.contains(m_id) || s_id.starts_with("pending-"));
+
+        let (m_changed, p_changed) = reconcile_session_counts(&mut snap, &rows);
+        let s_changed = snap.set_sessions(rows);
+        let n_changed = if s_changed {
+            snap.recompute_derived(now_ms)
+        } else {
+            false
+        };
+        (s_changed, m_changed, p_changed, n_changed)
+    };
+
+    if sessions_changed {
+        inner.sink.emit(AppEvent::SessionsChanged);
+    }
+    if machines_changed {
+        inner.sink.emit(AppEvent::MachinesChanged);
+    }
+    if projects_changed {
+        inner.sink.emit(AppEvent::ProjectsChanged);
+    }
+    if notices_changed {
+        inner.sink.emit(AppEvent::NoticesChanged);
+    }
+}
+
 async fn fetch_machine_sessions(
     core: &LiveCore,
     machine: EndpointId,
     folders: Vec<String>,
-) -> Vec<(
-    MachineSession,
-    Option<beep_proto::node::agent::ParentLink>,
-    Vec<String>,
-)> {
+) -> Vec<RawMachineSession> {
     let host = Host {
         id: machine.to_string(),
         name: core.machines.name_of(machine),
@@ -4129,7 +4549,13 @@ async fn fetch_machine_sessions(
                 if folders.is_empty() {
                     None
                 } else {
-                    listing::project_history_rows(&client, &host, folders).await
+                    timeout(
+                        listing::NODE_LIMIT,
+                        listing::project_history_rows(&client, &host, folders),
+                    )
+                    .await
+                    .ok()
+                    .flatten()
                 }
             }
         );
@@ -4675,6 +5101,8 @@ async fn start_session_live(
     machine_id: String,
     agent: String,
     model: Option<String>,
+    effort: Option<Effort>,
+    fast: Option<bool>,
     cwd: Option<PathBuf>,
     prompt: String,
     images: Vec<Upload>,
@@ -4698,8 +5126,8 @@ async fn start_session_live(
             cwd: cwd.map(|p| p.to_string_lossy().into_owned()),
             prompt,
             model,
-            effort: None,
-            fast: None,
+            effort,
+            fast,
             checkout: None,
             images,
             assistant: false,
@@ -4735,6 +5163,24 @@ async fn start_session_live(
     match result {
         Ok((real_machine_id, row, live_queued)) => {
             let real_id = row.id.clone();
+            let pending_key = (machine_id.clone(), pending_id.clone());
+            let real_key = (real_machine_id.clone(), real_id.clone());
+            {
+                let mut efforts = inner.write_effort();
+                if let Some(saved_effort) = efforts.remove(&pending_key) {
+                    efforts.insert(real_key.clone(), saved_effort);
+                } else if let Some(eff) = effort {
+                    efforts.insert(real_key.clone(), eff.as_ref().to_owned());
+                }
+            }
+            {
+                let mut fasts = inner.write_fast();
+                if let Some(saved_fast) = fasts.remove(&pending_key) {
+                    fasts.insert(real_key, saved_fast);
+                } else if let Some(is_fast) = fast {
+                    fasts.insert(real_key, is_fast);
+                }
+            }
             let now_ms = transcript::now_epoch_ms();
             let notices_changed = {
                 let mut snap = inner.write_snapshot();
@@ -4768,12 +5214,16 @@ async fn start_session_live(
                 machine_id: real_machine_id.clone(),
                 session_id: real_id.clone(),
             });
+            inner.schedule_ui_cache_save();
             if let Some(cwd) = session_cwd {
                 let scope = inner.read_snapshot().diff_scope;
                 inner.refresh_diff_for(cwd, real_machine_id, real_id, scope);
             }
         }
         Err(err) => {
+            let pending_key = (machine_id.clone(), pending_id.clone());
+            inner.write_effort().remove(&pending_key);
+            inner.write_fast().remove(&pending_key);
             let msg = format!("Could not start session: {err:#}");
             let now_ms = transcript::now_epoch_ms();
             let notices_changed = {

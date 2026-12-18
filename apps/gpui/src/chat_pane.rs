@@ -10,16 +10,16 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use beep_app::state::{TodoItem, TodoStatus, ToolStep};
 use beep_app::{ChatEntry, ChatEntryKind, RowStatus, SessionDetail, TranscriptLoad, UsageSnapshot};
 use gpui_kit::base::TextViewStyle;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, WindowControlArea, div, px,
+    Animation, AnimationExt as _, AnyElement, App, ElementId, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div, px,
 };
 
 use crate::approval_card::{ApprovalAnswerCallback, ApprovalCardData, render_approval_card};
@@ -488,6 +488,7 @@ struct WorkingSinceSlot {
     session_id: String,
     turn_anchor: String,
     started_ms: i64,
+    frozen_now_ms: i64,
 }
 
 thread_local! {
@@ -502,7 +503,15 @@ fn current_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn resolve_working_elapsed_label(open: &SessionDetail) -> Option<String> {
+fn working_elapsed_between(started_ms: i64, now_ms: i64) -> Option<String> {
+    if now_ms <= 0 || started_ms <= 0 {
+        return None;
+    }
+    let elapsed_secs = ((now_ms - started_ms).max(0) / 1_000) as u64;
+    format_working_elapsed(elapsed_secs)
+}
+
+fn resolve_working_timing(open: &SessionDetail) -> Option<(i64, i64)> {
     let now_ms = current_unix_ms();
     if now_ms <= 0 {
         return None;
@@ -515,13 +524,13 @@ fn resolve_working_elapsed_label(open: &SessionDetail) -> Option<String> {
         .map(|e| e.id.as_str())
         .unwrap_or("initial");
 
-    let started_ms = WORKING_SINCE_TRACKER.with(|tracker| {
+    let pair = WORKING_SINCE_TRACKER.with(|tracker| {
         let mut slots = tracker.borrow_mut();
         if let Some(existing) = slots
             .iter()
             .find(|s| s.session_id == open.row.id && s.turn_anchor == turn_anchor)
         {
-            return existing.started_ms;
+            return (existing.started_ms, existing.frozen_now_ms);
         }
         slots.retain(|s| s.session_id != open.row.id);
         let seed_ms = if open.row.updated_ms > 0
@@ -539,12 +548,53 @@ fn resolve_working_elapsed_label(open: &SessionDetail) -> Option<String> {
             session_id: open.row.id.clone(),
             turn_anchor: turn_anchor.to_owned(),
             started_ms: seed_ms,
+            frozen_now_ms: now_ms,
         });
-        seed_ms
+        (seed_ms, now_ms)
     });
 
-    let elapsed_secs = ((now_ms - started_ms).max(0) / 1_000) as u64;
-    format_working_elapsed(elapsed_secs)
+    Some(pair)
+}
+
+fn render_working_elapsed_lead(open: &SessionDetail, palette: &BeepPalette) -> AnyElement {
+    let muted = palette.muted;
+    let dim = palette.dim;
+    let timing = resolve_working_timing(open);
+
+    let build_lead = move |container: gpui_kit::Div, elapsed: Option<String>| {
+        let mut row = container.child(div().flex_shrink_0().text_color(muted).child("Working"));
+        if let Some(elapsed_str) = elapsed {
+            row = row.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .text_size(px(11.5))
+                    .text_color(dim)
+                    .child(SharedString::from(elapsed_str)),
+            );
+        }
+        row
+    };
+
+    let base = div().flex_shrink_0().flex().items_center().gap(px(7.0));
+
+    if crate::status::still_animations_enabled() {
+        let stable = timing
+            .and_then(|(started_ms, frozen_now)| working_elapsed_between(started_ms, frozen_now));
+        return build_lead(base, stable).into_any_element();
+    }
+
+    let started_ms = timing.map(|(started, _)| started);
+    let anim = Animation::new(Duration::from_secs(1))
+        .repeat_synced()
+        .with_steps(1);
+
+    base.with_animation("chat-working-elapsed", anim, move |container, _delta| {
+        let live_elapsed =
+            started_ms.and_then(|started| working_elapsed_between(started, current_unix_ms()));
+        build_lead(container, live_elapsed)
+    })
+    .into_any_element()
 }
 
 fn clear_working_tracker(session_id: &str) {
@@ -553,56 +603,15 @@ fn clear_working_tracker(session_id: &str) {
     });
 }
 
-const DOT_MATRIX_5X5_FRAMES: [[[f32; 5]; 5]; 4] = [
-    [
-        [0.14, 0.28, 0.72, 0.28, 0.14],
-        [0.28, 0.65, 1.00, 0.65, 0.28],
-        [0.72, 1.00, 0.45, 1.00, 0.72],
-        [0.28, 0.65, 1.00, 0.65, 0.28],
-        [0.14, 0.28, 0.72, 0.28, 0.14],
-    ],
-    [
-        [0.22, 0.55, 0.30, 0.55, 0.22],
-        [0.55, 0.30, 0.92, 0.30, 0.55],
-        [0.30, 0.92, 1.00, 0.92, 0.30],
-        [0.55, 0.30, 0.92, 0.30, 0.55],
-        [0.22, 0.55, 0.30, 0.55, 0.22],
-    ],
-    [
-        [0.42, 0.20, 0.85, 0.20, 0.42],
-        [0.20, 0.88, 0.48, 0.88, 0.20],
-        [0.85, 0.48, 0.24, 0.48, 0.85],
-        [0.20, 0.88, 0.48, 0.88, 0.20],
-        [0.42, 0.20, 0.85, 0.20, 0.42],
-    ],
-    [
-        [0.16, 0.42, 0.58, 0.42, 0.16],
-        [0.42, 0.95, 0.70, 0.95, 0.42],
-        [0.58, 0.70, 0.90, 0.70, 0.58],
-        [0.42, 0.95, 0.70, 0.95, 0.42],
-        [0.16, 0.42, 0.58, 0.42, 0.16],
-    ],
-];
-
-/// Renders Beep's crisp `5x5` pixel/dot Neural Spark matrix (`14x14px`: `2px` dots, `1px` gaps).
+/// Renders Beep's animated `5x5` Neural Spark dot-matrix (`14x14px`).
+#[track_caller]
 pub(crate) fn render_dot_matrix_5x5(color: Hsla, phase: usize) -> AnyElement {
-    let pattern = &DOT_MATRIX_5X5_FRAMES[phase % DOT_MATRIX_5X5_FRAMES.len()];
-    div()
-        .w(px(14.0))
-        .h(px(14.0))
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .justify_between()
-        .children(pattern.map(|row| {
-            div()
-                .w_full()
-                .h(px(2.0))
-                .flex()
-                .justify_between()
-                .children(row.map(|alpha| div().size(px(2.0)).bg(color.opacity(alpha))))
-        }))
-        .into_any_element()
+    let caller = std::panic::Location::caller();
+    let id = ElementId::NamedChild(
+        Arc::new(ElementId::CodeLocation(*caller)),
+        SharedString::from(format!("spark-{phase}")),
+    );
+    crate::status::render_neural_spark(id, 14.0, color)
 }
 
 /// Cleans a tool step label, collapsing multi-line whitespace, stripping raw JSON blobs,
@@ -1047,11 +1056,6 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
 
     if let Some(open) = detail {
         if open.row.status == RowStatus::Working || open.row.is_running {
-            let phase = open
-                .entries
-                .len()
-                .wrapping_add(open.entries.last().map_or(0, |e| e.markdown.len() / 24));
-            let elapsed = resolve_working_elapsed_label(open);
             let doing_detail = open
                 .row
                 .doing
@@ -1071,24 +1075,12 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
                 .font_family(sans_font())
                 .text_size(px(12.5))
                 .line_height(px(18.0))
-                .child(render_dot_matrix_5x5(palette.accent, phase))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(palette.muted)
-                        .child("Working"),
-                );
-
-            if let Some(elapsed_str) = elapsed {
-                working_row = working_row.child(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(mono_font())
-                        .text_size(px(11.5))
-                        .text_color(palette.dim)
-                        .child(SharedString::from(elapsed_str)),
-                );
-            }
+                .child(crate::status::render_neural_spark(
+                    "chat-working-spark",
+                    15.0,
+                    palette.accent,
+                ))
+                .child(render_working_elapsed_lead(open, &palette));
 
             if let Some(doing_str) = doing_detail {
                 working_row = working_row
@@ -1719,7 +1711,11 @@ fn render_transcript_area(
 
         let mut row = div().flex().items_center().gap(px(8.0));
         if is_loading || open.row.status == RowStatus::Working || open.row.is_running {
-            row = row.child(render_dot_matrix_5x5(palette.accent, 0));
+            row = row.child(crate::status::render_neural_spark(
+                "chat-loading-spark",
+                15.0,
+                palette.accent,
+            ));
         }
         row = row.child(
             div()
@@ -1869,7 +1865,11 @@ fn render_transcript_area(
                 .font_family(sans_font())
                 .text_size(px(12.0))
                 .text_color(palette.muted)
-                .child(render_dot_matrix_5x5(palette.accent, visible_entries.len()))
+                .child(crate::status::render_neural_spark(
+                    "chat-syncing-spark",
+                    14.0,
+                    palette.accent,
+                ))
                 .child("Syncing latest updates..."),
         );
     }
@@ -3169,7 +3169,11 @@ fn render_beep_tool_command_line(
     let mark = if step.failed {
         icons::render_glyph(icons::UiGlyph::Alert, 11.5, palette.err)
     } else if step.running {
-        render_dot_matrix_5x5(palette.accent, step.target.len())
+        crate::status::render_neural_spark(
+            ElementId::NamedChild(Arc::new(row_id.clone()), "spark".into()),
+            14.0,
+            palette.accent,
+        )
     } else {
         icons::render_glyph(icons::UiGlyph::Check, 11.0, palette.ok.opacity(0.8))
     };
@@ -3907,5 +3911,25 @@ mod tests {
         assert!(chat_entry_matches_query(&entry, "INLINE FIND"));
         assert!(chat_entry_matches_query(&entry, "shortcuts.rs"));
         assert!(!chat_entry_matches_query(&entry, "nonexistent-token"));
+    }
+
+    #[test]
+    fn working_elapsed_ticks_live_seconds_from_turn_start() {
+        use super::working_elapsed_between;
+
+        let started_ms = 1_700_000_000_000_i64;
+        assert_eq!(working_elapsed_between(started_ms, started_ms + 400), None);
+        assert_eq!(
+            working_elapsed_between(started_ms, started_ms + 5_000).as_deref(),
+            Some("5s")
+        );
+        assert_eq!(
+            working_elapsed_between(started_ms, started_ms + 6_000).as_deref(),
+            Some("6s")
+        );
+        assert_eq!(
+            working_elapsed_between(started_ms, started_ms + 7_000).as_deref(),
+            Some("7s")
+        );
     }
 }

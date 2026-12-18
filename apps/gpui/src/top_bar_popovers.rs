@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use beep_app::RowStatus;
 use beep_app::state::{
@@ -15,9 +15,9 @@ use beep_app::usage::{
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px, relative, rgb,
+    Animation, AnimationExt as _, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, ease_out_quint, px, relative, rgb,
 };
 
 use crate::icons::{self, HarnessKind, UiGlyph};
@@ -28,6 +28,31 @@ const WARN_USED_PCT: u8 = 70;
 
 /// Maximum number of daily usage rows shown before expanding.
 const DAILY_PREVIEW_LIMIT: usize = 5;
+
+/// Popover entrance fade duration matching `--dur-pop` (`140ms`) in `skins.css`.
+const POPOVER_ENTER_DURATION_MS: u64 = 140;
+
+fn popover_animations_disabled() -> bool {
+    std::env::var_os("BEEP_STILL_ART").is_some()
+}
+
+fn with_popover_enter_animation<E>(element: E, id: &'static str) -> AnyElement
+where
+    E: IntoElement + gpui_kit::Styled + 'static,
+{
+    if popover_animations_disabled() {
+        element.into_any_element()
+    } else {
+        element
+            .with_animation(
+                id,
+                Animation::new(Duration::from_millis(POPOVER_ENTER_DURATION_MS))
+                    .with_easing(ease_out_quint()),
+                |el, delta| el.opacity(delta.clamp(0.0, 1.0)),
+            )
+            .into_any_element()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopBarPopover {
@@ -414,7 +439,7 @@ pub fn render_usage_popover(
         );
     }
 
-    div()
+    let panel = div()
         .id("usage-popover")
         .debug_selector(|| "usage-popover".into())
         .w(px(460.0))
@@ -443,8 +468,9 @@ pub fn render_usage_popover(
                 .max_h(bounded_height)
                 .overflow_y_scrollbar()
                 .child(stack),
-        )
-        .into_any_element()
+        );
+
+    with_popover_enter_animation(panel, "usage-popover-pop-in")
 }
 
 fn usage_card(p: BeepPalette) -> Div {
@@ -2166,7 +2192,7 @@ pub fn render_notifications_popover(
             .into_any_element()
     };
 
-    div()
+    let panel = div()
         .id("notifications-popover")
         .debug_selector(|| "notifications-popover".into())
         .w(px(420.0))
@@ -2189,8 +2215,9 @@ pub fn render_notifications_popover(
         .text_size(px(13.0))
         .line_height(px(17.0))
         .child(header)
-        .child(body)
-        .into_any_element()
+        .child(body);
+
+    with_popover_enter_animation(panel, "notifications-popover-pop-in")
 }
 
 fn format_project_prefixed_title(project: &str, title: &str) -> String {

@@ -2137,3 +2137,442 @@ async fn image_attachments_convert_to_uploads_and_support_image_only_start_and_s
     assert_eq!(started.entries.len(), 1);
     assert_eq!(started.entries[0].markdown, "[Image: wireframe.png]");
 }
+
+#[test]
+fn parse_effort_maps_all_variants_case_insensitively() {
+    assert_eq!(parse_effort(None), None);
+    assert_eq!(parse_effort(Some("")), None);
+    assert_eq!(parse_effort(Some("   ")), None);
+    assert_eq!(parse_effort(Some("unknown-level")), None);
+
+    assert_eq!(parse_effort(Some("off")), Some(Effort::Off));
+    assert_eq!(parse_effort(Some("Minimal")), Some(Effort::Minimal));
+    assert_eq!(parse_effort(Some("low")), Some(Effort::Low));
+    assert_eq!(parse_effort(Some("LOW")), Some(Effort::Low));
+    assert_eq!(parse_effort(Some("medium")), Some(Effort::Medium));
+    assert_eq!(parse_effort(Some("  Medium  ")), Some(Effort::Medium));
+    assert_eq!(parse_effort(Some("high")), Some(Effort::High));
+    assert_eq!(parse_effort(Some("HIGH")), Some(Effort::High));
+    assert_eq!(parse_effort(Some("xhigh")), Some(Effort::Xhigh));
+    assert_eq!(parse_effort(Some("x-high")), Some(Effort::Xhigh));
+    assert_eq!(parse_effort(Some("max")), Some(Effort::Max));
+    assert_eq!(parse_effort(Some("MAX")), Some(Effort::Max));
+    assert_eq!(parse_effort(Some("none")), Some(Effort::None));
+    assert_eq!(parse_effort(Some("Ultra")), Some(Effort::Ultra));
+}
+
+#[tokio::test]
+async fn configure_session_and_start_with_options_track_effort_and_fast_and_emit_events() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview starts");
+
+    let target = ctrl.sessions()[0].clone();
+    ctrl.select_session(target.machine_id.clone(), target.id.clone());
+    assert_eq!(ctrl.session_effort(&target.machine_id, &target.id), None);
+    assert_eq!(ctrl.session_fast(&target.machine_id, &target.id), None);
+
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    let (sess_rev_before, snap_rev_before) = (ctrl.session_revision(), ctrl.snapshot_revision());
+
+    ctrl.configure_session(
+        target.machine_id.clone(),
+        target.id.clone(),
+        Some("claude-opus-4-6".to_owned()),
+        Some("High".to_owned()),
+        Some(true),
+    );
+
+    assert_eq!(
+        ctrl.session_effort(&target.machine_id, &target.id)
+            .as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        ctrl.session_fast(&target.machine_id, &target.id),
+        Some(true)
+    );
+    assert_eq!(
+        ctrl.open_session()
+            .and_then(|open| open.row.model)
+            .as_deref(),
+        Some("claude-opus-4-6")
+    );
+    assert!(ctrl.session_revision() > sess_rev_before);
+    assert!(ctrl.snapshot_revision() > snap_rev_before);
+    assert!(sink.snapshot().contains(&AppEvent::SessionsChanged));
+
+    // Switching model via configure_session_model preserves existing effort and fast state.
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    ctrl.configure_session_model(
+        target.machine_id.clone(),
+        target.id.clone(),
+        "claude-sonnet-4-6".to_owned(),
+    );
+    assert_eq!(
+        ctrl.open_session()
+            .and_then(|open| open.row.model)
+            .as_deref(),
+        Some("claude-sonnet-4-6")
+    );
+    assert_eq!(
+        ctrl.session_effort(&target.machine_id, &target.id)
+            .as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        ctrl.session_fast(&target.machine_id, &target.id),
+        Some(true)
+    );
+    assert!(sink.snapshot().contains(&AppEvent::SessionsChanged));
+
+    // Updating effort and fast alone keeps the current model and bumps revisions.
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    let snap_rev_mid = ctrl.snapshot_revision();
+    ctrl.configure_session(
+        target.machine_id.clone(),
+        target.id.clone(),
+        None,
+        Some("MAX".to_owned()),
+        Some(false),
+    );
+    assert_eq!(
+        ctrl.open_session()
+            .and_then(|open| open.row.model)
+            .as_deref(),
+        Some("claude-sonnet-4-6")
+    );
+    assert_eq!(
+        ctrl.session_effort(&target.machine_id, &target.id)
+            .as_deref(),
+        Some("max")
+    );
+    assert_eq!(
+        ctrl.session_fast(&target.machine_id, &target.id),
+        Some(false)
+    );
+    assert!(ctrl.snapshot_revision() > snap_rev_mid);
+    assert!(sink.snapshot().contains(&AppEvent::SessionsChanged));
+
+    // Starting a new session with effort and fast options records them immediately.
+    ctrl.start_session_with_options(
+        StartSessionRequest {
+            machine_id: target.machine_id,
+            project_id: ctrl.projects().first().map(|p| p.id.clone()),
+            cwd: None,
+            agent: "codex".to_owned(),
+            model: Some("gpt-5.4".to_owned()),
+            prompt: "Verify streaming session startup".to_owned(),
+            images: Vec::new(),
+        },
+        Some("Medium".to_owned()),
+        Some(true),
+    );
+    let started = ctrl.open_session().expect("started session open");
+    assert_eq!(
+        ctrl.session_effort(&started.row.machine_id, &started.row.id)
+            .as_deref(),
+        Some("medium")
+    );
+    assert_eq!(
+        ctrl.session_fast(&started.row.machine_id, &started.row.id),
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn ui_startup_cache_round_trips_and_hydrates_snapshot_before_mesh_boot() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let cache_file = ui_cache_path(&paths);
+
+    // Missing and corrupt files return None cleanly without panicking.
+    assert_eq!(load_ui_startup_cache(&cache_file), None);
+    std::fs::write(&cache_file, b"\xff\x00corrupt-msgpack").expect("write corrupt");
+    assert_eq!(load_ui_startup_cache(&cache_file), None);
+
+    let sample = UiStartupCache {
+        machines: vec![
+            MachineSummary {
+                id: "m-local".to_owned(),
+                name: "build-box".to_owned(),
+                online: true,
+                is_local: true,
+                running_sessions: 1,
+                free_disk_bytes: Some(250_000_000_000),
+                total_disk_bytes: Some(500_000_000_000),
+                platform: Some("linux".to_owned()),
+                color_index: 1,
+            },
+            MachineSummary {
+                id: "m-remote".to_owned(),
+                name: "gpu-box".to_owned(),
+                online: true,
+                is_local: false,
+                running_sessions: 0,
+                free_disk_bytes: None,
+                total_disk_bytes: None,
+                platform: Some("macos".to_owned()),
+                color_index: 2,
+            },
+        ],
+        projects: vec![ProjectSummary {
+            id: "proj-core".to_owned(),
+            name: "project".to_owned(),
+            local_path: Some(PathBuf::from("/srv/project")),
+            group: Some("Work".to_owned()),
+            active_count: 1,
+            needs_you_count: 1,
+            pinned: true,
+            color_index: 3,
+            machine_count: 2,
+        }],
+        sessions: vec![SessionRow {
+            id: "s-cached-1".to_owned(),
+            machine_id: "m-local".to_owned(),
+            machine_name: "build-box".to_owned(),
+            project_id: Some("proj-core".to_owned()),
+            project_name: Some("project".to_owned()),
+            parent_id: None,
+            title: "Cached startup session".to_owned(),
+            agent: "claude".to_owned(),
+            model: Some("claude-sonnet-4-6".to_owned()),
+            status: RowStatus::NeedsYou,
+            doing: Some("Waiting for approval".to_owned()),
+            updated_label: "1m ago".to_owned(),
+            updated_ms: 1_700_000_000_000,
+            changed_files: 3,
+            cwd: Some(PathBuf::from("/srv/project")),
+            branch: Some("feat/cache".to_owned()),
+            last_message_preview: Some("Ready for review".to_owned()),
+            last_command: Some("cargo test".to_owned()),
+            is_running: true,
+        }],
+    };
+
+    save_ui_startup_cache_sync(&cache_file, &sample).expect("atomic save succeeds");
+    assert_eq!(load_ui_startup_cache(&cache_file), Some(sample.clone()));
+
+    // Verify offline preview never overwrites or writes ui-cache.msgpack.
+    let preview_dir = TempDir::new().expect("preview dir");
+    let preview_paths = AppPaths::new(preview_dir.path().to_path_buf()).expect("preview paths");
+    let preview_ctrl = AppController::start_offline_preview(
+        preview_paths.clone(),
+        RecordingSink::new(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview");
+    preview_ctrl.inner.schedule_ui_cache_save();
+    assert!(!ui_cache_path(&preview_paths).exists());
+
+    // Capture the hydrated snapshot synchronously when `NoticesChanged` fires at the top of
+    // `boot_live_inner`, before endpoint bind or mesh creation can overwrite machines/projects.
+    #[derive(Clone)]
+    struct HydratedState {
+        machines: Vec<MachineSummary>,
+        projects: Vec<ProjectSummary>,
+        sessions: Vec<SessionRow>,
+        notice_count: usize,
+    }
+
+    let hydrated_capture: Arc<StdMutex<Option<HydratedState>>> = Arc::new(StdMutex::new(None));
+    let capture_slot = Arc::clone(&hydrated_capture);
+    let ctrl_slot: Arc<StdMutex<Option<ControllerHandle>>> = Arc::new(StdMutex::new(None));
+    let ctrl_for_sink = Arc::clone(&ctrl_slot);
+    let events_seen = Arc::new(StdMutex::new(Vec::new()));
+    let events_for_sink = Arc::clone(&events_seen);
+    let hydrated_notify = Arc::new(Notify::new());
+    let notify_for_sink = Arc::clone(&hydrated_notify);
+
+    let sink: SharedSink = Arc::new(FnSink(move |event: AppEvent| {
+        let is_notices = event == AppEvent::NoticesChanged;
+        events_for_sink
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event);
+        if is_notices
+            && let Some(ctrl) = ctrl_for_sink
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+        {
+            let mut guard = capture_slot.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.is_none() {
+                *guard = Some(HydratedState {
+                    machines: ctrl.machines(),
+                    projects: ctrl.projects(),
+                    sessions: ctrl.sessions(),
+                    notice_count: ctrl.forge_notices().len(),
+                });
+                notify_for_sink.notify_waiters();
+            }
+        }
+    }));
+
+    // Pause before returning to executor or register `ctrl_slot` synchronously on this thread
+    // before awaiting `hydrated_notify`.
+    let notified = hydrated_notify.notified();
+    let ctrl = AppController::start(paths, sink, tokio::runtime::Handle::current())
+        .expect("live controller starts");
+    *ctrl_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&ctrl));
+
+    // If `hydrate_ui_startup_cache` completed on a worker thread before `ctrl_slot` was set,
+    // check `events_seen` directly; otherwise await `notified`.
+    let already_hydrated = events_seen
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(&AppEvent::NoticesChanged);
+    if !already_hydrated {
+        timeout(Duration::from_secs(5), notified)
+            .await
+            .expect("startup cache hydrated within timeout");
+    }
+
+    let events = events_seen
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(events.contains(&AppEvent::MachinesChanged));
+    assert!(events.contains(&AppEvent::ProjectsChanged));
+    assert!(events.contains(&AppEvent::SessionsChanged));
+    assert!(events.contains(&AppEvent::NoticesChanged));
+
+    if let Some(captured) = hydrated_capture
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+    {
+        assert_eq!(captured.machines, sample.machines);
+        assert_eq!(captured.projects, sample.projects);
+        assert_eq!(captured.sessions, sample.sessions);
+        assert!(captured.notice_count >= 1);
+    } else {
+        assert_eq!(ctrl.sessions(), sample.sessions);
+    }
+
+    drop(ctrl_slot);
+    drop(ctrl);
+}
+
+#[tokio::test]
+async fn streaming_machine_session_merges_preserve_peers_until_offline_prune() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview");
+
+    let make_row = |machine_id: &str, id: &str, title: &str, updated_ms: i64| SessionRow {
+        id: id.to_owned(),
+        machine_id: machine_id.to_owned(),
+        machine_name: machine_id.to_owned(),
+        project_id: None,
+        project_name: None,
+        parent_id: None,
+        title: title.to_owned(),
+        agent: "claude".to_owned(),
+        model: None,
+        status: RowStatus::Working,
+        doing: None,
+        updated_label: "now".to_owned(),
+        updated_ms,
+        changed_files: 0,
+        cwd: Some(PathBuf::from("/srv/project")),
+        branch: None,
+        last_message_preview: None,
+        last_command: None,
+        is_running: true,
+    };
+
+    {
+        let mut snap = ctrl.inner.write_snapshot();
+        snap.set_sessions(vec![
+            make_row("box-fast", "s-fast-old", "Old fast", 100),
+            make_row("box-slow", "s-slow-cached", "Cached slow", 200),
+            make_row("box-offline", "s-offline-cached", "Cached offline", 300),
+        ]);
+    }
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    // Fast peer resolves first: replaces only `box-fast`, preserving `box-slow` and `box-offline`.
+    apply_machine_session_rows(
+        &ctrl.inner,
+        "box-fast",
+        vec![make_row("box-fast", "s-fast-new", "Fresh fast", 500)],
+        HashMap::new(),
+        HashMap::new(),
+        500,
+    );
+    let ids_after_fast: Vec<String> = ctrl.sessions().into_iter().map(|r| r.id).collect();
+    assert_eq!(
+        ids_after_fast,
+        vec![
+            "s-fast-new".to_owned(),
+            "s-offline-cached".to_owned(),
+            "s-slow-cached".to_owned(),
+        ]
+    );
+    assert!(sink.snapshot().contains(&AppEvent::SessionsChanged));
+
+    // Slow peer resolves second: replaces only `box-slow`.
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    apply_machine_session_rows(
+        &ctrl.inner,
+        "box-slow",
+        vec![make_row("box-slow", "s-slow-new", "Fresh slow", 600)],
+        HashMap::new(),
+        HashMap::new(),
+        600,
+    );
+    let ids_after_slow: Vec<String> = ctrl.sessions().into_iter().map(|r| r.id).collect();
+    assert_eq!(
+        ids_after_slow,
+        vec![
+            "s-slow-new".to_owned(),
+            "s-fast-new".to_owned(),
+            "s-offline-cached".to_owned(),
+        ]
+    );
+    assert!(sink.snapshot().contains(&AppEvent::SessionsChanged));
+
+    // Once all online targets finish, pruning removes `box-offline`.
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    let keep: HashSet<String> = ["box-fast".to_owned(), "box-slow".to_owned()]
+        .into_iter()
+        .collect();
+    prune_stale_machine_sessions(&ctrl.inner, &keep, 700);
+    let ids_after_prune: Vec<String> = ctrl.sessions().into_iter().map(|r| r.id).collect();
+    assert_eq!(
+        ids_after_prune,
+        vec!["s-slow-new".to_owned(), "s-fast-new".to_owned()]
+    );
+    assert!(sink.snapshot().contains(&AppEvent::SessionsChanged));
+}

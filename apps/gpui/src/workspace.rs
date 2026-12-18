@@ -22,7 +22,8 @@ use beep_app::{
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
-    Escape as InputEscape, Input, InputEvent, InputState, Textarea, TextareaState,
+    Backspace as InputBackspace, Escape as InputEscape, Input, InputEvent, InputState,
+    SelectAll as InputSelectAll, Textarea, TextareaState,
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
@@ -546,6 +547,7 @@ pub struct BeepWorkspace {
     nav_history: Vec<NavEntry>,
     nav_history_idx: usize,
     applying_nav_history: bool,
+    unconsumed_input_backspace: Cell<bool>,
     composer: Entity<Composer>,
     chat_scroll: ScrollHandle,
     focus_handle: FocusHandle,
@@ -1007,6 +1009,7 @@ impl BeepWorkspace {
             nav_history: vec![NavEntry::Home(HomeTab::Board)],
             nav_history_idx: 0,
             applying_nav_history: false,
+            unconsumed_input_backspace: Cell::new(false),
             composer,
             chat_scroll: ScrollHandle::new(),
             focus_handle,
@@ -1311,6 +1314,7 @@ impl BeepWorkspace {
                 session_id,
             } => {
                 self.select_session(machine_id.clone(), session_id.clone(), cx);
+                self.focus_chat_composer(window, cx);
             }
             HomeViewEvent::OpenMachine(machine_id) => {
                 self.open_machine_view(machine_id.clone(), cx);
@@ -1320,6 +1324,7 @@ impl BeepWorkspace {
             }
             HomeViewEvent::NewSession { project_id } => {
                 self.enter_new_session_mode(project_id.clone(), cx);
+                self.focus_chat_composer(window, cx);
             }
             HomeViewEvent::NoticeAction {
                 url,
@@ -1332,6 +1337,7 @@ impl BeepWorkspace {
                     session_id.as_deref().filter(|s| !s.is_empty()),
                 ) {
                     self.select_session(m.to_owned(), s.to_owned(), cx);
+                    self.focus_chat_composer(window, cx);
                 } else if let Some(target_url) =
                     url.as_deref().map(str::trim).filter(|u| !u.is_empty())
                 {
@@ -1340,8 +1346,8 @@ impl BeepWorkspace {
                         cx.notify();
                     }
                 } else {
-                    let _ = window;
                     self.enter_new_session_mode(None, cx);
+                    self.focus_chat_composer(window, cx);
                 }
             }
             HomeViewEvent::QuickReply {
@@ -1408,6 +1414,7 @@ impl BeepWorkspace {
         match command {
             PaletteCommand::NewSession => {
                 self.enter_new_session_mode(None, cx);
+                self.focus_chat_composer(window, cx);
             }
             PaletteCommand::ToggleTheme => {
                 self.toggle_theme(cx);
@@ -1461,7 +1468,7 @@ impl BeepWorkspace {
                 session_id,
             } => {
                 self.select_session(machine_id, session_id, cx);
-                self.focus_handle.focus(window, cx);
+                self.focus_chat_composer(window, cx);
             }
         }
     }
@@ -1492,7 +1499,19 @@ impl BeepWorkspace {
             .iter()
             .find(|s| s.machine_id == machine_id && s.id == session_id)
         {
-            self.project_id = row.project_id.clone();
+            self.project_id = row.project_id.clone().or_else(|| {
+                let projects = self.controller.projects_arc();
+                row.cwd.as_deref().and_then(|cwd| {
+                    projects
+                        .iter()
+                        .find(|p| {
+                            p.local_path
+                                .as_deref()
+                                .is_some_and(|lp| cwd == lp || cwd.starts_with(lp))
+                        })
+                        .map(|p| p.id.clone())
+                })
+            });
             session_cwd = row.cwd.clone();
         }
 
@@ -3180,7 +3199,7 @@ impl BeepWorkspace {
         push_nav_history(&mut self.nav_history, &mut self.nav_history_idx, entry);
     }
 
-    /// Steps backward in `nav_history` (`Cmd+[` / `Ctrl+[`).
+    /// Steps backward in `nav_history` (`Cmd+[` / `Ctrl+[` / `Alt+Left`).
     pub fn history_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.sync_current_nav_substate(cx);
         let Some(target) =
@@ -3192,7 +3211,12 @@ impl BeepWorkspace {
         true
     }
 
-    /// Steps forward in `nav_history` (`Cmd+]` / `Ctrl+]`).
+    /// Alias for [`Self::history_back`].
+    pub fn nav_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.history_back(window, cx)
+    }
+
+    /// Steps forward in `nav_history` (`Cmd+]` / `Ctrl+]` / `Alt+Right`).
     pub fn history_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.sync_current_nav_substate(cx);
         let Some(target) =
@@ -3204,54 +3228,97 @@ impl BeepWorkspace {
         true
     }
 
+    /// Alias for [`Self::history_forward`].
+    pub fn nav_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.history_forward(window, cx)
+    }
+
+    /// Steps back via `nav_history` when a distinct prior entry exists, or moves to `fallback`
+    /// while preserving the current entry ahead of `nav_history_idx` so `Cmd+]` returns to it.
+    fn step_back_retaining_forward(
+        &mut self,
+        fallback: NavEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.sync_current_nav_substate(cx);
+        let current = self.snapshot_nav_entry(cx);
+        if !self.nav_history.is_empty() {
+            let clamped = self.nav_history_idx.min(self.nav_history.len() - 1);
+            if clamped > 0 && self.nav_history[clamped - 1] != current {
+                return self.nav_back(window, cx);
+            }
+        }
+
+        if current == fallback {
+            return false;
+        }
+
+        prepend_nav_history_parent(
+            &mut self.nav_history,
+            &mut self.nav_history_idx,
+            current,
+            fallback.clone(),
+        );
+        self.apply_nav_entry(fallback, window, cx);
+        true
+    }
+
     fn apply_nav_entry(&mut self, entry: NavEntry, window: &mut Window, cx: &mut Context<Self>) {
         self.applying_nav_history = true;
         match entry {
             NavEntry::Home(tab) => {
                 self.home_view.update(cx, |hv, cx| hv.set_tab(tab, cx));
                 self.navigate(MainScreen::Home, cx);
+                self.focus_handle.focus(window, cx);
             }
             NavEntry::Terminals => {
                 self.open_terminals_view(window, cx);
             }
             NavEntry::Timeline => {
                 self.navigate(MainScreen::Timeline, cx);
+                self.focus_handle.focus(window, cx);
             }
             NavEntry::Projects {
                 project_id: Some(pid),
                 tab,
             } => {
-                self.open_project_view(pid, cx);
-                self.project_tab = tab;
-                cx.notify();
+                self.open_project_tab_view(pid, tab, cx);
+                self.focus_handle.focus(window, cx);
             }
             NavEntry::Projects {
                 project_id: None, ..
             } => {
                 self.navigate(MainScreen::Projects, cx);
+                self.focus_handle.focus(window, cx);
             }
             NavEntry::Machines {
                 machine_id: Some(mid),
             } => {
                 self.open_machine_view(mid, cx);
+                self.focus_handle.focus(window, cx);
             }
             NavEntry::Machines { machine_id: None } => {
                 self.selected_machine_id = None;
                 self.navigate(MainScreen::Machines, cx);
+                self.focus_handle.focus(window, cx);
             }
             NavEntry::Settings(section) => {
                 self.settings_section = section;
                 self.settings.active_section = section;
                 self.navigate(MainScreen::Settings, cx);
+                self.focus_handle.focus(window, cx);
             }
             NavEntry::Session {
                 machine_id,
                 session_id,
             } => {
                 self.select_session(machine_id, session_id, cx);
+                self.focus_chat_composer(window, cx);
             }
             NavEntry::NewSession { project_id } => {
                 self.enter_new_session_mode(project_id, cx);
+                self.focus_chat_composer(window, cx);
             }
         }
         self.applying_nav_history = false;
@@ -3300,16 +3367,18 @@ impl BeepWorkspace {
         cx.notify();
     }
 
-    /// Opens inline Find (`⌘F`): focuses the project rail filter on `Projects`, or opens the
-    /// `34px` conversation find bar on `Session` / `Timeline` split.
+    /// Opens inline Find (`⌘F`): focuses the project rail filter on a selected `Project` (or
+    /// lets `ProjectIndex` focus its search field), or opens the `34px` conversation find bar.
     pub fn open_find_in_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.screen == MainScreen::Projects {
-            if self.projects_view_selection.is_some() && self.sidebar_collapsed {
-                self.sidebar_collapsed = false;
+            if self.projects_view_selection.is_some() {
+                if self.sidebar_collapsed {
+                    self.sidebar_collapsed = false;
+                }
+                self.project_rail_filter_input
+                    .update(cx, |state, cx| state.focus(window, cx));
+                cx.notify();
             }
-            self.project_rail_filter_input
-                .update(cx, |state, cx| state.focus(window, cx));
-            cx.notify();
             return;
         }
 
@@ -3347,7 +3416,11 @@ impl BeepWorkspace {
     pub fn close_chat_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chat_find_open = false;
         self.chat_find_match_idx = 0;
-        self.focus_handle.focus(window, cx);
+        if self.screen == MainScreen::Session {
+            self.focus_chat_composer(window, cx);
+        } else {
+            self.focus_handle.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -3647,6 +3720,7 @@ impl BeepWorkspace {
             } => {
                 self.set_top_bar_popover(None, cx);
                 self.select_session(machine_id, session_id, cx);
+                self.focus_chat_composer(window, cx);
             }
         }
     }
@@ -3668,41 +3742,65 @@ impl BeepWorkspace {
         }
     }
 
-    fn has_active_text_or_terminal_focus(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        if self.terminal.read(cx).focus_handle(cx).is_focused(window) {
+    fn is_any_text_input_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        if self.palette_modal.read(cx).is_open() || self.shortcuts_sheet.read(cx).is_open() {
             return true;
         }
-        self.is_any_text_input_focused(window, cx)
-    }
 
-    fn is_any_text_input_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        if self.composer.read(cx).is_input_focused(window, cx)
-            || self.file_tree.read(cx).is_filter_focused(window, cx)
-            || (self.file_edit_active
-                && self
-                    .file_edit_textarea
-                    .as_ref()
-                    .is_some_and(|ta| ta.read(cx).focus_handle(cx).is_focused(window)))
-            || (self.chat_find_open
-                && self
-                    .chat_find_input
-                    .read(cx)
-                    .focus_handle(cx)
-                    .is_focused(window))
-            || self
-                .project_rail_filter_input
+        let on_session = self.screen == MainScreen::Session
+            || (self.screen == MainScreen::Timeline
+                && self.timeline_state.split != TimelineSplit::None);
+        let composer_focused = self.composer.read(cx).is_input_focused(window, cx);
+        let file_filter_focused = self.file_tree.read(cx).is_filter_focused(window, cx);
+        let file_edit_focused = self.file_edit_active
+            && self
+                .file_edit_textarea
+                .as_ref()
+                .is_some_and(|ta| ta.read(cx).focus_handle(cx).is_focused(window));
+        let chat_find_focused = self.chat_find_open
+            && self
+                .chat_find_input
                 .read(cx)
                 .focus_handle(cx)
-                .is_focused(window)
-            || self
-                .project_composer_input
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
-            || self.palette_modal.read(cx).is_open()
-            || self.shortcuts_sheet.read(cx).is_open()
+                .is_focused(window);
+        let rail_filter_focused = self
+            .project_rail_filter_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let project_composer_focused = self
+            .project_composer_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+
+        if on_session
+            && (composer_focused || file_filter_focused || file_edit_focused || chat_find_focused)
         {
             return true;
+        }
+        if rail_filter_focused
+            && ((self.screen == MainScreen::Projects && self.projects_view_selection.is_some())
+                || (self.screen == MainScreen::Session && !self.show_global_sidebar_in_session))
+        {
+            return true;
+        }
+        if project_composer_focused
+            && self.screen == MainScreen::Projects
+            && self.projects_view_selection.is_some()
+        {
+            return true;
+        }
+
+        // Guard against stale off-screen focus handles owned by the workspace.
+        if composer_focused
+            || file_filter_focused
+            || file_edit_focused
+            || chat_find_focused
+            || rail_filter_focused
+            || project_composer_focused
+        {
+            return false;
         }
 
         let Some(focused) = window.focused(cx) else {
@@ -3713,59 +3811,273 @@ impl BeepWorkspace {
             && focused != self.timeline_state.focus_handle
             && focused != self.terminal.read(cx).focus_handle(cx)
             && self.composer.read(cx).open_menu().is_none()
+            && focused.is_rendered(window)
     }
 
-    fn step_up_level(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn active_session_parent_target(&self) -> Option<(String, String)> {
+        if self.new_session_mode {
+            return None;
+        }
+        let sessions = self.controller.sessions_arc();
+        let open = self.controller.open_session_arc();
+        let (current_machine, parent_id) = if let Some(ref detail) = open
+            && self
+                .session_id
+                .as_deref()
+                .is_none_or(|sid| sid == detail.row.id)
+        {
+            (
+                detail.row.machine_id.as_str(),
+                detail.row.parent_id.as_deref()?,
+            )
+        } else {
+            let (mid, sid) = self.machine_id.as_deref().zip(self.session_id.as_deref())?;
+            let row = sessions
+                .iter()
+                .find(|r| r.machine_id == mid && r.id == sid)?;
+            (row.machine_id.as_str(), row.parent_id.as_deref()?)
+        };
+        let parent_id = parent_id.trim();
+        if parent_id.is_empty() {
+            return None;
+        }
+        if let Some(parent_row) = sessions
+            .iter()
+            .find(|r| r.machine_id == current_machine && r.id == parent_id)
+            .or_else(|| sessions.iter().find(|r| r.id == parent_id))
+        {
+            Some((parent_row.machine_id.clone(), parent_row.id.clone()))
+        } else {
+            Some((current_machine.to_owned(), parent_id.to_owned()))
+        }
+    }
+
+    fn session_parent_nav_fallback(&self) -> NavEntry {
+        let projects = self.controller.projects_arc();
+        let open_session = self.controller.open_session_arc();
+        resolve_session_project(
+            &projects,
+            open_session.as_deref(),
+            self.session_id.as_deref(),
+            self.project_id.as_deref(),
+            self.new_session_mode,
+        )
+        .map(|p| NavEntry::Projects {
+            project_id: Some(p.id.clone()),
+            tab: ProjectTab::Overview,
+        })
+        .unwrap_or(NavEntry::Home(HomeTab::Board))
+    }
+
+    fn handle_unconsumed_input_backspace(
+        &mut self,
+        _: &InputBackspace,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.unconsumed_input_backspace.set(true);
+    }
+
+    fn try_clear_focused_filter_input(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self
+            .project_rail_filter_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            if !self.project_rail_filter_input.read(cx).value().is_empty() {
+                self.project_rail_filter_input
+                    .update(cx, |state, cx| state.clean(window, cx));
+                return true;
+            }
+            return false;
+        }
+
+        let Some(focused) = window.focused(cx) else {
+            return false;
+        };
+        if !focused.is_rendered(window) {
+            return false;
+        }
+
+        self.unconsumed_input_backspace.set(false);
+        focused.dispatch_action(&InputSelectAll, window, cx);
+        focused.dispatch_action(&InputBackspace, window, cx);
+        !self.unconsumed_input_backspace.get()
+    }
+
+    fn handle_escape_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let terminal_focused = self.terminal.read(cx).focus_handle(cx).is_focused(window);
+
         match self.screen {
             MainScreen::Session => {
-                let valid_project = self.project_id.clone().filter(|pid| {
-                    self.controller
-                        .projects_arc()
-                        .iter()
-                        .any(|proj| &proj.id == pid)
-                });
-                if let Some(pid) = valid_project {
-                    self.open_project_view(pid, cx);
-                } else {
-                    self.navigate(MainScreen::Home, cx);
+                // `leavePane`: unzoom right dock or return focus from file filter / dock terminal to composer.
+                if self.right_dock_zoomed {
+                    self.right_dock_zoomed = false;
+                    self.focus_chat_composer(window, cx);
+                    cx.notify();
+                    return true;
                 }
-                self.focus_handle.focus(window, cx);
-                true
-            }
-            MainScreen::Projects => {
-                if self.projects_view_selection.is_some() {
-                    if self.project_tab != ProjectTab::Overview {
-                        self.project_tab = ProjectTab::Overview;
-                        self.sync_current_nav_substate(cx);
-                        cx.notify();
-                    } else {
-                        self.close_project_selection(window, cx);
+                if self.file_tree.read(cx).is_filter_focused(window, cx) {
+                    if !self.try_clear_focused_filter_input(window, cx) {
+                        self.focus_chat_composer(window, cx);
                     }
-                } else {
-                    self.navigate(MainScreen::Home, cx);
+                    cx.notify();
+                    return true;
                 }
-                self.focus_handle.focus(window, cx);
-                true
+                if terminal_focused {
+                    self.focus_chat_composer(window, cx);
+                    cx.notify();
+                    return true;
+                }
+                if self
+                    .project_rail_filter_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+                {
+                    if !self.try_clear_focused_filter_input(window, cx) {
+                        self.focus_chat_composer(window, cx);
+                    }
+                    cx.notify();
+                    return true;
+                }
+
+                // `draftEsc`: keep non-empty new-session drafts safe on stray Esc.
+                if self.new_session_mode && !self.composer.read(cx).is_draft_empty(cx) {
+                    return true;
+                }
+
+                // `agentBack`: subagent child steps up to its parent session.
+                if let Some((parent_machine_id, parent_session_id)) =
+                    self.active_session_parent_target()
+                {
+                    self.sync_current_nav_substate(cx);
+                    let prev_matches_parent = !self.nav_history.is_empty() && {
+                        let clamped = self.nav_history_idx.min(self.nav_history.len() - 1);
+                        clamped > 0
+                            && self.nav_history[clamped - 1]
+                                == NavEntry::Session {
+                                    machine_id: parent_machine_id.clone(),
+                                    session_id: parent_session_id.clone(),
+                                }
+                    };
+                    if prev_matches_parent {
+                        self.nav_back(window, cx);
+                    } else {
+                        self.select_session(parent_machine_id, parent_session_id, cx);
+                        self.focus_chat_composer(window, cx);
+                    }
+                    return true;
+                }
+
+                let fallback = self.session_parent_nav_fallback();
+                self.step_back_retaining_forward(fallback, window, cx)
             }
-            MainScreen::Home => {
-                if self.home_view.read(cx).active_tab() != HomeTab::Board {
-                    self.home_view
-                        .update(cx, |hv, cx| hv.set_tab(HomeTab::Board, cx));
-                    self.record_current_nav(cx);
+            MainScreen::Projects if self.projects_view_selection.is_some() => {
+                if self
+                    .project_rail_filter_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+                    && !self
+                        .project_rail_filter_input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .is_empty()
+                {
+                    self.project_rail_filter_input
+                        .update(cx, |state, cx| state.clean(window, cx));
+                    cx.notify();
+                    return true;
+                }
+                if self
+                    .project_composer_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+                    && !self
+                        .project_composer_input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .is_empty()
+                {
+                    return true;
+                }
+
+                self.step_back_retaining_forward(
+                    NavEntry::Projects {
+                        project_id: None,
+                        tab: ProjectTab::Overview,
+                    },
+                    window,
+                    cx,
+                )
+            }
+            MainScreen::Terminals => {
+                if terminal_focused {
+                    return false;
+                }
+                self.step_back_retaining_forward(NavEntry::Home(HomeTab::Board), window, cx)
+            }
+            MainScreen::Timeline => {
+                if self.timeline_state.split != TimelineSplit::None {
+                    if self.right_dock_zoomed {
+                        self.right_dock_zoomed = false;
+                        self.focus_chat_composer(window, cx);
+                        cx.notify();
+                        return true;
+                    }
+                    if self.file_tree.read(cx).is_filter_focused(window, cx) {
+                        if !self.try_clear_focused_filter_input(window, cx) {
+                            self.focus_chat_composer(window, cx);
+                        }
+                        cx.notify();
+                        return true;
+                    }
+                    if terminal_focused {
+                        self.focus_chat_composer(window, cx);
+                        cx.notify();
+                        return true;
+                    }
+                    self.timeline_state.split = TimelineSplit::None;
+                    self.right_dock_zoomed = false;
                     self.focus_handle.focus(window, cx);
                     cx.notify();
-                    true
-                } else {
-                    false
+                    return true;
                 }
+                if self.is_any_text_input_focused(window, cx) {
+                    if !self.try_clear_focused_filter_input(window, cx) {
+                        self.focus_handle.focus(window, cx);
+                    }
+                    cx.notify();
+                    return true;
+                }
+                self.step_back_retaining_forward(NavEntry::Home(HomeTab::Board), window, cx)
             }
-            MainScreen::Terminals
-            | MainScreen::Timeline
-            | MainScreen::Machines
-            | MainScreen::Settings => {
-                self.navigate(MainScreen::Home, cx);
-                self.focus_handle.focus(window, cx);
-                true
+            MainScreen::Settings | MainScreen::Projects | MainScreen::Machines => {
+                if self.is_any_text_input_focused(window, cx) {
+                    if !self.try_clear_focused_filter_input(window, cx) {
+                        self.focus_handle.focus(window, cx);
+                    }
+                    cx.notify();
+                    return true;
+                }
+                self.step_back_retaining_forward(NavEntry::Home(HomeTab::Board), window, cx)
+            }
+            MainScreen::Home => {
+                if !self.is_any_text_input_focused(window, cx)
+                    && self.home_view.read(cx).active_tab() != HomeTab::Board
+                {
+                    return self.step_back_retaining_forward(
+                        NavEntry::Home(HomeTab::Board),
+                        window,
+                        cx,
+                    );
+                }
+                false
             }
         }
     }
@@ -3832,10 +4144,7 @@ impl BeepWorkspace {
         let ks = &event.keystroke;
         let shortcuts_open = self.shortcuts_sheet.read(cx).is_open();
         let palette_open = self.palette_modal.read(cx).is_open();
-        let overlay_open = shortcuts_open
-            || palette_open
-            || self.worktree_menu_open
-            || self.top_bar_popover.is_some();
+        let overlay_open = shortcuts_open || palette_open;
 
         if palette_open
             && !ks.modifiers.platform
@@ -3878,16 +4187,21 @@ impl BeepWorkspace {
                 .is_some_and(|open| open.pending_question.is_some());
         let terminal_focused = self.terminal.read(cx).focus_handle(cx).is_focused(window);
 
-        // Let interactive terminal shells keep raw Escape (not Shift+Esc!), Tab, and non-macOS Ctrl line-editing keys.
+        // Let interactive terminal shells on Terminals keep raw Escape (not Shift+Esc!), while right-dock
+        // terminals on Session hand Escape to `leavePane` (`esc: Terminal back to the input`).
         if !overlay_open && terminal_focused {
             let is_escape =
                 ks.key.eq_ignore_ascii_case("escape") || ks.key.eq_ignore_ascii_case("esc");
+            let raw_terminal_escape =
+                self.screen == MainScreen::Terminals && is_escape && !ks.modifiers.shift;
             let terminal_bypass = (!ks.modifiers.platform
                 && !ks.modifiers.control
-                && ((is_escape && !ks.modifiers.shift) || ks.key.eq_ignore_ascii_case("tab")))
+                && !ks.modifiers.alt
+                && (raw_terminal_escape || ks.key.eq_ignore_ascii_case("tab")))
                 || (!cfg!(target_os = "macos")
                     && ks.modifiers.control
                     && !ks.modifiers.platform
+                    && !ks.key.eq_ignore_ascii_case("tab")
                     && !matches!(
                         ks.key.as_str(),
                         "`" | "backquote"
@@ -3919,13 +4233,8 @@ impl BeepWorkspace {
             }
         }
 
-        let dock_visible_here = on_session && self.right_dock_open();
-        let top_tab = self.active_top_dock_tab();
-        let bottom_tab = self.active_bottom_dock_tab();
-        let on_diff = dock_visible_here
-            && (top_tab == Some(DockTabKind::Diff) || bottom_tab == Some(DockTabKind::Diff));
-        let on_files = dock_visible_here
-            && (top_tab == Some(DockTabKind::Files) || bottom_tab == Some(DockTabKind::Files));
+        let on_diff = on_session && self.is_dock_mode_open(RightDockMode::Diff);
+        let on_files = on_session && self.is_dock_mode_open(RightDockMode::Files);
         let on_terminals = self.screen == MainScreen::Terminals || terminal_focused;
         let input_focused = self.is_any_text_input_focused(window, cx);
 
@@ -3957,18 +4266,57 @@ impl BeepWorkspace {
 
         let Some(shortcut) = resolve_workspace_shortcut(ks, ctx) else {
             if !overlay_open
-                && cmd_or_ctrl
+                && !ks.modifiers.platform
+                && !ks.modifiers.control
                 && !ks.modifiers.alt
-                && !ks.modifiers.shift
                 && self.screen == MainScreen::Projects
                 && self.projects_view_selection.is_some()
-                && ks.key.eq_ignore_ascii_case("m")
+                && self
+                    .project_composer_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+                && ks.key.eq_ignore_ascii_case("tab")
             {
                 window.prevent_default();
                 cx.stop_propagation();
-                self.composer
-                    .update(cx, |composer, cx| composer.cycle_model(cx));
+                self.project_composer_mode = match self.project_composer_mode {
+                    ProjectComposerMode::Agent => ProjectComposerMode::Manager,
+                    ProjectComposerMode::Manager => ProjectComposerMode::Agent,
+                };
                 cx.notify();
+                return;
+            }
+            if !overlay_open && cmd_or_ctrl && !ks.modifiers.alt && !ks.modifiers.shift {
+                if self.screen == MainScreen::Projects
+                    && self.projects_view_selection.is_some()
+                    && ks.key.eq_ignore_ascii_case("m")
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    self.composer
+                        .update(cx, |composer, cx| composer.cycle_model(cx));
+                    cx.notify();
+                    return;
+                }
+                if (ks.key.eq_ignore_ascii_case("enter") || ks.key.eq_ignore_ascii_case("return"))
+                    && !has_pending_question
+                {
+                    if on_session {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        self.composer
+                            .update(cx, |composer, cx| composer.submit(window, cx));
+                        return;
+                    }
+                    if self.screen == MainScreen::Projects && self.projects_view_selection.is_some()
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        self.submit_project_composer(window, cx);
+                        return;
+                    }
+                }
             }
             return;
         };
@@ -4014,15 +4362,19 @@ impl BeepWorkspace {
                 cx.stop_propagation();
                 self.open_or_toggle_contextual_terminal(window, cx);
             }
-            WorkspaceShortcut::HistoryBack => {
+            WorkspaceShortcut::NavBack => {
                 window.prevent_default();
                 cx.stop_propagation();
-                self.history_back(window, cx);
+                self.set_top_bar_popover(None, cx);
+                self.worktree_menu_open = false;
+                self.nav_back(window, cx);
             }
-            WorkspaceShortcut::HistoryForward => {
+            WorkspaceShortcut::NavForward => {
                 window.prevent_default();
                 cx.stop_propagation();
-                self.history_forward(window, cx);
+                self.set_top_bar_popover(None, cx);
+                self.worktree_menu_open = false;
+                self.nav_forward(window, cx);
             }
             WorkspaceShortcut::NextActiveSession => {
                 window.prevent_default();
@@ -4047,7 +4399,26 @@ impl BeepWorkspace {
             WorkspaceShortcut::ToggleNotifications => {
                 window.prevent_default();
                 cx.stop_propagation();
+                if self.shortcuts_sheet.read(cx).is_open() {
+                    self.shortcuts_sheet.update(cx, |sheet, cx| sheet.close(cx));
+                }
+                if self.palette_modal.read(cx).is_open() {
+                    self.palette_modal
+                        .update(cx, |palette, cx| palette.close(cx));
+                }
                 self.toggle_top_bar_popover(TopBarPopover::Notifications, cx);
+            }
+            WorkspaceShortcut::CycleMode => {
+                window.prevent_default();
+                cx.stop_propagation();
+                if self.new_session_mode && self.controller.machines_arc().len() > 1 {
+                    self.composer
+                        .update(cx, |composer, cx| composer.cycle_machine(cx));
+                } else {
+                    self.composer
+                        .update(cx, |composer, cx| composer.cycle_model(cx));
+                }
+                cx.notify();
             }
             WorkspaceShortcut::FocusChat => {
                 window.prevent_default();
@@ -4287,6 +4658,7 @@ impl BeepWorkspace {
                     cx.stop_propagation();
                     self.composer.update(cx, |composer, cx| {
                         composer.close_menu(cx);
+                        composer.focus_input(window, cx);
                     });
                 } else if self.chat_find_open {
                     window.prevent_default();
@@ -4296,7 +4668,11 @@ impl BeepWorkspace {
                     window.prevent_default();
                     cx.stop_propagation();
                     self.end_file_edit(cx);
-                    self.focus_handle.focus(window, cx);
+                    if self.screen == MainScreen::Session {
+                        self.focus_chat_composer(window, cx);
+                    } else {
+                        self.focus_handle.focus(window, cx);
+                    }
                 } else if matches!(
                     self.controller.voice_state().status,
                     VoiceStatus::Listening | VoiceStatus::Transcribing
@@ -4311,9 +4687,7 @@ impl BeepWorkspace {
                     cx.stop_propagation();
                     self.show_global_sidebar_in_session = false;
                     cx.notify();
-                } else if !self.has_active_text_or_terminal_focus(window, cx)
-                    && self.step_up_level(window, cx)
-                {
+                } else if self.handle_escape_navigation(window, cx) {
                     window.prevent_default();
                     cx.stop_propagation();
                 }
@@ -5651,9 +6025,10 @@ impl Render for BeepWorkspace {
                 })),
                 on_open_session: Some(Rc::new({
                     let workspace = workspace.clone();
-                    move |machine_id, session_id, _, cx| {
+                    move |machine_id, session_id, window, cx| {
                         let _ = workspace.update(cx, |this, cx| {
                             this.select_session(machine_id, session_id, cx);
+                            this.focus_chat_composer(window, cx);
                         });
                     }
                 })),
@@ -5704,6 +6079,7 @@ impl Render for BeepWorkspace {
             .text_color(palette.fg)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::handle_unconsumed_input_escape))
+            .on_action(cx.listener(Self::handle_unconsumed_input_backspace))
             .capture_key_down(cx.listener(Self::handle_root_key_capture))
             .on_key_down(cx.listener(Self::handle_timeline_root_key_down))
             .on_mouse_move(cx.listener(Self::handle_root_mouse_move))
@@ -5790,7 +6166,19 @@ impl BeepWorkspace {
             .iter()
             .find(|s| s.machine_id == machine_id && s.id == session_id)
         {
-            self.project_id = row.project_id.clone();
+            self.project_id = row.project_id.clone().or_else(|| {
+                let projects = self.controller.projects_arc();
+                row.cwd.as_deref().and_then(|cwd| {
+                    projects
+                        .iter()
+                        .find(|p| {
+                            p.local_path
+                                .as_deref()
+                                .is_some_and(|lp| cwd == lp || cwd.starts_with(lp))
+                        })
+                        .map(|p| p.id.clone())
+                })
+            });
             session_cwd = row.cwd.clone();
         }
 
@@ -8516,6 +8904,25 @@ fn render_macos_collapsed_sidebar_shell(
         .into_any_element()
 }
 
+fn prepend_nav_history_parent(
+    history: &mut Vec<NavEntry>,
+    idx: &mut usize,
+    current: NavEntry,
+    parent: NavEntry,
+) {
+    if history.is_empty() {
+        history.push(parent);
+        history.push(current);
+    } else {
+        history[0] = current;
+        history.insert(0, parent);
+    }
+    if history.len() > MAX_NAV_HISTORY {
+        history.truncate(MAX_NAV_HISTORY);
+    }
+    *idx = 0;
+}
+
 fn push_nav_history(history: &mut Vec<NavEntry>, idx: &mut usize, entry: NavEntry) {
     if history.is_empty() {
         history.push(entry);
@@ -9144,13 +9551,16 @@ mod tests {
         ProjectSummary, QuestionOption, RowStatus, SessionDetail, SessionRow, TranscriptLoad,
         WorktreeSummary,
     };
-    use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, TestAppContext, point, px};
+    use gpui_kit::{
+        Focusable as _, Modifiers, MouseButton, MouseDownEvent, TestAppContext, point, px,
+    };
     use tokio::sync::mpsc;
 
     use crate::home_view::HomeTab;
     use crate::projects_view::ProjectTab;
     use crate::settings_view::SettingsSection;
     use crate::theme::apply_beep_theme;
+    use crate::top_bar_popovers::TopBarPopover;
 
     use super::{
         ActivePaneResize, BeepWorkspace, DEFAULT_RIGHT_BOTTOM_HEIGHT_PX, DockSlot, DockTabKind,
@@ -10304,6 +10714,224 @@ mod tests {
                 assert!(!ws.file_edit_active);
                 assert!(ws.file_edit_textarea.is_none());
             });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn escape_on_session_with_focused_composer_steps_back_and_cmd_bracket_goes_forward(
+        cx: &mut TestAppContext,
+    ) {
+        with_preview_workspace(cx, |workspace, cx| {
+            let (machine_id, session_id) = workspace.update_in(cx, |ws, window, cx| {
+                assert_eq!(ws.active_screen(), MainScreen::Home);
+                let first = ws
+                    .controller
+                    .sessions_arc()
+                    .first()
+                    .expect("offline preview seeds sessions")
+                    .clone();
+                ws.select_session(first.machine_id.clone(), first.id.clone(), cx);
+                ws.focus_chat_composer(window, cx);
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+                assert!(ws.composer.read(cx).is_input_focused(window, cx));
+                (first.machine_id, first.id)
+            });
+            cx.run_until_parked();
+
+            // `leavePane`: zoomed right dock unzooms and returns focus to composer on first Esc.
+            cx.simulate_keystrokes("shift-escape");
+            assert!(workspace.update(cx, |ws, _| ws.is_right_dock_zoomed()));
+            cx.simulate_keystrokes("escape");
+            workspace.update_in(cx, |ws, window, cx| {
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+                assert!(!ws.is_right_dock_zoomed());
+                assert!(ws.composer.read(cx).is_input_focused(window, cx));
+            });
+
+            // `leavePane`: focused right-dock terminal yields back to composer on Esc.
+            workspace.update_in(cx, |ws, window, cx| {
+                ws.terminal.update(cx, |term, cx| term.focus(window, cx));
+                assert!(ws.terminal.read(cx).focus_handle(cx).is_focused(window));
+            });
+            cx.simulate_keystrokes("escape");
+            workspace.update_in(cx, |ws, window, cx| {
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+                assert!(ws.composer.read(cx).is_input_focused(window, cx));
+            });
+
+            // Esc WITH composer focused steps back to Home while keeping Session in forward history.
+            cx.simulate_keystrokes("escape");
+            assert_eq!(
+                workspace.update(cx, |ws, _| ws.active_screen()),
+                MainScreen::Home
+            );
+
+            // Cmd+] steps forward back into that exact session and refocuses composer.
+            cx.simulate_keystrokes("cmd-]");
+            workspace.update_in(cx, |ws, window, cx| {
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+                assert!(!ws.new_session_mode);
+                assert_eq!(ws.machine_id.as_deref(), Some(machine_id.as_str()));
+                assert_eq!(ws.session_id.as_deref(), Some(session_id.as_str()));
+                assert!(ws.composer.read(cx).is_input_focused(window, cx));
+            });
+
+            // Even when Session is at history root (`idx == 0`), Esc steps up to Project/Home
+            // and prepends the parent so Cmd+] immediately returns forward to the Session.
+            workspace.update_in(cx, |ws, window, cx| {
+                ws.nav_history = vec![NavEntry::Session {
+                    machine_id: machine_id.clone(),
+                    session_id: session_id.clone(),
+                }];
+                ws.nav_history_idx = 0;
+                ws.focus_chat_composer(window, cx);
+            });
+            cx.simulate_keystrokes("escape");
+            assert_ne!(
+                workspace.update(cx, |ws, _| ws.active_screen()),
+                MainScreen::Session
+            );
+            cx.simulate_keystrokes("cmd-]");
+            workspace.update_in(cx, |ws, window, cx| {
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+                assert_eq!(ws.machine_id.as_deref(), Some(machine_id.as_str()));
+                assert_eq!(ws.session_id.as_deref(), Some(session_id.as_str()));
+                assert!(ws.composer.read(cx).is_input_focused(window, cx));
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn escape_on_new_draft_keeps_non_empty_draft_and_steps_back_when_empty(
+        cx: &mut TestAppContext,
+    ) {
+        with_preview_workspace(cx, |workspace, cx| {
+            workspace.update_in(cx, |ws, window, cx| {
+                assert_eq!(ws.active_screen(), MainScreen::Home);
+                let pid = ws.controller.projects_arc().first().map(|p| p.id.clone());
+                ws.enter_new_session_mode(pid, cx);
+                ws.focus_chat_composer(window, cx);
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+                assert!(ws.new_session_mode);
+                assert!(ws.composer.read(cx).is_input_focused(window, cx));
+                assert!(ws.composer.read(cx).is_draft_empty(cx));
+            });
+            cx.run_until_parked();
+
+            // Type a non-empty draft: Esc must NOT leave `NewDraft`.
+            cx.simulate_keystrokes("draft");
+            cx.run_until_parked();
+            workspace.update(cx, |ws, cx| {
+                assert!(!ws.composer.read(cx).is_draft_empty(cx));
+            });
+
+            cx.simulate_keystrokes("escape");
+            workspace.update(cx, |ws, cx| {
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+                assert!(ws.new_session_mode);
+                assert!(!ws.composer.read(cx).is_draft_empty(cx));
+            });
+
+            // Clear the draft back to empty: Esc now steps back to Home, and Cmd+] returns to NewDraft.
+            cx.simulate_keystrokes("backspace backspace backspace backspace backspace");
+            cx.run_until_parked();
+            workspace.update(cx, |ws, cx| {
+                assert!(ws.composer.read(cx).is_draft_empty(cx));
+            });
+
+            cx.simulate_keystrokes("escape");
+            assert_eq!(
+                workspace.update(cx, |ws, _| ws.active_screen()),
+                MainScreen::Home
+            );
+
+            cx.simulate_keystrokes("cmd-]");
+            workspace.update_in(cx, |ws, window, cx| {
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+                assert!(ws.new_session_mode);
+                assert!(ws.composer.read(cx).is_input_focused(window, cx));
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn cmd_b_toggles_notifications_and_back_forward_respect_input_focus(cx: &mut TestAppContext) {
+        with_preview_workspace(cx, |workspace, cx| {
+            // Cmd+B toggles TopBarPopover::Notifications on Home.
+            assert_eq!(workspace.update(cx, |ws, _| ws.top_bar_popover), None);
+            cx.simulate_keystrokes("cmd-b");
+            assert_eq!(
+                workspace.update(cx, |ws, _| ws.top_bar_popover),
+                Some(TopBarPopover::Notifications)
+            );
+            cx.simulate_keystrokes("cmd-b");
+            assert_eq!(workspace.update(cx, |ws, _| ws.top_bar_popover), None);
+
+            // Build history: Home -> Projects(project_id) -> Session(machine_id, session_id).
+            let (project_id, machine_id, session_id) = workspace.update_in(cx, |ws, window, cx| {
+                let pid = ws.controller.projects_arc()[0].id.clone();
+                ws.open_project_view(pid.clone(), cx);
+                let first = ws.controller.sessions_arc()[0].clone();
+                ws.select_session(first.machine_id.clone(), first.id.clone(), cx);
+                ws.focus_chat_composer(window, cx);
+                (pid, first.machine_id, first.id)
+            });
+            cx.run_until_parked();
+
+            // Cmd+B / Ctrl+B toggles Notifications even when composer input is focused.
+            cx.simulate_keystrokes("cmd-b");
+            assert_eq!(
+                workspace.update(cx, |ws, _| ws.top_bar_popover),
+                Some(TopBarPopover::Notifications)
+            );
+            cx.simulate_keystrokes("ctrl-b");
+            assert_eq!(workspace.update(cx, |ws, _| ws.top_bar_popover), None);
+
+            // While composer input is focused, Alt+Left / Alt+Right defer to text word movement.
+            cx.simulate_keystrokes("alt-left");
+            assert_eq!(
+                workspace.update(cx, |ws, _| ws.active_screen()),
+                MainScreen::Session
+            );
+
+            // Cmd+[ works even while composer input is focused, stepping back to the exact Project.
+            cx.simulate_keystrokes("cmd-[");
+            workspace.update(cx, |ws, _| {
+                assert_eq!(ws.active_screen(), MainScreen::Projects);
+                assert_eq!(
+                    ws.projects_view_selection.as_deref(),
+                    Some(project_id.as_str())
+                );
+            });
+
+            // On Projects without an active text input, Alt+Left / Alt+Right navigate history.
+            cx.simulate_keystrokes("alt-left");
+            assert_eq!(
+                workspace.update(cx, |ws, _| ws.active_screen()),
+                MainScreen::Home
+            );
+            cx.simulate_keystrokes("alt-right");
+            workspace.update(cx, |ws, _| {
+                assert_eq!(ws.active_screen(), MainScreen::Projects);
+                assert_eq!(
+                    ws.projects_view_selection.as_deref(),
+                    Some(project_id.as_str())
+                );
+            });
+
+            // Cmd+] steps forward back to the exact Session and refocuses composer, where Alt+Right defers.
+            cx.simulate_keystrokes("cmd-]");
+            workspace.update_in(cx, |ws, window, cx| {
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+                assert_eq!(ws.machine_id.as_deref(), Some(machine_id.as_str()));
+                assert_eq!(ws.session_id.as_deref(), Some(session_id.as_str()));
+                assert!(ws.composer.read(cx).is_input_focused(window, cx));
+            });
+            cx.simulate_keystrokes("alt-right");
+            assert_eq!(
+                workspace.update(cx, |ws, _| ws.active_screen()),
+                MainScreen::Session
+            );
         });
     }
 }

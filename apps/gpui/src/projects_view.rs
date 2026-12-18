@@ -3366,6 +3366,10 @@ impl ProjectIndex {
                         ),
                 )
                 .child(render_running_status(
+                    SharedString::from(format!(
+                        "index-session-spark-{}-{}-{}",
+                        project.id, row.machine_id, row.id
+                    )),
                     row,
                     compact_age(row, now),
                     false,
@@ -3811,24 +3815,6 @@ fn lit_panel(palette: &BeepPalette) -> gpui_kit::Div {
     panel
 }
 
-/// `4x4` Neural Spark `DotMatrix` spinner (`MATRIX_4` in `kit.tsx:272-285`).
-fn render_dot_matrix_spinner(palette: &BeepPalette) -> AnyElement {
-    const SPARK_4X4: [f32; 16] = [
-        0.16, 0.52, 1.00, 0.52, 0.52, 1.00, 0.52, 0.16, 0.16, 0.52, 1.00, 0.52, 0.16, 0.16, 0.52,
-        0.16,
-    ];
-
-    div()
-        .grid()
-        .grid_cols(4)
-        .grid_rows(4)
-        .size(px(10.0))
-        .flex_shrink_0()
-        .gap(px(1.0))
-        .children(SPARK_4X4.map(|alpha| div().rounded(px(0.6)).bg(palette.accent.opacity(alpha))))
-        .into_any_element()
-}
-
 /// Outlined pill chip matching `.chip`, `.chip.wait`, `.chip.bad`, `.chip.run` in `style.css:1162`.
 fn render_status_chip(label: &'static str, tone: Hsla) -> AnyElement {
     div()
@@ -3850,8 +3836,9 @@ fn render_status_chip(label: &'static str, tone: Hsla) -> AnyElement {
 }
 
 /// `RunningStatus` (`split-view.tsx:69-72`): `"needs you"` chip when waiting, `"failed"` chip on
-/// error, `4x4` Neural Spark `DotMatrix` + step/age when working, or compact age when idle.
+/// error, animated `5x5` Neural Spark + step/age when working, or compact age when idle.
 fn render_running_status(
+    spark_id: impl Into<ElementId>,
     row: &SessionRow,
     age_label: SharedString,
     show_doing: bool,
@@ -3880,7 +3867,11 @@ fn render_running_status(
                 .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
-                .child(render_dot_matrix_spinner(palette))
+                .child(crate::status::render_neural_spark(
+                    spark_id,
+                    10.0,
+                    palette.accent,
+                ))
                 .child(div().max_w(px(140.0)).truncate().child(text))
                 .into_any_element()
         }
@@ -3894,7 +3885,11 @@ fn render_running_status(
                     .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
-                    .child(render_dot_matrix_spinner(palette))
+                    .child(crate::status::render_neural_spark(
+                        spark_id,
+                        10.0,
+                        palette.accent,
+                    ))
                     .child("now")
                     .into_any_element()
             } else {
@@ -4470,6 +4465,7 @@ fn render_rail_running_row(
         .items_end()
         .gap(px(2.0))
         .child(render_running_status(
+            ElementId::NamedChild(Arc::new(entry.item_id.clone()), "spark".into()),
             row,
             entry.updated_label.clone(),
             false,
@@ -5337,7 +5333,11 @@ fn render_project_board_card(
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(render_dot_matrix_spinner(&palette))
+            .child(crate::status::render_neural_spark(
+                ElementId::NamedChild(Arc::new(card.card_id.clone()), "spark".into()),
+                10.0,
+                palette.accent,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -5938,6 +5938,7 @@ fn render_active_hairline_row(
         )
         .child(center)
         .child(render_running_status(
+            SharedString::from(format!("{prefix}-spark-{idx}-{}", row.id)),
             row,
             SharedString::from(row.updated_label.clone()),
             false,

@@ -1,23 +1,26 @@
-//! Prompt composer with model and machine pickers.
+//! Prompt composer with multi-line soft-wrapping textarea and two-column model/machine pickers.
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use beep_app::state::{
     ImageAttachment, MachineSummary, ModelChoice, SendPromptRequest, StartSessionRequest,
 };
 use beep_app::{ControllerHandle, RowStatus, VoiceState, VoiceStatus};
+use gpui_kit::base::animation::cubic_bezier;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Paste};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Paste, Textarea, TextareaState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, ClipboardEntry, Context, Div, Entity,
-    EventEmitter, ExternalPaths, FocusHandle, Focusable as _, Hsla, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ObjectFit, ParentElement as _,
-    PathPromptOptions, Render, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, deferred,
-    div, img, px, rgb,
+    Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, AppContext as _,
+    ClipboardEntry, ClipboardItem, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent,
+    Keystroke, ObjectFit, ParentElement as _, PathPromptOptions, Render, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Subscription, Window, deferred, div, img, px, rgb,
 };
 
 use crate::icons::{self, HarnessKind, classify_harness};
@@ -59,6 +62,338 @@ pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
 /// Upper bound on raw uncompressed clipboard/disk image bytes decoded for PNG conversion (`64 MiB`).
 const MAX_RAW_DECODE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Pop-in / fade-in animation duration matching Beep's `--dur-pop` (`140ms`).
+const POP_ANIM_MS: u64 = 140;
+
+/// Core harnesses shown in the left rail of the two-column model picker, matching `agentpick.ts`.
+const CORE_RAIL_AGENTS: &[&str] = &["claude", "codex", "agy", "flsh", "opencode", "pi"];
+
+/// Supported thinking / reasoning effort option for a coding-agent harness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffortLevel {
+    pub value: &'static str,
+    pub label: &'static str,
+}
+
+const EFFORTS_CLAUDE_AGY: &[EffortLevel] = &[
+    EffortLevel {
+        value: "low",
+        label: "Low",
+    },
+    EffortLevel {
+        value: "medium",
+        label: "Medium",
+    },
+    EffortLevel {
+        value: "high",
+        label: "High",
+    },
+    EffortLevel {
+        value: "xhigh",
+        label: "Extra high",
+    },
+    EffortLevel {
+        value: "max",
+        label: "Max",
+    },
+];
+
+const EFFORTS_CODEX: &[EffortLevel] = &[
+    EffortLevel {
+        value: "none",
+        label: "None",
+    },
+    EffortLevel {
+        value: "minimal",
+        label: "Minimal",
+    },
+    EffortLevel {
+        value: "low",
+        label: "Low",
+    },
+    EffortLevel {
+        value: "medium",
+        label: "Medium",
+    },
+    EffortLevel {
+        value: "high",
+        label: "High",
+    },
+    EffortLevel {
+        value: "xhigh",
+        label: "Extra high",
+    },
+    EffortLevel {
+        value: "max",
+        label: "Max",
+    },
+    EffortLevel {
+        value: "ultra",
+        label: "Ultra",
+    },
+];
+
+const EFFORTS_PI: &[EffortLevel] = &[
+    EffortLevel {
+        value: "off",
+        label: "Off",
+    },
+    EffortLevel {
+        value: "minimal",
+        label: "Minimal",
+    },
+    EffortLevel {
+        value: "low",
+        label: "Low",
+    },
+    EffortLevel {
+        value: "medium",
+        label: "Medium",
+    },
+    EffortLevel {
+        value: "high",
+        label: "High",
+    },
+    EffortLevel {
+        value: "xhigh",
+        label: "Extra high",
+    },
+    EffortLevel {
+        value: "max",
+        label: "Max",
+    },
+];
+
+const EFFORTS_FLSH: &[EffortLevel] = &[
+    EffortLevel {
+        value: "off",
+        label: "Off",
+    },
+    EffortLevel {
+        value: "low",
+        label: "Low",
+    },
+    EffortLevel {
+        value: "medium",
+        label: "Medium",
+    },
+    EffortLevel {
+        value: "high",
+        label: "High",
+    },
+];
+
+/// Returns the supported thinking / reasoning effort levels for `agent` (1:1 with `effortsOf` in
+/// `agentpick.ts` and `beep_proto::node::agent::models::efforts`).
+pub fn efforts_for_agent(agent: &str) -> &'static [EffortLevel] {
+    match classify_harness(agent) {
+        HarnessKind::Claude | HarnessKind::Antigravity => EFFORTS_CLAUDE_AGY,
+        HarnessKind::Codex => EFFORTS_CODEX,
+        HarnessKind::Pi => EFFORTS_PI,
+        HarnessKind::Flsh => EFFORTS_FLSH,
+        HarnessKind::OpenCode | HarnessKind::Hermes | HarnessKind::Other => &[],
+    }
+}
+
+/// Returns `true` when `agent` supports Fast mode (`codex` in `agentpicker-view.tsx`).
+pub fn supports_fast_mode(agent: &str) -> bool {
+    classify_harness(agent) == HarnessKind::Codex
+}
+
+/// Retains `effort` when `agent` supports that effort level, otherwise falls back to `None`
+/// (1:1 with `keepEffort` in `agentpick.ts`).
+pub fn keep_effort_for_agent(agent: &str, effort: Option<&str>) -> Option<String> {
+    let raw = effort?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    efforts_for_agent(agent)
+        .iter()
+        .find(|level| level.value.eq_ignore_ascii_case(raw))
+        .map(|level| level.value.to_owned())
+}
+
+/// Formats the composer model pill text with an optional thinking-level prefix (e.g.
+/// `"High Gemini 4 Neon"`, `"Medium Claude Opus 5.5"`), matching `pillDetail` in `agentpick.ts`.
+pub fn format_model_pill_label(model_label: &str, agent: &str, effort: Option<&str>) -> String {
+    let trimmed = model_label.trim();
+    let base = if trimmed.is_empty() {
+        "Default"
+    } else {
+        trimmed
+    };
+    let effort_prefix = effort
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .and_then(|val| {
+            efforts_for_agent(agent)
+                .iter()
+                .find(|level| level.value.eq_ignore_ascii_case(val))
+                .map(|level| level.label)
+        });
+    match effort_prefix {
+        Some(prefix) => format!("{prefix} {base}"),
+        None => base.to_owned(),
+    }
+}
+
+/// Lowercases search text and normalizes `-` and `_` to `.`, matching `searchText` in
+/// `agentpick.ts` so `"5.5"` matches `"claude-opus-5-5"`.
+pub fn normalize_model_search_text(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '-' | '_' => '.',
+            other => other.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+/// Canonical harness slug for rail deduplication and session startup.
+pub fn canonical_agent_id(agent: &str) -> String {
+    match classify_harness(agent) {
+        HarnessKind::Claude => "claude".to_owned(),
+        HarnessKind::Codex => "codex".to_owned(),
+        HarnessKind::Antigravity => "agy".to_owned(),
+        HarnessKind::Flsh => "flsh".to_owned(),
+        HarnessKind::OpenCode => "opencode".to_owned(),
+        HarnessKind::Pi => "pi".to_owned(),
+        HarnessKind::Hermes => "hermes".to_owned(),
+        HarnessKind::Other => {
+            let trimmed = agent.trim();
+            if trimmed.is_empty() {
+                "claude".to_owned()
+            } else {
+                trimmed.to_ascii_lowercase()
+            }
+        }
+    }
+}
+
+fn rail_rank(agent: &str) -> usize {
+    let canon = canonical_agent_id(agent);
+    CORE_RAIL_AGENTS
+        .iter()
+        .position(|item| *item == canon)
+        .unwrap_or(CORE_RAIL_AGENTS.len())
+}
+
+/// One row in the left column harness rail of the two-column model picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessRailItem {
+    pub agent: String,
+    pub label: String,
+    pub installed: bool,
+    pub active: bool,
+    pub enabled: bool,
+}
+
+/// Builds the left-column harness rail items matching `railOf` in `agentpick.ts`, prioritizing
+/// installed/known harnesses on the target machine first while keeping all core harnesses visible.
+pub fn build_harness_rail(
+    models: &[ModelChoice],
+    active_agent: &str,
+    is_existing_session: bool,
+) -> Vec<HarnessRailItem> {
+    let active_canon = canonical_agent_id(active_agent);
+    let mut candidate_agents: Vec<String> = CORE_RAIL_AGENTS
+        .iter()
+        .map(|agent| (*agent).to_owned())
+        .collect();
+
+    for choice in models {
+        let canon = canonical_agent_id(&choice.agent);
+        if !candidate_agents.iter().any(|existing| existing == &canon) {
+            candidate_agents.push(canon);
+        }
+    }
+    if !candidate_agents
+        .iter()
+        .any(|existing| existing == &active_canon)
+    {
+        candidate_agents.push(active_canon.clone());
+    }
+
+    let mut installed_items = Vec::new();
+    let mut uninstalled_items = Vec::new();
+
+    for agent in candidate_agents {
+        let active = agent == active_canon;
+        let installed =
+            models.iter().any(|m| matches_agent(m, &agent)) || (is_existing_session && active);
+        let enabled = if is_existing_session { active } else { true };
+        let item = HarnessRailItem {
+            label: display_agent_name(&agent),
+            agent,
+            installed,
+            active,
+            enabled,
+        };
+        if installed {
+            installed_items.push(item);
+        } else {
+            uninstalled_items.push(item);
+        }
+    }
+
+    installed_items.extend(uninstalled_items);
+    installed_items
+}
+
+/// Filters `(catalog_index, &ModelChoice)` rows for the two-column model picker right column.
+///
+/// When `query` is empty, returns models matching `active_agent`. When `query` is non-empty,
+/// filters case-insensitively across every query word against model label, model ID, and (when
+/// `allow_cross_harness` is `true`) harness name across all catalog harnesses.
+pub fn filter_picker_models<'a>(
+    models: &'a [ModelChoice],
+    active_agent: &str,
+    query: &str,
+    allow_cross_harness: bool,
+) -> Vec<(usize, &'a ModelChoice)> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return models
+            .iter()
+            .enumerate()
+            .filter(|(_, choice)| matches_agent(choice, active_agent))
+            .collect();
+    }
+
+    let normalized_query = normalize_model_search_text(trimmed);
+    let words: Vec<&str> = normalized_query.split_whitespace().collect();
+
+    let mut matched: Vec<(usize, &'a ModelChoice)> = models
+        .iter()
+        .enumerate()
+        .filter(|(_, choice)| {
+            if !allow_cross_harness && !matches_agent(choice, active_agent) {
+                return false;
+            }
+            let haystack = if allow_cross_harness {
+                normalize_model_search_text(&format!(
+                    "{} {} {} {}",
+                    choice.label,
+                    choice.model_id,
+                    choice.agent,
+                    display_agent_name(&choice.agent)
+                ))
+            } else {
+                normalize_model_search_text(&format!("{} {}", choice.label, choice.model_id))
+            };
+            words.iter().all(|word| haystack.contains(word))
+        })
+        .collect();
+
+    if allow_cross_harness {
+        matched.sort_by_key(|(idx, choice)| {
+            let is_active_harness = matches_agent(choice, active_agent);
+            (!is_active_harness, rail_rank(&choice.agent), *idx)
+        });
+    }
+
+    matched
+}
 
 /// One pending image attachment queued in the composer with its thumbnail preview handle.
 #[derive(Debug, Clone)]
@@ -260,7 +595,7 @@ fn decode_clipboard_image(img: &Image, id: u64) -> Result<(ImageAttachment, Imag
     Ok((attachment, format))
 }
 
-/// Human-friendly harness display name used in `"Message {agent}"` placeholders.
+/// Human-friendly harness display name used in `"Message {agent}"` placeholders and rail rows.
 pub fn display_agent_name(agent: &str) -> String {
     match classify_harness(agent) {
         HarnessKind::Claude => "Claude".to_owned(),
@@ -320,6 +655,7 @@ pub fn available_models_for_agent(
 #[derive(Debug, Clone)]
 struct ComposerPickerState {
     target: ComposerTarget,
+    draft_agent: Option<String>,
     selected_model: Option<ModelChoice>,
     highlighted_model: Option<ModelChoice>,
     selected_machine_id: Option<String>,
@@ -331,6 +667,7 @@ impl ComposerPickerState {
         let default_machine = machines.iter().find(|m| m.is_local).map(|m| m.id.clone());
         Self {
             target,
+            draft_agent: None,
             selected_model: None,
             highlighted_model: None,
             selected_machine_id: default_machine,
@@ -372,8 +709,25 @@ impl ComposerPickerState {
             return false;
         };
         if matches!(self.target, ComposerTarget::NewDraft { .. }) {
+            self.draft_agent = Some(canonical_agent_id(&choice.agent));
             self.selected_model = Some(choice.clone());
         }
+        true
+    }
+
+    fn select_draft_agent(&mut self, agent: &str, models: &[ModelChoice]) -> bool {
+        if !matches!(self.target, ComposerTarget::NewDraft { .. }) {
+            return false;
+        }
+        let canon = canonical_agent_id(agent);
+        self.highlighted_model = None;
+        self.draft_agent = Some(canon.clone());
+        if let Some(current) = &self.selected_model
+            && matches_agent(current, &canon)
+        {
+            return true;
+        }
+        self.selected_model = models.iter().find(|m| matches_agent(m, &canon)).cloned();
         true
     }
 
@@ -410,11 +764,27 @@ impl ComposerPickerState {
         self.selected_machine_id = Some(machines[next_idx].id.clone());
     }
 
-    fn draft_model_index(&self, models: &[ModelChoice]) -> Option<usize> {
+    fn active_draft_agent(&self, models: &[ModelChoice]) -> String {
+        if let Some(agent) = self.draft_agent.as_deref().filter(|a| !a.is_empty()) {
+            return agent.to_owned();
+        }
         self.selected_model
             .as_ref()
-            .and_then(|choice| model_index(models, choice))
-            .or_else(|| (!models.is_empty()).then_some(0))
+            .or_else(|| models.first())
+            .map(|m| canonical_agent_id(&m.agent))
+            .unwrap_or_else(|| "claude".to_owned())
+    }
+
+    fn draft_model_index(&self, models: &[ModelChoice]) -> Option<usize> {
+        if let Some(choice) = &self.selected_model
+            && let Some(idx) = model_index(models, choice)
+        {
+            return Some(idx);
+        }
+        if let Some(agent) = self.draft_agent.as_deref().filter(|a| !a.is_empty()) {
+            return models.iter().position(|m| matches_agent(m, agent));
+        }
+        (!models.is_empty()).then_some(0)
     }
 
     fn current_model_choice<'a>(&self, models: &'a [ModelChoice]) -> Option<&'a ModelChoice> {
@@ -425,7 +795,7 @@ impl ComposerPickerState {
     fn resolved_agent_and_model(&self, models: &[ModelChoice]) -> (String, Option<String>) {
         match self.current_model_choice(models) {
             Some(choice) => (choice.agent.clone(), Some(choice.model_id.clone())),
-            None => ("claude".to_owned(), None),
+            None => (self.active_draft_agent(models), None),
         }
     }
 
@@ -462,10 +832,14 @@ impl ComposerPickerState {
 pub struct Composer {
     controller: ControllerHandle,
     window_handle: AnyWindowHandle,
-    input: Entity<InputState>,
+    input: Entity<TextareaState>,
+    search_input: Entity<InputState>,
+    search_query: String,
     placeholder: SharedString,
     voice_controls: Entity<VoiceControls>,
     picker: ComposerPickerState,
+    selected_effort: Option<String>,
+    selected_fast: Option<bool>,
     menu_focus: FocusHandle,
     menu_scroll: ScrollHandle,
     pending_images: Vec<PendingImage>,
@@ -489,7 +863,13 @@ impl Composer {
     ) -> Self {
         let initial_placeholder = SharedString::from("Message Claude");
         let placeholder_for_input = initial_placeholder.clone();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for_input));
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(placeholder_for_input)
+                .soft_wrap(true)
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
+        });
 
         let sub = cx.subscribe_in(
             &input,
@@ -505,6 +885,19 @@ impl Composer {
                     }
                 }
                 InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            },
+        );
+
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search models..."));
+        let search_sub = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.search_query = state.read(cx).value().to_string();
+                    this.picker.highlighted_model = None;
+                    cx.notify();
+                }
             },
         );
 
@@ -548,9 +941,13 @@ impl Composer {
             controller,
             window_handle,
             input,
+            search_input,
+            search_query: String::new(),
             placeholder: initial_placeholder,
             voice_controls,
             picker,
+            selected_effort: None,
+            selected_fast: None,
             menu_focus: cx.focus_handle(),
             menu_scroll: ScrollHandle::new(),
             pending_images: Vec::new(),
@@ -559,7 +956,7 @@ impl Composer {
             attachment_notice: None,
             prewarmed: false,
             show_more_hints: false,
-            _subscriptions: vec![sub, voice_sub],
+            _subscriptions: vec![sub, search_sub, voice_sub],
         }
     }
 
@@ -568,11 +965,12 @@ impl Composer {
         self.picker.open_menu
     }
 
-    /// Opens or closes `menu`, focusing the menu handle while open so `Escape` dismisses cleanly.
+    /// Opens or closes `menu`, auto-focusing model search when the model picker opens.
     pub fn toggle_menu(&mut self, menu: ComposerMenu, window: &mut Window, cx: &mut Context<Self>) {
         if self.picker.toggle_menu(menu).is_some() {
             self.menu_scroll = ScrollHandle::new();
             if menu == ComposerMenu::Model {
+                self.reset_search_input(window, cx);
                 let (agent, _, _) = self.active_session_meta();
                 if !self
                     .controller
@@ -586,15 +984,19 @@ impl Composer {
                     };
                     self.controller.refresh_models_for_session(machine, agent);
                 }
+                self.search_input
+                    .update(cx, |state, cx| state.focus(window, cx));
+            } else {
+                self.menu_focus.focus(window, cx);
             }
-            self.menu_focus.focus(window, cx);
         } else {
+            self.reset_search_input(window, cx);
             self.input.update(cx, |state, cx| state.focus(window, cx));
         }
         cx.notify();
     }
 
-    /// Toggles the Linear-dark model picker dropdown above the composer (`⇧⌘M`).
+    /// Toggles the elevated two-column model picker above the composer (`⇧⌘M`).
     pub fn toggle_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_menu(ComposerMenu::Model, window, cx);
     }
@@ -609,9 +1011,15 @@ impl Composer {
         self.input.read(cx).focus_handle(cx).is_focused(window)
     }
 
+    /// Returns `true` when the composer prompt has no non-whitespace text and no pending images.
+    pub fn is_draft_empty(&self, cx: &App) -> bool {
+        self.input.read(cx).value().trim().is_empty() && self.pending_images.is_empty()
+    }
+
     /// Closes any open composer dropdown popover, returning `true` when one was open.
     pub fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
         if self.picker.close_menu() {
+            self.clear_search_deferred(cx);
             cx.notify();
             true
         } else {
@@ -622,22 +1030,38 @@ impl Composer {
     /// Selects a specific `ModelChoice` by its catalog index in `controller.models_arc()` and closes the menu.
     pub fn select_model(&mut self, model_idx: usize, cx: &mut Context<Self>) {
         let models = self.controller.models_arc();
+        let prev_agent = self.picker.resolved_agent_and_model(&models).0;
         if self.picker.select_model(model_idx, &models) {
-            if let ComposerTarget::Existing {
-                machine_id,
-                session_id,
-            } = &self.picker.target
-            {
-                let choice = &models[model_idx];
-                if self
-                    .existing_session_agent_and_model()
-                    .is_some_and(|(agent, _, _)| matches_agent(choice, &agent))
-                {
-                    self.controller.configure_session_model(
-                        machine_id.clone(),
-                        session_id.clone(),
-                        choice.model_id.clone(),
-                    );
+            self.clear_search_deferred(cx);
+            let choice = &models[model_idx];
+            match &self.picker.target {
+                ComposerTarget::Existing {
+                    machine_id,
+                    session_id,
+                } => {
+                    if self
+                        .existing_session_agent_and_model()
+                        .is_some_and(|(agent, _, _)| matches_agent(choice, &agent))
+                    {
+                        let effort = self.active_effort_for(&choice.agent);
+                        let fast = self.active_fast_for(&choice.agent);
+                        self.controller.configure_session(
+                            machine_id.clone(),
+                            session_id.clone(),
+                            Some(choice.model_id.clone()),
+                            effort,
+                            fast,
+                        );
+                    }
+                }
+                ComposerTarget::NewDraft { .. } => {
+                    if !matches_agent(choice, &prev_agent) {
+                        self.selected_effort =
+                            keep_effort_for_agent(&choice.agent, self.selected_effort.as_deref());
+                        if !supports_fast_mode(&choice.agent) {
+                            self.selected_fast = None;
+                        }
+                    }
                 }
             }
             if self.prewarmed {
@@ -661,7 +1085,16 @@ impl Composer {
         if !self.picker.set_target(target) {
             return;
         }
+        self.clear_search_deferred(cx);
         self.attachment_notice = None;
+        if let ComposerTarget::Existing {
+            machine_id,
+            session_id,
+        } = &self.picker.target
+        {
+            self.selected_effort = self.controller.session_effort(machine_id, session_id);
+            self.selected_fast = self.controller.session_fast(machine_id, session_id);
+        }
         if self.prewarmed && !is_new_draft {
             self.controller.cancel_prewarm();
             self.prewarmed = false;
@@ -812,7 +1245,15 @@ impl Composer {
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };
+        self.try_paste_clipboard_item(&item, window, cx)
+    }
 
+    fn try_paste_clipboard_item(
+        &mut self,
+        item: &ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let entries = item.entries();
         let has_string_entry = entries
             .iter()
@@ -910,6 +1351,132 @@ impl Composer {
         .detach();
     }
 
+    fn reset_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_query.clear();
+        self.search_input
+            .update(cx, |state, cx| state.clean(window, cx));
+    }
+
+    fn clear_search_deferred(&mut self, cx: &mut Context<Self>) {
+        if self.search_query.is_empty() {
+            return;
+        }
+        self.search_query.clear();
+        let search_input = self.search_input.clone();
+        let window_handle = self.window_handle;
+        let _ = window_handle.update(cx, |_, window, cx| {
+            search_input.update(cx, |state, cx| state.clean(window, cx));
+        });
+    }
+
+    fn select_rail_harness(&mut self, agent: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let models = self.controller.models_arc();
+        if !self.picker.select_draft_agent(agent, &models) {
+            return;
+        }
+        self.selected_effort = keep_effort_for_agent(agent, self.selected_effort.as_deref());
+        if !supports_fast_mode(agent) {
+            self.selected_fast = None;
+        }
+        self.reset_search_input(window, cx);
+        self.menu_scroll = ScrollHandle::new();
+        self.search_input
+            .update(cx, |state, cx| state.focus(window, cx));
+
+        let machine = self.resolved_machine_id();
+        self.controller
+            .refresh_models_for_session(machine, canonical_agent_id(agent));
+
+        if self.prewarmed {
+            self.controller.cancel_prewarm();
+            self.prewarmed = false;
+        }
+        cx.notify();
+    }
+
+    fn select_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
+        let (agent, _, _) = self.active_session_meta();
+        let normalized = effort.and_then(|e| keep_effort_for_agent(&agent, Some(&e)));
+        self.selected_effort = normalized.clone();
+
+        if let ComposerTarget::Existing {
+            machine_id,
+            session_id,
+        } = &self.picker.target
+        {
+            let current_model = self
+                .existing_session_agent_and_model()
+                .and_then(|(_, model, _)| model);
+            let fast = self.active_fast_for(&agent);
+            self.controller.configure_session(
+                machine_id.clone(),
+                session_id.clone(),
+                current_model,
+                normalized,
+                fast,
+            );
+        }
+        cx.notify();
+    }
+
+    fn toggle_fast_mode(&mut self, cx: &mut Context<Self>) {
+        let (agent, _, _) = self.active_session_meta();
+        if !supports_fast_mode(&agent) {
+            return;
+        }
+        let next_fast = !self.active_fast_for(&agent).unwrap_or(false);
+        self.selected_fast = Some(next_fast);
+
+        if let ComposerTarget::Existing {
+            machine_id,
+            session_id,
+        } = &self.picker.target
+        {
+            let current_model = self
+                .existing_session_agent_and_model()
+                .and_then(|(_, model, _)| model);
+            let effort = self.active_effort_for(&agent);
+            self.controller.configure_session(
+                machine_id.clone(),
+                session_id.clone(),
+                current_model,
+                effort,
+                Some(next_fast),
+            );
+        }
+        cx.notify();
+    }
+
+    fn active_effort_for(&self, agent: &str) -> Option<String> {
+        let raw = match &self.picker.target {
+            ComposerTarget::Existing {
+                machine_id,
+                session_id,
+            } => self
+                .controller
+                .session_effort(machine_id, session_id)
+                .or_else(|| self.selected_effort.clone()),
+            ComposerTarget::NewDraft { .. } => self.selected_effort.clone(),
+        };
+        keep_effort_for_agent(agent, raw.as_deref())
+    }
+
+    fn active_fast_for(&self, agent: &str) -> Option<bool> {
+        if !supports_fast_mode(agent) {
+            return None;
+        }
+        match &self.picker.target {
+            ComposerTarget::Existing {
+                machine_id,
+                session_id,
+            } => self
+                .controller
+                .session_fast(machine_id, session_id)
+                .or(self.selected_fast),
+            ComposerTarget::NewDraft { .. } => self.selected_fast,
+        }
+    }
+
     fn alloc_attachment_id(&mut self) -> u64 {
         let id = self.next_attachment_id;
         self.next_attachment_id = self.next_attachment_id.saturating_add(1);
@@ -990,10 +1557,10 @@ impl Composer {
     }
 
     fn insert_mention_piece(
-        state: &mut InputState,
+        state: &mut TextareaState,
         joined: &str,
         window: &mut Window,
-        cx: &mut Context<InputState>,
+        cx: &mut Context<TextareaState>,
     ) {
         let existing = state.value().to_string();
         let piece = if !existing.is_empty() && !existing.ends_with(char::is_whitespace) {
@@ -1039,6 +1606,7 @@ impl Composer {
             .collect();
         self.attachment_notice = None;
         self.picker.close_menu();
+        self.reset_search_input(window, cx);
         self.input.update(cx, |state, cx| state.clean(window, cx));
         self.prewarmed = false;
 
@@ -1075,15 +1643,21 @@ impl Composer {
             ComposerTarget::NewDraft { project_id, cwd } => {
                 let (agent, model) = self.resolved_agent_and_model();
                 let machine_id = self.resolved_machine_id();
-                self.controller.start_session(StartSessionRequest {
-                    machine_id,
-                    project_id,
-                    cwd,
-                    agent,
-                    model,
-                    prompt: trimmed,
-                    images,
-                });
+                let effort = self.active_effort_for(&agent);
+                let fast = self.active_fast_for(&agent);
+                self.controller.start_session_with_options(
+                    StartSessionRequest {
+                        machine_id,
+                        project_id,
+                        cwd,
+                        agent,
+                        model,
+                        prompt: trimmed,
+                        images,
+                    },
+                    effort,
+                    fast,
+                );
             }
         }
 
@@ -1137,6 +1711,7 @@ impl Composer {
         }
 
         if self.picker.handle_keystroke(ks) {
+            self.reset_search_input(window, cx);
             self.input.update(cx, |state, cx| state.focus(window, cx));
             window.prevent_default();
             cx.stop_propagation();
@@ -1155,22 +1730,61 @@ impl Composer {
                 self.step_open_model_selection(1, cx);
                 window.prevent_default();
                 cx.stop_propagation();
+                return;
             } else if key.eq_ignore_ascii_case("up") || key.eq_ignore_ascii_case("arrowup") {
                 self.step_open_model_selection(-1, cx);
                 window.prevent_default();
                 cx.stop_propagation();
+                return;
             } else if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
-                if let Some(choice) = &self.picker.highlighted_model
-                    && let Some(idx) = model_index(&self.controller.models_arc(), choice)
-                {
+                let models = self.controller.models_arc();
+                let picked_idx = self
+                    .picker
+                    .highlighted_model
+                    .as_ref()
+                    .and_then(|choice| model_index(&models, choice))
+                    .or_else(|| {
+                        let (visible, active) = self.model_options(&models);
+                        active
+                            .filter(|idx| visible.iter().any(|(v_idx, _)| v_idx == idx))
+                            .or_else(|| visible.first().map(|(idx, _)| *idx))
+                    });
+                if let Some(idx) = picked_idx {
                     self.select_model(idx, cx);
                 } else {
                     self.picker.close_menu();
+                    self.reset_search_input(window, cx);
                 }
                 self.input.update(cx, |state, cx| state.focus(window, cx));
                 window.prevent_default();
                 cx.stop_propagation();
                 cx.notify();
+                return;
+            }
+        }
+
+        if self.picker.open_menu.is_none() && self.is_input_focused(window, cx) {
+            let is_enter =
+                ks.key.eq_ignore_ascii_case("enter") || ks.key.eq_ignore_ascii_case("return");
+            if is_enter {
+                if !ks.modifiers.shift
+                    && !ks.modifiers.alt
+                    && !ks.modifiers.control
+                    && !ks.modifiers.platform
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    self.submit(window, cx);
+                } else if ks.modifiers.alt
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.control
+                    && !ks.modifiers.platform
+                {
+                    self.input
+                        .update(cx, |state, cx| state.insert("\n", window, cx));
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
             }
         }
     }
@@ -1227,37 +1841,63 @@ impl Composer {
         Some((row.agent.clone(), model, running))
     }
 
+    fn selected_catalog_index(
+        &self,
+        models: &[ModelChoice],
+        visible: &[(usize, &ModelChoice)],
+    ) -> Option<usize> {
+        match self.existing_session_agent_and_model() {
+            Some((_, Some(model), _)) => visible
+                .iter()
+                .find(|(_, m)| {
+                    m.model_id.eq_ignore_ascii_case(&model) || m.label.eq_ignore_ascii_case(&model)
+                })
+                .map(|(idx, _)| *idx),
+            Some((agent, None, _)) => visible
+                .iter()
+                .find(|(_, m)| matches_agent(m, &agent))
+                .map(|(idx, _)| *idx),
+            None => self.picker.draft_model_index(models),
+        }
+    }
+
     fn model_options<'a>(
         &self,
         models: &'a [ModelChoice],
     ) -> (Vec<(usize, &'a ModelChoice)>, Option<usize>) {
         let session = self.existing_session_agent_and_model();
-        let visible: Vec<_> = models
-            .iter()
-            .enumerate()
-            .filter(|(_, choice)| match &self.picker.target {
-                ComposerTarget::Existing { .. } => session
+        let is_open_picker = self.picker.open_menu == Some(ComposerMenu::Model);
+        let visible: Vec<(usize, &'a ModelChoice)> = match &self.picker.target {
+            ComposerTarget::Existing { .. } => {
+                let active_agent = session
                     .as_ref()
-                    .is_some_and(|(agent, _, _)| matches_agent(choice, agent)),
-                ComposerTarget::NewDraft { .. } => true,
-            })
-            .collect();
+                    .map(|(agent, _, _)| agent.as_str())
+                    .unwrap_or("claude");
+                let query = if is_open_picker {
+                    self.search_query.as_str()
+                } else {
+                    ""
+                };
+                filter_picker_models(models, active_agent, query, false)
+            }
+            ComposerTarget::NewDraft { .. } => {
+                if is_open_picker {
+                    let active_agent = self.picker.active_draft_agent(models);
+                    filter_picker_models(models, &active_agent, &self.search_query, true)
+                } else {
+                    models.iter().enumerate().collect()
+                }
+            }
+        };
+
+        let selected = self.selected_catalog_index(models, &visible);
         let active = self
             .picker
             .highlighted_model
             .as_ref()
             .and_then(|choice| model_index(models, choice))
-            .or_else(|| match session {
-                Some((_, Some(model), _)) => visible
-                    .iter()
-                    .find(|(_, m)| {
-                        m.model_id.eq_ignore_ascii_case(&model)
-                            || m.label.eq_ignore_ascii_case(&model)
-                    })
-                    .map(|(idx, _)| *idx),
-                Some(_) => visible.first().map(|(idx, _)| *idx),
-                None => self.picker.draft_model_index(models),
-            });
+            .filter(|idx| visible.iter().any(|(v_idx, _)| v_idx == idx))
+            .or(selected);
         (visible, active)
     }
 
@@ -1282,7 +1922,11 @@ impl Composer {
         }
         match self.picker.current_model_choice(&models) {
             Some(choice) => (choice.agent.clone(), choice.label.clone(), false),
-            None => ("claude".to_owned(), "Claude".to_owned(), false),
+            None => {
+                let agent = self.picker.active_draft_agent(&models);
+                let label = display_agent_name(&agent);
+                (agent, label, false)
+            }
         }
     }
 
@@ -1585,6 +2229,12 @@ impl Composer {
                             this.remove_attachment(att_id, cx);
                         }))
                         .child(icons::render_glyph(icons::UiGlyph::Close, 11.0, muted)),
+                )
+                .with_animation(
+                    ("composer-att-fade", att_id),
+                    Animation::new(Duration::from_millis(POP_ANIM_MS))
+                        .with_easing(cubic_bezier(0.23, 1.0, 0.32, 1.0)),
+                    |el, delta| el.opacity(delta),
                 );
 
             strip = strip.child(chip);
@@ -1601,42 +2251,476 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let models = self.controller.models_arc();
-        let (visible, active) = self.model_options(&models);
-        let mut list = self.menu_list("composer-model-menu-list", visible.len());
-        if visible.is_empty() {
-            list = list.child(menu_row(
-                icons::render_harness_icon_sized(fallback_agent, 14.0, palette),
-                fallback_label,
-                None,
-                true,
-                palette,
-            ));
-        }
-        for (index, choice) in visible {
-            let detail = (!choice.model_id.eq_ignore_ascii_case(&choice.label))
-                .then_some(choice.model_id.as_str());
-            let catalog = models.clone();
-            list = list.child(
-                menu_row(
-                    icons::render_harness_icon_sized(&choice.agent, 14.0, palette),
-                    &choice.label,
-                    detail,
-                    active == Some(index),
-                    palette,
+        let is_existing = matches!(self.picker.target, ComposerTarget::Existing { .. });
+        let active_agent = if is_existing {
+            fallback_agent.to_owned()
+        } else {
+            self.picker.active_draft_agent(&models)
+        };
+
+        let (background, hairline, rail_active_bg, rail_hover_bg, row_hover_bg, dim, muted) =
+            if palette.dark {
+                (
+                    Hsla::from(rgb(0x141519)).opacity(0.99),
+                    Hsla::from(rgb(0xffffff)).opacity(0.10),
+                    Hsla::from(rgb(0xffffff)).opacity(0.085),
+                    Hsla::from(rgb(0xffffff)).opacity(0.05),
+                    Hsla::from(rgb(0xffffff)).opacity(0.06),
+                    Hsla::from(rgb(0x666b76)),
+                    Hsla::from(rgb(0x9aa0aa)),
                 )
-                .id(("composer-model-option", index))
-                .debug_selector(|| choice.model_id.clone())
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    // A background catalog refresh can move the clicked row.
-                    if let Some(idx) = model_index(&this.controller.models_arc(), &catalog[index]) {
-                        this.select_model(idx, cx);
-                    }
-                    this.focus_input(window, cx);
-                })),
-            );
+            } else {
+                (
+                    palette.bg_surface,
+                    palette.border_strong,
+                    palette.active_pill,
+                    palette.hover,
+                    palette.hover,
+                    palette.dim,
+                    palette.muted,
+                )
+            };
+
+        // Left column: Harness Rail (`146px`, right hairline divider).
+        let rail_items = build_harness_rail(&models, &active_agent, is_existing);
+        let mut rail_col = div()
+            .id("composer-harness-rail")
+            .debug_selector(|| "composer-harness-rail".into())
+            .w(px(146.0))
+            .flex_shrink_0()
+            .border_r_1()
+            .border_color(hairline)
+            .py(px(8.0))
+            .px(px(6.0))
+            .flex()
+            .flex_col()
+            .gap(px(3.0));
+
+        for (idx, item) in rail_items.into_iter().enumerate() {
+            let agent_slug = item.agent.clone();
+            let debug_agent = item.agent.clone();
+            let fg_color = if item.active {
+                palette.fg
+            } else if item.installed {
+                muted
+            } else {
+                dim
+            };
+
+            let mut rail_btn = div()
+                .id(("composer-rail-item", idx))
+                .debug_selector(move || format!("composer-rail-{debug_agent}"))
+                .w_full()
+                .h(px(30.0))
+                .px(px(8.0))
+                .rounded(px(6.0))
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .when(item.active, |el| el.bg(rail_active_bg))
+                .when(!item.enabled, |el| el.opacity(0.38))
+                .child(
+                    div()
+                        .w(px(2.0))
+                        .h(px(14.0))
+                        .ml(px(-4.0))
+                        .rounded_full()
+                        .when(item.active, |bar| bar.bg(palette.accent)),
+                )
+                .child(icons::render_harness_icon(&item.agent, palette))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(sans_font())
+                        .text_size(px(12.5))
+                        .text_color(fg_color)
+                        .child(SharedString::from(item.label)),
+                );
+
+            if item.enabled && !item.active {
+                let hover_fg = palette.fg;
+                rail_btn = rail_btn
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rail_hover_bg).text_color(hover_fg))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_rail_harness(&agent_slug, window, cx);
+                    }));
+            } else if item.enabled && item.active {
+                rail_btn = rail_btn.cursor_pointer();
+            }
+
+            rail_col = rail_col.child(rail_btn);
         }
-        self.menu_panel("composer-model-menu", "MODEL", 280.0, list, palette, cx)
+
+        // Right column top: Search bar (`34px`, bottom hairline divider).
+        let has_query = !self.search_query.is_empty();
+        let search_bar = div()
+            .id("composer-model-search-bar")
+            .debug_selector(|| "composer-model-search-bar".into())
+            .w_full()
+            .h(px(34.0))
+            .flex_shrink_0()
+            .px(px(10.0))
+            .border_b_1()
+            .border_color(hairline)
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .child(icons::render_glyph(icons::UiGlyph::Search, 13.0, dim))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.search_input)
+                        .appearance(false)
+                        .bordered(false)
+                        .xsmall()
+                        .w_full()
+                        .font_family(sans_font())
+                        .text_size(px(12.5))
+                        .text_color(palette.fg),
+                ),
+            )
+            .when(has_query, |bar| {
+                bar.child(
+                    div()
+                        .id("composer-model-search-clear")
+                        .size(px(18.0))
+                        .flex_shrink_0()
+                        .rounded(px(RADIUS_XS))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(move |s| s.bg(row_hover_bg))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reset_search_input(window, cx);
+                            this.search_input
+                                .update(cx, |state, cx| state.focus(window, cx));
+                            cx.notify();
+                        }))
+                        .child(icons::render_glyph(icons::UiGlyph::Close, 11.0, muted)),
+                )
+            });
+
+        // Right column middle: Model list (`max_h(264px)`, `overflow_y_scrollbar()`).
+        let (visible, active_idx) = self.model_options(&models);
+        let selected_idx = self.selected_catalog_index(&models, &visible);
+        let show_row_harness_badge = !is_existing
+            && (!self.search_query.trim().is_empty()
+                || visible
+                    .iter()
+                    .any(|(_, choice)| !matches_agent(choice, &active_agent)));
+
+        let mut rows_col = div()
+            .w_full()
+            .p(px(5.0))
+            .flex()
+            .flex_col()
+            .gap(px(MENU_GAP));
+
+        if visible.is_empty() {
+            if !self.search_query.trim().is_empty() {
+                rows_col = rows_col.child(
+                    div()
+                        .id("composer-model-empty")
+                        .w_full()
+                        .h(px(36.0))
+                        .px(px(10.0))
+                        .flex()
+                        .items_center()
+                        .font_family(sans_font())
+                        .text_size(px(12.0))
+                        .text_color(dim)
+                        .child("No model matches."),
+                );
+            } else {
+                let default_label = if is_existing {
+                    fallback_label
+                } else {
+                    "Default"
+                };
+                rows_col = rows_col.child(
+                    picker_model_row(
+                        None,
+                        default_label,
+                        Some("default"),
+                        false,
+                        true,
+                        true,
+                        palette,
+                    )
+                    .id("composer-model-default-fallback")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.picker.close_menu();
+                        this.reset_search_input(window, cx);
+                        this.focus_input(window, cx);
+                        cx.notify();
+                    })),
+                );
+            }
+        } else {
+            for (catalog_idx, choice) in visible {
+                let is_flsh = classify_harness(&choice.agent) == HarnessKind::Flsh;
+                let detail = (!is_flsh && !choice.model_id.eq_ignore_ascii_case(&choice.label))
+                    .then_some(choice.model_id.as_str());
+                let is_selected = selected_idx == Some(catalog_idx);
+                let is_highlighted = active_idx == Some(catalog_idx);
+                let badge = show_row_harness_badge
+                    .then(|| icons::render_harness_icon_sized(&choice.agent, 14.0, palette));
+                let catalog = models.clone();
+                let model_id_debug = choice.model_id.clone();
+                let hover_choice = choice.clone();
+
+                rows_col = rows_col.child(
+                    picker_model_row(
+                        badge,
+                        &choice.label,
+                        detail,
+                        is_flsh,
+                        is_selected,
+                        is_highlighted,
+                        palette,
+                    )
+                    .id(("composer-model-option", catalog_idx))
+                    .debug_selector(move || model_id_debug.clone())
+                    .cursor_pointer()
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if this.picker.highlighted_model.as_ref() != Some(&hover_choice) {
+                            this.picker.highlighted_model = Some(hover_choice.clone());
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(idx) =
+                            model_index(&this.controller.models_arc(), &catalog[catalog_idx])
+                        {
+                            this.select_model(idx, cx);
+                        }
+                        this.reset_search_input(window, cx);
+                        this.focus_input(window, cx);
+                    })),
+                );
+            }
+        }
+
+        let scroll_list = div()
+            .id("composer-model-menu-list")
+            .w_full()
+            .max_h(px(264.0))
+            .overflow_y_scrollbar()
+            .child(rows_col);
+
+        // Right column bottom: Thinking / Effort segmented control + Fast toggle footer.
+        let effort_levels = efforts_for_agent(&active_agent);
+        let has_fast = supports_fast_mode(&active_agent);
+        let footer = if !effort_levels.is_empty() || has_fast {
+            let active_effort = self.active_effort_for(&active_agent);
+            let active_fast = self.active_fast_for(&active_agent).unwrap_or(false);
+            let seg_track_bg = if palette.dark {
+                Hsla::from(rgb(0xffffff)).opacity(0.04)
+            } else {
+                palette.bg_elevated
+            };
+            let seg_active_bg = palette
+                .accent
+                .opacity(if palette.dark { 0.22 } else { 0.15 });
+            let seg_active_border = palette.accent.opacity(0.50);
+
+            let mut foot = div()
+                .id("composer-model-thinking-footer")
+                .debug_selector(|| "composer-model-thinking-footer".into())
+                .w_full()
+                .flex_shrink_0()
+                .border_t_1()
+                .border_color(hairline)
+                .px(px(10.0))
+                .py(px(8.0))
+                .flex()
+                .flex_col()
+                .gap(px(7.0));
+
+            if !effort_levels.is_empty() {
+                let mut pills = div()
+                    .w_full()
+                    .p(px(2.0))
+                    .rounded(px(6.0))
+                    .bg(seg_track_bg)
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(2.0));
+
+                for (idx, level) in effort_levels.iter().enumerate() {
+                    let level_val = level.value;
+                    let level_lbl = level.label;
+                    let is_on = active_effort
+                        .as_deref()
+                        .is_some_and(|cur| cur.eq_ignore_ascii_case(level_val));
+                    let fg_hover = palette.fg;
+
+                    pills = pills.child(
+                        div()
+                            .id(("composer-effort-pill", idx))
+                            .debug_selector(move || format!("composer-effort-{level_val}"))
+                            .h(px(22.0))
+                            .px(px(7.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .border_1()
+                            .border_color(if is_on {
+                                seg_active_border
+                            } else {
+                                Hsla::default().opacity(0.0)
+                            })
+                            .when(is_on, |el| el.bg(seg_active_bg))
+                            .when(!is_on, |el| {
+                                el.hover(move |s| s.bg(row_hover_bg).text_color(fg_hover))
+                            })
+                            .font_family(sans_font())
+                            .text_size(px(11.5))
+                            .text_color(if is_on { palette.fg } else { muted })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let next = if !is_existing && is_on {
+                                    None
+                                } else {
+                                    Some(level_val.to_owned())
+                                };
+                                this.select_effort(next, cx);
+                            }))
+                            .child(level_lbl),
+                    );
+                }
+
+                foot = foot.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .font_family(mono_font())
+                                .text_size(px(11.0))
+                                .text_color(muted)
+                                .child("Thinking"),
+                        )
+                        .child(pills),
+                );
+            }
+
+            if has_fast {
+                let switch_bg = if active_fast {
+                    palette.accent
+                } else if palette.dark {
+                    Hsla::from(rgb(0xffffff)).opacity(0.14)
+                } else {
+                    palette.border_strong
+                };
+                let thumb_bg = Hsla::from(rgb(0xffffff));
+
+                foot = foot.child(
+                    div()
+                        .id("composer-fast-toggle")
+                        .debug_selector(|| "composer-fast-toggle".into())
+                        .w_full()
+                        .h(px(24.0))
+                        .px(px(2.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_fast_mode(cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .font_family(mono_font())
+                                        .text_size(px(11.0))
+                                        .text_color(if active_fast { palette.fg } else { muted })
+                                        .child("Fast"),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(mono_font())
+                                        .text_size(px(10.5))
+                                        .text_color(dim)
+                                        .child("Higher usage"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(28.0))
+                                .h(px(16.0))
+                                .p(px(2.0))
+                                .rounded_full()
+                                .bg(switch_bg)
+                                .flex()
+                                .items_center()
+                                .when(active_fast, |sw| sw.justify_end())
+                                .child(div().size(px(12.0)).rounded_full().bg(thumb_bg)),
+                        ),
+                );
+            }
+
+            Some(foot)
+        } else {
+            None
+        };
+
+        let right_col = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(search_bar)
+            .child(scroll_list)
+            .when_some(footer, |col, foot| col.child(foot));
+
+        div()
+            .id("composer-model-menu")
+            .debug_selector(|| "composer-model-menu".into())
+            .absolute()
+            .bottom(px(36.0))
+            .right(px(0.0))
+            .w(px(476.0))
+            .rounded(px(10.0))
+            .bg(background)
+            .border_1()
+            .border_color(hairline)
+            .shadow_lg()
+            .overflow_hidden()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                if this.picker.close_menu() {
+                    this.reset_search_input(window, cx);
+                    cx.notify();
+                }
+            }))
+            .flex()
+            .flex_row()
+            .child(rail_col)
+            .child(right_col)
+            .with_animation(
+                "composer-model-menu-pop",
+                Animation::new(Duration::from_millis(POP_ANIM_MS))
+                    .with_easing(cubic_bezier(0.23, 1.0, 0.32, 1.0)),
+                |panel, delta| panel.opacity(delta),
+            )
+            .into_any_element()
     }
 
     fn render_machine_menu_popover(
@@ -1745,6 +2829,12 @@ impl Composer {
                     .child(heading),
             )
             .child(list)
+            .with_animation(
+                (gpui_kit::ElementId::from(id), "pop"),
+                Animation::new(Duration::from_millis(POP_ANIM_MS))
+                    .with_easing(cubic_bezier(0.23, 1.0, 0.32, 1.0)),
+                |panel, delta| panel.opacity(delta),
+            )
             .into_any_element()
     }
 }
@@ -1752,6 +2842,85 @@ impl Composer {
 const MENU_ROWS: usize = 14;
 const ROW_HEIGHT: f32 = 30.0;
 const MENU_GAP: f32 = 2.0;
+
+fn picker_model_row(
+    badge: Option<AnyElement>,
+    label: &str,
+    detail: Option<&str>,
+    use_mono_label: bool,
+    selected: bool,
+    highlighted: bool,
+    palette: &BeepPalette,
+) -> Div {
+    let (fg, selected_fill, hi_fill) = if palette.dark {
+        (
+            Hsla::from(rgb(0xe6e8ec)),
+            palette.accent.opacity(0.14),
+            Hsla::from(rgb(0xffffff)).opacity(0.065),
+        )
+    } else {
+        (palette.fg, palette.accent.opacity(0.12), palette.hover)
+    };
+    let label_owned = label.to_owned();
+    let label_debug = label.to_owned();
+
+    div()
+        .w_full()
+        .min_w_0()
+        .h(px(ROW_HEIGHT))
+        .flex_shrink_0()
+        .px(px(9.0))
+        .rounded(px(6.0))
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .when(selected, |row| row.bg(selected_fill))
+        .when(!selected && highlighted, |row| row.bg(hi_fill))
+        .hover(move |row| row.bg(if selected { selected_fill } else { hi_fill }))
+        .when_some(badge, |row, icon| row.child(icon))
+        .child(
+            div()
+                .debug_selector(move || format!("picker-label-{label_debug}"))
+                .min_w_0()
+                .truncate()
+                .font_family(if use_mono_label {
+                    mono_font()
+                } else {
+                    sans_font()
+                })
+                .text_size(px(12.5))
+                .text_color(fg)
+                .child(label_owned),
+        )
+        .child(div().flex_1())
+        .when_some(detail, |row, text| {
+            row.child(
+                div()
+                    .min_w_0()
+                    .max_w(px(108.0))
+                    .truncate()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
+                    .child(text.to_owned()),
+            )
+        })
+        .child(
+            div()
+                .size(px(14.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(selected, |slot| {
+                    slot.child(icons::render_glyph(
+                        icons::UiGlyph::Check,
+                        12.0,
+                        palette.accent,
+                    ))
+                }),
+        )
+}
 
 fn menu_row(
     icon: AnyElement,
@@ -1825,6 +2994,9 @@ impl Render for Composer {
         let has_images = !self.pending_images.is_empty();
         let has_content = has_text || has_images;
         let (agent_id, model_name, session_running) = self.active_session_meta();
+        let active_effort = self.active_effort_for(&agent_id);
+        let pill_model_label =
+            format_model_pill_label(&model_name, &agent_id, active_effort.as_deref());
 
         let desired_placeholder =
             SharedString::from(format!("Message {}", display_agent_name(&agent_id)));
@@ -1859,33 +3031,61 @@ impl Render for Composer {
             palette.dim
         };
         let attach_btn = div()
-            .id("composer-attach-btn")
-            .debug_selector(|| "composer-attach-btn".into())
-            .w(px(24.0))
-            .h(px(24.0))
+            .h(px(26.0))
             .flex_shrink_0()
-            .rounded(px(RADIUS_XS))
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette.hover))
             .flex()
             .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.prompt_attach_files(window, cx);
-            }))
-            .child(icons::render_glyph(icons::UiGlyph::Plus, 15.0, muted));
+            .child(
+                div()
+                    .id("composer-attach-btn")
+                    .debug_selector(|| "composer-attach-btn".into())
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .flex_shrink_0()
+                    .rounded(px(RADIUS_XS))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.prompt_attach_files(window, cx);
+                    }))
+                    .child(icons::render_glyph(icons::UiGlyph::Plus, 15.0, muted)),
+            );
 
-        let input_el = div().flex_1().min_w_0().child(
-            Input::new(&self.input)
-                .appearance(false)
-                .xsmall()
-                .w_full()
-                .font_family(sans_font())
-                .text_size(px(14.0))
-                .text_color(palette.fg),
-        );
+        let weak_for_paste = cx.weak_entity();
+        let input_el = div()
+            .flex_1()
+            .min_w_0()
+            .min_h(px(26.0))
+            .flex()
+            .items_center()
+            .child(
+                Textarea::new(&self.input)
+                    .appearance(false)
+                    .bordered(false)
+                    .xsmall()
+                    .w_full()
+                    .font_family(sans_font())
+                    .text_size(px(14.0))
+                    .text_color(palette.fg)
+                    .on_paste(move |item, window, cx| {
+                        weak_for_paste.upgrade().is_some_and(|entity| {
+                            entity.update(cx, |this, cx| {
+                                this.try_paste_clipboard_item(item, window, cx)
+                            })
+                        })
+                    }),
+            );
 
-        let mut right_controls = div().flex().items_center().gap(px(5.0)).flex_shrink_0();
+        let mut right_controls = div()
+            .relative()
+            .h(px(26.0))
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .flex_shrink_0();
 
         if matches!(self.picker.target, ComposerTarget::NewDraft { .. }) {
             let (machine_label, machine_online) = self.resolved_machine_label();
@@ -1962,7 +3162,8 @@ impl Render for Composer {
             .child(icons::render_harness_icon_sized(&agent_id, 14.0, &palette))
             .child(
                 div()
-                    .max_w(px(150.0))
+                    .debug_selector(|| "composer-model-pill-label".into())
+                    .max_w(px(220.0))
                     .min_w_0()
                     .truncate()
                     .font_family(sans_font())
@@ -1972,7 +3173,7 @@ impl Render for Composer {
                     } else {
                         palette.muted
                     })
-                    .child(SharedString::from(model_name.clone())),
+                    .child(SharedString::from(pill_model_label)),
             )
             .child(icons::chevron_down(palette.dim));
 
@@ -1982,12 +3183,11 @@ impl Render for Composer {
             }));
         }
 
-        let mut model_anchor = div().relative().flex_shrink_0().child(model_btn);
+        right_controls = right_controls.child(model_btn);
         if model_menu_open {
             let popover = self.render_model_menu_popover(&agent_id, &model_name, &palette, cx);
-            model_anchor = model_anchor.child(deferred(popover).with_priority(20));
+            right_controls = right_controls.child(deferred(popover).with_priority(20));
         }
-        right_controls = right_controls.child(model_anchor);
 
         let (voice_is_quiet_idle, voice_unavailable) = {
             let vc = self.voice_controls.read(cx);
@@ -2077,7 +3277,7 @@ impl Render for Composer {
             .w_full()
             .flex()
             .flex_row()
-            .items_center()
+            .items_end()
             .gap(px(8.0))
             .child(attach_btn)
             .child(input_el)
@@ -2246,7 +3446,8 @@ impl Render for Composer {
 mod tests {
     use super::{
         ComposerMenu, ComposerPickerState, ComposerTarget, available_models_for_agent,
-        display_agent_name,
+        build_harness_rail, display_agent_name, efforts_for_agent, filter_picker_models,
+        format_model_pill_label, keep_effort_for_agent, supports_fast_mode,
     };
     use beep_app::state::{MachineSummary, ModelChoice};
     use gpui_kit::{Keystroke, Modifiers};
@@ -2309,6 +3510,14 @@ mod tests {
         let composer = root.update(cx, |view, _| view.0.clone());
         let trigger = cx.debug_bounds("model-picker").expect("model chip");
         cx.simulate_click(trigger.center(), Modifiers::default());
+        let menu = cx
+            .debug_bounds("composer-model-menu")
+            .expect("two-column model picker");
+        let rail = cx
+            .debug_bounds("composer-harness-rail")
+            .expect("harness rail");
+        assert_eq!(menu.size.width, px(476.0));
+        assert_eq!(rail.size.width, px(146.0));
         let current = cx.debug_bounds("claude-sonnet-4-6").expect("current model");
         let choice = cx.debug_bounds("claude-opus-4-6").expect("other model");
         let label = cx
@@ -2319,6 +3528,19 @@ mod tests {
         assert_eq!(choice.size.height, px(30.0));
         assert!(current.bottom() <= choice.top() && choice.bottom() < trigger.top());
         assert!(cx.debug_bounds("gpt-5.4").is_none());
+
+        // Clicking Thinking effort pill updates session effort while keeping picker open.
+        let high_pill = cx
+            .debug_bounds("composer-effort-high")
+            .expect("high effort pill");
+        cx.simulate_click(high_pill.center(), Modifiers::default());
+        assert_eq!(
+            controller
+                .session_effort(&row.machine_id, &row.id)
+                .as_deref(),
+            Some("high")
+        );
+
         cx.simulate_click(choice.center(), Modifiers::default());
         assert_eq!(
             controller
@@ -2365,6 +3587,266 @@ mod tests {
         assert_eq!(
             composer.update(cx, |composer, _| composer.resolved_machine_id()),
             "gpu-box-preview"
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn textarea_multiline_soft_wrap_shift_enter_draft_empty_and_rail_switch(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::Composer;
+        use beep_app::{AppController, AppPaths, NullSink};
+        use gpui_kit::{
+            AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+            Window, div, px,
+        };
+        use std::sync::Arc;
+
+        struct NarrowHost(Entity<Composer>);
+        impl Render for NarrowHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(500.0))
+                    .h(px(520.0))
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(self.0.clone())
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let controller = AppController::start_offline_preview(
+            AppPaths::new(dir.path().join("app")).expect("paths"),
+            Arc::new(NullSink),
+            runtime.handle().clone(),
+        )
+        .expect("preview controller");
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply_beep_theme(true, cx);
+        });
+
+        let handle = controller.clone();
+        let (root, cx) = cx.add_window_view(move |window, cx| {
+            NarrowHost(cx.new(|cx| {
+                Composer::new(
+                    handle,
+                    ComposerTarget::NewDraft {
+                        project_id: None,
+                        cwd: None,
+                    },
+                    window,
+                    cx,
+                )
+            }))
+        });
+        let composer = root.update(cx, |view, _| view.0.clone());
+
+        // Initially draft is empty.
+        composer.read_with(cx, |composer, cx| {
+            assert!(composer.is_draft_empty(cx));
+        });
+
+        // Focus textarea and verify Shift+Enter inserts a real newline without submitting,
+        // and long text auto-grows the composer card height cleanly.
+        cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.focus_input(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let initial_card_h =
+            cx.update(|_, cx| composer.read(cx).input.read(cx).input_bounds().size.height);
+
+        cx.simulate_keystrokes("first shift-enter second");
+        cx.run_until_parked();
+        composer.read_with(cx, |composer, cx| {
+            assert!(!composer.is_draft_empty(cx));
+            assert_eq!(composer.input.read(cx).value().as_ref(), "first\nsecond");
+        });
+
+        cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.input.update(cx, |state, cx| {
+                    state.set_value(
+                        "Long soft-wrapping prompt line one that overflows the composer textarea width onto multiple wrapped visual rows without horizontal scrolling",
+                        window,
+                        cx,
+                    );
+                });
+            });
+        });
+        cx.run_until_parked();
+        let wrapped_h =
+            cx.update(|_, cx| composer.read(cx).input.read(cx).input_bounds().size.height);
+        assert!(
+            wrapped_h > initial_card_h,
+            "expected wrapped textarea height {wrapped_h:?} > single-line height {initial_card_h:?}"
+        );
+
+        // Open two-column model picker on NewDraft, switch harness rail to Codex, toggle Fast & High,
+        // and submit with plain Enter!
+        let trigger = cx.debug_bounds("model-picker").expect("model chip");
+        cx.simulate_click(trigger.center(), Modifiers::default());
+        let codex_rail = cx
+            .debug_bounds("composer-rail-codex")
+            .expect("codex harness rail button");
+        cx.simulate_click(codex_rail.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("gpt-5.4").is_some());
+        let fast_toggle = cx
+            .debug_bounds("composer-fast-toggle")
+            .expect("codex fast mode toggle");
+        cx.simulate_click(fast_toggle.center(), Modifiers::default());
+        let high_pill = cx
+            .debug_bounds("composer-effort-high")
+            .expect("codex high effort");
+        cx.simulate_click(high_pill.center(), Modifiers::default());
+        let gpt_row = cx.debug_bounds("gpt-5.4").expect("gpt-5.4 row");
+        cx.simulate_click(gpt_row.center(), Modifiers::default());
+        cx.run_until_parked();
+
+        // Verify composer pill reflects selected Codex harness, High effort prefix, and Fast state.
+        composer.read_with(cx, |composer, _| {
+            let (agent, model_name, _) = composer.active_session_meta();
+            let eff = composer.active_effort_for(&agent);
+            assert_eq!(
+                format_model_pill_label(&model_name, &agent, eff.as_deref()),
+                "High GPT-5.4"
+            );
+            assert_eq!(composer.active_fast_for(&agent), Some(true));
+        });
+
+        let before_count = controller.sessions_arc().len();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        composer.read_with(cx, |composer, cx| {
+            assert!(composer.is_draft_empty(cx));
+        });
+        assert_eq!(controller.sessions_arc().len(), before_count + 1);
+    }
+
+    #[test]
+    fn efforts_for_agent_pill_prefix_formatting_and_model_search_filtering() {
+        let claude_efforts: Vec<&str> = efforts_for_agent("claude")
+            .iter()
+            .map(|e| e.value)
+            .collect();
+        assert_eq!(
+            claude_efforts,
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+
+        let agy_efforts: Vec<&str> = efforts_for_agent("antigravity")
+            .iter()
+            .map(|e| e.value)
+            .collect();
+        assert_eq!(agy_efforts, claude_efforts);
+
+        let codex_efforts: Vec<&str> = efforts_for_agent("codex").iter().map(|e| e.value).collect();
+        assert_eq!(
+            codex_efforts,
+            vec![
+                "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"
+            ]
+        );
+
+        let flsh_efforts: Vec<&str> = efforts_for_agent("flsh").iter().map(|e| e.value).collect();
+        assert_eq!(flsh_efforts, vec!["off", "low", "medium", "high"]);
+        assert!(efforts_for_agent("opencode").is_empty());
+
+        assert!(supports_fast_mode("codex"));
+        assert!(!supports_fast_mode("claude"));
+        assert_eq!(
+            keep_effort_for_agent("flsh", Some("high")).as_deref(),
+            Some("high")
+        );
+        assert_eq!(keep_effort_for_agent("flsh", Some("max")), None);
+        assert_eq!(keep_effort_for_agent("opencode", Some("high")), None);
+
+        assert_eq!(
+            format_model_pill_label("Gemini 4 Neon", "agy", Some("high")),
+            "High Gemini 4 Neon"
+        );
+        assert_eq!(
+            format_model_pill_label("Claude Opus 5.5", "claude", Some("medium")),
+            "Medium Claude Opus 5.5"
+        );
+        assert_eq!(
+            format_model_pill_label("GPT-5.4", "codex", Some("xhigh")),
+            "Extra high GPT-5.4"
+        );
+        assert_eq!(
+            format_model_pill_label("Claude Sonnet 4.6", "claude", None),
+            "Claude Sonnet 4.6"
+        );
+
+        let catalog = vec![
+            ModelChoice {
+                agent: "claude".to_owned(),
+                model_id: "claude-sonnet-4-6".to_owned(),
+                label: "Claude Sonnet 4.6".to_owned(),
+            },
+            ModelChoice {
+                agent: "claude".to_owned(),
+                model_id: "claude-opus-5-5".to_owned(),
+                label: "Claude Opus 5.5".to_owned(),
+            },
+            ModelChoice {
+                agent: "codex".to_owned(),
+                model_id: "gpt-5.4".to_owned(),
+                label: "GPT-5.4".to_owned(),
+            },
+            ModelChoice {
+                agent: "agy".to_owned(),
+                model_id: "gemini-4-neon".to_owned(),
+                label: "Gemini 4 Neon".to_owned(),
+            },
+        ];
+
+        let default_claude = filter_picker_models(&catalog, "claude", "", true);
+        assert_eq!(default_claude.len(), 2);
+
+        // Hyphen/dot normalization matches "opus 5.5" against "claude-opus-5-5".
+        let opus_query = filter_picker_models(&catalog, "claude", "opus 5.5", false);
+        assert_eq!(opus_query.len(), 1);
+        assert_eq!(opus_query[0].1.model_id, "claude-opus-5-5");
+
+        // Existing-session search (`allow_cross_harness = false`) stays scoped to active harness.
+        assert!(filter_picker_models(&catalog, "claude", "neon", false).is_empty());
+
+        // NewDraft search (`allow_cross_harness = true`) finds models across harnesses.
+        let cross_query = filter_picker_models(&catalog, "claude", "neon", true);
+        assert_eq!(cross_query.len(), 1);
+        assert_eq!(cross_query[0].1.agent, "agy");
+
+        // Rail prioritizes installed harnesses and disables non-active ones on existing sessions.
+        let rail_draft = build_harness_rail(&catalog, "claude", false);
+        assert_eq!(rail_draft[0].agent, "claude");
+        assert!(rail_draft[0].active);
+        assert!(rail_draft.iter().all(|r| r.enabled));
+
+        let rail_existing = build_harness_rail(&catalog, "claude", true);
+        assert!(
+            rail_existing
+                .iter()
+                .find(|r| r.agent == "claude")
+                .expect("claude")
+                .enabled
+        );
+        assert!(
+            !rail_existing
+                .iter()
+                .find(|r| r.agent == "codex")
+                .expect("codex")
+                .enabled
         );
     }
 

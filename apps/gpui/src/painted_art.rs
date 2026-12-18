@@ -4,17 +4,18 @@
 //! `parliament`) using the exact `layStrokes()` + `draw()` round-cap brush algorithm at
 //! native grid resolution (`320x128` daily, `246x140` haze), and rasterizes the 13 `HorizonScene`
 //! (`320x180`) and 5 `RailScene` (`240x426`) pixel-art SVGs on background worker threads
-//! into cached straight-alpha `BGRA8` [`RenderImage`] textures with zero idle animation spin.
+//! into cached straight-alpha `BGRA8` [`RenderImage`] textures with calm 4-FPS ambient life
+//! on mounted `Daily` and `Horizon` scenes and zero 120Hz animation spin.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
-    AnyElement, App, Bounds, Corners, Element, ElementId, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement as _, LayoutId, ObjectFit, ParentElement as _, Pixels,
-    RenderImage, SharedString, Style, Styled as _, Window, div, linear_color_stop, linear_gradient,
-    point, px, relative, rgb, size,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, Corners, Element, ElementId,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement as _, LayoutId, ObjectFit,
+    ParentElement as _, Pixels, RenderImage, SharedString, Style, Styled as _, Window, div,
+    linear_color_stop, linear_gradient, point, px, relative, rgb, size,
 };
 
 /// Height of the top-left sidebar Monet dawn haze backdrop (`140px`, `280px` physical at 2x).
@@ -42,8 +43,14 @@ const DAILY_DEFAULT_PLAY_MS: u64 = 1_400;
 /// Number of discrete one-shot reveal steps (`0..12`) before transitioning to the resting image.
 const REVEAL_STEPS: usize = 12;
 
-/// Number of cyclic periodic frames in the `~2.4s` ambient helper cache (`24 * 100ms`).
+/// Number of cyclic periodic frames in the ambient loop cache (`24` steps over `6.0s` = `250ms`/step).
 pub const AMBIENT_LOOP_FRAMES: usize = 24;
+
+/// Total duration of one 24-frame ambient cycle (`6000ms` -> `250ms` per step, `4.0 FPS`).
+pub const AMBIENT_LOOP_DURATION_MS: u64 = 6_000;
+
+/// Maximum ambient frame rate (`4.0 FPS`).
+pub const AMBIENT_MAX_FPS: f32 = 4.0;
 
 /// Virtual stroke-grid divisor for daily Monet brush-stroke scenes (`const PIXEL = 4` in `painted-art.tsx`).
 const PIXEL_BLOCK: u32 = 4;
@@ -429,6 +436,8 @@ enum ArtCacheKey {
     Daily(DailyScene, bool),
     Horizon(HorizonScene, bool),
     Reveal(PaintedArtKind, bool, u8),
+    DailyAmbient(DailyScene, bool, u8),
+    HorizonAmbient(HorizonScene, bool, u8),
 }
 
 enum CacheLookup {
@@ -694,9 +703,9 @@ impl Drop for PaintedArtElementState {
     }
 }
 
-/// Custom GPUI [`Element`] that drives non-blocking background art baking and a one-shot
-/// mount reveal (`1.2s..1.6s`), stopping `request_animation_frame()` completely once revealed
-/// so idle windows stay at 0% CPU.
+/// Custom GPUI [`Element`] that drives non-blocking background art baking, a one-shot
+/// mount reveal (`1.2s..1.6s`), and an optional 4-FPS stepped ambient loop on `Daily` and
+/// `Horizon` scenes with zero 120Hz `request_animation_frame()` spin.
 pub struct PaintedArtElement {
     id: ElementId,
     kind: PaintedArtKind,
@@ -704,6 +713,7 @@ pub struct PaintedArtElement {
     object_fit: ObjectFit,
     align_x: f32,
     align_y: f32,
+    ambient_frame: Option<usize>,
 }
 
 impl PaintedArtElement {
@@ -722,7 +732,35 @@ impl PaintedArtElement {
             object_fit,
             align_x,
             align_y,
+            ambient_frame: None,
         }
+    }
+
+    pub fn with_ambient_frame(mut self, frame_idx: usize) -> Self {
+        self.ambient_frame = Some(frame_idx % AMBIENT_LOOP_FRAMES);
+        self
+    }
+
+    /// Wraps `Daily` and `Horizon` scenes in a 4-FPS (`250ms`/step) 24-frame GPUI [`Animation`]
+    /// that runs only while mounted, keeping `HazeArt`, `RailScene`, and `BEEP_STILL_ART` static.
+    pub fn into_animated_element(self) -> AnyElement {
+        if !self.kind.has_ambient_loop() || std::env::var_os("BEEP_STILL_ART").is_some() {
+            return self.into_any_element();
+        }
+
+        let anim_id = ElementId::NamedChild(Arc::new(self.id.clone()), "ambient".into());
+        let mut anim = Animation::new(Duration::from_millis(AMBIENT_LOOP_DURATION_MS))
+            .repeat()
+            .with_steps(AMBIENT_LOOP_FRAMES);
+        anim.max_fps = Some(AMBIENT_MAX_FPS);
+        anim.synced = true;
+
+        self.with_animation(anim_id, anim, |art, delta| {
+            let frame_idx =
+                ((delta * AMBIENT_LOOP_FRAMES as f32).round() as usize) % AMBIENT_LOOP_FRAMES;
+            art.with_ambient_frame(frame_idx)
+        })
+        .into_any_element()
     }
 
     const fn resting_cache_key(&self) -> ArtCacheKey {
@@ -734,13 +772,33 @@ impl PaintedArtElement {
         }
     }
 
+    const fn ambient_cache_key(&self, frame_idx: usize) -> Option<ArtCacheKey> {
+        let slot = (frame_idx % AMBIENT_LOOP_FRAMES) as u8;
+        match self.kind {
+            PaintedArtKind::Haze | PaintedArtKind::Rail(_) => None,
+            PaintedArtKind::Horizon(scene) => {
+                Some(ArtCacheKey::HorizonAmbient(scene, self.dark, slot))
+            }
+            PaintedArtKind::Daily(scene) => {
+                if scene.has_ambient_loop() {
+                    Some(ArtCacheKey::DailyAmbient(scene, self.dark, slot))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
     fn prewarm_next_reveal_or_resting(&self, step: usize) {
-        let next_key = if step + 1 < REVEAL_STEPS {
-            ArtCacheKey::Reveal(self.kind, self.dark, (step + 1) as u8)
+        if step + 1 < REVEAL_STEPS {
+            let next_key = ArtCacheKey::Reveal(self.kind, self.dark, (step + 1) as u8);
+            let _ = lookup_or_spawn_art(next_key, false);
         } else {
-            self.resting_cache_key()
-        };
-        let _ = lookup_or_spawn_art(next_key, false);
+            let _ = lookup_or_spawn_art(self.resting_cache_key(), false);
+            if let Some(first_ambient) = self.ambient_cache_key(0) {
+                let _ = lookup_or_spawn_art(first_ambient, false);
+            }
+        }
     }
 
     fn compute_image_bounds(&self, bounds: Bounds<Pixels>, image: &RenderImage) -> Bounds<Pixels> {
@@ -896,10 +954,33 @@ impl Element for PaintedArtElement {
                 } else {
                     evict_unused_reveal_frames(self.kind, self.dark);
 
+                    if !still
+                        && let Some(frame_idx) = self.ambient_frame
+                        && let Some(amb_key) = self.ambient_cache_key(frame_idx)
+                        && let CacheLookup::Hit(amb_img) = lookup_or_spawn_art(amb_key, false)
+                    {
+                        if let Some(old) = state.reveal.take() {
+                            let _ = window.drop_image(old.image);
+                        }
+                        if let Some(next_key) =
+                            self.ambient_cache_key((frame_idx + 1) % AMBIENT_LOOP_FRAMES)
+                        {
+                            let _ = lookup_or_spawn_art(next_key, false);
+                        }
+                        return ((Some(amb_img), false), Some(state));
+                    }
+
                     match lookup_or_spawn_art(resting_key, false) {
                         CacheLookup::Hit(resting_img) => {
                             if let Some(old) = state.reveal.take() {
                                 let _ = window.drop_image(old.image);
+                            }
+                            if !still
+                                && let Some(frame_idx) = self.ambient_frame
+                                && let Some(next_key) =
+                                    self.ambient_cache_key((frame_idx + 1) % AMBIENT_LOOP_FRAMES)
+                            {
+                                let _ = lookup_or_spawn_art(next_key, false);
                             }
                             ((Some(resting_img), false), Some(state))
                         }
@@ -1028,14 +1109,17 @@ pub fn render_horizon_banner(project_name: &str, dark: bool) -> AnyElement {
             div()
                 .size_full()
                 .opacity(if dark { 0.46 } else { 0.26 })
-                .child(PaintedArtElement::new(
-                    SharedString::from(format!("painted-art-horizon-banner-{}", scene.slug())),
-                    PaintedArtKind::Horizon(scene),
-                    dark,
-                    ObjectFit::Cover,
-                    0.62,
-                    1.0,
-                )),
+                .child(
+                    PaintedArtElement::new(
+                        SharedString::from(format!("painted-art-horizon-banner-{}", scene.slug())),
+                        PaintedArtKind::Horizon(scene),
+                        dark,
+                        ObjectFit::Cover,
+                        0.62,
+                        1.0,
+                    )
+                    .into_animated_element(),
+                ),
         )
         .into_any_element()
 }
@@ -1062,14 +1146,17 @@ pub fn render_project_horizon_backdrop(project_name: &str, dark: bool) -> AnyEle
             div()
                 .size_full()
                 .opacity(if dark { 0.36 } else { 0.24 })
-                .child(PaintedArtElement::new(
-                    SharedString::from(format!("painted-art-project-horizon-{}", scene.slug())),
-                    PaintedArtKind::Horizon(scene),
-                    dark,
-                    ObjectFit::Cover,
-                    0.62,
-                    1.0,
-                )),
+                .child(
+                    PaintedArtElement::new(
+                        SharedString::from(format!("painted-art-project-horizon-{}", scene.slug())),
+                        PaintedArtKind::Horizon(scene),
+                        dark,
+                        ObjectFit::Cover,
+                        0.62,
+                        1.0,
+                    )
+                    .into_animated_element(),
+                ),
         )
         .child(
             div()
@@ -1104,14 +1191,17 @@ pub fn render_daily_backdrop(dark: bool) -> AnyElement {
             div()
                 .size_full()
                 .opacity(if dark { 0.46 } else { 0.32 })
-                .child(PaintedArtElement::new(
-                    SharedString::from(format!("painted-art-daily-{}", scene.slug())),
-                    PaintedArtKind::Daily(scene),
-                    dark,
-                    ObjectFit::Cover,
-                    0.5,
-                    0.5,
-                )),
+                .child(
+                    PaintedArtElement::new(
+                        SharedString::from(format!("painted-art-daily-{}", scene.slug())),
+                        PaintedArtKind::Daily(scene),
+                        dark,
+                        ObjectFit::Cover,
+                        0.5,
+                        0.5,
+                    )
+                    .into_animated_element(),
+                ),
         )
         .child(
             div()
@@ -1153,6 +1243,12 @@ fn bake_art_key(key: ArtCacheKey) -> Option<Arc<RenderImage>> {
         ArtCacheKey::Horizon(scene, dark) => render_horizon_scene(scene, dark),
         ArtCacheKey::Reveal(kind, dark, step) => {
             render_reveal_step_for_kind(kind, dark, usize::from(step))
+        }
+        ArtCacheKey::DailyAmbient(scene, dark, step) => {
+            daily_ambient_frame(scene, dark, usize::from(step))
+        }
+        ArtCacheKey::HorizonAmbient(scene, dark, step) => {
+            horizon_ambient_frame(scene, dark, usize::from(step))
         }
     }
 }
@@ -3368,5 +3464,47 @@ mod tests {
             assert!(PaintedArtKind::Daily(scene).is_animated());
             assert!(PaintedArtKind::Daily(scene).has_ambient_loop());
         }
+    }
+
+    #[test]
+    fn low_fps_ambient_pacing_and_background_ambient_bake_settle_cleanly() {
+        use super::{AMBIENT_LOOP_DURATION_MS, AMBIENT_MAX_FPS};
+
+        const {
+            assert!(AMBIENT_MAX_FPS <= 4.0);
+            assert!(AMBIENT_LOOP_DURATION_MS / (AMBIENT_LOOP_FRAMES as u64) >= 240);
+        }
+
+        let key = ArtCacheKey::HorizonAmbient(HorizonScene::Harbor, true, 5);
+        art_cache()
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&key);
+
+        let first = lookup_or_spawn_art(key, false);
+        assert!(matches!(first, CacheLookup::InFlight | CacheLookup::Hit(_)));
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let baked = loop {
+            match lookup_or_spawn_art(key, false) {
+                CacheLookup::Hit(img) => break img,
+                CacheLookup::InFlight => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "background ambient art bake did not finish within deadline"
+                    );
+                    std::thread::yield_now();
+                }
+                CacheLookup::Failed => panic!("background ambient art bake failed"),
+            }
+        };
+
+        assert_eq!(
+            (
+                i32::from(baked.size(0).width),
+                i32::from(baked.size(0).height)
+            ),
+            (HORIZON_NATIVE_W as i32, HORIZON_NATIVE_H as i32)
+        );
     }
 }

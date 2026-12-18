@@ -459,13 +459,14 @@ pub enum WorkspaceShortcut {
     ToggleSidebar,
     NewSession,
     NewTerminal,
-    HistoryBack,
-    HistoryForward,
+    NavBack,
+    NavForward,
     NextActiveSession,
     PrevActiveSession,
     NextProjectSession,
     PrevProjectSession,
     ToggleNotifications,
+    CycleMode,
     FocusChat,
     SelectDockTab(usize),
     ToggleTerminal,
@@ -492,6 +493,16 @@ pub enum WorkspaceShortcut {
     ReviewFoldFile,
     FilterFiles,
     Escape,
+}
+
+impl WorkspaceShortcut {
+    /// Alias preserving `HistoryBack` naming for back navigation.
+    #[allow(non_upper_case_globals)]
+    pub const HistoryBack: Self = Self::NavBack;
+
+    /// Alias preserving `HistoryForward` naming for forward navigation.
+    #[allow(non_upper_case_globals)]
+    pub const HistoryForward: Self = Self::NavForward;
 }
 
 /// Active workspace state flags used to gate context-dependent shortcuts.
@@ -531,6 +542,9 @@ pub fn resolve_workspace_shortcut(
             if key.eq_ignore_ascii_case("k") {
                 return Some(WorkspaceShortcut::TogglePalette);
             }
+            if key.eq_ignore_ascii_case("b") {
+                return Some(WorkspaceShortcut::ToggleNotifications);
+            }
             if key == "/" || key.eq_ignore_ascii_case("slash") {
                 return Some(WorkspaceShortcut::ToggleShortcuts);
             }
@@ -550,12 +564,32 @@ pub fn resolve_workspace_shortcut(
         return Some(WorkspaceShortcut::ZoomPane);
     }
 
+    if m.shift
+        && !m.platform
+        && !m.control
+        && !m.alt
+        && ctx.on_session
+        && !ctx.on_terminals
+        && key.eq_ignore_ascii_case("tab")
+    {
+        return Some(WorkspaceShortcut::CycleMode);
+    }
+
     if m.alt && !m.platform && !m.control && key.eq_ignore_ascii_case("tab") {
         return Some(if m.shift {
             WorkspaceShortcut::PrevActiveSession
         } else {
             WorkspaceShortcut::NextActiveSession
         });
+    }
+
+    if m.alt && !m.platform && !m.control && !m.shift && !ctx.input_focused && !ctx.on_terminals {
+        if key.eq_ignore_ascii_case("left") || key.eq_ignore_ascii_case("arrowleft") {
+            return Some(WorkspaceShortcut::NavBack);
+        }
+        if key.eq_ignore_ascii_case("right") || key.eq_ignore_ascii_case("arrowright") {
+            return Some(WorkspaceShortcut::NavForward);
+        }
     }
 
     if m.control && !m.platform && !m.alt && key.eq_ignore_ascii_case("tab") {
@@ -665,11 +699,11 @@ pub fn resolve_workspace_shortcut(
     if key.eq_ignore_ascii_case("t") {
         return Some(WorkspaceShortcut::NewTerminal);
     }
-    if key == "[" {
-        return Some(WorkspaceShortcut::HistoryBack);
+    if key == "[" || key.eq_ignore_ascii_case("bracketleft") {
+        return Some(WorkspaceShortcut::NavBack);
     }
-    if key == "]" {
-        return Some(WorkspaceShortcut::HistoryForward);
+    if key == "]" || key.eq_ignore_ascii_case("bracketright") {
+        return Some(WorkspaceShortcut::NavForward);
     }
     if key.eq_ignore_ascii_case("b") {
         return Some(WorkspaceShortcut::ToggleNotifications);
@@ -2327,5 +2361,145 @@ mod tests {
             ""
         ));
         assert_eq!(filtered.len(), SHORTCUTS.len());
+    }
+
+    #[test]
+    fn nav_back_forward_cmd_b_and_shift_tab_respect_input_and_terminal_focus() {
+        let idle_ctx = ShortcutContext::default();
+        let input_ctx = ShortcutContext {
+            on_session: true,
+            input_focused: true,
+            ..ShortcutContext::default()
+        };
+        let terminal_ctx = ShortcutContext {
+            on_session: true,
+            on_terminals: true,
+            ..ShortcutContext::default()
+        };
+        let overlay_ctx = ShortcutContext {
+            overlay_open: true,
+            input_focused: true,
+            ..ShortcutContext::default()
+        };
+
+        let alt_only = |key: &str| {
+            ks_with(
+                key,
+                Modifiers {
+                    alt: true,
+                    ..Modifiers::none()
+                },
+            )
+        };
+        let alt_shift = |key: &str| {
+            ks_with(
+                key,
+                Modifiers {
+                    alt: true,
+                    shift: true,
+                    ..Modifiers::none()
+                },
+            )
+        };
+        let shift_only = |key: &str| {
+            ks_with(
+                key,
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::none()
+                },
+            )
+        };
+
+        // Cmd+[ / Ctrl+[ and Cmd+] / Ctrl+] ALWAYS resolve even when input_focused is true.
+        for make in [ks_cmd, ks_ctrl] {
+            for ctx in [idle_ctx, input_ctx, terminal_ctx] {
+                assert_eq!(
+                    resolve_workspace_shortcut(&make("["), ctx),
+                    Some(WorkspaceShortcut::NavBack)
+                );
+                assert_eq!(
+                    resolve_workspace_shortcut(&make("]"), ctx),
+                    Some(WorkspaceShortcut::NavForward)
+                );
+                assert_eq!(
+                    resolve_workspace_shortcut(&make("b"), ctx),
+                    Some(WorkspaceShortcut::ToggleNotifications)
+                );
+            }
+            // Cmd+B / Ctrl+B also resolves while an overlay is open so pressing it again closes Notifications.
+            assert_eq!(
+                resolve_workspace_shortcut(&make("b"), overlay_ctx),
+                Some(WorkspaceShortcut::ToggleNotifications)
+            );
+        }
+
+        // Alt+Left / Alt+Right resolve when !input_focused && !on_terminals,
+        // and defer to text word-movement / terminal shells when input_focused or on_terminals.
+        for left_key in ["left", "arrowleft"] {
+            assert_eq!(
+                resolve_workspace_shortcut(&alt_only(left_key), idle_ctx),
+                Some(WorkspaceShortcut::NavBack)
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&alt_only(left_key), input_ctx),
+                None
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&alt_only(left_key), terminal_ctx),
+                None
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&alt_shift(left_key), idle_ctx),
+                None
+            );
+        }
+        for right_key in ["right", "arrowright"] {
+            assert_eq!(
+                resolve_workspace_shortcut(&alt_only(right_key), idle_ctx),
+                Some(WorkspaceShortcut::NavForward)
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&alt_only(right_key), input_ctx),
+                None
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&alt_only(right_key), terminal_ctx),
+                None
+            );
+            assert_eq!(
+                resolve_workspace_shortcut(&alt_shift(right_key), idle_ctx),
+                None
+            );
+        }
+
+        // Shift+Tab cycles mode on Session (including when composer input is focused),
+        // but yields on Terminals and non-Session screens.
+        assert_eq!(
+            resolve_workspace_shortcut(&shift_only("tab"), input_ctx),
+            Some(WorkspaceShortcut::CycleMode)
+        );
+        assert_eq!(
+            resolve_workspace_shortcut(
+                &shift_only("tab"),
+                ShortcutContext {
+                    on_session: true,
+                    ..ShortcutContext::default()
+                }
+            ),
+            Some(WorkspaceShortcut::CycleMode)
+        );
+        assert_eq!(
+            resolve_workspace_shortcut(&shift_only("tab"), idle_ctx),
+            None
+        );
+        assert_eq!(
+            resolve_workspace_shortcut(&shift_only("tab"), terminal_ctx),
+            None
+        );
+        assert_eq!(
+            resolve_workspace_shortcut(&shift_only("tab"), overlay_ctx),
+            None
+        );
     }
 }
