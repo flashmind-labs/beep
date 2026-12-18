@@ -679,6 +679,107 @@ const PROMPT_TAG_NAMES: [&str; 6] = [
     "agent-message",
 ];
 
+/// Reference to a standalone `[image: <name>]` attachment line extracted from transcript text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptImageRef {
+    /// 16-char lowercase hex key when the marker is `[image: image-<16-hex>]`.
+    pub key: Option<String>,
+    /// Raw name inside `[image: <name>]` (e.g. `image-edca83d523089cac` or `photo.png`).
+    pub name: String,
+}
+
+/// Cleaned transcript text with standalone `[image: <name>]` lines stripped out in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedPromptImages {
+    pub text: String,
+    pub images: Vec<TranscriptImageRef>,
+}
+
+/// Extracts standalone `[image: <name>]` lines from transcript text (matching original Beep's
+/// `imageLines`), stripping removed marker lines and stray surrounding blank lines while keeping
+/// inline prose mentions untouched.
+pub fn extract_transcript_images(text: &str) -> ExtractedPromptImages {
+    if !text.contains("[image: ") {
+        return ExtractedPromptImages {
+            text: text.trim_end().to_owned(),
+            images: Vec::new(),
+        };
+    }
+
+    let mut kept: Vec<&str> = Vec::new();
+    let mut images: Vec<TranscriptImageRef> = Vec::new();
+    let mut prev_removed = false;
+
+    for raw_line in text.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some(img_ref) = parse_transcript_image_line(line) {
+            images.push(img_ref);
+            prev_removed = true;
+        } else {
+            if prev_removed
+                && line.trim().is_empty()
+                && kept.last().is_some_and(|prev| prev.trim().is_empty())
+            {
+                continue;
+            }
+            kept.push(line);
+            prev_removed = false;
+        }
+    }
+
+    if images.is_empty() {
+        return ExtractedPromptImages {
+            text: text.trim_end().to_owned(),
+            images,
+        };
+    }
+
+    let start = kept
+        .iter()
+        .position(|line| !line.trim().is_empty())
+        .unwrap_or(kept.len());
+    let end = kept
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(0, |idx| idx + 1);
+    let cleaned = if start < end {
+        kept[start..end].join("\n").trim_end().to_owned()
+    } else {
+        String::new()
+    };
+
+    ExtractedPromptImages {
+        text: cleaned,
+        images,
+    }
+}
+
+fn parse_transcript_image_line(line: &str) -> Option<TranscriptImageRef> {
+    let trimmed = line.trim();
+    let inner = trimmed.strip_prefix("[image: ")?.strip_suffix(']')?;
+    let name = inner.trim();
+    if name.is_empty() || name.contains(']') {
+        return None;
+    }
+    Some(TranscriptImageRef {
+        key: parse_image_hex_key(name),
+        name: name.to_owned(),
+    })
+}
+
+fn parse_image_hex_key(name: &str) -> Option<String> {
+    let hex = name.strip_prefix("image-")?;
+    if hex.len() == 16
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        Some(hex.to_owned())
+    } else {
+        None
+    }
+}
+
 /// Splits a prompt transcript entry into [`PromptPart`] segments, faithfully ported from
 /// original Beep `promptParts` (`apps/desktop/src/stores/agents/promptparts-state.ts`).
 pub fn split_prompt_parts(text: &str) -> Vec<PromptPart> {
@@ -2067,5 +2168,103 @@ let p = `.worktrees/native-gpui/apps/gpui/src/projects_view.rs:1781`;
         PROMPT_PARTS_CACHE.with(|cache| {
             assert_eq!(cache.borrow().len(), MARKDOWN_CACHE_CAPACITY);
         });
+    }
+
+    #[test]
+    fn extract_transcript_images_parses_standalone_markers_and_preserves_inline_mentions() {
+        use super::{ExtractedPromptImages, TranscriptImageRef, extract_transcript_images};
+
+        // 1. Text + single 16-hex keyed image
+        let single = extract_transcript_images(
+            "Inspect the rail padding in this screenshot\n[image: image-edca83d523089cac]",
+        );
+        assert_eq!(
+            single,
+            ExtractedPromptImages {
+                text: "Inspect the rail padding in this screenshot".to_owned(),
+                images: vec![TranscriptImageRef {
+                    key: Some("edca83d523089cac".to_owned()),
+                    name: "image-edca83d523089cac".to_owned(),
+                }],
+            }
+        );
+
+        // 2. Multiple images (leading, middle, trailing) with blank lines cleaned
+        let multiple = extract_transcript_images(
+            "\n[image: image-0123456789abcdef]\n\nBefore and after:\n\n[image: photo.png]\n\nLooks crisp.\n\n  [image: image-fedcba9876543210]  \n",
+        );
+        assert_eq!(
+            multiple,
+            ExtractedPromptImages {
+                text: "Before and after:\n\nLooks crisp.".to_owned(),
+                images: vec![
+                    TranscriptImageRef {
+                        key: Some("0123456789abcdef".to_owned()),
+                        name: "image-0123456789abcdef".to_owned(),
+                    },
+                    TranscriptImageRef {
+                        key: None,
+                        name: "photo.png".to_owned(),
+                    },
+                    TranscriptImageRef {
+                        key: Some("fedcba9876543210".to_owned()),
+                        name: "image-fedcba9876543210".to_owned(),
+                    },
+                ],
+            }
+        );
+
+        // 3. Image-only prompt produces empty text with zero residual blank lines
+        let image_only = extract_transcript_images("  [image: image-edca83d523089cac]\n");
+        assert_eq!(
+            image_only,
+            ExtractedPromptImages {
+                text: String::new(),
+                images: vec![TranscriptImageRef {
+                    key: Some("edca83d523089cac".to_owned()),
+                    name: "image-edca83d523089cac".to_owned(),
+                }],
+            }
+        );
+
+        // 4. Inline prose mentions and multi-token lines remain untouched
+        let inline_prose =
+            "Explain the [image: image-edca83d523089cac] marker\n[image: a] and [image: b]";
+        assert_eq!(
+            extract_transcript_images(inline_prose),
+            ExtractedPromptImages {
+                text: inline_prose.to_owned(),
+                images: Vec::new(),
+            }
+        );
+
+        // 5. Non-hex, uppercase hex, or wrong-length names fall back to `key: None`
+        let fallbacks = extract_transcript_images(
+            "[image: image-EDCA83D523089CAC]\n[image: image-short]\n[image: image-edca83d523089cag]\n[image: mockup-v2.webp]",
+        );
+        assert_eq!(
+            fallbacks,
+            ExtractedPromptImages {
+                text: String::new(),
+                images: vec![
+                    TranscriptImageRef {
+                        key: None,
+                        name: "image-EDCA83D523089CAC".to_owned(),
+                    },
+                    TranscriptImageRef {
+                        key: None,
+                        name: "image-short".to_owned(),
+                    },
+                    TranscriptImageRef {
+                        key: None,
+                        name: "image-edca83d523089cag".to_owned(),
+                    },
+                    TranscriptImageRef {
+                        key: None,
+                        name: "mockup-v2.webp".to_owned(),
+                    },
+                ],
+            }
+        );
     }
 }

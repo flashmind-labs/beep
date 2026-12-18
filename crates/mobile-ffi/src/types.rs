@@ -543,7 +543,8 @@ impl MobileAppEvent {
             | AppEvent::NoticesChanged
             | AppEvent::TerminalsChanged
             | AppEvent::WorktreesUpdated
-            | AppEvent::FilesUpdated => None,
+            | AppEvent::FilesUpdated
+            | AppEvent::SessionImageLoaded { .. } => None,
             #[allow(unreachable_patterns)]
             _ => None,
         }

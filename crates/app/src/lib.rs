@@ -26,11 +26,12 @@ pub use diff::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};
 pub use events::{AppEvent, NullSink, UiSink};
 pub use paths::AppPaths;
 pub use state::{
-    AppSnapshot, ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind, MachineSummary,
-    MeshBanner, ModelChoice, ProjectSummary, RemoteFileEntry, RemoteTreeEntry, SendPromptRequest,
-    SessionDetail, SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem,
-    TodoStatus, ToolStep, TranscriptLoad, UsageCreditDetail, UsageHarnessSpend, UsagePeriodDetail,
-    UsagePill, UsagePlanDetail, UsageSnapshot, UsageTone, UsageWindowDetail, WorktreeSummary,
+    AppSnapshot, ChatEntry, ChatEntryKind, FileBrowserAction, ForgeNotice, ForgeNoticeKind,
+    ImageAttachment, MachineSummary, MeshBanner, ModelChoice, ProjectSummary, RemoteFileEntry,
+    RemoteTreeEntry, SendPromptRequest, SessionDetail, SessionImageState, SessionRow,
+    StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TodoStatus, ToolStep,
+    TranscriptLoad, UsageCreditDetail, UsageHarnessSpend, UsagePeriodDetail, UsagePill,
+    UsagePlanDetail, UsageSnapshot, UsageTone, UsageWindowDetail, WorktreeSummary,
     deterministic_color_index,
 };
 pub use status::{RowStatus, RowStatusFacts};

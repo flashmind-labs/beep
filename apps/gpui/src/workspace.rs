@@ -5,15 +5,17 @@
 //! `cx.notify()` when state actually changes (0 fps while idle).
 
 use std::borrow::Cow;
-use std::cell::Cell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use beep_app::diff::parse_unified_diff;
-use beep_app::state::{MeshBanner, SendPromptRequest, StartSessionRequest};
+use beep_app::state::{
+    FileBrowserAction, MeshBanner, SendPromptRequest, SessionImageState, StartSessionRequest,
+};
 use beep_app::{
     AppEvent, ChatEntry, ControllerHandle, DeviceAction, DiffScope, ForgeNotice, PendingQuestion,
     ProjectSummary, RowStatus, SessionDetail, SessionRow, VoiceState, VoiceStatus, WorktreeDiff,
@@ -27,11 +29,11 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Render, RenderImage, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    WindowControlArea, div, img, point, px, rgb,
+    AnyElement, AppContext as _, ClipboardItem, Context, ElementId, Entity, FocusHandle, Focusable,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+    RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, WindowControlArea, div, img, point, px, rgb,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -40,17 +42,23 @@ use crate::artifact_router::{
     ArtifactKind, classify_artifact_path, extract_artifact_links, strip_artifact_anchor,
 };
 use crate::chat_pane::{
-    CHAT_COLUMN_MAX_WIDTH_PX, ChatPaneHandlers, ChatPaneProps, MAX_INITIAL_VISIBLE_ENTRIES,
-    SESSION_TOP_BAR_HEIGHT_PX, SessionTopBarProps, ToolFoldOverride, chat_entry_matches_query,
-    infer_worktree_branch, render_chat_pane, render_session_top_bar,
+    CHAT_COLUMN_MAX_WIDTH_PX, ChatImageOpenCallback, ChatImageResolver, ChatImageStatus,
+    ChatPaneHandlers, ChatPaneProps, MAX_INITIAL_VISIBLE_ENTRIES, SESSION_TOP_BAR_HEIGHT_PX,
+    SessionTopBarProps, ToolFoldOverride, chat_entry_matches_query, infer_worktree_branch,
+    render_chat_pane, render_session_top_bar,
 };
-use crate::composer::{Composer, ComposerEvent, ComposerTarget, display_agent_name};
+use crate::composer::{
+    Composer, ComposerEvent, ComposerTarget, display_agent_name, is_supported_image_ext,
+};
 use crate::device_view::{
     DeviceMirrorPane, DevicePaneEvent, DevicePaneItem, decode_frame_render_image,
     fit_screenshot_dimensions,
 };
 use crate::diff_view::{DiffPane, DiffPaneEvent};
-use crate::file_tree::{FileTreeEvent, FileTreePane};
+use crate::file_tree::{
+    FileNode, FileTreeEvent, FileTreePane, file_name_error, is_previewable_path, join_rel_path,
+    parent_rel_path, selection_roots,
+};
 use crate::home_view::{HomeTab, HomeView, HomeViewData, HomeViewEvent};
 use crate::icons;
 use crate::machines_view::{MachinesViewProps, render_machines_view};
@@ -214,6 +222,10 @@ impl RightDockMode {
     /// Alias matching original Beep's `Changes` dock tab name.
     #[allow(non_upper_case_globals)]
     pub const Changes: Self = Self::Diff;
+
+    /// Alias for native image preview hosted in [`Self::FilePreview`].
+    #[allow(non_upper_case_globals)]
+    pub const ImagePreview: Self = Self::FilePreview;
 
     /// True when the right dock is displaying any artifact or file preview surface.
     pub const fn is_preview(self) -> bool {
@@ -473,6 +485,45 @@ enum LocalFilePreview {
     },
 }
 
+const FILE_CONTEXT_MENU_WIDTH_PX: f32 = 232.0;
+const FILE_CONTEXT_MENU_MARGIN_PX: f32 = 8.0;
+const FILE_DIALOG_WIDTH_PX: f32 = 388.0;
+const SESSION_IMAGE_CACHE_CAPACITY: usize = 128;
+
+#[derive(Debug, Clone, PartialEq)]
+struct FileContextMenuState {
+    target_path: Option<String>,
+    target_is_dir: bool,
+    selected_paths: Vec<String>,
+    position: Point<Pixels>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileNamePromptKind {
+    NewFile,
+    NewFolder,
+    Rename,
+}
+
+type SessionImageKey = (String, String);
+type SessionImageMap = HashMap<SessionImageKey, Arc<RenderImage>>;
+type SessionImageCache = Rc<RefCell<SessionImageMap>>;
+type FileContextMenuAction =
+    Box<dyn Fn(&mut BeepWorkspace, &mut Window, &mut Context<BeepWorkspace>)>;
+
+enum FileDialogState {
+    NamePrompt {
+        kind: FileNamePromptKind,
+        dir_rel: String,
+        from_rel: Option<String>,
+        input: Entity<InputState>,
+        error: Option<String>,
+    },
+    ConfirmDelete {
+        paths: Vec<String>,
+    },
+}
+
 /// Root 3-pane Beep workspace view.
 pub struct BeepWorkspace {
     controller: ControllerHandle,
@@ -531,6 +582,11 @@ pub struct BeepWorkspace {
     file_edit_textarea: Option<Entity<TextareaState>>,
     file_edit_sub: Option<Subscription>,
     file_edit_save_seq: u64,
+    file_context_menu: Option<FileContextMenuState>,
+    file_dialog: Option<FileDialogState>,
+    file_dialog_sub: Option<Subscription>,
+    session_image_cache: SessionImageCache,
+    pending_preview_image: Option<(String, String, String)>,
     worktree_menu_open: bool,
     remote_file_seq: u64,
     synced_home_snapshot_rev: u64,
@@ -550,6 +606,7 @@ pub struct BeepWorkspace {
     unconsumed_input_backspace: Cell<bool>,
     composer: Entity<Composer>,
     chat_scroll: ScrollHandle,
+    chat_pin_next_transcript: bool,
     focus_handle: FocusHandle,
     pairing_ticket: Option<String>,
     pairing_qr: Option<Arc<RenderImage>>,
@@ -743,9 +800,10 @@ impl BeepWorkspace {
             },
         ));
 
-        subscriptions.push(cx.subscribe(
+        subscriptions.push(cx.subscribe_in(
             &composer,
-            |this, _composer, event: &ComposerEvent, cx| match event {
+            window,
+            |this, _composer, event: &ComposerEvent, window, cx| match event {
                 ComposerEvent::Submitted => {
                     this.sync_current_nav_substate(cx);
                     if this.screen != MainScreen::Timeline {
@@ -755,7 +813,14 @@ impl BeepWorkspace {
                     this.ensure_default_files_dock(cx);
                     this.sync_selection_from_controller(cx);
                     this.record_current_nav(cx);
-                    this.chat_scroll.scroll_to_bottom();
+                    this.chat_pin_next_transcript = true;
+                    this.pin_chat_scroll_to_bottom();
+                    let handle = this.chat_scroll.clone();
+                    window.on_next_frame(move |window, _| {
+                        handle.set_offset(point(px(0.0), px(-1_000_000_000.0)));
+                        handle.scroll_to_bottom();
+                        window.refresh();
+                    });
                     cx.notify();
                 }
                 ComposerEvent::AttachFiles => {
@@ -792,17 +857,8 @@ impl BeepWorkspace {
         subscriptions.push(cx.subscribe_in(
             &file_tree,
             window,
-            |this, _tree, event: &FileTreeEvent, window, cx| match event {
-                FileTreeEvent::OpenFile(path) => {
-                    this.preview_origin = RightDockMode::Files;
-                    this.open_artifact_path(path, false, window, cx);
-                }
-                FileTreeEvent::Refresh => {
-                    this.refresh_remote_files_if_needed();
-                }
-                FileTreeEvent::Close => {
-                    this.close_dock_mode(RightDockMode::Files, cx);
-                }
+            |this, _tree, event: &FileTreeEvent, window, cx| {
+                this.handle_file_tree_event(event, window, cx);
             },
         ));
 
@@ -989,6 +1045,11 @@ impl BeepWorkspace {
             file_edit_textarea: None,
             file_edit_sub: None,
             file_edit_save_seq: 0,
+            file_context_menu: None,
+            file_dialog: None,
+            file_dialog_sub: None,
+            session_image_cache: Rc::new(RefCell::new(HashMap::new())),
+            pending_preview_image: None,
             worktree_menu_open: false,
             remote_file_seq: 0,
             synced_home_snapshot_rev: initial_snapshot_rev,
@@ -1012,6 +1073,7 @@ impl BeepWorkspace {
             unconsumed_input_backspace: Cell::new(false),
             composer,
             chat_scroll: ScrollHandle::new(),
+            chat_pin_next_transcript: false,
             focus_handle,
             pairing_ticket: None,
             pairing_qr: None,
@@ -1558,7 +1620,8 @@ impl BeepWorkspace {
             );
         });
         self.record_current_nav(cx);
-        self.chat_scroll.scroll_to_bottom();
+        self.chat_pin_next_transcript = true;
+        self.pin_chat_scroll_to_bottom();
         cx.notify();
     }
 
@@ -1643,7 +1706,8 @@ impl BeepWorkspace {
         self.ensure_default_files_dock(cx);
         self.sync_selection_from_controller(cx);
         self.record_current_nav(cx);
-        self.chat_scroll.scroll_to_bottom();
+        self.chat_pin_next_transcript = true;
+        self.pin_chat_scroll_to_bottom();
         cx.notify();
     }
 
@@ -1663,8 +1727,25 @@ impl BeepWorkspace {
             question_id,
             answer,
         );
-        self.chat_scroll.scroll_to_bottom();
+        self.chat_pin_next_transcript = true;
+        self.pin_chat_scroll_to_bottom();
         cx.notify();
+    }
+
+    fn pin_chat_scroll_to_bottom(&self) {
+        // gpui-fast treats scroll_to_bottom() as a quiet no-op when offset.y <= -max_offset.y
+        // before new content or shrunk viewport (Working row / Steer bar) lays out. Setting a
+        // sentinel offset bumps the scroll handle's state version so clamp_scroll_position
+        // always clamps to the new -scroll_max.y on prepaint.
+        self.chat_scroll
+            .set_offset(point(px(0.0), px(-1_000_000_000.0)));
+        self.chat_scroll.scroll_to_bottom();
+    }
+
+    fn is_chat_near_bottom(&self) -> bool {
+        let max_y = f32::from(self.chat_scroll.max_offset().y);
+        let off_y = f32::from(self.chat_scroll.offset().y);
+        max_y <= 1.0 || (max_y + off_y) <= 48.0
     }
 
     fn ensure_default_files_dock(&mut self, cx: &mut Context<Self>) {
@@ -1762,6 +1843,7 @@ impl BeepWorkspace {
     /// Explicitly closes the Right Dock until the user reopens a dock tab.
     pub fn close_right_dock(&mut self, cx: &mut Context<Self>) {
         self.worktree_menu_open = false;
+        self.pending_preview_image = None;
         self.right_dock_dismissed = true;
         self.right_dock_zoomed = false;
         self.switch_right_dock(RightDockMode::Closed, cx);
@@ -2185,18 +2267,14 @@ impl BeepWorkspace {
                 }
             },
             ArtifactKind::Image => match std::fs::read(path) {
-                Ok(bytes) => match decode_frame_render_image(&bytes) {
-                    Ok(image) => {
-                        self.file_preview = Some(LocalFilePreview::Image { title, image });
-                        self.switch_right_dock(RightDockMode::FilePreview, cx);
-                        cx.notify();
-                    }
-                    Err(err) => {
-                        self.last_error =
-                            Some(format!("Failed to decode {}: {err}", path.display()));
-                        cx.notify();
-                    }
-                },
+                Ok(bytes) => {
+                    self.open_image_preview_from_bytes(
+                        title,
+                        &path.display().to_string(),
+                        &bytes,
+                        cx,
+                    );
+                }
                 Err(err) => {
                     self.last_error = Some(format!("Failed to read {}: {err}", path.display()));
                     cx.notify();
@@ -2369,15 +2447,9 @@ impl BeepWorkspace {
                     self.refresh_active_diff(cx);
                 }
             }
-            ArtifactKind::Image => match decode_frame_render_image(&bytes) {
-                Ok(image) => {
-                    self.file_preview = Some(LocalFilePreview::Image { title, image });
-                    self.switch_right_dock(RightDockMode::FilePreview, cx);
-                }
-                Err(err) => {
-                    self.last_error = Some(format!("Failed to decode {display_path}: {err}"));
-                }
-            },
+            ArtifactKind::Image => {
+                self.open_image_preview_from_bytes(title, display_path, &bytes, cx);
+            }
             ArtifactKind::CodeText => {
                 let (raw, byte_truncated, binary) =
                     decode_bounded_utf8_checked(&bytes, MAX_LOCAL_PREVIEW_BYTES);
@@ -2845,9 +2917,11 @@ impl BeepWorkspace {
         }
 
         let start_size = match axis {
-            ResizeAxis::Sidebar => self.sidebar_width_px,
-            ResizeAxis::RightDock => self.right_dock_width_px,
-            ResizeAxis::RightBottomSplit => self.right_bottom_height_px,
+            ResizeAxis::Sidebar => clamp_sidebar_width(self.sidebar_width_px),
+            ResizeAxis::RightDock => self.right_dock_width_px.max(RIGHT_DOCK_MIN_WIDTH_PX),
+            ResizeAxis::RightBottomSplit => {
+                self.right_bottom_height_px.max(RIGHT_BOTTOM_MIN_HEIGHT_PX)
+            }
         };
         self.active_resize = Some(ActivePaneResize {
             axis,
@@ -3088,7 +3162,8 @@ impl BeepWorkspace {
                 text: prompt,
                 images: Vec::new(),
             });
-            self.chat_scroll.scroll_to_bottom();
+            self.chat_pin_next_transcript = true;
+            self.pin_chat_scroll_to_bottom();
             cx.notify();
         }
     }
@@ -3122,9 +3197,19 @@ impl BeepWorkspace {
         cx.notify();
     }
 
+    fn is_any_overlay_open(&self, cx: &gpui_kit::App) -> bool {
+        self.shortcuts_sheet.read(cx).is_open()
+            || self.palette_modal.read(cx).is_open()
+            || self.file_context_menu.is_some()
+            || self.file_dialog.is_some()
+    }
+
     fn close_overlays(&mut self, cx: &mut Context<Self>) {
         self.set_top_bar_popover(None, cx);
         self.worktree_menu_open = false;
+        self.file_context_menu = None;
+        self.file_dialog = None;
+        self.file_dialog_sub = None;
         if self.shortcuts_sheet.read(cx).is_open() {
             self.shortcuts_sheet.update(cx, |sheet, cx| sheet.close(cx));
         }
@@ -3748,7 +3833,10 @@ impl BeepWorkspace {
     }
 
     fn is_any_text_input_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        if self.palette_modal.read(cx).is_open() || self.shortcuts_sheet.read(cx).is_open() {
+        if self.palette_modal.read(cx).is_open()
+            || self.shortcuts_sheet.read(cx).is_open()
+            || self.file_dialog.is_some()
+        {
             return true;
         }
 
@@ -4123,7 +4211,8 @@ impl BeepWorkspace {
         self.ensure_default_files_dock(cx);
         self.sync_selection_from_controller(cx);
         self.record_current_nav(cx);
-        self.chat_scroll.scroll_to_bottom();
+        self.chat_pin_next_transcript = true;
+        self.pin_chat_scroll_to_bottom();
         cx.notify();
     }
 
@@ -4133,6 +4222,14 @@ impl BeepWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.file_context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.file_dialog.is_some() {
+            self.dismiss_file_dialog(window, cx);
+            return;
+        }
         if self.shortcuts_sheet.read(cx).is_open() {
             self.shortcuts_sheet
                 .update(cx, |sheet, cx| sheet.dismiss(cx));
@@ -4150,7 +4247,13 @@ impl BeepWorkspace {
     }
 
     fn handle_escape_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.shortcuts_sheet.read(cx).is_open() {
+        if self.file_context_menu.take().is_some() {
+            cx.notify();
+            true
+        } else if self.file_dialog.is_some() {
+            self.dismiss_file_dialog(window, cx);
+            true
+        } else if self.shortcuts_sheet.read(cx).is_open() {
             self.shortcuts_sheet
                 .update(cx, |sheet, cx| sheet.dismiss(cx));
             true
@@ -4205,9 +4308,43 @@ impl BeepWorkspace {
         cx: &mut Context<Self>,
     ) {
         let ks = &event.keystroke;
-        let shortcuts_open = self.shortcuts_sheet.read(cx).is_open();
         let palette_open = self.palette_modal.read(cx).is_open();
-        let overlay_open = shortcuts_open || palette_open;
+        let overlay_open = self.is_any_overlay_open(cx);
+
+        if self.file_context_menu.is_some()
+            && !ks.modifiers.platform
+            && !ks.modifiers.control
+            && !ks.modifiers.alt
+            && (ks.key.eq_ignore_ascii_case("escape") || ks.key.eq_ignore_ascii_case("esc"))
+        {
+            self.file_context_menu = None;
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if self.file_dialog.is_some() {
+            if !ks.modifiers.platform
+                && !ks.modifiers.control
+                && !ks.modifiers.alt
+                && (ks.key.eq_ignore_ascii_case("escape") || ks.key.eq_ignore_ascii_case("esc"))
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.dismiss_file_dialog(window, cx);
+                return;
+            }
+            if !ks.modifiers.alt
+                && !ks.modifiers.shift
+                && (ks.key.eq_ignore_ascii_case("enter") || ks.key.eq_ignore_ascii_case("return"))
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.confirm_file_dialog(window, cx);
+                return;
+            }
+        }
 
         if palette_open
             && !ks.modifiers.platform
@@ -4648,7 +4785,8 @@ impl BeepWorkspace {
                             .scroll_to_item(total_items.saturating_sub(1));
                     }
                 }
-                self.chat_scroll.scroll_to_bottom();
+                self.chat_pin_next_transcript = true;
+                self.pin_chat_scroll_to_bottom();
                 cx.notify();
             }
             WorkspaceShortcut::ToggleThoughts | WorkspaceShortcut::ToggleCommands => {
@@ -4825,12 +4963,71 @@ impl BeepWorkspace {
                 }
                 AppEvent::FilesUpdated => {
                     let entries = self.controller.open_files();
+                    let remote_root = self.controller.open_files_root();
+                    let is_remote = self
+                        .active_remote_file_machine_id()
+                        .is_some_and(|m| self.is_remote_machine(&m))
+                        || remote_root.as_deref().is_some_and(|r| !r.is_dir());
                     if !entries.is_empty()
-                        && let Some(root) = self.controller.open_files_root()
+                        && let Some(root) = remote_root
                     {
                         self.file_tree.update(cx, |pane, cx| {
                             pane.set_remote_entries(root, &entries, cx);
                         });
+                    } else if is_remote && let Some(root) = remote_root {
+                        self.file_tree.update(cx, |pane, cx| {
+                            pane.set_remote_entries(root, &entries, cx);
+                        });
+                    } else if self.is_dock_mode_open(RightDockMode::Files) {
+                        self.file_tree.update(cx, |pane, cx| pane.refresh(cx));
+                    }
+                }
+                AppEvent::SessionImageLoaded { session_id, key } => {
+                    if session_id.is_empty() {
+                        self.session_image_cache
+                            .borrow_mut()
+                            .retain(|(_, k), _| k != key);
+                    } else {
+                        self.session_image_cache
+                            .borrow_mut()
+                            .remove(&(session_id.clone(), key.clone()));
+                    }
+
+                    let matched_pending = self
+                        .pending_preview_image
+                        .as_ref()
+                        .filter(|(_, pending_sid, pending_key)| {
+                            (session_id.is_empty() || pending_sid == session_id)
+                                && pending_key == key
+                        })
+                        .map(|(_, pending_sid, pending_key)| {
+                            (pending_sid.clone(), pending_key.clone())
+                        });
+
+                    if let Some((pending_sid, pending_key)) = matched_pending
+                        && let Some(bytes) = self
+                            .controller
+                            .session_image_full_bytes(&pending_sid, &pending_key)
+                    {
+                        let title = match &self.file_preview {
+                            Some(LocalFilePreview::Image { title, .. })
+                                if !title.trim().is_empty() =>
+                            {
+                                title.clone()
+                            }
+                            _ => format!("image-{pending_key}.png"),
+                        };
+                        if self.is_dock_mode_open(RightDockMode::ImagePreview)
+                            || self.file_preview.is_none()
+                        {
+                            self.open_image_preview_from_bytes(
+                                title,
+                                &format!("image-{pending_key}"),
+                                &bytes,
+                                cx,
+                            );
+                        }
+                        self.pending_preview_image = None;
                     }
                 }
             }
@@ -4857,7 +5054,10 @@ impl BeepWorkspace {
         }
 
         if should_scroll_bottom {
-            self.chat_scroll.scroll_to_bottom();
+            let force_pin = std::mem::replace(&mut self.chat_pin_next_transcript, false);
+            if force_pin || self.is_chat_near_bottom() {
+                self.pin_chat_scroll_to_bottom();
+            }
         }
         cx.notify();
     }
@@ -5361,6 +5561,8 @@ impl Render for BeepWorkspace {
                         {
                             inspector_pane = inspector_pane.child(zoomed_dock);
                         } else {
+                            let (resolve_image, on_open_image) =
+                                self.build_chat_image_callbacks(Some(open_detail), &workspace);
                             let split_chat = render_chat_pane(ChatPaneProps {
                                 detail: open_session.as_deref(),
                                 draft_project_name,
@@ -5383,6 +5585,8 @@ impl Render for BeepWorkspace {
                                 scroll_handle: &self.chat_scroll,
                                 composer_element: self.composer.clone().into_any_element(),
                                 palette: &palette,
+                                resolve_image,
+                                on_open_image,
                                 handlers: Self::build_chat_handlers(&workspace),
                             });
                             let split_chat_col = div()
@@ -5735,6 +5939,8 @@ impl Render for BeepWorkspace {
                         .then_some(chat_find_query_owned.as_str())
                         .filter(|q| !q.trim().is_empty());
 
+                    let (resolve_image, on_open_image) =
+                        self.build_chat_image_callbacks(active_detail, &workspace);
                     let chat_el = render_chat_pane(ChatPaneProps {
                         detail: open_session.as_deref(),
                         draft_project_name,
@@ -5757,6 +5963,8 @@ impl Render for BeepWorkspace {
                         scroll_handle: &self.chat_scroll,
                         composer_element: self.composer.clone().into_any_element(),
                         palette: &palette,
+                        resolve_image,
+                        on_open_image,
                         handlers: Self::build_chat_handlers(&workspace),
                     });
 
@@ -5991,6 +6199,7 @@ impl Render for BeepWorkspace {
 
             let project_rail = render_project_rail(ProjectRailProps {
                 project: rail_project,
+                width_px: Some(effective_sidebar_w),
                 sessions: &sessions,
                 forge_notices: &forge_notices,
                 machines: &machines,
@@ -6141,6 +6350,23 @@ impl Render for BeepWorkspace {
                 .child(div().absolute().top(px(46.0)).right(px(12.0)).child(panel));
         }
 
+        if let Some(active) = self.active_resize {
+            let mut shield = div().id("pane-resize-drag-shield").absolute().inset_0();
+            shield = match active.axis {
+                ResizeAxis::Sidebar | ResizeAxis::RightDock => shield.cursor_col_resize(),
+                ResizeAxis::RightBottomSplit => shield.cursor_row_resize(),
+            };
+            root = root.child(shield);
+        }
+
+        if let Some(menu) = self.file_context_menu.clone() {
+            root = root.child(self.render_file_context_menu(&menu, window, &palette, cx));
+        }
+
+        if self.file_dialog.is_some() {
+            root = root.child(self.render_file_dialog(&palette, cx));
+        }
+
         root.child(self.palette_modal.clone())
             .child(self.shortcuts_sheet.clone())
     }
@@ -6233,7 +6459,8 @@ impl BeepWorkspace {
                 cx,
             );
         });
-        self.chat_scroll.scroll_to_bottom();
+        self.chat_pin_next_transcript = true;
+        self.pin_chat_scroll_to_bottom();
         cx.notify();
     }
 
@@ -6295,6 +6522,1311 @@ impl BeepWorkspace {
                 self.select_timeline_session(machine_id, session_id, Some(turn_key), anchor_ms, cx);
             }
         }
+    }
+
+    fn open_image_preview_from_bytes(
+        &mut self,
+        title: String,
+        label_for_err: &str,
+        bytes: &[u8],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match decode_frame_render_image(bytes) {
+            Ok(image) => {
+                self.right_dock_dismissed = false;
+                self.reset_file_edit_state();
+                self.file_preview = Some(LocalFilePreview::Image { title, image });
+                self.switch_right_dock(RightDockMode::ImagePreview, cx);
+                cx.notify();
+                true
+            }
+            Err(err) => {
+                self.last_error = Some(format!("Failed to decode {label_for_err}: {err}"));
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn open_session_image_preview(
+        &mut self,
+        machine_id: String,
+        session_id: String,
+        key: String,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let clean_key = key.trim().to_owned();
+        if clean_key.is_empty() {
+            return;
+        }
+        let title = if name.trim().is_empty() {
+            format!("image-{clean_key}.png")
+        } else {
+            name.trim().to_owned()
+        };
+        let label_for_err = format!("image-{clean_key}");
+        self.preview_origin = RightDockMode::Artifacts;
+
+        if let Some(full_bytes) = self
+            .controller
+            .session_image_full_bytes(&session_id, &clean_key)
+        {
+            self.pending_preview_image = None;
+            self.open_image_preview_from_bytes(title, &label_for_err, &full_bytes, cx);
+            return;
+        }
+
+        if let SessionImageState::Loaded(thumb_bytes) =
+            self.controller.session_image_state(&session_id, &clean_key)
+        {
+            self.open_image_preview_from_bytes(title, &label_for_err, &thumb_bytes, cx);
+        }
+
+        self.pending_preview_image =
+            Some((machine_id.clone(), session_id.clone(), clean_key.clone()));
+        self.controller
+            .request_session_image(machine_id, session_id, clean_key, true);
+    }
+
+    fn build_chat_image_callbacks(
+        &self,
+        detail: Option<&SessionDetail>,
+        workspace: &gpui_kit::WeakEntity<Self>,
+    ) -> (Option<ChatImageResolver>, Option<ChatImageOpenCallback>) {
+        let Some(detail) = detail else {
+            return (None, None);
+        };
+        let machine_id = detail.row.machine_id.clone();
+        let session_id = detail.row.id.clone();
+
+        let resolve_image: ChatImageResolver = Rc::new({
+            let cache = Rc::clone(&self.session_image_cache);
+            let controller = self.controller.clone();
+            let machine_id = machine_id.clone();
+            let session_id = session_id.clone();
+            move |raw_key: &str| {
+                let clean_key = raw_key.trim();
+                if clean_key.is_empty() {
+                    return ChatImageStatus::Missing;
+                }
+                let cache_key = (session_id.clone(), clean_key.to_owned());
+                if let Some(hit) = cache.borrow().get(&cache_key).cloned() {
+                    return ChatImageStatus::Loaded(hit);
+                }
+
+                match controller.session_image_state(&session_id, clean_key) {
+                    SessionImageState::Loaded(bytes) => match decode_frame_render_image(&bytes) {
+                        Ok(rendered) => {
+                            let mut guard = cache.borrow_mut();
+                            if guard.len() >= SESSION_IMAGE_CACHE_CAPACITY
+                                && !guard.contains_key(&cache_key)
+                                && let Some(evict_key) = guard.keys().next().cloned()
+                            {
+                                guard.remove(&evict_key);
+                            }
+                            guard.insert(cache_key, Arc::clone(&rendered));
+                            ChatImageStatus::Loaded(rendered)
+                        }
+                        Err(_) => ChatImageStatus::Missing,
+                    },
+                    SessionImageState::Loading => ChatImageStatus::Loading,
+                    SessionImageState::Missing => ChatImageStatus::Missing,
+                    SessionImageState::NotRequested => {
+                        controller.request_session_image(
+                            machine_id.clone(),
+                            session_id.clone(),
+                            clean_key.to_owned(),
+                            false,
+                        );
+                        ChatImageStatus::Loading
+                    }
+                }
+            }
+        });
+
+        let on_open_image: ChatImageOpenCallback = Rc::new({
+            let workspace = workspace.clone();
+            move |key, name, _window, cx| {
+                let machine_id = machine_id.clone();
+                let session_id = session_id.clone();
+                let _ = workspace.update(cx, |this, cx| {
+                    this.open_session_image_preview(machine_id, session_id, key, name, cx);
+                });
+            }
+        });
+
+        (Some(resolve_image), Some(on_open_image))
+    }
+
+    fn active_files_root(&self, cx: &gpui_kit::App) -> PathBuf {
+        self.file_tree
+            .read(cx)
+            .root_path()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.active_workspace_root())
+    }
+
+    fn active_files_target(&self, cx: &gpui_kit::App) -> (String, PathBuf) {
+        let root = self.active_files_root(cx);
+        let machine_id = (!self.new_session_mode)
+            .then(|| {
+                self.controller
+                    .open_session_arc()
+                    .map(|d| d.row.machine_id.clone())
+                    .or_else(|| self.machine_id.clone())
+            })
+            .flatten()
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| {
+                self.controller
+                    .machines_arc()
+                    .iter()
+                    .find(|m| m.is_local)
+                    .map(|m| m.id.clone())
+            })
+            .unwrap_or_else(|| "local".to_owned());
+        (machine_id, root)
+    }
+
+    fn handle_file_tree_event(
+        &mut self,
+        event: &FileTreeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FileTreeEvent::OpenFile(path) => {
+                self.preview_origin = RightDockMode::Files;
+                self.open_artifact_path(path, false, window, cx);
+            }
+            FileTreeEvent::PreviewFile(rel_path) => {
+                self.open_file_tree_preview(rel_path, window, cx);
+            }
+            FileTreeEvent::MentionPaths(paths) => {
+                self.mention_file_tree_paths(paths, window, cx);
+            }
+            FileTreeEvent::CopyPath { paths, relative } => {
+                self.copy_file_tree_paths(paths, *relative, cx);
+            }
+            FileTreeEvent::RequestNewFile { dir_rel } => {
+                self.open_file_name_prompt(
+                    FileNamePromptKind::NewFile,
+                    dir_rel.clone(),
+                    None,
+                    "",
+                    window,
+                    cx,
+                );
+            }
+            FileTreeEvent::RequestNewFolder { dir_rel } => {
+                self.open_file_name_prompt(
+                    FileNamePromptKind::NewFolder,
+                    dir_rel.clone(),
+                    None,
+                    "",
+                    window,
+                    cx,
+                );
+            }
+            FileTreeEvent::RequestRename { path } => {
+                let dir_rel = parent_rel_path(path);
+                let base = Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(path.as_str());
+                self.open_file_name_prompt(
+                    FileNamePromptKind::Rename,
+                    dir_rel,
+                    Some(path.clone()),
+                    base,
+                    window,
+                    cx,
+                );
+            }
+            FileTreeEvent::RequestDelete { paths } => {
+                self.open_file_confirm_delete(paths.clone(), window, cx);
+            }
+            FileTreeEvent::PasteFiles {
+                paths,
+                dest_dir_rel,
+                cut,
+            } => {
+                self.paste_file_tree_paths(paths.clone(), dest_dir_rel.clone(), *cut, cx);
+            }
+            FileTreeEvent::RevealLocal(rel_path) => {
+                self.reveal_local_file_tree_path(rel_path, cx);
+            }
+            FileTreeEvent::OpenExternalLocal(rel_path) => {
+                self.open_external_local_file_tree_path(rel_path, cx);
+            }
+            FileTreeEvent::ContextMenuRequested {
+                target_path,
+                target_is_dir,
+                selected_paths,
+                position,
+            } => {
+                self.set_top_bar_popover(None, cx);
+                self.worktree_menu_open = false;
+                self.composer.update(cx, |composer, cx| {
+                    composer.close_menu(cx);
+                });
+                self.file_context_menu = Some(FileContextMenuState {
+                    target_path: target_path.clone(),
+                    target_is_dir: *target_is_dir,
+                    selected_paths: selection_roots(selected_paths),
+                    position: *position,
+                });
+                cx.notify();
+            }
+            FileTreeEvent::Refresh => {
+                self.refresh_remote_files_if_needed();
+            }
+            FileTreeEvent::Close => {
+                self.close_dock_mode(RightDockMode::Files, cx);
+            }
+        }
+    }
+
+    fn open_file_tree_preview(
+        &mut self,
+        rel_path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let candidate = Path::new(rel_path);
+        let resolved = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            self.active_files_root(cx).join(candidate)
+        };
+        self.preview_origin = RightDockMode::Files;
+        self.open_artifact_path(&resolved, false, window, cx);
+    }
+
+    fn mention_file_tree_paths(
+        &mut self,
+        paths: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let roots = selection_roots(paths);
+        if roots.is_empty() {
+            return;
+        }
+        let pane_root = self.active_files_root(cx);
+        let session_cwd = (!self.new_session_mode)
+            .then(|| self.controller.open_session_arc())
+            .flatten()
+            .and_then(|d| d.row.cwd.clone())
+            .or_else(|| self.active_session_cwd());
+
+        let mut external_paths = Vec::with_capacity(roots.len());
+        for rel in roots {
+            let full = pane_root.join(&rel);
+            let rel_to_cwd = session_cwd
+                .as_deref()
+                .and_then(|cwd| full.strip_prefix(cwd).ok())
+                .filter(|stripped| !stripped.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from(&rel));
+
+            // Pass a relative non-image path (or add a trailing slash on remote image names)
+            // so `Composer::attach_external_paths` inserts `@<path>` mentions instead of failing
+            // a local image decode when `full` lives on a remote machine.
+            let is_image_name = Path::new(&rel)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(is_supported_image_ext);
+            if full.is_file() && !is_image_name {
+                external_paths.push(full);
+            } else if !is_image_name {
+                external_paths.push(rel_to_cwd);
+            } else if full.is_file() {
+                external_paths.push(full);
+            } else {
+                // Non-existent remote image: strip image extension check by passing `rel_to_cwd` only when non-image,
+                // otherwise copy `@path` mention via clipboard-free fallback path without image ext error.
+                external_paths.push(PathBuf::from(format!("{}/", rel_to_cwd.display())));
+            }
+        }
+
+        self.composer.update(cx, |composer, cx| {
+            composer.attach_external_paths(&external_paths, cx);
+            composer.focus_input(window, cx);
+        });
+    }
+
+    fn copy_file_tree_paths(&mut self, paths: &[String], relative: bool, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let root = self.active_files_root(cx);
+        let joined = paths
+            .iter()
+            .map(|rel| {
+                if relative {
+                    rel.clone()
+                } else {
+                    root.join(rel).to_string_lossy().into_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        cx.write_to_clipboard(ClipboardItem::new_string(joined));
+        let count = paths.len();
+        let suffix = if count == 1 { "" } else { "s" };
+        self.file_tree.update(cx, |pane, cx| {
+            pane.set_status_note(Some(format!("Copied {count} path{suffix}")), cx);
+        });
+    }
+
+    fn open_file_name_prompt(
+        &mut self,
+        kind: FileNamePromptKind,
+        dir_rel: String,
+        from_rel: Option<String>,
+        initial_value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_context_menu = None;
+        let placeholder = match kind {
+            FileNamePromptKind::NewFile => "File name",
+            FileNamePromptKind::NewFolder => "Folder name",
+            FileNamePromptKind::Rename => "New name",
+        };
+        let init_val = initial_value.to_owned();
+        let input = cx.new(|cx| {
+            let state = InputState::new(window, cx).placeholder(placeholder);
+            if init_val.is_empty() {
+                state
+            } else {
+                state.default_value(init_val)
+            }
+        });
+        input.update(cx, |state, cx| state.focus(window, cx));
+
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let val = state.read(cx).value().to_string();
+                    if let Some(FileDialogState::NamePrompt { error, .. }) = &mut this.file_dialog {
+                        *error = if val.is_empty() {
+                            None
+                        } else {
+                            file_name_error(&val).map(str::to_owned)
+                        };
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.confirm_file_dialog(window, cx);
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
+
+        self.file_dialog_sub = Some(sub);
+        self.file_dialog = Some(FileDialogState::NamePrompt {
+            kind,
+            dir_rel,
+            from_rel,
+            input,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn open_file_confirm_delete(
+        &mut self,
+        paths: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_context_menu = None;
+        let roots = selection_roots(&paths);
+        if roots.is_empty() {
+            return;
+        }
+        self.file_dialog_sub = None;
+        self.file_dialog = Some(FileDialogState::ConfirmDelete { paths: roots });
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn dismiss_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_dialog = None;
+        self.file_dialog_sub = None;
+        self.restore_focus_after_file_overlay(window, cx);
+        cx.notify();
+    }
+
+    fn restore_focus_after_file_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_dock_mode_open(RightDockMode::Files) {
+            self.file_tree
+                .update(cx, |pane, cx| pane.focus_tree(window, cx));
+        } else if self.screen == MainScreen::Session {
+            self.focus_chat_composer(window, cx);
+        } else {
+            self.focus_handle.focus(window, cx);
+        }
+    }
+
+    fn confirm_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &mut self.file_dialog {
+            Some(FileDialogState::NamePrompt {
+                kind,
+                dir_rel,
+                from_rel,
+                input,
+                error,
+            }) => {
+                let raw = input.read(cx).value().to_string();
+                if let Some(err_msg) = file_name_error(&raw) {
+                    *error = Some(err_msg.to_owned());
+                    cx.notify();
+                    return;
+                }
+                let trimmed = raw.trim().to_owned();
+                let action = match *kind {
+                    FileNamePromptKind::NewFile => Some(FileBrowserAction::CreateFile {
+                        rel_path: join_rel_path(dir_rel, &trimmed),
+                    }),
+                    FileNamePromptKind::NewFolder => Some(FileBrowserAction::CreateFolder {
+                        rel_path: join_rel_path(dir_rel, &trimmed),
+                    }),
+                    FileNamePromptKind::Rename => {
+                        let to_rel = join_rel_path(dir_rel, &trimmed);
+                        from_rel
+                            .as_ref()
+                            .filter(|from| **from != to_rel)
+                            .map(|from| FileBrowserAction::Rename {
+                                from_rel: from.clone(),
+                                to_rel,
+                            })
+                    }
+                };
+                let (machine_id, root) = self.active_files_target(cx);
+                self.dismiss_file_dialog(window, cx);
+                if let Some(action) = action {
+                    self.file_tree.update(cx, |pane, cx| {
+                        pane.set_status_note(Some("Updating files...".to_owned()), cx);
+                    });
+                    self.controller.apply_file_action(machine_id, root, action);
+                }
+            }
+            Some(FileDialogState::ConfirmDelete { paths }) => {
+                let rel_paths = paths.clone();
+                let (machine_id, root) = self.active_files_target(cx);
+                self.dismiss_file_dialog(window, cx);
+                if !rel_paths.is_empty() {
+                    self.file_tree.update(cx, |pane, cx| {
+                        pane.set_status_note(Some("Updating files...".to_owned()), cx);
+                    });
+                    self.controller.apply_file_action(
+                        machine_id,
+                        root,
+                        FileBrowserAction::Delete { rel_paths },
+                    );
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn paste_file_tree_paths(
+        &mut self,
+        paths: Vec<String>,
+        dest_dir_rel: String,
+        cut: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let rel_paths = selection_roots(&paths);
+        if rel_paths.is_empty() {
+            return;
+        }
+        let (machine_id, root) = self.active_files_target(cx);
+        let action = if cut {
+            FileBrowserAction::Move {
+                rel_paths,
+                dest_dir_rel,
+            }
+        } else {
+            FileBrowserAction::Copy {
+                rel_paths,
+                dest_dir_rel,
+            }
+        };
+        if cut {
+            self.file_tree.update(cx, |pane, cx| {
+                pane.clear_clipboard(cx);
+            });
+        }
+        self.file_tree.update(cx, |pane, cx| {
+            pane.set_status_note(Some("Updating files...".to_owned()), cx);
+        });
+        self.controller.apply_file_action(machine_id, root, action);
+    }
+
+    fn reveal_local_file_tree_path(&mut self, rel_path: &str, cx: &mut Context<Self>) {
+        let full = self.active_files_root(cx).join(rel_path);
+        if !full.exists() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Err(err) = std::process::Command::new("open")
+                .arg("-R")
+                .arg(&full)
+                .spawn()
+            {
+                self.last_error = Some(format!("Failed to reveal {}: {err}", full.display()));
+                cx.notify();
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let folder = if full.is_dir() {
+                full.as_path()
+            } else {
+                full.parent().unwrap_or(full.as_path())
+            };
+            if let Err(err) = open_external(&folder.to_string_lossy()) {
+                self.last_error = Some(format!("{err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_external_local_file_tree_path(&mut self, rel_path: &str, cx: &mut Context<Self>) {
+        let full = self.active_files_root(cx).join(rel_path);
+        if !full.exists() {
+            return;
+        }
+        if let Err(err) = open_external(&full.to_string_lossy()) {
+            self.last_error = Some(format!("{err}"));
+            cx.notify();
+        }
+    }
+
+    fn render_file_context_menu(
+        &self,
+        menu: &FileContextMenuState,
+        window: &Window,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let paths = if !menu.selected_paths.is_empty() {
+            selection_roots(&menu.selected_paths)
+        } else if let Some(ref target) = menu.target_path {
+            selection_roots(std::slice::from_ref(target))
+        } else {
+            Vec::new()
+        };
+        let n = paths.len();
+        let single_path = (n == 1).then(|| paths[0].clone());
+
+        let (dest_dir, single_is_dir, paste_info, root, is_remote) = {
+            let tree = self.file_tree.read(cx);
+            let dest_dir =
+                tree.destination_dir_for(menu.target_path.as_deref(), menu.target_is_dir);
+            let single_is_dir = match single_path.as_deref() {
+                Some(single) if menu.target_path.as_deref() == Some(single) => menu.target_is_dir,
+                Some(single) => tree
+                    .nodes()
+                    .iter()
+                    .find(|node| node.rel_path == single)
+                    .is_some_and(FileNode::is_dir),
+                None => false,
+            };
+            let paste_info = tree
+                .can_paste_files(&dest_dir)
+                .then(|| tree.clipboard_info())
+                .flatten();
+            let (machine_id, root) = self.active_files_target(cx);
+            let is_remote = self.is_remote_machine(&machine_id) || !root.is_dir();
+            (dest_dir, single_is_dir, paste_info, root, is_remote)
+        };
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut item_count = 0usize;
+        let mut divider_count = 0usize;
+
+        let push_divider = |rows: &mut Vec<AnyElement>, divider_count: &mut usize| {
+            if !rows.is_empty() {
+                *divider_count += 1;
+                rows.push(
+                    div()
+                        .my(px(4.0))
+                        .h(px(1.0))
+                        .w_full()
+                        .bg(palette.border)
+                        .into_any_element(),
+                );
+            }
+        };
+
+        let hover_bg = palette.hover;
+        let make_row = |id: &'static str,
+                        label: String,
+                        destructive: bool,
+                        action: FileContextMenuAction,
+                        cx: &mut Context<Self>|
+         -> AnyElement {
+            let fg = if destructive { palette.err } else { palette.fg };
+            div()
+                .id(id)
+                .h(px(26.0))
+                .mx(px(4.0))
+                .px(px(8.0))
+                .rounded(px(RADIUS_XS))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .flex()
+                .items_center()
+                .font_family(sans_font())
+                .text_size(px(12.5))
+                .text_color(fg)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.file_context_menu = None;
+                    action(this, window, cx);
+                    cx.notify();
+                }))
+                .child(div().min_w_0().truncate().child(SharedString::from(label)))
+                .into_any_element()
+        };
+
+        if let Some(ref single) = single_path {
+            let open_label = if single_is_dir {
+                "Open folder".to_owned()
+            } else {
+                "Open in viewer".to_owned()
+            };
+            let open_target = single.clone();
+            item_count += 1;
+            rows.push(make_row(
+                "file-ctx-open",
+                open_label,
+                false,
+                Box::new(move |this, _, cx| {
+                    this.file_tree
+                        .update(cx, |pane, cx| pane.trigger_open_path(&open_target, cx));
+                }),
+                cx,
+            ));
+
+            if !single_is_dir && is_previewable_path(single) {
+                let preview_target = single.clone();
+                item_count += 1;
+                rows.push(make_row(
+                    "file-ctx-preview",
+                    "Preview".to_owned(),
+                    false,
+                    Box::new(move |this, window, cx| {
+                        this.open_file_tree_preview(&preview_target, window, cx);
+                    }),
+                    cx,
+                ));
+            }
+        }
+
+        if n > 0 {
+            let mention_label = if n > 1 {
+                format!("Mention {n} items")
+            } else {
+                "Mention in message".to_owned()
+            };
+            let mention_paths = paths.clone();
+            item_count += 1;
+            rows.push(make_row(
+                "file-ctx-mention",
+                mention_label,
+                false,
+                Box::new(move |this, window, cx| {
+                    this.mention_file_tree_paths(&mention_paths, window, cx);
+                }),
+                cx,
+            ));
+
+            push_divider(&mut rows, &mut divider_count);
+
+            let abs_paths = paths.clone();
+            item_count += 1;
+            rows.push(make_row(
+                "file-ctx-copy-abs",
+                "Copy path".to_owned(),
+                false,
+                Box::new(move |this, _, cx| {
+                    this.copy_file_tree_paths(&abs_paths, false, cx);
+                }),
+                cx,
+            ));
+
+            let rel_paths = paths.clone();
+            item_count += 1;
+            rows.push(make_row(
+                "file-ctx-copy-rel",
+                "Copy relative path".to_owned(),
+                false,
+                Box::new(move |this, _, cx| {
+                    this.copy_file_tree_paths(&rel_paths, true, cx);
+                }),
+                cx,
+            ));
+
+            let copy_label = if n > 1 {
+                format!("Copy {n} items")
+            } else {
+                "Copy".to_owned()
+            };
+            let copy_paths = paths.clone();
+            item_count += 1;
+            rows.push(make_row(
+                "file-ctx-copy",
+                copy_label,
+                false,
+                Box::new(move |this, _, cx| {
+                    let paths = copy_paths.clone();
+                    this.file_tree
+                        .update(cx, |pane, cx| pane.set_clipboard(paths, false, cx));
+                }),
+                cx,
+            ));
+
+            let cut_label = if n > 1 {
+                format!("Cut {n} items")
+            } else {
+                "Cut".to_owned()
+            };
+            let cut_paths = paths.clone();
+            item_count += 1;
+            rows.push(make_row(
+                "file-ctx-cut",
+                cut_label,
+                false,
+                Box::new(move |this, _, cx| {
+                    let paths = cut_paths.clone();
+                    this.file_tree
+                        .update(cx, |pane, cx| pane.set_clipboard(paths, true, cx));
+                }),
+                cx,
+            ));
+        }
+
+        if let Some((clip_paths, clip_cut)) = paste_info {
+            let k = clip_paths.len();
+            let noun = if k == 1 { "item" } else { "items" };
+            let folder_label = if dest_dir.is_empty() {
+                "working folder"
+            } else {
+                dest_dir.as_str()
+            };
+            let paste_label = format!("Paste {k} {noun} into {folder_label}");
+            let paste_dest = dest_dir.clone();
+            item_count += 1;
+            rows.push(make_row(
+                "file-ctx-paste",
+                paste_label,
+                false,
+                Box::new(move |this, _, cx| {
+                    this.paste_file_tree_paths(
+                        clip_paths.clone(),
+                        paste_dest.clone(),
+                        clip_cut,
+                        cx,
+                    );
+                }),
+                cx,
+            ));
+        }
+
+        if let Some(ref single) = single_path {
+            let rename_target = single.clone();
+            item_count += 1;
+            rows.push(make_row(
+                "file-ctx-rename",
+                "Rename...".to_owned(),
+                false,
+                Box::new(move |this, window, cx| {
+                    let dir_rel = parent_rel_path(&rename_target);
+                    let base = Path::new(&rename_target)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(rename_target.as_str());
+                    this.open_file_name_prompt(
+                        FileNamePromptKind::Rename,
+                        dir_rel,
+                        Some(rename_target.clone()),
+                        base,
+                        window,
+                        cx,
+                    );
+                }),
+                cx,
+            ));
+        }
+
+        push_divider(&mut rows, &mut divider_count);
+
+        let new_file_dir = dest_dir.clone();
+        item_count += 1;
+        rows.push(make_row(
+            "file-ctx-new-file",
+            "New file...".to_owned(),
+            false,
+            Box::new(move |this, window, cx| {
+                this.open_file_name_prompt(
+                    FileNamePromptKind::NewFile,
+                    new_file_dir.clone(),
+                    None,
+                    "",
+                    window,
+                    cx,
+                );
+            }),
+            cx,
+        ));
+
+        let new_folder_dir = dest_dir;
+        item_count += 1;
+        rows.push(make_row(
+            "file-ctx-new-folder",
+            "New folder...".to_owned(),
+            false,
+            Box::new(move |this, window, cx| {
+                this.open_file_name_prompt(
+                    FileNamePromptKind::NewFolder,
+                    new_folder_dir.clone(),
+                    None,
+                    "",
+                    window,
+                    cx,
+                );
+            }),
+            cx,
+        ));
+
+        item_count += 1;
+        rows.push(make_row(
+            "file-ctx-refresh",
+            "Refresh".to_owned(),
+            false,
+            Box::new(|this, _, cx| {
+                this.file_tree.update(cx, |pane, cx| pane.refresh(cx));
+            }),
+            cx,
+        ));
+
+        if let Some(ref single) = single_path
+            && !is_remote
+            && root.join(single).exists()
+        {
+            push_divider(&mut rows, &mut divider_count);
+
+            let reveal_label = if cfg!(target_os = "macos") {
+                "Reveal in Finder"
+            } else {
+                "Show in folder"
+            };
+            let reveal_target = single.clone();
+            item_count += 1;
+            rows.push(make_row(
+                "file-ctx-reveal-local",
+                reveal_label.to_owned(),
+                false,
+                Box::new(move |this, _, cx| {
+                    this.reveal_local_file_tree_path(&reveal_target, cx);
+                }),
+                cx,
+            ));
+
+            let open_ext_target = single.clone();
+            item_count += 1;
+            rows.push(make_row(
+                "file-ctx-open-external",
+                "Open in default app".to_owned(),
+                false,
+                Box::new(move |this, _, cx| {
+                    this.open_external_local_file_tree_path(&open_ext_target, cx);
+                }),
+                cx,
+            ));
+        }
+
+        if n > 0 {
+            push_divider(&mut rows, &mut divider_count);
+
+            let delete_label = if n == 1 {
+                format!("Delete {} permanently...", paths[0])
+            } else {
+                format!("Delete {n} items permanently...")
+            };
+            let delete_paths = paths;
+            item_count += 1;
+            rows.push(make_row(
+                "file-ctx-delete",
+                delete_label,
+                true,
+                Box::new(move |this, window, cx| {
+                    this.open_file_confirm_delete(delete_paths.clone(), window, cx);
+                }),
+                cx,
+            ));
+        }
+
+        let estimated_height = 8.0 + (item_count as f32) * 26.0 + (divider_count as f32) * 9.0;
+        let viewport = window.viewport_size();
+        let win_w = f32::from(viewport.width);
+        let win_h = f32::from(viewport.height);
+        let raw_x = f32::from(menu.position.x);
+        let raw_y = f32::from(menu.position.y);
+
+        let clamped_x = if win_w > 1.0 {
+            let max_x = (win_w - FILE_CONTEXT_MENU_WIDTH_PX - FILE_CONTEXT_MENU_MARGIN_PX)
+                .max(FILE_CONTEXT_MENU_MARGIN_PX);
+            raw_x.clamp(FILE_CONTEXT_MENU_MARGIN_PX, max_x)
+        } else {
+            raw_x.max(FILE_CONTEXT_MENU_MARGIN_PX)
+        };
+        let clamped_y = if win_h > 1.0 {
+            let max_y = (win_h - estimated_height - FILE_CONTEXT_MENU_MARGIN_PX)
+                .max(FILE_CONTEXT_MENU_MARGIN_PX);
+            raw_y.clamp(FILE_CONTEXT_MENU_MARGIN_PX, max_y)
+        } else {
+            raw_y.max(FILE_CONTEXT_MENU_MARGIN_PX)
+        };
+
+        let card = div()
+            .id("file-context-menu")
+            .debug_selector(|| "file-context-menu".into())
+            .absolute()
+            .left(px(clamped_x))
+            .top(px(clamped_y))
+            .w(px(FILE_CONTEXT_MENU_WIDTH_PX))
+            .py(px(4.0))
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(palette.border)
+            .bg(palette.bg_surface)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .children(rows);
+
+        div()
+            .id("file-context-menu-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.file_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.file_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(card)
+            .into_any_element()
+    }
+
+    fn render_file_dialog(&self, palette: &BeepPalette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(ref dialog_state) = self.file_dialog else {
+            return div().into_any_element();
+        };
+        let palette = *palette;
+        let scrim_bg = if palette.dark {
+            Hsla::from(rgb(0x000000)).opacity(0.55)
+        } else {
+            palette.fg.opacity(0.22)
+        };
+        let lit_top = div()
+            .w_full()
+            .h(px(1.0))
+            .bg(palette.dark_tint(0.08, palette.border));
+
+        let body = match dialog_state {
+            FileDialogState::NamePrompt {
+                kind,
+                dir_rel,
+                input,
+                error,
+                ..
+            } => {
+                let (title, action_label) = match kind {
+                    FileNamePromptKind::NewFile => ("New file", "Create"),
+                    FileNamePromptKind::NewFolder => ("New folder", "Create"),
+                    FileNamePromptKind::Rename => ("Rename", "Rename"),
+                };
+                let border_color = if error.is_some() {
+                    palette.err
+                } else {
+                    palette.border_strong
+                };
+                let input_box = div()
+                    .w_full()
+                    .h(px(32.0))
+                    .px(px(8.0))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(border_color)
+                    .bg(palette.bg_base)
+                    .flex()
+                    .items_center()
+                    .child(
+                        Input::new(input)
+                            .appearance(false)
+                            .xsmall()
+                            .w_full()
+                            .font_family(mono_font())
+                            .text_size(px(12.5))
+                            .text_color(palette.fg),
+                    );
+
+                let mut content = div().p(px(16.0)).flex().flex_col().gap(px(10.0)).child(
+                    div()
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(14.0))
+                        .text_color(palette.fg)
+                        .child(title),
+                );
+
+                if !dir_rel.is_empty() && *kind != FileNamePromptKind::Rename {
+                    content = content.child(
+                        div()
+                            .font_family(mono_font())
+                            .text_size(px(11.0))
+                            .text_color(palette.muted)
+                            .truncate()
+                            .child(SharedString::from(format!("in {dir_rel}"))),
+                    );
+                }
+
+                content = content.child(input_box);
+
+                if let Some(err_text) = error {
+                    content = content.child(
+                        div()
+                            .id("file-dialog-error")
+                            .font_family(sans_font())
+                            .text_size(px(11.5))
+                            .text_color(palette.err)
+                            .child(SharedString::from(err_text.clone())),
+                    );
+                }
+
+                let confirm_bg = palette.accent;
+                let confirm_hover = palette.accent.opacity(0.88);
+                let buttons = div()
+                    .pt(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("file-dialog-cancel")
+                            .ghost()
+                            .small()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.dismiss_file_dialog(window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("file-dialog-confirm")
+                            .h(px(28.0))
+                            .px(px(12.0))
+                            .rounded(px(RADIUS_SM))
+                            .bg(confirm_bg)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(confirm_hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(sans_font())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(12.5))
+                            .text_color(Hsla::from(rgb(0xFFFFFF)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.confirm_file_dialog(window, cx);
+                            }))
+                            .child(action_label),
+                    );
+
+                content.child(buttons)
+            }
+            FileDialogState::ConfirmDelete { paths } => {
+                let n = paths.len();
+                let title = if n == 1 {
+                    format!("Delete {} permanently?", paths[0])
+                } else {
+                    format!("Delete {n} items permanently?")
+                };
+                let action_label = if n == 1 {
+                    "Delete 1 item".to_owned()
+                } else {
+                    format!("Delete {n} items")
+                };
+
+                let max_shown = 8usize;
+                let mut list_box = div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(palette.border)
+                    .bg(palette.bg_base)
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0));
+                for p in paths.iter().take(max_shown) {
+                    list_box = list_box.child(
+                        div()
+                            .font_family(mono_font())
+                            .text_size(px(11.5))
+                            .text_color(palette.fg)
+                            .truncate()
+                            .child(SharedString::from(p.clone())),
+                    );
+                }
+                if n > max_shown {
+                    let extra = n - max_shown;
+                    list_box = list_box.child(
+                        div()
+                            .font_family(mono_font())
+                            .text_size(px(11.0))
+                            .text_color(palette.muted)
+                            .child(SharedString::from(format!("...and {extra} more"))),
+                    );
+                }
+
+                let delete_bg = palette.err;
+                let delete_hover = palette.err.opacity(0.88);
+                let buttons = div()
+                    .pt(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("file-dialog-cancel")
+                            .ghost()
+                            .small()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.dismiss_file_dialog(window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("file-dialog-confirm-delete")
+                            .h(px(28.0))
+                            .px(px(12.0))
+                            .rounded(px(RADIUS_SM))
+                            .bg(delete_bg)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(delete_hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(sans_font())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(12.5))
+                            .text_color(Hsla::from(rgb(0xFFFFFF)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.confirm_file_dialog(window, cx);
+                            }))
+                            .child(SharedString::from(action_label)),
+                    );
+
+                div()
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .font_family(sans_font())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(14.0))
+                            .text_color(palette.fg)
+                            .truncate()
+                            .child(SharedString::from(title)),
+                    )
+                    .child(list_box)
+                    .child(
+                        div()
+                            .font_family(sans_font())
+                            .text_size(px(12.0))
+                            .text_color(palette.muted)
+                            .child("Folders include everything inside. This cannot be undone."),
+                    )
+                    .child(buttons)
+            }
+        };
+
+        let card = div()
+            .id("file-dialog-card")
+            .debug_selector(|| "file-dialog-card".into())
+            .w(px(FILE_DIALOG_WIDTH_PX))
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(palette.border_strong)
+            .bg(palette.bg_surface)
+            .shadow_lg()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(lit_top)
+            .child(body);
+
+        div()
+            .id("file-dialog-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(scrim_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.dismiss_file_dialog(window, cx);
+                }),
+            )
+            .child(card)
+            .into_any_element()
     }
 
     fn build_chat_handlers(workspace: &gpui_kit::WeakEntity<Self>) -> ChatPaneHandlers {
@@ -10951,6 +12483,241 @@ mod tests {
                 workspace.update(cx, |ws, _| ws.active_screen()),
                 MainScreen::Session
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn project_rail_resize_splitter_updates_and_resets_sidebar_width_on_session(
+        cx: &mut TestAppContext,
+    ) {
+        with_preview_workspace(cx, |workspace, cx| {
+            workspace.update_in(cx, |ws, _window, cx| {
+                let first = ws.controller.sessions_arc()[0].clone();
+                ws.select_session(first.machine_id, first.id, cx);
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+                assert!(!ws.show_global_sidebar_in_session);
+                assert_eq!(ws.sidebar_width_px, SIDEBAR_WIDTH_PX);
+            });
+            cx.run_until_parked();
+
+            workspace.update_in(cx, |ws, window, cx| {
+                let down = MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(SIDEBAR_WIDTH_PX), px(220.0)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                ws.begin_or_reset_pane_resize(ResizeAxis::Sidebar, &down, cx);
+                assert!(ws.active_resize.is_some());
+
+                let drag = gpui_kit::MouseMoveEvent {
+                    position: point(px(SIDEBAR_WIDTH_PX + 96.0), px(224.0)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                };
+                ws.handle_root_mouse_move(&drag, window, cx);
+                assert_eq!(ws.sidebar_width_px, SIDEBAR_WIDTH_PX + 96.0);
+
+                let up = gpui_kit::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(SIDEBAR_WIDTH_PX + 96.0), px(224.0)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                };
+                ws.handle_root_mouse_up(&up, window, cx);
+                assert!(ws.active_resize.is_none());
+                assert_eq!(ws.sidebar_width_px, SIDEBAR_WIDTH_PX + 96.0);
+
+                let dbl_click = MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(SIDEBAR_WIDTH_PX + 96.0), px(224.0)),
+                    modifiers: Modifiers::default(),
+                    click_count: 2,
+                    first_mouse: false,
+                };
+                ws.begin_or_reset_pane_resize(ResizeAxis::Sidebar, &dbl_click, cx);
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+                assert_eq!(ws.sidebar_width_px, SIDEBAR_WIDTH_PX);
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn file_tree_context_menu_escape_and_confirm_delete_dialog_flow(cx: &mut TestAppContext) {
+        with_preview_workspace(cx, |workspace, cx| {
+            workspace.update(cx, |ws, cx| {
+                let first = ws.controller.sessions_arc()[0].clone();
+                ws.select_session(first.machine_id, first.id, cx);
+                ws.open_files_dock(cx);
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+                assert!(ws.file_context_menu.is_none());
+                assert!(ws.file_dialog.is_none());
+
+                ws.file_tree.update(cx, |_, cx| {
+                    cx.emit(crate::file_tree::FileTreeEvent::ContextMenuRequested {
+                        target_path: Some("src/main.rs".to_owned()),
+                        target_is_dir: false,
+                        selected_paths: vec!["src/main.rs".to_owned()],
+                        position: point(px(120.0), px(140.0)),
+                    });
+                });
+            });
+            cx.run_until_parked();
+
+            workspace.update(cx, |ws, cx| {
+                assert!(ws.file_context_menu.is_some());
+                assert!(ws.is_any_overlay_open(cx));
+            });
+
+            cx.simulate_keystrokes("escape");
+            workspace.update(cx, |ws, cx| {
+                assert!(ws.file_context_menu.is_none());
+                assert!(!ws.is_any_overlay_open(cx));
+                assert_eq!(
+                    ws.active_screen(),
+                    MainScreen::Session,
+                    "Escape must close file_context_menu without leaving Session"
+                );
+
+                ws.file_tree.update(cx, |_, cx| {
+                    cx.emit(crate::file_tree::FileTreeEvent::RequestDelete {
+                        paths: vec![
+                            "src/legacy".to_owned(),
+                            "src/legacy/mod.rs".to_owned(),
+                            "Cargo.lock".to_owned(),
+                        ],
+                    });
+                });
+            });
+            cx.run_until_parked();
+
+            workspace.update(cx, |ws, cx| {
+                assert!(ws.is_any_overlay_open(cx));
+                match &ws.file_dialog {
+                    Some(super::FileDialogState::ConfirmDelete { paths }) => {
+                        assert_eq!(
+                            paths,
+                            &vec!["src/legacy".to_owned(), "Cargo.lock".to_owned()]
+                        );
+                    }
+                    _ => panic!("expected FileDialogState::ConfirmDelete"),
+                }
+            });
+
+            cx.simulate_keystrokes("escape");
+            workspace.update(cx, |ws, cx| {
+                assert!(ws.file_dialog.is_none());
+                assert!(!ws.is_any_overlay_open(cx));
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn pin_chat_scroll_to_bottom_clamps_after_growth_and_preserves_manual_scroll_up(
+        cx: &mut TestAppContext,
+    ) {
+        with_preview_workspace(cx, |workspace, cx| {
+            let (machine_id, session_id) = workspace.update_in(cx, |ws, window, cx| {
+                let first = ws.controller.sessions_arc()[0].clone();
+                ws.select_session(first.machine_id.clone(), first.id.clone(), cx);
+                for idx in 0..20 {
+                    ws.controller
+                        .stop_session(first.machine_id.clone(), first.id.clone());
+                    ws.controller
+                        .send_prompt(beep_app::state::SendPromptRequest {
+                            machine_id: first.machine_id.clone(),
+                            session_id: first.id.clone(),
+                            text: format!("Initial prompt turn {idx}\nSecond line\nThird line"),
+                            images: Vec::new(),
+                        });
+                }
+                ws.pin_chat_scroll_to_bottom();
+                cx.notify();
+                window.refresh();
+                (first.machine_id, first.id)
+            });
+            cx.run_until_parked();
+            let _ = cx.debug_bounds("beep-workspace-root");
+
+            let initial_max_y = workspace.update(cx, |ws, _| {
+                let max_y = f32::from(ws.chat_scroll.max_offset().y);
+                let off_y = f32::from(ws.chat_scroll.offset().y);
+                assert!(
+                    max_y > 120.0,
+                    "expected scrollable transcript max_y > 120px, got {max_y}"
+                );
+                assert!(
+                    (off_y + max_y).abs() <= 1.0,
+                    "expected pinned at bottom (-{max_y}), got {off_y}"
+                );
+                assert!(ws.is_chat_near_bottom());
+                max_y
+            });
+
+            // Before content grows, offset.y == -max_offset.y. Calling pin_chat_scroll_to_bottom()
+            // before appending new turns must clamp to the new -max_offset.y on redraw.
+            workspace.update_in(cx, |ws, window, cx| {
+                ws.pin_chat_scroll_to_bottom();
+                for idx in 0..10 {
+                    ws.controller
+                        .stop_session(machine_id.clone(), session_id.clone());
+                    ws.controller
+                        .send_prompt(beep_app::state::SendPromptRequest {
+                            machine_id: machine_id.clone(),
+                            session_id: session_id.clone(),
+                            text: format!("Appended prompt turn {idx}\nExtra line"),
+                            images: Vec::new(),
+                        });
+                }
+                cx.notify();
+                window.refresh();
+            });
+            cx.run_until_parked();
+            let _ = cx.debug_bounds("beep-workspace-root");
+
+            let grown_max_y = workspace.update(cx, |ws, _| {
+                let max_y = f32::from(ws.chat_scroll.max_offset().y);
+                let off_y = f32::from(ws.chat_scroll.offset().y);
+                assert!(
+                    max_y > initial_max_y + 50.0,
+                    "expected grown max_y > {initial_max_y}, got {max_y}"
+                );
+                assert!(
+                    (off_y + max_y).abs() <= 1.0,
+                    "pin_chat_scroll_to_bottom must clamp to new bottom -{max_y}, got {off_y}"
+                );
+                max_y
+            });
+
+            // Scroll up by 120px (> 48px threshold) with chat_pin_next_transcript == false:
+            // incoming TranscriptUpdated must NOT yank the user back to bottom.
+            let manual_offset_y = -(grown_max_y - 120.0);
+            workspace.update_in(cx, |ws, window, cx| {
+                ws.chat_pin_next_transcript = false;
+                ws.chat_scroll
+                    .set_offset(point(px(0.0), px(manual_offset_y)));
+                assert!(!ws.is_chat_near_bottom());
+                ws.handle_controller_events(
+                    &[AppEvent::TranscriptUpdated {
+                        machine_id: machine_id.clone(),
+                        session_id: session_id.clone(),
+                    }],
+                    cx,
+                );
+                window.refresh();
+            });
+            cx.run_until_parked();
+            let _ = cx.debug_bounds("beep-workspace-root");
+
+            workspace.update(cx, |ws, _| {
+                let off_y = f32::from(ws.chat_scroll.offset().y);
+                assert!(
+                    (off_y - manual_offset_y).abs() <= 1.0,
+                    "TranscriptUpdated while scrolled up > 48px must preserve {manual_offset_y}, got {off_y}"
+                );
+            });
         });
     }
 }

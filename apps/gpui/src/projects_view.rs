@@ -790,9 +790,10 @@ pub struct ProjectRailBuckets<'a> {
     pub past_total: usize,
 }
 
-/// Props for rendering the `268px` left Project Rail (`.rail`) when a project is open.
+/// Props for rendering the left Project Rail (`.cc-rail`, `240px` by default or `width_px` when resized).
 pub struct ProjectRailProps<'a> {
     pub project: &'a ProjectSummary,
+    pub width_px: Option<f32>,
     pub sessions: &'a [SessionRow],
     pub forge_notices: &'a [ForgeNotice],
     pub machines: &'a [MachineSummary],
@@ -3913,10 +3914,11 @@ fn rail_surface_bg(palette: &BeepPalette) -> Hsla {
     }
 }
 
-/// Renders the exact `240px` left Project Rail (`.cc-rail`) replacing the global Home sidebar
-/// whenever a project or project session is open.
+/// Renders the left Project Rail (`.cc-rail`, `240px` by default or `props.width_px` when resized)
+/// replacing the global Home sidebar whenever a project or project session is open.
 pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
     let palette = *props.palette;
+    let rail_width_px = props.width_px.unwrap_or(PROJECT_RAIL_WIDTH_PX);
     let project = props.project;
     let active_bg = ctl_fill_hi(&palette);
     let hover_bg = ctl_fill(&palette);
@@ -3937,6 +3939,10 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
     let rail_backdrop = div()
         .absolute()
         .inset_0()
+        .w_full()
+        .h_full()
+        .overflow_hidden()
+        .debug_selector(|| "project-rail-backdrop".into())
         .opacity(if list_is_short { 1.0 } else { 0.85 })
         .child(painted_art::render_project_rail_art(
             &project.name,
@@ -4333,8 +4339,9 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
 
     div()
         .id("project-rail")
+        .debug_selector(|| "project-rail".into())
         .relative()
-        .w(px(PROJECT_RAIL_WIDTH_PX))
+        .w(px(rail_width_px))
         .flex_shrink_0()
         .h_full()
         .bg(rail_bg)
@@ -7898,5 +7905,133 @@ mod tests {
             cached_project_board_lanes(&p1, &sessions, now_ms),
             partition_project_board_lanes(&mutated_folded.top_level, now_ms)
         );
+    }
+
+    #[test]
+    fn project_rail_props_accepts_custom_width_and_keeps_240_default() {
+        assert_eq!(PROJECT_RAIL_WIDTH_PX, 240.0);
+        let project = sample_project("p1", "acme/api", 1, 0);
+        let sessions = [sample_session(
+            "s1",
+            "p1",
+            "m1",
+            None,
+            RowStatus::Working,
+            true,
+        )];
+        let palette = super::BeepPalette::dark();
+
+        let default_props = super::ProjectRailProps {
+            project: &project,
+            width_px: None,
+            sessions: &sessions,
+            forge_notices: &[],
+            machines: &[],
+            active_tab: ProjectTab::Overview,
+            active_session: None,
+            active_diff_stats: None,
+            filter_query: "",
+            filter_input: None,
+            palette: &palette,
+            on_back_to_projects: None,
+            on_toggle_sidebar: None,
+            on_select_tab: None,
+            on_open_session: None,
+        };
+        assert_eq!(
+            default_props.width_px.unwrap_or(PROJECT_RAIL_WIDTH_PX),
+            240.0
+        );
+
+        let custom_props = super::ProjectRailProps {
+            width_px: Some(320.0),
+            ..default_props
+        };
+        assert_eq!(
+            custom_props.width_px.unwrap_or(PROJECT_RAIL_WIDTH_PX),
+            320.0
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn project_rail_resizes_and_backdrop_fills_full_width(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{
+            Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
+        };
+
+        struct RailPreview {
+            width_px: Option<f32>,
+        }
+
+        impl Render for RailPreview {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let project = sample_project("p1", "acme/api", 1, 0);
+                let sessions = [sample_session(
+                    "s1",
+                    "p1",
+                    "m1",
+                    None,
+                    RowStatus::Working,
+                    true,
+                )];
+                let palette = super::BeepPalette::dark();
+                div()
+                    .w(px(800.0))
+                    .h(px(640.0))
+                    .flex()
+                    .child(super::render_project_rail(super::ProjectRailProps {
+                        project: &project,
+                        width_px: self.width_px,
+                        sessions: &sessions,
+                        forge_notices: &[],
+                        machines: &[],
+                        active_tab: ProjectTab::Overview,
+                        active_session: None,
+                        active_diff_stats: None,
+                        filter_query: "",
+                        filter_input: None,
+                        palette: &palette,
+                        on_back_to_projects: None,
+                        on_toggle_sidebar: None,
+                        on_select_tab: None,
+                        on_open_session: None,
+                    }))
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply_beep_theme(true, cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, _| RailPreview { width_px: None });
+        cx.run_until_parked();
+        let default_rail = cx.debug_bounds("project-rail").expect("default rail");
+        let default_backdrop = cx
+            .debug_bounds("project-rail-backdrop")
+            .expect("default rail backdrop");
+        assert_eq!(default_rail.size.width, px(240.0));
+        assert_eq!(default_backdrop.left(), default_rail.left());
+        assert!(
+            default_backdrop.size.width >= px(239.0) && default_backdrop.size.width <= px(240.0)
+        );
+
+        for target_w in [180.0_f32, 320.0_f32, 420.0_f32] {
+            view.update(cx, |preview, cx| {
+                preview.width_px = Some(target_w);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let resized_rail = cx.debug_bounds("project-rail").expect("resized rail");
+            let resized_backdrop = cx
+                .debug_bounds("project-rail-backdrop")
+                .expect("resized rail backdrop");
+            assert_eq!(resized_rail.size.width, px(target_w));
+            assert_eq!(resized_backdrop.left(), resized_rail.left());
+            assert!(
+                resized_backdrop.size.width >= px(target_w - 1.0)
+                    && resized_backdrop.size.width <= px(target_w)
+            );
+        }
     }
 }

@@ -25,6 +25,10 @@ pub enum AppEvent {
     },
     WorktreesUpdated,
     FilesUpdated,
+    SessionImageLoaded {
+        session_id: String,
+        key: String,
+    },
     #[cfg(feature = "desktop")]
     DevicesChanged,
     #[cfg(feature = "desktop")]

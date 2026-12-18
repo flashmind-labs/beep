@@ -10,10 +10,11 @@ use crate::{
     paths::AppPaths,
     preview,
     state::{
-        AppSnapshot, ChatEntry, ChatEntryKind, ForgeNotice, ImageAttachment, MachineSummary,
-        MeshBanner, ModelChoice, ProjectSummary, RemoteFileEntry, SendPromptRequest, SessionDetail,
-        SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TranscriptLoad,
-        UsageSnapshot, WorktreeSummary, deterministic_color_index,
+        AppSnapshot, ChatEntry, ChatEntryKind, FileBrowserAction, ForgeNotice, ImageAttachment,
+        MachineSummary, MeshBanner, ModelChoice, ProjectSummary, RemoteFileEntry,
+        SendPromptRequest, SessionDetail, SessionImageState, SessionRow, StartSessionRequest,
+        TerminalSummary, TimelineEntry, TodoItem, TranscriptLoad, UsageSnapshot, WorktreeSummary,
+        deterministic_color_index,
     },
     status::{RowStatus, RowStatusFacts},
     transcript, usage,
@@ -53,7 +54,7 @@ use iroh::{EndpointId, protocol::Router};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     ops::Deref,
     path::{Component, Path, PathBuf},
     sync::{
@@ -82,6 +83,183 @@ const REMOTE_WRITE_CHUNK_BYTES: usize = 256 * 1024;
 const LIST_CONCURRENCY: usize = 4;
 const MODEL_AGENTS: [&str; 5] = ["claude", "codex", "flsh", "pi", "opencode"];
 const UI_STARTUP_CACHE_FILE: &str = "ui-cache.msgpack";
+const MAX_SESSION_IMAGE_CACHE_ENTRIES: usize = 256;
+
+#[derive(Debug, Clone)]
+enum CachedImageEntry {
+    Thumb(Arc<[u8]>),
+    Full { thumb: Arc<[u8]>, full: Arc<[u8]> },
+    Missing,
+}
+
+#[derive(Default)]
+struct SessionImageCache {
+    entries: HashMap<(String, String), CachedImageEntry>,
+    order: VecDeque<(String, String)>,
+    in_flight: HashSet<(String, String, bool)>,
+}
+
+impl SessionImageCache {
+    fn put_entry(&mut self, cache_key: (String, String), entry: CachedImageEntry) {
+        if self.entries.contains_key(&cache_key) {
+            if let Some(pos) = self.order.iter().position(|k| k == &cache_key) {
+                self.order.remove(pos);
+            }
+        } else {
+            while self.entries.len() >= MAX_SESSION_IMAGE_CACHE_ENTRIES {
+                let Some(oldest) = self.order.pop_front() else {
+                    break;
+                };
+                self.entries.remove(&oldest);
+            }
+        }
+        self.order.push_back(cache_key.clone());
+        self.entries.insert(cache_key, entry);
+    }
+
+    fn insert_full_bytes(&mut self, session_id: &str, key: &str, bytes: Arc<[u8]>) {
+        let pair = (session_id.to_owned(), key.to_owned());
+        self.in_flight
+            .remove(&(session_id.to_owned(), key.to_owned(), false));
+        self.in_flight
+            .remove(&(session_id.to_owned(), key.to_owned(), true));
+        let thumb = match self.entries.get(&pair) {
+            Some(CachedImageEntry::Thumb(existing)) => Arc::clone(existing),
+            Some(CachedImageEntry::Full { thumb, .. }) => Arc::clone(thumb),
+            _ => Arc::clone(&bytes),
+        };
+        self.put_entry(pair, CachedImageEntry::Full { thumb, full: bytes });
+    }
+
+    fn insert_thumb_bytes(&mut self, session_id: &str, key: &str, bytes: Arc<[u8]>) {
+        let pair = (session_id.to_owned(), key.to_owned());
+        self.in_flight
+            .remove(&(session_id.to_owned(), key.to_owned(), false));
+        if matches!(self.entries.get(&pair), Some(CachedImageEntry::Full { .. })) {
+            return;
+        }
+        self.put_entry(pair, CachedImageEntry::Thumb(bytes));
+    }
+
+    fn insert_missing(&mut self, session_id: &str, key: &str, full_resolution: bool) {
+        let pair = (session_id.to_owned(), key.to_owned());
+        self.in_flight
+            .remove(&(session_id.to_owned(), key.to_owned(), full_resolution));
+        if full_resolution {
+            self.in_flight
+                .remove(&(session_id.to_owned(), key.to_owned(), false));
+        }
+        let has_loaded = matches!(
+            self.entries.get(&pair),
+            Some(CachedImageEntry::Thumb(_) | CachedImageEntry::Full { .. })
+        ) || (!session_id.is_empty()
+            && matches!(
+                self.entries.get(&(String::new(), key.to_owned())),
+                Some(CachedImageEntry::Thumb(_) | CachedImageEntry::Full { .. })
+            ));
+        if !has_loaded {
+            self.put_entry(pair, CachedImageEntry::Missing);
+        }
+    }
+
+    fn state(&self, session_id: &str, key: &str) -> SessionImageState {
+        let pair = (session_id.to_owned(), key.to_owned());
+        match self.entries.get(&pair) {
+            Some(CachedImageEntry::Thumb(bytes) | CachedImageEntry::Full { thumb: bytes, .. }) => {
+                return SessionImageState::Loaded(Arc::clone(bytes));
+            }
+            Some(CachedImageEntry::Missing) => {
+                if !session_id.is_empty()
+                    && let Some(
+                        CachedImageEntry::Thumb(bytes)
+                        | CachedImageEntry::Full { thumb: bytes, .. },
+                    ) = self.entries.get(&(String::new(), key.to_owned()))
+                {
+                    return SessionImageState::Loaded(Arc::clone(bytes));
+                }
+                return SessionImageState::Missing;
+            }
+            None => {
+                if !session_id.is_empty()
+                    && let Some(
+                        CachedImageEntry::Thumb(bytes)
+                        | CachedImageEntry::Full { thumb: bytes, .. },
+                    ) = self.entries.get(&(String::new(), key.to_owned()))
+                {
+                    return SessionImageState::Loaded(Arc::clone(bytes));
+                }
+            }
+        }
+
+        if self
+            .in_flight
+            .contains(&(session_id.to_owned(), key.to_owned(), false))
+            || self
+                .in_flight
+                .contains(&(session_id.to_owned(), key.to_owned(), true))
+        {
+            SessionImageState::Loading
+        } else {
+            SessionImageState::NotRequested
+        }
+    }
+
+    fn full_bytes(&self, session_id: &str, key: &str) -> Option<Arc<[u8]>> {
+        if let Some(CachedImageEntry::Full { full, .. }) =
+            self.entries.get(&(session_id.to_owned(), key.to_owned()))
+        {
+            return Some(Arc::clone(full));
+        }
+        if !session_id.is_empty()
+            && let Some(CachedImageEntry::Full { full, .. }) =
+                self.entries.get(&(String::new(), key.to_owned()))
+        {
+            return Some(Arc::clone(full));
+        }
+        None
+    }
+
+    fn begin_request(&mut self, session_id: &str, key: &str, full_resolution: bool) -> bool {
+        if key.trim().is_empty() {
+            return false;
+        }
+        let pair = (session_id.to_owned(), key.to_owned());
+        match self.entries.get(&pair) {
+            Some(CachedImageEntry::Missing | CachedImageEntry::Full { .. }) => return false,
+            Some(CachedImageEntry::Thumb(_)) if !full_resolution => return false,
+            Some(CachedImageEntry::Thumb(_)) | None => {}
+        }
+
+        if !session_id.is_empty() {
+            match self.entries.get(&(String::new(), key.to_owned())) {
+                Some(CachedImageEntry::Full { .. }) => return false,
+                Some(CachedImageEntry::Thumb(_)) if !full_resolution => return false,
+                _ => {}
+            }
+        }
+
+        if full_resolution {
+            if self
+                .in_flight
+                .contains(&(session_id.to_owned(), key.to_owned(), true))
+            {
+                return false;
+            }
+        } else if self
+            .in_flight
+            .contains(&(session_id.to_owned(), key.to_owned(), false))
+            || self
+                .in_flight
+                .contains(&(session_id.to_owned(), key.to_owned(), true))
+        {
+            return false;
+        }
+
+        self.in_flight
+            .insert((session_id.to_owned(), key.to_owned(), full_resolution));
+        true
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct UiStartupCache {
@@ -511,6 +689,7 @@ struct Inner {
     snapshot: RwLock<Snapshot>,
     effort: RwLock<HashMap<(String, String), String>>,
     fast: RwLock<HashMap<(String, String), bool>>,
+    session_images: Mutex<SessionImageCache>,
     core: RwLock<Option<Arc<LiveCore>>>,
     tasks: Mutex<Vec<AbortHandle>>,
     prewarm: Mutex<Option<AbortHandle>>,
@@ -566,6 +745,7 @@ impl AppController {
             }),
             effort: RwLock::new(HashMap::new()),
             fast: RwLock::new(HashMap::new()),
+            session_images: Mutex::new(SessionImageCache::default()),
             core: RwLock::new(None),
             tasks: Mutex::new(Vec::new()),
             prewarm: Mutex::new(None),
@@ -642,6 +822,7 @@ impl AppController {
             snapshot: RwLock::new(snapshot),
             effort: RwLock::new(HashMap::new()),
             fast: RwLock::new(HashMap::new()),
+            session_images: Mutex::new(SessionImageCache::default()),
             core: RwLock::new(None),
             tasks: Mutex::new(Vec::new()),
             prewarm: Mutex::new(None),
@@ -1601,6 +1782,128 @@ impl AppController {
         self.inner.refresh_files_for(machine_id, root);
     }
 
+    /// Applies a file browser mutation (`CreateFile`, `CreateFolder`, `Rename`, `Copy`, `Move`,
+    /// or `Delete`) inside `root` on `machine_id`, refreshing `open_files` (emitting
+    /// [`AppEvent::FilesUpdated`]) and the active session diff on success, or emitting
+    /// [`AppEvent::Error`] on failure.
+    pub fn apply_file_action(&self, machine_id: String, root: PathBuf, action: FileBrowserAction) {
+        if root.as_os_str().is_empty() || root.to_string_lossy().trim().is_empty() {
+            self.inner.sink.emit(AppEvent::Error(
+                "File action failed: working directory root cannot be empty.".to_owned(),
+            ));
+            return;
+        }
+
+        let wire_action = match validate_file_browser_action(&action) {
+            Ok(validated) => validated,
+            Err(err) => {
+                self.inner
+                    .sink
+                    .emit(AppEvent::Error(format!("File action failed: {err:#}")));
+                return;
+            }
+        };
+
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            apply_file_action_async(inner, machine_id, root, wire_action).await;
+        });
+        self.inner.track_task(handle.abort_handle());
+    }
+
+    /// Returns the current thumbnail/cached image state for `(session_id, key)`, checking
+    /// `(session_id, key)` first and then the content-addressed `("", key)` fallback.
+    pub fn session_image_state(&self, session_id: &str, key: &str) -> SessionImageState {
+        self.inner.lock_session_images().state(session_id, key)
+    }
+
+    /// Returns cached full-resolution bytes for `(session_id, key)` when available, checking
+    /// `(session_id, key)` first and then the content-addressed `("", key)` fallback.
+    pub fn session_image_full_bytes(&self, session_id: &str, key: &str) -> Option<Arc<[u8]>> {
+        self.inner.lock_session_images().full_bytes(session_id, key)
+    }
+
+    /// Requests a session transcript image (`sessions::thumb` when `!full_resolution` with
+    /// fallback to `sessions::image`, or `sessions::image` when `full_resolution`), deduplicating
+    /// in-flight or already-satisfied entries and emitting [`AppEvent::SessionImageLoaded`].
+    pub fn request_session_image(
+        &self,
+        machine_id: String,
+        session_id: String,
+        key: String,
+        full_resolution: bool,
+    ) {
+        let clean_key = key.trim().to_owned();
+        if clean_key.is_empty() {
+            return;
+        }
+
+        let should_fetch = {
+            let mut cache = self.inner.lock_session_images();
+            cache.begin_request(&session_id, &clean_key, full_resolution)
+        };
+        if !should_fetch {
+            return;
+        }
+
+        if self.inner.offline_preview {
+            {
+                let mut cache = self.inner.lock_session_images();
+                cache.insert_missing(&session_id, &clean_key, full_resolution);
+            }
+            self.inner.sink.emit(AppEvent::SessionImageLoaded {
+                session_id,
+                key: clean_key,
+            });
+            return;
+        }
+
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            fetch_session_image_live(inner, machine_id, session_id, clean_key, full_resolution)
+                .await;
+        });
+        self.inner.track_task(handle.abort_handle());
+    }
+
+    /// Asynchronously loads full-resolution bytes for `(session_id, key)` on `machine_id`,
+    /// returning cached full-resolution bytes immediately when present or fetching via
+    /// `sessions::image` and populating the session image cache.
+    pub fn load_session_image_full(
+        &self,
+        machine_id: String,
+        session_id: String,
+        key: String,
+    ) -> tokio::sync::oneshot::Receiver<Result<Vec<u8>>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let clean_key = key.trim().to_owned();
+        if clean_key.is_empty() {
+            let _ = tx.send(Err(anyhow!("session image key cannot be empty")));
+            return rx;
+        }
+
+        if let Some(bytes) = self.session_image_full_bytes(&session_id, &clean_key) {
+            let _ = tx.send(Ok(bytes.to_vec()));
+            return rx;
+        }
+
+        if self.inner.offline_preview {
+            let _ = tx.send(Err(anyhow!(
+                "session image {clean_key} is not cached in offline preview"
+            )));
+            return rx;
+        }
+
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            let result =
+                load_session_image_full_live(inner, machine_id, session_id, clean_key).await;
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(handle.abort_handle());
+        rx
+    }
+
     /// Starts an asynchronous file read on `machine_id` via `sessions::read_file` (with local
     /// `std::fs::read` fallback), returning a `oneshot::Receiver` safe to await from any executor.
     pub fn load_file_bytes(
@@ -1680,6 +1983,8 @@ impl AppController {
         let uploads: Vec<Upload> = req.images.into_iter().map(Into::into).collect();
         let machine_id = req.machine_id.clone();
         let session_id = req.session_id.clone();
+        self.inner
+            .cache_uploaded_session_images(&session_id, &uploads);
         let now_ms = transcript::now_epoch_ms();
 
         let (known_agent, was_running, notices_changed) = {
@@ -1942,6 +2247,8 @@ impl AppController {
             req.agent.trim().to_owned()
         };
         let pending_id = format!("pending-{}", Uuid::new_v4().simple());
+        self.inner
+            .cache_uploaded_session_images(&pending_id, &uploads);
         let now_ms = transcript::now_epoch_ms();
 
         let (resolved_machine_id, resolved_machine_name, resolved_cwd, project_name) = {
@@ -2323,6 +2630,27 @@ impl Inner {
         self.fast.write().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn lock_session_images(&self) -> std::sync::MutexGuard<'_, SessionImageCache> {
+        self.session_images
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn cache_uploaded_session_images(&self, session_id: &str, uploads: &[Upload]) {
+        if uploads.is_empty() {
+            return;
+        }
+        let mut cache = self.lock_session_images();
+        for upload in uploads {
+            let key = beep_proto::image_key(&upload.data);
+            let bytes: Arc<[u8]> = Arc::from(upload.data.as_slice());
+            if !session_id.is_empty() {
+                cache.insert_full_bytes(session_id, &key, Arc::clone(&bytes));
+            }
+            cache.insert_full_bytes("", &key, bytes);
+        }
+    }
+
     fn schedule_ui_cache_save(self: &Arc<Self>) {
         if self.offline_preview {
             return;
@@ -2424,71 +2752,7 @@ impl Inner {
         let seq = self.files_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let inner = Arc::clone(self);
         let handle = self.runtime.spawn(async move {
-            let mut remote_result: Option<Result<Vec<RemoteFileEntry>>> = None;
-
-            if let Some(core) = inner.live_core()
-                && let Ok(machine) = parse_target_machine(&machine_id, core.me)
-            {
-                match core.machines.client(machine).await {
-                    Ok(client) => {
-                        let list = ListWorkTree {
-                            machine_id: machine.to_string(),
-                            root: root.to_string_lossy().into_owned(),
-                            path: String::new(),
-                            ignored: false,
-                            depth: MAX_TREE_DEPTH,
-                        };
-                        match timeout(
-                            MACHINE_READ_LIMIT,
-                            sessions::tree(&client, &list, sessions::Reading::Once),
-                        )
-                        .await
-                        {
-                            Ok(Ok(NodeWork::Done(tree))) => {
-                                remote_result = Some(Ok(worktree::flatten_work_tree(&tree)));
-                            }
-                            Ok(Ok(NodeWork::Refused(reason))) => {
-                                remote_result = Some(Err(anyhow!(
-                                    "file tree refused for {}: {reason}",
-                                    root.display()
-                                )));
-                            }
-                            Ok(Err(err)) => {
-                                remote_result = Some(Err(anyhow!("{err:#}")));
-                            }
-                            Err(_) => {
-                                remote_result = Some(Err(anyhow!(
-                                    "timed out loading file tree for {}",
-                                    root.display()
-                                )));
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        remote_result = Some(Err(anyhow!("{err:#}")));
-                    }
-                }
-            }
-
-            let entries = match remote_result {
-                Some(Ok(entries)) => entries,
-                Some(Err(_)) | None if root.exists() => worktree::walk_local_files(&root).await,
-                Some(Err(err)) => {
-                    tracing::debug!("remote file tree failed for {}: {err:#}", root.display());
-                    Vec::new()
-                }
-                None => Vec::new(),
-            };
-
-            if inner.files_seq.load(Ordering::Relaxed) != seq {
-                return;
-            }
-
-            {
-                let mut snap = inner.write_snapshot();
-                snap.set_open_files(Some(root), entries);
-            }
-            inner.sink.emit(AppEvent::FilesUpdated);
+            refresh_files_async(&inner, machine_id, root, seq, false).await;
         });
         self.track_task(handle.abort_handle());
     }
@@ -6067,6 +6331,698 @@ async fn write_remote_file_live(
     }
 
     write_work_file_chunks(&client, &remote_root, &remote_rel, &bytes).await
+}
+
+async fn refresh_files_async(
+    inner: &Arc<Inner>,
+    machine_id: String,
+    root: PathBuf,
+    seq: u64,
+    always_emit: bool,
+) {
+    let mut remote_result: Option<Result<Vec<RemoteFileEntry>>> = None;
+
+    if let Some(core) = inner.live_core()
+        && let Ok(machine) = parse_target_machine(&machine_id, core.me)
+    {
+        match core.machines.client(machine).await {
+            Ok(client) => {
+                let list = ListWorkTree {
+                    machine_id: machine.to_string(),
+                    root: root.to_string_lossy().into_owned(),
+                    path: String::new(),
+                    ignored: false,
+                    depth: MAX_TREE_DEPTH,
+                };
+                match timeout(
+                    MACHINE_READ_LIMIT,
+                    sessions::tree(&client, &list, sessions::Reading::Once),
+                )
+                .await
+                {
+                    Ok(Ok(NodeWork::Done(tree))) => {
+                        remote_result = Some(Ok(worktree::flatten_work_tree(&tree)));
+                    }
+                    Ok(Ok(NodeWork::Refused(reason))) => {
+                        remote_result = Some(Err(anyhow!(
+                            "file tree refused for {}: {reason}",
+                            root.display()
+                        )));
+                    }
+                    Ok(Err(err)) => {
+                        remote_result = Some(Err(anyhow!("{err:#}")));
+                    }
+                    Err(_) => {
+                        remote_result = Some(Err(anyhow!(
+                            "timed out loading file tree for {}",
+                            root.display()
+                        )));
+                    }
+                }
+            }
+            Err(err) => {
+                remote_result = Some(Err(anyhow!("{err:#}")));
+            }
+        }
+    }
+
+    let entries = match remote_result {
+        Some(Ok(entries)) => entries,
+        Some(Err(_)) | None if root.exists() => worktree::walk_local_files(&root).await,
+        Some(Err(err)) => {
+            tracing::debug!("remote file tree failed for {}: {err:#}", root.display());
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
+
+    if inner.files_seq.load(Ordering::Relaxed) != seq {
+        if always_emit {
+            inner.sink.emit(AppEvent::FilesUpdated);
+        }
+        return;
+    }
+
+    {
+        let mut snap = inner.write_snapshot();
+        snap.set_open_files(Some(root), entries);
+    }
+    inner.sink.emit(AppEvent::FilesUpdated);
+}
+
+fn parse_required_rel_path(raw: &str) -> Result<RelPath> {
+    if raw.trim().is_empty() {
+        bail!("path cannot be empty");
+    }
+    if Path::new(raw).is_absolute() {
+        bail!("path must be relative: {raw}");
+    }
+    let rel = RelPath::try_from(raw).map_err(|err| anyhow!("{err}"))?;
+    if rel.is_root() {
+        bail!("target path cannot refer to the working folder root");
+    }
+    if rel.parts().any(|part| part.eq_ignore_ascii_case(".git")) {
+        bail!("Git metadata (.git) cannot be modified");
+    }
+    Ok(rel)
+}
+
+fn parse_dest_dir_rel_path(raw: &str) -> Result<RelPath> {
+    if raw.trim().is_empty() {
+        return Ok(RelPath::default());
+    }
+    if Path::new(raw).is_absolute() {
+        bail!("destination directory must be relative: {raw}");
+    }
+    let rel = RelPath::try_from(raw).map_err(|err| anyhow!("{err}"))?;
+    if rel.parts().any(|part| part.eq_ignore_ascii_case(".git")) {
+        bail!("Git metadata (.git) cannot be modified");
+    }
+    Ok(rel)
+}
+
+fn validate_file_browser_action(action: &FileBrowserAction) -> Result<FileAction> {
+    match action {
+        FileBrowserAction::CreateFile { rel_path } => Ok(FileAction::CreateFile {
+            path: parse_required_rel_path(rel_path)?,
+        }),
+        FileBrowserAction::CreateFolder { rel_path } => Ok(FileAction::CreateFolder {
+            path: parse_required_rel_path(rel_path)?,
+        }),
+        FileBrowserAction::Rename { from_rel, to_rel } => {
+            let path = parse_required_rel_path(from_rel)?;
+            let to = parse_required_rel_path(to_rel)?;
+            if to == path {
+                bail!("destination {to} already exists");
+            }
+            if PathBuf::from(&to).starts_with(PathBuf::from(&path)) {
+                bail!("cannot move {path} into itself");
+            }
+            Ok(FileAction::Rename { path, to })
+        }
+        FileBrowserAction::Copy {
+            rel_paths,
+            dest_dir_rel,
+        } => {
+            if rel_paths.is_empty() {
+                bail!("no source paths provided for copy");
+            }
+            let paths = rel_paths
+                .iter()
+                .map(|p| parse_required_rel_path(p))
+                .collect::<Result<Vec<_>>>()?;
+            let folder = parse_dest_dir_rel_path(dest_dir_rel)?;
+            Ok(FileAction::Copy { paths, folder })
+        }
+        FileBrowserAction::Move {
+            rel_paths,
+            dest_dir_rel,
+        } => {
+            if rel_paths.is_empty() {
+                bail!("no source paths provided for move");
+            }
+            let paths = rel_paths
+                .iter()
+                .map(|p| parse_required_rel_path(p))
+                .collect::<Result<Vec<_>>>()?;
+            let folder = parse_dest_dir_rel_path(dest_dir_rel)?;
+            Ok(FileAction::Move { paths, folder })
+        }
+        FileBrowserAction::Delete { rel_paths } => {
+            if rel_paths.is_empty() {
+                bail!("no paths provided for delete");
+            }
+            let paths = rel_paths
+                .iter()
+                .map(|p| parse_required_rel_path(p))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(FileAction::Delete { paths })
+        }
+    }
+}
+
+fn split_rel_parent_and_name(rel: &RelPath) -> Result<(Vec<&str>, &str)> {
+    let parts: Vec<&str> = rel.parts().collect();
+    let Some((&name, parent_parts)) = parts.split_last() else {
+        bail!("target path cannot be empty");
+    };
+    Ok((parent_parts.to_vec(), name))
+}
+
+fn resolve_dir_parts_in_root(
+    canon_root: &Path,
+    parts: &[&str],
+    create_missing: bool,
+) -> Result<PathBuf> {
+    let mut cur = canon_root.to_path_buf();
+    for &part in parts {
+        let next = cur.join(part);
+        match std::fs::symlink_metadata(&next) {
+            Ok(_) => {
+                let real = std::fs::canonicalize(&next)
+                    .with_context(|| format!("cannot resolve directory {}", next.display()))?;
+                if !real.starts_with(canon_root) {
+                    bail!("path escapes working folder");
+                }
+                if !real.is_dir() {
+                    bail!("{part} is not a directory");
+                }
+                cur = real;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && create_missing => {
+                std::fs::create_dir(&next)
+                    .with_context(|| format!("failed to create directory {}", next.display()))?;
+                let real = std::fs::canonicalize(&next)
+                    .with_context(|| format!("cannot resolve directory {}", next.display()))?;
+                if !real.starts_with(canon_root) {
+                    bail!("path escapes working folder");
+                }
+                cur = real;
+            }
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("directory {} does not exist", next.display()));
+            }
+        }
+    }
+    Ok(cur)
+}
+
+fn ensure_parts_not_inside_dir(
+    canon_root: &Path,
+    parts: &[&str],
+    forbidden_dir: &Path,
+) -> Result<()> {
+    let mut probe = canon_root.to_path_buf();
+    for &part in parts {
+        let next = probe.join(part);
+        if let Ok(real) = std::fs::canonicalize(&next) {
+            if real == forbidden_dir || real.starts_with(forbidden_dir) {
+                bail!("cannot place a directory inside itself or a descendant");
+            }
+            probe = real;
+        } else {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn collapse_descendant_rel_paths(paths: &[RelPath]) -> Vec<RelPath> {
+    let all_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    let lookup: HashSet<PathBuf> = all_bufs.iter().cloned().collect();
+    let mut seen = HashSet::new();
+    paths
+        .iter()
+        .zip(all_bufs)
+        .filter(|(_, buf)| !buf.ancestors().skip(1).any(|anc| lookup.contains(anc)))
+        .filter(|(_, buf)| seen.insert(buf.clone()))
+        .map(|(rel, _)| rel.clone())
+        .collect()
+}
+
+fn copy_tree_recursive(canon_root: &Path, src: &Path, dst: &Path, depth: usize) -> Result<()> {
+    if depth > 128 {
+        bail!("directory nesting exceeds 128 levels");
+    }
+    let meta = std::fs::symlink_metadata(src)
+        .with_context(|| format!("cannot inspect {}", src.display()))?;
+    if meta.file_type().is_symlink() {
+        let real = std::fs::canonicalize(src)
+            .with_context(|| format!("broken symlink {}", src.display()))?;
+        if !real.starts_with(canon_root) {
+            bail!("symlink {} escapes working folder", src.display());
+        }
+        if real.is_dir() {
+            bail!("symlinked directories cannot be copied recursively");
+        }
+        std::fs::copy(&real, dst).with_context(|| format!("failed to copy {}", src.display()))?;
+        return Ok(());
+    }
+    if meta.is_dir() {
+        std::fs::create_dir(dst)
+            .with_context(|| format!("failed to create directory {}", dst.display()))?;
+        for entry in std::fs::read_dir(src)
+            .with_context(|| format!("failed to read directory {}", src.display()))?
+        {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.to_string_lossy().eq_ignore_ascii_case(".git") {
+                continue;
+            }
+            copy_tree_recursive(canon_root, &entry.path(), &dst.join(&name), depth + 1)?;
+        }
+    } else if meta.is_file() {
+        std::fs::copy(src, dst).with_context(|| format!("failed to copy {}", src.display()))?;
+    } else {
+        bail!("unsupported special file {}", src.display());
+    }
+    Ok(())
+}
+
+fn apply_local_file_action_sync(root: &Path, action: &FileAction) -> Result<()> {
+    let canon_root = std::fs::canonicalize(root)
+        .with_context(|| format!("working folder {} is not accessible", root.display()))?;
+    if !canon_root.is_dir() {
+        bail!("working folder {} is not a directory", root.display());
+    }
+
+    match action {
+        FileAction::CreateFile { path } => {
+            let (parent_parts, file_name) = split_rel_parent_and_name(path)?;
+            let parent_dir = resolve_dir_parts_in_root(&canon_root, &parent_parts, true)?;
+            let target = parent_dir.join(file_name);
+            if std::fs::symlink_metadata(&target).is_ok() {
+                bail!("destination {path} already exists");
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .with_context(|| format!("failed to create file {path}"))?;
+        }
+        FileAction::CreateFolder { path } => {
+            let (parent_parts, folder_name) = split_rel_parent_and_name(path)?;
+            let parent_dir = resolve_dir_parts_in_root(&canon_root, &parent_parts, true)?;
+            let target = parent_dir.join(folder_name);
+            if std::fs::symlink_metadata(&target).is_ok() {
+                bail!("destination {path} already exists");
+            }
+            std::fs::create_dir(&target)
+                .with_context(|| format!("failed to create folder {path}"))?;
+            let real = std::fs::canonicalize(&target)?;
+            if !real.starts_with(&canon_root) {
+                bail!("path {path} escapes working folder");
+            }
+        }
+        FileAction::Rename { path, to } => {
+            let (src_parent_parts, src_name) = split_rel_parent_and_name(path)?;
+            let src_parent = resolve_dir_parts_in_root(&canon_root, &src_parent_parts, false)?;
+            let src_path = src_parent.join(src_name);
+            let src_meta = std::fs::symlink_metadata(&src_path)
+                .with_context(|| format!("source {path} does not exist"))?;
+            let canon_src = std::fs::canonicalize(&src_path)
+                .with_context(|| format!("cannot resolve source {path}"))?;
+            if !canon_src.starts_with(&canon_root) || canon_src == canon_root {
+                bail!("source {path} escapes working folder");
+            }
+
+            let (dst_parent_parts, dst_name) = split_rel_parent_and_name(to)?;
+            if src_meta.is_dir() {
+                ensure_parts_not_inside_dir(&canon_root, &dst_parent_parts, &canon_src)?;
+            }
+            let dst_parent = resolve_dir_parts_in_root(&canon_root, &dst_parent_parts, true)?;
+            if src_meta.is_dir() && (dst_parent == canon_src || dst_parent.starts_with(&canon_src))
+            {
+                bail!("cannot move folder {path} into itself");
+            }
+            let dst_path = dst_parent.join(dst_name);
+            if std::fs::symlink_metadata(&dst_path).is_ok() {
+                bail!("destination {to} already exists");
+            }
+            std::fs::rename(&src_path, &dst_path)
+                .with_context(|| format!("failed to rename {path} to {to}"))?;
+        }
+        FileAction::Copy { paths, folder } | FileAction::Move { paths, folder } => {
+            let is_copy = matches!(action, FileAction::Copy { .. });
+            let collapsed = collapse_descendant_rel_paths(paths);
+            let dest_parts: Vec<&str> = folder.parts().collect();
+            let dest_rel_buf = PathBuf::from(folder);
+
+            struct ValidatedTransfer {
+                rel: RelPath,
+                src_path: PathBuf,
+                canon_src: PathBuf,
+                is_dir: bool,
+                basename: String,
+            }
+
+            let mut items = Vec::with_capacity(collapsed.len());
+            let mut seen_basenames = HashSet::new();
+            for rel in &collapsed {
+                let (src_parent_parts, src_name) = split_rel_parent_and_name(rel)?;
+                let src_rel_buf = PathBuf::from(rel);
+                let target_rel_buf = dest_rel_buf.join(src_name);
+                if target_rel_buf == src_rel_buf {
+                    bail!("destination {} already exists", target_rel_buf.display());
+                }
+                if target_rel_buf.starts_with(&src_rel_buf) {
+                    bail!("cannot place directory {rel} inside itself or a descendant");
+                }
+                if !seen_basenames.insert(src_name.to_owned()) {
+                    bail!("duplicate destination item name {src_name}");
+                }
+
+                let src_parent = resolve_dir_parts_in_root(&canon_root, &src_parent_parts, false)?;
+                let src_path = src_parent.join(src_name);
+                let src_meta = std::fs::symlink_metadata(&src_path)
+                    .with_context(|| format!("source {rel} does not exist"))?;
+                let canon_src = std::fs::canonicalize(&src_path)
+                    .with_context(|| format!("cannot resolve source {rel}"))?;
+                if !canon_src.starts_with(&canon_root) || canon_src == canon_root {
+                    bail!("source {rel} escapes working folder");
+                }
+                let is_dir = src_meta.is_dir();
+                if is_dir {
+                    ensure_parts_not_inside_dir(&canon_root, &dest_parts, &canon_src)?;
+                }
+
+                items.push(ValidatedTransfer {
+                    rel: rel.clone(),
+                    src_path,
+                    canon_src,
+                    is_dir,
+                    basename: src_name.to_owned(),
+                });
+            }
+
+            let dest_dir = resolve_dir_parts_in_root(&canon_root, &dest_parts, true)?;
+            for item in &items {
+                if item.is_dir
+                    && (dest_dir == item.canon_src || dest_dir.starts_with(&item.canon_src))
+                {
+                    bail!(
+                        "cannot place directory {} inside itself or a descendant",
+                        item.rel
+                    );
+                }
+                let dst_item = dest_dir.join(&item.basename);
+                if std::fs::symlink_metadata(&dst_item).is_ok() {
+                    bail!("destination {} already exists", item.basename);
+                }
+            }
+
+            for item in &items {
+                let dst_item = dest_dir.join(&item.basename);
+                if is_copy {
+                    copy_tree_recursive(&canon_root, &item.src_path, &dst_item, 0)?;
+                } else {
+                    std::fs::rename(&item.src_path, &dst_item)
+                        .with_context(|| format!("failed to move {}", item.rel))?;
+                }
+            }
+        }
+        FileAction::Delete { paths } => {
+            // Verify every requested path exists and stays inside `canon_root` before deleting.
+            for rel in paths {
+                let (parent_parts, name) = split_rel_parent_and_name(rel)?;
+                let parent_dir = resolve_dir_parts_in_root(&canon_root, &parent_parts, false)?;
+                let target = parent_dir.join(name);
+                let meta = std::fs::symlink_metadata(&target)
+                    .with_context(|| format!("{rel} does not exist"))?;
+                if target == canon_root {
+                    bail!("refusing to delete working folder root");
+                }
+                if !meta.file_type().is_symlink() {
+                    let canon_target = std::fs::canonicalize(&target)?;
+                    if canon_target == canon_root || !canon_target.starts_with(&canon_root) {
+                        bail!("path {rel} escapes working folder");
+                    }
+                }
+            }
+
+            let collapsed = collapse_descendant_rel_paths(paths);
+            for rel in &collapsed {
+                let (parent_parts, name) = split_rel_parent_and_name(rel)?;
+                let parent_dir = resolve_dir_parts_in_root(&canon_root, &parent_parts, false)?;
+                let target = parent_dir.join(name);
+                let meta = std::fs::symlink_metadata(&target)
+                    .with_context(|| format!("{rel} does not exist"))?;
+                if meta.file_type().is_dir() {
+                    std::fs::remove_dir_all(&target)
+                        .with_context(|| format!("failed to delete folder {rel}"))?;
+                } else {
+                    std::fs::remove_file(&target)
+                        .with_context(|| format!("failed to delete file {rel}"))?;
+                }
+            }
+        }
+        FileAction::Write { path, text } => {
+            let (parent_parts, file_name) = split_rel_parent_and_name(path)?;
+            let parent_dir = resolve_dir_parts_in_root(&canon_root, &parent_parts, true)?;
+            let target = parent_dir.join(file_name);
+            std::fs::write(&target, text.as_bytes())
+                .with_context(|| format!("failed to write {path}"))?;
+        }
+    }
+
+    Ok(())
+}
+
+fn machine_is_local(inner: &Inner, machine_id: &str) -> bool {
+    let trimmed = machine_id.trim();
+    if trimmed.is_empty() || trimmed == "local" {
+        return true;
+    }
+    if let Some(core) = inner.live_core()
+        && parse_target_machine(trimmed, core.me).is_ok_and(|id| id == core.me)
+    {
+        return true;
+    }
+    inner
+        .read_snapshot()
+        .machines
+        .iter()
+        .any(|m| m.id == trimmed && m.is_local)
+}
+
+fn machines_refer_to_same_host(inner: &Inner, a: &str, b: &str) -> bool {
+    if a.trim() == b.trim() {
+        return true;
+    }
+    machine_is_local(inner, a) && machine_is_local(inner, b)
+}
+
+async fn apply_file_action_async(
+    inner: Arc<Inner>,
+    machine_id: String,
+    root: PathBuf,
+    wire_action: FileAction,
+) {
+    let use_local = inner.offline_preview
+        || match inner.live_core() {
+            None => machine_is_local(&inner, &machine_id),
+            Some(_) => machine_is_local(&inner, &machine_id) && root.exists(),
+        };
+
+    let outcome: Result<()> = if use_local {
+        let local_root = root.clone();
+        let local_action = wire_action;
+        tokio::task::spawn_blocking(move || {
+            apply_local_file_action_sync(&local_root, &local_action)
+        })
+        .await
+        .context("local file mutation task panicked")
+        .and_then(|res| res)
+    } else {
+        async {
+            let core = inner
+                .live_core()
+                .ok_or_else(|| anyhow!("Mesh is not open yet."))?;
+            let machine = parse_target_machine(&machine_id, core.me)?;
+            let client = core.machines.client(machine).await?;
+            let root_str = root.to_string_lossy().into_owned();
+            match sessions::edit_files(&client, root_str, wire_action).await? {
+                NodeWork::Done(()) => Ok(()),
+                NodeWork::Refused(reason) => bail!("{reason}"),
+            }
+        }
+        .await
+    };
+
+    if let Err(err) = outcome {
+        inner
+            .sink
+            .emit(AppEvent::Error(format!("File action failed: {err:#}")));
+        return;
+    }
+
+    let seq = inner.files_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    refresh_files_async(&inner, machine_id.clone(), root.clone(), seq, true).await;
+
+    let diff_target = {
+        let snap = inner.read_snapshot();
+        snap.open_session.as_ref().and_then(|open| {
+            if !machines_refer_to_same_host(&inner, &open.row.machine_id, &machine_id) {
+                return None;
+            }
+            let root_norm = worktree::normalize_path_str(&root.to_string_lossy());
+            let matches_path = |p: &Path| {
+                let p_norm = worktree::normalize_path_str(&p.to_string_lossy());
+                !p_norm.is_empty()
+                    && (worktree::path_is_within_norm(&root_norm, &p_norm)
+                        || worktree::path_is_within_norm(&p_norm, &root_norm))
+            };
+            let related = open.active_worktree.as_deref().is_some_and(matches_path)
+                || open.row.cwd.as_deref().is_some_and(matches_path)
+                || open.worktrees.iter().any(|wt| matches_path(&wt.path))
+                || snap.open_files_root.as_deref().is_some_and(matches_path);
+            if !related {
+                return None;
+            }
+            let diff_cwd = open
+                .row
+                .cwd
+                .clone()
+                .or_else(|| open.active_worktree.clone())
+                .unwrap_or_else(|| root.clone());
+            Some((
+                diff_cwd,
+                open.row.machine_id.clone(),
+                open.row.id.clone(),
+                snap.diff_scope,
+            ))
+        })
+    };
+
+    if let Some((diff_cwd, open_machine_id, open_session_id, scope)) = diff_target {
+        inner.refresh_diff_for(diff_cwd, open_machine_id, open_session_id, scope);
+    }
+}
+
+enum FetchedSessionImage {
+    Thumb(Arc<[u8]>),
+    Full(Arc<[u8]>),
+    Missing,
+}
+
+async fn fetch_session_image_live(
+    inner: Arc<Inner>,
+    machine_id: String,
+    session_id: String,
+    key: String,
+    full_resolution: bool,
+) {
+    let outcome: Result<FetchedSessionImage> = async {
+        let core = inner
+            .live_core()
+            .ok_or_else(|| anyhow!("Mesh is not open yet."))?;
+        let machine = parse_target_machine(&machine_id, core.me)?;
+        let client = core.machines.client(machine).await?;
+        let sid: SessionId = Into::<SessionId>::into(session_id.as_str());
+
+        if !full_resolution {
+            match sessions::thumb(&client, &sid, &key).await {
+                Ok(Some(pic)) => return Ok(FetchedSessionImage::Thumb(Arc::from(pic.data))),
+                Ok(None) => return Ok(FetchedSessionImage::Missing),
+                Err(err) => {
+                    tracing::debug!(
+                        "sessions::thumb failed for {session_id}/{key}, falling back to full image: {err:#}"
+                    );
+                }
+            }
+        }
+
+        match sessions::image(&client, &sid, &key).await? {
+            Some(pic) => Ok(FetchedSessionImage::Full(Arc::from(pic.data))),
+            None => Ok(FetchedSessionImage::Missing),
+        }
+    }
+    .await;
+
+    {
+        let mut cache = inner.lock_session_images();
+        match outcome {
+            Ok(FetchedSessionImage::Thumb(bytes)) => {
+                cache.insert_thumb_bytes(&session_id, &key, bytes);
+            }
+            Ok(FetchedSessionImage::Full(bytes)) => {
+                cache.insert_full_bytes(&session_id, &key, bytes);
+            }
+            Ok(FetchedSessionImage::Missing) => {
+                cache.insert_missing(&session_id, &key, full_resolution);
+            }
+            Err(err) => {
+                tracing::debug!(
+                    "failed loading session image {session_id}/{key} (full={full_resolution}): {err:#}"
+                );
+                cache.insert_missing(&session_id, &key, full_resolution);
+            }
+        }
+    }
+
+    inner
+        .sink
+        .emit(AppEvent::SessionImageLoaded { session_id, key });
+}
+
+async fn load_session_image_full_live(
+    inner: Arc<Inner>,
+    machine_id: String,
+    session_id: String,
+    key: String,
+) -> Result<Vec<u8>> {
+    let core = inner
+        .live_core()
+        .ok_or_else(|| anyhow!("Mesh is not open yet."))?;
+    let machine = parse_target_machine(&machine_id, core.me)?;
+    let client = core.machines.client(machine).await?;
+    let sid: SessionId = Into::<SessionId>::into(session_id.as_str());
+
+    match sessions::image(&client, &sid, &key).await? {
+        Some(pic) => {
+            let bytes: Arc<[u8]> = Arc::from(pic.data.as_slice());
+            {
+                let mut cache = inner.lock_session_images();
+                cache.insert_full_bytes(&session_id, &key, bytes);
+            }
+            inner
+                .sink
+                .emit(AppEvent::SessionImageLoaded { session_id, key });
+            Ok(pic.data)
+        }
+        None => {
+            {
+                let mut cache = inner.lock_session_images();
+                cache.insert_missing(&session_id, &key, true);
+            }
+            inner.sink.emit(AppEvent::SessionImageLoaded {
+                session_id,
+                key: key.clone(),
+            });
+            bail!("session image not found: {key}")
+        }
+    }
 }
 
 async fn write_work_file_chunks(

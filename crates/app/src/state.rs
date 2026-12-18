@@ -3,7 +3,7 @@
 pub use crate::approvals::{PendingQuestion, QuestionOption};
 use crate::status::RowStatus;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 /// Number of deterministic accent/swatch slots used across machines and projects.
 pub const PALETTE_COLOR_SLOTS: u8 = 8;
@@ -362,6 +362,41 @@ pub struct RemoteFileEntry {
 
 /// Alias for [`RemoteFileEntry`] representing one entry in a worktree directory tree.
 pub type RemoteTreeEntry = RemoteFileEntry;
+
+/// File browser mutation requested on a local or remote worktree root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileBrowserAction {
+    CreateFile {
+        rel_path: String,
+    },
+    CreateFolder {
+        rel_path: String,
+    },
+    Rename {
+        from_rel: String,
+        to_rel: String,
+    },
+    Copy {
+        rel_paths: Vec<String>,
+        dest_dir_rel: String,
+    },
+    Move {
+        rel_paths: Vec<String>,
+        dest_dir_rel: String,
+    },
+    Delete {
+        rel_paths: Vec<String>,
+    },
+}
+
+/// Cache and fetch state for a session transcript image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionImageState {
+    NotRequested,
+    Loading,
+    Loaded(Arc<[u8]>),
+    Missing,
+}
 
 /// Summary of one git worktree belonging to a session's repository.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

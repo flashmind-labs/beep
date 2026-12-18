@@ -18,8 +18,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
-    Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription,
+    FocusHandle, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render,
+    ScrollStrategy, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription,
     Task, Window, div, point, px, rgb, size,
 };
 
@@ -43,14 +44,53 @@ pub const IGNORED_DIR_NAMES: &[&str] =
     &[".git", "target", "node_modules", ".worktrees", ".firecrawl"];
 
 /// Events emitted by [`FileTreePane`] to the parent workspace.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FileTreeEvent {
-    /// User clicked a file row to open in the appropriate native GPUI viewer or code pane.
+    /// User clicked or activated a file row to open in the appropriate native GPUI viewer or code pane.
     OpenFile(PathBuf),
     /// User clicked the refresh button to reload the active worktree tree.
     Refresh,
     /// User closed the pane.
     Close,
+    /// User requested a dedicated preview for a relative file path.
+    PreviewFile(String),
+    /// User requested mentioning one or more relative paths in the chat composer.
+    MentionPaths(Vec<String>),
+    /// User requested copying absolute or relative path strings to the system clipboard.
+    CopyPath { paths: Vec<String>, relative: bool },
+    /// User requested creating a new file inside `dir_rel` (`""` for the root folder).
+    RequestNewFile { dir_rel: String },
+    /// User requested creating a new folder inside `dir_rel` (`""` for the root folder).
+    RequestNewFolder { dir_rel: String },
+    /// User requested renaming a single relative path.
+    RequestRename { path: String },
+    /// User requested deleting one or more relative paths permanently.
+    RequestDelete { paths: Vec<String> },
+    /// User pasted copied or cut relative `paths` into `dest_dir_rel` (`""` for the root folder).
+    PasteFiles {
+        paths: Vec<String>,
+        dest_dir_rel: String,
+        cut: bool,
+    },
+    /// User requested revealing a local path in the OS file manager.
+    RevealLocal(String),
+    /// User requested opening a local path in its default external OS application.
+    OpenExternalLocal(String),
+    /// User right-clicked a row (`target_path = Some(rel_path)`) or empty tree space (`None`).
+    ContextMenuRequested {
+        target_path: Option<String>,
+        target_is_dir: bool,
+        selected_paths: Vec<String>,
+        position: Point<Pixels>,
+    },
+}
+
+/// Active cut/copy file clipboard scoped to a specific project root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileClipboard {
+    pub root: Option<PathBuf>,
+    pub paths: Vec<String>,
+    pub cut: bool,
 }
 
 /// Kind of filesystem entry represented by a [`FileNode`].
@@ -664,6 +704,107 @@ fn node_matches_query(node: &FileNode, needle_lower: &str) -> bool {
             .is_some_and(|b| b.to_ascii_lowercase().contains(needle_lower))
 }
 
+fn normalize_rel_str(raw: &str) -> String {
+    if raw.contains('\\') {
+        raw.replace('\\', "/").trim_matches('/').to_owned()
+    } else {
+        raw.trim_matches('/').to_owned()
+    }
+}
+
+/// Deduplicates `paths` while preserving first-seen order and dropping any entry whose
+/// ancestor directory is also present in `paths`.
+pub fn selection_roots(paths: &[String]) -> Vec<String> {
+    let mut all = HashSet::with_capacity(paths.len());
+    let mut unique = Vec::with_capacity(paths.len());
+
+    for raw in paths {
+        let cleaned = normalize_rel_str(raw);
+        if !cleaned.is_empty() && all.insert(cleaned.clone()) {
+            unique.push(cleaned);
+        }
+    }
+
+    unique
+        .into_iter()
+        .filter(|path| {
+            for (idx, ch) in path.char_indices() {
+                if ch == '/' && all.contains(&path[..idx]) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect()
+}
+
+/// Returns the parent relative directory of `path`, or `""` for top-level entries and `""`.
+pub fn parent_rel_path(path: &str) -> String {
+    let cleaned = normalize_rel_str(path);
+    match cleaned.rfind('/') {
+        Some(idx) => cleaned[..idx].to_owned(),
+        None => String::new(),
+    }
+}
+
+/// Joins `name` inside relative folder `dir` (`""` for the workspace root).
+pub fn join_rel_path(dir: &str, name: &str) -> String {
+    let d = normalize_rel_str(dir);
+    let n = normalize_rel_str(name);
+    if d.is_empty() {
+        n
+    } else if n.is_empty() {
+        d
+    } else {
+        format!("{d}/{n}")
+    }
+}
+
+/// Validates a single file or folder name (not a slash-separated path), returning an error
+/// message when empty, `.` or `..`, `.git`, or containing slashes, colons, or control chars.
+pub fn file_name_error(name: &str) -> Option<&'static str> {
+    let trimmed = name.trim();
+    let invalid = trimmed.is_empty()
+        || name == "."
+        || name == ".."
+        || trimmed == "."
+        || trimmed == ".."
+        || name
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | ':') || (c as u32) <= 0x1f)
+        || trimmed.eq_ignore_ascii_case(".git");
+
+    invalid.then_some("Use a file name without slashes, colons, or Git metadata.")
+}
+
+/// True when `path` has a previewable extension (images, HTML, SVG, PDF, 3D models, or Markdown).
+pub fn is_previewable_path(path: &str) -> bool {
+    let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "avif"
+            | "ico"
+            | "bmp"
+            | "html"
+            | "htm"
+            | "svg"
+            | "pdf"
+            | "glb"
+            | "gltf"
+            | "obj"
+            | "stl"
+            | "md"
+            | "markdown"
+    )
+}
+
 /// Native GPUI project file explorer pane inside the tabbed Right Dock.
 pub struct FileTreePane {
     open: bool,
@@ -681,11 +822,14 @@ pub struct FileTreePane {
     selected_path: Option<PathBuf>,
     selected_paths: HashSet<PathBuf>,
     anchor_path: Option<PathBuf>,
+    clipboard: Option<FileClipboard>,
+    status_note: Option<String>,
     visible_cache: Vec<FileNode>,
     item_sizes: Rc<Vec<Size<Pixels>>>,
     cache_dirty: bool,
     search_query: String,
     scroll_handle: VirtualListScrollHandle,
+    tree_focus: Option<FocusHandle>,
     search_input: Option<Entity<InputState>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -699,15 +843,16 @@ impl Default for FileTreePane {
 }
 
 impl FileTreePane {
-    /// Creates a closed `FileTreePane` with its search input ready.
+    /// Creates a closed `FileTreePane` with its search input and tree focus handle ready.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut pane = Self::new_idle();
+        pane.tree_focus = Some(cx.focus_handle());
         pane.ensure_search_input(window, cx);
         pane
     }
 
     /// Creates a closed `FileTreePane` without requiring a `Window` upfront.
-    /// The search input is initialized lazily on first render.
+    /// The search input and tree focus handle are initialized lazily on first render.
     pub fn new_idle() -> Self {
         Self {
             open: false,
@@ -725,11 +870,14 @@ impl FileTreePane {
             selected_path: None,
             selected_paths: HashSet::new(),
             anchor_path: None,
+            clipboard: None,
+            status_note: None,
             visible_cache: Vec::new(),
             item_sizes: Rc::new(Vec::new()),
             cache_dirty: true,
             search_query: String::new(),
             scroll_handle: VirtualListScrollHandle::new(),
+            tree_focus: None,
             search_input: None,
             _subscriptions: Vec::new(),
         }
@@ -784,6 +932,7 @@ impl FileTreePane {
             self.selected_path = None;
             self.selected_paths.clear();
             self.anchor_path = None;
+            self.status_note = None;
             self.nodes.clear();
             self.truncated = false;
             self.scroll_handle
@@ -846,6 +995,7 @@ impl FileTreePane {
             self.selected_path = None;
             self.selected_paths.clear();
             self.anchor_path = None;
+            self.status_note = None;
             self.scroll_handle
                 .base_handle()
                 .set_offset(point(px(0.0), px(0.0)));
@@ -937,6 +1087,8 @@ impl FileTreePane {
         self.scan_task = None;
         self.open = false;
         self.remote_entries = None;
+        self.clear_selection_inner();
+        self.status_note = None;
         self.nodes.clear();
         self.visible_cache.clear();
         self.item_sizes = Rc::new(Vec::new());
@@ -966,6 +1118,36 @@ impl FileTreePane {
         self.root.as_deref()
     }
 
+    /// Currently opened project root directory, if any (alias for [`Self::root`]).
+    pub fn root_path(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    /// Deduplicates `paths` while dropping entries whose ancestor directory is also selected.
+    pub fn selection_roots(paths: &[String]) -> Vec<String> {
+        selection_roots(paths)
+    }
+
+    /// Returns the parent relative directory of `path`, or `""` for top-level entries.
+    pub fn parent_rel_path(path: &str) -> String {
+        parent_rel_path(path)
+    }
+
+    /// Joins `name` inside relative folder `dir` (`""` for the workspace root).
+    pub fn join_rel_path(dir: &str, name: &str) -> String {
+        join_rel_path(dir, name)
+    }
+
+    /// Validates a single file or folder name, returning an error message when invalid.
+    pub fn file_name_error(name: &str) -> Option<&'static str> {
+        file_name_error(name)
+    }
+
+    /// True when `path` has a previewable extension (images, HTML, SVG, PDF, 3D models, or Markdown).
+    pub fn is_previewable_path(path: &str) -> bool {
+        is_previewable_path(path)
+    }
+
     /// Bounded pre-order slice of scanned directories and files.
     pub fn nodes(&self) -> &[FileNode] {
         &self.nodes
@@ -979,6 +1161,237 @@ impl FileTreePane {
     /// Currently primary selected file path, if any.
     pub fn selected_path(&self) -> Option<&Path> {
         self.selected_path.as_deref()
+    }
+
+    /// True when at least one visible tree entry is currently selected.
+    pub fn has_selection(&self) -> bool {
+        self.visible_selected_count() > 0
+    }
+
+    /// Clears the active row selection and notifies GPUI.
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.selected_paths.is_empty()
+            || self.selected_path.is_some()
+            || self.anchor_path.is_some()
+        {
+            self.clear_selection_inner();
+            cx.notify();
+        }
+    }
+
+    fn clear_selection_inner(&mut self) {
+        self.selected_paths.clear();
+        self.selected_path = None;
+        self.anchor_path = None;
+    }
+
+    /// Returns deduplicated relative selection roots in visible tree order.
+    pub fn selected_paths_roots(&self) -> Vec<String> {
+        if self.selected_paths.is_empty() {
+            return Vec::new();
+        }
+        if self.nodes.is_empty() {
+            let mut raw: Vec<String> = self
+                .selected_paths
+                .iter()
+                .map(|p| self.normalize_rel_path(&p.to_string_lossy()))
+                .filter(|s| !s.is_empty())
+                .collect();
+            raw.sort();
+            return selection_roots(&raw);
+        }
+        let visible_selected: Vec<String> = self
+            .visible_cache
+            .iter()
+            .filter(|node| self.selected_paths.contains(&node.path))
+            .map(|node| node.rel_path.clone())
+            .collect();
+        selection_roots(&visible_selected)
+    }
+
+    fn visible_selected_count(&self) -> usize {
+        if self.selected_paths.is_empty() {
+            return 0;
+        }
+        if self.nodes.is_empty() {
+            return self.selected_paths.len();
+        }
+        self.visible_cache
+            .iter()
+            .filter(|node| self.selected_paths.contains(&node.path))
+            .count()
+    }
+
+    /// Returns active `(paths, cut)` clipboard contents when scoped to the current root.
+    pub fn clipboard_info(&self) -> Option<(Vec<String>, bool)> {
+        let clip = self.clipboard.as_ref()?;
+        if clip.root != self.root || clip.paths.is_empty() {
+            return None;
+        }
+        Some((clip.paths.clone(), clip.cut))
+    }
+
+    /// Stores `paths` in the file clipboard for the current root and updates `status_note`.
+    pub fn set_clipboard(&mut self, paths: Vec<String>, cut: bool, cx: &mut Context<Self>) {
+        self.set_clipboard_inner(paths, cut);
+        cx.notify();
+    }
+
+    fn set_clipboard_inner(&mut self, paths: Vec<String>, cut: bool) {
+        let roots = selection_roots(&paths);
+        if roots.is_empty() {
+            self.clipboard = None;
+            return;
+        }
+        let count = roots.len();
+        let noun = if count == 1 { "item" } else { "items" };
+        let verb = if cut { "Cut" } else { "Copied" };
+        self.clipboard = Some(FileClipboard {
+            root: self.root.clone(),
+            paths: roots,
+            cut,
+        });
+        self.status_note = Some(format!("{verb} {count} {noun}"));
+    }
+
+    /// Clears the file clipboard and notifies GPUI.
+    pub fn clear_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.clipboard.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Current status note shown in the quiet footer strip, if any.
+    pub fn status_note(&self) -> Option<&str> {
+        self.status_note.as_deref()
+    }
+
+    /// Sets or clears the quiet footer status note and schedules a redraw.
+    pub fn set_status_note(&mut self, note: Option<String>, cx: &mut Context<Self>) {
+        let cleaned = note.and_then(|s| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+        if self.status_note != cleaned {
+            self.status_note = cleaned;
+            cx.notify();
+        }
+    }
+
+    /// True when the clipboard matches the current project root, is non-empty, and does not
+    /// attempt to copy or move any folder into itself or one of its own descendants.
+    pub fn can_paste_files(&self, dest_dir_rel: &str) -> bool {
+        let Some(ref clip) = self.clipboard else {
+            return false;
+        };
+        if clip.root != self.root || clip.paths.is_empty() {
+            return false;
+        }
+        let dest = self.normalize_rel_path(dest_dir_rel);
+        !clip.paths.iter().any(|raw_path| {
+            let p = normalize_rel_str(raw_path);
+            !p.is_empty() && (p == dest || dest.starts_with(&format!("{p}/")))
+        })
+    }
+
+    /// Resolves the destination relative directory (`""` for root) for a context-menu target.
+    pub fn destination_dir_for(&self, target_path: Option<&str>, target_is_dir: bool) -> String {
+        let Some(raw) = target_path else {
+            return String::new();
+        };
+        let rel = self.normalize_rel_path(raw);
+        if rel.is_empty() {
+            String::new()
+        } else if target_is_dir {
+            rel
+        } else {
+            parent_rel_path(&rel)
+        }
+    }
+
+    /// Opens a file (emitting [`FileTreeEvent::OpenFile`]) or toggles a folder's expanded state.
+    pub fn trigger_open_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        let rel = self.normalize_rel_path(path);
+        let as_path = Path::new(path);
+        let matched = self
+            .nodes
+            .iter()
+            .find(|n| (!rel.is_empty() && n.rel_path == rel) || n.path == as_path)
+            .map(|n| (n.path.clone(), n.is_dir()));
+
+        if let Some((full_path, is_dir)) = matched {
+            if is_dir {
+                self.select_single_path(full_path.clone());
+                let filtering = !self.search_query.trim().is_empty();
+                if filtering {
+                    if self.collapsed_dirs.remove(&full_path) {
+                        self.expanded_dirs.insert(full_path);
+                        self.mark_visible_cache_dirty();
+                    }
+                    cx.notify();
+                } else {
+                    self.toggle_directory(&full_path, cx);
+                }
+            } else {
+                self.select_file(full_path, cx);
+            }
+            return;
+        }
+
+        let resolved = if as_path.is_absolute() {
+            as_path.to_path_buf()
+        } else if let Some(ref root) = self.root {
+            root.join(&rel)
+        } else {
+            PathBuf::from(&rel)
+        };
+
+        if resolved.is_dir() {
+            self.select_single_path(resolved.clone());
+            self.toggle_directory(&resolved, cx);
+        } else {
+            self.select_file(resolved, cx);
+        }
+    }
+
+    fn normalize_rel_path(&self, raw: &str) -> String {
+        if raw.is_empty() {
+            return String::new();
+        }
+        let as_path = Path::new(raw);
+        if as_path.is_absolute()
+            && let Some(ref root) = self.root
+            && let Ok(stripped) = as_path.strip_prefix(root)
+        {
+            return normalize_rel_str(&stripped.to_string_lossy());
+        }
+        normalize_rel_str(raw)
+    }
+
+    fn is_cut_in_clipboard(&self, rel_path: &str) -> bool {
+        let Some(ref clip) = self.clipboard else {
+            return false;
+        };
+        if !clip.cut || clip.root != self.root {
+            return false;
+        }
+        clip.paths
+            .iter()
+            .any(|p| p == rel_path || rel_path.starts_with(&format!("{p}/")))
+    }
+
+    fn active_paste_destination(&self) -> String {
+        let Some(ref picked) = self.selected_path else {
+            return String::new();
+        };
+        let Some(node) = self.visible_cache.iter().find(|n| &n.path == picked) else {
+            return String::new();
+        };
+        if node.is_dir() {
+            node.rel_path.clone()
+        } else {
+            parent_rel_path(&node.rel_path)
+        }
     }
 
     /// Overrides the maximum number of scanned entries (defaults to `500`).
@@ -1030,14 +1443,196 @@ impl FileTreePane {
         cx.notify();
     }
 
-    /// Marks `path` as selected and emits [`FileTreeEvent::OpenFile`].
-    pub fn select_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn select_single_path(&mut self, path: PathBuf) {
         self.selected_paths.clear();
         self.selected_paths.insert(path.clone());
         self.anchor_path = Some(path.clone());
-        self.selected_path = Some(path.clone());
+        self.selected_path = Some(path);
+    }
+
+    fn toggle_select_path(&mut self, target_path: PathBuf) {
+        if self.selected_paths.remove(&target_path) {
+            self.anchor_path = Some(target_path.clone());
+            if self.selected_path.as_ref() == Some(&target_path) {
+                self.selected_path = self
+                    .visible_cache
+                    .iter()
+                    .rev()
+                    .find(|n| self.selected_paths.contains(&n.path))
+                    .map(|n| n.path.clone());
+            }
+        } else {
+            self.selected_paths.insert(target_path.clone());
+            self.selected_path = Some(target_path.clone());
+            self.anchor_path = Some(target_path);
+        }
+    }
+
+    fn range_select_to(&mut self, target_path: PathBuf, additive: bool) {
+        if self.cache_dirty {
+            self.rebuild_visible_cache();
+        }
+        let anchor_candidate = self.anchor_path.clone();
+        let start = anchor_candidate
+            .as_ref()
+            .and_then(|anchor| self.visible_cache.iter().position(|n| &n.path == anchor));
+        let end = self
+            .visible_cache
+            .iter()
+            .position(|n| n.path == target_path);
+
+        if let (Some(a), Some(b)) = (start, end) {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            if !additive {
+                self.selected_paths.clear();
+            }
+            for node in &self.visible_cache[lo..=hi] {
+                self.selected_paths.insert(node.path.clone());
+            }
+            self.selected_path = Some(target_path);
+        } else {
+            if !additive {
+                self.selected_paths.clear();
+            }
+            self.selected_paths.insert(target_path.clone());
+            self.anchor_path = Some(target_path.clone());
+            self.selected_path = Some(target_path);
+        }
+    }
+
+    fn select_on_right_click(&mut self, target_path: &Path) {
+        if !self.selected_paths.contains(target_path) {
+            self.select_single_path(target_path.to_path_buf());
+        }
+    }
+
+    fn select_all_visible(&mut self) -> bool {
+        if self.cache_dirty {
+            self.rebuild_visible_cache();
+        }
+        if self.visible_cache.is_empty() {
+            return false;
+        }
+        self.selected_paths = self.visible_cache.iter().map(|n| n.path.clone()).collect();
+        let keep_picked = self
+            .selected_path
+            .as_ref()
+            .is_some_and(|p| self.selected_paths.contains(p));
+        if !keep_picked {
+            let first = self.visible_cache[0].path.clone();
+            self.selected_path = Some(first.clone());
+            self.anchor_path = Some(first);
+        }
+        true
+    }
+
+    fn move_selection_by(
+        &mut self,
+        step: isize,
+        boundary_end: Option<bool>,
+        extend_range: bool,
+    ) -> Option<usize> {
+        if self.cache_dirty {
+            self.rebuild_visible_cache();
+        }
+        if self.visible_cache.is_empty() {
+            return None;
+        }
+        let last = self.visible_cache.len() - 1;
+        let cur = self
+            .selected_path
+            .as_ref()
+            .and_then(|p| self.visible_cache.iter().position(|n| &n.path == p))
+            .or_else(|| {
+                self.anchor_path
+                    .as_ref()
+                    .and_then(|p| self.visible_cache.iter().position(|n| &n.path == p))
+            });
+
+        let next_idx = match boundary_end {
+            Some(false) => 0,
+            Some(true) => last,
+            None => match cur {
+                Some(idx) => (idx as isize + step).clamp(0, last as isize) as usize,
+                None => 0,
+            },
+        };
+
+        let target_path = self.visible_cache[next_idx].path.clone();
+        if extend_range {
+            if self.anchor_path.is_none()
+                && let Some(cur_idx) = cur
+            {
+                self.anchor_path = Some(self.visible_cache[cur_idx].path.clone());
+            }
+            self.range_select_to(target_path, false);
+        } else {
+            self.select_single_path(target_path);
+        }
+        Some(next_idx)
+    }
+
+    fn set_selected_folder_expanded(&mut self, expand: bool) -> bool {
+        let Some(ref picked) = self.selected_path else {
+            return false;
+        };
+        let Some(dir_path) = self
+            .visible_cache
+            .iter()
+            .find(|n| &n.path == picked && n.is_dir())
+            .map(|n| n.path.clone())
+        else {
+            return false;
+        };
+
+        let changed = if expand {
+            if self.collapsed_dirs.remove(&dir_path) {
+                self.expanded_dirs.insert(dir_path);
+                true
+            } else {
+                false
+            }
+        } else if !self.collapsed_dirs.contains(&dir_path) {
+            self.expanded_dirs.remove(&dir_path);
+            self.collapsed_dirs.insert(dir_path);
+            true
+        } else {
+            false
+        };
+
+        if changed {
+            self.mark_visible_cache_dirty();
+        }
+        changed
+    }
+
+    /// Marks `path` as selected and emits [`FileTreeEvent::OpenFile`].
+    pub fn select_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.select_single_path(path.clone());
         cx.emit(FileTreeEvent::OpenFile(path));
         cx.notify();
+    }
+
+    /// Ensures the tree list focus handle exists and moves window focus to it.
+    pub fn focus_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.ensure_tree_focus(cx);
+        handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Returns `true` when the tree list container (not the filter input) holds window focus.
+    pub fn is_tree_focused(&self, window: &Window, cx: &App) -> bool {
+        !self.is_filter_focused(window, cx)
+            && self
+                .tree_focus
+                .as_ref()
+                .is_some_and(|h| h.is_focused(window))
+    }
+
+    fn ensure_tree_focus(&mut self, cx: &mut Context<Self>) -> FocusHandle {
+        self.tree_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone()
     }
 
     /// Ensures the file filter input exists, focuses it, and schedules a redraw.
@@ -1096,44 +1691,19 @@ impl FileTreePane {
         let cmd_or_ctrl = mods.platform || mods.control;
 
         if mods.shift {
-            if self.cache_dirty {
-                self.rebuild_visible_cache();
-            }
-            let anchor = self
-                .anchor_path
-                .clone()
-                .unwrap_or_else(|| target_path.clone());
-            let start = self.visible_cache.iter().position(|n| n.path == anchor);
-            let end = self
-                .visible_cache
-                .iter()
-                .position(|n| n.path == target_path);
-            if let (Some(a), Some(b)) = (start, end) {
-                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                if !cmd_or_ctrl {
-                    self.selected_paths.clear();
-                }
-                for node in &self.visible_cache[lo..=hi] {
-                    self.selected_paths.insert(node.path.clone());
-                }
-                self.selected_path = Some(target_path);
-                cx.notify();
-                return;
-            }
+            self.range_select_to(target_path, cmd_or_ctrl);
+            cx.notify();
+            return;
         }
 
         if cmd_or_ctrl {
-            if !self.selected_paths.remove(&target_path) {
-                self.selected_paths.insert(target_path.clone());
-                self.selected_path = Some(target_path.clone());
-            }
-            self.anchor_path = Some(target_path);
+            self.toggle_select_path(target_path);
             cx.notify();
             return;
         }
 
         if is_dir {
-            self.anchor_path = Some(target_path.clone());
+            self.select_single_path(target_path.clone());
             if filtering {
                 if self.collapsed_dirs.remove(&target_path) {
                     self.expanded_dirs.insert(target_path);
@@ -1145,6 +1715,161 @@ impl FileTreePane {
             }
         } else {
             self.select_file(target_path, cx);
+        }
+    }
+
+    fn handle_row_right_click(
+        &mut self,
+        target_full_path: PathBuf,
+        target_rel_path: String,
+        is_dir: bool,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_on_right_click(&target_full_path);
+        let selected_paths = self.selected_paths_roots();
+        cx.emit(FileTreeEvent::ContextMenuRequested {
+            target_path: Some(target_rel_path),
+            target_is_dir: is_dir,
+            selected_paths,
+            position,
+        });
+        cx.notify();
+    }
+
+    fn handle_empty_space_right_click(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.clear_selection_inner();
+        cx.emit(FileTreeEvent::ContextMenuRequested {
+            target_path: None,
+            target_is_dir: true,
+            selected_paths: Vec::new(),
+            position,
+        });
+        cx.notify();
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_tree_focused(window, cx) {
+            return;
+        }
+
+        let ks = &event.keystroke;
+        let m = ks.modifiers;
+        if m.alt {
+            return;
+        }
+
+        let cmd = m.platform || m.control;
+        let key = ks.key.as_str();
+        let mut handled = true;
+
+        if cmd && !m.shift && key.eq_ignore_ascii_case("a") {
+            if self.select_all_visible() {
+                cx.notify();
+            }
+        } else if cmd
+            && !m.shift
+            && (key.eq_ignore_ascii_case("c") || key.eq_ignore_ascii_case("x"))
+        {
+            let paths = self.selected_paths_roots();
+            if !paths.is_empty() {
+                self.set_clipboard(paths, key.eq_ignore_ascii_case("x"), cx);
+            }
+        } else if cmd && !m.shift && key.eq_ignore_ascii_case("v") {
+            let dest_dir_rel = self.active_paste_destination();
+            if self.can_paste_files(&dest_dir_rel)
+                && let Some((paths, cut)) = self.clipboard_info()
+            {
+                cx.emit(FileTreeEvent::PasteFiles {
+                    paths,
+                    dest_dir_rel,
+                    cut,
+                });
+            }
+        } else if !m.shift
+            && ((cmd
+                && (key.eq_ignore_ascii_case("backspace") || key.eq_ignore_ascii_case("delete")))
+                || (!cmd && key.eq_ignore_ascii_case("delete")))
+        {
+            let paths = self.selected_paths_roots();
+            if !paths.is_empty() {
+                cx.emit(FileTreeEvent::RequestDelete { paths });
+            }
+        } else if !cmd
+            && !m.shift
+            && (key.eq_ignore_ascii_case("f2")
+                || key.eq_ignore_ascii_case("enter")
+                || key.eq_ignore_ascii_case("return"))
+        {
+            if self.visible_selected_count() == 1 {
+                let paths = self.selected_paths_roots();
+                if paths.len() == 1 {
+                    cx.emit(FileTreeEvent::RequestRename {
+                        path: paths[0].clone(),
+                    });
+                }
+            }
+        } else if !cmd
+            && (key.eq_ignore_ascii_case("up")
+                || key.eq_ignore_ascii_case("arrowup")
+                || key.eq_ignore_ascii_case("down")
+                || key.eq_ignore_ascii_case("arrowdown")
+                || key.eq_ignore_ascii_case("home")
+                || key.eq_ignore_ascii_case("end"))
+        {
+            let (step, boundary) = if key.eq_ignore_ascii_case("home") {
+                (0, Some(false))
+            } else if key.eq_ignore_ascii_case("end") {
+                (0, Some(true))
+            } else if key.eq_ignore_ascii_case("up") || key.eq_ignore_ascii_case("arrowup") {
+                (-1, None)
+            } else {
+                (1, None)
+            };
+            if let Some(next_idx) = self.move_selection_by(step, boundary, m.shift) {
+                self.scroll_handle
+                    .scroll_to_item(next_idx, ScrollStrategy::Nearest);
+                cx.notify();
+            }
+        } else if !cmd
+            && !m.shift
+            && (key.eq_ignore_ascii_case("left")
+                || key.eq_ignore_ascii_case("arrowleft")
+                || key.eq_ignore_ascii_case("right")
+                || key.eq_ignore_ascii_case("arrowright"))
+        {
+            let expand =
+                key.eq_ignore_ascii_case("right") || key.eq_ignore_ascii_case("arrowright");
+            if self.set_selected_folder_expanded(expand) {
+                cx.notify();
+            }
+        } else if !cmd && !m.shift && (key == " " || key.eq_ignore_ascii_case("space")) {
+            if let Some(picked) = self.selected_path.clone()
+                && let Some(rel) = self
+                    .visible_cache
+                    .iter()
+                    .find(|n| n.path == picked)
+                    .map(|n| n.rel_path.clone())
+            {
+                self.trigger_open_path(&rel, cx);
+            }
+        } else if !cmd
+            && !m.shift
+            && (key.eq_ignore_ascii_case("escape") || key.eq_ignore_ascii_case("esc"))
+        {
+            self.clear_selection(cx);
+        } else {
+            handled = false;
+        }
+
+        if handled {
+            window.prevent_default();
+            cx.stop_propagation();
         }
     }
 
@@ -1182,6 +1907,7 @@ impl Render for FileTreePane {
         }
 
         let palette = BeepPalette::current(cx);
+        let tree_focus = self.ensure_tree_focus(cx);
         let search_input = self.ensure_search_input(window, cx);
         {
             let current_query = search_input.read(cx).value();
@@ -1193,31 +1919,60 @@ impl Render for FileTreePane {
 
         let filter_bar = self.render_filter_bar(&search_input, &palette, cx);
 
-        let body = if self.loading && self.nodes.is_empty() {
+        let has_rows = !(self.loading && self.nodes.is_empty())
+            && !self.nodes.is_empty()
+            && !self.visible_cache.is_empty();
+
+        let inner_content = if self.loading && self.nodes.is_empty() {
             render_empty_state("Scanning files...", &palette)
         } else if self.nodes.is_empty() {
             render_empty_state("No project files", &palette)
         } else if self.visible_cache.is_empty() {
             render_empty_state("No matching files", &palette)
         } else {
-            let list = v_virtual_list(
+            v_virtual_list(
                 cx.entity(),
                 "file-tree-virtual-list",
                 Rc::clone(&self.item_sizes),
                 move |this, range, _window, cx| this.render_visible_rows(range, &palette, cx),
             )
-            .track_scroll(&self.scroll_handle);
-
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_hidden()
-                .child(list)
-                .vertical_scrollbar(&self.scroll_handle)
-                .into_any_element()
+            .track_scroll(&self.scroll_handle)
+            .into_any_element()
         };
+
+        let interactive_canvas = div()
+            .id("file-tree-canvas")
+            .size_full()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.focus_tree(window, cx);
+                this.clear_selection(cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.focus_tree(window, cx);
+                    this.handle_empty_space_right_click(event.position, cx);
+                }),
+            )
+            .child(inner_content);
+
+        let mut body_box = div()
+            .id("file-tree-body")
+            .track_focus(&tree_focus)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .child(interactive_canvas);
+
+        if has_rows {
+            body_box = body_box.vertical_scrollbar(&self.scroll_handle);
+        }
+
+        let body = body_box.into_any_element();
 
         let footer = self.render_footer(&palette);
 
@@ -1351,13 +2106,54 @@ impl FileTreePane {
                     .child(SharedString::from(root_label)),
             );
 
-        if self.truncated && !self.nodes.is_empty() {
+        if !self.nodes.is_empty() {
+            let folder_count = self.nodes.iter().filter(|n| n.is_dir()).count();
+            let file_count = self.nodes.len() - folder_count;
+            let plus = if self.truncated { "+" } else { "" };
+            let file_word = if file_count == 1 && !self.truncated {
+                "file"
+            } else {
+                "files"
+            };
+            let folder_word = if folder_count == 1 {
+                "folder"
+            } else {
+                "folders"
+            };
+            let counts_label =
+                format!("{file_count}{plus} {file_word}, {folder_count} {folder_word}");
             path_row = path_row.child(
                 div()
                     .flex_shrink_0()
-                    .child(SharedString::from(format!("{}+ items", self.max_entries))),
+                    .child(SharedString::from(counts_label)),
             );
         }
+
+        let selected_count = self.visible_selected_count();
+        let default_dim = if palette.dark {
+            rgb(0x525762).into()
+        } else {
+            palette.dim
+        };
+        let active_meta_color = if palette.dark {
+            rgb(0x9BA1AE).into()
+        } else {
+            palette.muted
+        };
+
+        let (secondary_text, secondary_color) = if let Some(ref note) = self.status_note {
+            (SharedString::from(note.clone()), active_meta_color)
+        } else if selected_count > 0 {
+            (
+                SharedString::from(format!("{selected_count} selected")),
+                active_meta_color,
+            )
+        } else {
+            (
+                SharedString::from("Cmd-click to select, Shift-click for a range."),
+                default_dim,
+            )
+        };
 
         div()
             .w_full()
@@ -1375,12 +2171,8 @@ impl FileTreePane {
                     .truncate()
                     .font_family(sans_font())
                     .text_size(px(10.5))
-                    .text_color(if palette.dark {
-                        rgb(0x525762).into()
-                    } else {
-                        palette.dim
-                    })
-                    .child("Cmd-click to select, Shift-click for a range."),
+                    .text_color(secondary_color)
+                    .child(secondary_text),
             )
             .into_any_element()
     }
@@ -1400,13 +2192,14 @@ impl FileTreePane {
         for (offset, node) in slice.iter().enumerate() {
             let idx = start + offset;
             let is_collapsed = !filtering && self.collapsed_dirs.contains(&node.path);
-            let is_selected = self.selected_paths.contains(&node.path)
-                || (node.is_file() && self.selected_path.as_deref() == Some(node.path.as_path()));
+            let is_selected = self.selected_paths.contains(&node.path);
+            let is_cut = self.is_cut_in_clipboard(&node.rel_path);
             rows.push(self.render_row(
                 idx,
                 node,
                 is_collapsed,
                 is_selected,
+                is_cut,
                 filtering,
                 palette,
                 cx,
@@ -1423,6 +2216,7 @@ impl FileTreePane {
         node: &FileNode,
         is_collapsed: bool,
         is_selected: bool,
+        is_cut: bool,
         filtering: bool,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
@@ -1486,6 +2280,9 @@ impl FileTreePane {
         if is_selected {
             row = row.bg(palette.active_pill);
         }
+        if is_cut {
+            row = row.opacity(0.55);
+        }
 
         row = row.child(twistie).child(icon_slot).child(
             div()
@@ -1518,11 +2315,31 @@ impl FileTreePane {
             );
         }
 
-        let target_path = node.path.clone();
+        let click_path = node.path.clone();
+        let right_full_path = node.path.clone();
+        let right_rel_path = node.rel_path.clone();
         let is_dir = node.is_dir();
-        row = row.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            this.handle_row_click(target_path.clone(), is_dir, filtering, event, cx);
-        }));
+
+        row = row
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.focus_tree(window, cx);
+                this.handle_row_click(click_path.clone(), is_dir, filtering, event, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.focus_tree(window, cx);
+                    this.handle_row_right_click(
+                        right_full_path.clone(),
+                        right_rel_path.clone(),
+                        is_dir,
+                        event.position,
+                        cx,
+                    );
+                }),
+            );
 
         div()
             .w_full()
@@ -1535,9 +2352,7 @@ impl FileTreePane {
 
 fn render_empty_state(label: &'static str, palette: &BeepPalette) -> AnyElement {
     div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
+        .size_full()
         .flex()
         .items_center()
         .justify_center()
@@ -1563,8 +2378,10 @@ mod tests {
 
     use super::{
         DEFAULT_MAX_FILE_ENTRIES, FILE_TREE_ROW_HEIGHT_PX, FileNodeKind, FileTreePane,
-        FileViewerKind, extension_badge, remote_entries_to_file_nodes, scan_project_files,
-        scan_project_files_inner, scan_project_files_with_ignored, visible_file_nodes,
+        FileViewerKind, extension_badge, file_name_error, is_previewable_path, join_rel_path,
+        parent_rel_path, remote_entries_to_file_nodes, scan_project_files,
+        scan_project_files_inner, scan_project_files_with_ignored, selection_roots,
+        visible_file_nodes,
     };
 
     fn touch(path: &Path) {
@@ -1947,5 +2764,252 @@ mod tests {
         assert_eq!(pane.nodes().len(), 2);
         assert_eq!(pane.visible_cache.len(), 1);
         assert_eq!(pane.visible_cache[0].rel_path, "src");
+    }
+
+    #[test]
+    fn selection_roots_drops_descendants_and_preserves_siblings() {
+        let input: Vec<String> = vec![
+            "src/sub/deep.rs".into(),
+            "src".into(),
+            "src/main.rs".into(),
+            "src_util/helper.rs".into(),
+            "crates/app/lib.rs".into(),
+            "crates/other/mod.rs".into(),
+            "Cargo.toml".into(),
+            "src".into(),
+        ];
+
+        assert_eq!(
+            selection_roots(&input),
+            vec![
+                "src",
+                "src_util/helper.rs",
+                "crates/app/lib.rs",
+                "crates/other/mod.rs",
+                "Cargo.toml",
+            ]
+        );
+        assert_eq!(
+            FileTreePane::selection_roots(&input),
+            selection_roots(&input)
+        );
+    }
+
+    #[test]
+    fn file_name_error_rejects_invalid_names_and_accepts_valid_names() {
+        for invalid in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "/",
+            "src/main.rs",
+            "\\",
+            "src\\main.rs",
+            "bad:name",
+            "bad\0name",
+            "bad\nname",
+            ".git",
+            ".GIT",
+        ] {
+            assert!(
+                file_name_error(invalid).is_some(),
+                "expected error for invalid file name {invalid:?}"
+            );
+        }
+
+        for valid in [
+            "main.rs",
+            ".gitignore",
+            ".env.example",
+            "file_tree-v2.tsx",
+            "my notes.md",
+        ] {
+            assert_eq!(
+                file_name_error(valid),
+                None,
+                "expected valid file name {valid:?}"
+            );
+        }
+        assert_eq!(FileTreePane::file_name_error(".."), file_name_error(".."));
+    }
+
+    #[test]
+    fn can_paste_files_guards_self_descendants_and_mismatched_roots() {
+        let root_a = PathBuf::from("/srv/project-a");
+        let root_b = PathBuf::from("/srv/project-b");
+        let entries = vec![
+            RemoteFileEntry {
+                path: "src/sub/lib.rs".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: "other/mod.rs".into(),
+                is_dir: false,
+            },
+        ];
+
+        let mut pane = FileTreePane::new_idle();
+        pane.apply_remote_entries(root_a.clone(), &entries);
+        assert_eq!(pane.root_path(), Some(root_a.as_path()));
+        assert!(!pane.can_paste_files(""));
+        assert_eq!(pane.clipboard_info(), None);
+
+        for cut in [false, true] {
+            pane.set_clipboard_inner(vec!["src".into(), "src/sub/lib.rs".into()], cut);
+            assert_eq!(
+                pane.clipboard_info(),
+                Some((vec!["src".to_owned()], cut)),
+                "clipboard should store deduplicated selection roots"
+            );
+            assert_eq!(
+                pane.status_note(),
+                Some(if cut { "Cut 1 item" } else { "Copied 1 item" })
+            );
+
+            assert!(!pane.can_paste_files("src"));
+            assert!(!pane.can_paste_files("src/sub"));
+            assert!(!pane.can_paste_files("src/sub/nested"));
+
+            assert!(pane.can_paste_files(""));
+            assert!(pane.can_paste_files("other"));
+            assert!(pane.can_paste_files("src_other"));
+
+            assert_eq!(pane.is_cut_in_clipboard("src"), cut);
+            assert_eq!(pane.is_cut_in_clipboard("src/sub/lib.rs"), cut);
+            assert!(!pane.is_cut_in_clipboard("other/mod.rs"));
+            assert!(!pane.is_cut_in_clipboard("src_other"));
+        }
+
+        // Switching to a different root invalidates pasting until returning to the matching root.
+        pane.apply_remote_entries(root_b, &entries);
+        assert!(!pane.can_paste_files(""));
+        assert!(!pane.can_paste_files("other"));
+        assert_eq!(pane.clipboard_info(), None);
+        assert!(!pane.is_cut_in_clipboard("src"));
+
+        pane.apply_remote_entries(root_a, &entries);
+        assert!(pane.can_paste_files("other"));
+        assert!(pane.can_paste_files(""));
+    }
+
+    #[test]
+    fn path_and_preview_helpers_handle_relative_paths_and_extensions() {
+        assert_eq!(parent_rel_path(""), "");
+        assert_eq!(parent_rel_path("Cargo.toml"), "");
+        assert_eq!(parent_rel_path("src/main.rs"), "src");
+        assert_eq!(
+            parent_rel_path("apps/gpui/src/file_tree.rs"),
+            "apps/gpui/src"
+        );
+        assert_eq!(parent_rel_path("src/sub/"), "src");
+
+        assert_eq!(join_rel_path("", "Cargo.toml"), "Cargo.toml");
+        assert_eq!(join_rel_path("src", "main.rs"), "src/main.rs");
+        assert_eq!(join_rel_path("src/", "main.rs"), "src/main.rs");
+        assert_eq!(
+            FileTreePane::join_rel_path("apps/gpui", "lib.rs"),
+            "apps/gpui/lib.rs"
+        );
+
+        for previewable in [
+            "capture.png",
+            "photo.JPG",
+            "photo.jpeg",
+            "hero.webp",
+            "anim.gif",
+            "page.html",
+            "index.HTM",
+            "icon.svg",
+            "spec.PDF",
+            "mesh.glb",
+            "scene.gltf",
+            "part.obj",
+            "bracket.STL",
+            "README.md",
+            "notes.MARKDOWN",
+        ] {
+            assert!(
+                is_previewable_path(previewable),
+                "expected {previewable} to be previewable"
+            );
+        }
+
+        for non_previewable in ["main.rs", "Cargo.toml", "index.ts", "justfile", ""] {
+            assert!(
+                !is_previewable_path(non_previewable),
+                "expected {non_previewable} not to be previewable"
+            );
+        }
+
+        let mut pane = FileTreePane::new_idle();
+        pane.root = Some(PathBuf::from("/srv/project"));
+        assert_eq!(pane.destination_dir_for(None, true), "");
+        assert_eq!(pane.destination_dir_for(Some("src"), true), "src");
+        assert_eq!(pane.destination_dir_for(Some("src/main.rs"), false), "src");
+        assert_eq!(pane.destination_dir_for(Some("Cargo.toml"), false), "");
+    }
+
+    #[test]
+    fn multi_select_right_click_and_keyboard_navigation_preserve_tree_invariants() {
+        let root = Path::new("/srv/project");
+        let entries = vec![
+            RemoteFileEntry {
+                path: "src/a.rs".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: "src/b.rs".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: "Cargo.toml".into(),
+                is_dir: false,
+            },
+            RemoteFileEntry {
+                path: "README.md".into(),
+                is_dir: false,
+            },
+        ];
+
+        let mut pane = FileTreePane::new_idle();
+        pane.apply_remote_entries(root.to_path_buf(), &entries);
+
+        // Expand `src` via keyboard folder-expand helper after selecting row 0 (`src`).
+        assert_eq!(pane.move_selection_by(1, None, false), Some(0));
+        assert_eq!(pane.selected_paths_roots(), vec!["src"]);
+        assert!(pane.set_selected_folder_expanded(true));
+        assert_eq!(
+            pane.visible_cache
+                .iter()
+                .map(|n| n.rel_path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["src", "src/a.rs", "src/b.rs", "Cargo.toml", "README.md"]
+        );
+
+        // Shift+Down twice selects `src`, `src/a.rs`, and `src/b.rs`; `selection_roots` collapses to `["src"]`.
+        assert_eq!(pane.move_selection_by(1, None, true), Some(1));
+        assert_eq!(pane.move_selection_by(1, None, true), Some(2));
+        assert_eq!(pane.visible_selected_count(), 3);
+        assert_eq!(pane.selected_paths_roots(), vec!["src"]);
+
+        // Cmd+Click toggle adds `README.md`, and right-clicking an already-selected row preserves multi-selection.
+        pane.toggle_select_path(root.join("README.md"));
+        assert_eq!(pane.selected_paths_roots(), vec!["src", "README.md"]);
+        pane.select_on_right_click(&root.join("src/a.rs"));
+        assert_eq!(pane.selected_paths_roots(), vec!["src", "README.md"]);
+
+        // Right-clicking an unselected row replaces selection with that single row.
+        pane.select_on_right_click(&root.join("Cargo.toml"));
+        assert_eq!(pane.selected_paths_roots(), vec!["Cargo.toml"]);
+        assert_eq!(pane.active_paste_destination(), "");
+
+        // Select-all selects every visible row and collapses descendants under `src`.
+        assert!(pane.select_all_visible());
+        assert_eq!(pane.visible_selected_count(), 5);
+        assert_eq!(
+            pane.selected_paths_roots(),
+            vec!["src", "Cargo.toml", "README.md"]
+        );
     }
 }

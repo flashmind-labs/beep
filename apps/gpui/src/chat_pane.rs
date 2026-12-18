@@ -9,7 +9,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use beep_app::state::{TodoItem, TodoStatus, ToolStep};
@@ -18,16 +18,17 @@ use gpui_kit::base::TextViewStyle;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div, px,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, RenderImage, RenderOnce,
+    Rgba, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Window, WindowControlArea, div, img, px,
 };
 
 use crate::approval_card::{ApprovalAnswerCallback, ApprovalCardData, render_approval_card};
 use crate::icons;
 use crate::markdown::{
-    AssistantMarkdownSegment, MarkdownLinkCallback, PromptPart, beep_markdown_style,
-    cached_assistant_segments, cached_preprocessed_markdown, cached_prompt_parts,
-    transcript_markdown,
+    AssistantMarkdownSegment, MarkdownLinkCallback, PromptPart, TranscriptImageRef,
+    beep_markdown_style, cached_assistant_segments, cached_preprocessed_markdown,
+    cached_prompt_parts, extract_transcript_images, transcript_markdown,
 };
 use crate::openui_view::{OpenUiActionCallback, render_openui_doc};
 use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
@@ -59,6 +60,233 @@ const PREPARED_ENTRY_CACHE_CAPACITY: usize = 128;
 
 /// Callback invoked by chat pane header, banner, and dock buttons.
 pub type ChatAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Load state of a transcript `[image: image-<key>]` attachment thumbnail.
+#[derive(Clone)]
+pub enum ChatImageStatus {
+    Loaded(Arc<gpui_kit::RenderImage>),
+    Loading,
+    Missing,
+}
+
+/// Resolves the current [`ChatImageStatus`] for a 16-char lowercase hex image `key`.
+pub type ChatImageResolver = Rc<dyn Fn(&str) -> ChatImageStatus>;
+
+/// Callback invoked when a loaded transcript image tile is clicked (`(key, name, window, cx)`).
+pub type ChatImageOpenCallback = Rc<dyn Fn(String, String, &mut Window, &mut gpui_kit::App)>;
+
+/// Exact `ICON.image` vector glyph from original Beep (`icons.tsx`).
+const SVG_IMAGE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>"##;
+
+const PIC_TILE_MAX_WIDTH_PX: f32 = 160.0;
+const PIC_TILE_MAX_HEIGHT_PX: f32 = 110.0;
+const PIC_TILE_MIN_DIM_PX: f32 = 36.0;
+const PIC_LOADING_WIDTH_PX: f32 = 120.0;
+const PIC_LOADING_HEIGHT_PX: f32 = 80.0;
+
+type ChatImageGlyphMap = HashMap<(u32, u32), Arc<RenderImage>>;
+
+static CHAT_IMAGE_GLYPH_CACHE: OnceLock<RwLock<ChatImageGlyphMap>> = OnceLock::new();
+
+fn cached_image_glyph_render_image(size_px: f32, color: Hsla) -> Option<Arc<RenderImage>> {
+    let raster_px = if size_px.is_finite() && size_px > 0.0 {
+        ((size_px * 2.0).round() as u32).clamp(2, 256)
+    } else {
+        28
+    };
+    let rgba = Rgba::from(color);
+    let tint = [
+        (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.a.clamp(0.0, 1.0) * 255.0).round() as u8,
+    ];
+    let cache_key = (raster_px, u32::from_be_bytes(tint));
+    let cache = CHAT_IMAGE_GLYPH_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+
+    if let Some(hit) = cache
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&cache_key)
+        .cloned()
+    {
+        return Some(hit);
+    }
+
+    let options = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(SVG_IMAGE, &options).ok()?;
+    let src_w = tree.size().width();
+    let src_h = tree.size().height();
+    if !(src_w > 0.0 && src_h > 0.0) {
+        return None;
+    }
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(raster_px, raster_px)?;
+    let scale = (raster_px as f32 / src_w).min(raster_px as f32 / src_h);
+    let ox = (raster_px as f32 - src_w * scale) * 0.5;
+    let oy = (raster_px as f32 - src_h * scale) * 0.5;
+    let transform = resvg::tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, ox, oy);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    let mut raw = pixmap.take();
+    let [tr, tg, tb, ta] = tint;
+    for px_bytes in raw.as_chunks_mut::<4>().0 {
+        let out_a = ((u32::from(px_bytes[3]) * u32::from(ta) + 127) / 255) as u8;
+        if out_a == 0 {
+            *px_bytes = [0, 0, 0, 0];
+        } else {
+            *px_bytes = [tb, tg, tr, out_a];
+        }
+    }
+    let buffer = image::RgbaImage::from_raw(raster_px, raster_px, raw)?;
+    let rendered = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
+    let mut guard = cache
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Some(Arc::clone(
+        guard
+            .entry(cache_key)
+            .or_insert_with(|| Arc::clone(&rendered)),
+    ))
+}
+
+fn render_image_glyph(size_px: f32, color: Hsla) -> AnyElement {
+    if let Some(rendered) = cached_image_glyph_render_image(size_px, color) {
+        img(rendered)
+            .w(px(size_px))
+            .h(px(size_px))
+            .flex_shrink_0()
+            .into_any_element()
+    } else {
+        div()
+            .w(px(size_px))
+            .h(px(size_px))
+            .flex_shrink_0()
+            .into_any_element()
+    }
+}
+
+fn resolve_pic_tile_size(image: &RenderImage) -> (f32, f32) {
+    let size = image.size(0);
+    let raw_w = i32::from(size.width) as f32;
+    let raw_h = i32::from(size.height) as f32;
+    if !(raw_w > 0.0 && raw_h > 0.0) {
+        return (PIC_LOADING_WIDTH_PX, PIC_LOADING_HEIGHT_PX);
+    }
+    let scale = (PIC_TILE_MAX_WIDTH_PX / raw_w)
+        .min(PIC_TILE_MAX_HEIGHT_PX / raw_h)
+        .min(1.0);
+    let w = (raw_w * scale)
+        .round()
+        .clamp(PIC_TILE_MIN_DIM_PX.min(raw_w), PIC_TILE_MAX_WIDTH_PX);
+    let h = (raw_h * scale)
+        .round()
+        .clamp(PIC_TILE_MIN_DIM_PX.min(raw_h), PIC_TILE_MAX_HEIGHT_PX);
+    (w, h)
+}
+
+fn render_transcript_pics_row(
+    id_prefix: &str,
+    images: &[TranscriptImageRef],
+    has_text_above: bool,
+    palette: &BeepPalette,
+    resolve_image: &Option<ChatImageResolver>,
+    on_open_image: &Option<ChatImageOpenCallback>,
+) -> AnyElement {
+    let mut row = div()
+        .debug_selector(|| "transcript-pics-row".into())
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
+    if has_text_above {
+        row = row.mt(px(4.0));
+    }
+
+    for (pic_idx, img_ref) in images.iter().enumerate() {
+        let tile_id = ElementId::Name(SharedString::from(format!("{id_prefix}-pic-{pic_idx}")));
+        let status = match (&img_ref.key, resolve_image) {
+            (Some(key), Some(resolver)) => resolver(key.as_str()),
+            _ => ChatImageStatus::Missing,
+        };
+
+        let tile = match (&img_ref.key, status) {
+            (Some(key), ChatImageStatus::Loaded(render_img)) => {
+                let (tile_w, tile_h) = resolve_pic_tile_size(&render_img);
+                let mut loaded_tile = div()
+                    .id(tile_id)
+                    .debug_selector(|| "transcript-pic-loaded".into())
+                    .w(px(tile_w))
+                    .h(px(tile_h))
+                    .max_w(px(PIC_TILE_MAX_WIDTH_PX))
+                    .max_h(px(PIC_TILE_MAX_HEIGHT_PX))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(palette.border)
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .child(
+                        gpui_kit::img(render_img)
+                            .size_full()
+                            .max_w(px(PIC_TILE_MAX_WIDTH_PX))
+                            .max_h(px(PIC_TILE_MAX_HEIGHT_PX))
+                            .object_fit(ObjectFit::Cover),
+                    );
+                if let Some(open_cb) = on_open_image.clone() {
+                    let key_owned = key.clone();
+                    let name_owned = img_ref.name.clone();
+                    loaded_tile = loaded_tile.on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        open_cb(key_owned.clone(), name_owned.clone(), window, cx);
+                    });
+                }
+                loaded_tile.into_any_element()
+            }
+            (Some(_), ChatImageStatus::Loading) => div()
+                .id(tile_id)
+                .debug_selector(|| "transcript-pic-loading".into())
+                .w(px(PIC_LOADING_WIDTH_PX))
+                .h(px(PIC_LOADING_HEIGHT_PX))
+                .bg(palette.bg_surface)
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(render_image_glyph(16.0, palette.muted))
+                .into_any_element(),
+            _ => {
+                let label = if img_ref.key.is_some() {
+                    SharedString::from("Image")
+                } else {
+                    SharedString::from(img_ref.name.clone())
+                };
+                div()
+                    .id(tile_id)
+                    .debug_selector(|| "transcript-pic-missing".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(palette.border)
+                    .bg(palette.bg_surface)
+                    .font_family(sans_font())
+                    .text_size(px(12.0))
+                    .line_height(px(16.0))
+                    .text_color(palette.muted)
+                    .child(render_image_glyph(14.0, palette.muted))
+                    .child(label)
+                    .into_any_element()
+            }
+        };
+
+        row = row.child(tile);
+    }
+
+    row.into_any_element()
+}
 
 /// Callbacks invoked by interactive controls inside the chat pane.
 pub struct ChatPaneHandlers {
@@ -184,6 +412,8 @@ pub struct ChatPaneProps<'a> {
     pub scroll_handle: &'a ScrollHandle,
     pub composer_element: AnyElement,
     pub palette: &'a BeepPalette,
+    pub resolve_image: Option<ChatImageResolver>,
+    pub on_open_image: Option<ChatImageOpenCallback>,
     pub handlers: ChatPaneHandlers,
 }
 
@@ -1042,6 +1272,8 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
         props.handlers.on_answer_question.clone(),
         props.handlers.on_openui_action.clone(),
         props.handlers.on_link_click.clone(),
+        props.resolve_image,
+        props.on_open_image,
     );
     root = root.child(transcript);
 
@@ -1643,6 +1875,8 @@ fn render_transcript_area(
     on_answer_question: Option<ApprovalAnswerCallback>,
     on_openui_action: Option<OpenUiActionCallback>,
     on_link_click: Option<MarkdownLinkCallback>,
+    resolve_image: Option<ChatImageResolver>,
+    on_open_image: Option<ChatImageOpenCallback>,
 ) -> AnyElement {
     let palette = *palette;
 
@@ -1797,6 +2031,8 @@ fn render_transcript_area(
             &md_styles,
             &on_openui_action,
             &on_link_click,
+            &resolve_image,
+            &on_open_image,
         );
         let match_hits = find_needle_lower
             .as_deref()
@@ -2030,6 +2266,12 @@ impl PromptBadgeTone {
     }
 }
 
+struct PreparedUserPrompt {
+    id_prefix: SharedString,
+    text: SharedString,
+    images: Arc<[TranscriptImageRef]>,
+}
+
 struct PreparedChildPrompt {
     id: ElementId,
     toggle_id: ElementId,
@@ -2037,10 +2279,12 @@ struct PreparedChildPrompt {
     session_href: Option<SharedString>,
     md_cache_id: SharedString,
     md_id: ElementId,
+    pics_id_prefix: SharedString,
     default_open: bool,
     display_name: SharedString,
     state_badge: Option<(SharedString, PromptBadgeTone)>,
     text: SharedString,
+    images: Arc<[TranscriptImageRef]>,
 }
 
 struct PreparedSessionPrompt {
@@ -2050,8 +2294,10 @@ struct PreparedSessionPrompt {
     session_href: Option<SharedString>,
     md_cache_id: SharedString,
     md_id: ElementId,
+    pics_id_prefix: SharedString,
     label: SharedString,
     text: SharedString,
+    images: Arc<[TranscriptImageRef]>,
 }
 
 struct PreparedContextPrompt {
@@ -2061,7 +2307,7 @@ struct PreparedContextPrompt {
 }
 
 enum PreparedPromptItem {
-    User(SharedString),
+    User(Arc<PreparedUserPrompt>),
     Child(Arc<PreparedChildPrompt>),
     Session(Arc<PreparedSessionPrompt>),
     Context(Arc<PreparedContextPrompt>),
@@ -2081,10 +2327,12 @@ enum PreparedAssistantItem {
     OpenUi(usize),
 }
 
-struct PreparedAssistantSlot {
+struct PreparedAssistantTurn {
     entry_id: String,
-    source: Arc<[AssistantMarkdownSegment]>,
+    segments: Arc<[AssistantMarkdownSegment]>,
     items: Arc<[PreparedAssistantItem]>,
+    images: Arc<[TranscriptImageRef]>,
+    pics_id_prefix: SharedString,
 }
 
 struct PreparedToolLine {
@@ -2127,8 +2375,9 @@ struct SharedTextCacheKey {
 thread_local! {
     static PREPARED_PROMPT_CACHE: RefCell<SimpleLru<usize, PreparedPromptSlot>> =
         RefCell::new(SimpleLru::with_capacity(PREPARED_ENTRY_CACHE_CAPACITY));
-    static PREPARED_ASSISTANT_CACHE: RefCell<SimpleLru<usize, PreparedAssistantSlot>> =
-        RefCell::new(SimpleLru::with_capacity(PREPARED_ENTRY_CACHE_CAPACITY));
+    static PREPARED_ASSISTANT_CACHE: RefCell<
+        SimpleLru<SharedTextCacheKey, Arc<PreparedAssistantTurn>>,
+    > = RefCell::new(SimpleLru::with_capacity(PREPARED_ENTRY_CACHE_CAPACITY));
     static PREPARED_TOOLS_CACHE: RefCell<SimpleLru<ToolStepsCacheKey, Arc<PreparedToolSteps>>> =
         RefCell::new(SimpleLru::with_capacity(PREPARED_ENTRY_CACHE_CAPACITY));
     static ENTRY_SHARED_TEXT_CACHE: RefCell<SimpleLru<SharedTextCacheKey, SharedString>> =
@@ -2171,7 +2420,17 @@ fn prepared_prompt_items(
     let mut items = Vec::with_capacity(visible.len());
     for (idx, part) in visible.into_iter().enumerate() {
         let item = match part {
-            PromptPart::User(text) => PreparedPromptItem::User(SharedString::from(text.clone())),
+            PromptPart::User(text) => {
+                let extracted = extract_transcript_images(text);
+                if extracted.text.is_empty() && extracted.images.is_empty() {
+                    continue;
+                }
+                PreparedPromptItem::User(Arc::new(PreparedUserPrompt {
+                    id_prefix: SharedString::from(format!("prompt-user-{entry_id}-{idx}")),
+                    text: SharedString::from(extracted.text),
+                    images: extracted.images.into(),
+                }))
+            }
             PromptPart::Child {
                 id,
                 name,
@@ -2182,6 +2441,8 @@ fn prepared_prompt_items(
                 let toggle = SharedString::from(format!("{base}-toggle"));
                 let open_link = SharedString::from(format!("{base}-open-link"));
                 let md_cache_id = SharedString::from(format!("{base}-md"));
+                let pics_id_prefix = SharedString::from(format!("{base}-pics"));
+                let extracted = extract_transcript_images(text);
                 let state_trimmed = state.trim();
                 let default_open = state_trimmed.eq_ignore_ascii_case("asking");
                 let display_name = if !name.trim().is_empty() {
@@ -2210,10 +2471,12 @@ fn prepared_prompt_items(
                     session_href,
                     md_id: ElementId::Name(md_cache_id.clone()),
                     md_cache_id,
+                    pics_id_prefix,
                     default_open,
                     display_name,
                     state_badge,
-                    text: SharedString::from(text.clone()),
+                    text: SharedString::from(extracted.text),
+                    images: extracted.images.into(),
                 }))
             }
             PromptPart::Session { id, name, text } => {
@@ -2221,6 +2484,8 @@ fn prepared_prompt_items(
                 let toggle = SharedString::from(format!("{base}-toggle"));
                 let open_link = SharedString::from(format!("{base}-open-link"));
                 let md_cache_id = SharedString::from(format!("{base}-md"));
+                let pics_id_prefix = SharedString::from(format!("{base}-pics"));
+                let extracted = extract_transcript_images(text);
                 let source_name = if !name.trim().is_empty() {
                     name.trim()
                 } else if !id.trim().is_empty() {
@@ -2238,8 +2503,10 @@ fn prepared_prompt_items(
                     session_href,
                     md_id: ElementId::Name(md_cache_id.clone()),
                     md_cache_id,
+                    pics_id_prefix,
                     label: SharedString::from(format!("From {source_name}")),
-                    text: SharedString::from(text.clone()),
+                    text: SharedString::from(extracted.text),
+                    images: extracted.images.into(),
                 }))
             }
             PromptPart::Context(text) => {
@@ -2269,21 +2536,27 @@ fn prepared_prompt_items(
     items
 }
 
-fn prepared_assistant_items(
-    entry_id: &str,
-    segments: &Arc<[AssistantMarkdownSegment]>,
-) -> Arc<[PreparedAssistantItem]> {
-    let ptr_key = Arc::as_ptr(segments) as *const () as usize;
+fn prepared_assistant_turn(entry_id: &str, markdown: &str) -> Arc<PreparedAssistantTurn> {
+    let key = SharedTextCacheKey {
+        entry_id_hash: hash_str_u64(entry_id),
+        text_len: markdown.len(),
+        text_hash: hash_str_u64(markdown),
+    };
     if let Some(hit) = PREPARED_ASSISTANT_CACHE.with(|cache| {
         cache
             .borrow_mut()
-            .get_if(&ptr_key, |slot| {
-                Arc::ptr_eq(&slot.source, segments) && slot.entry_id == entry_id
-            })
-            .map(|slot| Arc::clone(&slot.items))
+            .get_if(&key, |slot| slot.entry_id == entry_id)
+            .cloned()
     }) {
         return hit;
     }
+
+    let extracted = extract_transcript_images(markdown);
+    let segments: Arc<[AssistantMarkdownSegment]> = if extracted.text.is_empty() {
+        Arc::from([])
+    } else {
+        cached_assistant_segments(entry_id, &extracted.text)
+    };
 
     let items: Arc<[PreparedAssistantItem]> = segments
         .iter()
@@ -2298,17 +2571,18 @@ fn prepared_assistant_items(
         .collect::<Vec<_>>()
         .into();
 
-    PREPARED_ASSISTANT_CACHE.with(|cache| {
-        cache.borrow_mut().insert(
-            ptr_key,
-            PreparedAssistantSlot {
-                entry_id: entry_id.to_owned(),
-                source: Arc::clone(segments),
-                items: Arc::clone(&items),
-            },
-        );
+    let prepared = Arc::new(PreparedAssistantTurn {
+        entry_id: entry_id.to_owned(),
+        segments,
+        items,
+        images: extracted.images.into(),
+        pics_id_prefix: SharedString::from(format!("assistant-pics-{entry_id}")),
     });
-    items
+
+    PREPARED_ASSISTANT_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, Arc::clone(&prepared));
+    });
+    prepared
 }
 
 fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSteps> {
@@ -2384,6 +2658,7 @@ fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSt
 /// - Full-width prompt cards
 /// - Collapsible hairline rows for `<beep-child>` and `<from-session>` protocol parts
 /// - Collapsible `Thought · Ran N commands` and `14.5px` / `23px` prose for assistant replies
+#[allow(clippy::too_many_arguments)]
 fn render_beep_transcript_entry(
     entry: &ChatEntry,
     tool_fold_override: Option<(u64, ToolFoldOverride)>,
@@ -2392,6 +2667,8 @@ fn render_beep_transcript_entry(
     md_styles: &TextViewStyle,
     on_openui_action: &Option<OpenUiActionCallback>,
     on_link_click: &Option<MarkdownLinkCallback>,
+    resolve_image: &Option<ChatImageResolver>,
+    on_open_image: &Option<ChatImageOpenCallback>,
 ) -> AnyElement {
     if is_conversation_compacted_text(&entry.markdown)
         && !matches!(&entry.kind, ChatEntryKind::Assistant { tools, .. } if !tools.is_empty())
@@ -2401,7 +2678,14 @@ fn render_beep_transcript_entry(
     }
 
     match &entry.kind {
-        ChatEntryKind::User => render_beep_user_card(entry, palette, md_styles, on_link_click),
+        ChatEntryKind::User => render_beep_user_card(
+            entry,
+            palette,
+            md_styles,
+            on_link_click,
+            resolve_image,
+            on_open_image,
+        ),
         ChatEntryKind::Assistant { tools, .. } => render_beep_assistant_turn(
             entry,
             tools,
@@ -2411,6 +2695,8 @@ fn render_beep_transcript_entry(
             md_styles,
             on_openui_action,
             on_link_click,
+            resolve_image,
+            on_open_image,
         ),
         ChatEntryKind::SystemNote => render_beep_system_note(entry, palette),
         ChatEntryKind::Error => render_beep_error_card(entry, palette),
@@ -2464,6 +2750,8 @@ fn render_beep_user_card(
     palette: &BeepPalette,
     md_styles: &TextViewStyle,
     on_link_click: &Option<MarkdownLinkCallback>,
+    resolve_image: &Option<ChatImageResolver>,
+    on_open_image: &Option<ChatImageOpenCallback>,
 ) -> AnyElement {
     let cached_parts = cached_prompt_parts(&entry.id, &entry.markdown);
     let parts = prepared_prompt_items(&entry.id, &cached_parts);
@@ -2478,10 +2766,21 @@ fn render_beep_user_card(
         if fallback.is_empty() {
             return div().into_any_element();
         }
+        let extracted = extract_transcript_images(fallback);
+        if extracted.text.is_empty() && extracted.images.is_empty() {
+            return div().into_any_element();
+        }
+        let fallback_user = PreparedUserPrompt {
+            id_prefix: SharedString::from(format!("prompt-user-fallback-{}", entry.id)),
+            text: cached_entry_shared_text(&entry.id, &extracted.text),
+            images: extracted.images.into(),
+        };
         return render_user_prompt_bubble(
-            cached_entry_shared_text(&entry.id, fallback),
+            &fallback_user,
             ts,
             palette,
+            resolve_image,
+            on_open_image,
         );
     }
 
@@ -2491,16 +2790,20 @@ fn render_beep_user_card(
     let mut elements = Vec::with_capacity(parts.len());
     for (idx, part) in parts.iter().enumerate() {
         let el = match part {
-            PreparedPromptItem::User(text) => render_user_prompt_bubble(
-                text.clone(),
+            PreparedPromptItem::User(user) => render_user_prompt_bubble(
+                user,
                 if last_user_idx == Some(idx) { ts } else { None },
                 palette,
+                resolve_image,
+                on_open_image,
             ),
             PreparedPromptItem::Child(prepared) => PromptChildRow {
                 prepared: Arc::clone(prepared),
                 palette: *palette,
                 md_styles: md_styles.clone(),
                 on_link_click: on_link_click.clone(),
+                resolve_image: resolve_image.clone(),
+                on_open_image: on_open_image.clone(),
             }
             .into_any_element(),
             PreparedPromptItem::Session(prepared) => PromptSessionRow {
@@ -2508,6 +2811,8 @@ fn render_beep_user_card(
                 palette: *palette,
                 md_styles: md_styles.clone(),
                 on_link_click: on_link_click.clone(),
+                resolve_image: resolve_image.clone(),
+                on_open_image: on_open_image.clone(),
             }
             .into_any_element(),
             PreparedPromptItem::Context(prepared) => PromptContextRow {
@@ -2533,15 +2838,56 @@ fn render_beep_user_card(
 }
 
 fn render_user_prompt_bubble(
-    text: SharedString,
+    user: &PreparedUserPrompt,
     timestamp: Option<&str>,
     palette: &BeepPalette,
+    resolve_image: &Option<ChatImageResolver>,
+    on_open_image: &Option<ChatImageOpenCallback>,
 ) -> AnyElement {
-    if is_conversation_compacted_text(text.as_ref()) {
+    if user.images.is_empty() && is_conversation_compacted_text(user.text.as_ref()) {
         return render_compacted_divider(palette);
     }
 
-    let card = crate::markdown::prompt_card(text, palette);
+    let card = if user.images.is_empty() {
+        crate::markdown::prompt_card(user.text.clone(), palette)
+    } else {
+        let has_text = !user.text.is_empty();
+        let mut box_el = div()
+            .w_full()
+            .rounded(px(RADIUS_SM))
+            .bg(palette.dark_tint(0.07, palette.bg_elevated))
+            .px(px(12.0))
+            .py(px(9.0))
+            .flex()
+            .flex_col();
+        if !palette.dark {
+            box_el = box_el.border_1().border_color(palette.border);
+        }
+        if has_text {
+            box_el = box_el.child(
+                div()
+                    .debug_selector(|| "prompt-user-text".into())
+                    .w_full()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(13.5))
+                    .line_height(px(20.0))
+                    .text_color(palette.fg)
+                    .child(user.text.clone()),
+            );
+        }
+        box_el
+            .child(render_transcript_pics_row(
+                user.id_prefix.as_ref(),
+                &user.images,
+                has_text,
+                palette,
+                resolve_image,
+                on_open_image,
+            ))
+            .into_any_element()
+    };
+
     let Some(ts) = timestamp else {
         return card;
     };
@@ -2574,6 +2920,8 @@ struct PromptChildRow {
     palette: BeepPalette,
     md_styles: TextViewStyle,
     on_link_click: Option<MarkdownLinkCallback>,
+    resolve_image: Option<ChatImageResolver>,
+    on_open_image: Option<ChatImageOpenCallback>,
 }
 
 impl RenderOnce for PromptChildRow {
@@ -2694,27 +3042,46 @@ impl RenderOnce for PromptChildRow {
             .flex_col()
             .child(header);
 
-        if is_open && !prepared.text.is_empty() {
-            let processed =
-                cached_preprocessed_markdown(prepared.md_cache_id.as_ref(), prepared.text.as_ref());
-            let mut body_view =
-                transcript_markdown(prepared.md_id.clone(), processed, self.md_styles, &palette);
+        if is_open && (!prepared.text.is_empty() || !prepared.images.is_empty()) {
+            let mut body_col = div()
+                .w_full()
+                .border_t_1()
+                .border_color(palette.border)
+                .px(px(12.0))
+                .py(px(9.0))
+                .flex()
+                .flex_col();
+            let has_text = !prepared.text.is_empty();
+            if has_text {
+                let processed = cached_preprocessed_markdown(
+                    prepared.md_cache_id.as_ref(),
+                    prepared.text.as_ref(),
+                );
+                let mut body_view = transcript_markdown(
+                    prepared.md_id.clone(),
+                    processed,
+                    self.md_styles,
+                    &palette,
+                );
 
-            if let Some(link_cb) = self.on_link_click {
-                body_view = body_view.on_link_click(move |url, _event, window, cx| {
-                    link_cb(url.as_ref(), window, cx);
-                });
+                if let Some(link_cb) = self.on_link_click {
+                    body_view = body_view.on_link_click(move |url, _event, window, cx| {
+                        link_cb(url.as_ref(), window, cx);
+                    });
+                }
+                body_col = body_col.child(body_view);
             }
-
-            container = container.child(
-                div()
-                    .w_full()
-                    .border_t_1()
-                    .border_color(palette.border)
-                    .px(px(12.0))
-                    .py(px(9.0))
-                    .child(body_view),
-            );
+            if !prepared.images.is_empty() {
+                body_col = body_col.child(render_transcript_pics_row(
+                    prepared.pics_id_prefix.as_ref(),
+                    &prepared.images,
+                    has_text,
+                    &palette,
+                    &self.resolve_image,
+                    &self.on_open_image,
+                ));
+            }
+            container = container.child(body_col);
         }
 
         container.into_any_element()
@@ -2728,6 +3095,8 @@ struct PromptSessionRow {
     palette: BeepPalette,
     md_styles: TextViewStyle,
     on_link_click: Option<MarkdownLinkCallback>,
+    resolve_image: Option<ChatImageResolver>,
+    on_open_image: Option<ChatImageOpenCallback>,
 }
 
 impl RenderOnce for PromptSessionRow {
@@ -2830,27 +3199,46 @@ impl RenderOnce for PromptSessionRow {
             .flex_col()
             .child(header);
 
-        if is_open && !prepared.text.is_empty() {
-            let processed =
-                cached_preprocessed_markdown(prepared.md_cache_id.as_ref(), prepared.text.as_ref());
-            let mut body_view =
-                transcript_markdown(prepared.md_id.clone(), processed, self.md_styles, &palette);
+        if is_open && (!prepared.text.is_empty() || !prepared.images.is_empty()) {
+            let mut body_col = div()
+                .w_full()
+                .border_t_1()
+                .border_color(palette.border)
+                .px(px(12.0))
+                .py(px(9.0))
+                .flex()
+                .flex_col();
+            let has_text = !prepared.text.is_empty();
+            if has_text {
+                let processed = cached_preprocessed_markdown(
+                    prepared.md_cache_id.as_ref(),
+                    prepared.text.as_ref(),
+                );
+                let mut body_view = transcript_markdown(
+                    prepared.md_id.clone(),
+                    processed,
+                    self.md_styles,
+                    &palette,
+                );
 
-            if let Some(link_cb) = self.on_link_click {
-                body_view = body_view.on_link_click(move |url, _event, window, cx| {
-                    link_cb(url.as_ref(), window, cx);
-                });
+                if let Some(link_cb) = self.on_link_click {
+                    body_view = body_view.on_link_click(move |url, _event, window, cx| {
+                        link_cb(url.as_ref(), window, cx);
+                    });
+                }
+                body_col = body_col.child(body_view);
             }
-
-            container = container.child(
-                div()
-                    .w_full()
-                    .border_t_1()
-                    .border_color(palette.border)
-                    .px(px(12.0))
-                    .py(px(9.0))
-                    .child(body_view),
-            );
+            if !prepared.images.is_empty() {
+                body_col = body_col.child(render_transcript_pics_row(
+                    prepared.pics_id_prefix.as_ref(),
+                    &prepared.images,
+                    has_text,
+                    &palette,
+                    &self.resolve_image,
+                    &self.on_open_image,
+                ));
+            }
+            container = container.child(body_col);
         }
 
         container.into_any_element()
@@ -2930,6 +3318,8 @@ fn render_beep_assistant_turn(
     md_styles: &TextViewStyle,
     on_openui_action: &Option<OpenUiActionCallback>,
     on_link_click: &Option<MarkdownLinkCallback>,
+    resolve_image: &Option<ChatImageResolver>,
+    on_open_image: &Option<ChatImageOpenCallback>,
 ) -> AnyElement {
     let mut root = div().w_full().min_w_0().flex().flex_col().gap(px(8.0));
 
@@ -2949,45 +3339,66 @@ fn render_beep_assistant_turn(
         return root.into_any_element();
     }
 
-    let segments = cached_assistant_segments(&entry.id, &entry.markdown);
-    if !segments.is_empty() {
-        let prepared_items = prepared_assistant_items(&entry.id, &segments);
-        let mut fallback_openui_cb: Option<OpenUiActionCallback> = None;
+    let prepared = prepared_assistant_turn(&entry.id, &entry.markdown);
+    if !prepared.items.is_empty() || !prepared.images.is_empty() {
+        let mut reply_col = div().w_full().min_w_0().flex().flex_col();
+        let has_segments = !prepared.items.is_empty();
 
-        for item in prepared_items.iter() {
-            match item {
-                PreparedAssistantItem::Markdown { id, markdown } => {
-                    let mut view = transcript_markdown(
-                        id.clone(),
-                        markdown.clone(),
-                        md_styles.clone(),
-                        palette,
-                    );
+        if has_segments {
+            let mut segments_col = div().w_full().min_w_0().flex().flex_col().gap(px(8.0));
+            let mut fallback_openui_cb: Option<OpenUiActionCallback> = None;
 
-                    if let Some(link_cb) = on_link_click.clone() {
-                        view = view.on_link_click(move |url, _event, window, cx| {
-                            link_cb(url.as_ref(), window, cx);
-                        });
+            for item in prepared.items.iter() {
+                match item {
+                    PreparedAssistantItem::Markdown { id, markdown } => {
+                        let mut view = transcript_markdown(
+                            id.clone(),
+                            markdown.clone(),
+                            md_styles.clone(),
+                            palette,
+                        );
+
+                        if let Some(link_cb) = on_link_click.clone() {
+                            view = view.on_link_click(move |url, _event, window, cx| {
+                                link_cb(url.as_ref(), window, cx);
+                            });
+                        }
+                        segments_col = segments_col.child(view);
                     }
-                    root = root.child(view);
-                }
-                PreparedAssistantItem::OpenUi(seg_idx) => {
-                    if let Some(AssistantMarkdownSegment::OpenUi(doc)) = segments.get(*seg_idx) {
-                        let cb = match on_openui_action {
-                            Some(existing) => Rc::clone(existing),
-                            None => Rc::clone(fallback_openui_cb.get_or_insert_with(|| {
-                                Rc::new(
-                                    |_: crate::openui_view::OpenUiAction,
-                                     _: &mut Window,
-                                     _: &mut App| {},
-                                )
-                            })),
-                        };
-                        root = root.child(render_openui_doc(doc, palette, cb));
+                    PreparedAssistantItem::OpenUi(seg_idx) => {
+                        if let Some(AssistantMarkdownSegment::OpenUi(doc)) =
+                            prepared.segments.get(*seg_idx)
+                        {
+                            let cb = match on_openui_action {
+                                Some(existing) => Rc::clone(existing),
+                                None => Rc::clone(fallback_openui_cb.get_or_insert_with(|| {
+                                    Rc::new(
+                                        |_: crate::openui_view::OpenUiAction,
+                                         _: &mut Window,
+                                         _: &mut App| {},
+                                    )
+                                })),
+                            };
+                            segments_col = segments_col.child(render_openui_doc(doc, palette, cb));
+                        }
                     }
                 }
             }
+            reply_col = reply_col.child(segments_col);
         }
+
+        if !prepared.images.is_empty() {
+            reply_col = reply_col.child(render_transcript_pics_row(
+                prepared.pics_id_prefix.as_ref(),
+                &prepared.images,
+                has_segments,
+                palette,
+                resolve_image,
+                on_open_image,
+            ));
+        }
+
+        root = root.child(reply_col);
     }
 
     root.into_any_element()
@@ -3930,6 +4341,297 @@ mod tests {
         assert_eq!(
             working_elapsed_between(started_ms, started_ms + 7_000).as_deref(),
             Some("7s")
+        );
+    }
+
+    #[test]
+    fn prepared_user_and_assistant_entries_strip_standalone_image_markers_and_cache_refs() {
+        use std::sync::Arc;
+
+        use super::{
+            PreparedPromptItem, SVG_IMAGE, cached_image_glyph_render_image,
+            prepared_assistant_turn, prepared_prompt_items, resolve_pic_tile_size,
+        };
+        use crate::markdown::{TranscriptImageRef, cached_prompt_parts};
+        use crate::theme::BeepPalette;
+        use gpui_kit::RenderImage;
+
+        let options = resvg::usvg::Options::default();
+        assert!(resvg::usvg::Tree::from_data(SVG_IMAGE, &options).is_ok());
+        let palette = BeepPalette::dark();
+        let glyph_14 = cached_image_glyph_render_image(14.0, palette.muted).expect("14px glyph");
+        let glyph_16 = cached_image_glyph_render_image(16.0, palette.muted).expect("16px glyph");
+        assert_eq!(
+            (
+                i32::from(glyph_14.size(0).width),
+                i32::from(glyph_14.size(0).height)
+            ),
+            (28, 28)
+        );
+        assert_eq!(
+            (
+                i32::from(glyph_16.size(0).width),
+                i32::from(glyph_16.size(0).height)
+            ),
+            (32, 32)
+        );
+
+        // Aspect-preserving thumbnail fitting within 160x110 max bounds
+        let wide_buf = image::RgbaImage::new(320, 180);
+        let wide_img = RenderImage::new([image::Frame::new(wide_buf)]);
+        assert_eq!(resolve_pic_tile_size(&wide_img), (160.0, 90.0));
+
+        let small_buf = image::RgbaImage::new(64, 48);
+        let small_img = RenderImage::new([image::Frame::new(small_buf)]);
+        assert_eq!(resolve_pic_tile_size(&small_img), (64.0, 48.0));
+
+        // 1. User prompt with XML reminder + text + multiple images + inline mention
+        let raw_prompt = "<system-reminder>\nRules\n</system-reminder>\nExplain the [image: image-inline] marker in this capture\n[image: image-edca83d523089cac]\n[image: diagram.png]";
+        let parts = cached_prompt_parts("u-img-1", raw_prompt);
+        let prepared = prepared_prompt_items("u-img-1", &parts);
+        let prepared_hit = prepared_prompt_items("u-img-1", &parts);
+        assert!(Arc::ptr_eq(&prepared, &prepared_hit));
+        assert_eq!(prepared.len(), 1);
+        match &prepared[0] {
+            PreparedPromptItem::User(user) => {
+                assert_eq!(
+                    user.text.as_ref(),
+                    "Explain the [image: image-inline] marker in this capture"
+                );
+                assert_eq!(
+                    user.images.as_ref(),
+                    &[
+                        TranscriptImageRef {
+                            key: Some("edca83d523089cac".to_owned()),
+                            name: "image-edca83d523089cac".to_owned(),
+                        },
+                        TranscriptImageRef {
+                            key: None,
+                            name: "diagram.png".to_owned(),
+                        },
+                    ]
+                );
+            }
+            _ => panic!("expected PreparedPromptItem::User"),
+        }
+
+        // 2. Image-only user prompt preserves image tile ref with empty text (zero empty text paragraph)
+        let img_only_parts = cached_prompt_parts("u-img-only", "[image: image-0123456789abcdef]");
+        let img_only_prepared = prepared_prompt_items("u-img-only", &img_only_parts);
+        assert_eq!(img_only_prepared.len(), 1);
+        match &img_only_prepared[0] {
+            PreparedPromptItem::User(user) => {
+                assert!(user.text.is_empty());
+                assert_eq!(
+                    user.images.as_ref(),
+                    &[TranscriptImageRef {
+                        key: Some("0123456789abcdef".to_owned()),
+                        name: "image-0123456789abcdef".to_owned(),
+                    }]
+                );
+            }
+            _ => panic!("expected image-only PreparedPromptItem::User"),
+        }
+
+        // 3. Assistant turn with standalone `[image: ...]` strips marker from Markdown segments
+        let assistant_a = prepared_assistant_turn(
+            "a-img-1",
+            "Rendered output:\n\n[image: image-edca83d523089cac]",
+        );
+        let assistant_b = prepared_assistant_turn(
+            "a-img-1",
+            "Rendered output:\n\n[image: image-edca83d523089cac]",
+        );
+        assert!(Arc::ptr_eq(&assistant_a, &assistant_b));
+        assert_eq!(assistant_a.items.len(), 1);
+        assert_eq!(
+            assistant_a.images.as_ref(),
+            &[TranscriptImageRef {
+                key: Some("edca83d523089cac".to_owned()),
+                name: "image-edca83d523089cac".to_owned(),
+            }]
+        );
+
+        // 4. Image-only assistant turn produces 0 Markdown segments and 1 image ref
+        let assistant_img_only =
+            prepared_assistant_turn("a-img-only", "[image: image-edca83d523089cac]");
+        assert!(assistant_img_only.items.is_empty());
+        assert_eq!(assistant_img_only.images.len(), 1);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn transcript_image_tiles_flip_from_loading_to_loaded_and_open_on_click(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::sync::Arc;
+
+        use super::{ChatImageStatus, ChatPaneHandlers, ChatPaneProps, render_chat_pane};
+        use crate::theme::BeepPalette;
+        use beep_app::{
+            ChatEntry, ChatEntryKind, RowStatus, SessionDetail, SessionRow, TranscriptLoad,
+        };
+        use gpui_kit::{
+            Context, IntoElement, ParentElement as _, Render, RenderImage, ScrollHandle,
+            Styled as _, Window, div, px,
+        };
+
+        let sample_img = Arc::new(RenderImage::new([image::Frame::new(
+            image::RgbaImage::from_pixel(240, 120, image::Rgba([80, 140, 220, 255])),
+        )]));
+        let status_cell: Rc<RefCell<ChatImageStatus>> =
+            Rc::new(RefCell::new(ChatImageStatus::Loading));
+        let opened_calls: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+
+        struct ChatPicHarness {
+            detail: SessionDetail,
+            scroll: ScrollHandle,
+            status_cell: Rc<RefCell<ChatImageStatus>>,
+            opened_calls: Rc<RefCell<Vec<(String, String)>>>,
+        }
+
+        impl Render for ChatPicHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let palette = BeepPalette::dark();
+                let status_cell = Rc::clone(&self.status_cell);
+                let opened_calls = Rc::clone(&self.opened_calls);
+                let noop: super::ChatAction = Rc::new(|_: &mut Window, _: &mut gpui_kit::App| {});
+
+                div()
+                    .w(px(760.0))
+                    .h(px(520.0))
+                    .flex()
+                    .child(render_chat_pane(ChatPaneProps {
+                        detail: Some(&self.detail),
+                        draft_project_name: None,
+                        draft_machine_name: None,
+                        draft_agent: None,
+                        new_session_mode: false,
+                        dock_open: true,
+                        diff_open: false,
+                        files_open: false,
+                        devices_open: false,
+                        terminal_open: false,
+                        preview_open: false,
+                        todos_expanded: false,
+                        show_all_entries: true,
+                        show_header: false,
+                        find_bar: None,
+                        find_query: None,
+                        tool_fold_override: None,
+                        last_error: None,
+                        scroll_handle: &self.scroll,
+                        composer_element: div().into_any_element(),
+                        palette: &palette,
+                        resolve_image: Some(Rc::new(move |key| {
+                            if key == "edca83d523089cac" {
+                                status_cell.borrow().clone()
+                            } else {
+                                ChatImageStatus::Missing
+                            }
+                        })),
+                        on_open_image: Some(Rc::new(move |key, name, _, _| {
+                            opened_calls.borrow_mut().push((key, name));
+                        })),
+                        handlers: ChatPaneHandlers {
+                            on_reopen_dock: Rc::clone(&noop),
+                            on_toggle_diff: Rc::clone(&noop),
+                            on_toggle_files: Rc::clone(&noop),
+                            on_toggle_devices: Rc::clone(&noop),
+                            on_toggle_terminal: Rc::clone(&noop),
+                            on_toggle_preview: Rc::clone(&noop),
+                            on_toggle_todos: Rc::clone(&noop),
+                            on_show_all_entries: Rc::clone(&noop),
+                            on_dismiss_error: noop,
+                            on_answer_question: None,
+                            on_openui_action: None,
+                            on_link_click: None,
+                        },
+                    }))
+            }
+        }
+
+        let detail = SessionDetail {
+            row: SessionRow {
+                id: "s-pic".to_owned(),
+                machine_id: "m1".to_owned(),
+                machine_name: "build-box".to_owned(),
+                project_id: Some("p1".to_owned()),
+                project_name: Some("acme/api".to_owned()),
+                parent_id: None,
+                title: "Image attachment test".to_owned(),
+                agent: "claude".to_owned(),
+                model: None,
+                status: RowStatus::Idle,
+                doing: None,
+                updated_label: "now".to_owned(),
+                updated_ms: 1_000,
+                changed_files: 0,
+                cwd: None,
+                branch: Some("main".to_owned()),
+                last_message_preview: None,
+                last_command: None,
+                is_running: false,
+            },
+            load: TranscriptLoad::Loaded,
+            entries: vec![ChatEntry {
+                id: "u-only-pic".to_owned(),
+                kind: ChatEntryKind::User,
+                markdown: "[image: image-edca83d523089cac]\n[image: sketch.png]".to_owned(),
+                timestamp_label: None,
+            }],
+            todos: Vec::new(),
+            can_reply: true,
+            pending_question: None,
+            queued_messages: Vec::new(),
+            worktrees: Vec::new(),
+            active_worktree: None,
+            manual_worktree: false,
+        };
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply_beep_theme(true, cx);
+        });
+        let status_for_view = Rc::clone(&status_cell);
+        let opened_for_view = Rc::clone(&opened_calls);
+        let (view, cx) = cx.add_window_view(|_, _| ChatPicHarness {
+            detail,
+            scroll: ScrollHandle::new(),
+            status_cell: status_for_view,
+            opened_calls: opened_for_view,
+        });
+        cx.run_until_parked();
+
+        // Image-only prompt omits empty text paragraph, shows 120x80 Loading placeholder + `.pic.none` pill.
+        assert!(cx.debug_bounds("prompt-user-text").is_none());
+        let loading_bounds = cx
+            .debug_bounds("transcript-pic-loading")
+            .expect("loading placeholder");
+        assert_eq!(loading_bounds.size, gpui_kit::size(px(120.0), px(80.0)));
+        assert!(cx.debug_bounds("transcript-pic-missing").is_some());
+        assert!(cx.debug_bounds("transcript-pic-loaded").is_none());
+
+        // Flipping resolver to Loaded immediately replaces the 120x80 placeholder on redraw.
+        *status_cell.borrow_mut() = ChatImageStatus::Loaded(sample_img);
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+
+        assert!(cx.debug_bounds("transcript-pic-loading").is_none());
+        let loaded_bounds = cx
+            .debug_bounds("transcript-pic-loaded")
+            .expect("loaded image tile");
+        assert_eq!(loaded_bounds.size, gpui_kit::size(px(160.0), px(80.0)));
+
+        cx.simulate_click(loaded_bounds.center(), Default::default());
+        assert_eq!(
+            opened_calls.borrow().as_slice(),
+            &[(
+                "edca83d523089cac".to_owned(),
+                "image-edca83d523089cac".to_owned(),
+            )]
         );
     }
 }

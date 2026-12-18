@@ -1,4 +1,4 @@
-//! Prompt composer with multi-line soft-wrapping textarea and two-column model/machine pickers.
+//! Prompt composer with multi-line soft-wrapping textarea and three-column model/thinking picker.
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -15,16 +15,16 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Paste, Textarea,
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, AppContext as _,
+    Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, AppContext as _, BoxShadow,
     ClipboardEntry, ClipboardItem, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable as _, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent,
-    Keystroke, ObjectFit, ParentElement as _, PathPromptOptions, Render, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Subscription, Window, deferred, div, img, px, rgb,
+    Focusable as _, FontWeight, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    KeyDownEvent, Keystroke, ObjectFit, ParentElement as _, PathPromptOptions, Render,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, Window, deferred, div, img, point, px, rgb,
 };
 
 use crate::icons::{self, HarnessKind, classify_harness};
-use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 use crate::voice_view::{VoiceControls, VoiceControlsEvent, VoiceUiState};
 
 /// Destination for submitted composer prompts.
@@ -66,8 +66,8 @@ const MAX_RAW_DECODE_BYTES: u64 = 64 * 1024 * 1024;
 /// Pop-in / fade-in animation duration matching Beep's `--dur-pop` (`140ms`).
 const POP_ANIM_MS: u64 = 140;
 
-/// Core harnesses shown in the left rail of the two-column model picker, matching `agentpick.ts`.
-const CORE_RAIL_AGENTS: &[&str] = &["claude", "codex", "agy", "flsh", "opencode", "pi"];
+/// Core harnesses shown in the left rail of `.agc-pick`, in exact `RAIL` order from `agentpick.ts`.
+pub const RAIL_HARNESSES: &[&str] = &["claude", "codex", "agy", "pi", "flsh"];
 
 /// Supported thinking / reasoning effort option for a coding-agent harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +196,12 @@ pub fn efforts_for_agent(agent: &str) -> &'static [EffortLevel] {
     }
 }
 
+/// Fallback message shown in the Thinking column when a harness has no thinking levels Beep can set
+/// (1:1 with `effortNote` in `agentpick.ts`).
+pub fn effort_note(name: &str) -> String {
+    format!("{name} has no thinking setting Beep can pass.")
+}
+
 /// Returns `true` when `agent` supports Fast mode (`codex` in `agentpicker-view.tsx`).
 pub fn supports_fast_mode(agent: &str) -> bool {
     classify_harness(agent) == HarnessKind::Codex
@@ -272,13 +278,465 @@ pub fn canonical_agent_id(agent: &str) -> String {
 
 fn rail_rank(agent: &str) -> usize {
     let canon = canonical_agent_id(agent);
-    CORE_RAIL_AGENTS
+    RAIL_HARNESSES
         .iter()
         .position(|item| *item == canon)
-        .unwrap_or(CORE_RAIL_AGENTS.len())
+        .unwrap_or(RAIL_HARNESSES.len())
 }
 
-/// One row in the left column harness rail of the two-column model picker.
+const ALL_EFFORT_LEVELS: &[EffortLevel] = &[
+    EffortLevel {
+        value: "none",
+        label: "None",
+    },
+    EffortLevel {
+        value: "off",
+        label: "Off",
+    },
+    EffortLevel {
+        value: "minimal",
+        label: "Minimal",
+    },
+    EffortLevel {
+        value: "low",
+        label: "Low",
+    },
+    EffortLevel {
+        value: "medium",
+        label: "Medium",
+    },
+    EffortLevel {
+        value: "high",
+        label: "High",
+    },
+    EffortLevel {
+        value: "xhigh",
+        label: "Extra high",
+    },
+    EffortLevel {
+        value: "max",
+        label: "Max",
+    },
+    EffortLevel {
+        value: "ultra",
+        label: "Ultra",
+    },
+];
+
+fn starts_effort_level(word: &str, level: &EffortLevel) -> bool {
+    let lower = word.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    level.value.starts_with(&lower) || level.label.to_ascii_lowercase().starts_with(&lower)
+}
+
+fn is_any_effort_prefix(word: &str) -> bool {
+    ALL_EFFORT_LEVELS
+        .iter()
+        .any(|level| starts_effort_level(word, level))
+}
+
+/// Parsed model-picker search query split into an optional offered harness filter and remaining
+/// model/effort words (1:1 with `ModelSearch` in `agentpick.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSearch {
+    pub agent: Option<String>,
+    pub words: String,
+}
+
+/// Splits `query` into the first word matching an `offered` harness name (if any) and the remaining
+/// model/effort search words (1:1 with `modelSearch` in `agentpick.ts`).
+pub fn model_search<S: AsRef<str>>(query: &str, offered: &[S]) -> ModelSearch {
+    let mut agent: Option<String> = None;
+    let mut words: Vec<&str> = Vec::new();
+
+    for word in query.split_whitespace() {
+        if agent.is_none()
+            && let Some(found) = offered.iter().find(|item| {
+                let slug = item.as_ref().trim();
+                slug.eq_ignore_ascii_case(word)
+                    || (word.eq_ignore_ascii_case("antigravity")
+                        && slug.eq_ignore_ascii_case("agy"))
+            })
+        {
+            agent = Some(canonical_agent_id(found.as_ref()));
+        } else {
+            words.push(word);
+        }
+    }
+
+    ModelSearch {
+        agent,
+        words: words.join(" "),
+    }
+}
+
+/// Returns the harnesses a picker query searches across: `[search.agent]` when explicitly named,
+/// all `offered` harnesses in `RAIL` order when `search.words` names a model word (not only an
+/// effort prefix) and `offered.len() > 1`, else `[picked]` (1:1 with `searchedHarnesses` in
+/// `agentpick.ts`).
+pub fn searched_harnesses<S: AsRef<str>>(
+    search: &ModelSearch,
+    picked: &str,
+    offered: &[S],
+) -> Vec<String> {
+    if let Some(agent) = &search.agent {
+        return vec![canonical_agent_id(agent)];
+    }
+    let names_model = search
+        .words
+        .split_whitespace()
+        .any(|word| !is_any_effort_prefix(word));
+    if names_model && offered.len() > 1 {
+        let mut ordered: Vec<(usize, usize, String)> = offered
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let canon = canonical_agent_id(item.as_ref());
+                (rail_rank(&canon), idx, canon)
+            })
+            .collect();
+        ordered.sort_by_key(|(rank, idx, _)| (*rank, *idx));
+        let mut out = Vec::with_capacity(ordered.len());
+        for (_, _, canon) in ordered {
+            if !out.contains(&canon) {
+                out.push(canon);
+            }
+        }
+        out
+    } else {
+        vec![canonical_agent_id(picked)]
+    }
+}
+
+/// One row rendered in the middle model column of `.agc-pick` (1:1 with `PickRow` in `agentpick.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickRow {
+    /// Model ID sent to session start/configure; empty (`""`) for the `Default` row.
+    pub value: String,
+    /// Display label (`"Default"`, `"Claude Opus 5.5"`, or `"Claude Opus 5.5 · High"`).
+    pub label: String,
+    /// Base display label without any `" · {Effort}"` suffix.
+    pub base_label: String,
+    /// Right-aligned muted note: resolved default model name on `Default`, or `provider` / `id`
+    /// ONLY when disambiguating provider or `twins` sharing the same display name and provider.
+    pub note: String,
+    /// Canonical harness slug this row belongs to.
+    pub agent: String,
+    /// Thinking effort parsed from the search query, if any.
+    pub effort: Option<String>,
+}
+
+impl PickRow {
+    pub fn row_key(&self) -> String {
+        format!(
+            "{}/{}/{}",
+            self.agent,
+            self.value,
+            self.effort.as_deref().unwrap_or("")
+        )
+    }
+}
+
+/// Extracts a provider prefix from `model_id` when structured as `provider:model` (flsh) or
+/// `provider/model` (pi, OpenCode). Returns `None` for bare model slugs such as `claude-opus-5-5`.
+pub fn inferred_model_provider<'a>(agent: &str, model_id: &'a str) -> Option<&'a str> {
+    let id = model_id.trim();
+    let colon = id.find(':');
+    let slash = id.find('/');
+    match (colon, slash) {
+        (Some(c), Some(s)) if c < s => {
+            let (prov, rest) = id.split_at(c);
+            (!prov.is_empty() && rest.len() > 1).then_some(prov)
+        }
+        (_, Some(s)) => {
+            let (prov, rest) = id.split_at(s);
+            (!prov.is_empty() && rest.len() > 1).then_some(prov)
+        }
+        (Some(c), None) if classify_harness(agent) == HarnessKind::Flsh => {
+            let (prov, rest) = id.split_at(c);
+            (!prov.is_empty() && rest.len() > 1).then_some(prov)
+        }
+        _ => None,
+    }
+}
+
+fn is_default_model_choice(choice: &ModelChoice) -> bool {
+    if choice.model_id.trim().eq_ignore_ascii_case("default") {
+        return true;
+    }
+    let lbl = choice.label.trim();
+    if lbl.len() >= 7 && lbl[..7].eq_ignore_ascii_case("default") {
+        return lbl.len() == 7
+            || !lbl[7..]
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    }
+    false
+}
+
+fn extract_default_description(label: &str) -> Option<&str> {
+    let trimmed = label.trim();
+    if trimmed.len() <= 7
+        || !trimmed
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("default"))
+    {
+        return None;
+    }
+    let rest = trimmed[7..]
+        .trim_start_matches([' ', '·', '-', ':', '('])
+        .trim_end_matches(')')
+        .trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let cut = [" · ", " - ", ". ", ", "]
+        .into_iter()
+        .filter_map(|sep| rest.find(sep))
+        .min()
+        .unwrap_or(rest.len());
+    let clause = rest[..cut].trim();
+    (!clause.is_empty()).then_some(clause)
+}
+
+fn choice_display_name(choice: &ModelChoice) -> &str {
+    let lbl = choice.label.trim();
+    if lbl.is_empty() {
+        choice.model_id.trim()
+    } else {
+        lbl
+    }
+}
+
+/// Resolves the `Default` row's muted right-aligned note for `agent` from `models`
+/// (e.g. `"Gemini 4 Neon"` when known, or `"its own"` when no model is listed).
+pub fn default_row_note_for_agent(agent: &str, models: &[ModelChoice]) -> String {
+    let agent_choices: Vec<&ModelChoice> =
+        models.iter().filter(|m| matches_agent(m, agent)).collect();
+    let own_default = agent_choices
+        .iter()
+        .copied()
+        .find(|m| is_default_model_choice(m));
+    if let Some(own) = own_default
+        && let Some(desc) = extract_default_description(&own.label)
+    {
+        return desc.to_owned();
+    }
+    if let Some(current) = agent_choices
+        .iter()
+        .copied()
+        .find(|m| !is_default_model_choice(m))
+    {
+        let name = choice_display_name(current);
+        if !name.is_empty() {
+            return name.to_owned();
+        }
+    }
+    "its own".to_owned()
+}
+
+/// Builds the filtered model rows (`Default` + non-default models with `twins` disambiguation) and
+/// empty/loading status note for a single `agent` (1:1 with `modelRows` in `agentpick.ts`).
+pub fn model_rows_for_agent(
+    agent: &str,
+    models: &[ModelChoice],
+    query: &str,
+) -> (Vec<PickRow>, String) {
+    let canon = canonical_agent_id(agent);
+    let normalized = normalize_model_search_text(query.trim());
+    let words: Vec<&str> = normalized.split_whitespace().collect();
+    let fits = |row: &PickRow| -> bool {
+        if words.is_empty() {
+            return true;
+        }
+        let haystack =
+            normalize_model_search_text(&format!("{} {} {}", row.label, row.value, row.note));
+        words.iter().all(|w| haystack.contains(w))
+    };
+
+    let agent_choices: Vec<&ModelChoice> =
+        models.iter().filter(|m| matches_agent(m, &canon)).collect();
+    let resolves = default_row_note_for_agent(&canon, models);
+    let first = PickRow {
+        value: String::new(),
+        label: "Default".to_owned(),
+        base_label: "Default".to_owned(),
+        note: resolves,
+        agent: canon.clone(),
+        effort: None,
+    };
+
+    if agent_choices.is_empty() {
+        let rows = if fits(&first) {
+            vec![first]
+        } else {
+            Vec::new()
+        };
+        let note = if rows.is_empty() {
+            "No model matches.".to_owned()
+        } else {
+            "Asking the machine which models it has\u{2026}".to_owned()
+        };
+        return (rows, note);
+    }
+
+    let non_defaults: Vec<&ModelChoice> = agent_choices
+        .into_iter()
+        .filter(|m| !is_default_model_choice(m))
+        .collect();
+
+    let mut all_rows = Vec::with_capacity(1 + non_defaults.len());
+    if fits(&first) {
+        all_rows.push(first);
+    }
+
+    for choice in &non_defaults {
+        let display = choice_display_name(choice);
+        let provider = inferred_model_provider(&canon, &choice.model_id);
+        let has_twin = non_defaults.iter().any(|other| {
+            !std::ptr::eq(*other, *choice)
+                && choice_display_name(other) == display
+                && inferred_model_provider(&canon, &other.model_id) == provider
+        });
+        let id_trimmed = choice.model_id.trim();
+        let disambig_id =
+            (!display.is_empty() && display != id_trimmed && has_twin).then_some(id_trimmed);
+        let note = match (provider, disambig_id) {
+            (Some(prov), Some(id)) => format!("{prov} \u{00b7} {id}"),
+            (Some(prov), None) => prov.to_owned(),
+            (None, Some(id)) => id.to_owned(),
+            (None, None) => String::new(),
+        };
+        let row = PickRow {
+            value: choice.model_id.clone(),
+            label: display.to_owned(),
+            base_label: display.to_owned(),
+            note,
+            agent: canon.clone(),
+            effort: None,
+        };
+        if fits(&row) {
+            all_rows.push(row);
+        }
+    }
+
+    let note = if all_rows.is_empty() {
+        "No model matches.".to_owned()
+    } else {
+        String::new()
+    };
+    (all_rows, note)
+}
+
+fn search_readings(words_text: &str, levels: &[EffortLevel]) -> Vec<(Option<EffortLevel>, String)> {
+    let all_words: Vec<&str> = words_text.split_whitespace().collect();
+    let mut out = Vec::with_capacity(1 + levels.len());
+    out.push((None, words_text.trim().to_owned()));
+    if all_words.is_empty() {
+        return out;
+    }
+    for level in levels {
+        let rest: Vec<&str> = all_words
+            .iter()
+            .copied()
+            .filter(|w| !starts_effort_level(w, level))
+            .collect();
+        if rest.len() < all_words.len() {
+            out.push((Some(*level), rest.join(" ")));
+        }
+    }
+    out
+}
+
+/// Evaluates a picker query across `offered` harnesses (or `active_agent` when
+/// `allow_cross_harness == false`), parsing inline harness and effort words and sorting explicit
+/// model matches ahead of query-matched `Default` rows (1:1 with `searchRows` in `agentpick.ts`).
+pub fn search_picker_rows<S: AsRef<str>>(
+    models: &[ModelChoice],
+    active_agent: &str,
+    query: &str,
+    offered: &[S],
+    allow_cross_harness: bool,
+) -> (Vec<PickRow>, String) {
+    let active_canon = canonical_agent_id(active_agent);
+    let effective_offered: Vec<String> = if allow_cross_harness && !offered.is_empty() {
+        offered
+            .iter()
+            .map(|a| canonical_agent_id(a.as_ref()))
+            .collect()
+    } else {
+        vec![active_canon.clone()]
+    };
+    let parsed = model_search(query, &effective_offered);
+    let harnesses = if allow_cross_harness {
+        searched_harnesses(&parsed, &active_canon, &effective_offered)
+    } else {
+        vec![active_canon.clone()]
+    };
+    let named = harnesses.len() == 1 || parsed.agent.is_some();
+
+    let mut primary = Vec::new();
+    let mut trailing_defaults = Vec::new();
+
+    for agent in &harnesses {
+        let has_listed = models.iter().any(|m| matches_agent(m, agent));
+        if !named && !has_listed {
+            continue;
+        }
+        let readings = search_readings(&parsed.words, efforts_for_agent(agent));
+        for (effort_opt, rest) in readings {
+            let (rows, _) = model_rows_for_agent(agent, models, &rest);
+            let typed = !rest.trim().is_empty();
+            for mut row in rows {
+                if let Some(level) = effort_opt {
+                    row.label = format!("{} \u{00b7} {}", row.base_label, level.label);
+                    row.effort = Some(level.value.to_owned());
+                }
+                let key = row.row_key();
+                let duplicate = primary
+                    .iter()
+                    .any(|existing: &PickRow| existing.row_key() == key)
+                    || trailing_defaults
+                        .iter()
+                        .any(|existing: &PickRow| existing.row_key() == key);
+                if duplicate {
+                    continue;
+                }
+                if !row.value.is_empty() || !typed {
+                    primary.push(row);
+                } else {
+                    trailing_defaults.push(row);
+                }
+            }
+        }
+    }
+
+    primary.extend(trailing_defaults);
+
+    let note = if named {
+        let first_agent = harnesses
+            .first()
+            .map(String::as_str)
+            .unwrap_or(&active_canon);
+        let check_query = if primary.iter().any(|r| !r.value.is_empty()) {
+            ""
+        } else {
+            parsed.words.as_str()
+        };
+        model_rows_for_agent(first_agent, models, check_query).1
+    } else if primary.is_empty() {
+        "No model matches.".to_owned()
+    } else {
+        String::new()
+    };
+
+    (primary, note)
+}
+
+/// One row in the left column harness rail of `.agc-pick`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessRailItem {
     pub agent: String,
@@ -288,15 +746,16 @@ pub struct HarnessRailItem {
     pub enabled: bool,
 }
 
-/// Builds the left-column harness rail items matching `railOf` in `agentpick.ts`, prioritizing
-/// installed/known harnesses on the target machine first while keeping all core harnesses visible.
+/// Builds the left-column harness rail items matching `railOf` in `agentpick.ts`:
+/// `RAIL = ["claude", "codex", "agy", "pi", "flsh"]` in exact order, followed by extra harnesses
+/// present in `models` or `active_agent` (`opencode`, `hermes`, etc.).
 pub fn build_harness_rail(
     models: &[ModelChoice],
     active_agent: &str,
     is_existing_session: bool,
 ) -> Vec<HarnessRailItem> {
     let active_canon = canonical_agent_id(active_agent);
-    let mut candidate_agents: Vec<String> = CORE_RAIL_AGENTS
+    let mut candidate_agents: Vec<String> = RAIL_HARNESSES
         .iter()
         .map(|agent| (*agent).to_owned())
         .collect();
@@ -314,30 +773,22 @@ pub fn build_harness_rail(
         candidate_agents.push(active_canon.clone());
     }
 
-    let mut installed_items = Vec::new();
-    let mut uninstalled_items = Vec::new();
-
-    for agent in candidate_agents {
-        let active = agent == active_canon;
-        let installed =
-            models.iter().any(|m| matches_agent(m, &agent)) || (is_existing_session && active);
-        let enabled = if is_existing_session { active } else { true };
-        let item = HarnessRailItem {
-            label: display_agent_name(&agent),
-            agent,
-            installed,
-            active,
-            enabled,
-        };
-        if installed {
-            installed_items.push(item);
-        } else {
-            uninstalled_items.push(item);
-        }
-    }
-
-    installed_items.extend(uninstalled_items);
-    installed_items
+    candidate_agents
+        .into_iter()
+        .map(|agent| {
+            let active = agent == active_canon;
+            let installed =
+                models.iter().any(|m| matches_agent(m, &agent)) || (is_existing_session && active);
+            let enabled = if is_existing_session { active } else { true };
+            HarnessRailItem {
+                label: display_agent_name(&agent),
+                agent,
+                installed,
+                active,
+                enabled,
+            }
+        })
+        .collect()
 }
 
 /// Filters `(catalog_index, &ModelChoice)` rows for the two-column model picker right column.
@@ -657,7 +1108,8 @@ struct ComposerPickerState {
     target: ComposerTarget,
     draft_agent: Option<String>,
     selected_model: Option<ModelChoice>,
-    highlighted_model: Option<ModelChoice>,
+    explicit_default: bool,
+    highlighted_row_key: Option<String>,
     selected_machine_id: Option<String>,
     open_menu: Option<ComposerMenu>,
 }
@@ -669,14 +1121,15 @@ impl ComposerPickerState {
             target,
             draft_agent: None,
             selected_model: None,
-            highlighted_model: None,
+            explicit_default: false,
+            highlighted_row_key: None,
             selected_machine_id: default_machine,
             open_menu: None,
         }
     }
 
     fn toggle_menu(&mut self, menu: ComposerMenu) -> Option<ComposerMenu> {
-        self.highlighted_model = None;
+        self.highlighted_row_key = None;
         if self.open_menu == Some(menu) {
             self.open_menu = None;
         } else {
@@ -686,7 +1139,7 @@ impl ComposerPickerState {
     }
 
     fn close_menu(&mut self) -> bool {
-        self.highlighted_model = None;
+        self.highlighted_row_key = None;
         self.open_menu.take().is_some()
     }
 
@@ -711,23 +1164,29 @@ impl ComposerPickerState {
         if matches!(self.target, ComposerTarget::NewDraft { .. }) {
             self.draft_agent = Some(canonical_agent_id(&choice.agent));
             self.selected_model = Some(choice.clone());
+            self.explicit_default = false;
         }
         true
     }
 
-    fn select_draft_agent(&mut self, agent: &str, models: &[ModelChoice]) -> bool {
+    fn select_default_for_agent(&mut self, agent: &str) {
+        self.close_menu();
+        if matches!(self.target, ComposerTarget::NewDraft { .. }) {
+            self.draft_agent = Some(canonical_agent_id(agent));
+            self.selected_model = None;
+            self.explicit_default = true;
+        }
+    }
+
+    fn select_draft_agent(&mut self, agent: &str, _models: &[ModelChoice]) -> bool {
         if !matches!(self.target, ComposerTarget::NewDraft { .. }) {
             return false;
         }
         let canon = canonical_agent_id(agent);
-        self.highlighted_model = None;
-        self.draft_agent = Some(canon.clone());
-        if let Some(current) = &self.selected_model
-            && matches_agent(current, &canon)
-        {
-            return true;
-        }
-        self.selected_model = models.iter().find(|m| matches_agent(m, &canon)).cloned();
+        self.highlighted_row_key = None;
+        self.draft_agent = Some(canon);
+        self.selected_model = None;
+        self.explicit_default = false;
         true
     }
 
@@ -781,10 +1240,15 @@ impl ComposerPickerState {
         {
             return Some(idx);
         }
-        if let Some(agent) = self.draft_agent.as_deref().filter(|a| !a.is_empty()) {
-            return models.iter().position(|m| matches_agent(m, agent));
+        if self.explicit_default {
+            return None;
         }
-        (!models.is_empty()).then_some(0)
+        if let Some(agent) = self.draft_agent.as_deref().filter(|a| !a.is_empty()) {
+            return models
+                .iter()
+                .position(|m| matches_agent(m, agent) && !is_default_model_choice(m));
+        }
+        models.iter().position(|m| !is_default_model_choice(m))
     }
 
     fn current_model_choice<'a>(&self, models: &'a [ModelChoice]) -> Option<&'a ModelChoice> {
@@ -793,6 +1257,12 @@ impl ComposerPickerState {
     }
 
     fn resolved_agent_and_model(&self, models: &[ModelChoice]) -> (String, Option<String>) {
+        if self.explicit_default {
+            return (self.active_draft_agent(models), None);
+        }
+        if let Some(choice) = &self.selected_model {
+            return (choice.agent.clone(), Some(choice.model_id.clone()));
+        }
         match self.current_model_choice(models) {
             Some(choice) => (choice.agent.clone(), Some(choice.model_id.clone())),
             None => (self.active_draft_agent(models), None),
@@ -834,14 +1304,16 @@ pub struct Composer {
     window_handle: AnyWindowHandle,
     input: Entity<TextareaState>,
     search_input: Entity<InputState>,
-    search_query: String,
+    search_placeholder: SharedString,
     placeholder: SharedString,
     voice_controls: Entity<VoiceControls>,
     picker: ComposerPickerState,
     selected_effort: Option<String>,
+    existing_effort_override: Option<Option<String>>,
     selected_fast: Option<bool>,
     menu_focus: FocusHandle,
     menu_scroll: ScrollHandle,
+    model_scroll: ScrollHandle,
     pending_images: Vec<PendingImage>,
     next_attachment_id: u64,
     pending_mentions: Vec<String>,
@@ -888,16 +1360,21 @@ impl Composer {
             },
         );
 
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search models..."));
+        let initial_search_placeholder = SharedString::from("Search models\u{2026}");
+        let search_placeholder_for_input = initial_search_placeholder.clone();
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(search_placeholder_for_input));
         let search_sub = cx.subscribe_in(
             &search_input,
             window,
-            |this, state, event: &InputEvent, _window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.search_query = state.read(cx).value().to_string();
-                    this.picker.highlighted_model = None;
+            |this, _state, event: &InputEvent, _window, cx| match event {
+                InputEvent::Change => {
+                    this.picker.highlighted_row_key = None;
+                    this.model_scroll.set_offset(point(px(0.0), px(0.0)));
                     cx.notify();
                 }
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::PressEnter { .. } => {}
             },
         );
 
@@ -942,14 +1419,16 @@ impl Composer {
             window_handle,
             input,
             search_input,
-            search_query: String::new(),
+            search_placeholder: initial_search_placeholder,
             placeholder: initial_placeholder,
             voice_controls,
             picker,
             selected_effort: None,
+            existing_effort_override: None,
             selected_fast: None,
             menu_focus: cx.focus_handle(),
             menu_scroll: ScrollHandle::new(),
+            model_scroll: ScrollHandle::new(),
             pending_images: Vec::new(),
             next_attachment_id: 1,
             pending_mentions: Vec::new(),
@@ -965,10 +1444,16 @@ impl Composer {
         self.picker.open_menu
     }
 
+    /// Returns `true` when the 3-column model & thinking picker popover is open.
+    pub fn is_model_menu_open(&self) -> bool {
+        self.picker.open_menu == Some(ComposerMenu::Model)
+    }
+
     /// Opens or closes `menu`, auto-focusing model search when the model picker opens.
     pub fn toggle_menu(&mut self, menu: ComposerMenu, window: &mut Window, cx: &mut Context<Self>) {
         if self.picker.toggle_menu(menu).is_some() {
             self.menu_scroll = ScrollHandle::new();
+            self.model_scroll = ScrollHandle::new();
             if menu == ComposerMenu::Model {
                 self.reset_search_input(window, cx);
                 let (agent, _, _) = self.active_session_meta();
@@ -996,7 +1481,7 @@ impl Composer {
         cx.notify();
     }
 
-    /// Toggles the elevated two-column model picker above the composer (`⇧⌘M`).
+    /// Toggles the elevated three-column model picker above the composer (`⇧⌘M`).
     pub fn toggle_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_menu(ComposerMenu::Model, window, cx);
     }
@@ -1087,6 +1572,7 @@ impl Composer {
         }
         self.clear_search_deferred(cx);
         self.attachment_notice = None;
+        self.existing_effort_override = None;
         if let ComposerTarget::Existing {
             machine_id,
             session_id,
@@ -1104,7 +1590,7 @@ impl Composer {
 
     /// Cycles to the next available agent/model choice from the controller.
     pub fn cycle_model(&mut self, cx: &mut Context<Self>) {
-        if let Some(idx) = self.next_model_index(&self.controller.models_arc(), 1) {
+        if let Some(idx) = self.next_catalog_model_index(&self.controller.models_arc(), 1) {
             self.select_model(idx, cx);
         }
     }
@@ -1352,16 +1838,14 @@ impl Composer {
     }
 
     fn reset_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_query.clear();
         self.search_input
             .update(cx, |state, cx| state.clean(window, cx));
     }
 
     fn clear_search_deferred(&mut self, cx: &mut Context<Self>) {
-        if self.search_query.is_empty() {
+        if self.search_input.read(cx).value().is_empty() {
             return;
         }
-        self.search_query.clear();
         let search_input = self.search_input.clone();
         let window_handle = self.window_handle;
         let _ = window_handle.update(cx, |_, window, cx| {
@@ -1379,7 +1863,7 @@ impl Composer {
             self.selected_fast = None;
         }
         self.reset_search_input(window, cx);
-        self.menu_scroll = ScrollHandle::new();
+        self.model_scroll = ScrollHandle::new();
         self.search_input
             .update(cx, |state, cx| state.focus(window, cx));
 
@@ -1394,6 +1878,86 @@ impl Composer {
         cx.notify();
     }
 
+    fn apply_pick_row(&mut self, row: &PickRow, window: &mut Window, cx: &mut Context<Self>) {
+        let models = self.controller.models_arc();
+        let parsed_effort = keep_effort_for_agent(&row.agent, row.effort.as_deref());
+
+        match &self.picker.target {
+            ComposerTarget::Existing {
+                machine_id,
+                session_id,
+            } => {
+                let machine_id = machine_id.clone();
+                let session_id = session_id.clone();
+                if let Some((session_agent, current_model, _)) =
+                    self.existing_session_agent_and_model()
+                    && canonical_agent_id(&session_agent) == canonical_agent_id(&row.agent)
+                {
+                    if let Some(eff) = parsed_effort {
+                        self.selected_effort = Some(eff.clone());
+                        self.existing_effort_override = Some(Some(eff));
+                    }
+                    let next_model = if !row.value.is_empty() {
+                        Some(row.value.clone())
+                    } else {
+                        models
+                            .iter()
+                            .find(|m| {
+                                matches_agent(m, &session_agent) && !is_default_model_choice(m)
+                            })
+                            .map(|m| m.model_id.clone())
+                            .or(current_model)
+                    };
+                    let effort = self.active_effort_for(&session_agent);
+                    let fast = self.active_fast_for(&session_agent);
+                    self.controller
+                        .configure_session(machine_id, session_id, next_model, effort, fast);
+                }
+                self.picker.close_menu();
+            }
+            ComposerTarget::NewDraft { .. } => {
+                let prev_agent = self.picker.active_draft_agent(&models);
+                let next_agent = canonical_agent_id(&row.agent);
+                if next_agent != canonical_agent_id(&prev_agent) {
+                    self.selected_effort = parsed_effort.or_else(|| {
+                        keep_effort_for_agent(&next_agent, self.selected_effort.as_deref())
+                    });
+                    if !supports_fast_mode(&next_agent) {
+                        self.selected_fast = None;
+                    }
+                } else if let Some(eff) = parsed_effort {
+                    self.selected_effort = Some(eff);
+                }
+
+                if row.value.is_empty() {
+                    self.picker.select_default_for_agent(&next_agent);
+                } else if let Some(idx) = models.iter().position(|m| {
+                    matches_agent(m, &next_agent) && m.model_id.eq_ignore_ascii_case(&row.value)
+                }) {
+                    self.picker.select_model(idx, &models);
+                } else {
+                    self.picker.close_menu();
+                    self.picker.draft_agent = Some(next_agent.clone());
+                    self.picker.selected_model = Some(ModelChoice {
+                        agent: next_agent,
+                        model_id: row.value.clone(),
+                        label: row.base_label.clone(),
+                    });
+                    self.picker.explicit_default = false;
+                }
+
+                if self.prewarmed {
+                    self.controller.cancel_prewarm();
+                    self.prewarmed = false;
+                }
+            }
+        }
+
+        self.reset_search_input(window, cx);
+        self.focus_input(window, cx);
+        cx.notify();
+    }
+
     fn select_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
         let (agent, _, _) = self.active_session_meta();
         let normalized = effort.and_then(|e| keep_effort_for_agent(&agent, Some(&e)));
@@ -1404,6 +1968,7 @@ impl Composer {
             session_id,
         } = &self.picker.target
         {
+            self.existing_effort_override = Some(normalized.clone());
             let current_model = self
                 .existing_session_agent_and_model()
                 .and_then(|(_, model, _)| model);
@@ -1452,10 +2017,13 @@ impl Composer {
             ComposerTarget::Existing {
                 machine_id,
                 session_id,
-            } => self
-                .controller
-                .session_effort(machine_id, session_id)
-                .or_else(|| self.selected_effort.clone()),
+            } => match &self.existing_effort_override {
+                Some(overridden) => overridden.clone(),
+                None => self
+                    .controller
+                    .session_effort(machine_id, session_id)
+                    .or_else(|| self.selected_effort.clone()),
+            },
             ComposerTarget::NewDraft { .. } => self.selected_effort.clone(),
         };
         keep_effort_for_agent(agent, raw.as_deref())
@@ -1738,27 +2306,26 @@ impl Composer {
                 return;
             } else if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
                 let models = self.controller.models_arc();
-                let picked_idx = self
+                let (_, _, rows, _) = self.current_picker_rows(&models, cx);
+                let highlight = self
                     .picker
-                    .highlighted_model
-                    .as_ref()
-                    .and_then(|choice| model_index(&models, choice))
-                    .or_else(|| {
-                        let (visible, active) = self.model_options(&models);
-                        active
-                            .filter(|idx| visible.iter().any(|(v_idx, _)| v_idx == idx))
-                            .or_else(|| visible.first().map(|(idx, _)| *idx))
-                    });
-                if let Some(idx) = picked_idx {
-                    self.select_model(idx, cx);
+                    .highlighted_row_key
+                    .as_deref()
+                    .and_then(|k| rows.iter().position(|r| r.row_key() == k));
+                let picked = highlight
+                    .and_then(|idx| rows.get(idx))
+                    .or_else(|| rows.first())
+                    .cloned();
+                if let Some(row) = picked {
+                    self.apply_pick_row(&row, window, cx);
                 } else {
                     self.picker.close_menu();
                     self.reset_search_input(window, cx);
+                    self.focus_input(window, cx);
+                    cx.notify();
                 }
-                self.input.update(cx, |state, cx| state.focus(window, cx));
                 window.prevent_default();
                 cx.stop_propagation();
-                cx.notify();
                 return;
             }
         }
@@ -1789,28 +2356,83 @@ impl Composer {
         }
     }
 
+    fn current_picker_rows(
+        &self,
+        models: &[ModelChoice],
+        cx: &gpui_kit::App,
+    ) -> (String, Vec<HarnessRailItem>, Vec<PickRow>, String) {
+        let is_existing = matches!(self.picker.target, ComposerTarget::Existing { .. });
+        let active_agent = if is_existing {
+            self.existing_session_agent_and_model()
+                .map(|(agent, _, _)| canonical_agent_id(&agent))
+                .unwrap_or_else(|| "claude".to_owned())
+        } else {
+            canonical_agent_id(&self.picker.active_draft_agent(models))
+        };
+        let rail_items = build_harness_rail(models, &active_agent, is_existing);
+        let offered: Vec<String> = rail_items
+            .iter()
+            .filter(|item| item.enabled)
+            .map(|item| item.agent.clone())
+            .collect();
+        let live_query = if self.picker.open_menu == Some(ComposerMenu::Model) {
+            self.search_input.read(cx).value().to_string()
+        } else {
+            String::new()
+        };
+        let (rows, note) =
+            search_picker_rows(models, &active_agent, &live_query, &offered, !is_existing);
+        (active_agent, rail_items, rows, note)
+    }
+
     fn step_open_model_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let models = self.controller.models_arc();
-        self.picker.highlighted_model = self
-            .next_model_index(&models, delta)
-            .map(|idx| models[idx].clone());
+        let (_, _, rows, _) = self.current_picker_rows(&models, cx);
+        if rows.is_empty() {
+            return;
+        }
+        let current = self
+            .picker
+            .highlighted_row_key
+            .as_deref()
+            .and_then(|key| rows.iter().position(|r| r.row_key() == key));
+        let next = if delta > 0 {
+            match current {
+                Some(idx) => (idx + 1).min(rows.len() - 1),
+                None => 0,
+            }
+        } else {
+            match current {
+                Some(idx) => idx.saturating_sub(1),
+                None => 0,
+            }
+        };
+        self.picker.highlighted_row_key = Some(rows[next].row_key());
+        self.model_scroll.scroll_to_item(next);
         cx.notify();
     }
 
-    fn next_model_index(&self, models: &[ModelChoice], delta: isize) -> Option<usize> {
-        let (visible, active) = self.model_options(models);
+    fn next_catalog_model_index(&self, models: &[ModelChoice], delta: isize) -> Option<usize> {
+        let visible: Vec<(usize, &ModelChoice)> = match &self.picker.target {
+            ComposerTarget::Existing { .. } => {
+                let active_agent = self
+                    .existing_session_agent_and_model()
+                    .map(|(agent, _, _)| agent)
+                    .unwrap_or_else(|| "claude".to_owned());
+                filter_picker_models(models, &active_agent, "", false)
+            }
+            ComposerTarget::NewDraft { .. } => models.iter().enumerate().collect(),
+        };
         if visible.is_empty() {
             return None;
         }
-        let position = visible.iter().position(|(idx, _)| Some(*idx) == active);
+        let selected = self.selected_catalog_index(models, &visible);
+        let position = visible.iter().position(|(idx, _)| Some(*idx) == selected);
         let next = match position {
             Some(pos) => (pos as isize + delta).rem_euclid(visible.len() as isize) as usize,
             None if delta < 0 => visible.len() - 1,
             None => 0,
         };
-        if visible.len() > MENU_ROWS {
-            self.menu_scroll.scroll_to_item(next);
-        }
         Some(visible[next].0)
     }
 
@@ -1861,46 +2483,6 @@ impl Composer {
         }
     }
 
-    fn model_options<'a>(
-        &self,
-        models: &'a [ModelChoice],
-    ) -> (Vec<(usize, &'a ModelChoice)>, Option<usize>) {
-        let session = self.existing_session_agent_and_model();
-        let is_open_picker = self.picker.open_menu == Some(ComposerMenu::Model);
-        let visible: Vec<(usize, &'a ModelChoice)> = match &self.picker.target {
-            ComposerTarget::Existing { .. } => {
-                let active_agent = session
-                    .as_ref()
-                    .map(|(agent, _, _)| agent.as_str())
-                    .unwrap_or("claude");
-                let query = if is_open_picker {
-                    self.search_query.as_str()
-                } else {
-                    ""
-                };
-                filter_picker_models(models, active_agent, query, false)
-            }
-            ComposerTarget::NewDraft { .. } => {
-                if is_open_picker {
-                    let active_agent = self.picker.active_draft_agent(models);
-                    filter_picker_models(models, &active_agent, &self.search_query, true)
-                } else {
-                    models.iter().enumerate().collect()
-                }
-            }
-        };
-
-        let selected = self.selected_catalog_index(models, &visible);
-        let active = self
-            .picker
-            .highlighted_model
-            .as_ref()
-            .and_then(|choice| model_index(models, choice))
-            .filter(|idx| visible.iter().any(|(v_idx, _)| v_idx == idx))
-            .or(selected);
-        (visible, active)
-    }
-
     fn resolved_agent_and_model(&self) -> (String, Option<String>) {
         self.picker
             .resolved_agent_and_model(&self.controller.models_arc())
@@ -1909,25 +2491,38 @@ impl Composer {
     fn active_session_meta(&self) -> (String, String, bool) {
         let models = self.controller.models_arc();
         if let Some((agent, model, running)) = self.existing_session_agent_and_model() {
-            let label = model
-                .map(|id| {
-                    models
-                        .iter()
-                        .find(|m| matches_agent(m, &agent) && m.model_id.eq_ignore_ascii_case(&id))
-                        .map(|m| m.label.clone())
-                        .unwrap_or(id)
-                })
-                .unwrap_or_else(|| display_agent_name(&agent));
+            let label = match model {
+                Some(id) if !id.eq_ignore_ascii_case("default") => models
+                    .iter()
+                    .find(|m| matches_agent(m, &agent) && m.model_id.eq_ignore_ascii_case(&id))
+                    .map(|m| choice_display_name(m).to_owned())
+                    .unwrap_or(id),
+                _ => {
+                    let resolved = default_row_note_for_agent(&agent, &models);
+                    if resolved == "its own" {
+                        "Default".to_owned()
+                    } else {
+                        resolved
+                    }
+                }
+            };
             return (agent, label, running);
         }
-        match self.picker.current_model_choice(&models) {
-            Some(choice) => (choice.agent.clone(), choice.label.clone(), false),
-            None => {
-                let agent = self.picker.active_draft_agent(&models);
-                let label = display_agent_name(&agent);
-                (agent, label, false)
-            }
+        if let Some(choice) = &self.picker.selected_model {
+            return (
+                choice.agent.clone(),
+                choice_display_name(choice).to_owned(),
+                false,
+            );
         }
+        let agent = self.picker.active_draft_agent(&models);
+        let resolved = default_row_note_for_agent(&agent, &models);
+        let label = if resolved == "its own" {
+            "Default".to_owned()
+        } else {
+            resolved
+        };
+        (agent, label, false)
     }
 
     fn resolved_machine_id(&self) -> String {
@@ -2245,53 +2840,45 @@ impl Composer {
 
     fn render_model_menu_popover(
         &self,
-        fallback_agent: &str,
-        fallback_label: &str,
+        search_focused: bool,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let models = self.controller.models_arc();
         let is_existing = matches!(self.picker.target, ComposerTarget::Existing { .. });
-        let active_agent = if is_existing {
-            fallback_agent.to_owned()
+        let (active_agent, rail_items, rows, note) = self.current_picker_rows(&models, cx);
+
+        let picked_model_id: String = if is_existing {
+            self.existing_session_agent_and_model()
+                .and_then(|(_, model, _)| model)
+                .filter(|id| !id.eq_ignore_ascii_case("default"))
+                .unwrap_or_default()
         } else {
-            self.picker.active_draft_agent(&models)
+            self.picker
+                .selected_model
+                .as_ref()
+                .map(|m| m.model_id.clone())
+                .unwrap_or_default()
         };
 
-        let (background, hairline, rail_active_bg, rail_hover_bg, row_hover_bg, dim, muted) =
-            if palette.dark {
-                (
-                    Hsla::from(rgb(0x141519)).opacity(0.99),
-                    Hsla::from(rgb(0xffffff)).opacity(0.10),
-                    Hsla::from(rgb(0xffffff)).opacity(0.085),
-                    Hsla::from(rgb(0xffffff)).opacity(0.05),
-                    Hsla::from(rgb(0xffffff)).opacity(0.06),
-                    Hsla::from(rgb(0x666b76)),
-                    Hsla::from(rgb(0x9aa0aa)),
-                )
-            } else {
-                (
-                    palette.bg_surface,
-                    palette.border_strong,
-                    palette.active_pill,
-                    palette.hover,
-                    palette.hover,
-                    palette.dim,
-                    palette.muted,
-                )
-            };
+        let deep_bg = if palette.dark {
+            Hsla::from(rgb(0x101114))
+        } else {
+            palette.bg_surface
+        };
+        let border_col = palette.border;
+        let rail_active_bg = palette.fg.opacity(0.09);
+        let rail_hover_bg = palette.fg.opacity(0.05);
+        let row_active_bg = palette.accent.opacity(0.14);
+        let row_hi_bg = palette.fg.opacity(0.08);
+        let row_hi_border = palette.accent.opacity(0.45);
+        let think_hover_bg = palette.fg.opacity(0.04);
 
-        // Left column: Harness Rail (`146px`, right hairline divider).
-        let rail_items = build_harness_rail(&models, &active_agent, is_existing);
-        let mut rail_col = div()
-            .id("composer-harness-rail")
-            .debug_selector(|| "composer-harness-rail".into())
-            .w(px(146.0))
-            .flex_shrink_0()
-            .border_r_1()
-            .border_color(hairline)
-            .py(px(8.0))
+        // Column 1: Harness Rail (`146px`, `.agc-rail`).
+        let mut rail_inner = div()
+            .w_full()
             .px(px(6.0))
+            .py(px(10.0))
             .flex()
             .flex_col()
             .gap(px(3.0));
@@ -2301,42 +2888,37 @@ impl Composer {
             let debug_agent = item.agent.clone();
             let fg_color = if item.active {
                 palette.fg
-            } else if item.installed {
-                muted
             } else {
-                dim
+                palette.muted
             };
 
             let mut rail_btn = div()
                 .id(("composer-rail-item", idx))
                 .debug_selector(move || format!("composer-rail-{debug_agent}"))
                 .w_full()
-                .h(px(30.0))
+                .h(px(32.0))
+                .flex_shrink_0()
                 .px(px(8.0))
-                .rounded(px(6.0))
-                .relative()
+                .rounded(px(RADIUS_SM))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .when(item.active, |el| el.bg(rail_active_bg))
-                .when(!item.enabled, |el| el.opacity(0.38))
-                .child(
-                    div()
-                        .w(px(2.0))
-                        .h(px(14.0))
-                        .ml(px(-4.0))
-                        .rounded_full()
-                        .when(item.active, |bar| bar.bg(palette.accent)),
-                )
-                .child(icons::render_harness_icon(&item.agent, palette))
+                .min_w_0()
+                .font_family(sans_font())
+                .text_size(px(12.5))
+                .text_color(fg_color)
+                .when(item.active, |el| {
+                    el.bg(rail_active_bg)
+                        .border_l_2()
+                        .border_color(palette.accent)
+                })
+                .when(!item.enabled, |el| el.opacity(0.35))
+                .child(icons::render_harness_icon_sized(&item.agent, 20.0, palette))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family(sans_font())
-                        .text_size(px(12.5))
-                        .text_color(fg_color)
                         .child(SharedString::from(item.label)),
                 );
 
@@ -2348,360 +2930,401 @@ impl Composer {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_rail_harness(&agent_slug, window, cx);
                     }));
-            } else if item.enabled && item.active {
-                rail_btn = rail_btn.cursor_pointer();
             }
 
-            rail_col = rail_col.child(rail_btn);
+            rail_inner = rail_inner.child(rail_btn);
         }
 
-        // Right column top: Search bar (`34px`, bottom hairline divider).
-        let has_query = !self.search_query.is_empty();
-        let search_bar = div()
-            .id("composer-model-search-bar")
-            .debug_selector(|| "composer-model-search-bar".into())
-            .w_full()
-            .h(px(34.0))
+        let rail_col = div()
+            .id("composer-harness-rail")
+            .debug_selector(|| "composer-harness-rail".into())
+            .w(px(146.0))
+            .h_full()
             .flex_shrink_0()
-            .px(px(10.0))
-            .border_b_1()
-            .border_color(hairline)
-            .flex()
-            .items_center()
-            .gap(px(7.0))
-            .child(icons::render_glyph(icons::UiGlyph::Search, 13.0, dim))
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.search_input)
-                        .appearance(false)
-                        .bordered(false)
-                        .xsmall()
-                        .w_full()
-                        .font_family(sans_font())
-                        .text_size(px(12.5))
-                        .text_color(palette.fg),
-                ),
-            )
-            .when(has_query, |bar| {
-                bar.child(
-                    div()
-                        .id("composer-model-search-clear")
-                        .size(px(18.0))
-                        .flex_shrink_0()
-                        .rounded(px(RADIUS_XS))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .hover(move |s| s.bg(row_hover_bg))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.reset_search_input(window, cx);
-                            this.search_input
-                                .update(cx, |state, cx| state.focus(window, cx));
-                            cx.notify();
-                        }))
-                        .child(icons::render_glyph(icons::UiGlyph::Close, 11.0, muted)),
-                )
-            });
+            .border_r_1()
+            .border_color(border_col)
+            .overflow_y_scrollbar()
+            .child(rail_inner);
 
-        // Right column middle: Model list (`max_h(264px)`, `overflow_y_scrollbar()`).
-        let (visible, active_idx) = self.model_options(&models);
-        let selected_idx = self.selected_catalog_index(&models, &visible);
-        let show_row_harness_badge = !is_existing
-            && (!self.search_query.trim().is_empty()
-                || visible
-                    .iter()
-                    .any(|(_, choice)| !matches_agent(choice, &active_agent)));
-
-        let mut rows_col = div()
+        // Column 2: Search & Model List (`flex_1().min_w_0()`, `.agc-list`).
+        let search_border = if search_focused {
+            palette.accent.opacity(0.7)
+        } else {
+            border_col
+        };
+        let find_box = div()
+            .id("composer-model-find")
             .w_full()
-            .p(px(5.0))
+            .flex_shrink_0()
+            .pt(px(12.0))
+            .px(px(12.0))
+            .pb(px(8.0))
+            .child(
+                div()
+                    .id("composer-model-search-bar")
+                    .debug_selector(|| "composer-model-search-bar".into())
+                    .w_full()
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(search_border)
+                    .bg(palette.fg.opacity(0.04))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .flex()
+                    .items_center()
+                    .child(
+                        Input::new(&self.search_input)
+                            .appearance(false)
+                            .bordered(false)
+                            .xsmall()
+                            .w_full()
+                            .font_family(sans_font())
+                            .text_size(px(13.0))
+                            .text_color(palette.fg),
+                    ),
+            );
+
+        let highlight_idx = self
+            .picker
+            .highlighted_row_key
+            .as_deref()
+            .and_then(|key| rows.iter().position(|r| r.row_key() == key));
+        let badged = rows.iter().any(|row| row.agent != active_agent);
+        let search_matched_effort: Option<String> = highlight_idx
+            .and_then(|idx| rows.get(idx))
+            .or_else(|| rows.first())
+            .and_then(|row| row.effort.clone());
+
+        let mut models_scroll_inner = div()
+            .id("composer-model-menu-list")
+            .size_full()
+            .pb(px(8.0))
             .flex()
             .flex_col()
-            .gap(px(MENU_GAP));
+            .overflow_y_scroll()
+            .track_scroll(&self.model_scroll);
 
-        if visible.is_empty() {
-            if !self.search_query.trim().is_empty() {
-                rows_col = rows_col.child(
-                    div()
-                        .id("composer-model-empty")
-                        .w_full()
-                        .h(px(36.0))
-                        .px(px(10.0))
-                        .flex()
-                        .items_center()
-                        .font_family(sans_font())
-                        .text_size(px(12.0))
-                        .text_color(dim)
-                        .child("No model matches."),
-                );
+        for (row_idx, row) in rows.iter().enumerate() {
+            let is_active = row.agent == active_agent
+                && ((row.value.is_empty() && picked_model_id.is_empty())
+                    || (!row.value.is_empty() && row.value.eq_ignore_ascii_case(&picked_model_id)));
+            let is_highlighted = highlight_idx == Some(row_idx);
+            let badge = badged.then(|| icons::render_harness_icon_sized(&row.agent, 18.0, palette));
+            let debug_id = if row.value.is_empty() {
+                match &row.effort {
+                    Some(eff) => format!("composer-model-default:{eff}"),
+                    None => "composer-model-default".to_owned(),
+                }
+            } else if let Some(eff) = &row.effort
+                && rows
+                    .iter()
+                    .any(|other| other.value == row.value && other.effort.is_none())
+            {
+                format!("{}:{eff}", row.value)
             } else {
-                let default_label = if is_existing {
-                    fallback_label
-                } else {
-                    "Default"
-                };
-                rows_col = rows_col.child(
-                    picker_model_row(
-                        None,
-                        default_label,
-                        Some("default"),
-                        false,
-                        true,
-                        true,
-                        palette,
-                    )
-                    .id("composer-model-default-fallback")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.picker.close_menu();
-                        this.reset_search_input(window, cx);
-                        this.focus_input(window, cx);
-                        cx.notify();
-                    })),
-                );
-            }
-        } else {
-            for (catalog_idx, choice) in visible {
-                let is_flsh = classify_harness(&choice.agent) == HarnessKind::Flsh;
-                let detail = (!is_flsh && !choice.model_id.eq_ignore_ascii_case(&choice.label))
-                    .then_some(choice.model_id.as_str());
-                let is_selected = selected_idx == Some(catalog_idx);
-                let is_highlighted = active_idx == Some(catalog_idx);
-                let badge = show_row_harness_badge
-                    .then(|| icons::render_harness_icon_sized(&choice.agent, 14.0, palette));
-                let catalog = models.clone();
-                let model_id_debug = choice.model_id.clone();
-                let hover_choice = choice.clone();
+                row.value.clone()
+            };
+            let row_for_hover = row.row_key();
+            let row_for_click = row.clone();
 
-                rows_col = rows_col.child(
-                    picker_model_row(
-                        badge,
-                        &choice.label,
-                        detail,
-                        is_flsh,
-                        is_selected,
-                        is_highlighted,
-                        palette,
-                    )
-                    .id(("composer-model-option", catalog_idx))
-                    .debug_selector(move || model_id_debug.clone())
-                    .cursor_pointer()
-                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if this.picker.highlighted_model.as_ref() != Some(&hover_choice) {
-                            this.picker.highlighted_model = Some(hover_choice.clone());
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(idx) =
-                            model_index(&this.controller.models_arc(), &catalog[catalog_idx])
-                        {
-                            this.select_model(idx, cx);
-                        }
-                        this.reset_search_input(window, cx);
-                        this.focus_input(window, cx);
-                    })),
-                );
-            }
+            models_scroll_inner = models_scroll_inner.child(
+                picker_model_row(
+                    badge,
+                    &row.label,
+                    (!row.note.is_empty()).then_some(row.note.as_str()),
+                    is_active,
+                    is_highlighted,
+                    palette,
+                )
+                .id(("composer-model-option", row_idx))
+                .debug_selector(move || debug_id.clone())
+                .cursor_pointer()
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if this.picker.highlighted_row_key.as_deref() != Some(row_for_hover.as_str()) {
+                        this.picker.highlighted_row_key = Some(row_for_hover.clone());
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.apply_pick_row(&row_for_click, window, cx);
+                })),
+            );
         }
 
-        let scroll_list = div()
-            .id("composer-model-menu-list")
+        if !note.is_empty() {
+            models_scroll_inner = models_scroll_inner.child(
+                div()
+                    .id("composer-model-empty")
+                    .debug_selector(|| "composer-model-status-note".into())
+                    .mx(px(16.0))
+                    .my(px(8.0))
+                    .font_family(sans_font())
+                    .text_size(px(12.0))
+                    .line_height(px(17.0))
+                    .text_color(palette.dim)
+                    .child(SharedString::from(note)),
+            );
+        }
+
+        let models_scroll_wrap = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
             .w_full()
-            .max_h(px(264.0))
-            .overflow_y_scrollbar()
-            .child(rows_col);
+            .overflow_hidden()
+            .child(models_scroll_inner)
+            .vertical_scrollbar(&self.model_scroll);
 
-        // Right column bottom: Thinking / Effort segmented control + Fast toggle footer.
+        let list_col = div()
+            .id("composer-model-list-col")
+            .flex_1()
+            .min_w(px(140.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(find_box)
+            .child(models_scroll_wrap);
+
+        // Column 3: Thinking & Fast Mode (`184px`, `.agc-think`).
+        let active_agent_name = display_agent_name(&active_agent);
         let effort_levels = efforts_for_agent(&active_agent);
-        let has_fast = supports_fast_mode(&active_agent);
-        let footer = if !effort_levels.is_empty() || has_fast {
-            let active_effort = self.active_effort_for(&active_agent);
+        let active_effort = self.active_effort_for(&active_agent);
+
+        let mut think_inner = div().w_full().pt(px(14.0)).pb(px(10.0)).flex().flex_col();
+
+        if supports_fast_mode(&active_agent) {
             let active_fast = self.active_fast_for(&active_agent).unwrap_or(false);
-            let seg_track_bg = if palette.dark {
-                Hsla::from(rgb(0xffffff)).opacity(0.04)
+            let switch_bg = if active_fast {
+                palette.accent
             } else {
-                palette.bg_elevated
+                palette.fg.opacity(0.14)
             };
-            let seg_active_bg = palette
-                .accent
-                .opacity(if palette.dark { 0.22 } else { 0.15 });
-            let seg_active_border = palette.accent.opacity(0.50);
+            let thumb_bg = Hsla::from(rgb(0xffffff));
 
-            let mut foot = div()
-                .id("composer-model-thinking-footer")
-                .debug_selector(|| "composer-model-thinking-footer".into())
-                .w_full()
-                .flex_shrink_0()
-                .border_t_1()
-                .border_color(hairline)
-                .px(px(10.0))
-                .py(px(8.0))
-                .flex()
-                .flex_col()
-                .gap(px(7.0));
-
-            if !effort_levels.is_empty() {
-                let mut pills = div()
-                    .w_full()
-                    .p(px(2.0))
-                    .rounded(px(6.0))
-                    .bg(seg_track_bg)
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(2.0));
-
-                for (idx, level) in effort_levels.iter().enumerate() {
-                    let level_val = level.value;
-                    let level_lbl = level.label;
-                    let is_on = active_effort
-                        .as_deref()
-                        .is_some_and(|cur| cur.eq_ignore_ascii_case(level_val));
-                    let fg_hover = palette.fg;
-
-                    pills = pills.child(
-                        div()
-                            .id(("composer-effort-pill", idx))
-                            .debug_selector(move || format!("composer-effort-{level_val}"))
-                            .h(px(22.0))
-                            .px(px(7.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .border_1()
-                            .border_color(if is_on {
-                                seg_active_border
-                            } else {
-                                Hsla::default().opacity(0.0)
-                            })
-                            .when(is_on, |el| el.bg(seg_active_bg))
-                            .when(!is_on, |el| {
-                                el.hover(move |s| s.bg(row_hover_bg).text_color(fg_hover))
-                            })
-                            .font_family(sans_font())
-                            .text_size(px(11.5))
-                            .text_color(if is_on { palette.fg } else { muted })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let next = if !is_existing && is_on {
-                                    None
-                                } else {
-                                    Some(level_val.to_owned())
-                                };
-                                this.select_effort(next, cx);
-                            }))
-                            .child(level_lbl),
-                    );
-                }
-
-                foot = foot.child(
+            think_inner = think_inner
+                .child(
                     div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .font_family(mono_font())
-                                .text_size(px(11.0))
-                                .text_color(muted)
-                                .child("Thinking"),
-                        )
-                        .child(pills),
-                );
-            }
-
-            if has_fast {
-                let switch_bg = if active_fast {
-                    palette.accent
-                } else if palette.dark {
-                    Hsla::from(rgb(0xffffff)).opacity(0.14)
-                } else {
-                    palette.border_strong
-                };
-                let thumb_bg = Hsla::from(rgb(0xffffff));
-
-                foot = foot.child(
-                    div()
-                        .id("composer-fast-toggle")
-                        .debug_selector(|| "composer-fast-toggle".into())
-                        .w_full()
-                        .h(px(24.0))
-                        .px(px(2.0))
-                        .rounded(px(4.0))
-                        .cursor_pointer()
+                        .mx(px(16.0))
+                        .mb(px(4.0))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_fast_mode(cx);
-                        }))
+                        .gap(px(6.0))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .font_family(mono_font())
-                                        .text_size(px(11.0))
-                                        .text_color(if active_fast { palette.fg } else { muted })
-                                        .child("Fast"),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(mono_font())
-                                        .text_size(px(10.5))
-                                        .text_color(dim)
-                                        .child("Higher usage"),
-                                ),
+                                .font_family(sans_font())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(12.0))
+                                .text_color(palette.muted)
+                                .child("Fast mode"),
                         )
                         .child(
                             div()
+                                .id("composer-fast-toggle")
+                                .debug_selector(|| "composer-fast-toggle".into())
                                 .w(px(28.0))
                                 .h(px(16.0))
                                 .p(px(2.0))
                                 .rounded_full()
+                                .cursor_pointer()
                                 .bg(switch_bg)
                                 .flex()
                                 .items_center()
                                 .when(active_fast, |sw| sw.justify_end())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_fast_mode(cx);
+                                }))
                                 .child(div().size(px(12.0)).rounded_full().bg(thumb_bg)),
                         ),
+                )
+                .child(
+                    div()
+                        .mx(px(16.0))
+                        .mb(px(12.0))
+                        .font_family(sans_font())
+                        .text_size(px(12.0))
+                        .line_height(px(17.0))
+                        .text_color(palette.dim)
+                        .child("Higher usage."),
+                );
+        }
+
+        think_inner = think_inner.child(
+            div()
+                .mx(px(16.0))
+                .mb(px(8.0))
+                .font_family(sans_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(12.0))
+                .text_color(palette.muted)
+                .child("Thinking"),
+        );
+
+        if effort_levels.is_empty() {
+            think_inner = think_inner.child(
+                div()
+                    .id("composer-thinking-empty-note")
+                    .debug_selector(|| "composer-thinking-empty-note".into())
+                    .mx(px(16.0))
+                    .font_family(sans_font())
+                    .text_size(px(12.0))
+                    .line_height(px(17.0))
+                    .text_color(palette.dim)
+                    .child(SharedString::from(effort_note(&active_agent_name))),
+            );
+        } else {
+            let default_on = active_effort.is_none();
+            let transparent_border = Hsla::default().opacity(0.0);
+
+            think_inner = think_inner.child(
+                div()
+                    .id("composer-effort-default")
+                    .debug_selector(|| "composer-effort-default".into())
+                    .min_h(px(30.0))
+                    .mx(px(6.0))
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(transparent_border)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .font_family(sans_font())
+                    .text_size(px(13.0))
+                    .text_color(palette.fg)
+                    .when(default_on, |el| el.bg(row_active_bg))
+                    .when(!default_on, |el| el.hover(move |s| s.bg(think_hover_bg)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_effort(None, cx);
+                    }))
+                    .child("Default")
+                    .when(default_on, |el| {
+                        el.child(icons::render_glyph(
+                            icons::UiGlyph::Check,
+                            12.0,
+                            palette.accent,
+                        ))
+                    }),
+            );
+
+            for (idx, level) in effort_levels.iter().enumerate() {
+                let level_val = level.value;
+                let level_lbl = level.label;
+                let is_on = active_effort
+                    .as_deref()
+                    .is_some_and(|cur| cur.eq_ignore_ascii_case(level_val));
+                let is_search_hi = !is_on
+                    && search_matched_effort
+                        .as_deref()
+                        .is_some_and(|matched| matched.eq_ignore_ascii_case(level_val));
+
+                think_inner = think_inner.child(
+                    div()
+                        .id(("composer-effort-pill", idx))
+                        .debug_selector(move || format!("composer-effort-{level_val}"))
+                        .min_h(px(30.0))
+                        .mx(px(6.0))
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(if is_search_hi {
+                            row_hi_border
+                        } else {
+                            transparent_border
+                        })
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .font_family(sans_font())
+                        .text_size(px(13.0))
+                        .text_color(palette.fg)
+                        .when(is_on, |el| el.bg(row_active_bg))
+                        .when(is_search_hi, |el| el.bg(row_hi_bg))
+                        .when(!is_on && !is_search_hi, |el| {
+                            el.hover(move |s| s.bg(think_hover_bg))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_effort(Some(level_val.to_owned()), cx);
+                        }))
+                        .child(level_lbl)
+                        .when(is_on, |el| {
+                            el.child(icons::render_glyph(
+                                icons::UiGlyph::Check,
+                                12.0,
+                                palette.accent,
+                            ))
+                        }),
                 );
             }
+        }
 
-            Some(foot)
-        } else {
-            None
-        };
+        let think_col = div()
+            .id("composer-thinking-col")
+            .debug_selector(|| "composer-thinking-col".into())
+            .w(px(184.0))
+            .h_full()
+            .flex_shrink_0()
+            .border_l_1()
+            .border_color(border_col)
+            .overflow_y_scrollbar()
+            .child(think_inner);
 
-        let right_col = div()
-            .flex_1()
-            .min_w_0()
+        let top_columns = div()
+            .w_full()
+            .h(px(308.0))
+            .min_h_0()
             .flex()
-            .flex_col()
-            .child(search_bar)
-            .child(scroll_list)
-            .when_some(footer, |col, foot| col.child(foot));
+            .flex_row()
+            .child(rail_col)
+            .child(list_col)
+            .child(think_col);
+
+        // Bottom Full-Width Footer (`30px`, `.agc-foot`).
+        let footer = div()
+            .id("composer-model-picker-footer")
+            .debug_selector(|| "composer-model-picker-footer".into())
+            .w_full()
+            .h(px(30.0))
+            .flex_shrink_0()
+            .px(px(12.0))
+            .border_t_1()
+            .border_color(border_col)
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .font_family(mono_font())
+            .text_size(px(11.0))
+            .text_color(palette.dim)
+            .child(picker_footer_hint("\u{2191}\u{2193}", "move", palette))
+            .child(picker_footer_hint("\u{21b5}", "choose", palette))
+            .child(picker_footer_hint("esc", "close", palette));
+
+        let shade_color = if palette.dark {
+            Hsla::from(rgb(0x000000)).opacity(0.50)
+        } else {
+            Hsla::from(rgb(0x000000)).opacity(0.16)
+        };
 
         div()
             .id("composer-model-menu")
             .debug_selector(|| "composer-model-menu".into())
-            .absolute()
-            .bottom(px(36.0))
-            .right(px(0.0))
-            .w(px(476.0))
-            .rounded(px(10.0))
-            .bg(background)
+            .w_full()
+            .max_w(px(700.0))
+            .rounded(px(RADIUS_MD))
+            .bg(deep_bg)
             .border_1()
-            .border_color(hairline)
-            .shadow_lg()
+            .border_color(border_col)
+            .shadow(vec![BoxShadow {
+                color: shade_color,
+                offset: point(px(0.0), px(16.0)),
+                blur_radius: px(44.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
             .overflow_hidden()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
@@ -2711,9 +3334,9 @@ impl Composer {
                 }
             }))
             .flex()
-            .flex_row()
-            .child(rail_col)
-            .child(right_col)
+            .flex_col()
+            .child(top_columns)
+            .child(footer)
             .with_animation(
                 "composer-model-menu-pop",
                 Animation::new(Duration::from_millis(POP_ANIM_MS))
@@ -2843,83 +3466,108 @@ const MENU_ROWS: usize = 14;
 const ROW_HEIGHT: f32 = 30.0;
 const MENU_GAP: f32 = 2.0;
 
+fn picker_footer_hint(keycap: &'static str, action: &'static str, palette: &BeepPalette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .child(
+            div()
+                .px(px(4.0))
+                .rounded(px(RADIUS_XS))
+                .border_1()
+                .border_color(palette.border)
+                .bg(palette.bg_elevated)
+                .font_family(mono_font())
+                .text_size(px(10.5))
+                .text_color(palette.muted)
+                .child(keycap),
+        )
+        .child(
+            div()
+                .font_family(mono_font())
+                .text_size(px(11.0))
+                .text_color(palette.dim)
+                .child(action),
+        )
+}
+
 fn picker_model_row(
     badge: Option<AnyElement>,
     label: &str,
-    detail: Option<&str>,
-    use_mono_label: bool,
+    note: Option<&str>,
     selected: bool,
     highlighted: bool,
     palette: &BeepPalette,
 ) -> Div {
-    let (fg, selected_fill, hi_fill) = if palette.dark {
-        (
-            Hsla::from(rgb(0xe6e8ec)),
-            palette.accent.opacity(0.14),
-            Hsla::from(rgb(0xffffff)).opacity(0.065),
-        )
-    } else {
-        (palette.fg, palette.accent.opacity(0.12), palette.hover)
-    };
+    let selected_fill = palette.accent.opacity(0.14);
+    let hi_fill = palette.fg.opacity(0.08);
+    let hi_border = palette.accent.opacity(0.45);
+    let transparent_border = Hsla::default().opacity(0.0);
     let label_owned = label.to_owned();
     let label_debug = label.to_owned();
 
     div()
-        .w_full()
-        .min_w_0()
-        .h(px(ROW_HEIGHT))
+        .min_h(px(32.0))
         .flex_shrink_0()
-        .px(px(9.0))
-        .rounded(px(6.0))
+        .mx(px(6.0))
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(if highlighted {
+            hi_border
+        } else {
+            transparent_border
+        })
         .flex()
         .items_center()
-        .gap(px(7.0))
+        .gap(px(8.0))
+        .min_w_0()
         .when(selected, |row| row.bg(selected_fill))
         .when(!selected && highlighted, |row| row.bg(hi_fill))
-        .hover(move |row| row.bg(if selected { selected_fill } else { hi_fill }))
+        .hover(move |row| {
+            row.bg(if selected { selected_fill } else { hi_fill })
+                .border_color(hi_border)
+        })
         .when_some(badge, |row, icon| row.child(icon))
         .child(
             div()
                 .debug_selector(move || format!("picker-label-{label_debug}"))
                 .min_w_0()
                 .truncate()
-                .font_family(if use_mono_label {
-                    mono_font()
-                } else {
-                    sans_font()
-                })
-                .text_size(px(12.5))
-                .text_color(fg)
+                .font_family(sans_font())
+                .text_size(px(13.0))
+                .text_color(palette.fg)
                 .child(label_owned),
         )
         .child(div().flex_1())
-        .when_some(detail, |row, text| {
+        .when_some(note, |row, text| {
             row.child(
                 div()
                     .min_w_0()
-                    .max_w(px(108.0))
+                    .max_w(px(150.0))
                     .truncate()
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.dim)
+                    .font_family(sans_font())
+                    .text_size(px(11.5))
+                    .text_color(palette.muted)
                     .child(text.to_owned()),
             )
         })
-        .child(
-            div()
-                .size(px(14.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(selected, |slot| {
-                    slot.child(icons::render_glyph(
+        .when(selected, |row| {
+            row.child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::render_glyph(
                         icons::UiGlyph::Check,
                         12.0,
                         palette.accent,
-                    ))
-                }),
-        )
+                    )),
+            )
+        })
 }
 
 fn menu_row(
@@ -3006,6 +3654,27 @@ impl Render for Composer {
                 state.set_placeholder(desired_placeholder, window, cx);
             });
         }
+
+        let is_existing = matches!(self.picker.target, ComposerTarget::Existing { .. });
+        let desired_search_placeholder = if !is_existing {
+            SharedString::from("Search models\u{2026}")
+        } else {
+            SharedString::from(format!(
+                "Search {} models\u{2026}",
+                display_agent_name(&agent_id)
+            ))
+        };
+        if self.search_placeholder != desired_search_placeholder {
+            self.search_placeholder = desired_search_placeholder.clone();
+            self.search_input.update(cx, |state, cx| {
+                state.set_placeholder(desired_search_placeholder, window, cx);
+            });
+        }
+        let search_focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
 
         let bar_bg = if palette.dark {
             Hsla::from(rgb(0x141519)).opacity(0.96)
@@ -3184,10 +3853,6 @@ impl Render for Composer {
         }
 
         right_controls = right_controls.child(model_btn);
-        if model_menu_open {
-            let popover = self.render_model_menu_popover(&agent_id, &model_name, &palette, cx);
-            right_controls = right_controls.child(deferred(popover).with_priority(20));
-        }
 
         let (voice_is_quiet_idle, voice_unavailable) = {
             let vc = self.voice_controls.read(cx);
@@ -3273,7 +3938,8 @@ impl Render for Composer {
 
         right_controls = right_controls.child(send_or_stop_btn);
 
-        let main_row = div()
+        let mut main_row = div()
+            .relative()
             .w_full()
             .flex()
             .flex_row()
@@ -3282,6 +3948,19 @@ impl Render for Composer {
             .child(attach_btn)
             .child(input_el)
             .child(right_controls);
+
+        if model_menu_open {
+            let popover = self.render_model_menu_popover(search_focused, &palette, cx);
+            let anchor_overlay = div()
+                .absolute()
+                .bottom(px(34.0))
+                .left(px(-12.0))
+                .right(px(0.0))
+                .flex()
+                .justify_end()
+                .child(popover);
+            main_row = main_row.child(deferred(anchor_overlay).with_priority(20));
+        }
 
         let drop_accent = palette.accent;
         let drop_tint = palette
@@ -3445,9 +4124,11 @@ impl Render for Composer {
 #[cfg(test)]
 mod tests {
     use super::{
-        ComposerMenu, ComposerPickerState, ComposerTarget, available_models_for_agent,
-        build_harness_rail, display_agent_name, efforts_for_agent, filter_picker_models,
-        format_model_pill_label, keep_effort_for_agent, supports_fast_mode,
+        ComposerMenu, ComposerPickerState, ComposerTarget, ModelSearch, RAIL_HARNESSES,
+        available_models_for_agent, build_harness_rail, default_row_note_for_agent,
+        display_agent_name, effort_note, efforts_for_agent, filter_picker_models,
+        format_model_pill_label, keep_effort_for_agent, model_rows_for_agent, model_search,
+        search_picker_rows, searched_harnesses, supports_fast_mode,
     };
     use beep_app::state::{MachineSummary, ModelChoice};
     use gpui_kit::{Keystroke, Modifiers};
@@ -3512,12 +4193,25 @@ mod tests {
         cx.simulate_click(trigger.center(), Modifiers::default());
         let menu = cx
             .debug_bounds("composer-model-menu")
-            .expect("two-column model picker");
+            .expect("three-column model picker");
         let rail = cx
             .debug_bounds("composer-harness-rail")
             .expect("harness rail");
-        assert_eq!(menu.size.width, px(476.0));
+        let think_col = cx
+            .debug_bounds("composer-thinking-col")
+            .expect("thinking column");
+        let foot = cx
+            .debug_bounds("composer-model-picker-footer")
+            .expect("picker footer");
+        assert_eq!(menu.size.width, px(700.0));
+        assert_eq!(menu.size.height, px(340.0));
         assert_eq!(rail.size.width, px(146.0));
+        assert_eq!(think_col.size.width, px(184.0));
+        assert_eq!(foot.size.height, px(30.0));
+        assert!(composer.read_with(cx, |c, _| c.is_model_menu_open()));
+        let default_row = cx
+            .debug_bounds("composer-model-default")
+            .expect("default row");
         let current = cx.debug_bounds("claude-sonnet-4-6").expect("current model");
         let choice = cx.debug_bounds("claude-opus-4-6").expect("other model");
         let label = cx
@@ -3525,8 +4219,12 @@ mod tests {
             .expect("model text");
         assert!(label.size.width > px(0.0) && label.size.height > px(0.0));
         assert!(choice.contains(&label.center()));
-        assert_eq!(choice.size.height, px(30.0));
-        assert!(current.bottom() <= choice.top() && choice.bottom() < trigger.top());
+        assert!(choice.size.height >= px(32.0));
+        assert!(
+            default_row.bottom() <= current.top()
+                && current.bottom() <= choice.top()
+                && choice.bottom() < trigger.top()
+        );
         assert!(cx.debug_bounds("gpt-5.4").is_none());
 
         // Clicking Thinking effort pill updates session effort while keeping picker open.
@@ -3555,9 +4253,11 @@ mod tests {
             composer.update(cx, |composer, _| composer.open_menu()),
             None
         );
+        assert!(!composer.read_with(cx, |c, _| c.is_model_menu_open()));
         let trigger = cx.debug_bounds("model-picker").expect("model chip");
         cx.simulate_click(trigger.center(), Modifiers::default());
-        cx.simulate_keystrokes("up enter");
+        // Row 0 is `Default`, Row 1 is `claude-sonnet-4-6`: two `down` strokes + `enter` selects it.
+        cx.simulate_keystrokes("down down enter");
         assert_eq!(
             controller.open_session_arc().expect("selected").row.model,
             row.model
@@ -4007,12 +4707,329 @@ mod tests {
 
         // Changing target closes the menu and clears the keyboard highlight.
         picker.toggle_menu(ComposerMenu::Model);
+        picker.highlighted_row_key = Some("claude/claude-sonnet-4-6/".to_owned());
         assert!(picker.set_target(ComposerTarget::Existing {
             machine_id: "local-box".to_owned(),
             session_id: "sess-1".to_owned(),
         }));
         assert_eq!(picker.open_menu, None);
-        assert_eq!(picker.highlighted_model, None);
+        assert_eq!(picker.highlighted_row_key, None);
+    }
+
+    #[test]
+    fn model_search_cross_harness_effort_parsing_default_row_and_twins_notes() {
+        let offered = vec![
+            "claude".to_owned(),
+            "codex".to_owned(),
+            "agy".to_owned(),
+            "pi".to_owned(),
+            "flsh".to_owned(),
+            "opencode".to_owned(),
+            "hermes".to_owned(),
+        ];
+
+        // 1. Per-harness effort lists and `effort_note`.
+        let to_vals = |agent: &str| -> Vec<&'static str> {
+            efforts_for_agent(agent).iter().map(|e| e.value).collect()
+        };
+        assert_eq!(
+            to_vals("claude"),
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(
+            to_vals("codex"),
+            vec![
+                "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"
+            ]
+        );
+        assert_eq!(
+            to_vals("agy"),
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(
+            to_vals("pi"),
+            vec!["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(to_vals("flsh"), vec!["off", "low", "medium", "high"]);
+        assert!(efforts_for_agent("opencode").is_empty());
+        assert!(efforts_for_agent("hermes").is_empty());
+        assert_eq!(
+            effort_note("OpenCode"),
+            "OpenCode has no thinking setting Beep can pass."
+        );
+        assert_eq!(
+            effort_note("Hermes"),
+            "Hermes has no thinking setting Beep can pass."
+        );
+
+        // 2. Exact `RAIL` ordering: `["claude", "codex", "agy", "pi", "flsh"]` followed by extras.
+        let catalog = vec![
+            ModelChoice {
+                agent: "claude".to_owned(),
+                model_id: "claude-sonnet-4-6".to_owned(),
+                label: "Claude Sonnet 4.6".to_owned(),
+            },
+            ModelChoice {
+                agent: "claude".to_owned(),
+                model_id: "claude-opus-5-5".to_owned(),
+                label: "Claude Opus 5.5".to_owned(),
+            },
+            ModelChoice {
+                agent: "codex".to_owned(),
+                model_id: "gpt-5.4".to_owned(),
+                label: "GPT-5.4".to_owned(),
+            },
+            ModelChoice {
+                agent: "agy".to_owned(),
+                model_id: "gemini-4-neon".to_owned(),
+                label: "Gemini 4 Neon".to_owned(),
+            },
+            ModelChoice {
+                agent: "hermes".to_owned(),
+                model_id: "hermes-3-70b".to_owned(),
+                label: "Hermes 3 70B".to_owned(),
+            },
+            ModelChoice {
+                agent: "opencode".to_owned(),
+                model_id: "anthropic/claude-sonnet-4-6".to_owned(),
+                label: "Claude Sonnet 4.6".to_owned(),
+            },
+        ];
+        let rail = build_harness_rail(&catalog, "claude", false);
+        let rail_slugs: Vec<&str> = rail.iter().map(|r| r.agent.as_str()).collect();
+        assert_eq!(&rail_slugs[..5], RAIL_HARNESSES);
+        assert_eq!(&rail_slugs[5..], &["hermes", "opencode"]);
+
+        // 3. `model_search` harness extraction + `searched_harnesses` cross-harness vs effort-only scoping.
+        assert_eq!(
+            model_search("codex gpt", &offered),
+            ModelSearch {
+                agent: Some("codex".to_owned()),
+                words: "gpt".to_owned(),
+            }
+        );
+        assert_eq!(
+            model_search("opus 5.5 high", &offered),
+            ModelSearch {
+                agent: None,
+                words: "opus 5.5 high".to_owned(),
+            }
+        );
+        let effort_only = model_search("high", &offered);
+        assert_eq!(
+            searched_harnesses(&effort_only, "claude", &offered),
+            vec!["claude".to_owned()]
+        );
+        let cross_model = model_search("opus 5.5 high", &offered);
+        assert_eq!(searched_harnesses(&cross_model, "agy", &offered), offered);
+
+        // 4. Cross-harness search + `-`/`_` -> `.` normalization + inline effort parsing:
+        //    - `"opus 5.5 high"` while active on `agy` finds Claude Opus 5.5 with `effort = Some("high")`.
+        let (opus_high_rows, opus_high_note) =
+            search_picker_rows(&catalog, "agy", "opus 5.5 high", &offered, true);
+        assert_eq!(opus_high_note, "");
+        assert_eq!(opus_high_rows.len(), 1);
+        assert_eq!(opus_high_rows[0].agent, "claude");
+        assert_eq!(opus_high_rows[0].value, "claude-opus-5-5");
+        assert_eq!(opus_high_rows[0].label, "Claude Opus 5.5 \u{00b7} High");
+        assert_eq!(opus_high_rows[0].effort.as_deref(), Some("high"));
+        assert_eq!(opus_high_rows[0].note, "");
+
+        //    - Prefix `"opus 5.5 h"` also resolves `effort = Some("high")`.
+        let (opus_prefix_rows, _) =
+            search_picker_rows(&catalog, "codex", "opus 5.5 h", &offered, true);
+        assert_eq!(opus_prefix_rows.len(), 1);
+        assert_eq!(opus_prefix_rows[0].value, "claude-opus-5-5");
+        assert_eq!(opus_prefix_rows[0].effort.as_deref(), Some("high"));
+
+        //    - `"5.5"` matches `"claude-opus-5-5"` even when label has no `"5.5"`.
+        let slug_only_catalog = vec![ModelChoice {
+            agent: "claude".to_owned(),
+            model_id: "claude-opus-5-5".to_owned(),
+            label: "Claude Opus".to_owned(),
+        }];
+        let (dot_rows, _) = search_picker_rows(&slug_only_catalog, "claude", "5.5", &offered, true);
+        assert_eq!(dot_rows.len(), 1);
+        assert_eq!(dot_rows[0].value, "claude-opus-5-5");
+
+        //    - `"codex gpt"` filters strictly to `codex` and sorts explicit `gpt-5.4` ahead of
+        //      query-matched `Default` (whose resolved note is `"GPT-5.4"`).
+        let (codex_rows, _) = search_picker_rows(&catalog, "claude", "codex gpt", &offered, true);
+        assert_eq!(codex_rows.len(), 2);
+        assert_eq!(codex_rows[0].agent, "codex");
+        assert_eq!(codex_rows[0].value, "gpt-5.4");
+        assert_eq!(codex_rows[0].note, "");
+        assert_eq!(codex_rows[1].agent, "codex");
+        assert_eq!(codex_rows[1].value, "");
+        assert_eq!(codex_rows[1].label, "Default");
+        assert_eq!(codex_rows[1].note, "GPT-5.4");
+
+        // 5. `Default` row resolution & `twins` note disambiguation (no raw slugs on unique models!).
+        assert_eq!(default_row_note_for_agent("agy", &catalog), "Gemini 4 Neon");
+        assert_eq!(default_row_note_for_agent("pi", &catalog), "its own");
+
+        let (agy_rows, agy_note) = model_rows_for_agent("agy", &catalog, "");
+        assert_eq!(agy_note, "");
+        assert_eq!(agy_rows.len(), 2);
+        assert_eq!(agy_rows[0].value, "");
+        assert_eq!(agy_rows[0].label, "Default");
+        assert_eq!(agy_rows[0].note, "Gemini 4 Neon");
+        assert_eq!(agy_rows[1].value, "gemini-4-neon");
+        assert_eq!(agy_rows[1].label, "Gemini 4 Neon");
+        assert_eq!(agy_rows[1].note, "", "unique model must not show raw slug");
+
+        let (pi_rows, pi_note) = model_rows_for_agent("pi", &catalog, "");
+        assert_eq!(pi_rows.len(), 1);
+        assert_eq!(pi_rows[0].label, "Default");
+        assert_eq!(pi_rows[0].note, "its own");
+        assert_eq!(pi_note, "Asking the machine which models it has\u{2026}");
+
+        let twins_catalog = vec![
+            // Unique bare model: empty note (no raw slug).
+            ModelChoice {
+                agent: "flsh".to_owned(),
+                model_id: "kimi-k2".to_owned(),
+                label: "Kimi K2".to_owned(),
+            },
+            // Unique model under a provider: note is ONLY the provider.
+            ModelChoice {
+                agent: "flsh".to_owned(),
+                model_id: "anthropic:claude-sonnet-4-6".to_owned(),
+                label: "Claude Sonnet 4.6".to_owned(),
+            },
+            // Twins sharing the exact same display name AND provider: disambiguated with `provider · id`.
+            ModelChoice {
+                agent: "flsh".to_owned(),
+                model_id: "openrouter:deepseek/deepseek-r1".to_owned(),
+                label: "DeepSeek R1".to_owned(),
+            },
+            ModelChoice {
+                agent: "flsh".to_owned(),
+                model_id: "openrouter:tngtech/deepseek-r1".to_owned(),
+                label: "DeepSeek R1".to_owned(),
+            },
+            // Same display name under a DIFFERENT provider: not twins, so note is ONLY `"together"`.
+            ModelChoice {
+                agent: "flsh".to_owned(),
+                model_id: "together:deepseek-ai/deepseek-r1".to_owned(),
+                label: "DeepSeek R1".to_owned(),
+            },
+        ];
+        let (flsh_rows, _) = model_rows_for_agent("flsh", &twins_catalog, "");
+        assert_eq!(flsh_rows.len(), 6);
+        assert_eq!(flsh_rows[1].label, "Kimi K2");
+        assert_eq!(flsh_rows[1].note, "");
+        assert_eq!(flsh_rows[2].label, "Claude Sonnet 4.6");
+        assert_eq!(flsh_rows[2].note, "anthropic");
+        assert_eq!(flsh_rows[3].label, "DeepSeek R1");
+        assert_eq!(
+            flsh_rows[3].note,
+            "openrouter \u{00b7} openrouter:deepseek/deepseek-r1"
+        );
+        assert_eq!(flsh_rows[4].label, "DeepSeek R1");
+        assert_eq!(
+            flsh_rows[4].note,
+            "openrouter \u{00b7} openrouter:tngtech/deepseek-r1"
+        );
+        assert_eq!(flsh_rows[5].label, "DeepSeek R1");
+        assert_eq!(flsh_rows[5].note, "together");
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn search_query_with_inline_effort_applies_both_cross_harness_model_and_effort_on_enter(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::Composer;
+        use beep_app::{AppController, AppPaths, NullSink};
+        use gpui_kit::{
+            AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+            Window, div,
+        };
+        use std::sync::Arc;
+
+        struct Host(Entity<Composer>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(self.0.clone())
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let controller = AppController::start_offline_preview(
+            AppPaths::new(dir.path().join("app")).expect("paths"),
+            Arc::new(NullSink),
+            runtime.handle().clone(),
+        )
+        .expect("preview controller");
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply_beep_theme(true, cx);
+        });
+
+        let handle = controller.clone();
+        let (root, cx) = cx.add_window_view(move |window, cx| {
+            Host(cx.new(|cx| {
+                Composer::new(
+                    handle,
+                    ComposerTarget::NewDraft {
+                        project_id: None,
+                        cwd: None,
+                    },
+                    window,
+                    cx,
+                )
+            }))
+        });
+        let composer = root.update(cx, |view, _| view.0.clone());
+
+        // Open picker (starts on Claude), switch rail to Hermes to verify empty thinking note,
+        // then type cross-harness + inline effort query `"opus 4.6 max"` and press Enter.
+        let trigger = cx.debug_bounds("model-picker").expect("model chip");
+        cx.simulate_click(trigger.center(), Modifiers::default());
+        let hermes_rail = cx
+            .debug_bounds("composer-rail-hermes")
+            .expect("hermes rail");
+        cx.simulate_click(hermes_rail.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("composer-thinking-empty-note").is_some());
+
+        cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.search_input.update(cx, |state, cx| {
+                    state.set_value("opus 4.6 max".to_owned(), window, cx);
+                });
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("picker-label-Claude Opus 4.6 \u{00b7} Max")
+                .is_some()
+        );
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        composer.read_with(cx, |composer, _| {
+            assert!(!composer.is_model_menu_open());
+            let (agent, model_name, _) = composer.active_session_meta();
+            let eff = composer.active_effort_for(&agent);
+            assert_eq!(agent, "claude");
+            assert_eq!(
+                format_model_pill_label(&model_name, &agent, eff.as_deref()),
+                "Max Claude Opus 4.6"
+            );
+        });
     }
 
     fn make_test_image_bytes(format: image::ImageFormat) -> Vec<u8> {

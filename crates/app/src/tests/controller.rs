@@ -2576,3 +2576,340 @@ async fn streaming_machine_session_merges_preserve_peers_until_offline_prune() {
     );
     assert!(sink.snapshot().contains(&AppEvent::SessionsChanged));
 }
+
+#[tokio::test]
+async fn apply_file_action_executes_local_mutations_refreshes_files_and_rejects_traversal() {
+    let app_dir = TempDir::new().expect("app dir");
+    let work_dir = TempDir::new().expect("work dir");
+    let root = work_dir.path().to_path_buf();
+
+    let paths = AppPaths::new(app_dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview");
+
+    let clear_events = || {
+        sink.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    };
+    let wait_files_updated = || async {
+        timeout(
+            Duration::from_secs(5),
+            sink.wait_for(|e| matches!(e, AppEvent::FilesUpdated)),
+        )
+        .await
+        .expect("FilesUpdated delivered")
+    };
+    let wait_error = || async {
+        timeout(
+            Duration::from_secs(5),
+            sink.wait_for(|e| matches!(e, AppEvent::Error(_))),
+        )
+        .await
+        .expect("Error delivered")
+    };
+
+    // 1. CreateFile creates nested parent dirs, creates an empty file, and updates open_files.
+    clear_events();
+    ctrl.apply_file_action(
+        "local".to_owned(),
+        root.clone(),
+        FileBrowserAction::CreateFile {
+            rel_path: "src/hello.rs".to_owned(),
+        },
+    );
+    wait_files_updated().await;
+    assert!(root.join("src/hello.rs").is_file());
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/hello.rs")).expect("read empty"),
+        ""
+    );
+    assert!(ctrl.open_files().iter().any(|f| f.path == "src/hello.rs"));
+    std::fs::write(root.join("src/hello.rs"), "pub fn greet() {}\n").expect("seed hello.rs");
+
+    // Duplicate CreateFile fails without overwriting existing content.
+    clear_events();
+    ctrl.apply_file_action(
+        "local".to_owned(),
+        root.clone(),
+        FileBrowserAction::CreateFile {
+            rel_path: "src/hello.rs".to_owned(),
+        },
+    );
+    wait_error().await;
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/hello.rs")).expect("preserved"),
+        "pub fn greet() {}\n"
+    );
+
+    // 2. CreateFolder creates nested directory and fails if it already exists.
+    clear_events();
+    ctrl.apply_file_action(
+        "local".to_owned(),
+        root.clone(),
+        FileBrowserAction::CreateFolder {
+            rel_path: "assets/icons".to_owned(),
+        },
+    );
+    wait_files_updated().await;
+    assert!(root.join("assets/icons").is_dir());
+
+    clear_events();
+    ctrl.apply_file_action(
+        "local".to_owned(),
+        root.clone(),
+        FileBrowserAction::CreateFolder {
+            rel_path: "assets/icons".to_owned(),
+        },
+    );
+    wait_error().await;
+
+    // 3. Rename moves file to new relative path and fails when source is missing or dest exists.
+    clear_events();
+    ctrl.apply_file_action(
+        "local".to_owned(),
+        root.clone(),
+        FileBrowserAction::Rename {
+            from_rel: "src/hello.rs".to_owned(),
+            to_rel: "src/lib.rs".to_owned(),
+        },
+    );
+    wait_files_updated().await;
+    assert!(!root.join("src/hello.rs").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/lib.rs")).expect("renamed content"),
+        "pub fn greet() {}\n"
+    );
+
+    // 4. Copy copies files and recursive folders into dest_dir_rel/<basename>, and rejects self-copy.
+    std::fs::write(root.join("src/extra.rs"), "pub const X: u8 = 1;\n").expect("write extra");
+    clear_events();
+    ctrl.apply_file_action(
+        "local".to_owned(),
+        root.clone(),
+        FileBrowserAction::Copy {
+            rel_paths: vec!["src".to_owned()],
+            dest_dir_rel: "backup".to_owned(),
+        },
+    );
+    wait_files_updated().await;
+    assert!(root.join("src/lib.rs").is_file());
+    assert_eq!(
+        std::fs::read_to_string(root.join("backup/src/lib.rs")).expect("copied lib"),
+        "pub fn greet() {}\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("backup/src/extra.rs")).expect("copied extra"),
+        "pub const X: u8 = 1;\n"
+    );
+
+    // Copying a directory into itself or a descendant must fail.
+    clear_events();
+    ctrl.apply_file_action(
+        "local".to_owned(),
+        root.clone(),
+        FileBrowserAction::Copy {
+            rel_paths: vec!["backup".to_owned()],
+            dest_dir_rel: "backup/nested".to_owned(),
+        },
+    );
+    wait_error().await;
+    assert!(!root.join("backup/nested").exists());
+
+    // 5. Move moves items into dest_dir_rel/<basename> (including empty dest_dir_rel for root).
+    clear_events();
+    ctrl.apply_file_action(
+        "local".to_owned(),
+        root.clone(),
+        FileBrowserAction::Move {
+            rel_paths: vec!["backup/src/extra.rs".to_owned()],
+            dest_dir_rel: String::new(),
+        },
+    );
+    wait_files_updated().await;
+    assert!(!root.join("backup/src/extra.rs").exists());
+    assert!(root.join("extra.rs").is_file());
+
+    // Moving a directory into itself/descendant must fail.
+    clear_events();
+    ctrl.apply_file_action(
+        "local".to_owned(),
+        root.clone(),
+        FileBrowserAction::Move {
+            rel_paths: vec!["src".to_owned()],
+            dest_dir_rel: "src/sub".to_owned(),
+        },
+    );
+    wait_error().await;
+    assert!(root.join("src/lib.rs").is_file());
+
+    // 6. Delete removes both files and recursive directories, and refuses deleting root itself.
+    clear_events();
+    ctrl.apply_file_action(
+        "local".to_owned(),
+        root.clone(),
+        FileBrowserAction::Delete {
+            rel_paths: vec!["extra.rs".to_owned(), "backup".to_owned()],
+        },
+    );
+    wait_files_updated().await;
+    assert!(!root.join("extra.rs").exists());
+    assert!(!root.join("backup").exists());
+    assert!(root.exists());
+
+    for invalid_root_delete in ["", "."] {
+        clear_events();
+        ctrl.apply_file_action(
+            "local".to_owned(),
+            root.clone(),
+            FileBrowserAction::Delete {
+                rel_paths: vec![invalid_root_delete.to_owned()],
+            },
+        );
+        wait_error().await;
+        assert!(root.exists());
+    }
+
+    // 7. Reject path traversal, absolute paths, Windows separators, and external symlinks.
+    let outside_file = work_dir
+        .path()
+        .parent()
+        .expect("parent")
+        .join("escape_probe_do_not_create");
+    for bad_path in ["../escape", "src/../../escape", "/abs/escape", "win\\sep"] {
+        clear_events();
+        ctrl.apply_file_action(
+            "local".to_owned(),
+            root.clone(),
+            FileBrowserAction::CreateFile {
+                rel_path: bad_path.to_owned(),
+            },
+        );
+        wait_error().await;
+    }
+    assert!(!outside_file.exists());
+
+    #[cfg(unix)]
+    {
+        let outside_dir = TempDir::new().expect("outside dir");
+        std::os::unix::fs::symlink(outside_dir.path(), root.join("escape_link"))
+            .expect("create symlink");
+        clear_events();
+        ctrl.apply_file_action(
+            "local".to_owned(),
+            root.clone(),
+            FileBrowserAction::CreateFile {
+                rel_path: "escape_link/pwned.txt".to_owned(),
+            },
+        );
+        wait_error().await;
+        assert!(!outside_dir.path().join("pwned.txt").exists());
+    }
+}
+
+#[tokio::test]
+async fn send_prompt_and_start_session_immediately_cache_uploaded_session_images() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview");
+
+    let target = ctrl
+        .sessions()
+        .into_iter()
+        .find(|s| !s.is_running)
+        .expect("idle preview session");
+    ctrl.select_session(target.machine_id.clone(), target.id.clone());
+
+    let png_bytes = b"\x89PNG\r\n\x1a\nmock-diagram-bytes".to_vec();
+    let key = beep_proto::image_key(&png_bytes);
+    assert_eq!(
+        ctrl.session_image_state(&target.id, &key),
+        SessionImageState::NotRequested
+    );
+    assert_eq!(ctrl.session_image_full_bytes(&target.id, &key), None);
+
+    ctrl.send_prompt(SendPromptRequest {
+        machine_id: target.machine_id.clone(),
+        session_id: target.id.clone(),
+        text: "Review attached diagram".to_owned(),
+        images: vec![ImageAttachment {
+            name: "diagram.png".to_owned(),
+            mime: "image/png".to_owned(),
+            data: png_bytes.clone(),
+        }],
+    });
+
+    let expected_arc: Arc<[u8]> = Arc::from(png_bytes.as_slice());
+    assert_eq!(
+        ctrl.session_image_state(&target.id, &key),
+        SessionImageState::Loaded(Arc::clone(&expected_arc))
+    );
+    assert_eq!(
+        ctrl.session_image_full_bytes(&target.id, &key),
+        Some(Arc::clone(&expected_arc))
+    );
+    // Content-addressed fallback hits even under a different/transitioned session_id.
+    assert_eq!(
+        ctrl.session_image_state("transitioned-session-id", &key),
+        SessionImageState::Loaded(Arc::clone(&expected_arc))
+    );
+
+    // start_session_with_options also populates both pending_id and content-addressed fallback.
+    let start_bytes = b"\x89PNG\r\n\x1a\nstarter-screenshot".to_vec();
+    let start_key = beep_proto::image_key(&start_bytes);
+    ctrl.start_session(StartSessionRequest {
+        machine_id: target.machine_id.clone(),
+        project_id: ctrl.projects().first().map(|p| p.id.clone()),
+        cwd: None,
+        agent: "claude".to_owned(),
+        model: None,
+        prompt: "Inspect screenshot".to_owned(),
+        images: vec![ImageAttachment {
+            name: "shot.png".to_owned(),
+            mime: "image/png".to_owned(),
+            data: start_bytes.clone(),
+        }],
+    });
+    let started = ctrl.open_session().expect("started session");
+    let start_arc: Arc<[u8]> = Arc::from(start_bytes.as_slice());
+    assert_eq!(
+        ctrl.session_image_state(&started.row.id, &start_key),
+        SessionImageState::Loaded(Arc::clone(&start_arc))
+    );
+    assert_eq!(
+        ctrl.session_image_state("real-node-session-id", &start_key),
+        SessionImageState::Loaded(start_arc)
+    );
+
+    // Requesting an unknown image in offline preview transitions to Missing and emits SessionImageLoaded.
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    ctrl.request_session_image(
+        target.machine_id,
+        target.id.clone(),
+        "deadbeef01234567".to_owned(),
+        false,
+    );
+    assert_eq!(
+        ctrl.session_image_state(&target.id, "deadbeef01234567"),
+        SessionImageState::Missing
+    );
+    assert!(sink.snapshot().contains(&AppEvent::SessionImageLoaded {
+        session_id: target.id,
+        key: "deadbeef01234567".to_owned(),
+    }));
+}
