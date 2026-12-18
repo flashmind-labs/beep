@@ -7,6 +7,15 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.24] - 2026-12-18
+
+### Fixed
+
+- Desktop: List repositories from all saved GitHub accounts in the Add a project sheet (#1524).
+- Desktop: Prevent scrolled panels from drifting downward during layout updates on WebKit (#1525).
+- Desktop: Fix Git config lock and duplicate remote errors when adding, updating, or removing project remotes (#1526).
+- Desktop: Fix the project Git remotes sheet closing when typing into its inputs (#1527).
+
 ## [0.11.23] - 2026-12-18
 
 ### Added
