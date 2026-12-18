@@ -561,6 +561,12 @@ struct DockConversation {
 }
 
 enum WorkspaceDialog {
+    Question {
+        machine: String,
+        session: String,
+        question: PendingQuestion,
+        input: Entity<InputState>,
+    },
     History(Entity<crate::git_history::HistoryView>),
     Move {
         row: Box<SessionRow>,
@@ -1605,6 +1611,15 @@ impl BeepWorkspace {
         cx.notify();
     }
 
+    pub fn open_settings_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        self.sync_current_nav_substate(cx);
+        self.settings_section = section;
+        self.settings.active_section = section;
+        self.set_screen(MainScreen::Settings);
+        self.record_current_nav(cx);
+        cx.notify();
+    }
+
     /// Selects a machine in the sidebar or Home strip and switches to `MainScreen::Machines`.
     pub fn open_machine_view(&mut self, machine_id: String, cx: &mut Context<Self>) {
         self.sync_current_nav_substate(cx);
@@ -1685,6 +1700,23 @@ impl BeepWorkspace {
             HomeViewEvent::NewSession { project_id } => {
                 self.enter_new_session_mode(project_id.clone(), cx);
                 self.focus_chat_composer(window, cx);
+            }
+            HomeViewEvent::ReviewQuestion { machine, session } => {
+                if let Some(question) = self.controller.pending_question(machine, session) {
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Reply"));
+                    if question.allow_free_text {
+                        input.update(cx, |field, cx| field.focus(window, cx));
+                    }
+                    self.workspace_dialog = Some(WorkspaceDialog::Question {
+                        machine: machine.clone(),
+                        session: session.clone(),
+                        question,
+                        input,
+                    });
+                    cx.notify();
+                } else {
+                    self.select_session(machine.clone(), session.clone(), cx);
+                }
             }
             HomeViewEvent::NoticeAction {
                 url,
@@ -3774,9 +3806,7 @@ impl BeepWorkspace {
                 self.focus_handle.focus(window, cx);
             }
             NavEntry::Settings(section) => {
-                self.settings_section = section;
-                self.settings.active_section = section;
-                self.navigate(MainScreen::Settings, cx);
+                self.open_settings_section(section, cx);
                 self.focus_handle.focus(window, cx);
             }
             NavEntry::Session {
@@ -7685,8 +7715,49 @@ impl BeepWorkspace {
         .detach();
     }
 
+    fn answer_home_question(
+        &mut self,
+        id: &str,
+        answer: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(WorkspaceDialog::Question {
+            machine,
+            session,
+            question,
+            ..
+        }) = &self.workspace_dialog
+        else {
+            return;
+        };
+        if question.id != id || answer.trim().is_empty() {
+            return;
+        }
+        if self.controller.pending_question(machine, session).as_ref() == Some(question) {
+            self.controller.answer_question(
+                machine.clone(),
+                session.clone(),
+                question.id.clone(),
+                answer,
+            );
+        } else {
+            self.last_error = Some("The question changed. Review it again.".into());
+        }
+        self.dismiss_workspace_dialog(window, cx);
+    }
+
     fn confirm_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &mut self.workspace_dialog {
+            Some(WorkspaceDialog::Question {
+                question, input, ..
+            }) => {
+                if question.allow_free_text {
+                    let id = question.id.clone();
+                    let text = input.read(cx).value().to_string();
+                    self.answer_home_question(&id, text, window, cx);
+                }
+            }
             Some(WorkspaceDialog::History(view)) => view.update(cx, |view, cx| view.search(cx)),
             Some(WorkspaceDialog::Move { .. }) => self.run_move(SessionMoveAction::Status, cx),
             Some(WorkspaceDialog::AddProject {
@@ -8430,6 +8501,62 @@ impl BeepWorkspace {
             .bg(palette.dark_tint(0.08, palette.border));
 
         let body = match dialog_state {
+            WorkspaceDialog::Question {
+                question, input, ..
+            } => {
+                let workspace = cx.weak_entity();
+                let card = crate::approval_card::render_approval_card(
+                    &crate::approval_card::ApprovalCardData::from(question),
+                    &palette,
+                    Rc::new(move |id, answer, window, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.answer_home_question(&id, answer, window, cx)
+                        });
+                    }),
+                );
+                let mut body = div()
+                    .flex()
+                    .flex_col()
+                    .p(px(12.))
+                    .gap(px(10.))
+                    .text_color(palette.fg)
+                    .child(
+                        div()
+                            .id("home-question")
+                            .max_h(px(320.))
+                            .overflow_y_scrollbar()
+                            .child(card),
+                    );
+                if question.allow_free_text {
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(div().flex_1().min_w_0().child(Input::new(input).w_full()))
+                            .child(
+                                div()
+                                    .id("home-answer")
+                                    .cursor_pointer()
+                                    .text_color(palette.accent)
+                                    .child("Send")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_workspace_dialog(window, cx)
+                                    })),
+                            ),
+                    );
+                }
+                body.child(
+                    div()
+                        .id("close-question")
+                        .cursor_pointer()
+                        .text_color(palette.muted)
+                        .child("Close")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.dismiss_workspace_dialog(window, cx)
+                        })),
+                )
+            }
             WorkspaceDialog::History(view) => div()
                 .flex()
                 .flex_col()

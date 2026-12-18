@@ -613,6 +613,25 @@ async fn preview_needs_you_session_has_pending_question_and_answer_clears_it() {
     assert!(!question.options.is_empty());
     assert!(question.allow_free_text);
 
+    ctrl.answer_question(
+        needs_you.machine_id.clone(),
+        needs_you.id.clone(),
+        "stale-question".into(),
+        "decline".into(),
+    );
+    assert_eq!(
+        ctrl.pending_question(&needs_you.machine_id, &needs_you.id)
+            .as_ref(),
+        Some(&question)
+    );
+    assert_eq!(
+        ctrl.open_session()
+            .expect("session")
+            .pending_question
+            .as_ref(),
+        Some(&question)
+    );
+
     sink.events
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

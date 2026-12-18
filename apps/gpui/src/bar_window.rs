@@ -39,9 +39,19 @@ pub const QUICK_BAR_VISIBLE_CAP: usize = 30;
 /// Size of bare 2x HiDPI harness vector marks inside Quick Bar session rows (`18px`, `.dchat .dcoderav`).
 const HARNESS_ROW_ICON_PX: f32 = 18.0;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BarPage {
+    Sessions,
+    Waiting,
+    Machines,
+    Settings,
+}
+
 /// Events emitted by [`QuickBar`] to the window/workspace coordinator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuickBarEvent {
+    Machine(String),
+    Setting(crate::settings_view::SettingsSection),
     OpenSession {
         machine_id: String,
         session_id: String,
@@ -54,6 +64,8 @@ pub enum QuickBarEvent {
 /// Action carried by a single row in the Quick Bar results list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuickBarAction {
+    Machine(String),
+    Setting(crate::settings_view::SettingsSection),
     OpenSession {
         machine_id: String,
         session_id: String,
@@ -73,6 +85,8 @@ impl QuickBarAction {
                 machine_id,
                 session_id,
             },
+            Self::Machine(id) => QuickBarEvent::Machine(id),
+            Self::Setting(section) => QuickBarEvent::Setting(section),
             Self::StartPrompt(prompt) => QuickBarEvent::StartPrompt(prompt),
             Self::OpenMainWindow => QuickBarEvent::OpenMainWindow,
         }
@@ -459,6 +473,8 @@ fn sync_quick_bar_results_cache(
 
 /// Floating `640x420` Quick Bar GPUI entity for instant session switching and prompt dispatch.
 pub struct QuickBar {
+    page: BarPage,
+    machines: Vec<beep_app::MachineSummary>,
     input: Entity<InputState>,
     sessions: Vec<SessionRow>,
     catalog_rev: u64,
@@ -510,6 +526,8 @@ impl QuickBar {
 
         Self {
             input,
+            page: BarPage::Sessions,
+            machines: Vec::new(),
             sessions,
             catalog_rev: 1,
             cached_query: String::new(),
@@ -523,6 +541,37 @@ impl QuickBar {
             selected_index: 0,
             _subscriptions: vec![sub],
         }
+    }
+
+    pub fn set_machines(
+        &mut self,
+        machines: Vec<beep_app::MachineSummary>,
+        cx: &mut Context<Self>,
+    ) {
+        self.machines = machines;
+        self.catalog_rev = self.catalog_rev.wrapping_add(1);
+        cx.notify();
+    }
+
+    fn set_page(&mut self, page: BarPage, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = page;
+        self.catalog_rev = self.catalog_rev.wrapping_add(1);
+        self.input.update(cx, |field, cx| {
+            field.set_placeholder(
+                match page {
+                    BarPage::Sessions => "Filter sessions or type a prompt to start...",
+                    BarPage::Waiting => "Filter waiting sessions",
+                    BarPage::Machines => "Find a machine",
+                    BarPage::Settings => "Find a settings section",
+                },
+                window,
+                cx,
+            );
+            field.clean(window, cx);
+            field.focus(window, cx);
+        });
+        self.refresh_cache("", true);
+        cx.notify();
     }
 
     /// Creates an empty focused `QuickBar`.
@@ -610,6 +659,9 @@ impl QuickBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<QuickBarEvent> {
+        if self.page != BarPage::Sessions && self.entries().is_empty() {
+            return None;
+        }
         let query = self.input.read(cx).value().to_string();
         let visible = self.entries();
         let idx = clamp_selection_index(self.selected_index, visible.len());
@@ -627,6 +679,9 @@ impl QuickBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<QuickBarEvent> {
+        if self.page != BarPage::Sessions {
+            return self.confirm(window, cx);
+        }
         let trimmed = self.input.read(cx).value().trim().to_owned();
         if trimmed.is_empty() {
             return None;
@@ -674,6 +729,80 @@ impl QuickBar {
             &self.sessions,
         );
         if changed {
+            if self.page != BarPage::Sessions {
+                let query = query.trim().to_ascii_lowercase();
+                let mut entries = Vec::new();
+                match self.page {
+                    BarPage::Sessions => unreachable!(),
+                    BarPage::Waiting => {
+                        for row in &self.sessions {
+                            if !matches!(
+                                row.status,
+                                RowStatus::Failed | RowStatus::NeedsYou | RowStatus::Unread
+                            ) {
+                                continue;
+                            }
+                            if let Some(score) = score_text(&query, &row.title)
+                                .or_else(|| score_text(&query, &format_session_context(row)))
+                                .or_else(|| query.is_empty().then_some(0))
+                            {
+                                entries.push((session_to_bar_entry(row, score), Some(row)));
+                            }
+                        }
+                    }
+                    BarPage::Machines => {
+                        for host in &self.machines {
+                            if let Some(score) = score_text(&query, &host.name)
+                                .or_else(|| query.is_empty().then_some(0))
+                            {
+                                let badge = if host.online { "Online" } else { "Offline" };
+                                entries.push((
+                                    QuickBarEntry {
+                                        title: host.name.clone(),
+                                        subtitle: Some(format!(
+                                            "{badge} · {} running",
+                                            host.running_sessions
+                                        )),
+                                        badge,
+                                        status: RowStatus::Idle,
+                                        action: QuickBarAction::Machine(host.id.clone()),
+                                        score,
+                                    },
+                                    None,
+                                ));
+                            }
+                        }
+                    }
+                    BarPage::Settings => {
+                        for section in crate::settings_view::SettingsSection::ALL {
+                            if let Some(score) = score_text(&query, section.label())
+                                .or_else(|| query.is_empty().then_some(0))
+                            {
+                                entries.push((
+                                    QuickBarEntry {
+                                        title: section.label().to_owned(),
+                                        subtitle: Some("Open settings".into()),
+                                        badge: "Settings",
+                                        status: RowStatus::Idle,
+                                        action: QuickBarAction::Setting(section),
+                                        score,
+                                    },
+                                    None,
+                                ));
+                            }
+                        }
+                    }
+                }
+                entries.sort_by_key(|(entry, _)| std::cmp::Reverse(entry.score));
+                self.cached_total_matches = entries.len();
+                entries.truncate(QUICK_BAR_VISIBLE_CAP);
+                self.cached_row_meta = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (entry, session))| build_row_meta(index, entry, *session))
+                    .collect();
+                self.cached_results = entries.into_iter().map(|(entry, _)| entry).collect();
+            }
             let visible_len = self.visible_len();
             self.cached_truncation_note =
                 format_truncation_footer(visible_len, self.cached_total_matches)
@@ -788,6 +917,12 @@ impl QuickBar {
                 .justify_center()
                 .child(icons::render_glyph(UiGlyph::Plus, 14.0, palette.accent))
                 .into_any_element(),
+            QuickBarAction::Machine(_) => {
+                icons::render_glyph(UiGlyph::Subagents, 14., palette.muted).into_any_element()
+            }
+            QuickBarAction::Setting(_) => {
+                icons::render_glyph(UiGlyph::Settings, 14., palette.muted).into_any_element()
+            }
             QuickBarAction::OpenMainWindow => div()
                 .w(px(HARNESS_ROW_ICON_PX))
                 .h(px(HARNESS_ROW_ICON_PX))
@@ -895,7 +1030,7 @@ impl Render for QuickBar {
         let ctl_fill = palette.fg.opacity(0.07);
         let ctl_fill_hi = palette.fg.opacity(0.13);
 
-        let right_header_controls: AnyElement = if has_text {
+        let right_header_controls: AnyElement = if has_text && self.page == BarPage::Sessions {
             div()
                 .id("quick-bar-send")
                 .w(px(26.0))
@@ -1002,7 +1137,7 @@ impl Render for QuickBar {
             .flex_col()
             .gap(px(2.0));
 
-        if no_session_matches {
+        if no_session_matches || visible_len == 0 {
             list = list.child(
                 div()
                     .w_full()
@@ -1089,11 +1224,47 @@ impl Render for QuickBar {
                     .gap(px(16.0))
                     .child(render_hint_pair("↵", "open", &palette))
                     .child(render_hint_pair("↑↓", "move", &palette))
-                    .child(render_hint_pair("⌘↵", "new agent", &palette))
+                    .child(render_hint_pair(
+                        "⌘↵",
+                        if self.page == BarPage::Sessions {
+                            "new agent"
+                        } else {
+                            "open"
+                        },
+                        &palette,
+                    ))
                     .child(render_hint_pair("esc", esc_label, &palette)),
             )
             .child(open_window_link);
 
+        let mut pages = div()
+            .flex()
+            .flex_shrink_0()
+            .gap(px(14.))
+            .px(px(16.))
+            .py(px(6.))
+            .text_size(px(12.));
+        for (page, label) in [
+            (BarPage::Sessions, "Sessions"),
+            (BarPage::Waiting, "Waiting"),
+            (BarPage::Machines, "Machines"),
+            (BarPage::Settings, "Settings"),
+        ] {
+            pages = pages.child(
+                div()
+                    .id(label)
+                    .cursor_pointer()
+                    .text_color(if page == self.page {
+                        palette.accent
+                    } else {
+                        palette.muted
+                    })
+                    .child(label)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.set_page(page, window, cx)),
+                    ),
+            );
+        }
         let top_lit_edge = div()
             .w_full()
             .h(px(1.0))
@@ -1118,6 +1289,7 @@ impl Render for QuickBar {
             .capture_key_down(cx.listener(Self::handle_key_capture))
             .child(top_lit_edge)
             .child(top_bar)
+            .child(pages)
             .child(body)
             .child(footer)
     }
@@ -1168,6 +1340,9 @@ fn render_row_trailing(
             }
         },
         QuickBarAction::StartPrompt(_) => render_kbd_tile("↵", palette),
+        QuickBarAction::Machine(_) | QuickBarAction::Setting(_) => {
+            render_kbd_tile("Enter", palette)
+        }
         QuickBarAction::OpenMainWindow => render_kbd_tile("⌘O", palette),
     }
 }
@@ -1313,6 +1488,37 @@ mod tests {
                 is_running: true,
             },
         ]
+    }
+
+    #[gpui_kit::test]
+    fn quick_bar_filters_without_turning_machine_search_into_a_prompt(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{BarPage, QuickBar};
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply_beep_theme(true, cx);
+        });
+        let (bar, cx) =
+            cx.add_window_view(|window, cx| QuickBar::new(sample_sessions(), window, cx));
+        bar.update_in(cx, |bar, window, cx| {
+            bar.set_page(BarPage::Waiting, window, cx);
+            assert!(!bar.entries().is_empty());
+            assert!(bar.entries().iter().all(|e| matches!(
+                e.status,
+                RowStatus::Failed | RowStatus::Unread | RowStatus::NeedsYou
+            )));
+            bar.set_page(BarPage::Machines, window, cx);
+            bar.input
+                .update(cx, |field, cx| field.set_value("unmatched", window, cx));
+            bar.refresh_cache("unmatched", true);
+            assert!(bar.submit_prompt(window, cx).is_none());
+            bar.set_page(BarPage::Settings, window, cx);
+            assert!(matches!(
+                bar.confirm(window, cx),
+                Some(QuickBarEvent::Setting(_))
+            ));
+        });
     }
 
     #[test]

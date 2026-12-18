@@ -108,6 +108,18 @@ fn handle_quick_bar_event(
     }
 
     match event {
+        QuickBarEvent::Machine(id) => {
+            activate_main_window(live_slot, cx);
+            if let Some((_, workspace)) = live_slot.borrow().as_ref().cloned() {
+                workspace.update(cx, |ws, cx| ws.open_machine_view(id, cx));
+            }
+        }
+        QuickBarEvent::Setting(section) => {
+            activate_main_window(live_slot, cx);
+            if let Some((_, workspace)) = live_slot.borrow().as_ref().cloned() {
+                workspace.update(cx, |ws, cx| ws.open_settings_section(section, cx));
+            }
+        }
         QuickBarEvent::OpenSession {
             machine_id,
             session_id,
@@ -199,6 +211,9 @@ fn toggle_quick_bar(
         }
 
         let bar = cx.new(|cx| QuickBar::new(sessions, window, cx));
+        bar.update(cx, |bar, cx| {
+            bar.set_machines(controller_for_bar.machines(), cx)
+        });
         let bar_slot_for_events = Rc::clone(&bar_slot_for_build);
         cx.subscribe(&bar, move |_bar, event: &QuickBarEvent, cx| {
             handle_quick_bar_event(

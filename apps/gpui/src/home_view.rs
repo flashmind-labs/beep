@@ -242,6 +242,10 @@ impl NoticeFilter {
 /// Events emitted by [`HomeView`] to the parent workspace controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HomeViewEvent {
+    ReviewQuestion {
+        machine: String,
+        session: String,
+    },
     CloseSession {
         machine_id: String,
         session_id: String,
@@ -618,9 +622,8 @@ struct NeedsYouItem {
 }
 
 #[derive(Clone)]
-struct CachedProjectLane {
+struct CachedStatusLane {
     key: String,
-    project_id: Option<String>,
     name: String,
     color_index: u8,
     row_indices: Vec<usize>,
@@ -780,7 +783,7 @@ struct ComputedHomeDerived {
     filtered_notices: Vec<usize>,
     project_chips: Vec<(String, String)>,
     session_colors: Vec<u8>,
-    lanes: Vec<CachedProjectLane>,
+    lanes: Vec<CachedStatusLane>,
     effective_project_filter: Option<String>,
 }
 
@@ -880,8 +883,14 @@ fn compute_derived_home_state(
 ) -> ComputedHomeDerived {
     let mut project_color_by_lower: HashMap<String, u8> = HashMap::with_capacity(projects.len());
     let mut chip_by_lower: HashMap<String, String> = HashMap::with_capacity(projects.len());
-    let mut lanes: Vec<CachedProjectLane> = Vec::with_capacity(projects.len() + 1);
-    let mut lane_index_by_name: HashMap<String, usize> = HashMap::with_capacity(projects.len());
+    let mut lanes = [("Working", 2), ("Ready to review", 3), ("Done today", 5)]
+        .map(|(name, color_index)| CachedStatusLane {
+            key: name.to_owned(),
+            name: name.to_owned(),
+            color_index,
+            row_indices: Vec::new(),
+        })
+        .to_vec();
 
     for proj in projects {
         let trimmed = proj.name.trim();
@@ -893,19 +902,6 @@ fn compute_derived_home_state(
             chip_by_lower
                 .entry(lower)
                 .or_insert_with(|| trimmed.to_owned());
-        }
-
-        let lane_key = proj.name.to_ascii_lowercase();
-        if !lane_index_by_name.contains_key(&lane_key) {
-            let idx = lanes.len();
-            lane_index_by_name.insert(lane_key.clone(), idx);
-            lanes.push(CachedProjectLane {
-                key: lane_key,
-                project_id: Some(proj.id.clone()),
-                name: proj.name.clone(),
-                color_index: proj.color_index,
-                row_indices: Vec::new(),
-            });
         }
     }
 
@@ -960,7 +956,7 @@ fn compute_derived_home_state(
                         friendly_agent_name(&row.agent),
                         row.machine_name
                     ),
-                    action_label: "Allow once".to_owned(),
+                    action_label: "Review".to_owned(),
                     action_has_menu: false,
                     url: None,
                     machine_id: Some(row.machine_id.clone()),
@@ -993,7 +989,6 @@ fn compute_derived_home_state(
     let mut running = Vec::new();
     let mut has_any_idle = false;
     let mut session_colors = Vec::with_capacity(sessions.len());
-    let mut unassigned_lane_rows = Vec::new();
 
     for (idx, row) in sessions.iter().enumerate() {
         let project_label = row
@@ -1020,40 +1015,24 @@ fn compute_derived_home_state(
             }
         }
 
-        if let Some(proj_name) = row
-            .project_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let lane_key = proj_name.to_ascii_lowercase();
-            if let Some(&lane_idx) = lane_index_by_name.get(&lane_key) {
-                lanes[lane_idx].row_indices.push(idx);
-            } else {
-                let lane_idx = lanes.len();
-                lane_index_by_name.insert(lane_key.clone(), lane_idx);
-                lanes.push(CachedProjectLane {
-                    key: lane_key,
-                    project_id: row.project_id.clone(),
-                    name: proj_name.to_owned(),
-                    color_index: deterministic_color_index(proj_name),
-                    row_indices: vec![idx],
-                });
+        let lane = match row.status {
+            RowStatus::NeedsYou => continue,
+            _ if is_session_running(row) => 0,
+            RowStatus::Failed | RowStatus::Unread => 1,
+            RowStatus::Idle
+                if row.updated_ms > 0
+                    && row.updated_ms.div_euclid(86_400_000) == now_ms.div_euclid(86_400_000) =>
+            {
+                2
             }
-        } else {
-            unassigned_lane_rows.push(idx);
-        }
+            _ => continue,
+        };
+        lanes[lane].row_indices.push(idx);
     }
-
     lanes.retain(|lane| !lane.row_indices.is_empty());
-    if !unassigned_lane_rows.is_empty() {
-        lanes.push(CachedProjectLane {
-            key: "__unassigned__".to_owned(),
-            project_id: None,
-            name: "Other folders".to_owned(),
-            color_index: 7,
-            row_indices: unassigned_lane_rows,
-        });
+    for lane in &mut lanes {
+        lane.row_indices
+            .sort_by_key(|&idx| std::cmp::Reverse(sessions[idx].updated_ms));
     }
 
     let mut project_chips: Vec<(String, String)> = chip_by_lower.into_iter().collect();
@@ -1114,7 +1093,7 @@ pub struct HomeView {
     cached_filtered_notices: Vec<usize>,
     cached_project_chips: Vec<(String, String)>,
     cached_session_colors: Vec<u8>,
-    cached_lanes: Vec<CachedProjectLane>,
+    cached_lanes: Vec<CachedStatusLane>,
     cached_active_reply_placeholder: SharedString,
     idle_bucket_limits: HashMap<TimeBucket, usize>,
     notices_limit: usize,
@@ -2167,6 +2146,7 @@ impl HomeView {
                 format!("{} · {}", item.project_name, item.subtitle)
             };
 
+            let approval = item.kind == ForgeNoticeKind::Approval;
             let mut action_btn = div()
                 .id(ElementId::Name(SharedString::from(format!(
                     "home-needs-act-{idx}"
@@ -2187,6 +2167,13 @@ impl HomeView {
                 .text_color(palette.fg)
                 .on_click(cx.listener(move |_this, _, _, cx| {
                     cx.stop_propagation();
+                    if approval && let (Some(machine), Some(session)) = (&machine_id, &session_id) {
+                        cx.emit(HomeViewEvent::ReviewQuestion {
+                            machine: machine.clone(),
+                            session: session.clone(),
+                        });
+                        return;
+                    }
                     cx.emit(HomeViewEvent::NoticeAction {
                         notice_id: notice_id.clone(),
                         url: url.clone(),
@@ -2194,7 +2181,11 @@ impl HomeView {
                         session_id: session_id.clone(),
                     });
                 }))
-                .child(SharedString::from(item.action_label.clone()));
+                .child(SharedString::from(if approval {
+                    "Review".to_string()
+                } else {
+                    item.action_label.clone()
+                }));
 
             if item.action_has_menu {
                 action_btn = action_btn.child(icons::render_glyph(
@@ -3302,7 +3293,7 @@ impl HomeView {
         let ctl_fill = home_ctl_fill(&palette);
         let ctl_fill_hi = home_ctl_fill_hi(&palette);
 
-        if self.sessions.is_empty() && self.cached_needs_you_items.is_empty() {
+        if self.cached_lanes.is_empty() && self.cached_needs_you_items.is_empty() {
             return self.render_board_empty(&palette, cx);
         }
 
@@ -3318,7 +3309,6 @@ impl HomeView {
 
         for (lane_idx, lane) in self.cached_lanes.iter().enumerate() {
             let swatch = home_swatch_color(lane.color_index);
-            let proj_id = lane.project_id.clone();
 
             let base_head_left = div()
                 .flex()
@@ -3344,22 +3334,6 @@ impl HomeView {
                         .child(SharedString::from(lane.name.clone())),
                 );
 
-            let lane_head_left: AnyElement = if let Some(pid) = proj_id {
-                base_head_left
-                    .id(ElementId::Name(SharedString::from(format!(
-                        "home-lane-proj-{lane_idx}"
-                    ))))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |_this, _, _, cx| {
-                        cx.emit(HomeViewEvent::OpenProject {
-                            project_id: pid.clone(),
-                        });
-                    }))
-                    .into_any_element()
-            } else {
-                base_head_left.into_any_element()
-            };
-
             let lane_header = div()
                 .w_full()
                 .h(px(32.0))
@@ -3370,7 +3344,7 @@ impl HomeView {
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .child(lane_head_left)
+                .child(base_head_left)
                 .child(
                     div()
                         .font_family(mono_font())
@@ -3518,8 +3492,8 @@ impl HomeView {
                     .child(SharedString::from(row.title.clone())),
             );
 
-        let meta_left = match row.branch.as_deref().filter(|b| !b.trim().is_empty()) {
-            Some(branch) => format!("{} · {branch}", row.machine_name),
+        let meta_left = match row.project_name.as_deref() {
+            Some(project) => format!("{project} · {}", row.machine_name),
             None => row.machine_name.clone(),
         };
 
@@ -5066,6 +5040,46 @@ mod tests {
             last_command: doing.map(str::to_owned),
             is_running: status == RowStatus::Working,
         }
+    }
+
+    #[test]
+    fn home_lanes_group_by_status_and_keep_questions_in_the_queue() {
+        let now = 172_800_100;
+        let sessions = [
+            RowStatus::Working,
+            RowStatus::NeedsYou,
+            RowStatus::Unread,
+            RowStatus::Idle,
+            RowStatus::Idle,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, status)| {
+            sample_session_at(
+                &index.to_string(),
+                status,
+                if index == 4 { now - 1000 } else { now },
+                None,
+            )
+        })
+        .collect::<Vec<_>>();
+        let home = super::compute_derived_home_state(
+            &[],
+            &sessions,
+            &[],
+            super::IdleOrder::Latest,
+            None,
+            super::NoticeFilter::All,
+            now,
+        );
+        assert_eq!(home.needs_you_items.len(), 1);
+        assert_eq!(
+            home.lanes
+                .iter()
+                .map(|l| l.row_indices.clone())
+                .collect::<Vec<_>>(),
+            [vec![0], vec![2], vec![3]]
+        );
     }
 
     #[test]

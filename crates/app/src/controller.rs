@@ -1939,6 +1939,14 @@ impl AppController {
         self.inner.track_task(handle.abort_handle());
     }
 
+    pub fn pending_question(&self, machine: &str, session: &str) -> Option<PendingQuestion> {
+        self.inner
+            .read_snapshot()
+            .pending_questions
+            .get(&(machine.to_owned(), session.to_owned()))
+            .cloned()
+    }
+
     /// Answers an open session approval or question, clearing `pending_question` optimistically
     /// and forwarding `Request::Answer` to the hosting node when live.
     pub fn answer_question(
@@ -1966,6 +1974,17 @@ impl AppController {
 
         let (known_agent, notices_changed) = {
             let mut snap = self.inner.write_snapshot();
+            if snap
+                .pending_questions
+                .get(&(machine_id.clone(), session_id.clone()))
+                .is_some_and(|q| q.id != question_id)
+            {
+                drop(snap);
+                self.inner.sink.emit(AppEvent::Error(
+                    "The question changed. Review it again.".into(),
+                ));
+                return;
+            }
             snap.pending_questions_mut()
                 .remove(&(machine_id.clone(), session_id.clone()));
 
