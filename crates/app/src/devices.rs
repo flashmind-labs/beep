@@ -60,13 +60,14 @@ impl fmt::Debug for DeviceScreenFrame {
 }
 
 /// Interactive power, capture, touch, or hardware-button action targeting a device.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DeviceAction {
     Boot,
     Shutdown,
     Screenshot,
     Tap { x: f32, y: f32 },
     Swipe { x1: f32, y1: f32, x2: f32, y2: f32 },
+    Text(String),
     PressHome,
     PressBack,
 }
@@ -197,6 +198,12 @@ pub(crate) fn inputs_for_action(
             });
             Ok(seq)
         }
+        DeviceAction::Text(text) => {
+            if text.is_empty() || text.len() > device::MAX_TEXT {
+                bail!("Device text must contain 1 to {} bytes", device::MAX_TEXT);
+            }
+            Ok(vec![Input::Text { text }])
+        }
         DeviceAction::PressHome => Ok(vec![Input::Button {
             button: Button::Home,
         }]),
@@ -237,6 +244,34 @@ pub(crate) async fn list_machine_devices(
         .unwrap_or_default()
 }
 
+pub(crate) async fn follow_screen(
+    client: &PeerClient,
+    device_id: String,
+    frames: &tokio::sync::mpsc::Sender<Result<DeviceScreenFrame>>,
+) -> Result<()> {
+    let request = Request::Attach {
+        id: DeviceId(device_id.clone()),
+        max_side: DEFAULT_FRAME_SIDE.min(MAX_SIDE),
+    };
+    let (_input, mut rx) = client.open_sending(device::PROTOCOL, &request).await?;
+    while let Some(reply) = rx.recv::<Reply>().await? {
+        match reply {
+            Reply::Frame(frame) => {
+                if frames
+                    .send(Ok(frame_from_wire(device_id.clone(), frame)))
+                    .await
+                    .is_err()
+                {
+                    return Ok(());
+                }
+            }
+            Reply::Failed { reason } | Reply::Ended { reason } => bail!("{reason}"),
+            _ => {}
+        }
+    }
+    bail!("Device stream closed")
+}
+
 /// Runs `action` against `device_id` on `client` over `device/1`, returning any captured frame.
 pub(crate) async fn execute_live_action(
     client: &PeerClient,
@@ -260,6 +295,7 @@ pub(crate) async fn execute_live_action(
         }
         DeviceAction::Tap { .. }
         | DeviceAction::Swipe { .. }
+        | DeviceAction::Text(_)
         | DeviceAction::PressHome
         | DeviceAction::PressBack => {
             let max_side = DEFAULT_FRAME_SIDE.min(MAX_SIDE);

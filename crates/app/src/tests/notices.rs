@@ -1,42 +1,6 @@
 use super::*;
+use beep_proto::{GitItem, GitItems};
 use std::time::{Duration, UNIX_EPOCH};
-
-#[test]
-fn resolves_home_relative_group_paths_across_linux_and_macos() {
-    let groups = vec![
-        DecodedGroup {
-            name: "Work".to_owned(),
-            paths: vec!["work".to_owned()],
-            created_ms: 10,
-        },
-        DecodedGroup {
-            name: "Mobile".to_owned(),
-            paths: vec!["work/mobile".to_owned()],
-            created_ms: 20,
-        },
-    ];
-
-    assert_eq!(
-        resolve_project_group(
-            "acme/widget",
-            &["/home/user/work/widget".to_owned()],
-            &groups
-        ),
-        Some("Work".to_owned())
-    );
-    assert_eq!(
-        resolve_project_group(
-            "acme/ios",
-            &["/Users/user/Projects/work/mobile/ios".to_owned()],
-            &groups
-        ),
-        Some("Mobile".to_owned())
-    );
-    assert_eq!(
-        resolve_project_group("acme/docs", &["/srv/other/docs".to_owned()], &groups),
-        Some("acme".to_owned())
-    );
-}
 
 #[test]
 fn converts_git_items_and_sorts_needs_you_first() {
@@ -75,12 +39,21 @@ fn converts_git_items_and_sorts_needs_you_first() {
         },
     ];
 
+    let items = LabeledGitItems {
+        found: GitItems {
+            items,
+            hosts: Vec::new(),
+        },
+        labels: vec![vec!["documentation".into()], vec!["bug".into()]],
+    };
     let converted = git_items_to_notices(&items, &[]);
     let merged = merge_forge_notices(&converted, &[], &HashMap::new(), &[]);
     assert_eq!(merged.len(), 2);
     assert!(merged[0].needs_you);
     assert_eq!(merged[0].kind, ForgeNoticeKind::PullRequest);
     assert_eq!(merged[0].action_label, "Review PR");
+    assert_eq!(merged[0].item_number, Some(44));
+    assert_eq!(merged[0].labels, ["bug"]);
     assert!(!merged[1].needs_you);
     assert_eq!(merged[1].kind, ForgeNoticeKind::Issue);
 }

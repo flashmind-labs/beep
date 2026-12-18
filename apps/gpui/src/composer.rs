@@ -1,9 +1,10 @@
 //! Prompt composer with multi-line soft-wrapping textarea and three-column model/thinking picker.
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use beep_app::state::{
     ImageAttachment, MachineSummary, ModelChoice, SendPromptRequest, StartSessionRequest,
@@ -18,14 +19,16 @@ use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, AppContext as _, BoxShadow,
     ClipboardEntry, ClipboardItem, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle,
     Focusable as _, FontWeight, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    KeyDownEvent, Keystroke, ObjectFit, ParentElement as _, PathPromptOptions, Render,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    KeyDownEvent, Keystroke, ObjectFit, ParentElement as _, PathPromptOptions, Render, RenderImage,
+    Rgba, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, Subscription, Window, deferred, div, img, point, px, rgb,
 };
+use image::{DynamicImage, Frame, RgbaImage, imageops};
 
 use crate::icons::{self, HarnessKind, classify_harness};
+use crate::status::still_animations_enabled;
 use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
-use crate::voice_view::{VoiceControls, VoiceControlsEvent, VoiceUiState};
+use crate::voice_view::{VoiceControls, VoiceControlsEvent};
 
 /// Destination for submitted composer prompts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -852,6 +855,126 @@ pub struct PendingImage {
     pub id: u64,
     pub attachment: ImageAttachment,
     pub preview: Option<Arc<Image>>,
+    attached_at: Instant,
+    reveal_frames: Vec<Arc<RenderImage>>,
+}
+
+const REVEAL_W: u32 = 158;
+const REVEAL_H: u32 = 100;
+const LAND_DURATION: Duration = Duration::from_millis(1400);
+const REVEAL_STEPS: usize = 18;
+const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+impl PendingImage {
+    fn new(id: u64, attachment: ImageAttachment, format: ImageFormat, cx: &App) -> Self {
+        let palette = BeepPalette::current(cx);
+        let reveal_frames = image::load_from_memory(&attachment.data)
+            .ok()
+            .filter(|decoded| decoded.width() != 0 && decoded.height() != 0)
+            .map(|decoded| {
+                let source = cover_crop_reveal(&decoded);
+                let paper = reveal_rgb(palette.bg_elevated);
+                let ink = reveal_rgb(palette.fg);
+                let start = if still_animations_enabled() || cx.reduce_motion() {
+                    REVEAL_STEPS
+                } else {
+                    0
+                };
+                (start..=REVEAL_STEPS)
+                    .map(|step| {
+                        render_bayer_reveal_frame(
+                            &source,
+                            step as f64 / REVEAL_STEPS as f64,
+                            paper,
+                            ink,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let preview = Some(Arc::new(Image::from_bytes(format, attachment.data.clone())));
+
+        Self {
+            id,
+            attachment,
+            preview,
+            attached_at: Instant::now(),
+            reveal_frames,
+        }
+    }
+}
+
+fn reveal_rgb(color: Hsla) -> [u8; 3] {
+    let Rgba { r, g, b, .. } = Rgba::from(color);
+    [r, g, b].map(|channel| (channel * 255.0).round() as u8)
+}
+
+fn cover_crop_reveal(source: &DynamicImage) -> RgbaImage {
+    let width = source.width();
+    let height = source.height();
+    let scale =
+        (f64::from(REVEAL_W) / f64::from(width)).max(f64::from(REVEAL_H) / f64::from(height));
+    let crop_w = ((f64::from(REVEAL_W) / scale).round() as u32).max(1);
+    let crop_h = ((f64::from(REVEAL_H) / scale).round() as u32).max(1);
+    source
+        .crop_imm((width - crop_w) / 2, (height - crop_h) / 2, crop_w, crop_h)
+        .resize_exact(REVEAL_W, REVEAL_H, imageops::FilterType::Triangle)
+        .into_rgba8()
+}
+
+/// Renders one Bayer reveal frame from the cover-cropped RGBA source.
+pub fn render_bayer_reveal_frame(
+    source: &RgbaImage,
+    progress: f64,
+    paper: [u8; 3],
+    ink: [u8; 3],
+) -> Arc<RenderImage> {
+    let p = progress.clamp(0.0, 1.0);
+    let (width, height) = source.dimensions();
+    let mut frame = if p >= 1.0 || source.is_empty() {
+        source.clone()
+    } else {
+        let cell = (16.0 * (1.0 - p).powf(1.5)).round().max(2.0) as u32;
+        let w = width.div_ceil(cell);
+        let h = height.div_ceil(cell);
+        let mut small = imageops::resize(source, w, h, imageops::FilterType::Triangle);
+        let color = ((p - 0.45) / 0.4).clamp(0.0, 1.0);
+        let levels = if p < 0.3 {
+            1.0
+        } else if p < 0.6 {
+            4.0
+        } else {
+            32.0
+        };
+        let front = f64::from(h) * (p * 1.2).min(1.0);
+
+        for (x, y, pixel) in small.enumerate_pixels_mut() {
+            let edge = f64::from(BAYER[(x & 15) as usize]) / 4.0;
+            if f64::from(y) > front + edge {
+                *pixel = image::Rgba([paper[0], paper[1], paper[2], 255]);
+                continue;
+            }
+
+            let threshold = (f64::from(BAYER[((y & 3) * 4 + (x & 3)) as usize]) + 0.5) / 16.0;
+            let [r, g, b, alpha] = pixel.0.map(f64::from);
+            let luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+            let quantized = ((luma * levels + threshold).floor() / levels).min(1.0);
+            for (channel, (&paper, &ink)) in pixel.0[..3].iter_mut().zip(paper.iter().zip(&ink)) {
+                let (paper, ink) = (f64::from(paper), f64::from(ink));
+                let dot = paper + (ink - paper) * quantized;
+                let mixed = (dot + (f64::from(*channel) - dot) * color).round_ties_even();
+                *channel = (paper + (mixed - paper) * (alpha / 255.0)).round() as u8;
+            }
+            pixel.0[3] = 255;
+        }
+
+        RgbaImage::from_fn(width, height, |x, y| *small.get_pixel(x / cell, y / cell))
+    };
+
+    for pixel in frame.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Arc::new(RenderImage::new([Frame::new(frame)]))
 }
 
 /// Returns `true` when `ext` (with or without a leading `.`) is a supported image extension.
@@ -1298,6 +1421,29 @@ impl ComposerPickerState {
     }
 }
 
+#[derive(Default)]
+struct Draft {
+    text: String,
+    images: Vec<PendingImage>,
+    pastes: Vec<(String, String)>,
+}
+
+fn expand_pastes(text: &str, pastes: &[(String, String)]) -> String {
+    let mut rest = text;
+    let mut out = String::new();
+    while let Some((pos, marker, value)) = pastes
+        .iter()
+        .filter_map(|(marker, value)| rest.find(marker).map(|pos| (pos, marker, value)))
+        .min_by_key(|item| item.0)
+    {
+        out.push_str(&rest[..pos]);
+        out.push_str(value);
+        rest = &rest[pos + marker.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Compact bottom prompt composer entity.
 pub struct Composer {
     controller: ControllerHandle,
@@ -1314,6 +1460,8 @@ pub struct Composer {
     menu_focus: FocusHandle,
     menu_scroll: ScrollHandle,
     model_scroll: ScrollHandle,
+    stashes: HashMap<String, Vec<Draft>>,
+    pastes: Vec<(String, String)>,
     pending_images: Vec<PendingImage>,
     next_attachment_id: u64,
     pending_mentions: Vec<String>,
@@ -1397,16 +1545,23 @@ impl Composer {
                         this.controller.toggle_dictation();
                     }
                 }
-                VoiceControlsEvent::StopListening | VoiceControlsEvent::Cancel => {
-                    if matches!(
-                        this.controller.voice_state().status,
-                        VoiceStatus::Listening | VoiceStatus::Transcribing
-                    ) {
+                VoiceControlsEvent::StopListening => {
+                    if this.controller.voice_state().status == VoiceStatus::Listening {
                         this.controller.toggle_dictation();
                     }
                 }
+                VoiceControlsEvent::Cancel => {
+                    if matches!(
+                        this.controller.voice_state().status,
+                        VoiceStatus::Listening
+                            | VoiceStatus::Transcribing
+                            | VoiceStatus::Unavailable(_)
+                    ) {
+                        this.controller.cancel_voice_dictation();
+                    }
+                }
                 VoiceControlsEvent::InsertTranscript(text) => {
-                    this.insert_transcript_text(text, window, cx);
+                    this.insert_dictated_text(text, window, cx);
                 }
             },
         );
@@ -1429,6 +1584,8 @@ impl Composer {
             menu_focus: cx.focus_handle(),
             menu_scroll: ScrollHandle::new(),
             model_scroll: ScrollHandle::new(),
+            stashes: HashMap::new(),
+            pastes: Vec::new(),
             pending_images: Vec::new(),
             next_attachment_id: 1,
             pending_mentions: Vec::new(),
@@ -1609,7 +1766,6 @@ impl Composer {
     pub fn sync_voice_state(&mut self, voice: &VoiceState, cx: &mut Context<Self>) {
         self.voice_controls
             .update(cx, |vc, cx| vc.apply_voice_state(voice, cx));
-        cx.notify();
     }
 
     /// Returns `(machine_id, agent, model)` currently selected in the composer for new sessions.
@@ -1685,13 +1841,8 @@ impl Composer {
                 match decode_file_attachment(path) {
                     Ok((attachment, format)) => {
                         let id = self.alloc_attachment_id();
-                        let preview =
-                            Some(Arc::new(Image::from_bytes(format, attachment.data.clone())));
-                        self.pending_images.push(PendingImage {
-                            id,
-                            attachment,
-                            preview,
-                        });
+                        self.pending_images
+                            .push(PendingImage::new(id, attachment, format, cx));
                         attached_count += 1;
                     }
                     Err(err) => {
@@ -1763,13 +1914,8 @@ impl Composer {
                 match decode_clipboard_image(clipboard_img, next_id) {
                     Ok((attachment, format)) => {
                         let id = self.alloc_attachment_id();
-                        let preview =
-                            Some(Arc::new(Image::from_bytes(format, attachment.data.clone())));
-                        self.pending_images.push(PendingImage {
-                            id,
-                            attachment,
-                            preview,
-                        });
+                        self.pending_images
+                            .push(PendingImage::new(id, attachment, format, cx));
                     }
                     Err(err) => {
                         latest_error = Some(err);
@@ -1804,6 +1950,18 @@ impl Composer {
             }
         }
 
+        if let Some(text) = item.text() {
+            let lines = text.lines().count();
+            if lines > 10 {
+                let id = self.alloc_attachment_id();
+                let marker = format!("[Paste #{id} · {lines} lines]");
+                self.pastes.push((marker.clone(), text));
+                self.input
+                    .update(cx, |state, cx| state.insert(marker, window, cx));
+                cx.notify();
+                return true;
+            }
+        }
         false
     }
 
@@ -2139,18 +2297,26 @@ impl Composer {
         state.insert(piece, window, cx);
     }
 
-    fn insert_transcript_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Appends dictated text at the end of the draft, with a space when needed.
+    pub fn insert_dictated_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return;
         }
         self.input.update(cx, |state, cx| {
-            let existing = state.value().to_string();
+            let existing = state.value();
             let piece = if !existing.is_empty() && !existing.ends_with(char::is_whitespace) {
                 format!(" {trimmed}")
             } else {
                 trimmed.to_owned()
             };
+            let end = existing.len();
+            state.set_selected_range(end..end, cx);
             state.insert(piece, window, cx);
             state.focus(window, cx);
         });
@@ -2162,11 +2328,12 @@ impl Composer {
     pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_pending_mentions(window, cx);
         let raw = self.input.read(cx).value().to_string();
-        let trimmed = raw.trim().to_owned();
+        let trimmed = expand_pastes(&raw, &self.pastes).trim().to_owned();
         if trimmed.is_empty() && self.pending_images.is_empty() {
             return;
         }
 
+        self.pastes.clear();
         let images: Vec<ImageAttachment> = self
             .pending_images
             .drain(..)
@@ -2259,6 +2426,59 @@ impl Composer {
         }
     }
 
+    fn stash_draft(&mut self, pop: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let project = match &self.picker.target {
+            ComposerTarget::NewDraft { project_id, .. } => project_id.clone(),
+            ComposerTarget::Existing {
+                session_id,
+                machine_id,
+            } => self
+                .controller
+                .open_session_arc()
+                .filter(|open| open.row.id == *session_id && open.row.machine_id == *machine_id)
+                .and_then(|open| open.row.project_id.clone()),
+        };
+        let Some(project) = project else {
+            self.attachment_notice = Some("Choose a project to use the stash.".into());
+            cx.notify();
+            return;
+        };
+        self.flush_pending_mentions(window, cx);
+        let text = self.input.read(cx).value().to_string();
+        let has_draft = !text.is_empty() || !self.pending_images.is_empty();
+        let stack = self.stashes.entry(project).or_default();
+        let next = if pop {
+            let Some(draft) = stack.pop() else {
+                self.attachment_notice = Some("Project stash is empty.".into());
+                cx.notify();
+                return;
+            };
+            draft
+        } else {
+            if !has_draft {
+                return;
+            }
+            Draft::default()
+        };
+        if has_draft {
+            stack.push(Draft {
+                text,
+                images: std::mem::take(&mut self.pending_images),
+                pastes: std::mem::take(&mut self.pastes),
+            });
+        }
+        self.pending_images = next.images;
+        self.pastes = next.pastes;
+        self.input
+            .update(cx, |state, cx| state.set_value(next.text, window, cx));
+        self.attachment_notice = if pop {
+            None
+        } else {
+            Some("Draft stashed in this window. Ctrl+P to restore.".into())
+        };
+        cx.notify();
+    }
+
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -2266,6 +2486,18 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let ks = &event.keystroke;
+        if ks.modifiers.control
+            && !ks.modifiers.platform
+            && !ks.modifiers.alt
+            && !ks.modifiers.shift
+            && matches!(ks.key.as_str(), "s" | "p")
+            && self.is_input_focused(window, cx)
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            self.stash_draft(ks.key == "p", window, cx);
+            return;
+        }
         let is_paste_shortcut = (ks.modifiers.platform || ks.modifiers.control)
             && !ks.modifiers.alt
             && !ks.modifiers.shift
@@ -2737,102 +2969,117 @@ impl Composer {
         muted: Hsla,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let chip_border = palette.dark_tint(0.10, palette.border);
-        let chip_bg = palette.dark_tint(0.04, palette.bg_surface);
-        let thumb_bg = palette.dark_tint(0.06, palette.bg_elevated);
-        let hover_bg = palette.hover;
-
         let mut strip = div()
             .id("composer-attachments")
             .debug_selector(|| "composer-attachments".into())
             .w_full()
             .flex()
-            .flex_row()
             .flex_wrap()
-            .items_center()
             .gap(px(6.0))
-            .pt(px(2.0));
+            .py(px(4.0));
 
         for item in &self.pending_images {
             let att_id = item.id;
             let name = item.attachment.name.clone();
-            let fallback_color = muted;
-            let thumb: AnyElement = if let Some(preview) = item.preview.clone() {
-                img(preview)
-                    .w(px(38.0))
-                    .h(px(38.0))
-                    .object_fit(ObjectFit::Cover)
-                    .with_fallback(move || {
-                        icons::render_glyph(icons::UiGlyph::Artifacts, 15.0, fallback_color)
-                    })
-                    .into_any_element()
-            } else {
-                icons::render_glyph(icons::UiGlyph::Artifacts, 15.0, muted)
+            let elev = palette.bg_elevated;
+            let fg = palette.fg;
+            let frame = div()
+                .w(px(REVEAL_W as f32))
+                .h(px(REVEAL_H as f32))
+                .rounded(px(RADIUS_SM))
+                .overflow_hidden()
+                .bg(palette.bg_base);
+
+            let image = match item.reveal_frames.as_slice() {
+                [] => {
+                    let fallback =
+                        move || icons::render_glyph(icons::UiGlyph::Artifacts, 18.0, muted);
+                    let thumb = item.preview.as_ref().map_or_else(fallback, |preview| {
+                        img(preview.clone())
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .with_fallback(fallback)
+                            .into_any_element()
+                    });
+                    frame
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(thumb)
+                        .into_any_element()
+                }
+                frames => {
+                    let elapsed = item.attached_at.elapsed();
+                    if frames.len() == 1 || elapsed >= LAND_DURATION || still_animations_enabled() {
+                        frame
+                            .child(img(frames[frames.len() - 1].clone()).size_full())
+                            .into_any_element()
+                    } else {
+                        let frames = frames.to_vec();
+                        let attached_progress = elapsed.as_secs_f32() / LAND_DURATION.as_secs_f32();
+                        frame
+                            .with_animation(
+                                ("composer-att-reveal", att_id),
+                                Animation::new(LAND_DURATION),
+                                move |frame, progress| {
+                                    let step = (progress.max(attached_progress)
+                                        * REVEAL_STEPS as f32)
+                                        as usize;
+                                    frame.child(img(frames[step].clone()).size_full())
+                                },
+                            )
+                            .into_any_element()
+                    }
+                }
             };
 
-            let chip = div()
-                .id(("composer-att-chip", att_id))
-                .debug_selector(move || format!("composer-att-chip-{att_id}"))
-                .h(px(48.0))
-                .max_w(px(220.0))
-                .pl(px(5.0))
-                .pr(px(6.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(chip_border)
-                .bg(chip_bg)
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w(px(38.0))
-                        .h(px(38.0))
-                        .flex_shrink_0()
-                        .rounded(px(4.0))
-                        .overflow_hidden()
-                        .bg(thumb_bg)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(thumb),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .max_w(px(132.0))
-                        .truncate()
-                        .font_family(mono_font())
-                        .text_size(px(11.5))
-                        .text_color(palette.fg)
-                        .child(SharedString::from(name)),
-                )
-                .child(
-                    div()
-                        .id(("composer-att-remove", att_id))
-                        .debug_selector(move || format!("composer-att-remove-{att_id}"))
-                        .size(px(18.0))
-                        .flex_shrink_0()
-                        .rounded(px(RADIUS_XS))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.remove_attachment(att_id, cx);
-                        }))
-                        .child(icons::render_glyph(icons::UiGlyph::Close, 11.0, muted)),
-                )
-                .with_animation(
-                    ("composer-att-fade", att_id),
-                    Animation::new(Duration::from_millis(POP_ANIM_MS))
-                        .with_easing(cubic_bezier(0.23, 1.0, 0.32, 1.0)),
-                    |el, delta| el.opacity(delta),
-                );
-
-            strip = strip.child(chip);
+            strip = strip.child(
+                div()
+                    .id(("composer-att-chip", att_id))
+                    .debug_selector(move || format!("composer-att-chip-{att_id}"))
+                    .relative()
+                    .w(px(168.0))
+                    .p(px(4.0))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(palette.border)
+                    .bg(elev)
+                    .flex_shrink_0()
+                    .child(image)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .px(px(2.0))
+                            .pt(px(5.0))
+                            .pb(px(1.0))
+                            .font_family(mono_font())
+                            .text_size(px(11.0))
+                            .child(div().min_w_0().truncate().text_color(fg).child(name))
+                            .child(div().flex_shrink_0().text_color(muted).child("attached")),
+                    )
+                    .child(
+                        div()
+                            .id(("composer-att-remove", att_id))
+                            .debug_selector(move || format!("composer-att-remove-{att_id}"))
+                            .absolute()
+                            .top(px(5.0))
+                            .right(px(5.0))
+                            .size(px(16.0))
+                            .rounded(px(RADIUS_XS))
+                            .bg(elev)
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(move |s| s.bg(elev.blend(fg.opacity(0.15))))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.remove_attachment(att_id, cx);
+                            }))
+                            .child(icons::render_glyph(icons::UiGlyph::Close, 11.0, muted)),
+                    ),
+            );
         }
 
         strip
@@ -3854,43 +4101,7 @@ impl Render for Composer {
 
         right_controls = right_controls.child(model_btn);
 
-        let (voice_is_quiet_idle, voice_unavailable) = {
-            let vc = self.voice_controls.read(cx);
-            let unavail = matches!(vc.state(), VoiceUiState::Unavailable(_));
-            let quiet =
-                (matches!(vc.state(), VoiceUiState::Idle) || unavail) && !vc.has_ready_transcript();
-            (quiet, unavail)
-        };
-
-        if voice_is_quiet_idle {
-            let mic_color = if voice_unavailable {
-                palette.dim.opacity(0.45)
-            } else {
-                muted
-            };
-            let mut mic_btn = div()
-                .id("composer-mic-toggle")
-                .w(px(24.0))
-                .h(px(24.0))
-                .flex_shrink_0()
-                .rounded(px(RADIUS_XS))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icons::mic(mic_color));
-            if !voice_unavailable {
-                mic_btn = mic_btn
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.voice_controls
-                            .update(cx, |vc, cx| vc.toggle_microphone(cx));
-                    }));
-            }
-            right_controls = right_controls.child(mic_btn);
-        } else {
-            right_controls = right_controls.child(self.voice_controls.clone());
-        }
+        right_controls = right_controls.child(self.voice_controls.clone());
 
         let show_stop = !has_content && session_running;
         let enabled = has_content || show_stop;
@@ -4370,6 +4581,19 @@ mod tests {
         composer.read_with(cx, |composer, cx| {
             assert!(!composer.is_draft_empty(cx));
             assert_eq!(composer.input.read(cx).value().as_ref(), "first\nsecond");
+        });
+
+        cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer
+                    .input
+                    .update(cx, |state, cx| state.set_selected_range(0..5, cx));
+                composer.insert_dictated_text("  spoken text  ", window, cx);
+                assert_eq!(
+                    composer.input.read(cx).value().as_ref(),
+                    "first\nsecond spoken text"
+                );
+            });
         });
 
         cx.update(|window, cx| {
@@ -5030,6 +5254,90 @@ mod tests {
                 "Max Claude Opus 4.6"
             );
         });
+    }
+
+    #[test]
+    fn expanding_pastes_preserves_literal_marker_text_in_the_clipboard() {
+        let pastes = vec![
+            ("[one]".into(), "literal [two]".into()),
+            ("[two]".into(), "second".into()),
+        ];
+        assert_eq!(
+            super::expand_pastes("[two] [one]", &pastes),
+            "second literal [two]"
+        );
+        assert_eq!(super::expand_pastes("removed", &pastes), "removed");
+    }
+
+    #[test]
+    fn bayer_reveal_scan_resolves_centered_image_in_skin_colors() {
+        use super::{REVEAL_H, REVEAL_W, cover_crop_reveal, render_bayer_reveal_frame};
+
+        let wide = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(
+            REVEAL_W + 80,
+            REVEAL_H,
+            |x, _| {
+                image::Rgba(if (40..40 + REVEAL_W).contains(&x) {
+                    [128, 128, 128, 255]
+                } else {
+                    [255, 0, 0, 255]
+                })
+            },
+        ));
+        let source = cover_crop_reveal(&wide);
+        assert_eq!(source.dimensions(), (REVEAL_W, REVEAL_H));
+        assert!(source.pixels().all(|pixel| pixel.0 == [128, 128, 128, 255]));
+
+        let paper = [24, 28, 32];
+        let ink = [228, 230, 235];
+        let paper_bgra = [32, 28, 24, 255];
+        let ink_bgra = [235, 230, 228, 255];
+        let start = render_bayer_reveal_frame(&source, 0.0, paper, ink);
+        let middle = render_bayer_reveal_frame(&source, 0.5, paper, ink);
+        let end = render_bayer_reveal_frame(&source, 1.0, paper, ink);
+        let start = start.as_bytes(0).expect("start frame");
+        let middle = middle.as_bytes(0).expect("middle frame");
+        let end = end.as_bytes(0).expect("final frame");
+
+        assert_eq!(&start[..4], &paper_bgra);
+        assert_eq!(&start[16 * 4..17 * 4], &ink_bgra);
+        let scan_pixel = |y: u32| {
+            let offset = ((y * REVEAL_W + 16) * 4) as usize;
+            &start[offset..offset + 4]
+        };
+        assert_eq!(scan_pixel(32), &ink_bgra);
+        assert_eq!(scan_pixel(48), &paper_bgra);
+        assert!(
+            start
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == paper_bgra || *p == ink_bgra)
+        );
+        assert_eq!(&start[start.len() - 4..], &paper_bgra);
+        assert_ne!(middle, start);
+        assert_ne!(middle, end);
+        assert_eq!(&middle[..4], &[133, 129, 126, 255]);
+        assert_eq!(&middle[middle.len() - 4..], &paper_bgra);
+        assert_eq!(end, source.as_raw());
+    }
+
+    #[test]
+    fn bayer_reveal_preserves_bgra_order_and_final_alpha() {
+        use super::render_bayer_reveal_frame;
+
+        let source = image::RgbaImage::from_fn(2, 1, |x, _| {
+            image::Rgba(if x == 0 {
+                [255, 0, 0, 192]
+            } else {
+                [0, 0, 255, 255]
+            })
+        });
+        let rendered = render_bayer_reveal_frame(&source, 1.0, [0; 3], [255; 3]);
+        assert_eq!(
+            rendered.as_bytes(0),
+            Some([0, 0, 255, 192, 255, 0, 0, 255].as_slice())
+        );
     }
 
     fn make_test_image_bytes(format: image::ImageFormat) -> Vec<u8> {

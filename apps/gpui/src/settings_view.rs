@@ -87,7 +87,7 @@ impl SettingsSection {
                 "Connected coding agent harnesses and their default model selections."
             }
             Self::Providers => {
-                "API routing, OpenRouter Zero Data Retention policy, and provider priority."
+                "API routing, OpenRouter Zero Data Retention policy, and quantizations."
             }
             Self::Instructions => {
                 "Your global rules injected into every coding agent session Beep launches."
@@ -131,17 +131,20 @@ impl SettingsSection {
 }
 
 /// Searchable individual setting rows indexed under their owning [`SettingsSection`].
-const SEARCHABLE_SETTING_ROWS: &[(SettingsSection, &str)] = &[
+pub(crate) const SEARCHABLE_SETTING_ROWS: &[(SettingsSection, &str)] = &[
     (SettingsSection::General, "Theme"),
     (SettingsSection::General, "Launch at login"),
     (SettingsSection::General, "Coding agent notifications"),
     (SettingsSection::General, "Window restoration"),
     (SettingsSection::Providers, "API routing"),
-    (SettingsSection::Providers, "Zero Data Retention (ZDR)"),
-    (SettingsSection::Providers, "Provider priority"),
+    (
+        SettingsSection::Providers,
+        "Flsh · Zero Data Retention (ZDR)",
+    ),
+    (SettingsSection::Providers, "Quantizations"),
     (SettingsSection::Instructions, "Instructions file"),
     (SettingsSection::Skills, "Sync coding agent skills"),
-    (SettingsSection::Voice, "Local Whisper model"),
+    (SettingsSection::Voice, "Dictation model"),
     (SettingsSection::Voice, "Push-to-talk dictation"),
     (SettingsSection::Voice, "Push-to-talk shortcut"),
     (SettingsSection::Mesh, "Data folder"),
@@ -180,8 +183,7 @@ pub struct SettingsState {
     pub accounts: Vec<HarnessAccountSummary>,
     pub api_routing_mode: String,
     pub openrouter_zdr_only: bool,
-    pub provider_priority: Vec<String>,
-    pub instructions_path: PathBuf,
+    pub quantizations: Vec<String>,
     pub instructions_preview: String,
     pub skills_sync_enabled: bool,
     pub skills: Vec<SkillPackSummary>,
@@ -200,8 +202,6 @@ impl SettingsState {
     /// Creates a `SettingsState` with default multi-section summaries, Phase 1 GPUI backend,
     /// and OpenUI plugin defaults.
     pub fn new(dark_theme: bool, data_folder: PathBuf) -> Self {
-        let instructions_path = data_folder.join("instructions.md");
-
         Self {
             active_section: SettingsSection::General,
             dark_theme,
@@ -209,22 +209,16 @@ impl SettingsState {
             agent_notifications: true,
             window_restoration: true,
             accounts: Self::default_accounts(),
-            api_routing_mode: "Direct provider keys with OpenRouter fallback".to_owned(),
-            openrouter_zdr_only: true,
-            provider_priority: vec![
-                "Anthropic".to_owned(),
-                "OpenAI".to_owned(),
-                "Google Vertex".to_owned(),
-                "OpenRouter (ZDR)".to_owned(),
-            ],
-            instructions_path,
-            instructions_preview: "Write plainly and directly.\nRun scoped checks before committing.\nWork inside repository worktrees under .worktrees/.".to_owned(),
-            skills_sync_enabled: true,
-            skills: Self::default_skills(),
+            api_routing_mode: "Loading".into(),
+            openrouter_zdr_only: false,
+            quantizations: Vec::new(),
+            instructions_preview: String::new(),
+            skills_sync_enabled: false,
+            skills: Vec::new(),
             voice_model_label: DEFAULT_VOICE_MODEL_LABEL.to_owned(),
             voice_model_ready: true,
-            push_to_talk: true,
-            push_to_talk_shortcut: "Hold Right Option".to_owned(),
+            push_to_talk: false,
+            push_to_talk_shortcut: "Hold F8".to_owned(),
             data_folder,
             local_node_status: "Embedded desktop node · online".to_owned(),
             machines_count: 1,
@@ -235,88 +229,23 @@ impl SettingsState {
 
     /// Default coding agent harnesses (`Claude`, `Codex`, `Antigravity`, `Hermes`, `Pi`, `Flsh`).
     pub fn default_accounts() -> Vec<HarnessAccountSummary> {
-        vec![
-            HarnessAccountSummary {
-                id: "claude".to_owned(),
-                name: "Claude".to_owned(),
-                connected: true,
-                status_label: "Connected · setup-token".to_owned(),
-                default_model: "claude-sonnet-4-6".to_owned(),
-            },
-            HarnessAccountSummary {
-                id: "codex".to_owned(),
-                name: "Codex".to_owned(),
-                connected: true,
-                status_label: "Connected · API key shared".to_owned(),
-                default_model: "gpt-5.4".to_owned(),
-            },
-            HarnessAccountSummary {
-                id: "agy".to_owned(),
-                name: "Antigravity".to_owned(),
-                connected: true,
-                status_label: "Connected · local CLI".to_owned(),
-                default_model: "gemini-3.1-pro".to_owned(),
-            },
-            HarnessAccountSummary {
-                id: "hermes".to_owned(),
-                name: "Hermes".to_owned(),
-                connected: true,
-                status_label: "Connected · local runtime".to_owned(),
-                default_model: "hermes-3".to_owned(),
-            },
-            HarnessAccountSummary {
-                id: "pi".to_owned(),
-                name: "Pi".to_owned(),
-                connected: true,
-                status_label: "Connected · OpenRouter".to_owned(),
-                default_model: "claude-sonnet-4-6".to_owned(),
-            },
-            HarnessAccountSummary {
-                id: "flsh".to_owned(),
-                name: "Flsh".to_owned(),
-                connected: true,
-                status_label: "Connected · mesh harness".to_owned(),
-                default_model: "flsh-coder".to_owned(),
-            },
+        [
+            ("claude", "Claude"),
+            ("codex", "Codex"),
+            ("agy", "Antigravity"),
+            ("hermes", "Hermes"),
+            ("pi", "Pi"),
+            ("flsh", "Flsh"),
         ]
-    }
-
-    /// Default installed Beep and local coding skills summary.
-    pub fn default_skills() -> Vec<SkillPackSummary> {
-        vec![
-            SkillPackSummary {
-                name: "report".to_owned(),
-                scope: "Beep built-in".to_owned(),
-                description: "Concise outcome-first task completion reports.".to_owned(),
-            },
-            SkillPackSummary {
-                name: "openui".to_owned(),
-                scope: "Beep built-in".to_owned(),
-                description: "Declarative interactive cards, tables, and charts in chat."
-                    .to_owned(),
-            },
-            SkillPackSummary {
-                name: "github".to_owned(),
-                scope: "Beep built-in".to_owned(),
-                description: "Pull requests, issues, and CI checks via gh.".to_owned(),
-            },
-            SkillPackSummary {
-                name: "forgejo".to_owned(),
-                scope: "Beep built-in".to_owned(),
-                description: "Forgejo and Gitea repositories, issues, and actions.".to_owned(),
-            },
-            SkillPackSummary {
-                name: "beep_settings".to_owned(),
-                scope: "Beep built-in".to_owned(),
-                description: "Inspect and update ZDR, routing, and harness options.".to_owned(),
-            },
-            SkillPackSummary {
-                name: "simplify-code".to_owned(),
-                scope: "Local global".to_owned(),
-                description: "Architecture audits, ownership boundaries, and simplifications."
-                    .to_owned(),
-            },
-        ]
+        .into_iter()
+        .map(|(id, name)| HarnessAccountSummary {
+            id: id.into(),
+            name: name.into(),
+            connected: false,
+            status_label: "Unavailable".into(),
+            default_model: "Unknown".into(),
+        })
+        .collect()
     }
 
     /// Human-readable active theme label (`"Dark"` or `"Light"`).
@@ -341,6 +270,7 @@ pub type SettingsToggleCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 pub type SettingsThemeCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 /// Callback invoked when the user opens a local folder or file path.
+pub type EditInstructions = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type SettingsOpenPathCallback = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
 
 /// Interactive callbacks emitted by [`render_settings_view`].
@@ -354,7 +284,7 @@ pub struct SettingsHandlers {
     pub on_toggle_skills_sync: Option<SettingsToggleCallback>,
     pub on_toggle_push_to_talk: Option<SettingsToggleCallback>,
     pub on_open_data_folder: Option<SettingsOpenPathCallback>,
-    pub on_open_instructions_path: Option<SettingsOpenPathCallback>,
+    pub on_edit_instructions: Option<EditInstructions>,
 }
 
 impl SettingsHandlers {
@@ -370,7 +300,7 @@ impl SettingsHandlers {
             on_toggle_skills_sync: None,
             on_toggle_push_to_talk: None,
             on_open_data_folder: None,
-            on_open_instructions_path: None,
+            on_edit_instructions: None,
         }
     }
 }
@@ -1061,7 +991,7 @@ fn render_providers_section(
         .clone()
         .unwrap_or_else(|| Rc::new(|_, _, _| {}));
 
-    let priority_control = if state.provider_priority.is_empty() {
+    let priority_control = if state.quantizations.is_empty() {
         render_mono_pill("Default", palette)
     } else {
         let mut chain = div()
@@ -1070,7 +1000,7 @@ fn render_providers_section(
             .items_center()
             .justify_end()
             .gap(px(4.0));
-        for (idx, provider) in state.provider_priority.iter().enumerate() {
+        for (idx, provider) in state.quantizations.iter().enumerate() {
             if idx > 0 {
                 chain = chain.child(
                     div()
@@ -1087,23 +1017,23 @@ fn render_providers_section(
 
     let rows = [
         render_static_value_row(
-            "API routing",
-            "How model requests route across direct provider keys and mesh proxies.",
+            "Provider sorting",
+            "How Flsh sorts OpenRouter providers.",
             &state.api_routing_mode,
             false,
             palette,
         ),
         render_switch_row(
             "settings-openrouter-zdr",
-            "Zero Data Retention (ZDR)",
-            "Restrict OpenRouter fallback routes to endpoints with zero prompt retention.",
+            "Flsh · Zero Data Retention (ZDR)",
+            "Require zero data retention for Flsh requests through OpenRouter.",
             state.openrouter_zdr_only,
             palette,
             zdr_cb,
         ),
         render_row_shell(
-            "Provider priority",
-            "Preferred upstream order when multiple providers serve the selected model.",
+            "Quantizations",
+            "Allowed weight precisions for Flsh requests through OpenRouter.",
             priority_control,
             palette,
         ),
@@ -1117,13 +1047,20 @@ fn render_instructions_section(
     palette: &BeepPalette,
     handlers: &SettingsHandlers,
 ) -> AnyElement {
-    let path_rows = [render_path_row(
-        "settings-open-instructions",
-        "Instructions file",
-        "One text for Claude Code, Codex, and pi, layered with repository AGENTS.md rules.",
-        &state.instructions_path,
+    let mut edit = div()
+        .id("edit-instructions")
+        .text_color(palette.accent)
+        .child("Edit and view history");
+    if let Some(open) = handlers.on_edit_instructions.clone() {
+        edit = edit
+            .cursor_pointer()
+            .on_click(move |_, window, cx| open(window, cx));
+    }
+    let path_rows = [render_row_shell(
+        "Global instructions",
+        "Shared with agents alongside repository rules.",
+        edit.into_any_element(),
         palette,
-        handlers.on_open_instructions_path.clone(),
     )];
 
     let preview_box = div()
@@ -1270,13 +1207,13 @@ fn render_voice_section(
         ),
         render_row_shell(
             "Push-to-talk shortcut",
-            "Keyboard shortcut monitored while Beep is focused.",
+            "Available while the composer has focus.",
             shortcut_caps,
             palette,
         ),
         render_row_shell(
-            "Local Whisper model",
-            "On-device dictation engine used for composer voice input.",
+            "Dictation model",
+            "Configured transcription provider for voice input.",
             model_status.into_any_element(),
             palette,
         ),
@@ -1772,11 +1709,6 @@ mod tests {
         assert_eq!(DEFAULT_PLUGIN_UI_POLICY, "OpenUI declarative trees");
         assert_eq!(state.plugin_ui_policy, DEFAULT_PLUGIN_UI_POLICY);
         assert_eq!(state.voice_model_label, DEFAULT_VOICE_MODEL_LABEL);
-        assert_eq!(
-            state.instructions_path,
-            PathBuf::from("/srv/project/data/instructions.md")
-        );
-
         let light = SettingsState::new(false, PathBuf::from("/srv/project/data"));
         assert_eq!(light.theme_label(), "Light");
     }
@@ -1803,8 +1735,9 @@ mod tests {
             names,
             vec!["Claude", "Codex", "Antigravity", "Hermes", "Pi", "Flsh"]
         );
-        assert!(state.openrouter_zdr_only);
-        assert!(!state.skills.is_empty());
+        assert!(!state.openrouter_zdr_only);
+        assert!(state.skills.is_empty());
+        assert!(state.accounts.iter().all(|account| !account.connected));
     }
 
     #[test]
@@ -1815,14 +1748,14 @@ mod tests {
         let zdr = filter_settings_nav_entries("zdr");
         assert!(zdr.contains(&SettingsNavEntry::SettingRow {
             section: SettingsSection::Providers,
-            title: "Zero Data Retention (ZDR)",
+            title: "Flsh · Zero Data Retention (ZDR)",
         }));
         assert!(zdr.contains(&SettingsNavEntry::Section(SettingsSection::Providers)));
 
-        let whisper = filter_settings_nav_entries("whisper");
+        let whisper = filter_settings_nav_entries("dictation model");
         assert!(whisper.contains(&SettingsNavEntry::SettingRow {
             section: SettingsSection::Voice,
-            title: "Local Whisper model",
+            title: "Dictation model",
         }));
 
         assert!(filter_settings_nav_entries("nonexistent-xyz").is_empty());

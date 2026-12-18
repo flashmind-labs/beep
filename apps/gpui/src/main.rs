@@ -291,7 +291,8 @@ fn main() -> Result<()> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            apply_beep_theme(true, cx);
+            let preferences = beep_gpui::workspace::DesktopPreferences::load(&data_dir);
+            apply_beep_theme(preferences.dark, cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_action(|_: &CloseWindow, cx| {
@@ -315,7 +316,11 @@ fn main() -> Result<()> {
                 Menu::new("Window").items([MenuItem::action("Close Window", CloseWindow)]),
             ]);
 
-            let window_bounds = SavedWindowBounds::load_gpui_bounds(&data_dir, cx);
+            let window_bounds = if preferences.window_restoration {
+                SavedWindowBounds::load_gpui_bounds(&data_dir, cx)
+            } else {
+                SavedWindowBounds::default().to_gpui(cx)
+            };
             let options = WindowOptions {
                 window_bounds: Some(window_bounds),
                 titlebar: Some(TitlebarOptions {
@@ -351,7 +356,7 @@ fn main() -> Result<()> {
                 .detach();
             }
 
-            match TrayController::new() {
+            match TrayController::start() {
                 Ok((tray_controller, mut tray_rx)) => {
                     let live_slot = Rc::clone(&live_window);
                     cx.spawn(async move |cx| {

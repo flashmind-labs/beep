@@ -29,25 +29,21 @@ pub const PAIRING_QR_SLOT_PX: f32 = 148.0;
 /// Crisp status dot diameter (`7px`) inside the `14px` single-slot machine indicator.
 const MACHINE_STATUS_DOT_PX: f32 = 7.0;
 
-/// Coding agent harnesses shown with vector SVG marks on compute host cards.
-const HOST_CODING_HARNESSES: [(&str, &str); 6] = [
-    ("claude", "Claude"),
-    ("codex", "Codex"),
-    ("agy", "Antigravity"),
-    ("hermes", "Hermes"),
-    ("pi", "Pi"),
-    ("flsh", "Flsh"),
-];
-
 /// Callback invoked when requesting or refreshing a one-use pairing ticket.
+pub type RemoveMachineCallback = Rc<dyn Fn(String)>;
 pub type MachineActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Props required to render the Machines view.
 pub struct MachinesViewProps<'a> {
+    pub target: beep_app::PairingTarget,
+    pub invite_desktop: MachineActionCallback,
+    pub invite_node: MachineActionCallback,
     pub machines: &'a [MachineSummary],
+    pub sessions: &'a [beep_app::SessionRow],
     pub banner: Option<&'a MeshBanner>,
     pub pairing_qr: Option<Arc<RenderImage>>,
     pub pairing_ticket: Option<&'a str>,
+    pub on_remove: RemoveMachineCallback,
     pub on_request_pairing: Option<MachineActionCallback>,
     pub palette: &'a BeepPalette,
 }
@@ -151,7 +147,7 @@ pub fn render_machines_view(props: MachinesViewProps<'_>) -> AnyElement {
         .child(render_header(&summary, props.banner, &palette));
 
     if let Some(request) = props.on_request_pairing.clone() {
-        let link_request = Rc::clone(&request);
+        let link_request = props.invite_desktop.clone();
         header = header.child(
             div()
                 .flex_shrink_0()
@@ -161,6 +157,10 @@ pub fn render_machines_view(props: MachinesViewProps<'_>) -> AnyElement {
                 .child(
                     quiet_button("machines-link-desktop", link_request, &palette)
                         .child("Link another desktop"),
+                )
+                .child(
+                    quiet_button("machines-add-node", props.invite_node.clone(), &palette)
+                        .child("Add node"),
                 )
                 .child(
                     pairing_button("machines-request-pairing-qr", request, &palette)
@@ -182,21 +182,28 @@ pub fn render_machines_view(props: MachinesViewProps<'_>) -> AnyElement {
 
     if props.pairing_qr.is_some() || props.pairing_ticket.is_some() {
         column = column.child(render_pairing_section(
+            props.target,
             props.pairing_qr,
             props.pairing_ticket,
-            props.on_request_pairing.clone(),
+            match props.target {
+                beep_app::PairingTarget::Phone => props.on_request_pairing.clone(),
+                beep_app::PairingTarget::Desktop => Some(props.invite_desktop.clone()),
+                beep_app::PairingTarget::Node => Some(props.invite_node.clone()),
+            },
             &palette,
         ));
     }
 
     if props.machines.is_empty() {
         column = column.child(render_empty_machines_state(
-            props.on_request_pairing.clone(),
+            Some(props.invite_node),
             &palette,
         ));
     } else {
         column = column.child(render_machines_section(
             props.machines,
+            props.sessions,
+            props.on_remove,
             props.on_request_pairing,
             &palette,
         ));
@@ -342,6 +349,8 @@ fn render_empty_machines_state(
 
 fn render_machines_section(
     machines: &[MachineSummary],
+    sessions: &[beep_app::SessionRow],
+    on_remove: RemoveMachineCallback,
     on_request_pairing: Option<MachineActionCallback>,
     palette: &BeepPalette,
 ) -> AnyElement {
@@ -371,6 +380,12 @@ fn render_machines_section(
     for machine in machines {
         list = list.child(MachineCardRow {
             machine: machine.clone(),
+            agents: sessions
+                .iter()
+                .filter(|row| row.machine_id == machine.id && !row.agent.is_empty())
+                .map(|row| row.agent.clone())
+                .collect(),
+            on_remove: on_remove.clone(),
             on_request_pairing: on_request_pairing.clone(),
             palette: *palette,
         });
@@ -388,6 +403,8 @@ fn render_machines_section(
 
 #[derive(IntoElement)]
 struct MachineCardRow {
+    agents: std::collections::BTreeSet<String>,
+    on_remove: RemoveMachineCallback,
     machine: MachineSummary,
     on_request_pairing: Option<MachineActionCallback>,
     palette: BeepPalette,
@@ -397,6 +414,8 @@ impl RenderOnce for MachineCardRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             machine,
+            agents,
+            on_remove,
             on_request_pairing,
             palette,
         } = self;
@@ -566,8 +585,7 @@ impl RenderOnce for MachineCardRow {
             .gap(px(10.0))
             .child(top_row);
 
-        // Line 2 (`.dmag` installed coding harnesses + disk stat), matching `list-view.tsx` & `home-machines-view.tsx`.
-        if !mobile_only {
+        if !mobile_only && !agents.is_empty() {
             let mut harnesses_row = div()
                 .flex_1()
                 .min_w_0()
@@ -576,8 +594,14 @@ impl RenderOnce for MachineCardRow {
                 .items_center()
                 .gap(px(6.0));
 
-            for (agent_id, agent_label) in HOST_CODING_HARNESSES {
-                let mut chip = div()
+            harnesses_row = harnesses_row.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(palette.dim)
+                    .child("Sessions"),
+            );
+            for agent_label in agents {
+                let chip = div()
                     .h(px(22.0))
                     .pl(px(5.0))
                     .pr(px(7.0))
@@ -588,7 +612,11 @@ impl RenderOnce for MachineCardRow {
                     .flex()
                     .items_center()
                     .gap(px(5.0))
-                    .child(icons::render_harness_icon_sized(agent_id, 13.0, &palette))
+                    .child(icons::render_harness_icon_sized(
+                        &agent_label,
+                        13.0,
+                        &palette,
+                    ))
                     .child(
                         div()
                             .font_family(mono_font())
@@ -600,16 +628,6 @@ impl RenderOnce for MachineCardRow {
                             })
                             .child(agent_label),
                     );
-
-                if machine.online {
-                    chip = chip.child(
-                        div()
-                            .w(px(5.0))
-                            .h(px(5.0))
-                            .rounded_full()
-                            .bg(palette.accent),
-                    );
-                }
 
                 harnesses_row = harnesses_row.child(chip);
             }
@@ -634,6 +652,7 @@ impl RenderOnce for MachineCardRow {
         // Inline `RemoveAsk` confirmation bar matching `RemoveAsk` in `list-view.tsx`.
         if is_asking {
             let cancel_state = asking_remove.clone();
+            let remove_id = machine.id.clone();
             let confirm_state = asking_remove;
             let reconnect_note = if mobile_only {
                 "To reconnect, pair it again."
@@ -697,6 +716,7 @@ impl RenderOnce for MachineCardRow {
                                     .text_size(px(12.0))
                                     .text_color(palette.err)
                                     .on_click(move |_, _, cx| {
+                                        on_remove(remove_id.clone());
                                         confirm_state.update(cx, |v, cx| {
                                             *v = false;
                                             cx.notify();
@@ -865,6 +885,7 @@ fn pairing_button(
 }
 
 fn render_pairing_section(
+    target: beep_app::PairingTarget,
     pairing_qr: Option<Arc<RenderImage>>,
     pairing_ticket: Option<&str>,
     on_request_pairing: Option<MachineActionCallback>,
@@ -884,7 +905,7 @@ fn render_pairing_section(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(13.5))
                 .text_color(palette.fg)
-                .child("Pair a phone or desktop"),
+                .child(match target {beep_app::PairingTarget::Phone=>"Pair phone",beep_app::PairingTarget::Desktop=>"Link desktop",beep_app::PairingTarget::Node=>"Add node"}),
         )
         .child(
             div()
@@ -894,13 +915,23 @@ fn render_pairing_section(
                 .line_height(px(18.0))
                 .text_color(palette.muted)
                 .child(
-                    "In Beep on your phone, open Linked devices and tap Link workspace. This ticket works once and expires in five minutes.",
+                    match target {
+                        beep_app::PairingTarget::Phone=>"Scan in Linked devices on your phone. Expires in five minutes.",
+                        beep_app::PairingTarget::Desktop=>"Use this ticket on the other desktop. It grants controller access and expires in five minutes.",
+                        beep_app::PairingTarget::Node=>"Use this ticket to join a compute node. Expires in five minutes.",
+                    },
                 ),
         );
 
     if let Some(ticket) = pairing_ticket.filter(|t| !t.trim().is_empty()) {
+        let code = ticket.to_owned();
         details = details.child(
             div()
+                .id("copy-invitation")
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(code.clone()))
+                })
                 .w_full()
                 .truncate()
                 .px(px(10.0))
@@ -913,7 +944,7 @@ fn render_pairing_section(
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.5))
                 .text_color(palette.muted)
-                .child(SharedString::from(ticket.to_owned())),
+                .child(SharedString::from(format!("Copy ticket · {ticket}"))),
         );
     }
 
@@ -974,7 +1005,12 @@ mod tests {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let view = cx.entity().downgrade();
                 render_machines_view(MachinesViewProps {
+                    target: beep_app::PairingTarget::Phone,
+                    invite_desktop: Rc::new(|_, _| {}),
+                    invite_node: Rc::new(|_, _| {}),
+                    sessions: &[],
                     machines: &[],
+                    on_remove: Rc::new(|_| {}),
                     banner: None,
                     pairing_qr: None,
                     pairing_ticket: self.0.then_some("test-ticket"),

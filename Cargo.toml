@@ -60,6 +60,7 @@ blake3 = "1"
 bytes = "1"
 chrono = "0.4"
 clap = "4"
+cpal = "0.15"
 cpu-time = "1.0.0"
 crc32fast = "1"
 croner = "5"
@@ -67,6 +68,7 @@ diffy = "0.5"
 dirs = "7"
 dunce = "1"
 fastrand = "2"
+flashmind-llm = { version = "0.3.9", default-features = false, features = ["elevenlabs-realtime", "mistral-realtime"] }
 flashmind-tools = { version = "0.3.8", default-features = false }
 flashmind-types = "0.3.5"
 flate2 = "1"
@@ -154,6 +156,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-log = { version = "0.2", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std"] }
 tray-icon = "0.25"
+gtk = "0.18.2"
 uniffi = { version = "0.33.0", features = ["tokio"] }
 url = "2"
 uuid = "1"

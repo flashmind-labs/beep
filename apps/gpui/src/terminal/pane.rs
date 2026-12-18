@@ -6,11 +6,13 @@ use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use beep_app::{ControllerHandle, TerminalInput, TerminalSummary};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::mpsc::{Sender, unbounded_channel};
 
 use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
 
@@ -87,6 +89,9 @@ impl Drop for LivePty {
 pub struct TerminalPane {
     engine: Box<dyn TerminalEngine>,
     snapshot: TerminalSnapshot,
+    attached: bool,
+    remote: Option<Sender<TerminalInput>>,
+    stream: Option<Task<()>>,
     pty: Option<LivePty>,
     cwd: Option<PathBuf>,
     shell_label: String,
@@ -129,6 +134,9 @@ impl TerminalPane {
         Self {
             engine,
             snapshot,
+            attached: false,
+            remote: None,
+            stream: None,
             pty: None,
             cwd,
             shell_label,
@@ -152,7 +160,7 @@ impl TerminalPane {
     /// True while a live local shell PTY session is running.
     #[must_use]
     pub fn is_running(&self) -> bool {
-        self.pty.is_some()
+        self.pty.is_some() || self.remote.is_some()
     }
 
     /// Active grid dimensions `(cols, rows)`.
@@ -182,9 +190,64 @@ impl TerminalPane {
         &self.snapshot
     }
 
+    pub fn attached(
+        controller: &ControllerHandle,
+        row: TerminalSummary,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut pane = Self::new_idle(None, cx);
+        pane.shell_label = format!("{} · {}", row.machine_name, row.title);
+        pane.open = true;
+        let connection = controller.attach_terminal(row, pane.cols, pane.rows);
+        pane.attached = true;
+        pane.remote = Some(connection.input);
+        let mut output = connection.output;
+        pane.stream = Some(cx.spawn(async move |weak, cx| {
+            let mut reason = String::from("Terminal disconnected");
+            while let Some(message) = output.recv().await {
+                let bytes = match message {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        reason = format!("{error:#}");
+                        break;
+                    }
+                };
+                if weak
+                    .update(cx, |this, cx| {
+                        this.apply_pty_messages(0, &[PtyMessage::Output(bytes)], cx)
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = weak.update(cx, |this, cx| {
+                this.remote = None;
+                this.spawn_error = Some(reason);
+                cx.notify();
+            });
+        }));
+        pane
+    }
+
+    fn send_remote(&mut self, input: TerminalInput) {
+        if let Some(tx) = &self.remote
+            && tx.try_send(input).is_err()
+        {
+            self.remote = None;
+            self.stream = None;
+            self.spawn_error = Some("Terminal disconnected. Reselect it to reconnect.".into());
+        }
+    }
+
     /// Updates the working directory used the next time a shell is spawned or restarted.
     pub fn set_cwd(&mut self, cwd: Option<PathBuf>) {
         self.cwd = cwd;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn show_idle_for_focus_test(&mut self) {
+        self.open = true;
     }
 
     /// Opens the terminal pane, spawning a shell PTY if none is currently running.
@@ -208,6 +271,9 @@ impl TerminalPane {
 
     /// Terminates any existing PTY, resets the VT screen, and spawns a fresh shell.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
+        if self.attached {
+            return;
+        }
         self.pty = None;
         self.exit_code = None;
         self.spawn_error = None;
@@ -222,6 +288,8 @@ impl TerminalPane {
 
     /// Closes the terminal pane and drops the running PTY process immediately.
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.remote = None;
+        self.stream = None;
         self.generation = self.generation.wrapping_add(1);
         self.pty = None;
         self.open = false;
@@ -234,6 +302,9 @@ impl TerminalPane {
     pub fn write_input(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
+        }
+        if self.remote.is_some() {
+            self.send_remote(TerminalInput::Keys(bytes.to_vec()));
         }
         if let Some(pty) = &mut self.pty {
             let _ = pty.writer.write_all(bytes);
@@ -255,6 +326,7 @@ impl TerminalPane {
         for reply in self.engine.take_pty_writes() {
             self.write_input(&reply);
         }
+        self.send_remote(TerminalInput::Resize(cols, rows));
         if let Some(pty) = &self.pty {
             let _ = pty.master.resize(pty_size(cols, rows));
         }
@@ -581,13 +653,17 @@ impl TerminalPane {
     fn render_header(&self, palette: &BeepPalette, cx: &mut Context<Self>) -> AnyElement {
         let status_color = if self.spawn_error.is_some() {
             palette.err
-        } else if self.pty.is_some() {
+        } else if self.pty.is_some() || self.remote.is_some() {
             palette.ok
         } else {
             palette.dim
         };
 
-        let title = self.title();
+        let title = if self.attached {
+            self.shell_label.clone()
+        } else {
+            self.title()
+        };
         let backend = self.backend_name();
         let dims = format!("{}x{}", self.cols, self.rows);
 
@@ -662,16 +738,18 @@ impl TerminalPane {
             .items_center()
             .gap(px(4.0))
             .flex_shrink_0()
-            .child(
-                Button::new("terminal-pane-restart")
-                    .ghost()
-                    .xsmall()
-                    .label("Restart")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.restart(cx);
-                        this.focus_handle.focus(window, cx);
-                    })),
-            )
+            .when(!self.attached, |el| {
+                el.child(
+                    Button::new("terminal-pane-restart")
+                        .ghost()
+                        .xsmall()
+                        .label("Restart")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.restart(cx);
+                            this.focus_handle.focus(window, cx);
+                        })),
+                )
+            })
             .child(
                 Button::new("terminal-pane-close")
                     .ghost()

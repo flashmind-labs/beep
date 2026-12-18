@@ -54,6 +54,41 @@ pub struct TrayController {
 }
 
 impl TrayController {
+    #[cfg(not(target_os = "linux"))]
+    pub fn start() -> Result<(Self, mpsc::UnboundedReceiver<TrayAction>)> {
+        Self::new()
+    }
+
+    // GTK needs its own event loop alongside GPUI's Linux dispatcher.
+    #[cfg(target_os = "linux")]
+    pub fn start() -> Result<(
+        tokio::sync::oneshot::Sender<()>,
+        mpsc::UnboundedReceiver<TrayAction>,
+    )> {
+        ensure_tray_environment()?;
+        let (stop, shutdown) = tokio::sync::oneshot::channel();
+        let (tx, rx) = mpsc::unbounded_channel();
+        std::thread::Builder::new()
+            .name("system-tray".into())
+            .spawn(move || {
+                let _tray = match Self::with_callback(move |action| {
+                    let _ = tx.send(action);
+                }) {
+                    Ok(tray) => tray,
+                    Err(error) => {
+                        tracing::warn!("System tray unavailable: {error:#}");
+                        return;
+                    }
+                };
+                gtk::glib::MainContext::default().spawn_local(async move {
+                    let _ = shutdown.await;
+                    gtk::main_quit();
+                });
+                gtk::main();
+            })?;
+        Ok((stop, rx))
+    }
+
     /// Creates the Beep system tray icon and returns an unbounded async receiver
     /// delivering `TrayAction` events with zero polling.
     pub fn new() -> Result<(Self, mpsc::UnboundedReceiver<TrayAction>)> {
@@ -72,6 +107,8 @@ impl TrayController {
     {
         ensure_tray_environment()?;
 
+        #[cfg(target_os = "linux")]
+        gtk::init().map_err(|error| anyhow::anyhow!("Initializing tray display: {error}"))?;
         let icon = build_tray_icon()?;
         let (tray, menu) = catch_unwind(AssertUnwindSafe(move || -> Result<(TrayIcon, Menu)> {
             let menu = Menu::new();

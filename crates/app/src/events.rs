@@ -12,9 +12,11 @@ pub enum AppEvent {
     ProjectsChanged,
     SessionsChanged,
     MachinesChanged,
+    SettingsChanged,
     UsageChanged,
     NoticesChanged,
     TerminalsChanged,
+    TurnHistoryChanged,
     TranscriptUpdated {
         machine_id: String,
         session_id: String,

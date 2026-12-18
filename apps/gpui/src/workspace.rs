@@ -17,9 +17,9 @@ use beep_app::state::{
     FileBrowserAction, MeshBanner, SendPromptRequest, SessionImageState, StartSessionRequest,
 };
 use beep_app::{
-    AppEvent, ChatEntry, ControllerHandle, DeviceAction, DiffScope, ForgeNotice, PendingQuestion,
-    ProjectSummary, RowStatus, SessionDetail, SessionRow, VoiceState, VoiceStatus, WorktreeDiff,
-    WorktreeSummary,
+    AppEvent, ChatEntry, ControllerHandle, DesktopSetting, DeviceAction, DiffScope, ForgeNotice,
+    PendingQuestion, ProjectSource, ProjectSummary, RowStatus, SessionDetail, SessionRow,
+    VoiceState, VoiceStatus, WorktreeDiff, WorktreeSummary,
 };
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -69,11 +69,13 @@ use crate::platform::{
     Autostart, SavedWindowBounds, open_external, open_external_url, send_notification,
 };
 use crate::projects_view::{
-    DEFAULT_PROJECT_SESSIONS_LIMIT, ProjectComposerMode, ProjectFloatingComposerProps,
-    ProjectRailProps, ProjectTab, ProjectsViewProps, render_project_rail, render_projects_view,
+    DEFAULT_PROJECT_SESSIONS_LIMIT, GroupAction, GroupActionCallback, ProjectComposerMode,
+    ProjectFloatingComposerProps, ProjectRailProps, ProjectTab, ProjectsView, ProjectsViewProps,
+    render_project_rail,
 };
 use crate::settings_view::{
-    SettingsHandlers, SettingsSection, SettingsState, SettingsViewProps, render_settings_view,
+    SettingsHandlers, SettingsSection, SettingsState, SettingsViewProps, SkillPackSummary,
+    render_settings_view,
 };
 use crate::shortcuts::{
     ShortcutContext, ShortcutsSheet, ShortcutsSheetEvent, WorkspaceShortcut,
@@ -511,7 +513,64 @@ type SessionImageCache = Rc<RefCell<SessionImageMap>>;
 type FileContextMenuAction =
     Box<dyn Fn(&mut BeepWorkspace, &mut Window, &mut Context<BeepWorkspace>)>;
 
-enum FileDialogState {
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct DesktopPreferences {
+    pub dark: bool,
+    pub window_restoration: bool,
+    notifications: bool,
+    push_to_talk: bool,
+}
+
+impl Default for DesktopPreferences {
+    fn default() -> Self {
+        Self {
+            dark: true,
+            window_restoration: true,
+            notifications: true,
+            push_to_talk: false,
+        }
+    }
+}
+
+impl DesktopPreferences {
+    pub fn load(root: &Path) -> Self {
+        std::fs::read(root.join("desktop-preferences.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, root: &Path) -> anyhow::Result<()> {
+        std::fs::create_dir_all(root)?;
+        let temp = root.join(format!(".desktop-preferences-{}.tmp", std::process::id()));
+        std::fs::write(&temp, serde_json::to_vec(self)?)?;
+        std::fs::rename(temp, root.join("desktop-preferences.json"))?;
+        Ok(())
+    }
+}
+
+enum WorkspaceDialog {
+    AddProject {
+        source: ProjectSource,
+        machine: String,
+        name: Entity<InputState>,
+        path: Entity<InputState>,
+        saving: bool,
+        error: Option<String>,
+    },
+    Instructions {
+        input: Entity<TextareaState>,
+        history: Vec<(u32, String)>,
+        saving: bool,
+        error: Option<String>,
+    },
+    Project {
+        action: GroupAction,
+        id: Option<String>,
+        input: Entity<InputState>,
+        selected: HashSet<String>,
+    },
     NamePrompt {
         kind: FileNamePromptKind,
         dir_rel: String,
@@ -544,6 +603,7 @@ pub struct BeepWorkspace {
     selected_terminal_id: Option<String>,
     timeline_state: TimelineViewState,
     collapsed_groups: HashSet<String>,
+    project_index: ProjectsView,
     seen_project_groups: HashSet<String>,
     sidebar_collapsed: bool,
     show_global_sidebar_in_session: bool,
@@ -566,6 +626,8 @@ pub struct BeepWorkspace {
     file_tree: Entity<FileTreePane>,
     diff_pane: Entity<DiffPane>,
     device_pane: Entity<DeviceMirrorPane>,
+    device_stream: Option<DeviceStream>,
+    attached_terminal: Option<Entity<TerminalPane>>,
     terminal: Entity<TerminalPane>,
     preview: Entity<LazyHtmlPreview>,
     pdf_preview: Entity<PdfPreviewPane>,
@@ -583,8 +645,8 @@ pub struct BeepWorkspace {
     file_edit_sub: Option<Subscription>,
     file_edit_save_seq: u64,
     file_context_menu: Option<FileContextMenuState>,
-    file_dialog: Option<FileDialogState>,
-    file_dialog_sub: Option<Subscription>,
+    workspace_dialog: Option<WorkspaceDialog>,
+    workspace_dialog_sub: Option<Subscription>,
     session_image_cache: SessionImageCache,
     pending_preview_image: Option<(String, String, String)>,
     worktree_menu_open: bool,
@@ -608,8 +670,11 @@ pub struct BeepWorkspace {
     chat_scroll: ScrollHandle,
     chat_pin_next_transcript: bool,
     focus_handle: FocusHandle,
+    pairing_target: beep_app::PairingTarget,
+    pairing_seq: u64,
     pairing_ticket: Option<String>,
     pairing_qr: Option<Arc<RenderImage>>,
+    holding_dictation: bool,
     settings: SettingsState,
     settings_section: SettingsSection,
     autostart: Option<Autostart>,
@@ -649,7 +714,7 @@ impl BeepWorkspace {
         let initial_sessions = controller.sessions_arc();
         let initial_usage = controller.usage_arc();
         let initial_forge_notices = controller.forge_notices_arc();
-        let initial_terminals = controller.terminals_arc();
+
         let initial_open = controller.open_session_arc();
         let initial_screen = MainScreen::Home;
         let initial_machine = initial_open.as_ref().map(|d| d.row.machine_id.clone());
@@ -658,7 +723,6 @@ impl BeepWorkspace {
             .as_ref()
             .and_then(|d| d.row.project_id.clone())
             .or_else(|| initial_projects.first().map(|p| p.id.clone()));
-        let initial_terminal_id = initial_terminals.first().map(|t| t.id.clone());
 
         let initial_cwd = initial_open
             .as_deref()
@@ -686,6 +750,10 @@ impl BeepWorkspace {
             }
         };
         let mut settings = SettingsState::new(dark, controller.paths().root().to_path_buf());
+        let prefs = DesktopPreferences::load(controller.paths().root());
+        settings.agent_notifications = prefs.notifications;
+        settings.window_restoration = prefs.window_restoration;
+        settings.push_to_talk = prefs.push_to_talk;
         if let Some(ref auto) = autostart
             && let Ok(enabled) = auto.is_enabled()
         {
@@ -693,9 +761,11 @@ impl BeepWorkspace {
         }
         settings.machines_count = initial_machines.len();
         settings.local_node_status = format_local_node_status(&initial_banner);
+        apply_mesh_settings(&mut settings, &controller);
         apply_voice_to_settings(&mut settings, &controller.voice_state());
 
         let mut collapsed_groups = HashSet::new();
+        let project_index = ProjectsView::from_controller(&controller, Self::group_callback(cx));
         let mut seen_project_groups = HashSet::new();
         populate_default_collapsed_groups(
             &initial_projects,
@@ -864,31 +934,72 @@ impl BeepWorkspace {
 
         subscriptions.push(cx.subscribe(
             &device_pane,
-            |this, _pane, event: &DevicePaneEvent, cx| match event {
-                DevicePaneEvent::Refresh => {
-                    this.controller.refresh_devices();
-                }
-                DevicePaneEvent::Boot(device_id) => {
-                    this.dispatch_device_action(device_id, DeviceAction::Boot, cx);
-                }
-                DevicePaneEvent::Screenshot(device_id) => {
-                    this.dispatch_device_action(device_id, DeviceAction::Screenshot, cx);
-                }
-                DevicePaneEvent::Tap { device_id, nx, ny } => {
-                    this.dispatch_device_action(
+            |this, _pane, event: &DevicePaneEvent, cx| {
+                match event {
+                    DevicePaneEvent::SelectionChanged => cx.notify(),
+                    DevicePaneEvent::Refresh => {
+                        this.device_stream = None;
+                        cx.notify();
+                        this.controller.refresh_devices();
+                    }
+                    DevicePaneEvent::Shutdown(id) => {
+                        this.dispatch_device_action(id, DeviceAction::Shutdown, cx)
+                    }
+                    DevicePaneEvent::Swipe {
                         device_id,
-                        DeviceAction::Tap { x: *nx, y: *ny },
+                        start,
+                        end,
+                    } => this.dispatch_device_action(
+                        device_id,
+                        DeviceAction::Swipe {
+                            x1: start.0,
+                            y1: start.1,
+                            x2: end.0,
+                            y2: end.1,
+                        },
                         cx,
-                    );
-                }
-                DevicePaneEvent::PressHome(device_id) => {
-                    this.dispatch_device_action(device_id, DeviceAction::PressHome, cx);
-                }
-                DevicePaneEvent::PressBack(device_id) => {
-                    this.dispatch_device_action(device_id, DeviceAction::PressBack, cx);
-                }
-                DevicePaneEvent::Close => {
-                    this.close_dock_mode(RightDockMode::Devices, cx);
+                    ),
+                    DevicePaneEvent::Boot(device_id) => {
+                        this.dispatch_device_action(device_id, DeviceAction::Boot, cx);
+                    }
+                    DevicePaneEvent::Screenshot(device_id) => {
+                        this.dispatch_device_action(device_id, DeviceAction::Screenshot, cx);
+                    }
+                    DevicePaneEvent::Tap { device_id, nx, ny } => {
+                        this.dispatch_device_action(
+                            device_id,
+                            DeviceAction::Tap { x: *nx, y: *ny },
+                            cx,
+                        );
+                    }
+                    DevicePaneEvent::Paste {
+                        machine_id,
+                        device_id,
+                    } => {
+                        if let Some(text) = cx
+                            .read_from_clipboard()
+                            .and_then(|item| item.text())
+                            .filter(|s| !s.is_empty())
+                        {
+                            this.controller.run_device_action(
+                                machine_id.clone(),
+                                device_id.clone(),
+                                DeviceAction::Text(text),
+                            );
+                        } else {
+                            this.last_error = Some("The clipboard has no text.".into());
+                            cx.notify();
+                        }
+                    }
+                    DevicePaneEvent::PressHome(device_id) => {
+                        this.dispatch_device_action(device_id, DeviceAction::PressHome, cx);
+                    }
+                    DevicePaneEvent::PressBack(device_id) => {
+                        this.dispatch_device_action(device_id, DeviceAction::PressBack, cx);
+                    }
+                    DevicePaneEvent::Close => {
+                        this.close_dock_mode(RightDockMode::Devices, cx);
+                    }
                 }
             },
         ));
@@ -897,6 +1008,29 @@ impl BeepWorkspace {
             cx.subscribe(
                 &diff_pane,
                 |this, _pane, event: &DiffPaneEvent, cx| match event {
+                    DiffPaneEvent::SendReview {
+                        machine,
+                        session,
+                        text,
+                    } => {
+                        if !this.new_session_mode
+                            && this.controller.open_session_arc().is_some_and(|detail| {
+                                detail.row.machine_id == *machine && detail.row.id == *session
+                            })
+                        {
+                            this.controller.send_prompt(SendPromptRequest {
+                                machine_id: machine.clone(),
+                                session_id: session.clone(),
+                                text: text.clone(),
+                                images: Vec::new(),
+                            });
+                            this.diff_pane.update(cx, |pane, cx| {
+                                pane.clear_review(machine.clone(), session.clone(), cx)
+                            });
+                            this.chat_pin_next_transcript = true;
+                            cx.notify();
+                        }
+                    }
                     DiffPaneEvent::SetScope(scope) => {
                         this.set_diff_scope(*scope, cx);
                     }
@@ -946,7 +1080,18 @@ impl BeepWorkspace {
             }
         }));
 
+        subscriptions.push(cx.observe_window_visibility(window, |this, _, window, cx| {
+            this.sync_device_stream(window, cx);
+        }));
+        subscriptions.push(cx.observe_window_activation(window, |this, window, _| {
+            if !window.is_window_active() && std::mem::take(&mut this.holding_dictation) {
+                this.controller.cancel_voice_dictation();
+            }
+        }));
         subscriptions.push(cx.observe_window_bounds(window, |this, window, _cx| {
+            if !this.settings.window_restoration {
+                return;
+            }
             let bounds = SavedWindowBounds::from_gpui(window.window_bounds());
             if let Err(err) = bounds.save(this.controller.paths().root()) {
                 tracing::debug!("failed to persist GPUI window bounds: {err:#}");
@@ -1004,9 +1149,10 @@ impl BeepWorkspace {
             project_composer_placeholder,
             project_composer_mode: ProjectComposerMode::Agent,
             selected_machine_id: None,
-            selected_terminal_id: initial_terminal_id,
+            selected_terminal_id: None,
             timeline_state: TimelineViewState::new(cx),
             collapsed_groups,
+            project_index,
             seen_project_groups,
             sidebar_collapsed: false,
             show_global_sidebar_in_session: false,
@@ -1029,6 +1175,8 @@ impl BeepWorkspace {
             file_tree,
             diff_pane,
             device_pane,
+            device_stream: None,
+            attached_terminal: None,
             terminal,
             preview,
             pdf_preview,
@@ -1046,8 +1194,8 @@ impl BeepWorkspace {
             file_edit_sub: None,
             file_edit_save_seq: 0,
             file_context_menu: None,
-            file_dialog: None,
-            file_dialog_sub: None,
+            workspace_dialog: None,
+            workspace_dialog_sub: None,
             session_image_cache: Rc::new(RefCell::new(HashMap::new())),
             pending_preview_image: None,
             worktree_menu_open: false,
@@ -1075,8 +1223,11 @@ impl BeepWorkspace {
             chat_scroll: ScrollHandle::new(),
             chat_pin_next_transcript: false,
             focus_handle,
+            pairing_target: beep_app::PairingTarget::Phone,
+            pairing_seq: 0,
             pairing_ticket: None,
             pairing_qr: None,
+            holding_dictation: false,
             settings,
             settings_section: SettingsSection::General,
             autostart,
@@ -1153,6 +1304,12 @@ impl BeepWorkspace {
 
     fn set_screen(&mut self, next: MainScreen) {
         if self.screen != next {
+            if std::mem::take(&mut self.holding_dictation) {
+                self.controller.cancel_voice_dictation();
+            }
+            if next == MainScreen::Timeline {
+                self.controller.refresh_turn_history();
+            }
             self.right_dock_zoomed = false;
             if next != MainScreen::Session {
                 self.show_global_sidebar_in_session = false;
@@ -1165,6 +1322,9 @@ impl BeepWorkspace {
     pub fn navigate(&mut self, screen: MainScreen, cx: &mut Context<Self>) {
         self.worktree_menu_open = false;
         self.sync_current_nav_substate(cx);
+        if screen == MainScreen::Machines {
+            self.selected_machine_id = None;
+        }
         if screen == MainScreen::Projects {
             self.projects_view_selection = None;
             self.project_tab = ProjectTab::Overview;
@@ -1206,7 +1366,38 @@ impl BeepWorkspace {
         self.prepare_terminals_screen(cx);
         self.set_screen(MainScreen::Terminals);
         self.record_current_nav(cx);
-        self.terminal.update(cx, |term, cx| term.focus(window, cx));
+        self.active_terminal()
+            .update(cx, |term, cx| term.focus(window, cx));
+        cx.notify();
+    }
+
+    fn active_terminal(&self) -> &Entity<TerminalPane> {
+        if self.screen == MainScreen::Terminals
+            && let Some(pane) = &self.attached_terminal
+        {
+            return pane;
+        }
+        &self.terminal
+    }
+
+    fn attach_terminal(
+        &mut self,
+        row: beep_app::TerminalSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_terminal_id = Some(row.id.clone());
+        let pane = cx.new(|cx| TerminalPane::attached(&self.controller, row, cx));
+        cx.subscribe(&pane, |this, _, event, cx| {
+            if matches!(event, TerminalPaneEvent::Closed) {
+                this.attached_terminal = None;
+                this.selected_terminal_id = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        pane.update(cx, |term, cx| term.focus(window, cx));
+        self.attached_terminal = Some(pane);
         cx.notify();
     }
 
@@ -1227,12 +1418,8 @@ impl BeepWorkspace {
                 .find(|tab| *tab != DockTabKind::Terminal)
                 .map(DockTabKind::to_dock_mode);
         }
-        if self.selected_terminal_id.is_none() {
-            self.selected_terminal_id = self
-                .controller
-                .terminals_arc()
-                .first()
-                .map(|t| t.id.clone());
+        if self.attached_terminal.is_some() {
+            return;
         }
         if !self.terminal.read(cx).is_open() {
             let cwd = self.active_session_cwd();
@@ -1240,8 +1427,10 @@ impl BeepWorkspace {
         }
     }
 
-    /// Opens or restarts the local interactive shell inside the Terminals screen and focuses it.
-    pub fn open_or_restart_local_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the local interactive shell inside the Terminals screen and focuses it.
+    pub fn open_local_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected_terminal_id = None;
+        self.attached_terminal = None;
         if self.right_dock == RightDockMode::Terminal {
             self.right_dock = self
                 .top_dock_tabs
@@ -1260,17 +1449,104 @@ impl BeepWorkspace {
         }
         let cwd = self.active_session_cwd();
         self.terminal.update(cx, |term, cx| {
-            if term.is_open() && term.is_running() {
-                if cwd.is_some() {
-                    term.set_cwd(cwd);
-                }
-                term.restart(cx);
-            } else {
+            if !term.is_running() || !term.is_open() {
                 term.open(cwd, cx);
             }
             term.focus(window, cx);
         });
         cx.notify();
+    }
+
+    fn group_callback(cx: &Context<Self>) -> GroupActionCallback {
+        let weak = cx.weak_entity();
+        Rc::new(move |name, action, window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                let group = this
+                    .controller
+                    .project_index()
+                    .project_groups
+                    .into_iter()
+                    .find(|group| group.name == name);
+                if group.is_none() && !matches!(action, GroupAction::Create | GroupAction::JoinTeam)
+                {
+                    this.last_error = Some("Group no longer exists".into());
+                    cx.notify();
+                    return;
+                }
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(if action == GroupAction::JoinTeam {
+                            "Team invitation"
+                        } else {
+                            "Group name"
+                        })
+                        .default_value(name.clone())
+                });
+                if action != GroupAction::Remove {
+                    input.update(cx, |state, cx| state.focus(window, cx));
+                }
+                let (id, selected) = group.map_or_else(
+                    || (None, HashSet::new()),
+                    |group| (Some(group.id), group.projects.into_iter().collect()),
+                );
+                this.workspace_dialog = Some(WorkspaceDialog::Project {
+                    action,
+                    id,
+                    input,
+                    selected,
+                });
+                cx.notify();
+            });
+        })
+    }
+
+    fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let machines = self.controller.machines_arc();
+        let machine = machines
+            .iter()
+            .filter(|m| m.online)
+            .max_by_key(|m| m.is_local)
+            .map(|m| m.id.clone())
+            .unwrap_or_default();
+        let name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Repository or project name"));
+        let path =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Folder on the selected machine"));
+        name.update(cx, |state, cx| state.focus(window, cx));
+        self.workspace_dialog = Some(WorkspaceDialog::AddProject {
+            source: ProjectSource::Clone,
+            machine,
+            name,
+            path,
+            saving: false,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn pick_local_checkouts(&mut self, cx: &mut Context<Self>) {
+        let response = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Add Git checkouts".into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            let Ok(result) = response.await else { return };
+            let _ = weak.update(cx, |this, cx| {
+                match result {
+                    Ok(Some(paths)) => {
+                        for path in paths {
+                            this.controller.import_local_checkout(path);
+                        }
+                    }
+                    Ok(None) => return,
+                    Err(error) => this.last_error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Opens a single project's workspace view inside `MainScreen::Projects`.
@@ -1412,6 +1688,28 @@ impl BeepWorkspace {
                     self.focus_chat_composer(window, cx);
                 }
             }
+            HomeViewEvent::CloseSession {
+                machine_id,
+                session_id,
+            } => {
+                let reply = window.prompt(
+                    gpui_kit::PromptLevel::Warning,
+                    "Close this session?",
+                    Some("This stops the agent. The transcript stays in history."),
+                    &["Cancel", "Close session"],
+                    cx,
+                );
+                let machine = machine_id.clone();
+                let session = session_id.clone();
+                cx.spawn(async move |weak, cx| {
+                    if matches!(reply.await, Ok(1)) {
+                        let _ = weak.update(cx, |this, _| {
+                            this.controller.close_session(machine, session)
+                        });
+                    }
+                })
+                .detach();
+            }
             HomeViewEvent::QuickReply {
                 machine_id,
                 session_id,
@@ -1444,6 +1742,14 @@ impl BeepWorkspace {
             let projects = (*self.controller.projects_arc()).to_vec();
             let sessions = (*self.controller.sessions_arc()).to_vec();
             self.palette_modal.update(cx, |palette, cx| {
+                let files = self
+                    .file_tree
+                    .read(cx)
+                    .nodes()
+                    .iter()
+                    .filter(|n| self.screen == MainScreen::Session && !n.is_dir())
+                    .map(|n| n.rel_path.clone());
+                palette.set_targets(&self.controller.machines_arc(), files);
                 palette.toggle(projects, sessions, window, cx);
             });
         }
@@ -1502,6 +1808,11 @@ impl BeepWorkspace {
                 self.navigate(MainScreen::Machines, cx);
                 self.focus_handle.focus(window, cx);
             }
+            PaletteCommand::Setting(section) => {
+                self.apply_nav_entry(NavEntry::Settings(section), window, cx)
+            }
+            PaletteCommand::Machine(id) => self.open_machine_view(id, cx),
+            PaletteCommand::File(path) => self.open_file_tree_preview(&path, window, cx),
             PaletteCommand::OpenSettings => {
                 self.navigate(MainScreen::Settings, cx);
                 self.focus_handle.focus(window, cx);
@@ -2042,7 +2353,7 @@ impl BeepWorkspace {
                 self.focus_handle.focus(window, cx);
                 cx.notify();
             } else {
-                self.open_or_restart_local_terminal(window, cx);
+                self.open_local_terminal(window, cx);
             }
             return;
         }
@@ -2211,8 +2522,8 @@ impl BeepWorkspace {
         self.right_dock_dismissed = false;
         self.reset_file_edit_state();
 
-        if !path.is_file()
-            && let Some(machine_id) = self.active_remote_file_machine_id()
+        if let Some(machine_id) = self.active_remote_file_machine_id()
+            && (self.is_remote_machine(&machine_id) || !path.is_file())
         {
             self.open_remote_artifact_bytes(machine_id, path, window, cx);
             return;
@@ -2233,6 +2544,9 @@ impl BeepWorkspace {
             }
             ArtifactKind::Svg => {
                 self.open_svg_preview(path, cx);
+            }
+            ArtifactKind::Media(_) => {
+                self.open_remote_artifact_bytes("local".into(), path, window, cx)
             }
             ArtifactKind::Html => match std::fs::read_to_string(path) {
                 Ok(html) => {
@@ -2427,8 +2741,23 @@ impl BeepWorkspace {
                 self.svg_preview
                     .update(cx, |pane, cx| pane.open_svg(title, svg_text.as_ref(), cx));
             }
-            ArtifactKind::Html => {
-                let html = String::from_utf8_lossy(&bytes).into_owned();
+            ArtifactKind::Html | ArtifactKind::Media(_) => {
+                let html = if let ArtifactKind::Media(mime) = kind {
+                    use base64::{Engine as _, engine::general_purpose::STANDARD};
+                    let tag = if mime.starts_with("video/") {
+                        "video"
+                    } else if mime.starts_with("audio/") {
+                        "audio"
+                    } else {
+                        "img"
+                    };
+                    let data = STANDARD.encode(&bytes);
+                    format!(
+                        r#"<!doctype html><meta name="viewport" content="width=device-width"><style>body{{margin:0;background:#171717;display:grid;place-items:center;height:100vh}}img,video,audio{{max-width:100%;max-height:100vh}}</style><{tag} controls playsinline src="data:{mime};base64,{data}"></{tag}>"#
+                    )
+                } else {
+                    String::from_utf8_lossy(&bytes).into_owned()
+                };
                 self.switch_right_dock(RightDockMode::HtmlPreview, cx);
                 self.preview
                     .update(cx, |preview, cx| preview.open_html(title, html, window, cx));
@@ -2474,20 +2803,35 @@ impl BeepWorkspace {
 
     /// Requests a fresh mesh pairing ticket and rasterizes its QR code natively via `resvg`.
     pub fn request_pairing_qr(&mut self, cx: &mut Context<Self>) {
-        let rx = self.controller.mint_pairing_ticket();
+        self.request_invitation(beep_app::PairingTarget::Phone, cx);
+    }
+
+    fn request_invitation(&mut self, target: beep_app::PairingTarget, cx: &mut Context<Self>) {
+        self.pairing_seq = self.pairing_seq.wrapping_add(1);
+        let seq = self.pairing_seq;
+        self.pairing_target = target;
+        self.pairing_ticket = None;
+        self.pairing_qr = None;
+        cx.notify();
+        let rx = self.controller.mint_pairing_ticket(target);
         cx.spawn(async move |weak, cx| {
             let Ok(outcome) = rx.await else {
                 return;
             };
             let _ = weak.update(cx, |this, cx| {
+                if this.pairing_seq != seq {
+                    return;
+                }
                 match outcome {
                     Ok(ticket) => match qr_render_image(&ticket, PAIRING_QR_RASTER_PX, this.dark) {
                         Ok(image) => {
                             this.pairing_ticket = Some(ticket.clone());
                             this.pairing_qr = Some(image.clone());
-                            this.home_view.update(cx, |hv, cx| {
-                                hv.set_pairing(Some(image), Some(ticket), cx);
-                            });
+                            if target == beep_app::PairingTarget::Phone {
+                                this.home_view.update(cx, |hv, cx| {
+                                    hv.set_pairing(Some(image), Some(ticket), cx);
+                                });
+                            }
                         }
                         Err(err) => {
                             this.last_error = Some(format!("{err:#}"));
@@ -2515,15 +2859,18 @@ impl BeepWorkspace {
         }
         self.dark = dark;
         self.settings.dark_theme = dark;
+        self.save_preferences();
         apply_beep_theme(dark, cx);
 
         if let Some(ticket) = self.pairing_ticket.clone()
             && let Ok(image) = qr_render_image(&ticket, PAIRING_QR_RASTER_PX, dark)
         {
             self.pairing_qr = Some(image.clone());
-            self.home_view.update(cx, |hv, cx| {
-                hv.set_pairing(Some(image), Some(ticket), cx);
-            });
+            if self.pairing_target == beep_app::PairingTarget::Phone {
+                self.home_view.update(cx, |hv, cx| {
+                    hv.set_pairing(Some(image), Some(ticket), cx);
+                });
+            }
         }
         cx.notify();
     }
@@ -2548,6 +2895,18 @@ impl BeepWorkspace {
             }
         }
         cx.notify();
+    }
+
+    fn save_preferences(&mut self) {
+        let prefs = DesktopPreferences {
+            dark: self.dark,
+            notifications: self.settings.agent_notifications,
+            window_restoration: self.settings.window_restoration,
+            push_to_talk: self.settings.push_to_talk,
+        };
+        if let Err(error) = prefs.save(self.controller.paths().root()) {
+            self.last_error = Some(format!("Could not save preferences: {error}"));
+        }
     }
 
     fn save_dock_layout(&self) {
@@ -3142,6 +3501,10 @@ impl BeepWorkspace {
                 .map(Cow::into_owned);
         let scope = self.diff_scope;
         self.diff_pane.update(cx, |pane, cx| {
+            pane.set_review_target(
+                active_detail.map(|detail| (detail.row.machine_id.clone(), detail.row.id.clone())),
+                cx,
+            );
             pane.sync(diff, rev, loading, scope, fallback_branch, cx);
         });
     }
@@ -3201,15 +3564,15 @@ impl BeepWorkspace {
         self.shortcuts_sheet.read(cx).is_open()
             || self.palette_modal.read(cx).is_open()
             || self.file_context_menu.is_some()
-            || self.file_dialog.is_some()
+            || self.workspace_dialog.is_some()
     }
 
     fn close_overlays(&mut self, cx: &mut Context<Self>) {
         self.set_top_bar_popover(None, cx);
         self.worktree_menu_open = false;
         self.file_context_menu = None;
-        self.file_dialog = None;
-        self.file_dialog_sub = None;
+        self.workspace_dialog = None;
+        self.workspace_dialog_sub = None;
         if self.shortcuts_sheet.read(cx).is_open() {
             self.shortcuts_sheet.update(cx, |sheet, cx| sheet.close(cx));
         }
@@ -3422,9 +3785,10 @@ impl BeepWorkspace {
     pub fn toggle_zoom_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.screen == MainScreen::Terminals {
             if self.terminal.read(cx).is_open() {
-                self.terminal.update(cx, |term, cx| term.focus(window, cx));
+                self.active_terminal()
+                    .update(cx, |term, cx| term.focus(window, cx));
             } else {
-                self.open_or_restart_local_terminal(window, cx);
+                self.open_local_terminal(window, cx);
             }
             return;
         }
@@ -3603,7 +3967,7 @@ impl BeepWorkspace {
 
     fn open_or_toggle_contextual_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.screen == MainScreen::Terminals {
-            self.open_or_restart_local_terminal(window, cx);
+            self.open_local_terminal(window, cx);
             return;
         }
 
@@ -3835,7 +4199,11 @@ impl BeepWorkspace {
     fn is_any_text_input_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
         if self.palette_modal.read(cx).is_open()
             || self.shortcuts_sheet.read(cx).is_open()
-            || self.file_dialog.is_some()
+            || self.workspace_dialog.is_some()
+            || window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("Input"))
         {
             return true;
         }
@@ -3902,7 +4270,7 @@ impl BeepWorkspace {
         focused != self.focus_handle
             && focused != self.home_view.read(cx).focus_handle(cx)
             && focused != self.timeline_state.focus_handle
-            && focused != self.terminal.read(cx).focus_handle(cx)
+            && focused != self.active_terminal().read(cx).focus_handle(cx)
             && self.composer.read(cx).open_menu().is_none()
             && focused.is_rendered(window)
     }
@@ -4000,7 +4368,11 @@ impl BeepWorkspace {
     }
 
     fn handle_escape_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let terminal_focused = self.terminal.read(cx).focus_handle(cx).is_focused(window);
+        let terminal_focused = self
+            .active_terminal()
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
 
         match self.screen {
             MainScreen::Session => {
@@ -4011,7 +4383,9 @@ impl BeepWorkspace {
                     cx.notify();
                     return true;
                 }
-                if self.file_tree.read(cx).is_filter_focused(window, cx) {
+                if self.diff_pane.read(cx).search_focused(window, cx)
+                    || self.file_tree.read(cx).is_filter_focused(window, cx)
+                {
                     if !self.try_clear_focused_filter_input(window, cx) {
                         self.focus_chat_composer(window, cx);
                     }
@@ -4226,8 +4600,8 @@ impl BeepWorkspace {
             cx.notify();
             return;
         }
-        if self.file_dialog.is_some() {
-            self.dismiss_file_dialog(window, cx);
+        if self.workspace_dialog.is_some() {
+            self.dismiss_workspace_dialog(window, cx);
             return;
         }
         if self.shortcuts_sheet.read(cx).is_open() {
@@ -4250,8 +4624,8 @@ impl BeepWorkspace {
         if self.file_context_menu.take().is_some() {
             cx.notify();
             true
-        } else if self.file_dialog.is_some() {
-            self.dismiss_file_dialog(window, cx);
+        } else if self.workspace_dialog.is_some() {
+            self.dismiss_workspace_dialog(window, cx);
             true
         } else if self.shortcuts_sheet.read(cx).is_open() {
             self.shortcuts_sheet
@@ -4289,7 +4663,7 @@ impl BeepWorkspace {
             self.controller.voice_state().status,
             VoiceStatus::Listening | VoiceStatus::Transcribing
         ) {
-            self.controller.toggle_dictation();
+            self.controller.cancel_voice_dictation();
             cx.notify();
             true
         } else if self.screen == MainScreen::Session && self.show_global_sidebar_in_session {
@@ -4308,6 +4682,26 @@ impl BeepWorkspace {
         cx: &mut Context<Self>,
     ) {
         let ks = &event.keystroke;
+        if self.settings.push_to_talk
+            && ks.key.eq_ignore_ascii_case("f8")
+            && ks.modifiers == Default::default()
+            && self.composer.read(cx).is_input_focused(window, cx)
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            if !event.is_held
+                && !self.holding_dictation
+                && matches!(
+                    self.controller.voice_state().status,
+                    VoiceStatus::Idle | VoiceStatus::Error(_)
+                )
+            {
+                self.controller.toggle_voice_dictation();
+                self.holding_dictation =
+                    matches!(self.controller.voice_state().status, VoiceStatus::Listening);
+            }
+            return;
+        }
         let palette_open = self.palette_modal.read(cx).is_open();
         let overlay_open = self.is_any_overlay_open(cx);
 
@@ -4324,7 +4718,7 @@ impl BeepWorkspace {
             return;
         }
 
-        if self.file_dialog.is_some() {
+        if self.workspace_dialog.is_some() {
             if !ks.modifiers.platform
                 && !ks.modifiers.control
                 && !ks.modifiers.alt
@@ -4332,7 +4726,15 @@ impl BeepWorkspace {
             {
                 window.prevent_default();
                 cx.stop_propagation();
-                self.dismiss_file_dialog(window, cx);
+                self.dismiss_workspace_dialog(window, cx);
+                return;
+            }
+            if matches!(
+                self.workspace_dialog,
+                Some(WorkspaceDialog::Instructions { .. })
+            ) && !ks.modifiers.platform
+                && !ks.modifiers.control
+            {
                 return;
             }
             if !ks.modifiers.alt
@@ -4341,7 +4743,7 @@ impl BeepWorkspace {
             {
                 window.prevent_default();
                 cx.stop_propagation();
-                self.confirm_file_dialog(window, cx);
+                self.confirm_workspace_dialog(window, cx);
                 return;
             }
         }
@@ -4385,7 +4787,11 @@ impl BeepWorkspace {
                 .controller
                 .open_session_arc()
                 .is_some_and(|open| open.pending_question.is_some());
-        let terminal_focused = self.terminal.read(cx).focus_handle(cx).is_focused(window);
+        let terminal_focused = self
+            .active_terminal()
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
 
         // Let interactive terminal shells on Terminals keep raw Escape (not Shift+Esc!), while right-dock
         // terminals on Session hand Escape to `leavePane` (`esc: Terminal back to the input`).
@@ -4747,7 +5153,7 @@ impl BeepWorkspace {
                     self.controller.voice_state().status,
                     VoiceStatus::Listening | VoiceStatus::Transcribing
                 ) {
-                    self.controller.toggle_dictation();
+                    self.controller.cancel_voice_dictation();
                     cx.notify();
                 } else if self.new_session_mode {
                     self.controller.cancel_prewarm();
@@ -4824,6 +5230,15 @@ impl BeepWorkspace {
                 self.diff_pane
                     .update(cx, |pane, cx| pane.toggle_focused_file_fold(cx));
             }
+            WorkspaceShortcut::FilterFiles
+                if self.is_dock_mode_open(RightDockMode::Diff)
+                    && self.right_dock == RightDockMode::Diff =>
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.diff_pane
+                    .update(cx, |pane, cx| pane.focus_search(window, cx));
+            }
             WorkspaceShortcut::FilterFiles => {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -4852,7 +5267,11 @@ impl BeepWorkspace {
 
         for event in events {
             match event {
+                AppEvent::SettingsChanged => {
+                    apply_mesh_settings(&mut self.settings, &self.controller)
+                }
                 AppEvent::MeshStatusChanged(banner) => {
+                    apply_mesh_settings(&mut self.settings, &self.controller);
                     home_needs_sync = true;
                     banner_changed = true;
                     self.settings.local_node_status = format_local_node_status(banner);
@@ -4863,6 +5282,8 @@ impl BeepWorkspace {
                     self.settings.machines_count = machines.len();
                 }
                 AppEvent::ProjectsChanged => {
+                    self.project_index =
+                        ProjectsView::from_controller(&self.controller, Self::group_callback(cx));
                     catalog_changed = true;
                     home_needs_sync = true;
                     let projects = self.controller.projects_arc();
@@ -4873,6 +5294,9 @@ impl BeepWorkspace {
                     );
                 }
                 AppEvent::SessionsChanged => {
+                    if self.screen == MainScreen::Timeline {
+                        self.controller.refresh_turn_history();
+                    }
                     catalog_changed = true;
                     home_needs_sync = true;
                     diff_needs_sync = true;
@@ -4881,15 +5305,8 @@ impl BeepWorkspace {
                 AppEvent::UsageChanged | AppEvent::NoticesChanged => {
                     home_needs_sync = true;
                 }
-                AppEvent::TerminalsChanged => {
-                    let terminals = self.controller.terminals_arc();
-                    let valid = self
-                        .selected_terminal_id
-                        .as_deref()
-                        .is_some_and(|sel| terminals.iter().any(|t| t.id == sel));
-                    if !valid {
-                        self.selected_terminal_id = terminals.first().map(|t| t.id.clone());
-                    }
+                AppEvent::TurnHistoryChanged | AppEvent::TerminalsChanged => {
+                    cx.notify();
                 }
                 AppEvent::TranscriptUpdated {
                     machine_id,
@@ -4905,6 +5322,7 @@ impl BeepWorkspace {
                     }
                 }
                 AppEvent::DevicesChanged => {
+                    cx.notify();
                     let items: Vec<DevicePaneItem> = self
                         .controller
                         .devices()
@@ -5080,8 +5498,14 @@ impl BeepWorkspace {
             sessions: self.controller.sessions_arc(),
             usage: self.controller.usage_arc(),
             forge_notices: self.controller.forge_notices_arc(),
-            pairing_qr: self.pairing_qr.clone(),
-            pairing_ticket: self.pairing_ticket.clone(),
+            pairing_qr: self
+                .pairing_qr
+                .clone()
+                .filter(|_| self.pairing_target == beep_app::PairingTarget::Phone),
+            pairing_ticket: self
+                .pairing_ticket
+                .clone()
+                .filter(|_| self.pairing_target == beep_app::PairingTarget::Phone),
         };
         self.home_view.update(cx, |hv, cx| {
             hv.sync_data(data, cx);
@@ -5147,8 +5571,72 @@ impl BeepWorkspace {
     }
 }
 
+struct DeviceStream {
+    machine: String,
+    device: String,
+    _task: gpui_kit::Task<()>,
+}
+
+impl BeepWorkspace {
+    fn sync_device_stream(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let pane = self.device_pane.read(cx);
+        let Some(selected) = pane.selected_device().filter(|d| {
+            d.booted
+                && pane.is_open()
+                && self.screen == MainScreen::Session
+                && self.is_dock_mode_open(RightDockMode::Devices)
+                && window.is_visible()
+        }) else {
+            self.device_stream = None;
+            return;
+        };
+        if self
+            .device_stream
+            .as_ref()
+            .is_some_and(|s| s.machine == selected.machine_id && s.device == selected.id)
+        {
+            return;
+        }
+        let machine = selected.machine_id.clone();
+        let device = selected.id.clone();
+        self.device_stream = None;
+        let Some(mut frames) = self
+            .controller
+            .follow_device(machine.clone(), device.clone())
+        else {
+            return;
+        };
+        let pane = self.device_pane.clone();
+        let target = device.clone();
+        let task = cx.spawn(async move |_, cx| {
+            while let Some(frame) = frames.recv().await {
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move { decode_frame_render_image(&frame?.png_bytes) })
+                    .await;
+                pane.update(cx, |pane, cx| {
+                    if pane.selected_device_id() != Some(target.as_str()) {
+                        return;
+                    }
+                    match decoded {
+                        Ok(image) => pane.set_device_screenshot(&target, image, cx),
+                        Err(error) => pane
+                            .set_status_note(Some(format!("{error}. Refresh to reconnect.")), cx),
+                    }
+                });
+            }
+        });
+        self.device_stream = Some(DeviceStream {
+            machine,
+            device,
+            _task: task,
+        });
+    }
+}
+
 impl Render for BeepWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_device_stream(window, cx);
         let palette = BeepPalette::current(cx);
         let banner = self.controller.banner();
         let machines = self.controller.machines_arc();
@@ -5323,9 +5811,9 @@ impl Render for BeepWorkspace {
             }),
             on_add_project: Rc::new({
                 let workspace = workspace.clone();
-                move |_, cx| {
+                move |window, cx| {
                     let _ = workspace.update(cx, |this, cx| {
-                        this.enter_new_session_mode(None, cx);
+                        this.add_project(window, cx);
                     });
                 }
             }),
@@ -5334,8 +5822,10 @@ impl Render for BeepWorkspace {
                 move |_, cx| {
                     let _ = workspace.update(cx, |this, cx| {
                         this.navigate(MainScreen::Machines, cx);
-                        if this.pairing_ticket.is_none() {
-                            this.request_pairing_qr(cx);
+                        if this.pairing_ticket.is_none()
+                            || this.pairing_target != beep_app::PairingTarget::Node
+                        {
+                            this.request_invitation(beep_app::PairingTarget::Node, cx);
                         }
                     });
                 }
@@ -5373,16 +5863,14 @@ impl Render for BeepWorkspace {
         let center_pane = match self.screen {
             MainScreen::Home => self.home_view.clone().into_any_element(),
             MainScreen::Terminals => {
-                let terminal_pane = self
-                    .terminal
-                    .read(cx)
-                    .is_open()
-                    .then(|| self.terminal.clone());
+                let terminal = self.active_terminal();
+                let terminal_pane = terminal.read(cx).is_open().then(|| terminal.clone());
 
                 render_terminals_view(TerminalsViewProps {
                     terminals: &terminals,
                     machines: &machines,
                     selected_terminal_id: self.selected_terminal_id.as_deref(),
+                    local_running: self.terminal.read(cx).is_running(),
                     terminal_pane,
                     palette: &palette,
                     handlers: TerminalsViewHandlers {
@@ -5390,17 +5878,13 @@ impl Render for BeepWorkspace {
                             let workspace = workspace.clone();
                             move |terminal_id, window, cx| {
                                 let _ = workspace.update(cx, |this, cx| {
-                                    this.selected_terminal_id = Some(terminal_id);
-                                    if !this.terminal.read(cx).is_open() {
-                                        let cwd = this.active_session_cwd();
-                                        this.terminal.update(cx, |term, cx| {
-                                            term.open(cwd, cx);
-                                            term.focus(window, cx);
-                                        });
-                                    } else {
-                                        this.terminal.update(cx, |term, cx| {
-                                            term.focus(window, cx);
-                                        });
+                                    if let Some(row) = this
+                                        .controller
+                                        .terminals()
+                                        .into_iter()
+                                        .find(|row| row.id == terminal_id)
+                                    {
+                                        this.attach_terminal(row, window, cx);
                                     }
                                     cx.notify();
                                 });
@@ -5410,17 +5894,41 @@ impl Render for BeepWorkspace {
                             let workspace = workspace.clone();
                             move |window, cx| {
                                 let _ = workspace.update(cx, |this, cx| {
-                                    this.open_or_restart_local_terminal(window, cx);
+                                    this.open_local_terminal(window, cx);
                                 });
                             }
                         }),
-                        on_create_machine_terminal: None,
+                        on_create_machine_terminal: Some(Rc::new({
+                            let workspace = workspace.clone();
+                            move |machine, window, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    let rx = this.controller.create_terminal(machine);
+                                    cx.spawn_in(window, async move |weak, cx| {
+                                        let Ok(result) = rx.await else { return };
+                                        let _ = weak.update_in(cx, |this, window, cx| {
+                                            match result {
+                                                Ok(row) if this.screen == MainScreen::Terminals => {
+                                                    this.attach_terminal(row, window, cx)
+                                                }
+                                                Ok(_) => {}
+                                                Err(error) => {
+                                                    this.last_error = Some(format!("{error:#}"))
+                                                }
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                });
+                            }
+                        })),
                     },
                 })
             }
             MainScreen::Timeline => {
                 let usage = self.controller.usage_arc();
                 let timeline_pane = render_timeline_view(TimelineViewProps {
+                    history: Some(&self.controller.timeline_history()),
                     sessions: &sessions,
                     projects: &projects,
                     open_session: open_session.as_deref(),
@@ -5754,7 +6262,7 @@ impl Render for BeepWorkspace {
                     None
                 };
 
-                render_projects_view(ProjectsViewProps {
+                self.project_index.render(ProjectsViewProps {
                     projects: &projects,
                     sessions: &sessions,
                     forge_notices: &forge_notices,
@@ -5809,9 +6317,13 @@ impl Render for BeepWorkspace {
                     })),
                     on_new_session: Some(Rc::new({
                         let workspace = workspace.clone();
-                        move |project_id, _, cx| {
+                        move |project_id, window, cx| {
                             let _ = workspace.update(cx, |this, cx| {
-                                this.enter_new_session_mode(project_id, cx);
+                                if project_id.is_some() {
+                                    this.enter_new_session_mode(project_id, cx);
+                                } else {
+                                    this.add_project(window, cx);
+                                }
                             });
                         }
                     })),
@@ -6013,10 +6525,35 @@ impl Render for BeepWorkspace {
                     .into_any_element()
             }
             MainScreen::Machines => render_machines_view(MachinesViewProps {
-                machines: &machines,
+                sessions: &sessions,
+                machines: machines
+                    .iter()
+                    .find(|m| Some(&m.id) == self.selected_machine_id.as_ref())
+                    .map_or(machines.as_ref(), std::slice::from_ref),
                 banner: Some(&banner),
                 pairing_qr: self.pairing_qr.clone(),
                 pairing_ticket: self.pairing_ticket.as_deref(),
+                target: self.pairing_target,
+                invite_desktop: Rc::new({
+                    let ws = workspace.clone();
+                    move |_, cx| {
+                        let _ = ws.update(cx, |this, cx| {
+                            this.request_invitation(beep_app::PairingTarget::Desktop, cx)
+                        });
+                    }
+                }),
+                invite_node: Rc::new({
+                    let ws = workspace.clone();
+                    move |_, cx| {
+                        let _ = ws.update(cx, |this, cx| {
+                            this.request_invitation(beep_app::PairingTarget::Node, cx)
+                        });
+                    }
+                }),
+                on_remove: Rc::new({
+                    let controller = self.controller.clone();
+                    move |id| controller.remove_machine(id)
+                }),
                 on_request_pairing: Some(Rc::new({
                     let workspace = workspace.clone();
                     move |_, cx| {
@@ -6062,6 +6599,7 @@ impl Render for BeepWorkspace {
                         move |enabled, _, cx| {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.settings.agent_notifications = enabled;
+                                this.save_preferences();
                                 cx.notify();
                             });
                         }
@@ -6071,6 +6609,7 @@ impl Render for BeepWorkspace {
                         move |enabled, _, cx| {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.settings.window_restoration = enabled;
+                                this.save_preferences();
                                 cx.notify();
                             });
                         }
@@ -6079,7 +6618,8 @@ impl Render for BeepWorkspace {
                         let workspace = workspace.clone();
                         move |enabled, _, cx| {
                             let _ = workspace.update(cx, |this, cx| {
-                                this.settings.openrouter_zdr_only = enabled;
+                                this.controller
+                                    .update_desktop_setting(DesktopSetting::FlshZdr(enabled));
                                 cx.notify();
                             });
                         }
@@ -6088,7 +6628,8 @@ impl Render for BeepWorkspace {
                         let workspace = workspace.clone();
                         move |enabled, _, cx| {
                             let _ = workspace.update(cx, |this, cx| {
-                                this.settings.skills_sync_enabled = enabled;
+                                this.controller
+                                    .update_desktop_setting(DesktopSetting::SkillSync(enabled));
                                 cx.notify();
                             });
                         }
@@ -6098,6 +6639,7 @@ impl Render for BeepWorkspace {
                         move |enabled, _, cx| {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.settings.push_to_talk = enabled;
+                                this.save_preferences();
                                 cx.notify();
                             });
                         }
@@ -6113,20 +6655,31 @@ impl Render for BeepWorkspace {
                             }
                         }
                     })),
-                    on_open_instructions_path: Some(Rc::new({
+                    on_edit_instructions: Some(Rc::new({
                         let workspace = workspace.clone();
-                        move |path, _, cx| {
-                            let target = if path.exists() {
-                                path
-                            } else {
-                                path.parent().map(Path::to_path_buf).unwrap_or(path)
-                            };
-                            if let Err(err) = open_external(&target.to_string_lossy()) {
-                                let _ = workspace.update(cx, |this, cx| {
-                                    this.last_error = Some(format!("{err}"));
+                        move |window, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                let Some(history) = this.controller.instructions_history() else {
+                                    this.last_error =
+                                        Some("Instructions require a live workspace".into());
                                     cx.notify();
+                                    return;
+                                };
+                                let text = history
+                                    .first()
+                                    .map(|(_, text)| text.clone())
+                                    .unwrap_or_default();
+                                let input =
+                                    cx.new(|cx| TextareaState::new(window, cx).default_value(text));
+                                input.update(cx, |state, cx| state.focus(window, cx));
+                                this.workspace_dialog = Some(WorkspaceDialog::Instructions {
+                                    input,
+                                    history,
+                                    saving: false,
+                                    error: None,
                                 });
-                            }
+                                cx.notify();
+                            });
                         }
                     })),
                 },
@@ -6300,6 +6853,16 @@ impl Render for BeepWorkspace {
             .on_action(cx.listener(Self::handle_unconsumed_input_escape))
             .on_action(cx.listener(Self::handle_unconsumed_input_backspace))
             .capture_key_down(cx.listener(Self::handle_root_key_capture))
+            .on_key_up(cx.listener(|this, event: &gpui_kit::KeyUpEvent, _, cx| {
+                if event.keystroke.key.eq_ignore_ascii_case("f8")
+                    && std::mem::take(&mut this.holding_dictation)
+                {
+                    if matches!(this.controller.voice_state().status, VoiceStatus::Listening) {
+                        this.controller.toggle_voice_dictation();
+                    }
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(Self::handle_timeline_root_key_down))
             .on_mouse_move(cx.listener(Self::handle_root_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_root_mouse_up))
@@ -6363,8 +6926,8 @@ impl Render for BeepWorkspace {
             root = root.child(self.render_file_context_menu(&menu, window, &palette, cx));
         }
 
-        if self.file_dialog.is_some() {
-            root = root.child(self.render_file_dialog(&palette, cx));
+        if self.workspace_dialog.is_some() {
+            root = root.child(self.render_workspace_dialog(&palette, cx));
         }
 
         root.child(self.palette_modal.clone())
@@ -6494,6 +7057,7 @@ impl BeepWorkspace {
             .and_then(|d| i64::try_from(d.as_millis()).ok())
             .unwrap_or(0);
         let layout = build_timeline_layout(TimelineLayoutInput {
+            history: Some(&self.controller.timeline_history()),
             sessions: &sessions,
             projects: &projects,
             open_session: open_session.as_deref(),
@@ -6804,6 +7368,47 @@ impl BeepWorkspace {
         self.open_artifact_path(&resolved, false, window, cx);
     }
 
+    fn download_file(&mut self, relative: &str, cx: &mut Context<Self>) {
+        let Some(directory) = dirs::download_dir().or_else(dirs::home_dir) else {
+            self.last_error = Some("Downloads folder unavailable".into());
+            cx.notify();
+            return;
+        };
+        let path = self.active_files_root(cx).join(relative);
+        let machine = self
+            .active_remote_file_machine_id()
+            .unwrap_or_else(|| "local".into());
+        let target =
+            cx.prompt_for_new_path(&directory, path.file_name().and_then(|name| name.to_str()));
+        let controller = self.controller.clone();
+        cx.spawn(async move |weak, cx| {
+            let result: anyhow::Result<()> = async {
+                let Some(destination) = target.await?? else {
+                    return Ok(());
+                };
+                let bytes = controller
+                    .read_remote_file(machine, path.to_string_lossy().into_owned())
+                    .await?;
+                cx.background_executor()
+                    .spawn(async move {
+                        use std::io::Write as _;
+                        let mut file = std::fs::File::create_new(&destination)?;
+                        file.write_all(&bytes)
+                    })
+                    .await?;
+                Ok(())
+            }
+            .await;
+            if let Err(error) = result {
+                let _ = weak.update(cx, |this, cx| {
+                    this.last_error = Some(format!("Could not save file: {error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn mention_file_tree_paths(
         &mut self,
         paths: &[String],
@@ -6913,7 +7518,9 @@ impl BeepWorkspace {
             |this, state, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let val = state.read(cx).value().to_string();
-                    if let Some(FileDialogState::NamePrompt { error, .. }) = &mut this.file_dialog {
+                    if let Some(WorkspaceDialog::NamePrompt { error, .. }) =
+                        &mut this.workspace_dialog
+                    {
                         *error = if val.is_empty() {
                             None
                         } else {
@@ -6923,14 +7530,14 @@ impl BeepWorkspace {
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
-                    this.confirm_file_dialog(window, cx);
+                    this.confirm_workspace_dialog(window, cx);
                 }
                 InputEvent::Focus | InputEvent::Blur => {}
             },
         );
 
-        self.file_dialog_sub = Some(sub);
-        self.file_dialog = Some(FileDialogState::NamePrompt {
+        self.workspace_dialog_sub = Some(sub);
+        self.workspace_dialog = Some(WorkspaceDialog::NamePrompt {
             kind,
             dir_rel,
             from_rel,
@@ -6951,15 +7558,15 @@ impl BeepWorkspace {
         if roots.is_empty() {
             return;
         }
-        self.file_dialog_sub = None;
-        self.file_dialog = Some(FileDialogState::ConfirmDelete { paths: roots });
+        self.workspace_dialog_sub = None;
+        self.workspace_dialog = Some(WorkspaceDialog::ConfirmDelete { paths: roots });
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
-    fn dismiss_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.file_dialog = None;
-        self.file_dialog_sub = None;
+    fn dismiss_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace_dialog = None;
+        self.workspace_dialog_sub = None;
         self.restore_focus_after_file_overlay(window, cx);
         cx.notify();
     }
@@ -6975,9 +7582,151 @@ impl BeepWorkspace {
         }
     }
 
-    fn confirm_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match &mut self.file_dialog {
-            Some(FileDialogState::NamePrompt {
+    fn confirm_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &mut self.workspace_dialog {
+            Some(WorkspaceDialog::AddProject {
+                source,
+                machine,
+                name,
+                path,
+                saving,
+                error,
+            }) => {
+                if *saving {
+                    return;
+                }
+                if machine.is_empty() {
+                    *error = Some("Choose an online machine".into());
+                    cx.notify();
+                    return;
+                }
+                let id = name.entity_id();
+                let rx = self.controller.add_project(
+                    *source,
+                    machine.clone(),
+                    name.read(cx).value().trim().to_owned(),
+                    path.read(cx).value().trim().to_owned(),
+                );
+                *saving = true;
+                *error = None;
+                cx.notify();
+                cx.spawn_in(window, async move |weak, cx| {
+                    let result = rx
+                        .await
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("Project operation interrupted")));
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        let Some(WorkspaceDialog::AddProject {
+                            name,
+                            saving,
+                            error,
+                            ..
+                        }) = &mut this.workspace_dialog
+                        else {
+                            return;
+                        };
+                        if name.entity_id() != id {
+                            return;
+                        }
+                        match result {
+                            Ok(()) => {
+                                this.dismiss_workspace_dialog(window, cx);
+                                this.navigate(MainScreen::Projects, cx);
+                            }
+                            Err(err) => {
+                                *saving = false;
+                                *error = Some(format!("{err:#}"));
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Some(WorkspaceDialog::Instructions {
+                input,
+                history,
+                saving,
+                error,
+            }) => {
+                if *saving {
+                    return;
+                }
+                let text = input.read(cx).value().to_string();
+                let id = input.entity_id();
+                let rx = self
+                    .controller
+                    .save_instructions(text.clone(), history.first().map(|v| v.0));
+                *saving = true;
+                *error = None;
+                cx.notify();
+                cx.spawn_in(window, async move |weak, cx| {
+                    let result = rx
+                        .await
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("Save interrupted")));
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        let Some(WorkspaceDialog::Instructions {
+                            input,
+                            saving,
+                            error,
+                            history,
+                        }) = &mut this.workspace_dialog
+                        else {
+                            return;
+                        };
+                        if input.entity_id() != id {
+                            return;
+                        }
+                        *saving = false;
+                        match result {
+                            Ok(()) if input.read(cx).value() == text => {
+                                this.dismiss_workspace_dialog(window, cx)
+                            }
+                            Ok(()) => {
+                                *history =
+                                    this.controller.instructions_history().unwrap_or_default();
+                                *error = Some("You have newer unsaved edits.".into());
+                            }
+                            Err(e) => *error = Some(e.to_string()),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Some(WorkspaceDialog::Project {
+                action,
+                id,
+                input,
+                selected,
+            }) => {
+                let name = input.read(cx).value().trim().to_owned();
+                if name.is_empty() {
+                    return;
+                }
+                match action {
+                    GroupAction::JoinTeam => self.controller.join_project_team(name),
+                    GroupAction::Remove => {
+                        if let Some(id) = id {
+                            self.controller.delete_project_group(id.clone());
+                        }
+                    }
+                    GroupAction::Rename => {
+                        self.controller.save_project_group(id.clone(), name, None)
+                    }
+                    GroupAction::Create | GroupAction::Folders => {
+                        if selected.is_empty() {
+                            return;
+                        }
+                        self.controller.save_project_group(
+                            id.clone(),
+                            name,
+                            Some(selected.iter().cloned().collect()),
+                        );
+                    }
+                }
+                self.dismiss_workspace_dialog(window, cx);
+            }
+            Some(WorkspaceDialog::NamePrompt {
                 kind,
                 dir_rel,
                 from_rel,
@@ -7010,7 +7759,7 @@ impl BeepWorkspace {
                     }
                 };
                 let (machine_id, root) = self.active_files_target(cx);
-                self.dismiss_file_dialog(window, cx);
+                self.dismiss_workspace_dialog(window, cx);
                 if let Some(action) = action {
                     self.file_tree.update(cx, |pane, cx| {
                         pane.set_status_note(Some("Updating files...".to_owned()), cx);
@@ -7018,10 +7767,10 @@ impl BeepWorkspace {
                     self.controller.apply_file_action(machine_id, root, action);
                 }
             }
-            Some(FileDialogState::ConfirmDelete { paths }) => {
+            Some(WorkspaceDialog::ConfirmDelete { paths }) => {
                 let rel_paths = paths.clone();
                 let (machine_id, root) = self.active_files_target(cx);
-                self.dismiss_file_dialog(window, cx);
+                self.dismiss_workspace_dialog(window, cx);
                 if !rel_paths.is_empty() {
                     self.file_tree.update(cx, |pane, cx| {
                         pane.set_status_note(Some("Updating files...".to_owned()), cx);
@@ -7220,6 +7969,17 @@ impl BeepWorkspace {
                 cx,
             ));
 
+            if !single_is_dir {
+                let download = single.clone();
+                item_count += 1;
+                rows.push(make_row(
+                    "file-ctx-download",
+                    "Save to this computer".into(),
+                    false,
+                    Box::new(move |this, _, cx| this.download_file(&download, cx)),
+                    cx,
+                ));
+            }
             if !single_is_dir && is_previewable_path(single) {
                 let preview_target = single.clone();
                 item_count += 1;
@@ -7549,8 +8309,8 @@ impl BeepWorkspace {
             .into_any_element()
     }
 
-    fn render_file_dialog(&self, palette: &BeepPalette, cx: &mut Context<Self>) -> AnyElement {
-        let Some(ref dialog_state) = self.file_dialog else {
+    fn render_workspace_dialog(&self, palette: &BeepPalette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(ref dialog_state) = self.workspace_dialog else {
             return div().into_any_element();
         };
         let palette = *palette;
@@ -7565,7 +8325,314 @@ impl BeepWorkspace {
             .bg(palette.dark_tint(0.08, palette.border));
 
         let body = match dialog_state {
-            FileDialogState::NamePrompt {
+            WorkspaceDialog::AddProject {
+                source,
+                machine,
+                name,
+                path,
+                saving,
+                error,
+            } => {
+                let mut modes = div().flex().gap(px(14.));
+                for (mode, label) in [
+                    (ProjectSource::Clone, "Clone"),
+                    (ProjectSource::Create, "Create"),
+                    (ProjectSource::Checkout, "Link checkout"),
+                ] {
+                    modes = modes.child(
+                        div()
+                            .id(label)
+                            .cursor_pointer()
+                            .text_color(if *source == mode {
+                                palette.accent
+                            } else {
+                                palette.muted
+                            })
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(WorkspaceDialog::AddProject {
+                                    source,
+                                    error,
+                                    saving: false,
+                                    ..
+                                }) = &mut this.workspace_dialog
+                                {
+                                    *source = mode;
+                                    *error = None;
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+                let mut hosts = div()
+                    .id("add-hosts")
+                    .max_h(px(112.))
+                    .overflow_y_scrollbar()
+                    .flex()
+                    .flex_col();
+                for host in self.controller.machines_arc().iter().filter(|m| m.online) {
+                    let id = host.id.clone();
+                    hosts = hosts.child(
+                        div()
+                            .id(SharedString::from(format!("add-host-{id}")))
+                            .cursor_pointer()
+                            .p(px(4.))
+                            .text_color(if *machine == id {
+                                palette.accent
+                            } else {
+                                palette.muted
+                            })
+                            .child(host.name.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(WorkspaceDialog::AddProject {
+                                    machine,
+                                    saving: false,
+                                    ..
+                                }) = &mut this.workspace_dialog
+                                {
+                                    machine.clone_from(&id);
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .p(px(16.))
+                    .gap(px(10.))
+                    .text_color(palette.fg)
+                    .child("Add project")
+                    .child(
+                        div()
+                            .id("pick-local")
+                            .cursor_pointer()
+                            .text_color(palette.accent)
+                            .child("Choose local checkouts...")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if matches!(
+                                    this.workspace_dialog,
+                                    Some(WorkspaceDialog::AddProject { saving: false, .. })
+                                ) {
+                                    this.dismiss_workspace_dialog(window, cx);
+                                    this.pick_local_checkouts(cx);
+                                }
+                            })),
+                    )
+                    .child(modes)
+                    .child(hosts)
+                    .child(if *source == ProjectSource::Create {
+                        "New project name"
+                    } else {
+                        "Git repository URL or owner/repository"
+                    })
+                    .child(Input::new(name).w_full())
+                    .child(if *source == ProjectSource::Checkout {
+                        "Existing checkout path"
+                    } else {
+                        "Parent folder (optional)"
+                    })
+                    .child(Input::new(path).w_full())
+                    .child(error.clone().unwrap_or_default())
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(16.))
+                            .child(
+                                div()
+                                    .id("cancel-add")
+                                    .cursor_pointer()
+                                    .child(if *saving { "Hide" } else { "Cancel" })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.dismiss_workspace_dialog(window, cx)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("confirm-add")
+                                    .cursor_pointer()
+                                    .text_color(palette.accent)
+                                    .child(if *saving { "Adding..." } else { "Add project" })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_workspace_dialog(window, cx)
+                                    })),
+                            ),
+                    )
+            }
+            WorkspaceDialog::Instructions {
+                input,
+                history,
+                saving,
+                error,
+            } => {
+                let mut versions = div()
+                    .id("instructions-history")
+                    .flex()
+                    .gap(px(10.))
+                    .overflow_x_scroll();
+                for (version, text) in history {
+                    let text = text.clone();
+                    versions = versions.child(
+                        div()
+                            .id(("version", *version))
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .text_color(palette.accent)
+                            .child(format!("v{version}"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(WorkspaceDialog::Instructions {
+                                    input,
+                                    saving: false,
+                                    ..
+                                }) = &mut this.workspace_dialog
+                                {
+                                    *input = cx.new(|cx| {
+                                        TextareaState::new(window, cx).default_value(text.clone())
+                                    });
+                                    input.update(cx, |state, cx| state.focus(window, cx));
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .p(px(16.))
+                    .gap(px(12.))
+                    .text_color(palette.fg)
+                    .child("Global instructions")
+                    .child("Select a version to replace the draft. Save adds a version.")
+                    .child(versions)
+                    .child(
+                        div().h(px(255.)).child(
+                            Textarea::new(input)
+                                .size_full()
+                                .bg(palette.code_background()),
+                        ),
+                    )
+                    .child(error.clone().unwrap_or_default())
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(14.))
+                            .child(
+                                div()
+                                    .id("cancel-edit")
+                                    .cursor_pointer()
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.dismiss_workspace_dialog(window, cx)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("save-edit")
+                                    .cursor_pointer()
+                                    .text_color(palette.accent)
+                                    .child(if *saving { "Saving..." } else { "Save" })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_workspace_dialog(window, cx)
+                                    })),
+                            ),
+                    )
+            }
+            WorkspaceDialog::Project {
+                action,
+                input,
+                selected,
+                ..
+            } => {
+                let (title, confirm) = match action {
+                    GroupAction::JoinTeam => ("Join team", "Join"),
+                    GroupAction::Remove => ("Remove group", "Remove"),
+                    GroupAction::Rename => ("Rename group", "Save"),
+                    GroupAction::Create => ("New group", "Create"),
+                    GroupAction::Folders => ("Group folders", "Save"),
+                };
+                let mut content = div()
+                    .flex()
+                    .flex_col()
+                    .p(px(16.))
+                    .gap(px(12.))
+                    .text_color(palette.fg)
+                    .child(title);
+                if *action == GroupAction::Remove {
+                    content = content.child(format!(
+                        "Remove {}? Projects and files will stay in place.",
+                        input.read(cx).value()
+                    ));
+                } else {
+                    content = content.child(Input::new(input).w_full());
+                }
+                if matches!(action, GroupAction::Create | GroupAction::Folders) {
+                    let mut list = div()
+                        .id("group-folders")
+                        .max_h(px(260.))
+                        .overflow_y_scrollbar()
+                        .flex()
+                        .flex_col();
+                    for project in self.controller.projects_arc().iter() {
+                        let id = project.id.clone();
+                        let checked = selected.contains(&id);
+                        list = list.child(
+                            div()
+                                .id(SharedString::from(format!("group-project-{id}")))
+                                .cursor_pointer()
+                                .p(px(6.))
+                                .text_size(px(12.))
+                                .text_color(if checked {
+                                    palette.accent
+                                } else {
+                                    palette.muted
+                                })
+                                .child(format!(
+                                    "{} {}",
+                                    if checked { "[x]" } else { "[ ]" },
+                                    project.name
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(WorkspaceDialog::Project { selected, .. }) =
+                                        &mut this.workspace_dialog
+                                        && !selected.remove(&id)
+                                    {
+                                        selected.insert(id.clone());
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    content = content.child("Select at least one project").child(list);
+                }
+                content.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .id("project-cancel")
+                                .cursor_pointer()
+                                .child("Cancel")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.dismiss_workspace_dialog(window, cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("project-save")
+                                .cursor_pointer()
+                                .text_color(palette.accent)
+                                .child(confirm)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_workspace_dialog(window, cx)
+                                })),
+                        ),
+                )
+            }
+            WorkspaceDialog::NamePrompt {
                 kind,
                 dir_rel,
                 input,
@@ -7650,7 +8717,7 @@ impl BeepWorkspace {
                             .label("Cancel")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.dismiss_file_dialog(window, cx);
+                                this.dismiss_workspace_dialog(window, cx);
                             })),
                     )
                     .child(
@@ -7671,14 +8738,14 @@ impl BeepWorkspace {
                             .text_color(Hsla::from(rgb(0xFFFFFF)))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.confirm_file_dialog(window, cx);
+                                this.confirm_workspace_dialog(window, cx);
                             }))
                             .child(action_label),
                     );
 
                 content.child(buttons)
             }
-            FileDialogState::ConfirmDelete { paths } => {
+            WorkspaceDialog::ConfirmDelete { paths } => {
                 let n = paths.len();
                 let title = if n == 1 {
                     format!("Delete {} permanently?", paths[0])
@@ -7739,7 +8806,7 @@ impl BeepWorkspace {
                             .label("Cancel")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.dismiss_file_dialog(window, cx);
+                                this.dismiss_workspace_dialog(window, cx);
                             })),
                     )
                     .child(
@@ -7760,7 +8827,7 @@ impl BeepWorkspace {
                             .text_color(Hsla::from(rgb(0xFFFFFF)))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.confirm_file_dialog(window, cx);
+                                this.confirm_workspace_dialog(window, cx);
                             }))
                             .child(SharedString::from(action_label)),
                     );
@@ -7822,7 +8889,7 @@ impl BeepWorkspace {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
-                    this.dismiss_file_dialog(window, cx);
+                    this.dismiss_workspace_dialog(window, cx);
                 }),
             )
             .child(card)
@@ -9103,6 +10170,14 @@ impl BeepWorkspace {
                 ArtifactKind::Model3d => ("3D", palette.muted),
                 ArtifactKind::Svg => ("SVG", palette.accent),
                 ArtifactKind::Html => ("HTML", palette.warn),
+                ArtifactKind::Media(mime) => (
+                    if mime.starts_with("image/") {
+                        "IMG"
+                    } else {
+                        "MEDIA"
+                    },
+                    palette.muted,
+                ),
                 ArtifactKind::Image => ("IMG", palette.muted),
                 ArtifactKind::Diff => ("DIFF", palette.muted),
                 ArtifactKind::CodeText if is_md => ("MD", Hsla::from(rgb(0x6FA8DC))),
@@ -9345,6 +10420,24 @@ impl BeepWorkspace {
                 );
             }
 
+            if sub.is_running || sub.status == RowStatus::Working {
+                let machine = sub_machine.clone();
+                let session = sub_id.clone();
+                title_row = title_row.child(
+                    div()
+                        .id(("stop-child", idx))
+                        .ml_auto()
+                        .text_color(palette.err)
+                        .text_size(px(11.))
+                        .cursor_pointer()
+                        .child("Stop")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.controller
+                                .stop_session(machine.clone(), session.clone());
+                        })),
+                );
+            }
             list = list.child(
                 div()
                     .id(row_id)
@@ -9860,6 +10953,10 @@ impl BeepWorkspace {
                     .child(img(image.clone()).w(px(fitted_w)).h(px(fitted_h)))
                     .into_any_element()
             }
+            (Some(LocalFilePreview::Code{title,text,truncated:false,binary:false,..}),_) if title.to_ascii_lowercase().ends_with(".md") || title.to_ascii_lowercase().ends_with(".markdown")=>{
+                let markdown=crate::markdown::transcript_markdown(SharedString::from(format!("preview-{title}")).into(),SharedString::from(text.clone()),crate::markdown::beep_markdown_style(&palette),&palette);
+                div().id("markdown-preview").flex_1().min_h_0().p(px(14.)).overflow_y_scrollbar().child(markdown).into_any_element()
+            }
             (
                 Some(LocalFilePreview::Code {
                     lines, truncated, ..
@@ -10354,6 +11451,45 @@ fn format_local_node_status(banner: &MeshBanner) -> String {
         MeshBanner::Ready { .. } => "Embedded desktop node · online".to_owned(),
         MeshBanner::Unpaired => "Embedded desktop node · unpaired".to_owned(),
         MeshBanner::Failed(_) => "Embedded desktop node · offline".to_owned(),
+    }
+}
+
+fn apply_mesh_settings(settings: &mut SettingsState, controller: &ControllerHandle) {
+    if let Some(saved) = controller.desktop_settings() {
+        settings.skills = saved
+            .libraries
+            .into_iter()
+            .map(|(name, count)| SkillPackSummary {
+                name,
+                scope: "Mesh".into(),
+                description: format!("{count} skills"),
+            })
+            .collect();
+        for account in &mut settings.accounts {
+            account.default_model = saved
+                .models
+                .get(&account.id)
+                .cloned()
+                .unwrap_or_else(|| "Harness default".into());
+            let count = saved
+                .named_accounts
+                .get(&account.id)
+                .copied()
+                .unwrap_or_default();
+            account.connected = count > 0;
+            account.status_label = if count == 0 {
+                "No named accounts".into()
+            } else {
+                format!("{count} named")
+            };
+        }
+        settings.quantizations = saved.quantizations;
+        settings.api_routing_mode = saved
+            .provider_sort
+            .unwrap_or_else(|| "OpenRouter default".into());
+        settings.skills_sync_enabled = saved.skill_sync;
+        settings.openrouter_zdr_only = saved.flsh_zdr.unwrap_or(false);
+        settings.instructions_preview = saved.instructions;
     }
 }
 
@@ -11206,6 +12342,9 @@ mod tests {
     fn folds_idle_groups_by_default() {
         let projects = vec![
             ProjectSummary {
+                last_activity_ms: 0,
+                primary_machine_name: None,
+                synced: false,
                 id: "p1".into(),
                 name: "active-org/api".into(),
                 local_path: None,
@@ -11217,6 +12356,9 @@ mod tests {
                 machine_count: 1,
             },
             ProjectSummary {
+                last_activity_ms: 0,
+                primary_machine_name: None,
+                synced: false,
                 id: "p2".into(),
                 name: "idle-org/docs".into(),
                 local_path: None,
@@ -11562,6 +12704,21 @@ mod tests {
         );
         assert!(!noop);
         assert_eq!(top_mode, RightDockMode::Files);
+    }
+
+    #[test]
+    fn desktop_preferences_round_trip_and_require_opt_in_for_voice() {
+        let dir = tempfile::tempdir().expect("preferences test directory");
+        let prefs = super::DesktopPreferences::load(dir.path());
+        assert!(!prefs.push_to_talk);
+        let next = super::DesktopPreferences {
+            push_to_talk: true,
+            window_restoration: false,
+            dark: false,
+            notifications: false,
+        };
+        next.save(dir.path()).expect("write preferences");
+        assert_eq!(super::DesktopPreferences::load(dir.path()), next);
     }
 
     #[test]
@@ -11967,6 +13124,9 @@ mod tests {
     #[test]
     fn resolves_session_project_by_id_name_and_worktree_path_with_fallback() {
         let projects = vec![ProjectSummary {
+            last_activity_ms: 0,
+            primary_machine_name: None,
+            synced: false,
             id: "p-beep".into(),
             name: "acme/beep".into(),
             local_path: Some(PathBuf::from("/srv/project")),
@@ -12292,6 +13452,8 @@ mod tests {
 
             // `leavePane`: focused right-dock terminal yields back to composer on Esc.
             workspace.update_in(cx, |ws, window, cx| {
+                ws.terminal
+                    .update(cx, |pane, _| pane.show_idle_for_focus_test());
                 ws.open_terminal_dock(window, cx);
             });
             cx.run_until_parked();
@@ -12552,7 +13714,7 @@ mod tests {
                 ws.open_files_dock(cx);
                 assert_eq!(ws.active_screen(), MainScreen::Session);
                 assert!(ws.file_context_menu.is_none());
-                assert!(ws.file_dialog.is_none());
+                assert!(ws.workspace_dialog.is_none());
 
                 ws.file_tree.update(cx, |_, cx| {
                     cx.emit(crate::file_tree::FileTreeEvent::ContextMenuRequested {
@@ -12594,20 +13756,20 @@ mod tests {
 
             workspace.update(cx, |ws, cx| {
                 assert!(ws.is_any_overlay_open(cx));
-                match &ws.file_dialog {
-                    Some(super::FileDialogState::ConfirmDelete { paths }) => {
+                match &ws.workspace_dialog {
+                    Some(super::WorkspaceDialog::ConfirmDelete { paths }) => {
                         assert_eq!(
                             paths,
                             &vec!["src/legacy".to_owned(), "Cargo.lock".to_owned()]
                         );
                     }
-                    _ => panic!("expected FileDialogState::ConfirmDelete"),
+                    _ => panic!("expected WorkspaceDialog::ConfirmDelete"),
                 }
             });
 
             cx.simulate_keystrokes("escape");
             workspace.update(cx, |ws, cx| {
-                assert!(ws.file_dialog.is_none());
+                assert!(ws.workspace_dialog.is_none());
                 assert!(!ws.is_any_overlay_open(cx));
                 assert_eq!(ws.active_screen(), MainScreen::Session);
             });

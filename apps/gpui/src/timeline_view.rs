@@ -303,6 +303,7 @@ fn fingerprint_open_session(open_session: Option<&SessionDetail>) -> u64 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct TimelineCacheKey {
+    history_revision: u64,
     filter: TimelineFilter,
     machine_filter_fp: u64,
     window_start_ms: i64,
@@ -734,6 +735,7 @@ impl TimelineViewHandlers {
 
 /// Snapshot props required to render the Beep Horizontal Timeline screen.
 pub struct TimelineViewProps<'a> {
+    pub history: Option<&'a beep_app::TimelineHistory>,
     pub sessions: &'a [SessionRow],
     pub projects: &'a [ProjectSummary],
     pub open_session: Option<&'a SessionDetail>,
@@ -1227,117 +1229,32 @@ pub fn extract_turns_from_session_detail(detail: &SessionDetail, now_ms: i64) ->
         .collect()
 }
 
-/// Derives realistic chronological [`TimelineTurn`] spans for a [`SessionRow`] when its full
-/// transcript is not currently loaded in `open_session`.
-pub fn derive_turns_for_session_row(row: &SessionRow, now_ms: i64) -> Vec<TimelineTurn> {
-    let state = classify_session_state(row);
-    let base_updated = if row.updated_ms > 0 {
-        row.updated_ms
-    } else {
-        now_ms
-    };
-    let latest_end_ms = if state == TimelineRowState::Working {
-        now_ms.max(base_updated)
-    } else {
-        base_updated
-    };
-
-    let seed = stable_hash(&row.machine_id) ^ stable_hash(&row.id).rotate_left(13);
-    let latest_dur_ms = ((2 + (seed % 7) as i64) * MINUTE_MS) + ((seed % 45) as i64 * 1_000);
-    let latest_tools = (1 + row.changed_files.min(6) + ((seed >> 4) % 5) as usize)
-        .max(usize::from(row.last_command.is_some()) * 2);
-
-    let title_clean = clean_prompt_snippet(&row.title, "Session prompt");
-    let doing_clean = row
-        .doing
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| clean_prompt_snippet(s, &title_clean));
-    let preview_clean = row
-        .last_message_preview
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| clean_prompt_snippet(s, &title_clean));
-    let cmd_clean = row
-        .last_command
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|cmd| clean_prompt_snippet(&format!("Run {cmd}"), &title_clean));
-
-    let latest_prompt = doing_clean
-        .clone()
-        .or_else(|| preview_clean.clone())
-        .unwrap_or_else(|| title_clean.clone());
-
-    let mut prompts_and_tools: Vec<(String, usize, i64)> = Vec::new();
-
-    if latest_prompt != title_clean {
-        let first_tools = 2 + ((seed >> 8) % 5) as usize;
-        let first_dur = ((3 + ((seed >> 10) % 6) as i64) * MINUTE_MS) + 20_000;
-        prompts_and_tools.push((title_clean.clone(), first_tools, first_dur));
-
-        if let Some(cmd_p) = cmd_clean
-            && cmd_p != latest_prompt
-            && cmd_p != title_clean
-        {
-            let mid_tools = 2 + ((seed >> 12) % 4) as usize;
-            let mid_dur = ((2 + ((seed >> 14) % 5) as i64) * MINUTE_MS) + 35_000;
-            prompts_and_tools.push((cmd_p, mid_tools, mid_dur));
-        }
-    } else if let Some(cmd_p) = cmd_clean
-        && cmd_p != title_clean
-    {
-        let first_tools = 2 + ((seed >> 8) % 4) as usize;
-        let first_dur = (3 + ((seed >> 10) % 5) as i64) * MINUTE_MS;
-        prompts_and_tools.push((title_clean, first_tools, first_dur));
-        prompts_and_tools.push((cmd_p, latest_tools, latest_dur_ms));
+/// A summary can locate the last activity but cannot establish a turn duration.
+pub fn derive_turns_for_session_row(row: &SessionRow, _now_ms: i64) -> Vec<TimelineTurn> {
+    if row.updated_ms <= 0 {
+        return Vec::new();
     }
-
-    if prompts_and_tools
-        .last()
-        .is_none_or(|(p, _, _)| p != &latest_prompt)
-    {
-        prompts_and_tools.push((latest_prompt, latest_tools, latest_dur_ms));
-    }
-
-    let gap_ms = (3 + ((seed >> 16) % 5) as i64) * MINUTE_MS;
-    let total = prompts_and_tools.len();
-    let mut rev_spans = Vec::with_capacity(total);
-    let mut cursor_end = latest_end_ms;
-    for &(_, _, dur) in prompts_and_tools.iter().rev() {
-        let start = cursor_end - dur;
-        rev_spans.push((start, cursor_end));
-        cursor_end = start - gap_ms;
-    }
-    rev_spans.reverse();
-
-    prompts_and_tools
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (prompt, tool_count, _))| {
-            let is_last = idx + 1 == total;
-            let (started_ms, ended_ms) = rev_spans[idx];
-            TimelineTurn {
-                key: format!("{}:{}:t{idx}", row.machine_id, row.id),
-                prompt_preview: prompt,
-                started_ms,
-                ended_ms,
-                tool_count,
-                duration_label: format_turn_duration(ended_ms - started_ms),
-                running: is_last && state == TimelineRowState::Working,
-                failed: is_last && state == TimelineRowState::Failed,
-                needs_you: is_last && state == TimelineRowState::NeedsYou,
-                tool_tick_pcts: build_tool_tick_pcts(tool_count),
-            }
-        })
-        .collect()
+    vec![TimelineTurn {
+        key: format!("{}:{}:activity", row.machine_id, row.id),
+        prompt_preview: row
+            .doing
+            .clone()
+            .or_else(|| row.last_message_preview.clone())
+            .unwrap_or_else(|| row.title.clone()),
+        started_ms: row.updated_ms,
+        ended_ms: row.updated_ms,
+        tool_count: 0,
+        duration_label: "Last activity".into(),
+        running: row.is_running,
+        failed: row.status == RowStatus::Failed,
+        needs_you: row.status == RowStatus::NeedsYou,
+        tool_tick_pcts: Vec::new(),
+    }]
 }
 
 /// Input parameters for computing a [`TimelineLayout`].
 pub struct TimelineLayoutInput<'a> {
+    pub history: Option<&'a beep_app::TimelineHistory>,
     pub sessions: &'a [SessionRow],
     pub projects: &'a [ProjectSummary],
     pub open_session: Option<&'a SessionDetail>,
@@ -1351,6 +1268,7 @@ pub struct TimelineLayoutInput<'a> {
 /// Builds the full [`TimelineLayout`] for rendering and keyboard navigation.
 pub fn build_timeline_layout(input: TimelineLayoutInput<'_>) -> TimelineLayout {
     let TimelineLayoutInput {
+        history,
         sessions,
         projects,
         open_session,
@@ -1377,9 +1295,48 @@ pub fn build_timeline_layout(input: TimelineLayoutInput<'_>) -> TimelineLayout {
         let is_open = open_session.is_some_and(|detail| {
             detail.row.machine_id == row.machine_id && detail.row.id == row.id
         });
-        let turns = match open_session {
-            Some(detail) if is_open => extract_turns_from_session_detail(detail, now_ms),
-            _ => derive_turns_for_session_row(row, now_ms),
+        let recorded = history.and_then(|history| history.turns.get(&row.machine_id)?.get(&row.id));
+        let turns = if let Some(recorded) = recorded {
+            recorded
+                .iter()
+                .map(|turn| {
+                    let started_ms =
+                        i64::try_from(turn.at.saturating_mul(1000)).unwrap_or(i64::MAX);
+                    let ended_ms = turn
+                        .ended_at
+                        .and_then(|at| i64::try_from(at.saturating_mul(1000)).ok())
+                        .unwrap_or(now_ms)
+                        .max(started_ms);
+                    let duration = ended_ms - started_ms;
+                    TimelineTurn {
+                        key: format!("{}:{}:{}", row.machine_id, row.id, turn.at),
+                        prompt_preview: clean_prompt_snippet(&turn.text, &row.title),
+                        started_ms,
+                        ended_ms,
+                        tool_count: turn.tools.len(),
+                        duration_label: format_turn_duration(duration),
+                        running: turn.ended_at.is_none(),
+                        failed: turn.stop == Some(beep_app::StopReason::Failed),
+                        needs_you: turn.ended_at.is_none()
+                            && turn.questions.iter().any(|q| q.answered.is_none()),
+                        tool_tick_pcts: turn
+                            .tools
+                            .iter()
+                            .map(|offset| {
+                                u8::try_from(
+                                    (i64::from(*offset) * 100_000 / duration.max(1)).min(100),
+                                )
+                                .unwrap_or(100)
+                            })
+                            .collect(),
+                    }
+                })
+                .collect()
+        } else {
+            match open_session {
+                Some(detail) if is_open => extract_turns_from_session_detail(detail, now_ms),
+                _ => derive_turns_for_session_row(row, now_ms),
+            }
         };
 
         let bars = place_turns_on_axis(
@@ -1459,6 +1416,7 @@ fn cached_timeline_model(input: TimelineLayoutInput<'_>) -> Arc<CachedTimelineMo
     };
 
     let key = TimelineCacheKey {
+        history_revision: input.history.map_or(0, |history| history.revision),
         filter: input.filter,
         machine_filter_fp,
         window_start_ms,
@@ -1815,6 +1773,7 @@ pub fn render_timeline_view(props: TimelineViewProps<'_>) -> AnyElement {
     let has_unfiltered_sessions = !props.sessions.is_empty();
 
     let cached = cached_timeline_model(TimelineLayoutInput {
+        history: props.history,
         sessions: props.sessions,
         projects: props.projects,
         open_session: props.open_session,
@@ -3221,15 +3180,6 @@ fn parse_hh_mm_minutes(label: &str) -> Option<i64> {
     }
 }
 
-fn stable_hash(input: &str) -> u64 {
-    let mut h: u64 = 14_695_981_039_346_656_037;
-    for b in input.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(1_099_511_628_211);
-    }
-    h
-}
-
 fn find_active_indices(layout: &TimelineLayout, selected_turn_key: Option<&str>) -> (usize, usize) {
     if let Some(key) = selected_turn_key {
         for (r_idx, row) in layout.rows.iter().enumerate() {
@@ -3635,6 +3585,9 @@ mod tests {
         assert!(turns[1].meta_label().starts_with("3 tools · "));
 
         let projects = vec![ProjectSummary {
+            last_activity_ms: 0,
+            primary_machine_name: None,
+            synced: false,
             id: "p1".to_owned(),
             name: "acme/widget".to_owned(),
             local_path: None,
@@ -3646,6 +3599,7 @@ mod tests {
             machine_count: 1,
         }];
         let layout = build_timeline_layout(TimelineLayoutInput {
+            history: None,
             sessions: &[row],
             projects: &projects,
             open_session: Some(&detail),
@@ -3670,6 +3624,9 @@ mod tests {
         let now = 14 * HOUR_MS + 25 * MINUTE_MS;
         let projects = vec![
             ProjectSummary {
+                last_activity_ms: 0,
+                primary_machine_name: None,
+                synced: false,
                 id: "p1".to_owned(),
                 name: "acme/widget".to_owned(),
                 local_path: None,
@@ -3681,6 +3638,9 @@ mod tests {
                 machine_count: 2,
             },
             ProjectSummary {
+                last_activity_ms: 0,
+                primary_machine_name: None,
+                synced: false,
                 id: "p2".to_owned(),
                 name: "infra/mesh".to_owned(),
                 local_path: None,
@@ -3769,6 +3729,7 @@ mod tests {
         for filter in TimelineFilter::ALL {
             for density in TimelineDensity::ALL {
                 let expected = build_timeline_layout(TimelineLayoutInput {
+                    history: None,
                     sessions: &sessions,
                     projects: &projects,
                     open_session: Some(&open_detail),
@@ -3779,6 +3740,7 @@ mod tests {
                     now_ms: now,
                 });
                 let actual = cached_timeline_layout(TimelineLayoutInput {
+                    history: None,
                     sessions: &sessions,
                     projects: &projects,
                     open_session: Some(&open_detail),
@@ -3791,6 +3753,7 @@ mod tests {
                 assert_eq!(actual, expected);
 
                 let model_a = cached_timeline_model(TimelineLayoutInput {
+                    history: None,
                     sessions: &sessions,
                     projects: &projects,
                     open_session: Some(&open_detail),
@@ -3801,6 +3764,7 @@ mod tests {
                     now_ms: now,
                 });
                 let model_b = cached_timeline_model(TimelineLayoutInput {
+                    history: None,
                     sessions: &sessions,
                     projects: &projects,
                     open_session: Some(&open_detail),
@@ -3816,6 +3780,7 @@ mod tests {
         }
 
         let all_cached = cached_timeline_layout(TimelineLayoutInput {
+            history: None,
             sessions: &sessions,
             projects: &projects,
             open_session: Some(&open_detail),
@@ -3832,6 +3797,7 @@ mod tests {
         sessions[999].status = RowStatus::NeedsYou;
         sessions[999].updated_ms = now + MINUTE_MS;
         let expected_after = build_timeline_layout(TimelineLayoutInput {
+            history: None,
             sessions: &sessions,
             projects: &projects,
             open_session: Some(&open_detail),
@@ -3842,6 +3808,7 @@ mod tests {
             now_ms: now,
         });
         let actual_after = cached_timeline_layout(TimelineLayoutInput {
+            history: None,
             sessions: &sessions,
             projects: &projects,
             open_session: Some(&open_detail),

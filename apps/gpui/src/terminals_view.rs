@@ -62,6 +62,7 @@ impl TerminalsViewHandlers {
 pub struct TerminalsViewProps<'a> {
     pub terminals: &'a [TerminalSummary],
     pub machines: &'a [MachineSummary],
+    pub local_running: bool,
     pub selected_terminal_id: Option<&'a str>,
     /// Live local terminal pane when open (`None` renders the empty state with `"New terminal"`).
     pub terminal_pane: Option<Entity<TerminalPane>>,
@@ -142,12 +143,8 @@ pub fn render_terminals_view(props: TerminalsViewProps<'_>) -> AnyElement {
     let palette = *props.palette;
     let groups = group_terminals_by_machine(props.machines, props.terminals);
 
-    let selected = props
-        .selected_terminal_id
-        .and_then(|id| props.terminals.iter().find(|t| t.id == id));
     let local = groups.iter().find(|group| group.is_local);
-    let local_selection = selected
-        .filter(|terminal| local.is_some_and(|group| group.machine_id == terminal.machine_id));
+
     let running_count = props.terminals.iter().filter(|t| t.running).count();
     let header = render_header(
         props.terminals.len(),
@@ -163,7 +160,8 @@ pub fn render_terminals_view(props: TerminalsViewProps<'_>) -> AnyElement {
     let left_rail = render_left_rail(&groups, &props);
     let right_pane = render_right_pane(
         props.terminal_pane,
-        local_selection,
+        props.selected_terminal_id.is_some(),
+        props.local_running,
         !props.terminals.is_empty(),
         local
             .map(|group| group.machine_name.as_str())
@@ -489,10 +487,7 @@ fn render_machine_group(
                 selected,
                 &palette,
                 Rc::clone(&props.handlers.on_select_terminal),
-                props
-                    .terminal_pane
-                    .as_ref()
-                    .filter(|_| selected && group.is_local),
+                props.terminal_pane.as_ref().filter(|_| selected),
             ));
         }
         section = section.child(rows);
@@ -775,7 +770,8 @@ fn render_split_button(palette: &BeepPalette, on_split: NewLocalTerminalCallback
 
 fn render_right_pane(
     terminal_pane: Option<Entity<TerminalPane>>,
-    selected_summary: Option<&TerminalSummary>,
+    attached: bool,
+    is_running: bool,
     has_any_terminals: bool,
     local_machine: &str,
     palette: &BeepPalette,
@@ -793,16 +789,11 @@ fn render_right_pane(
         .flex_col();
 
     if let Some(pane) = terminal_pane {
-        let shell_name = selected_summary
-            .map(|t| t.title.trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("shell");
-        let cwd_label = selected_summary
-            .and_then(|t| t.cwd.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("~");
-        let is_running = selected_summary.is_none_or(|t| t.running);
+        if attached {
+            return stage.child(pane).into_any_element();
+        }
+        let shell_name = "shell";
+        let cwd_label = "local terminal";
 
         let left_meta = div()
             .flex_1()

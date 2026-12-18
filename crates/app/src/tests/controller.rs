@@ -128,6 +128,26 @@ async fn offline_preview_seeds_snapshot_and_delivers_sink_events() {
     assert!(usage.month.cost_usd > usage.week.cost_usd && usage.week.cost_usd > 0.0);
     assert!(ctrl.forge_notices().len() >= 6);
     assert!(ctrl.forge_notices().iter().any(|n| n.needs_you));
+    let snapshot = ctrl.snapshot();
+    assert!(snapshot.project_groups.iter().any(|group| {
+        !group.projects.is_empty()
+            && group
+                .projects
+                .iter()
+                .all(|id| snapshot.projects.iter().any(|project| project.id == *id))
+    }));
+    assert!(
+        snapshot
+            .found_folders
+            .iter()
+            .any(|folder| folder.places.len() > 1)
+    );
+    assert!(
+        snapshot
+            .forge_notices
+            .iter()
+            .any(|notice| notice.item_number.is_some() && !notice.labels.is_empty())
+    );
     assert!(!ctrl.terminals().is_empty());
     assert!(ctrl.timeline().len() >= ctrl.sessions().len());
     assert!(dir.path().join("widget/src/diff.rs").is_file());
@@ -714,8 +734,22 @@ async fn devices_and_voice_actions_update_controller_state_and_emit_events() {
     assert_eq!(ctrl.voice_state().status, VoiceStatus::Idle);
     ctrl.toggle_dictation();
     assert_eq!(ctrl.voice_state().status, VoiceStatus::Listening);
-    ctrl.toggle_dictation();
+    ctrl.toggle_voice_dictation();
     assert_eq!(ctrl.voice_state().status, VoiceStatus::Idle);
+    ctrl.toggle_voice_dictation();
+    {
+        let mut snapshot = ctrl.inner.write_snapshot();
+        snapshot.voice_mut().commit("Saved phrase");
+        snapshot
+            .voice_mut()
+            .set_partial_transcript("Unfinished phrase");
+    }
+    ctrl.cancel_voice_dictation();
+    let cancelled = ctrl.voice_state();
+    assert_eq!(cancelled.status, VoiceStatus::Idle);
+    assert!(cancelled.partial_transcript.is_empty());
+    assert_eq!(cancelled.committed_seq, 1);
+    assert_eq!(cancelled.committed_text, "Saved phrase");
 
     #[cfg(feature = "desktop")]
     {
@@ -2341,6 +2375,9 @@ async fn ui_startup_cache_round_trips_and_hydrates_snapshot_before_mesh_boot() {
             pinned: true,
             color_index: 3,
             machine_count: 2,
+            primary_machine_name: Some("build-box".to_owned()),
+            synced: true,
+            last_activity_ms: 1_700_000_000_000,
         }],
         sessions: vec![SessionRow {
             id: "s-cached-1".to_owned(),
@@ -2912,4 +2949,35 @@ async fn send_prompt_and_start_session_immediately_cache_uploaded_session_images
         session_id: target.id,
         key: "deadbeef01234567".to_owned(),
     }));
+}
+
+#[test]
+fn clearing_missing_images_preserves_cached_and_in_flight_images() {
+    let mut cache = SessionImageCache::default();
+    cache.insert_missing("session", "missing", false);
+    cache.insert_full_bytes("session", "full", Arc::from([1_u8, 2]));
+    cache.insert_thumb_bytes("session", "thumb", Arc::from([3_u8, 4]));
+    assert!(cache.begin_request("session", "pending", false));
+    assert!(!cache.begin_request("session", "missing", false));
+
+    cache.clear_missing();
+
+    assert!(matches!(
+        cache.state("session", "missing"),
+        SessionImageState::NotRequested
+    ));
+    assert!(matches!(
+        cache.state("session", "pending"),
+        SessionImageState::Loading
+    ));
+    assert!(matches!(
+        cache.state("session", "thumb"),
+        SessionImageState::Loaded(_)
+    ));
+    assert_eq!(
+        cache.full_bytes("session", "full").as_deref(),
+        Some(&[1, 2][..])
+    );
+    assert_eq!(cache.order.len(), 2);
+    assert!(cache.begin_request("session", "missing", false));
 }

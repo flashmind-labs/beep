@@ -2,12 +2,13 @@
 //! from original Beep (`diff.css`, `diff-summary.tsx`, `diff-file-header.tsx`,
 //! `diff-chunk.tsx`, and `diff-status.tsx`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use beep_app::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::{
@@ -15,6 +16,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString, Size,
     StatefulInteractiveElement as _, Styled as _, Window, div, point, px, rgb, size,
 };
+use gpui_kit::{AppContext as _, Entity, Focusable};
 
 use crate::chat_pane::render_dot_matrix_5x5;
 use crate::icons::{self, UiGlyph};
@@ -142,12 +144,32 @@ struct FileVerticalSpan {
     file_bottom_y: f32,
 }
 
+#[derive(Default)]
+struct Review {
+    comments: BTreeMap<String, Entity<InputState>>,
+    active: String,
+}
+
+fn review_location(path: &str, line: &DiffLine) -> Option<String> {
+    if let Some(number) = line.new_line {
+        Some(format!("{path}:{number}"))
+    } else {
+        line.old_line
+            .map(|number| format!("{path}:{number} (removed)"))
+    }
+}
+
 /// Events emitted by [`DiffPane`] when the user changes scope, clicks Refresh, or loads an omitted file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffPaneEvent {
     SetScope(DiffScope),
     Refresh,
     LoadFile(String),
+    SendReview {
+        machine: String,
+        session: String,
+        text: String,
+    },
 }
 
 /// Cached file and line totals precomputed once per diff revision.
@@ -289,6 +311,13 @@ enum FocusedFoldOutcome {
 
 /// Virtualized Changes diff viewer entity rendering only visible rows via `v_virtual_list`.
 pub struct DiffPane {
+    review_target: Option<(String, String)>,
+    reviews: BTreeMap<(String, String), Review>,
+    search: Option<Entity<InputState>>,
+    query: String,
+    matches: Vec<usize>,
+    current_match: usize,
+    split: bool,
     has_synced: bool,
     diff: Option<Arc<WorktreeDiff>>,
     revision: u64,
@@ -315,13 +344,42 @@ impl Default for DiffPane {
 
 impl DiffPane {
     /// Creates an empty virtualized `DiffPane`.
-    pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self::new_idle()
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files or lines"));
+        cx.subscribe(&input, |this, state, event: &InputEvent, cx| {
+            match event {
+                InputEvent::Change => {
+                    this.query = state.read(cx).value().trim().to_lowercase();
+                    this.rebuild_rows();
+                    this.reveal_match();
+                }
+                InputEvent::PressEnter { shift, .. } if !this.matches.is_empty() => {
+                    let count = this.matches.len();
+                    this.current_match =
+                        (this.current_match + if *shift { count - 1 } else { 1 }) % count;
+                    this.reveal_match();
+                }
+                _ => return,
+            }
+            cx.notify();
+        })
+        .detach();
+        Self {
+            search: Some(input),
+            ..Self::new_idle()
+        }
     }
 
     /// Creates an empty `DiffPane` without requiring a `Window` upfront.
     pub fn new_idle() -> Self {
         Self {
+            review_target: None,
+            reviews: BTreeMap::new(),
+            search: None,
+            query: String::new(),
+            matches: Vec::new(),
+            current_match: 0,
+            split: false,
             has_synced: false,
             diff: None,
             revision: 0,
@@ -490,11 +548,9 @@ impl DiffPane {
                     .iter()
                     .map(CachedFileMeta::for_file)
                     .collect();
-                let (rows, sizes) = flatten_diff_rows(worktree, &self.folded_files);
-                self.file_spans = compute_file_vertical_spans(&rows);
-                self.rows = rows;
-                self.item_sizes = sizes;
+                self.rebuild_rows();
             } else {
+                self.matches.clear();
                 self.summary = DiffSummary::default();
                 self.file_metas.clear();
                 self.rows.clear();
@@ -618,9 +674,215 @@ impl DiffPane {
         cx.emit(DiffPaneEvent::LoadFile(path));
     }
 
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = &self.search {
+            input.update(cx, |state, cx| state.focus(window, cx));
+        }
+    }
+
+    pub(crate) fn set_review_target(
+        &mut self,
+        target: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        if target != self.review_target {
+            self.review_target = target;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn clear_review(
+        &mut self,
+        machine: String,
+        session: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.reviews.remove(&(machine, session));
+        cx.notify();
+    }
+
+    fn edit_comment(&mut self, location: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.review_target.clone() else {
+            return;
+        };
+        let review = self.reviews.entry(target).or_default();
+        review.active = location.clone();
+        let input = review.comments.entry(location).or_insert_with(|| {
+            cx.new(|cx| InputState::new(window, cx).placeholder("Review comment"))
+        });
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    fn review_editor(&self, palette: &BeepPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let target = self.review_target.as_ref()?;
+        let review = self.reviews.get(target)?;
+        let input = review.comments.get(&review.active)?;
+        let mut tabs = div()
+            .id("review-lines")
+            .flex()
+            .gap(px(12.))
+            .overflow_x_scroll();
+        for location in review.comments.keys() {
+            let key = location.clone();
+            tabs = tabs.child(
+                div()
+                    .id(SharedString::from(key.clone()))
+                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .text_color(if *location == review.active {
+                        palette.accent
+                    } else {
+                        palette.muted
+                    })
+                    .child(key.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_comment(key.clone(), window, cx)
+                    })),
+            );
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(8.))
+                .text_size(px(12.))
+                .text_color(palette.fg)
+                .child(tabs)
+                .child(Input::new(input).w_full())
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(14.))
+                        .justify_end()
+                        .child(
+                            div()
+                                .id("remove-comment")
+                                .cursor_pointer()
+                                .child("Remove comment")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(review) = this
+                                        .review_target
+                                        .as_ref()
+                                        .and_then(|t| this.reviews.get_mut(t))
+                                    {
+                                        review.comments.remove(&review.active);
+                                        review.active = review
+                                            .comments
+                                            .keys()
+                                            .next()
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("send-review")
+                                .cursor_pointer()
+                                .text_color(palette.accent)
+                                .child("Send review")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let Some(target) = &this.review_target else {
+                                        return;
+                                    };
+                                    let Some(review) = this.reviews.get(target) else {
+                                        return;
+                                    };
+                                    let lines = review
+                                        .comments
+                                        .iter()
+                                        .filter_map(|(location, input)| {
+                                            let value = input.read(cx).value();
+                                            let text = value.trim();
+                                            (!text.is_empty())
+                                                .then(|| format!("- {location}: {text}"))
+                                        })
+                                        .collect::<Vec<_>>();
+                                    if !lines.is_empty() {
+                                        cx.emit(DiffPaneEvent::SendReview {
+                                            machine: target.0.clone(),
+                                            session: target.1.clone(),
+                                            text: format!(
+                                                "Please address these review comments.\n{}",
+                                                lines.join("\n")
+                                            ),
+                                        });
+                                    }
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub fn search_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search
+            .as_ref()
+            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn reveal_match(&mut self) {
+        if let Some(&row) = self.matches.get(self.current_match) {
+            self.scroll_handle.scroll_to_item(row, ScrollStrategy::Top);
+        } else {
+            self.scroll_handle
+                .base_handle()
+                .set_offset(point(px(0.), px(0.)));
+        }
+    }
+
     fn rebuild_rows(&mut self) {
         if let Some(worktree) = self.diff.as_deref() {
-            let (rows, sizes) = flatten_diff_rows(worktree, &self.folded_files);
+            let (mut rows, mut sizes) = flatten_diff_rows(worktree, &self.folded_files);
+            self.matches.clear();
+            self.current_match = 0;
+            if !self.query.is_empty() {
+                let paths: Vec<_> = worktree
+                    .files
+                    .iter()
+                    .map(|file| file.path.to_lowercase().contains(&self.query))
+                    .collect();
+                let mut visible = paths.clone();
+                let mut keep = vec![false; rows.len()];
+                for (idx, row) in rows.iter().enumerate() {
+                    if let DiffRow::CodeLine { file_idx, line_idx }
+                    | DiffRow::HunkHeader { file_idx, line_idx } = *row
+                    {
+                        keep[idx] = worktree.files[file_idx].lines[line_idx]
+                            .text
+                            .to_lowercase()
+                            .contains(&self.query);
+                        visible[file_idx] |= keep[idx];
+                    }
+                }
+                let mut retained = Vec::new();
+                for (idx, row) in rows.into_iter().enumerate() {
+                    let (show, hit) = match row {
+                        DiffRow::FileHeader { file_idx } => (visible[file_idx], paths[file_idx]),
+                        DiffRow::FoldedNotice { file_idx, .. } => (paths[file_idx], false),
+                        DiffRow::CodeLine { file_idx, .. }
+                        | DiffRow::HunkHeader { file_idx, .. } => {
+                            (paths[file_idx] || keep[idx], keep[idx])
+                        }
+                        DiffRow::FileSpacer => (false, false),
+                    };
+                    if hit {
+                        self.matches.push(retained.len());
+                    }
+                    if show {
+                        retained.push(row);
+                    }
+                }
+                rows = retained;
+                sizes = Rc::new(
+                    rows.iter()
+                        .map(|row| size(px(0.), px(row.height_px())))
+                        .collect(),
+                );
+            }
             self.file_spans = compute_file_vertical_spans(&rows);
             self.rows = rows;
             self.item_sizes = sizes;
@@ -714,7 +976,54 @@ impl DiffPane {
                         .file_metas
                         .get(file_idx)
                         .map_or(BASE_GUTTER_CELL_WIDTH_PX, |m| m.gutter_cell_px);
-                    render_diff_line(line, gutter_px, palette)
+                    let rendered = if self.split {
+                        let mut pair = div().flex().w_full().h(px(DIFF_ROW_HEIGHT_PX));
+                        for hidden in [DiffLineKind::Added, DiffLineKind::Removed] {
+                            let mut side = div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .border_r_1()
+                                .border_color(palette.border);
+                            if line.kind != hidden {
+                                side = side.child(render_diff_line(line, gutter_px, palette));
+                            }
+                            pair = pair.child(side);
+                        }
+                        pair.into_any_element()
+                    } else {
+                        render_diff_line(line, gutter_px, palette)
+                    };
+                    if let Some(target) = &self.review_target
+                        && let Some(location) = review_location(&file.path, line)
+                    {
+                        let pending = self
+                            .reviews
+                            .get(target)
+                            .is_some_and(|r| r.comments.contains_key(&location));
+                        div()
+                            .flex()
+                            .h(px(DIFF_ROW_HEIGHT_PX))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("review-{file_idx}-{line_idx}")))
+                                    .w(px(18.))
+                                    .cursor_pointer()
+                                    .text_color(if pending {
+                                        palette.accent
+                                    } else {
+                                        palette.muted
+                                    })
+                                    .child(if pending { "*" } else { "+" })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_comment(location.clone(), window, cx)
+                                    })),
+                            )
+                            .child(div().flex_1().min_w_0().child(rendered))
+                            .into_any_element()
+                    } else {
+                        rendered
+                    }
                 }
                 DiffRow::FoldedNotice {
                     file_idx,
@@ -1035,8 +1344,51 @@ impl Render for DiffPane {
             .size_full()
             .min_w_0()
             .bg(palette.bg_base)
-            .child(header)
-            .child(body);
+            .child(header);
+        if let Some(input) = &self.search {
+            let count = if self.query.is_empty() {
+                String::new()
+            } else if self.matches.is_empty() {
+                "No matches".into()
+            } else {
+                format!("{}/{}", self.current_match + 1, self.matches.len())
+            };
+            root = root.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .text_size(px(11.))
+                    .text_color(palette.muted)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(input).appearance(false).w_full()),
+                    )
+                    .child(count)
+                    .child(
+                        div()
+                            .id("toggle-diff-split")
+                            .cursor_pointer()
+                            .child(if self.split {
+                                "Unified"
+                            } else {
+                                "Side by side"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.split = !this.split;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        root = root.child(body);
+        if let Some(editor) = self.review_editor(&palette, cx) {
+            root = root.child(editor);
+        }
 
         if has_files {
             root = root.child(render_keys_footer(&palette));
@@ -2861,6 +3213,29 @@ diff --git a/src/lib.rs b/src/lib.rs
     }
 
     #[test]
+    fn search_keeps_matching_lines_and_their_file_headers() {
+        use super::{DiffPane, DiffRow};
+        use std::sync::Arc;
+        let mut pane = DiffPane::new_idle();
+        pane.diff = Some(Arc::new(parse_unified_diff(
+            "diff --git a/example.rs b/example.rs\n--- a/example.rs\n+++ b/example.rs\n@@ -1 +1 @@\n-old\n+Needle\n",
+            None,
+        )));
+        pane.query = "needle".into();
+        pane.rebuild_rows();
+        assert_eq!(pane.matches, vec![1]);
+        assert_eq!(pane.rows.len(), 2);
+        assert!(matches!(pane.rows[0], DiffRow::FileHeader { file_idx: 0 }));
+        pane.query = "missing".into();
+        pane.rebuild_rows();
+        assert!(pane.rows.is_empty() && pane.matches.is_empty());
+        pane.query = "example.rs".into();
+        pane.rebuild_rows();
+        assert_eq!(pane.matches, vec![0]);
+        assert_eq!(pane.rows.len(), pane.item_sizes.len());
+    }
+
+    #[test]
     fn keyboard_review_j_k_x_steps_files_toggles_folds_and_resets_on_diff_change() {
         use std::sync::Arc;
 
@@ -2991,5 +3366,29 @@ diff --git a/src/lib.rs b/src/lib.rs
         });
         pane.apply_sync(Some(next_worktree), 2, false, DiffScope::Branch, None);
         assert_eq!(pane.focused_file_index(), None);
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    #[test]
+    fn distinguishes_removed_and_new_lines_at_the_same_number() {
+        let mut line = DiffLine {
+            kind: DiffLineKind::Removed,
+            old_line: Some(3),
+            new_line: None,
+            text: String::new(),
+        };
+        assert_eq!(
+            review_location("lib.rs", &line).as_deref(),
+            Some("lib.rs:3 (removed)")
+        );
+        line.new_line = Some(3);
+        line.kind = DiffLineKind::Context;
+        assert_eq!(
+            review_location("lib.rs", &line).as_deref(),
+            Some("lib.rs:3")
+        );
     }
 }

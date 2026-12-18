@@ -140,3 +140,12 @@ fn sample_preview_png_has_valid_png_magic_and_debug_hides_raw_bytes() {
     assert!(dbg.contains("sim-1"));
     assert!(dbg.contains("bytes"));
 }
+
+#[test]
+fn device_text_respects_the_wire_byte_limit() {
+    let text = "é".repeat(device::MAX_TEXT / 2);
+    let inputs = inputs_for_action(DeviceAction::Text(text.clone()), None).expect("at limit");
+    assert!(matches!(inputs.as_slice(), [Input::Text{text:actual}] if actual==&text));
+    assert!(inputs_for_action(DeviceAction::Text(format!("{text}x")), None).is_err());
+    assert!(inputs_for_action(DeviceAction::Text(String::new()), None).is_err());
+}

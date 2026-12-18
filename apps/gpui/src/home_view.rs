@@ -242,6 +242,10 @@ impl NoticeFilter {
 /// Events emitted by [`HomeView`] to the parent workspace controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HomeViewEvent {
+    CloseSession {
+        machine_id: String,
+        session_id: String,
+    },
     TogglePopover(TopBarPopover),
     OpenSession {
         machine_id: String,
@@ -2320,6 +2324,8 @@ impl HomeView {
         let title_machine = row.machine_id.clone();
         let title_session = row.id.clone();
 
+        let close_machine = row.machine_id.clone();
+        let close_id = row.id.clone();
         let close_btn = div()
             .id("home-deck-close")
             .h(px(22.0))
@@ -2333,10 +2339,12 @@ impl HomeView {
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(11.5))
             .text_color(palette.muted)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.review_closed = true;
-                this.review_expanded = false;
-                cx.notify();
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(HomeViewEvent::CloseSession {
+                    machine_id: close_machine.clone(),
+                    session_id: close_id.clone(),
+                });
             }))
             .child("Close");
 
@@ -5211,6 +5219,8 @@ mod tests {
 
         let notices = vec![
             ForgeNotice {
+                item_number: None,
+                labels: vec![],
                 id: "pr1".into(),
                 kind: ForgeNoticeKind::PullRequest,
                 title: "Add native GPUI home".into(),
@@ -5226,6 +5236,8 @@ mod tests {
                 updated_ms: now_ms,
             },
             ForgeNotice {
+                item_number: None,
+                labels: vec![],
                 id: "ap1".into(),
                 kind: ForgeNoticeKind::Approval,
                 title: "Approve migration".into(),
@@ -5306,6 +5318,9 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(idx, name)| ProjectSummary {
+                last_activity_ms: 0,
+                primary_machine_name: None,
+                synced: false,
                 id: format!("p{idx}"),
                 name: (*name).to_owned(),
                 local_path: None,
@@ -5349,6 +5364,8 @@ mod tests {
                 _ => ForgeNoticeKind::Approval,
             };
             notices.push(ForgeNotice {
+                item_number: None,
+                labels: vec![],
                 id: format!("n-{i:03}"),
                 kind,
                 title: format!("Notice {i}"),

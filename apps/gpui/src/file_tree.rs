@@ -802,6 +802,17 @@ pub fn is_previewable_path(path: &str) -> bool {
             | "stl"
             | "md"
             | "markdown"
+            | "mp4"
+            | "m4v"
+            | "webm"
+            | "mov"
+            | "mp3"
+            | "wav"
+            | "m4a"
+            | "ogg"
+            | "oga"
+            | "opus"
+            | "flac"
     )
 }
 

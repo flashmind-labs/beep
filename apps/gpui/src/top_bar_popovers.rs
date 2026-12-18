@@ -2680,6 +2680,8 @@ mod tests {
         }];
         let mut notices = vec![
             ForgeNotice {
+                item_number: None,
+                labels: vec![],
                 id: "n-approval".into(),
                 kind: ForgeNoticeKind::Approval,
                 title: "Approval needed".into(),
@@ -2695,6 +2697,8 @@ mod tests {
                 updated_ms: 100,
             },
             ForgeNotice {
+                item_number: None,
+                labels: vec![],
                 id: "n-pr".into(),
                 kind: ForgeNoticeKind::PullRequest,
                 title: "Review requested".into(),

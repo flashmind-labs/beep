@@ -1,19 +1,20 @@
 //! Linear-dark voice dictation controls (`VoiceControls` and `VoiceUiState`).
 //!
-//! Renders a bare `24px` microphone glyph or geometric active dot (`#4cb782` listening,
-//! `#f2c94c` transcribing, `#eb5757` error) paired with a subtle `#1b1c1f` hairline
-//! transcript preview pill when active, with zero oval borders or noisy chrome.
+//! Renders a microphone button and an inline pill for capture, transcripts, and notices.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use beep_app::{VoiceState, VoiceStatus};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, Context, EventEmitter, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px, rgb,
+    Animation, AnimationExt as _, AnyElement, App, Context, EventEmitter, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
 
 use crate::icons::{self, UiGlyph};
+use crate::status::still_animations_enabled;
 use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font};
 
 /// Compact control height matching inline composer controls (`24px`).
@@ -92,7 +93,7 @@ pub enum VoiceControlsEvent {
 /// Convenience alias for [`VoiceControlsEvent`].
 pub type VoiceEvent = VoiceControlsEvent;
 
-/// Visual indicator kind drawn inside the voice preview pill (zero pulsing glows or oval rings).
+/// Visual indicator kind drawn inside the voice preview pill.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VoiceStripIndicator {
     None,
@@ -171,7 +172,7 @@ pub fn voice_visual_spec(
             strip_text: Some(
                 trimmed_transcript
                     .map(str::to_owned)
-                    .unwrap_or_else(|| "Listening".to_owned()),
+                    .unwrap_or_else(|| "Listening…".to_owned()),
             ),
             strip_is_error: false,
             show_insert: false,
@@ -197,15 +198,15 @@ pub fn voice_visual_spec(
                 mic_label: "Voice",
                 mic_enabled: false,
                 mic_active: false,
-                indicator: if note.is_empty() {
-                    VoiceStripIndicator::None
+                indicator: VoiceStripIndicator::SolidDot(palette.dim),
+                strip_text: Some(if note.is_empty() {
+                    "Voice input unavailable".to_owned()
                 } else {
-                    VoiceStripIndicator::SolidDot(palette.dim)
-                },
-                strip_text: (!note.is_empty()).then(|| note.to_owned()),
+                    note.to_owned()
+                }),
                 strip_is_error: false,
                 show_insert: false,
-                show_cancel: false,
+                show_cancel: true,
             }
         }
         VoiceUiState::Error(message) => {
@@ -275,35 +276,17 @@ pub struct VoiceControlsProps<'a> {
 
 /// Renders the bare Linear-dark voice toggle and subtle `#1b1c1f` hairline preview pill.
 pub fn render_voice_controls(props: VoiceControlsProps<'_>) -> AnyElement {
+    render_voice_controls_inner(props, true)
+}
+
+fn render_voice_controls_inner(props: VoiceControlsProps<'_>, show_strip: bool) -> AnyElement {
     let palette = *props.palette;
     let spec = voice_visual_spec(props.state, props.ready_transcript, &palette);
+    let listening = props.state.is_listening();
     let has_transcript_text = props
         .ready_transcript
         .map(str::trim)
         .is_some_and(|t| !t.is_empty());
-
-    let on_toggle = Rc::clone(&props.handlers.on_toggle_mic);
-    let mic_enabled = spec.mic_enabled;
-
-    let mut mic_button = div()
-        .id("voice-controls-mic-toggle")
-        .w(px(VOICE_CONTROL_HEIGHT_PX))
-        .h(px(VOICE_CONTROL_HEIGHT_PX))
-        .rounded(px(RADIUS_XS))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(render_voice_button_indicator(props.state, &palette));
-
-    if mic_enabled {
-        mic_button = mic_button
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette.bg_hover))
-            .on_click(move |_, window, cx| {
-                on_toggle(window, cx);
-            });
-    }
 
     let mut root = div()
         .id("voice-controls-root")
@@ -312,7 +295,7 @@ pub fn render_voice_controls(props: VoiceControlsProps<'_>) -> AnyElement {
         .gap(px(4.0))
         .min_w_0();
 
-    if let Some(strip_label) = spec.strip_text {
+    if show_strip && let Some(strip_label) = spec.strip_text {
         let mut strip = div()
             .id("voice-controls-status-strip")
             .h(px(VOICE_CONTROL_HEIGHT_PX))
@@ -326,7 +309,16 @@ pub fn render_voice_controls(props: VoiceControlsProps<'_>) -> AnyElement {
             .items_center()
             .gap(px(6.0));
 
-        if let Some(mark) = render_strip_indicator(spec.indicator) {
+        if listening {
+            let on_stop = Rc::clone(&props.handlers.on_toggle_mic);
+            strip = strip
+                .cursor_pointer()
+                .hover(move |s| s.border_color(palette.border_strong))
+                .tooltip(|window, cx| Tooltip::new("Stop and insert dictation").build(window, cx))
+                .on_click(move |_, window, cx| on_stop(window, cx));
+        }
+
+        if let Some(mark) = render_strip_indicator(spec.indicator, listening) {
             strip = strip.child(mark);
         }
 
@@ -338,19 +330,27 @@ pub fn render_voice_controls(props: VoiceControlsProps<'_>) -> AnyElement {
             palette.muted
         };
 
-        strip = strip.child(
-            div()
-                .min_w_0()
-                .max_w(px(220.0))
-                .truncate()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.5))
-                .text_color(label_color)
-                .child(SharedString::from(strip_label)),
-        );
+        let label = SharedString::from(strip_label);
+        let mut label_view = div()
+            .id("voice-controls-status-label")
+            .min_w_0()
+            .max_w(px(220.0))
+            .truncate()
+            .font_family(sans_font())
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(11.5))
+            .text_color(label_color);
+        if matches!(
+            props.state,
+            VoiceUiState::Error(_) | VoiceUiState::Unavailable(_)
+        ) {
+            let message = label.clone();
+            label_view = label_view
+                .tooltip(move |window, cx| Tooltip::new(message.clone()).build(window, cx));
+        }
+        strip = strip.child(label_view.child(label));
 
-        if matches!(props.state, VoiceUiState::Listening)
+        if listening
             && let Some(elapsed) = props.elapsed_label.map(str::trim).filter(|e| !e.is_empty())
         {
             strip = strip.child(
@@ -404,6 +404,7 @@ pub fn render_voice_controls(props: VoiceControlsProps<'_>) -> AnyElement {
                     .items_center()
                     .justify_center()
                     .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
                         on_cancel(window, cx);
                     })
                     .child(icons::render_glyph(UiGlyph::Close, 10.0, palette.muted)),
@@ -413,42 +414,72 @@ pub fn render_voice_controls(props: VoiceControlsProps<'_>) -> AnyElement {
         root = root.child(strip);
     }
 
+    if listening || props.state.is_transcribing() {
+        return root.into_any_element();
+    }
+
+    let mut mic_button = div()
+        .id("voice-controls-mic-toggle")
+        .size(px(VOICE_CONTROL_HEIGHT_PX))
+        .rounded(px(RADIUS_XS))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icons::render_glyph(
+            UiGlyph::Mic,
+            13.5,
+            if spec.mic_enabled {
+                palette.muted
+            } else {
+                palette.dim.opacity(0.45)
+            },
+        ));
+
+    if spec.mic_enabled {
+        let on_toggle = props.handlers.on_toggle_mic;
+        mic_button = mic_button
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.bg_hover))
+            .on_click(move |_, window, cx| on_toggle(window, cx));
+    }
+
     root.child(mic_button).into_any_element()
 }
 
-fn render_voice_button_indicator(state: &VoiceUiState, palette: &BeepPalette) -> AnyElement {
-    match state {
-        VoiceUiState::Listening => div()
-            .w(px(7.0))
-            .h(px(7.0))
-            .flex_shrink_0()
-            .rounded_full()
-            .bg(listening_color(palette))
-            .into_any_element(),
-        VoiceUiState::Transcribing => div()
-            .w(px(7.0))
-            .h(px(7.0))
-            .flex_shrink_0()
-            .rounded_full()
-            .bg(transcribing_color(palette))
-            .into_any_element(),
-        VoiceUiState::Error(_) => div()
-            .w(px(7.0))
-            .h(px(7.0))
-            .flex_shrink_0()
-            .rounded_full()
-            .bg(error_color(palette))
-            .into_any_element(),
-        VoiceUiState::Unavailable(_) => {
-            icons::render_glyph(UiGlyph::Mic, 13.5, palette.dim.opacity(0.45))
-        }
-        VoiceUiState::Idle => icons::render_glyph(UiGlyph::Mic, 13.5, palette.muted),
-    }
-}
-
-fn render_strip_indicator(indicator: VoiceStripIndicator) -> Option<AnyElement> {
+fn render_strip_indicator(indicator: VoiceStripIndicator, listening: bool) -> Option<AnyElement> {
     match indicator {
         VoiceStripIndicator::None => None,
+        VoiceStripIndicator::SolidDot(_) if listening => {
+            let dot = div()
+                .size(px(5.5))
+                .rounded_full()
+                .bg(rgb(DARK_LISTENING_HEX));
+            let dot = if still_animations_enabled() {
+                dot.into_any_element()
+            } else {
+                dot.with_animation(
+                    "voice-controls-listening-pulse",
+                    Animation::new(Duration::from_millis(1400)).repeat(),
+                    |dot, phase| {
+                        let pulse = 0.5 * (1.0 - (phase * std::f32::consts::TAU).cos());
+                        dot.opacity(0.95 - 0.60 * pulse)
+                            .size(px(5.5 * (1.0 - 0.18 * pulse)))
+                    },
+                )
+                .into_any_element()
+            };
+            Some(
+                div()
+                    .size(px(6.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(dot)
+                    .into_any_element(),
+            )
+        }
         VoiceStripIndicator::SolidDot(color) => Some(
             div()
                 .w(px(6.0))
@@ -476,6 +507,10 @@ pub struct VoiceControls {
     partial_transcript: Option<String>,
     ready_transcript: Option<String>,
     elapsed_label: Option<String>,
+    committed_transcript: String,
+    committed_seq: Option<u64>,
+    commit_on_finish: bool,
+    notice_dismissed: bool,
 }
 
 impl Default for VoiceControls {
@@ -489,12 +524,7 @@ impl EventEmitter<VoiceControlsEvent> for VoiceControls {}
 impl VoiceControls {
     /// Creates an idle `VoiceControls` widget with no pending transcript.
     pub fn new() -> Self {
-        Self {
-            state: VoiceUiState::Idle,
-            partial_transcript: None,
-            ready_transcript: None,
-            elapsed_label: None,
-        }
+        Self::with_state(VoiceUiState::Idle)
     }
 
     /// Creates `VoiceControls` initialized with `state`.
@@ -504,6 +534,10 @@ impl VoiceControls {
             partial_transcript: None,
             ready_transcript: None,
             elapsed_label: None,
+            committed_transcript: String::new(),
+            committed_seq: None,
+            commit_on_finish: false,
+            notice_dismissed: false,
         }
     }
 
@@ -514,28 +548,47 @@ impl VoiceControls {
 
     /// Synchronizes widget state and any rolling or completed transcript from a controller [`VoiceState`].
     pub fn apply_voice_state(&mut self, voice: &VoiceState, cx: &mut Context<Self>) {
-        let interim = {
-            let trimmed = voice.partial_transcript.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        };
+        let interim = voice.partial_transcript.trim();
+        let was_active = self.state.is_listening() || self.state.is_transcribing();
+        let new_chunk = self
+            .committed_seq
+            .replace(voice.committed_seq)
+            .is_some_and(|seq| seq < voice.committed_seq);
+        let chunk = voice.committed_text.trim();
+        let received_chunk = new_chunk && !chunk.is_empty() && was_active;
+        if received_chunk {
+            if !self.committed_transcript.is_empty() {
+                self.committed_transcript.push(' ');
+            }
+            self.committed_transcript.push_str(chunk);
+        }
 
         match &voice.status {
             VoiceStatus::Idle => {
-                self.partial_transcript = None;
-                if let Some(final_text) = interim {
-                    self.set_ready_transcript(Some(final_text), cx);
-                } else {
-                    self.set_ready_transcript(None, cx);
-                    self.set_state(VoiceUiState::Idle, cx);
+                let mut final_text = std::mem::take(&mut self.committed_transcript);
+                if final_text.is_empty() {
+                    final_text.push_str(interim);
                 }
+                let insert = std::mem::take(&mut self.commit_on_finish);
+                if was_active || !final_text.is_empty() {
+                    self.set_ready_transcript(Some(final_text), cx);
+                    if insert {
+                        self.insert_transcript(cx);
+                    }
+                }
+                self.set_state(VoiceUiState::Idle, cx);
             }
             VoiceStatus::Listening | VoiceStatus::Transcribing => {
                 self.set_state(VoiceUiState::from(&voice.status), cx);
-                self.partial_transcript = interim;
-                cx.notify();
+                let partial = (!interim.is_empty()).then_some(interim);
+                if self.partial_transcript.as_deref() != partial || received_chunk {
+                    self.partial_transcript = partial.map(str::to_owned);
+                    cx.notify();
+                }
             }
             other => {
-                self.partial_transcript = None;
+                self.committed_transcript.clear();
+                self.commit_on_finish = false;
                 self.set_state(VoiceUiState::from(other), cx);
             }
         }
@@ -543,6 +596,10 @@ impl VoiceControls {
 
     /// Updates the voice UI state pushed from the audio/transcription backend.
     pub fn set_state(&mut self, state: VoiceUiState, cx: &mut Context<Self>) {
+        let changed = self.state != state;
+        if changed {
+            self.notice_dismissed = false;
+        }
         if matches!(state, VoiceUiState::Listening | VoiceUiState::Transcribing) {
             self.ready_transcript = None;
         } else {
@@ -552,7 +609,9 @@ impl VoiceControls {
             self.elapsed_label = None;
         }
         self.state = state;
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
     }
 
     /// Pending ready transcript waiting for `Insert` or `Cancel`, if any.
@@ -591,6 +650,7 @@ impl VoiceControls {
     pub fn toggle_microphone(&mut self, cx: &mut Context<Self>) {
         match &self.state {
             VoiceUiState::Listening => {
+                self.commit_on_finish = true;
                 cx.emit(VoiceControlsEvent::StopListening);
             }
             VoiceUiState::Idle | VoiceUiState::Error(_) => {
@@ -619,7 +679,11 @@ impl VoiceControls {
         self.ready_transcript = None;
         self.partial_transcript = None;
         self.elapsed_label = None;
-        if !matches!(self.state, VoiceUiState::Unavailable(_)) {
+        self.committed_transcript.clear();
+        self.commit_on_finish = false;
+        if matches!(self.state, VoiceUiState::Unavailable(_)) {
+            self.notice_dismissed = true;
+        } else {
             self.state = VoiceUiState::Idle;
         }
         cx.emit(VoiceControlsEvent::Cancel);
@@ -655,20 +719,25 @@ impl Render for VoiceControls {
             }),
         };
 
-        let preview_text = match &self.state {
-            VoiceUiState::Listening | VoiceUiState::Transcribing => {
-                self.partial_transcript.as_deref()
-            }
-            _ => self.ready_transcript.as_deref(),
+        let preview_text = if self.state.is_listening() || self.state.is_transcribing() {
+            self.partial_transcript
+                .as_deref()
+                .or((!self.committed_transcript.is_empty())
+                    .then_some(self.committed_transcript.as_str()))
+        } else {
+            self.ready_transcript.as_deref()
         };
 
-        render_voice_controls(VoiceControlsProps {
-            state: &self.state,
-            ready_transcript: preview_text,
-            elapsed_label: self.elapsed_label.as_deref(),
-            palette: &palette,
-            handlers,
-        })
+        render_voice_controls_inner(
+            VoiceControlsProps {
+                state: &self.state,
+                ready_transcript: preview_text,
+                elapsed_label: self.elapsed_label.as_deref(),
+                palette: &palette,
+                handlers,
+            },
+            !self.notice_dismissed,
+        )
     }
 }
 
@@ -713,7 +782,7 @@ mod tests {
             listening.indicator,
             VoiceStripIndicator::SolidDot(Hsla::from(rgb(DARK_LISTENING_HEX)))
         );
-        assert_eq!(listening.strip_text.as_deref(), Some("Listening"));
+        assert_eq!(listening.strip_text.as_deref(), Some("Listening…"));
         assert!(!listening.show_insert);
         assert!(listening.show_cancel);
 
@@ -753,7 +822,7 @@ mod tests {
             unavail.strip_text.as_deref(),
             Some("No microphone detected")
         );
-        assert!(!unavail.show_cancel);
+        assert!(unavail.show_cancel);
 
         let error = voice_visual_spec(
             &VoiceUiState::Error("Whisper model missing".into()),
@@ -796,5 +865,58 @@ mod tests {
         let widget = VoiceControls::new();
         assert_eq!(widget.state(), &VoiceUiState::Idle);
         assert!(!widget.has_ready_transcript());
+    }
+
+    #[gpui_kit::test]
+    fn stopping_inserts_committed_chunks_once_and_cancel_discards_them(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::VoiceControlsEvent;
+        use beep_app::{VoiceState, VoiceStatus};
+        use gpui_kit::AppContext as _;
+        use std::{cell::RefCell, rc::Rc};
+
+        let inserted = Rc::new(RefCell::new(Vec::new()));
+        let output = inserted.clone();
+        let (controls, _subscription) = cx.update(|cx| {
+            let controls = cx.new(|_| VoiceControls::new());
+            let subscription = cx.subscribe(&controls, move |_, event, _| {
+                if let VoiceControlsEvent::InsertTranscript(text) = event {
+                    output.borrow_mut().push(text.clone());
+                }
+            });
+            (controls, subscription)
+        });
+
+        controls.update(cx, |controls, cx| {
+            let mut voice = VoiceState {
+                status: VoiceStatus::Listening,
+                ..VoiceState::default()
+            };
+            controls.apply_voice_state(&voice, cx);
+            voice.committed_seq = 1;
+            voice.committed_text = "first phrase".to_owned();
+            controls.apply_voice_state(&voice, cx);
+            controls.toggle_microphone(cx);
+
+            voice.status = VoiceStatus::Transcribing;
+            controls.apply_voice_state(&voice, cx);
+            voice.finish_transcription("second phrase");
+            controls.apply_voice_state(&voice, cx);
+            controls.apply_voice_state(&voice, cx);
+            assert!(!controls.has_ready_transcript());
+
+            voice.toggle();
+            controls.apply_voice_state(&voice, cx);
+            voice.committed_seq += 1;
+            voice.committed_text = "discard this".to_owned();
+            controls.apply_voice_state(&voice, cx);
+            controls.cancel(cx);
+            voice.toggle();
+            controls.apply_voice_state(&voice, cx);
+            assert!(!controls.has_ready_transcript());
+        });
+
+        assert_eq!(&*inserted.borrow(), &["first phrase second phrase"]);
     }
 }

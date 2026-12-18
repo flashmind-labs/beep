@@ -3,7 +3,13 @@
 pub mod approvals;
 pub mod controller;
 pub mod devices;
+#[cfg(feature = "desktop")]
+mod dictation;
 pub mod diff;
+#[cfg(not(feature = "desktop"))]
+mod dictation {
+    pub(crate) const UNAVAILABLE: &str = "Voice dictation is available on desktop.";
+}
 pub mod events;
 mod git_diff;
 pub mod identity;
@@ -12,6 +18,7 @@ pub mod mcp_command;
 mod notices;
 pub mod paths;
 mod preview;
+mod project_index;
 pub mod state;
 pub mod status;
 mod transcript;
@@ -20,19 +27,23 @@ pub mod voice;
 pub mod worktree;
 
 pub use approvals::{PendingQuestion, QuestionOption};
-pub use controller::{AppController, ControllerHandle};
+pub use beep_proto::node::agent::StopReason;
+pub use controller::{
+    AppController, ControllerHandle, DesktopSetting, DesktopSettings, PairingTarget,
+    ProjectIndexSnapshot, ProjectSource, TerminalConnection, TerminalInput, TimelineHistory,
+};
 pub use devices::{DeviceAction, DeviceKind, DeviceScreenFrame, DeviceSummary};
 pub use diff::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};
 pub use events::{AppEvent, NullSink, UiSink};
 pub use paths::AppPaths;
 pub use state::{
     AppSnapshot, ChatEntry, ChatEntryKind, FileBrowserAction, ForgeNotice, ForgeNoticeKind,
-    ImageAttachment, MachineSummary, MeshBanner, ModelChoice, ProjectSummary, RemoteFileEntry,
-    RemoteTreeEntry, SendPromptRequest, SessionDetail, SessionImageState, SessionRow,
-    StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TodoStatus, ToolStep,
-    TranscriptLoad, UsageCreditDetail, UsageHarnessSpend, UsagePeriodDetail, UsagePill,
-    UsagePlanDetail, UsageSnapshot, UsageTone, UsageWindowDetail, WorktreeSummary,
-    deterministic_color_index,
+    FoundFolderAgent, FoundFolderPlace, FoundFolderSummary, ImageAttachment, MachineSummary,
+    MeshBanner, ModelChoice, ProjectGroupSummary, ProjectSummary, RemoteFileEntry, RemoteTreeEntry,
+    SendPromptRequest, SessionDetail, SessionImageState, SessionRow, StartSessionRequest,
+    TerminalSummary, TimelineEntry, TodoItem, TodoStatus, ToolStep, TranscriptLoad,
+    UsageCreditDetail, UsageHarnessSpend, UsagePeriodDetail, UsagePill, UsagePlanDetail,
+    UsageSnapshot, UsageTone, UsageWindowDetail, WorktreeSummary, deterministic_color_index,
 };
 pub use status::{RowStatus, RowStatusFacts};
 pub use voice::{VoiceState, VoiceStatus};

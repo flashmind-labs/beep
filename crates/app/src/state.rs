@@ -64,6 +64,41 @@ pub struct ProjectSummary {
     pub color_index: u8,
     #[serde(default)]
     pub machine_count: usize,
+    #[serde(default)]
+    pub primary_machine_name: Option<String>,
+    #[serde(default)]
+    pub synced: bool,
+    #[serde(default)]
+    pub last_activity_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectGroupSummary {
+    pub id: String,
+    pub name: String,
+    pub projects: Vec<String>,
+    pub folder_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundFolderPlace {
+    pub machine_id: String,
+    pub machine_name: String,
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundFolderAgent {
+    pub agent: String,
+    pub sessions: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundFolderSummary {
+    pub name: String,
+    pub places: Vec<FoundFolderPlace>,
+    pub agents: Vec<FoundFolderAgent>,
+    pub last_activity_ms: i64,
 }
 
 /// One session row in the sidebar or project list.
@@ -316,6 +351,10 @@ pub struct ForgeNotice {
     pub session_id: Option<String>,
     #[serde(default)]
     pub updated_ms: i64,
+    #[serde(default)]
+    pub item_number: Option<u64>,
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 /// Summary of an interactive PTY or background task running on a mesh machine.
@@ -451,6 +490,10 @@ pub struct AppSnapshot {
     pub open_files: Vec<RemoteFileEntry>,
     #[serde(default)]
     pub open_files_root: Option<PathBuf>,
+    #[serde(default)]
+    pub project_groups: Vec<ProjectGroupSummary>,
+    #[serde(default)]
+    pub found_folders: Vec<FoundFolderSummary>,
 }
 
 /// One tool call step rendered quietly inside an assistant turn.

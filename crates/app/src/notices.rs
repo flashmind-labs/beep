@@ -10,103 +10,8 @@ use crate::{
     status::RowStatus,
     transcript::{format_relative_ms, system_time_ms},
 };
-use beep_proto::{GitItem, GitItemKind, GitReview};
+use beep_proto::{GitItemKind, GitReview, LabeledGitItems};
 use std::collections::{HashMap, HashSet};
-
-/// Decoded mesh project group (`group/<id>`) ordered by creation timestamp.
-#[derive(Debug, Clone)]
-pub(crate) struct DecodedGroup {
-    pub(crate) name: String,
-    pub(crate) paths: Vec<String>,
-    pub(crate) created_ms: u64,
-}
-
-/// Resolves a project's sidebar group from replicated `group/<id>` records, matching home-relative
-/// checkout folders (such as `~/Projects/work/repo` or `/home/user/work/repo` -> `work`) and falling
-/// back to direct project name matches or the org prefix when no custom group applies.
-pub(crate) fn resolve_project_group(
-    project_name: &str,
-    checkout_folders: &[String],
-    groups: &[DecodedGroup],
-) -> Option<String> {
-    let mut best: Option<(&str, usize)> = None;
-
-    for folder in checkout_folders {
-        let Some(rel) = normalized_group_path(folder) else {
-            continue;
-        };
-        let rel_lower = rel.to_ascii_lowercase();
-
-        for group in groups {
-            for raw_prefix in &group.paths {
-                let prefix = raw_prefix.trim().trim_matches('/').to_ascii_lowercase();
-                if prefix.is_empty() {
-                    continue;
-                }
-                let hit = rel_lower == prefix
-                    || rel_lower
-                        .strip_prefix(&prefix)
-                        .is_some_and(|rest| rest.starts_with('/'));
-                if hit && best.is_none_or(|(_, best_len)| prefix.len() > best_len) {
-                    best = Some((group.name.as_str(), prefix.len()));
-                }
-            }
-        }
-    }
-
-    if let Some((matched, _)) = best {
-        return Some(matched.to_owned());
-    }
-
-    let project_lower = project_name.trim().to_ascii_lowercase();
-    for group in groups {
-        if group
-            .paths
-            .iter()
-            .any(|path| path.trim().eq_ignore_ascii_case(&project_lower))
-        {
-            return Some(group.name.clone());
-        }
-    }
-
-    project_name
-        .split_once('/')
-        .map(|(org, _)| org.trim())
-        .filter(|org| !org.is_empty())
-        .map(str::to_owned)
-}
-
-fn normalized_group_path(path: &str) -> Option<String> {
-    let normalized = path.trim().replace('\\', "/");
-    let rest = if normalized == "~" {
-        ""
-    } else if let Some(after) = normalized.strip_prefix("~/") {
-        after
-    } else {
-        let unrooted = if normalized.len() >= 3
-            && normalized.as_bytes()[0].is_ascii_alphabetic()
-            && &normalized.as_bytes()[1..3] == b":/"
-        {
-            &normalized[2..]
-        } else {
-            &normalized
-        };
-        let after_root = unrooted
-            .strip_prefix("/home/")
-            .or_else(|| unrooted.strip_prefix("/Users/"))?;
-        let (_, tail) = after_root.split_once('/')?;
-        tail
-    };
-
-    let trimmed = rest.trim_matches('/');
-    let stripped = match trimmed.split_once('/') {
-        Some((first, after)) if first.eq_ignore_ascii_case("projects") => after,
-        None if trimmed.eq_ignore_ascii_case("projects") => "",
-        _ => trimmed,
-    };
-    let clean = stripped.trim_matches('/');
-    (!clean.is_empty()).then(|| clean.to_owned())
-}
 
 pub(crate) fn color_index_for_project(project_name: &str, projects: &[ProjectSummary]) -> u8 {
     projects
@@ -120,12 +25,15 @@ pub(crate) fn color_index_for_project(project_name: &str, projects: &[ProjectSum
 
 /// Converts open `GitItem` pull requests and issues from `beep_fleet` into `ForgeNotice` items.
 pub(crate) fn git_items_to_notices(
-    items: &[GitItem],
+    items: &LabeledGitItems,
     projects: &[ProjectSummary],
 ) -> Vec<ForgeNotice> {
     items
+        .found
+        .items
         .iter()
-        .map(|item| {
+        .enumerate()
+        .map(|(index, item)| {
             let is_pr = matches!(item.kind, GitItemKind::PullRequest {});
             let kind = if is_pr {
                 ForgeNoticeKind::PullRequest
@@ -190,6 +98,8 @@ pub(crate) fn git_items_to_notices(
                 machine_id: None,
                 session_id: None,
                 updated_ms: system_time_ms(item.updated_at),
+                item_number: Some(item.number),
+                labels: items.labels.get(index).cloned().unwrap_or_default(),
             }
         })
         .collect()
@@ -256,6 +166,8 @@ pub(crate) fn merge_forge_notices(
             machine_id: Some(row.machine_id.clone()),
             session_id: Some(row.id.clone()),
             updated_ms: row.updated_ms,
+            item_number: None,
+            labels: Vec::new(),
         });
     }
 

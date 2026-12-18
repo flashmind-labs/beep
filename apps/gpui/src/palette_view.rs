@@ -62,6 +62,9 @@ pub enum PaletteCommand {
     OpenProjects,
     OpenMachines,
     OpenSettings,
+    Setting(crate::settings_view::SettingsSection),
+    Machine(String),
+    File(String),
     ToggleTerminal,
     ToggleChanges,
     ToggleFiles,
@@ -223,10 +226,10 @@ pub const fn action_glyph(command: &PaletteCommand) -> UiGlyph {
         PaletteCommand::OpenTerminals | PaletteCommand::ToggleTerminal => UiGlyph::Terminals,
         PaletteCommand::OpenTimeline => UiGlyph::Timeline,
         PaletteCommand::OpenProjects | PaletteCommand::SelectProject { .. } => UiGlyph::Folder,
-        PaletteCommand::OpenMachines => UiGlyph::Subagents,
-        PaletteCommand::OpenSettings => UiGlyph::Settings,
+        PaletteCommand::OpenMachines | PaletteCommand::Machine(_) => UiGlyph::Subagents,
+        PaletteCommand::OpenSettings | PaletteCommand::Setting(_) => UiGlyph::Settings,
         PaletteCommand::ToggleChanges => UiGlyph::Changes,
-        PaletteCommand::ToggleFiles => UiGlyph::File,
+        PaletteCommand::ToggleFiles | PaletteCommand::File(_) => UiGlyph::File,
         PaletteCommand::ToggleDevices => UiGlyph::Artifacts,
         PaletteCommand::ToggleTheme => UiGlyph::Refresh,
         PaletteCommand::SelectSession { .. } => UiGlyph::Terminals,
@@ -442,6 +445,16 @@ fn rank_palette_catalog(
     sessions: &[SessionRow],
     limit: usize,
 ) -> (Vec<PaletteEntry>, usize) {
+    rank_with_actions(query, projects, sessions, limit, &[])
+}
+
+fn rank_with_actions(
+    query: &str,
+    projects: &[ProjectSummary],
+    sessions: &[SessionRow],
+    limit: usize,
+    extra: &[PaletteEntry],
+) -> (Vec<PaletteEntry>, usize) {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return default_empty_query_entries(projects, sessions, limit);
@@ -518,6 +531,15 @@ fn rank_palette_catalog(
             matched_sessions.push(ScoredPaletteCandidate {
                 score: best + status_priority_bonus(session.status),
                 source: ScoredPaletteSource::Session(session),
+            });
+        }
+    }
+
+    for entry in extra {
+        if let Some(score) = score_text(&needle, &entry.title) {
+            matched_actions.push(ScoredPaletteCandidate {
+                score,
+                source: ScoredPaletteSource::Action(entry.clone()),
             });
         }
     }
@@ -1035,6 +1057,7 @@ fn sync_palette_results_cache(
         None,
         projects,
         sessions,
+        &[],
     )
 }
 
@@ -1050,6 +1073,7 @@ fn sync_palette_results_cache_scoped(
     project_drilldown: Option<&str>,
     projects: &[ProjectSummary],
     sessions: &[SessionRow],
+    extra: &[PaletteEntry],
 ) -> bool {
     if *cached_catalog_rev == catalog_rev
         && cached_query == query
@@ -1066,7 +1090,7 @@ fn sync_palette_results_cache_scoped(
         Some(project_id) => {
             rank_project_drilldown_entries(project_id, projects, sessions, PALETTE_VISIBLE_CAP)
         }
-        None => rank_palette_catalog(query, projects, sessions, PALETTE_VISIBLE_CAP),
+        None => rank_with_actions(query, projects, sessions, PALETTE_VISIBLE_CAP, extra),
     };
     *cached_results = results;
     *cached_total_matches = total;
@@ -1178,6 +1202,7 @@ impl PaletteDrilldownNavigator {
             self.project_drilldown.as_deref(),
             projects,
             sessions,
+            &[],
         );
         if changed {
             if reset_sel {
@@ -1192,6 +1217,7 @@ impl PaletteDrilldownNavigator {
 
 /// Instant `Cmd+K` Command Palette GPUI entity.
 pub struct CommandPalette {
+    extra: Vec<PaletteEntry>,
     input: Entity<InputState>,
     list_scroll: ScrollHandle,
     open: bool,
@@ -1249,6 +1275,7 @@ impl CommandPalette {
 
         Self {
             input,
+            extra: Vec::new(),
             list_scroll: ScrollHandle::new(),
             open: false,
             projects: Vec::new(),
@@ -1377,6 +1404,51 @@ impl CommandPalette {
         }
     }
 
+    pub(crate) fn set_targets(
+        &mut self,
+        machines: &[beep_app::MachineSummary],
+        files: impl Iterator<Item = String>,
+    ) {
+        use crate::settings_view::{SEARCHABLE_SETTING_ROWS, SettingsSection};
+        self.extra = SettingsSection::ALL
+            .into_iter()
+            .map(|section| {
+                action_entry(
+                    section.label(),
+                    Some("Settings"),
+                    None,
+                    PaletteCommand::Setting(section),
+                )
+            })
+            .collect();
+        self.extra
+            .extend(SEARCHABLE_SETTING_ROWS.iter().map(|&(section, label)| {
+                action_entry(
+                    label,
+                    Some(section.label()),
+                    None,
+                    PaletteCommand::Setting(section),
+                )
+            }));
+        self.extra.extend(machines.iter().map(|m| {
+            action_entry(
+                &m.name,
+                Some("Machine"),
+                None,
+                PaletteCommand::Machine(m.id.clone()),
+            )
+        }));
+        self.extra.extend(files.map(|path| {
+            action_entry(
+                &path,
+                Some("File"),
+                None,
+                PaletteCommand::File(path.clone()),
+            )
+        }));
+        self.catalog_rev = self.catalog_rev.wrapping_add(1);
+    }
+
     /// Closes the palette immediately without emitting a command.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.open {
@@ -1463,6 +1535,7 @@ impl CommandPalette {
             self.project_drilldown.as_deref(),
             &self.projects,
             &self.sessions,
+            &self.extra,
         );
         if changed {
             self.cached_rows = prepare_palette_rows(&self.cached_results);
@@ -2211,6 +2284,9 @@ mod tests {
     fn sample_projects() -> Vec<ProjectSummary> {
         vec![
             ProjectSummary {
+                last_activity_ms: 0,
+                primary_machine_name: None,
+                synced: false,
                 id: "p-widget".into(),
                 name: "acme/widget".into(),
                 local_path: Some(PathBuf::from("/srv/work/widget")),
@@ -2222,6 +2298,9 @@ mod tests {
                 machine_count: 1,
             },
             ProjectSummary {
+                last_activity_ms: 0,
+                primary_machine_name: None,
+                synced: false,
                 id: "p-docs".into(),
                 name: "acme/docs-site".into(),
                 local_path: Some(PathBuf::from("/srv/work/docs")),
@@ -2280,6 +2359,24 @@ mod tests {
                 is_running: false,
             },
         ]
+    }
+
+    #[test]
+    fn search_targets_preserve_the_selected_command_and_stay_out_of_recent_items() {
+        let target = super::PaletteCommand::File("src/example.rs".into());
+        let extra = [super::action_entry(
+            "src/example.rs",
+            Some("File"),
+            None,
+            target.clone(),
+        )];
+        let (rows, total) = super::rank_with_actions("EXAMPLE.RS", &[], &[], 30, &extra);
+        assert_eq!(total, 1);
+        assert_eq!(rows[0].command, target);
+        assert_eq!(
+            super::rank_with_actions("", &[], &[], 30, &extra),
+            super::rank_palette_catalog("", &[], &[], 30)
+        );
     }
 
     #[test]
@@ -2369,6 +2466,9 @@ mod tests {
     fn empty_query_with_50_active_sessions_and_10_projects_shows_projects_immediately() {
         let projects: Vec<ProjectSummary> = (0..10)
             .map(|idx| ProjectSummary {
+                last_activity_ms: 0,
+                primary_machine_name: None,
+                synced: false,
                 id: format!("p-{idx}"),
                 name: format!("acme/repo-{:02}", 9 - idx),
                 local_path: Some(PathBuf::from(format!("/srv/work/repo-{idx}"))),
@@ -2445,6 +2545,9 @@ mod tests {
     fn searching_project_name_with_50_sessions_puts_project_row_at_top() {
         let mut projects = sample_projects();
         projects.push(ProjectSummary {
+            last_activity_ms: 0,
+            primary_machine_name: None,
+            synced: false,
             id: "p-beep".into(),
             name: "flashmind-labs/beep".into(),
             local_path: Some(PathBuf::from("/srv/work/beep")),

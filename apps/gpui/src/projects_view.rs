@@ -862,6 +862,140 @@ pub struct ProjectsViewProps<'a> {
     pub on_toggle_subagents: Option<ProjectsActionCallback>,
 }
 
+/// A user-made project group as the Projects index lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProjectIndexGroup {
+    pub name: String,
+    /// Shared parent folder shown muted next to the group name, e.g. `~/workspace`.
+    pub folder_hint: Option<String>,
+}
+
+/// One machine folder that holds a found repository.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FoundFolderPlaceRow {
+    pub machine_name: String,
+    pub folder: String,
+}
+
+/// Agent session count in a found folder.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FoundFolderAgentRow {
+    pub agent: String,
+    pub sessions: usize,
+}
+
+/// A folder with agent history that is not a project yet.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FoundFolderRow {
+    pub name: String,
+    pub places: Vec<FoundFolderPlaceRow>,
+    pub agents: Vec<FoundFolderAgentRow>,
+    pub last_activity_ms: i64,
+}
+
+/// A custom group's header action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupAction {
+    Create,
+    JoinTeam,
+    Rename,
+    Folders,
+    Remove,
+}
+
+/// Callback invoked with a group's name and the chosen header action.
+pub type GroupActionCallback = Rc<dyn Fn(String, GroupAction, &mut Window, &mut App)>;
+
+/// Callback invoked with a found folder's name when `Import` is pressed.
+pub type ImportFolderCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+/// Extra Projects index data and actions that `ProjectsViewProps` does not carry yet.
+/// Set it from the workspace, then call [`ProjectsView::render`].
+#[derive(Clone, Default)]
+pub struct ProjectsView {
+    project_groups: Vec<ProjectIndexGroup>,
+    found_folders: Vec<FoundFolderRow>,
+    group_action: Option<GroupActionCallback>,
+    import_folder: Option<ImportFolderCallback>,
+}
+
+impl ProjectsView {
+    pub(crate) fn from_controller(
+        controller: &beep_app::ControllerHandle,
+        action: GroupActionCallback,
+    ) -> Self {
+        let snapshot = controller.project_index();
+        let mut view = Self::default();
+        view.set_project_groups(
+            snapshot
+                .project_groups
+                .into_iter()
+                .map(|group| ProjectIndexGroup {
+                    name: group.name,
+                    folder_hint: group.folder_hint,
+                })
+                .collect(),
+        );
+        view.set_found_folders(
+            snapshot
+                .found_folders
+                .into_iter()
+                .map(|folder| FoundFolderRow {
+                    name: folder.name,
+                    last_activity_ms: folder.last_activity_ms,
+                    places: folder
+                        .places
+                        .into_iter()
+                        .map(|place| FoundFolderPlaceRow {
+                            machine_name: place.machine_name,
+                            folder: place.folder,
+                        })
+                        .collect(),
+                    agents: folder
+                        .agents
+                        .into_iter()
+                        .map(|agent| FoundFolderAgentRow {
+                            agent: agent.agent,
+                            sessions: agent.sessions as usize,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        );
+        let controller = controller.clone();
+        view.set_group_actions(
+            Some(action),
+            Some(Rc::new(move |name, _, _| {
+                controller.import_found_folder(name)
+            })),
+        );
+        view
+    }
+
+    pub fn set_project_groups(&mut self, groups: Vec<ProjectIndexGroup>) {
+        self.project_groups = groups;
+    }
+
+    pub fn set_found_folders(&mut self, folders: Vec<FoundFolderRow>) {
+        self.found_folders = folders;
+    }
+
+    /// Wires the `Rename`, `Folders...` and `Remove` links and the found `Import` button.
+    pub fn set_group_actions(
+        &mut self,
+        group_action: Option<GroupActionCallback>,
+        import_folder: Option<ImportFolderCallback>,
+    ) {
+        self.group_action = group_action;
+        self.import_folder = import_folder;
+    }
+
+    /// Renders the index or the single-project workspace.
+    pub fn render(&self, props: ProjectsViewProps<'_>) -> AnyElement {
+        render_projects_view_with(self, props)
+    }
+}
+
 /// Groups projects into `Active` (non-zero running or needs-you sessions, attention first)
 /// and `All projects`.
 pub fn group_projects(projects: &[ProjectSummary]) -> ProjectOverviewGroups<'_> {
@@ -2252,7 +2386,9 @@ fn cached_project_index_model(
             project: project.clone(),
             session_count: project_sessions.len(),
             repo_label: SharedString::from(project_repo_basename(&project.name).to_owned()),
-            latest_ms: latest.map_or(0, |row| row.updated_ms),
+            latest_ms: project
+                .last_activity_ms
+                .max(latest.map_or(0, |row| row.updated_ms)),
             latest_label: latest.map_or_else(
                 || "No activity".into(),
                 |row| row.updated_label.clone().into(),
@@ -2270,15 +2406,7 @@ fn cached_project_index_model(
         .iter()
         .filter(|folder| !folder.custom && folder.name.as_ref() != "Other projects")
         .count();
-    let total_running: usize = cards
-        .iter()
-        .map(|card| {
-            card.project
-                .active_count
-                .max(card.project.needs_you_count)
-                .max(card.open.len())
-        })
-        .sum();
+    let open_sessions: usize = cards.iter().map(|card| card.open.len()).sum();
     let mut where_parts = Vec::with_capacity(2);
     if groups > 0 {
         where_parts.push(plural_count(groups, "group", "groups"));
@@ -2291,14 +2419,10 @@ fn cached_project_index_model(
     } else {
         format!(" in {}", where_parts.join(" and "))
     };
-    let running_clause = if total_running > 0 {
-        format!(
-            ", {} running",
-            plural_count(total_running, "agent", "agents")
-        )
-    } else {
-        ", no agents running".to_owned()
-    };
+    let running_clause = format!(
+        ", {}",
+        plural_count(open_sessions, "open session", "open sessions")
+    );
     let computed = Arc::new(CachedProjectIndexModel {
         summary: format!(
             "{}{}{}",
@@ -2602,6 +2726,10 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
 /// Renders the Projects index (`selected_project: None`) or the single-project `.pj-split`
 /// workspace (`selected_project: Some(project)`).
 pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
+    render_projects_view_with(&ProjectsView::default(), props)
+}
+
+fn render_projects_view_with(extras: &ProjectsView, props: ProjectsViewProps<'_>) -> AnyElement {
     let palette = *props.palette;
 
     if let Some(project) = props.selected_project {
@@ -2615,7 +2743,7 @@ pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
             .summary
             .clone()
     };
-    let header = render_overview_header(&props, summary);
+    let header = render_overview_header(&props, summary, extras);
 
     let body = if props.projects.is_empty() {
         let mut empty_card = div()
@@ -2704,6 +2832,10 @@ pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
             select: props.on_select_project,
             pin: props.on_toggle_pin,
             open: props.on_open_session,
+            open_url: props.on_open_forge_url,
+            extras: extras.clone(),
+            outside: Arc::new(outside_notice_repos(props.forge_notices, props.projects)),
+            notice_projects: Arc::new(projects_with_notices(props.forge_notices, props.projects)),
         };
 
         div()
@@ -2772,7 +2904,11 @@ fn render_projects_index_haze_backdrop(palette: &BeepPalette) -> AnyElement {
     layer.into_any_element()
 }
 
-fn render_overview_header(props: &ProjectsViewProps<'_>, summary: SharedString) -> AnyElement {
+fn render_overview_header(
+    props: &ProjectsViewProps<'_>,
+    summary: SharedString,
+    extras: &ProjectsView,
+) -> AnyElement {
     let palette = *props.palette;
     let fill = ctl_fill(&palette);
     let fill_hi = ctl_fill_hi(&palette);
@@ -2834,8 +2970,16 @@ fn render_overview_header(props: &ProjectsViewProps<'_>, summary: SharedString) 
                 .cursor_pointer()
                 .hover(move |s| s.bg(fill_hi))
                 .on_click(move |_, window, cx| add(None, window, cx));
-        } else {
-            button = button.cursor_pointer().hover(move |s| s.bg(fill_hi));
+        } else if let Some(action) = extras.group_action.clone().filter(|_| !is_add) {
+            let kind = if btn_id == "New group" {
+                GroupAction::Create
+            } else {
+                GroupAction::JoinTeam
+            };
+            button = button
+                .cursor_pointer()
+                .hover(move |s| s.bg(fill_hi))
+                .on_click(move |_, window, cx| action(String::new(), kind, window, cx));
         }
         tools = tools.child(button);
     }
@@ -2871,6 +3015,10 @@ struct ProjectIndex {
     select: SelectProjectCallback,
     pin: Option<ToggleProjectPinCallback>,
     open: Option<ProjectSessionCallback>,
+    open_url: Option<ProjectOpenUrlCallback>,
+    extras: ProjectsView,
+    outside: Arc<Vec<OutsideRepo>>,
+    notice_projects: Arc<HashSet<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -2893,14 +3041,34 @@ impl ProjectIndexSort {
     }
 }
 
-#[derive(Default)]
+/// Index screen state. Starts on `Today`, matching the original Beep default filter.
 struct IndexOptions {
     today: bool,
+    previews: bool,
+    found_all: bool,
     sort: ProjectIndexSort,
     collapsed: HashSet<SharedString>,
+    /// Fold keys (`found`, `elsewhere`, `repo:<name>`, `open:<id>`) the user closed.
+    folded: HashSet<SharedString>,
+}
+
+impl Default for IndexOptions {
+    fn default() -> Self {
+        Self {
+            today: true,
+            previews: false,
+            found_all: false,
+            sort: ProjectIndexSort::default(),
+            collapsed: HashSet::new(),
+            folded: HashSet::new(),
+        }
+    }
 }
 
 const INDEX_SESSION_LIMIT: usize = 5;
+
+/// Folders the Found list shows before `All`.
+pub const FOUND_FOLDERS_SHOWN: usize = 5;
 
 fn index_split(heights: &[usize]) -> usize {
     let total: usize = heights.iter().sum();
@@ -2916,6 +3084,189 @@ fn index_split(heights: &[usize]) -> usize {
         .map_or(0, |(_, i)| i)
 }
 
+/// One project's open sessions in the `OPEN SESSIONS` block: card index plus rows, newest first.
+fn open_session_blocks(
+    model: &CachedProjectIndexModel,
+    since: i64,
+) -> Vec<(usize, Vec<&SessionRow>)> {
+    let mut blocks: Vec<_> = model
+        .cards
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, card)| {
+            let rows: Vec<_> = card
+                .open
+                .iter()
+                .filter(|row| {
+                    since == 0
+                        || row.updated_ms >= since
+                        || matches!(row.status, RowStatus::Working | RowStatus::NeedsYou)
+                })
+                .collect();
+            (!rows.is_empty()).then_some((idx, rows))
+        })
+        .collect();
+    blocks.sort_by_key(|(_, rows)| std::cmp::Reverse(rows[0].updated_ms));
+    blocks
+}
+
+/// Number of working sessions across `blocks` (the `N working` of the section header).
+fn working_count(blocks: &[(usize, Vec<&SessionRow>)]) -> usize {
+    blocks
+        .iter()
+        .flat_map(|(_, rows)| rows)
+        .filter(|row| row.status == RowStatus::Working)
+        .count()
+}
+
+/// Open PRs and issues of one repository that no project covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsideRepo {
+    pub repo: String,
+    pub notices: Vec<ForgeNotice>,
+    pub last_ms: i64,
+}
+
+impl OutsideRepo {
+    fn counts_label(&self) -> String {
+        let prs = self
+            .notices
+            .iter()
+            .filter(|n| n.kind == ForgeNoticeKind::PullRequest)
+            .count();
+        let issues = self
+            .notices
+            .iter()
+            .filter(|n| n.kind == ForgeNoticeKind::Issue)
+            .count();
+        [
+            (prs > 0).then(|| plural_count(prs, "PR", "PRs")),
+            (issues > 0).then(|| plural_count(issues, "issue", "issues")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+}
+
+/// Forge PRs and issues whose repository matches no registered project, grouped by repository,
+/// newest repository first. Agent approvals are not forge items and stay out.
+pub fn outside_notice_repos(
+    notices: &[ForgeNotice],
+    projects: &[ProjectSummary],
+) -> Vec<OutsideRepo> {
+    let mut repos: Vec<OutsideRepo> = Vec::new();
+    for notice in notices {
+        if notice.kind == ForgeNoticeKind::Approval
+            || notice.project_name.trim().is_empty()
+            || projects
+                .iter()
+                .any(|p| project_names_match(&p.name, &notice.project_name))
+        {
+            continue;
+        }
+        match repos
+            .iter_mut()
+            .find(|r| r.repo.eq_ignore_ascii_case(&notice.project_name))
+        {
+            Some(repo) => repo.notices.push(notice.clone()),
+            None => repos.push(OutsideRepo {
+                repo: notice.project_name.clone(),
+                notices: vec![notice.clone()],
+                last_ms: 0,
+            }),
+        }
+    }
+    for repo in &mut repos {
+        repo.notices
+            .sort_by_key(|n| std::cmp::Reverse(n.updated_ms));
+        repo.last_ms = repo.notices.first().map_or(0, |n| n.updated_ms);
+    }
+    repos.sort_by_key(|r| std::cmp::Reverse(r.last_ms));
+    repos
+}
+
+/// Ids of projects that have at least one open forge PR or issue.
+fn projects_with_notices(notices: &[ForgeNotice], projects: &[ProjectSummary]) -> HashSet<String> {
+    projects
+        .iter()
+        .filter(|p| {
+            notices.iter().any(|n| {
+                n.kind != ForgeNoticeKind::Approval && project_names_match(&p.name, &n.project_name)
+            })
+        })
+        .map(|p| p.id.clone())
+        .collect()
+}
+
+/// Folders shown in the Found list: the first five, or all after `All`.
+fn found_visible(rows: &[FoundFolderRow], all: bool) -> &[FoundFolderRow] {
+    if all {
+        rows
+    } else {
+        &rows[..rows.len().min(FOUND_FOLDERS_SHOWN)]
+    }
+}
+
+fn agent_label(agent: &str) -> String {
+    match agent.to_ascii_lowercase().as_str() {
+        "opencode" => "OpenCode".to_owned(),
+        "claude" => "Claude".to_owned(),
+        "codex" => "Codex".to_owned(),
+        other => {
+            let mut chars = other.chars();
+            chars
+                .next()
+                .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+                .unwrap_or_default()
+        }
+    }
+}
+
+fn long_age(ms: i64, now: i64) -> String {
+    if ms <= 0 || now < ms {
+        return String::new();
+    }
+    let secs = (now - ms) / 1_000;
+    match secs {
+        0..=59 => "just now".to_owned(),
+        60..=3_599 => format!("{} min ago", secs / 60),
+        3_600..=86_399 => format!("{} h ago", secs / 3_600),
+        86_400..=172_799 => "yesterday".to_owned(),
+        172_800..=604_799 => format!("{} days ago", secs / 86_400),
+        604_800..=1_209_599 => "last week".to_owned(),
+        1_209_600..=5_183_999 => format!("{} weeks ago", secs / 604_800),
+        _ => format!("{} months ago", secs / (86_400 * 30)),
+    }
+}
+
+/// `Codex 29 · OpenCode 1 · last week`.
+fn found_detail_line(row: &FoundFolderRow, now: i64) -> String {
+    row.agents
+        .iter()
+        .map(|a| format!("{} {}", agent_label(&a.agent), a.sessions))
+        .chain((row.last_activity_ms > 0).then(|| long_age(row.last_activity_ms, now)))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Card footer: `just now on box-a`, `5m ago on box-a` or `No activity on box-a`.
+fn card_footer_label(card: &CachedProjectIndexCard, now: i64) -> String {
+    let age = if card.latest_ms > 0 {
+        match display_short_age(card.latest_ms, now, &card.latest_label).as_str() {
+            "now" => "just now".to_owned(),
+            short => format!("{short} ago"),
+        }
+    } else {
+        "No activity".to_owned()
+    };
+    match &card.where_machine {
+        Some(machine) => format!("{age} on {machine}"),
+        None => age,
+    }
+}
+
 impl RenderOnce for ProjectIndex {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let input = window.use_keyed_state("project-index-search", cx, |window, cx| {
@@ -2926,6 +3277,13 @@ impl RenderOnce for ProjectIndex {
             let id = window.window_handle().window_id();
             cx.observe_keystrokes(move |_, event, window, cx| {
                 if window.window_handle().window_id() != id || event.action.is_some() {
+                    return;
+                }
+                if window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("Input"))
+                {
                     return;
                 }
                 let is_slash = matches!(event.keystroke.key.as_str(), "/" | "slash")
@@ -2961,10 +3319,12 @@ impl RenderOnce for ProjectIndex {
             .gap(px(18.0))
             .child(self.toolbar(&input, &options, state, query.is_empty()));
         if query.is_empty() {
-            column = column.children(self.active_projects(
+            column = column.children(self.open_sessions(
                 since,
                 now,
                 window.viewport_size().width < px(940.0),
+                &options,
+                state,
             ));
         }
         let mut matches = false;
@@ -3062,6 +3422,14 @@ impl RenderOnce for ProjectIndex {
                     },
                     &self.palette,
                 ));
+            }
+        }
+        if query.is_empty() {
+            if !self.extras.found_folders.is_empty() {
+                column = column.child(self.found_section(&options, state, now));
+            }
+            if !self.outside.is_empty() {
+                column = column.child(self.elsewhere_section(&options, state, now));
             }
         }
         column
@@ -3224,173 +3592,634 @@ impl ProjectIndex {
             )
     }
 
-    fn active_projects(&self, since: i64, now: i64, narrow: bool) -> Option<AnyElement> {
-        let mut blocks: Vec<_> = self
-            .model
-            .cards
-            .iter()
-            .filter_map(|card| {
-                let rows: Vec<_> = card
-                    .open
-                    .iter()
-                    .filter(|row| {
-                        since == 0
-                            || row.updated_ms >= since
-                            || matches!(row.status, RowStatus::Working | RowStatus::NeedsYou)
-                    })
-                    .collect();
-                (!rows.is_empty()).then_some((card, rows))
-            })
-            .collect();
+    fn open_sessions(
+        &self,
+        since: i64,
+        now: i64,
+        narrow: bool,
+        options: &Entity<IndexOptions>,
+        state: &IndexOptions,
+    ) -> Option<AnyElement> {
+        let palette = self.palette;
+        let blocks = open_session_blocks(&self.model, since);
         if blocks.is_empty() {
             return None;
         }
-        blocks.sort_by_key(|(_, rows)| std::cmp::Reverse(rows[0].updated_ms));
+        let working = working_count(&blocks);
+        let previews = state.previews;
+        let fill = ctl_fill(&palette);
+        let fill_hi = ctl_fill_hi(&palette);
+        let toggle_options = options.clone();
+
+        let head = div()
+            .id("open-sessions-head")
+            .w_full()
+            .h(px(24.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .font_family(mono_font())
+            .text_size(px(10.5))
+            .text_color(palette.muted)
+            .child(div().font_weight(FontWeight::MEDIUM).child("OPEN SESSIONS"))
+            .child(div().text_color(palette.dim).child("·"))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
+                    .child(format!("{working} working")),
+            )
+            .child(
+                div()
+                    .id("projects-previews-toggle")
+                    .ml_auto()
+                    .h(px(22.0))
+                    .px(px(8.0))
+                    .rounded(px(3.0))
+                    .bg(if previews { fill_hi } else { fill })
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(fill_hi))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .text_size(px(11.0))
+                    .text_color(if previews { palette.fg } else { palette.muted })
+                    .child(icons::render_glyph(
+                        UiGlyph::File,
+                        11.5,
+                        if previews { palette.fg } else { palette.muted },
+                    ))
+                    .child("Previews")
+                    .on_click(move |_, _, cx| {
+                        toggle_options.update(cx, |st, cx| {
+                            st.previews = !st.previews;
+                            cx.notify();
+                        })
+                    }),
+            );
+
         let heights: Vec<_> = blocks
             .iter()
-            .map(|(_, rows)| 42 + 52 * rows.len().min(INDEX_SESSION_LIMIT))
+            .map(|(_, rows)| {
+                let per_row = if previews { 46 } else { 28 };
+                28 + per_row * rows.len().min(INDEX_SESSION_LIMIT)
+            })
             .collect();
         let split = if narrow {
             blocks.len()
         } else {
             index_split(&heights)
         };
-        let mut columns = div().w_full().flex().flex_row().gap(px(12.0)).mb(px(6.0));
+        let mut columns = div().w_full().flex().flex_row().gap(px(28.0));
         for group in [&blocks[..split], &blocks[split..]] {
-            let mut column = div().flex_1().min_w_0().flex().flex_col().gap(px(18.0));
-            for (card, rows) in group {
-                column = column.child(self.session_card(&card.project, rows, now));
+            let mut column = div().flex_1().min_w_0().flex().flex_col().gap(px(10.0));
+            for (idx, rows) in group {
+                column = column.child(self.open_group(
+                    &self.model.cards[*idx].project,
+                    rows,
+                    now,
+                    options,
+                    state,
+                ));
             }
             columns = columns.child(column);
             if narrow {
                 break;
             }
         }
-        Some(columns.into_any_element())
+
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(head)
+                .child(columns)
+                .into_any_element(),
+        )
     }
 
-    fn session_card(&self, project: &ProjectSummary, rows: &[&SessionRow], now: i64) -> AnyElement {
+    /// One project's borderless group in `OPEN SESSIONS`: header row then single-line sessions.
+    fn open_group(
+        &self,
+        project: &ProjectSummary,
+        rows: &[&SessionRow],
+        now: i64,
+        options: &Entity<IndexOptions>,
+        state: &IndexOptions,
+    ) -> AnyElement {
         let palette = self.palette;
         let select = self.select.clone();
         let id = project.id.clone();
-        let card_hover = card_fill_hi(&palette);
+        let fold_key = SharedString::from(format!("open:{id}"));
+        let folded = state.folded.contains(&fold_key);
+        let hover = card_fill_hi(&palette);
+        let (org, repo) = match project.name.split_once('/') {
+            Some((org, repo)) => (Some(format!("{org}/")), repo.to_owned()),
+            None => (None, project.name.clone()),
+        };
+        let fold_options = options.clone();
+        let fold_id = fold_key.clone();
 
         let heading = div()
             .id(SharedString::from(format!("project-heading-{id}")))
             .debug_selector(|| format!("project-heading-{id}"))
-            .mb(px(6.0))
-            .px(px(2.0))
-            .h(px(20.0))
+            .w_full()
+            .h(px(26.0))
+            .px(px(4.0))
             .flex()
             .items_center()
             .gap(px(7.0))
             .cursor_pointer()
-            .text_color(palette.muted)
-            .hover(move |s| s.text_color(palette.fg))
-            .font_family(mono_font())
-            .text_size(px(11.5))
-            .font_weight(FontWeight::MEDIUM)
-            .child(project_badge(project.color_index, 14.0, 12.0))
-            .child(div().min_w_0().truncate().child(project.name.clone()))
-            .children((rows.len() > INDEX_SESSION_LIMIT).then(|| {
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .id(SharedString::from(format!("open-fold-{id}")))
+                    .flex_shrink_0()
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        fold_options.update(cx, |st, cx| {
+                            if !st.folded.remove(&fold_id) {
+                                st.folded.insert(fold_id.clone());
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .child(icons::chevron(!folded, palette.dim)),
+            )
+            .child(
+                div()
+                    .size(px(6.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(crate::theme::swatch_color(project.color_index)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .truncate()
+                    .font_family(sans_font())
+                    .children(org.map(|org| div().text_color(palette.muted).child(org)))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.fg)
+                            .child(repo),
+                    ),
+            )
+            .child(
                 div()
                     .ml_auto()
-                    .px(px(6.0))
-                    .py(px(1.0))
-                    .rounded(px(3.0))
+                    .flex_shrink_0()
                     .font_family(mono_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
-                    .child(format!("All {}", rows.len()))
-            }))
-            .on_click(move |_, window, cx| select(id.clone(), window, cx));
+                    .child(rows.len().to_string()),
+            )
+            .on_click({
+                let id = id.clone();
+                move |_, window, cx| select(id.clone(), window, cx)
+            });
 
-        let mut sessions = lit_panel(&palette);
+        let mut group = div().w_full().flex().flex_col().child(heading);
+        if folded {
+            return group.into_any_element();
+        }
         for row in rows.iter().take(INDEX_SESSION_LIMIT) {
             let open = self.open.clone();
             let machine = row.machine_id.clone();
             let session = row.id.clone();
-            let preview = resolve_session_work_preview(row);
-            let preview =
-                if preview == format_branch_machine_meta(row) || row.machine_name.is_empty() {
-                    preview
-                } else {
-                    format!("{} · {preview}", row.machine_name)
-                };
-            let item = div()
-                .id(SharedString::from(format!(
-                    "index-session-{}-{machine}-{session}",
-                    project.id
-                )))
-                .w_full()
-                .px(px(12.0))
-                .py(px(8.5))
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(card_hover))
-                .child(
+            let mut body = div().flex_1().min_w_0().flex().flex_col().child(
+                div()
+                    .truncate()
+                    .font_family(sans_font())
+                    .text_size(px(12.5))
+                    .line_height(px(18.0))
+                    .text_color(palette.fg)
+                    .child(row.title.clone()),
+            );
+            if state.previews {
+                let preview = resolve_session_work_preview(row);
+                body = body.child(
                     div()
-                        .w(px(24.0))
-                        .h(px(24.0))
-                        .flex_shrink_0()
+                        .truncate()
+                        .font_family(mono_font())
+                        .text_size(px(11.0))
+                        .line_height(px(15.0))
+                        .text_color(palette.muted)
+                        .child(preview),
+                );
+            }
+            group = group.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "index-session-{}-{machine}-{session}",
+                        project.id
+                    )))
+                    .w_full()
+                    .min_h(px(28.0))
+                    .pl(px(20.0))
+                    .pr(px(6.0))
+                    .py(px(5.0))
+                    .rounded(px(3.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(
+                        div()
+                            .size(px(15.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icons::render_harness_icon_sized(&row.agent, 15.0, &palette)),
+                    )
+                    .child(body)
+                    .child(render_running_status(
+                        SharedString::from(format!(
+                            "index-session-spark-{}-{}-{}",
+                            project.id, row.machine_id, row.id
+                        )),
+                        row,
+                        compact_age(row, now),
+                        false,
+                        &palette,
+                    ))
+                    .on_click(move |_, window, cx| {
+                        if let Some(cb) = &open {
+                            cb(machine.clone(), session.clone(), window, cx);
+                        }
+                    }),
+            );
+        }
+        if rows.len() > INDEX_SESSION_LIMIT {
+            let select = self.select.clone();
+            let pid = project.id.clone();
+            group = group.child(
+                div()
+                    .id(SharedString::from(format!("open-all-{pid}")))
+                    .pl(px(20.0))
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
+                    .hover(move |s| s.text_color(palette.fg))
+                    .child(format!("All {}", rows.len()))
+                    .on_click(move |_, window, cx| select(pid.clone(), window, cx)),
+            );
+        }
+        group.into_any_element()
+    }
+
+    /// Collapsible panel header: chevron, uppercase title, count and a right-aligned note.
+    fn fold_head(
+        &self,
+        key: &str,
+        title: &'static str,
+        count: String,
+        note: &'static str,
+        open: bool,
+        options: &Entity<IndexOptions>,
+    ) -> AnyElement {
+        let palette = self.palette;
+        let options = options.clone();
+        let key = SharedString::from(key.to_owned());
+        div()
+            .id(SharedString::from(format!("fold-head-{key}")))
+            .w_full()
+            .h(px(30.0))
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .cursor_pointer()
+            .font_family(mono_font())
+            .text_size(px(10.5))
+            .text_color(palette.muted)
+            .hover(move |s| s.text_color(palette.fg))
+            .child(icons::chevron(open, palette.dim))
+            .child(div().font_weight(FontWeight::MEDIUM).child(title))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
+                    .child(count),
+            )
+            .child(
+                div()
+                    .ml_auto()
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
+                    .child(note),
+            )
+            .on_click(move |_, _, cx| {
+                options.update(cx, |st, cx| {
+                    if !st.folded.remove(&key) {
+                        st.folded.insert(key.clone());
+                    }
+                    cx.notify();
+                })
+            })
+            .into_any_element()
+    }
+
+    /// `FOUND ON YOUR MACHINES`: folders with agent history that are not projects yet.
+    fn found_section(
+        &self,
+        options: &Entity<IndexOptions>,
+        state: &IndexOptions,
+        now: i64,
+    ) -> AnyElement {
+        let palette = self.palette;
+        let rows = &self.extras.found_folders;
+        let open = !state.folded.contains("found");
+        let fill = ctl_fill(&palette);
+        let fill_hi = ctl_fill_hi(&palette);
+        let mut panel = lit_panel(&palette).child(self.fold_head(
+            "found",
+            "FOUND ON YOUR MACHINES",
+            plural_count(rows.len(), "folder", "folders"),
+            "not projects yet",
+            open,
+            options,
+        ));
+        if !open {
+            return panel.into_any_element();
+        }
+        for row in found_visible(rows, state.found_all) {
+            let import = self.extras.import_folder.clone();
+            let name = row.name.clone();
+            panel = panel.child(
+                div()
+                    .id(SharedString::from(format!("found-{}", row.name)))
+                    .w_full()
+                    .min_h(px(32.0))
+                    .px(px(12.0))
+                    .py(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .max_w(px(260.0))
+                            .min_w_0()
+                            .truncate()
+                            .font_family(sans_font())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(12.5))
+                            .text_color(palette.fg)
+                            .child(row.name.clone()),
+                    )
+                    .child(div().flex().items_center().gap(px(4.0)).children(
+                        row.places.iter().map(|place| {
+                            div()
+                                .px(px(6.0))
+                                .rounded(px(3.0))
+                                .bg(fill)
+                                .font_family(mono_font())
+                                .text_size(px(10.5))
+                                .line_height(px(16.0))
+                                .text_color(palette.muted)
+                                .child(place.machine_name.clone())
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono_font())
+                            .text_size(px(11.0))
+                            .text_color(palette.muted)
+                            .child(found_detail_line(row, now)),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("found-import-{}", row.name)))
+                            .flex_shrink_0()
+                            .h(px(22.0))
+                            .px(px(10.0))
+                            .rounded(px(3.0))
+                            .bg(fill)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(fill_hi))
+                            .flex()
+                            .items_center()
+                            .font_family(mono_font())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(11.5))
+                            .text_color(palette.fg)
+                            .child("Import")
+                            .on_click(move |_, window, cx| {
+                                if let Some(cb) = &import {
+                                    cb(name.clone(), window, cx);
+                                }
+                            }),
+                    ),
+            );
+        }
+        if rows.len() > FOUND_FOLDERS_SHOWN {
+            let options = options.clone();
+            let all = state.found_all;
+            panel = panel.child(
+                div()
+                    .id("found-all")
+                    .h(px(26.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
+                    .hover(move |s| s.text_color(palette.fg))
+                    .child(if all {
+                        "Show fewer".to_owned()
+                    } else {
+                        format!("All {}", rows.len())
+                    })
+                    .on_click(move |_, _, cx| {
+                        options.update(cx, |st, cx| {
+                            st.found_all = !st.found_all;
+                            cx.notify();
+                        })
+                    }),
+            );
+        }
+        panel.into_any_element()
+    }
+
+    /// `YOUR PRS AND ISSUES ELSEWHERE`: open forge items in repositories without a project.
+    fn elsewhere_section(
+        &self,
+        options: &Entity<IndexOptions>,
+        state: &IndexOptions,
+        now: i64,
+    ) -> AnyElement {
+        let palette = self.palette;
+        let open = !state.folded.contains("elsewhere");
+        let total: usize = self.outside.iter().map(|r| r.notices.len()).sum();
+        let mut panel = lit_panel(&palette).child(self.fold_head(
+            "elsewhere",
+            "YOUR PRS AND ISSUES ELSEWHERE",
+            format!(
+                "{} · {total} open",
+                plural_count(self.outside.len(), "repo", "repos")
+            ),
+            "in repos without a project",
+            open,
+            options,
+        ));
+        if !open {
+            return panel.into_any_element();
+        }
+        for repo in self.outside.iter() {
+            let key = SharedString::from(format!("repo:{}", repo.repo));
+            let shown = !state.folded.contains(&key);
+            let toggle = options.clone();
+            let toggle_key = key.clone();
+            panel = panel.child(
+                div()
+                    .id(SharedString::from(format!("outside-repo-{}", repo.repo)))
+                    .w_full()
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .child(icons::chevron(shown, palette.dim))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(sans_font())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(12.5))
+                            .text_color(palette.fg)
+                            .child(repo.repo.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(mono_font())
+                            .text_size(px(11.0))
+                            .text_color(palette.muted)
+                            .child(repo.counts_label()),
+                    )
+                    .child(
+                        div()
+                            .ml_auto()
+                            .flex_shrink_0()
+                            .font_family(mono_font())
+                            .text_size(px(11.0))
+                            .text_color(palette.dim)
+                            .child(format_rail_past_age(repo.last_ms, now, "")),
+                    )
+                    .on_click(move |_, _, cx| {
+                        toggle.update(cx, |st, cx| {
+                            if !st.folded.remove(&toggle_key) {
+                                st.folded.insert(toggle_key.clone());
+                            }
+                            cx.notify();
+                        })
+                    }),
+            );
+            if !shown {
+                continue;
+            }
+            for notice in &repo.notices {
+                let (parsed_number, meta) = extract_forge_number_and_meta(notice);
+                let number = notice
+                    .item_number
+                    .map(|n| format!("#{n}"))
+                    .or(parsed_number);
+                let url = notice.url.clone();
+                let open_url = self.open_url.clone();
+                let hover = card_fill_hi(&palette);
+                let glyph = if notice.kind == ForgeNoticeKind::PullRequest {
+                    icons::render_glyph(UiGlyph::Pr, 12.5, palette.muted)
+                } else {
+                    render_issue_glyph(12.5, palette.muted)
+                };
+                let pills: Vec<String> = if notice.labels.is_empty() {
+                    meta.split(" · ")
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case(&repo.repo))
+                        .map(str::to_owned)
+                        .collect()
+                } else {
+                    notice.labels.clone()
+                };
+                panel = panel.child(
+                    div()
+                        .id(SharedString::from(format!("outside-item-{}", notice.id)))
+                        .w_full()
+                        .h(px(28.0))
+                        .pl(px(32.0))
+                        .pr(px(12.0))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .child(icons::render_harness_icon_sized(&row.agent, 16.0, &palette)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.5))
-                        .font_family(sans_font())
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .child(div().flex_shrink_0().child(glyph))
+                        .children(number.map(|n| {
+                            div()
+                                .flex_shrink_0()
+                                .font_family(mono_font())
+                                .text_size(px(11.0))
+                                .text_color(palette.dim)
+                                .child(n)
+                        }))
                         .child(
                             div()
+                                .min_w_0()
                                 .truncate()
-                                .text_size(px(13.0))
-                                .line_height(px(18.0))
+                                .font_family(sans_font())
                                 .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(12.5))
                                 .text_color(palette.fg)
-                                .child(row.title.clone()),
+                                .child(notice.title.clone()),
                         )
+                        .children(pills.into_iter().map(|pill| {
+                            div()
+                                .flex_shrink_0()
+                                .px(px(6.0))
+                                .rounded(px(3.0))
+                                .bg(ctl_fill(&palette))
+                                .font_family(mono_font())
+                                .text_size(px(10.5))
+                                .line_height(px(16.0))
+                                .text_color(palette.muted)
+                                .child(pill)
+                        }))
                         .child(
                             div()
-                                .truncate()
-                                .text_size(px(11.5))
-                                .line_height(px(15.0))
-                                .text_color(palette.muted)
-                                .child(preview),
-                        ),
-                )
-                .child(render_running_status(
-                    SharedString::from(format!(
-                        "index-session-spark-{}-{}-{}",
-                        project.id, row.machine_id, row.id
-                    )),
-                    row,
-                    compact_age(row, now),
-                    false,
-                    &palette,
-                ))
-                .on_click(move |_, window, cx| {
-                    if let Some(cb) = &open {
-                        cb(machine.clone(), session.clone(), window, cx);
-                    }
-                });
-            sessions = sessions.child(item);
+                                .ml_auto()
+                                .flex_shrink_0()
+                                .font_family(mono_font())
+                                .text_size(px(11.0))
+                                .text_color(palette.dim)
+                                .child(format_rail_past_age(notice.updated_ms, now, "")),
+                        )
+                        .on_click(move |_, window, cx| {
+                            if let (Some(cb), Some(url)) = (&open_url, &url) {
+                                cb(url.clone(), window, cx);
+                            }
+                        }),
+                );
+            }
         }
-
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(heading)
-            .child(sessions)
-            .into_any_element()
+        panel.into_any_element()
     }
 
     fn section(
@@ -3409,12 +4238,12 @@ impl ProjectIndex {
             .debug_selector(|| folder.key.to_string())
             .group("projects-group")
             .w_full()
-            .h(px(20.0))
+            .h(px(22.0))
             .flex()
             .items_center()
             .gap(px(8.0))
-            .font_family(mono_font())
-            .text_size(px(11.5))
+            .font_family(sans_font())
+            .text_size(px(12.5))
             .text_color(palette.dim)
             .cursor_pointer()
             .hover(move |s| s.text_color(palette.fg))
@@ -3427,9 +4256,6 @@ impl ProjectIndex {
                     cx.notify();
                 })
             });
-        if folder.custom {
-            heading = heading.child(icons::render_glyph(UiGlyph::Folder, 12.0, palette.dim));
-        }
         let name: SharedString = if folder.custom {
             folder.name.clone()
         } else if folder.name.as_ref() == "Other projects" {
@@ -3441,61 +4267,96 @@ impl ProjectIndex {
             .child(
                 div()
                     .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(11.5))
-                    .text_color(palette.muted)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.fg)
                     .child(name),
             )
             .child(
                 div()
                     .flex_shrink_0()
                     .text_size(px(11.0))
-                    .text_color(palette.dim)
+                    .text_color(palette.muted)
                     .child(plural_count(cards.len(), "repo", "repos")),
             );
         if folder.custom {
-            let mut parents = folder.project_indices.iter().map(|&idx| {
-                self.model.cards[idx]
-                    .project
-                    .local_path
-                    .as_deref()
-                    .and_then(std::path::Path::parent)
+            let provided = self
+                .extras
+                .project_groups
+                .iter()
+                .find(|g| g.name.eq_ignore_ascii_case(&folder.name))
+                .and_then(|g| g.folder_hint.clone());
+            let hint = provided.or_else(|| {
+                let mut parents = folder.project_indices.iter().map(|&idx| {
+                    self.model.cards[idx]
+                        .project
+                        .local_path
+                        .as_deref()
+                        .and_then(std::path::Path::parent)
+                });
+                match parents.next() {
+                    Some(Some(path)) if parents.all(|p| p == Some(path)) => {
+                        let display = dirs::home_dir()
+                            .and_then(|home| path.strip_prefix(home).ok())
+                            .map_or_else(
+                                || path.to_owned(),
+                                |rel| std::path::Path::new("~").join(rel),
+                            );
+                        Some(display.display().to_string())
+                    }
+                    _ => None,
+                }
             });
-            if let Some(Some(path)) = parents.next()
-                && parents.all(|p| p == Some(path))
-            {
-                let display = dirs::home_dir()
-                    .and_then(|home| path.strip_prefix(home).ok())
-                    .map_or_else(
-                        || path.to_owned(),
-                        |rel| std::path::Path::new("~").join(rel),
-                    );
+            if let Some(hint) = hint {
                 heading = heading.child(
                     div()
                         .min_w_0()
                         .truncate()
+                        .font_family(mono_font())
                         .text_size(px(11.0))
                         .text_color(palette.dim)
-                        .child(display.display().to_string()),
+                        .child(hint),
                 );
             }
-            heading = heading.child(
-                div()
+            if self.extras.group_action.is_some() {
+                let mut actions = div()
                     .ml_auto()
                     .flex_shrink_0()
                     .flex()
                     .gap(px(12.0))
                     .opacity(0.0)
-                    .id("group-actions")
-                    .cursor_default()
+                    .group_hover("projects-group", |s| s.opacity(1.0))
+                    .font_family(mono_font())
                     .text_size(px(11.0))
-                    .text_color(palette.muted)
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .group_hover("projects-group", |s| s.opacity(0.85))
-                    .child("Rename")
-                    .child("Folders...")
-                    .child(div().text_color(palette.err).child("Remove")),
-            );
+                    .text_color(palette.muted);
+                for (action, label) in [
+                    (GroupAction::Rename, "Rename"),
+                    (GroupAction::Folders, "Folders..."),
+                    (GroupAction::Remove, "Remove"),
+                ] {
+                    let callback = self.extras.group_action.clone();
+                    let group_name = folder.name.to_string();
+                    let remove = action == GroupAction::Remove;
+                    actions = actions.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "group-action-{label}-{}",
+                                folder.key
+                            )))
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                s.text_color(if remove { palette.err } else { palette.fg })
+                            })
+                            .child(label)
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(cb) = &callback {
+                                    cb(group_name.clone(), action, window, cx);
+                                }
+                            }),
+                    );
+                }
+                heading = heading.child(actions);
+            }
         }
         let mut section = div()
             .w_full()
@@ -3507,14 +4368,14 @@ impl ProjectIndex {
         if !collapsed {
             let mut grid = div().w_full().flex().flex_wrap().gap(px(8.0));
             for card in cards {
-                grid = grid.child(self.tile(card, now));
+                grid = grid.child(self.tile(card, folder.custom, now));
             }
             section = section.child(grid);
         }
         section.into_any_element()
     }
 
-    fn tile(&self, card: &CachedProjectIndexCard, now: i64) -> AnyElement {
+    fn tile(&self, card: &CachedProjectIndexCard, full_name: bool, now: i64) -> AnyElement {
         let palette = self.palette;
         let project = &card.project;
         let id = project.id.clone();
@@ -3522,6 +4383,11 @@ impl ProjectIndex {
         let is_live = card.run_label.is_some();
         let fill = card_fill(&palette);
         let fill_hi = card_fill_hi(&palette);
+        let label = if full_name {
+            SharedString::from(project.name.clone())
+        } else {
+            card.repo_label.clone()
+        };
 
         let mut head = div()
             .w_full()
@@ -3536,15 +4402,24 @@ impl ProjectIndex {
                     .truncate()
                     .font_family(sans_font())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(13.5))
+                    .text_size(px(13.0))
                     .line_height(px(18.0))
                     .text_color(if is_live {
                         palette.fg
                     } else {
                         palette.fg.opacity(0.78)
                     })
-                    .child(card.repo_label.clone()),
+                    .child(label),
             );
+        if self.notice_projects.contains(&project.id) {
+            head = head.child(
+                div()
+                    .size(px(6.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(palette.warn),
+            );
+        }
         if let Some(pin) = self.pin.clone() {
             let pid = id.clone();
             head = head.child(
@@ -3588,16 +4463,6 @@ impl ProjectIndex {
                     .child(label.clone()),
             );
         }
-        let has_activity = card.latest_ms > 0;
-        let age: SharedString = if has_activity {
-            let short = display_short_age(card.latest_ms, now, &card.latest_label);
-            match short.as_str() {
-                "now" => "just now".into(),
-                _ => format!("{short} ago").into(),
-            }
-        } else {
-            card.latest_label.clone()
-        };
         let foot = div()
             .w_full()
             .min_w_0()
@@ -3606,33 +4471,18 @@ impl ProjectIndex {
             .gap(px(8.0))
             .font_family(mono_font())
             .text_size(px(11.0))
-            .text_color(palette.muted)
+            .text_color(if card.latest_ms > 0 {
+                palette.muted
+            } else {
+                palette.dim
+            })
             .child(
                 div()
-                    .flex_shrink_0()
-                    .text_color(if has_activity {
-                        palette.muted
-                    } else {
-                        palette.dim
-                    })
-                    .child(age),
-            )
-            .children(card.where_machine.clone().map(|machine_label| {
-                div()
                     .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(div().flex_shrink_0().text_color(palette.dim).child("on"))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(palette.muted)
-                            .child(machine_label),
-                    )
-            }))
-            .children((project.machine_count > 1).then(|| {
+                    .truncate()
+                    .child(card_footer_label(card, now)),
+            )
+            .children(project.synced.then(|| {
                 div()
                     .ml_auto()
                     .flex_shrink_0()
@@ -3648,18 +4498,20 @@ impl ProjectIndex {
             .relative()
             .overflow_hidden()
             .flex_1()
-            .flex_basis(px(210.0))
-            .min_w(px(195.0))
-            .max_w(px(268.0))
+            .flex_basis(px(240.0))
+            .min_w(px(230.0))
+            .max_w(px(260.0))
             .px(px(12.0))
-            .py(px(9.0))
+            .py(px(10.0))
             .rounded(px(4.0))
             .bg(fill)
+            .border_1()
+            .border_color(palette.fg.opacity(0.0))
             .cursor_pointer()
-            .hover(move |s| s.bg(fill_hi))
+            .hover(move |s| s.bg(fill_hi).border_color(palette.fg.opacity(0.14)))
             .flex()
             .flex_col()
-            .gap(px(5.0))
+            .gap(px(6.0))
             .font_family(mono_font())
             .text_size(px(11.0))
             .line_height(px(15.0))
@@ -3669,7 +4521,7 @@ impl ProjectIndex {
             .child(foot);
 
         if !palette.dark {
-            tile = tile.border_1().border_color(palette.border);
+            tile = tile.border_color(palette.border);
         }
 
         tile.into_any_element()
@@ -6937,7 +7789,14 @@ fn render_project_machines_detail(
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(format!("{online} of {total} online")))
-                .child(render_status_chip("Beep sync", palette.ok))
+                .child(render_status_chip(
+                    if project.synced {
+                        "Sync enabled"
+                    } else {
+                        "Sync inactive"
+                    },
+                    palette.muted,
+                ))
                 .into_any_element(),
         )
     } else {
@@ -6946,9 +7805,7 @@ fn render_project_machines_detail(
                 .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
-                .child(SharedString::from(format!(
-                    "{online} of 1 online · local only"
-                )))
+                .child(SharedString::from(format!("{online} of 1 online")))
                 .into_any_element(),
         )
     };
@@ -6975,7 +7832,7 @@ fn render_project_machines_detail(
                     );
                 Some(shortened)
             } else if total > 1 {
-                Some("synced checkout".to_owned())
+                Some("Remote checkout".to_owned())
             } else {
                 None
             };
@@ -7066,9 +7923,12 @@ fn render_project_machines_detail(
             let sync_chip = if !machine.online {
                 render_status_chip("offline", palette.dim)
             } else if total > 1 {
-                render_status_chip("in sync", palette.ok)
+                render_status_chip("Sync status unknown", palette.muted)
             } else {
-                render_status_chip("local", palette.muted)
+                render_status_chip(
+                    if machine.is_local { "local" } else { "remote" },
+                    palette.muted,
+                )
             };
 
             let mut pm_body = div()
@@ -7194,6 +8054,9 @@ mod tests {
             pinned: false,
             color_index: 0,
             machine_count: 1,
+            primary_machine_name: None,
+            synced: false,
+            last_activity_ms: 0,
         }
     }
 
@@ -7262,7 +8125,7 @@ mod tests {
         let model = cached_project_index_model(&[pinned, grouped], &sessions, &[]);
         assert_eq!(
             model.summary.as_ref(),
-            "2 projects in 1 group and 1 org, 1 agent running"
+            "2 projects in 1 group and 1 org, 1 open session"
         );
         assert_eq!(model.folders[0].project_indices, [1]);
         assert_eq!(model.folders[1].project_indices, [0]);
@@ -7286,7 +8149,11 @@ mod tests {
                     sample_project("p4", "acme/tools", 0, 0),
                     sample_project("p5", "acme/ui", 0, 0),
                     sample_project("p6", "acme/core", 0, 0),
-                ];
+                ]
+                .map(|mut p| {
+                    p.last_activity_ms = super::current_epoch_ms();
+                    p
+                });
                 let sessions = [
                     sample_session("root", "p1", "host", None, RowStatus::Working, true),
                     sample_session("second", "p2", "host", None, RowStatus::NeedsYou, true),
@@ -7297,6 +8164,10 @@ mod tests {
                     select: Rc::new(|_, _, _| {}),
                     pin: None,
                     open: None,
+                    open_url: None,
+                    extras: super::ProjectsView::default(),
+                    outside: Arc::new(Vec::new()),
+                    notice_projects: Arc::new(Default::default()),
                 }
             }
         }
@@ -7306,7 +8177,7 @@ mod tests {
             crate::theme::apply_beep_theme(true, cx);
         });
         let (_view, cx) = cx.add_window_view(|_, _| IndexPreview);
-        cx.simulate_resize(gpui_kit::size(gpui_kit::px(1160.0), gpui_kit::px(850.0)));
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(1300.0), gpui_kit::px(850.0)));
         cx.run_until_parked();
         let left = cx.debug_bounds("project-heading-p1").expect("left column");
         let right = cx.debug_bounds("project-heading-p2").expect("right column");
@@ -7328,6 +8199,126 @@ mod tests {
         assert!(cx.debug_bounds("project-heading-p1").is_none());
         assert!(cx.debug_bounds("project-tile-p1").is_none());
         assert!(cx.debug_bounds("project-tile-p2").is_some());
+    }
+
+    fn sample_notice(id: &str, repo: &str, kind: ForgeNoticeKind, updated_ms: i64) -> ForgeNotice {
+        ForgeNotice {
+            id: id.to_owned(),
+            kind,
+            title: format!("Notice {id}"),
+            project_name: repo.to_owned(),
+            project_color_index: 0,
+            subtitle: String::new(),
+            action_label: "Open".to_owned(),
+            secondary_action: None,
+            url: Some(format!("https://example.test/{id}")),
+            needs_you: false,
+            machine_id: None,
+            session_id: None,
+            updated_ms,
+            item_number: None,
+            labels: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn index_defaults_to_today_and_previews_off() {
+        let options = super::IndexOptions::default();
+        assert!(options.today);
+        assert!(!options.previews);
+        assert!(!options.found_all);
+    }
+
+    #[test]
+    fn open_sessions_group_by_project_newest_first_and_count_working() {
+        let mut older = sample_session("a", "p1", "host", None, RowStatus::Idle, true);
+        older.updated_ms = 2_000;
+        let mut newer = sample_session("b", "p2", "host", None, RowStatus::Working, true);
+        newer.updated_ms = 9_000;
+        let projects = [
+            sample_project("p1", "acme/api", 1, 0),
+            sample_project("p2", "acme/web", 1, 0),
+            sample_project("p3", "acme/cli", 0, 0),
+        ];
+        let model = cached_project_index_model(&projects, &[older, newer], &[]);
+        let blocks = super::open_session_blocks(&model, 0);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(model.cards[blocks[0].0].project.id, "p2");
+        assert_eq!(super::working_count(&blocks), 1);
+        assert_eq!(
+            model.summary.as_ref(),
+            "3 projects in 1 org, 2 open sessions"
+        );
+    }
+
+    #[test]
+    fn org_folders_and_card_footer_follow_the_original_labels() {
+        let mut custom = sample_project("p1", "acme/api", 0, 0);
+        custom.group = Some("Work".to_owned());
+        let org = sample_project("p2", "infra/deploy", 0, 0);
+        let model = cached_project_index_model(&[custom, org], &[], &[]);
+        assert_eq!(model.folders[0].name.as_ref(), "Work");
+        assert!(model.folders[0].custom);
+        assert_eq!(model.folders[1].name.as_ref(), "infra");
+        assert!(!model.folders[1].custom);
+        assert_eq!(
+            super::card_footer_label(&model.cards[0], 1_000_000),
+            "No activity"
+        );
+        assert_eq!(
+            model.summary.as_ref(),
+            "2 projects in 1 group and 1 org, 0 open sessions"
+        );
+    }
+
+    #[test]
+    fn found_folders_show_five_until_all() {
+        let rows: Vec<_> = (0..8)
+            .map(|i| super::FoundFolderRow {
+                name: format!("org/repo-{i}"),
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(super::found_visible(&rows, false).len(), 5);
+        assert_eq!(super::found_visible(&rows, true).len(), 8);
+
+        let row = super::FoundFolderRow {
+            name: "org/repo".to_owned(),
+            places: Vec::new(),
+            agents: vec![
+                super::FoundFolderAgentRow {
+                    agent: "codex".to_owned(),
+                    sessions: 29,
+                },
+                super::FoundFolderAgentRow {
+                    agent: "opencode".to_owned(),
+                    sessions: 1,
+                },
+            ],
+            last_activity_ms: 1_000,
+        };
+        assert_eq!(
+            super::found_detail_line(&row, 1_000 + 8 * 86_400_000),
+            "Codex 29 · OpenCode 1 · last week"
+        );
+    }
+
+    #[test]
+    fn elsewhere_lists_only_repos_without_a_project() {
+        let projects = [sample_project("p1", "acme/api", 0, 0)];
+        let notices = [
+            sample_notice("n1", "acme/api", ForgeNoticeKind::PullRequest, 5),
+            sample_notice("n2", "other/lib", ForgeNoticeKind::PullRequest, 3),
+            sample_notice("n3", "other/lib", ForgeNoticeKind::Issue, 7),
+            sample_notice("n4", "third/tool", ForgeNoticeKind::Issue, 1),
+            sample_notice("n5", "fourth/x", ForgeNoticeKind::Approval, 9),
+        ];
+        let repos = super::outside_notice_repos(&notices, &projects);
+        let names: Vec<_> = repos.iter().map(|r| r.repo.as_str()).collect();
+        assert_eq!(names, ["other/lib", "third/tool"]);
+        assert_eq!(repos[0].counts_label(), "1 PR · 1 issue");
+        assert_eq!(repos[0].notices[0].id, "n3");
+        assert!(super::projects_with_notices(&notices, &projects).contains("p1"));
     }
 
     #[test]
@@ -7581,6 +8572,8 @@ mod tests {
             machine_id: None,
             session_id: None,
             updated_ms: 500,
+            item_number: None,
+            labels: Vec::new(),
         };
         let (num, meta) = extract_forge_number_and_meta(&notice);
         assert_eq!(num.as_deref(), Some("#418"));
@@ -7680,6 +8673,8 @@ mod tests {
                 machine_id: None,
                 session_id: None,
                 updated_ms: 500,
+                item_number: None,
+                labels: Vec::new(),
             },
             ForgeNotice {
                 id: "iss-9".to_owned(),
@@ -7695,6 +8690,8 @@ mod tests {
                 machine_id: None,
                 session_id: None,
                 updated_ms: 400,
+                item_number: None,
+                labels: Vec::new(),
             },
         ];
         let matched_notices = filter_project_notices(&p1, &notices);
@@ -7838,6 +8835,8 @@ mod tests {
                 machine_id: None,
                 session_id: None,
                 updated_ms: now_ms - (i as i64 * 60_000),
+                item_number: None,
+                labels: Vec::new(),
             });
         }
 

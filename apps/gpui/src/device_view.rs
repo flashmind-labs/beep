@@ -17,9 +17,9 @@ use beep_app::{DeviceKind, DeviceSummary};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, Bounds, ClickEvent, Context, ElementId, EventEmitter, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    Render, RenderImage, Rgba, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, img, px, rgb,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Render, RenderImage, Rgba, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, img, px, rgb,
 };
 
 use crate::icons::{self, UiGlyph};
@@ -246,8 +246,23 @@ pub fn decode_frame_render_image(bytes: &[u8]) -> Result<Arc<RenderImage>> {
 pub enum DevicePaneEvent {
     Refresh,
     Boot(String),
+    Shutdown(String),
+    Swipe {
+        device_id: String,
+        start: (f32, f32),
+        end: (f32, f32),
+    },
     Screenshot(String),
-    Tap { device_id: String, nx: f32, ny: f32 },
+    Tap {
+        device_id: String,
+        nx: f32,
+        ny: f32,
+    },
+    Paste {
+        machine_id: String,
+        device_id: String,
+    },
+    SelectionChanged,
     PressHome(String),
     PressBack(String),
     Close,
@@ -340,6 +355,7 @@ pub struct DeviceMirrorPane {
     list_expanded: bool,
     screenshot: Option<Arc<RenderImage>>,
     status_note: Option<String>,
+    gesture_start: Option<(String, f32, f32)>,
     last_tap: Option<(f32, f32)>,
     viewport_size: (f32, f32),
     image_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -363,6 +379,7 @@ impl DeviceMirrorPane {
             list_expanded: false,
             screenshot: None,
             status_note: None,
+            gesture_start: None,
             last_tap: None,
             viewport_size: DEFAULT_STAGE_SIZE,
             image_bounds: Rc::new(Cell::new(None)),
@@ -441,6 +458,7 @@ impl DeviceMirrorPane {
         }
         if self.devices.iter().any(|d| d.id == target) {
             self.selected_device_id = Some(target);
+            cx.emit(DevicePaneEvent::SelectionChanged);
             self.screenshot = None;
             self.image_bounds.set(None);
             self.last_tap = None;
@@ -467,6 +485,7 @@ impl DeviceMirrorPane {
         let next_id = self.devices[next_idx].id.clone();
         if self.selected_device_id.as_deref() != Some(next_id.as_str()) {
             self.selected_device_id = Some(next_id);
+            cx.emit(DevicePaneEvent::SelectionChanged);
             self.screenshot = None;
             self.image_bounds.set(None);
             self.last_tap = None;
@@ -534,27 +553,10 @@ impl DeviceMirrorPane {
         }
     }
 
-    /// Shuts down the active device view, clears its mirrored screen buffer, and refreshes state.
     pub fn request_shutdown(&mut self, cx: &mut Context<Self>) {
-        let Some(selected_id) = self.selected_device_id.clone() else {
-            return;
-        };
-        let mut shut_name = None;
-        for dev in &mut self.devices {
-            if dev.id == selected_id {
-                dev.booted = false;
-                shut_name = Some(dev.name.clone());
-                break;
-            }
+        if let Some(device) = self.selected_device().filter(|d| d.booted) {
+            cx.emit(DevicePaneEvent::Shutdown(device.id.clone()));
         }
-        self.screenshot = None;
-        self.image_bounds.set(None);
-        self.last_tap = None;
-        if let Some(name) = shut_name {
-            self.status_note = Some(format!("{name} is off."));
-        }
-        cx.emit(DevicePaneEvent::Refresh);
-        cx.notify();
     }
 
     /// Emits [`DevicePaneEvent::Screenshot`] for the active device when one is selected.
@@ -642,32 +644,44 @@ impl DeviceMirrorPane {
         }
     }
 
-    fn handle_screen_click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        let Some(device) = self.selected_device() else {
+    fn screen_point(&self, x: Pixels, y: Pixels) -> Option<(String, f32, f32)> {
+        let device = self.selected_device().filter(|d| d.booted)?;
+        self.screenshot.as_ref()?;
+        let bounds = self.image_bounds.get()?;
+        let (nx, ny) = normalize_tap_in_bounds(
+            x.into(),
+            y.into(),
+            bounds.origin.x.into(),
+            bounds.origin.y.into(),
+            bounds.size.width.into(),
+            bounds.size.height.into(),
+        )?;
+        Some((device.id.clone(), nx, ny))
+    }
+
+    fn finish_gesture(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        let Some((id, x, y)) = self.gesture_start.take() else {
             return;
         };
-        if !device.booted || self.screenshot.is_none() {
+        let Some((device_id, nx, ny)) = self.screen_point(event.position.x, event.position.y)
+        else {
+            return;
+        };
+        if id != device_id {
             return;
         }
-        let Some(bounds) = self.image_bounds.get() else {
-            return;
-        };
-
-        let click_x = f32::from(event.position.x);
-        let click_y = f32::from(event.position.y);
-        let origin_x = f32::from(bounds.origin.x);
-        let origin_y = f32::from(bounds.origin.y);
-        let width = f32::from(bounds.size.width);
-        let height = f32::from(bounds.size.height);
-
-        if let Some((nx, ny)) =
-            normalize_tap_in_bounds(click_x, click_y, origin_x, origin_y, width, height)
-        {
-            let device_id = device.id.clone();
+        if (x - nx).hypot(y - ny) > 0.015 {
+            self.last_tap = None;
+            cx.emit(DevicePaneEvent::Swipe {
+                device_id,
+                start: (x, y),
+                end: (nx, ny),
+            });
+        } else {
             self.last_tap = Some((nx, ny));
             cx.emit(DevicePaneEvent::Tap { device_id, nx, ny });
-            cx.notify();
         }
+        cx.notify();
     }
 }
 
@@ -1127,9 +1141,13 @@ impl DeviceMirrorPane {
             .overflow_hidden()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    this.handle_screen_click(event, cx);
+                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                    this.gesture_start = this.screen_point(event.position.x, event.position.y);
                 }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event, _, cx| this.finish_gesture(event, cx)),
             )
             .child(img(render_image.clone()).w(px(fitted_w)).h(px(fitted_h)));
 
@@ -1309,6 +1327,24 @@ impl DeviceMirrorPane {
             .items_center()
             .gap(px(4.0))
             .flex_shrink_0()
+            .child(render_hairline_action(
+                "device-pane-paste",
+                None,
+                Some("Paste"),
+                is_booted,
+                tokens,
+                palette,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(device) = this.selected_device()
+                        && device.booted
+                    {
+                        cx.emit(DevicePaneEvent::Paste {
+                            machine_id: device.machine_id.clone(),
+                            device_id: device.id.clone(),
+                        });
+                    }
+                }),
+            ))
             .child(render_hairline_action(
                 "device-pane-home",
                 Some(ActionIcon::Device(DeviceGlyph::Home, 12.0)),
@@ -1651,5 +1687,18 @@ mod tests {
         let sz = rendered.size(0);
         assert_eq!(i32::from(sz.width), 1);
         assert_eq!(i32::from(sz.height), 1);
+
+        let mut jpg_2x2 = Vec::new();
+        let rgb = image::RgbImage::from_pixel(2, 2, image::Rgb([0x5E, 0x6A, 0xD2]));
+        rgb.write_to(
+            &mut std::io::Cursor::new(&mut jpg_2x2),
+            image::ImageFormat::Jpeg,
+        )
+        .expect("encode 2x2 JPEG");
+        let rendered_jpg =
+            super::decode_frame_render_image(&jpg_2x2).expect("valid 2x2 JPEG thumbnail decodes");
+        let jpg_sz = rendered_jpg.size(0);
+        assert_eq!(i32::from(jpg_sz.width), 2);
+        assert_eq!(i32::from(jpg_sz.height), 2);
     }
 }

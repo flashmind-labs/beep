@@ -56,6 +56,12 @@ pub struct VoiceState {
     pub status: VoiceStatus,
     pub partial_transcript: String,
     pub model_label: String,
+    #[serde(default)]
+    pub committed_text: String,
+    #[serde(default)]
+    pub committed_seq: u64,
+    #[serde(default)]
+    pub audio_level: u8,
 }
 
 impl Default for VoiceState {
@@ -64,6 +70,9 @@ impl Default for VoiceState {
             status: VoiceStatus::Idle,
             partial_transcript: String::new(),
             model_label: DEFAULT_VOICE_MODEL_LABEL.to_owned(),
+            committed_text: String::new(),
+            committed_seq: 0,
+            audio_level: 0,
         }
     }
 }
@@ -76,9 +85,8 @@ impl VoiceState {
             .map(|m| m.label().to_owned())
             .unwrap_or_else(|| DEFAULT_VOICE_MODEL_LABEL.to_owned());
         Self {
-            status: VoiceStatus::Idle,
-            partial_transcript: String::new(),
             model_label,
+            ..Self::default()
         }
     }
 
@@ -90,10 +98,10 @@ impl VoiceState {
         match self.status {
             VoiceStatus::Idle | VoiceStatus::Unavailable(_) | VoiceStatus::Error(_) => {
                 self.status = VoiceStatus::Listening;
-                self.partial_transcript.clear();
+                self.clear_capture();
             }
             VoiceStatus::Listening | VoiceStatus::Transcribing => {
-                self.status = VoiceStatus::Idle;
+                self.cancel();
             }
         }
     }
@@ -106,22 +114,44 @@ impl VoiceState {
     /// Marks the session as draining final audio frames into text.
     pub fn begin_transcribing(&mut self) {
         self.status = VoiceStatus::Transcribing;
+        self.audio_level = 0;
     }
 
     /// Completes transcription with the final text and returns status to `Idle`.
     pub fn finish_transcription(&mut self, final_text: impl Into<String>) {
-        self.partial_transcript = final_text.into();
-        self.status = VoiceStatus::Idle;
+        self.commit(&final_text.into());
+        self.cancel();
     }
 
     /// Marks voice dictation unavailable (for example when no microphone or model is configured).
     pub fn set_unavailable(&mut self, reason: impl Into<String>) {
+        self.clear_capture();
         self.status = VoiceStatus::Unavailable(reason.into());
     }
 
     /// Records a recoverable dictation failure.
     pub fn set_error(&mut self, message: impl Into<String>) {
+        self.clear_capture();
         self.status = VoiceStatus::Error(message.into());
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.clear_capture();
+        self.status = VoiceStatus::Idle;
+    }
+
+    pub(crate) fn commit(&mut self, text: &str) {
+        let text = text.trim();
+        self.partial_transcript.clear();
+        if !text.is_empty() {
+            self.committed_text = text.to_owned();
+            self.committed_seq = self.committed_seq.saturating_add(1);
+        }
+    }
+
+    fn clear_capture(&mut self) {
+        self.partial_transcript.clear();
+        self.audio_level = 0;
     }
 }
 

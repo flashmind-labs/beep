@@ -542,6 +542,31 @@ pub(crate) fn load_dictated_voice_ms(data_root: &Path) -> (u64, u64) {
     stored.rolled(Local::now().date_naive())
 }
 
+#[cfg(feature = "desktop")]
+pub(crate) fn record_dictated_voice_ms(data_root: &Path, ms: u64) -> anyhow::Result<()> {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _write = WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = data_root.join("voice-usage.json");
+    let mut stored: StoredDictatedVoice = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let today = Local::now().date_naive();
+    let (today_ms, month_ms) = stored.rolled(today);
+    stored.day = stored.day.max(today.num_days_from_ce());
+    stored.month = stored.month.max((today.year(), today.month()));
+    stored.today_ms = today_ms.saturating_add(ms);
+    stored.month_ms = month_ms.saturating_add(ms);
+
+    fs::create_dir_all(data_root)?;
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, serde_json::to_vec(&stored)?)?;
+    fs::rename(temp, path)?;
+    Ok(())
+}
+
 /// Permission failures clear the balance. A transient failure keeps the last reading.
 pub(crate) async fn voice_balance(key: &SecretString) -> anyhow::Result<Option<VoiceReading>> {
     let client = beep_proto::https::client()

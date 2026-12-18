@@ -19,7 +19,9 @@ fn voice_state_machine_toggles_and_handles_streaming_transitions() {
     assert_eq!(state.status, VoiceStatus::Transcribing);
     state.finish_transcription("run cargo test");
     assert_eq!(state.status, VoiceStatus::Idle);
-    assert_eq!(state.partial_transcript, "run cargo test");
+    assert!(state.partial_transcript.is_empty());
+    assert_eq!(state.committed_text, "run cargo test");
+    assert_eq!(state.committed_seq, 1);
 
     // Starting a new dictation clears the previous transcript, and second toggle stops cleanly.
     state.toggle();
@@ -62,4 +64,24 @@ fn detects_installed_local_gguf_model_in_data_root() {
 
     let detected = VoiceState::for_data_root(dir.path());
     assert_eq!(detected.model_label, "Nemotron 3.5");
+}
+
+#[test]
+fn cancel_discards_partial_and_keeps_commit_sequence_across_turns() {
+    let mut state = VoiceState::default();
+    state.toggle();
+    state.commit(" first ");
+    state.commit(" ");
+    assert_eq!(state.committed_seq, 1);
+    state.audio_level = 48;
+    state.set_partial_transcript("unfinished");
+    state.cancel();
+    assert_eq!(state.status, VoiceStatus::Idle);
+    assert_eq!(state.audio_level, 0);
+    assert!(state.partial_transcript.is_empty());
+    assert_eq!(state.committed_text, "first");
+    state.toggle();
+    state.commit("second");
+    assert_eq!(state.committed_text, "second");
+    assert_eq!(state.committed_seq, 2);
 }

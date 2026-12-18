@@ -250,6 +250,13 @@ pub fn project_group_key_and_repo(project: &ProjectSummary) -> (Option<String>, 
     (None, project.name.trim())
 }
 
+fn has_custom_group(project: &ProjectSummary) -> bool {
+    project
+        .group
+        .as_deref()
+        .is_some_and(|g| !g.trim().trim_matches('/').is_empty())
+}
+
 /// Groups a slice of project references by `project.group` (or `org` prefix before `'/'`),
 /// preserving group first-seen order and keeping ungrouped single-segment projects standalone.
 pub fn group_project_refs_tree<'a>(projects: &[&'a ProjectSummary]) -> Vec<ProjectTreeNode<'a>> {
@@ -261,6 +268,9 @@ pub fn group_project_refs_tree<'a>(projects: &[&'a ProjectSummary]) -> Vec<Proje
         if let Some(key) = group_key {
             if let Some(&node_idx) = group_indices.get(&key) {
                 if let ProjectTreeNode::Group(ref mut group) = nodes[node_idx] {
+                    if has_custom_group(project) {
+                        group.label.clone_from(&key);
+                    }
                     group.total_active_count += project.active_count;
                     group.items.push(SidebarGroupedProject {
                         project,
@@ -269,7 +279,11 @@ pub fn group_project_refs_tree<'a>(projects: &[&'a ProjectSummary]) -> Vec<Proje
                 }
             } else {
                 let node_idx = nodes.len();
-                let label = format!("{key}/");
+                let label = if has_custom_group(project) {
+                    key.clone()
+                } else {
+                    format!("{key}/")
+                };
                 group_indices.insert(key.clone(), node_idx);
                 nodes.push(ProjectTreeNode::Group(SidebarProjectTreeGroup {
                     key,
@@ -592,10 +606,7 @@ impl CachedSidebarModel {
                 continue;
             }
 
-            let has_explicit_group = project
-                .group
-                .as_deref()
-                .is_some_and(|g| !g.trim().trim_matches('/').is_empty());
+            let has_explicit_group = has_custom_group(project);
             let (group_key, short_name) = project_group_key_and_repo(project);
             if let Some(key) = group_key {
                 let item = CachedSidebarProject {
@@ -648,11 +659,15 @@ impl CachedSidebarModel {
         }
 
         for node in &mut project_tree {
-            if let CachedProjectTreeNode::Group(group) = node
-                && group.total_active_count > 0
-            {
-                group.total_active_label =
-                    Some(SharedString::from(group.total_active_count.to_string()));
+            if let CachedProjectTreeNode::Group(group) = node {
+                // Orgs read `org/`; a user-made group has no trailing slash.
+                if group.is_custom_group {
+                    group.label = SharedString::from(group.key.clone());
+                }
+                if group.total_active_count > 0 {
+                    group.total_active_label =
+                        Some(SharedString::from(group.total_active_count.to_string()));
+                }
             }
         }
 
@@ -916,8 +931,8 @@ fn sidebar_item_color(active: bool, palette: &BeepPalette) -> Hsla {
 
 fn render_project_dot(color: Hsla) -> AnyElement {
     div()
-        .w(px(8.0))
-        .h(px(8.0))
+        .w(px(6.0))
+        .h(px(6.0))
         .flex_shrink_0()
         .rounded(px(RADIUS_SM))
         .bg(color)
@@ -926,8 +941,8 @@ fn render_project_dot(color: Hsla) -> AnyElement {
 
 fn render_status_dot(color: Hsla) -> AnyElement {
     div()
-        .w(px(7.0))
-        .h(px(7.0))
+        .w(px(6.0))
+        .h(px(6.0))
         .flex_shrink_0()
         .rounded_full()
         .bg(color)
@@ -1355,7 +1370,7 @@ fn render_project_row(
                         .truncate()
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(13.0))
+                        .text_size(px(12.5))
                         .text_color(text_color)
                         .child(project.display_label.clone()),
                 ),
@@ -1467,7 +1482,7 @@ fn render_machine_row(
                         .truncate()
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(13.0))
+                        .text_size(px(12.5))
                         .text_color(text_color)
                         .child(machine.name.clone()),
                 ),
@@ -1659,6 +1674,8 @@ fn render_footer_bar(
         .flex_shrink_0()
         .w_full()
         .px(px(16.0))
+        .border_t_1()
+        .border_color(palette.fg.opacity(0.07))
         .flex()
         .items_center()
         .justify_between()
@@ -1876,12 +1893,12 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        CachedProjectTreeNode, ITEM_ROW_HEIGHT_PX, MACOS_TITLEBAR_SPACER_PX, MainScreen,
-        NAV_ROW_HEIGHT_PX, ProjectTreeNode, SIDEBAR_WIDTH_PX, STATUS_BAR_HEIGHT_PX,
-        TOP_HAZE_HEIGHT_PX, build_sidebar_groups, group_project_refs_tree, is_group_collapsed,
-        mesh_status_summary, project_group_key_and_repo, project_short_repo_name,
-        resolve_sidebar_rail_scene, session_row_trailing_timestamp, sidebar_machine_dot_color,
-        split_pinned_projects, with_cached_sidebar_model,
+        CachedProjectTreeNode, CachedSidebarModel, ITEM_ROW_HEIGHT_PX, MACOS_TITLEBAR_SPACER_PX,
+        MainScreen, NAV_ROW_HEIGHT_PX, ProjectTreeNode, SIDEBAR_WIDTH_PX, STATUS_BAR_HEIGHT_PX,
+        SidebarFingerprint, TOP_HAZE_HEIGHT_PX, build_sidebar_groups, group_project_refs_tree,
+        is_group_collapsed, mesh_status_summary, project_group_key_and_repo,
+        project_short_repo_name, resolve_sidebar_rail_scene, session_row_trailing_timestamp,
+        sidebar_machine_dot_color, split_pinned_projects, with_cached_sidebar_model,
     };
     use crate::painted_art::RailScene;
     use crate::theme::BeepPalette;
@@ -1906,6 +1923,9 @@ mod tests {
             pinned,
             color_index,
             machine_count: 1,
+            primary_machine_name: None,
+            synced: false,
+            last_activity_ms: 0,
         }
     }
 
@@ -1961,7 +1981,7 @@ mod tests {
         match &tree[0] {
             ProjectTreeNode::Group(group) => {
                 assert_eq!(group.key, "platform");
-                assert_eq!(group.label, "platform/");
+                assert_eq!(group.label, "platform");
                 assert_eq!(group.total_active_count, 4);
                 let short_names: Vec<&str> = group.items.iter().map(|i| i.short_name).collect();
                 assert_eq!(short_names, vec!["engine", "router"]);
@@ -2241,5 +2261,33 @@ mod tests {
                 model.generation
             });
         assert_ne!(after_machine_gen, after_project_gen);
+    }
+    #[test]
+    fn org_groups_keep_trailing_slash_and_custom_groups_do_not() {
+        let projects = vec![
+            sample_project("p1", "acme/widget", None, true, 2, 0),
+            sample_project("p2", "platform/engine", None, false, 3, 1),
+            sample_project("p3", "platform/router", None, false, 0, 2),
+            sample_project("p4", "tools/lint", Some("Work"), false, 0, 3),
+        ];
+        let model = CachedSidebarModel::build(
+            SidebarFingerprint::compute(&projects, &[], &[]),
+            1,
+            &projects,
+            &[],
+            &[],
+        );
+
+        assert_eq!(model.pinned[0].display_label.as_ref(), "acme/widget");
+        assert_eq!(model.pinned[0].active_count_label.as_deref(), Some("2"));
+        let labels: Vec<_> = model
+            .project_tree
+            .iter()
+            .filter_map(|node| match node {
+                CachedProjectTreeNode::Group(group) => Some(group.label.to_string()),
+                CachedProjectTreeNode::Ungrouped(_) => None,
+            })
+            .collect();
+        assert_eq!(labels, vec!["platform/", "Work"]);
     }
 }
