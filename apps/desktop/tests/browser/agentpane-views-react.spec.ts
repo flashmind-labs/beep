@@ -58,3 +58,35 @@ test("a model tab keeps its canvas and focus, and draws again after reopening th
   await page.getByRole("button", { name: "Loop" }).click();
   await expect(page.getByRole("button", { name: "Loop" })).toHaveAttribute("aria-pressed", "false");
 });
+
+test("markdown preview disables scroll anchoring and holds scroll position while typing", async ({ page }) => {
+  const markdown = Array.from({ length: 40 }, (_, i) => `## Section ${i + 1}\n\nParagraph ${i + 1} with enough words to fill the right-hand preview pane.\n`).join("\n");
+  const html = Array.from({ length: 40 }, (_, i) => `<h2>Section ${i + 1}</h2><p>Paragraph ${i + 1} with enough words to fill the right-hand preview pane.</p>`).join("");
+  await openDesktop(page, true, {
+    agent_tree: listing(["notes.md"]),
+    agent_file: { size: markdown.length, mime: "text/markdown", data: Buffer.from(markdown).toString("base64") },
+    agent_artifact: { kind: "md", size: markdown.length, html },
+  });
+  await page.evaluate(value => window.__navigation.open({ agent: value }), agent);
+  await page.getByRole("tab", { name: "Files", exact: true }).click();
+  await page.locator('[data-fpath="notes.md"]').click();
+  const preview = page.locator(".agartmd");
+  await expect(preview).toBeVisible();
+
+  expect(await preview.evaluate(el => getComputedStyle(el).overflowAnchor)).toBe("none");
+  expect(await page.locator("#agbody").evaluate(el => getComputedStyle(el).overflowAnchor)).toBe("none");
+
+  await preview.evaluate(el => { el.scrollTop = 250; });
+  const before = await preview.evaluate(el => el.scrollTop);
+  expect(before).toBeGreaterThan(200);
+
+  const input = page.locator("#agmsg");
+  await input.click();
+  await input.pressSequentially("typing in the composer should not move the preview");
+  expect(await preview.evaluate(el => el.scrollTop)).toBe(before);
+
+  await page.getByRole("button", { name: "Source", exact: true }).click();
+  const code = page.locator(".agcode");
+  await expect(code).toBeVisible();
+  expect(await code.evaluate(el => getComputedStyle(el).overflowAnchor)).toBe("none");
+});
