@@ -127,6 +127,7 @@ pub async fn serve_session(
         _ => None,
     }
     .map(super::requests::warn_if_slow);
+    let mut previous = None;
     let session = match first {
         first @ (Request::Attach { .. } | Request::Resume { .. }) if account.is_some() => {
             Err(format!("StartAs holds a Start, not {first:?}"))
@@ -144,10 +145,10 @@ pub async fn serve_session(
             images,
             assistant,
             continues,
-        } => match Prompt::with_images(prompt, images) {
-            Ok(Prompt { text, images, .. }) => {
-                let earlier = continues.as_ref().and_then(|id| agents.sessions.get(id));
-                let begin = Begin {
+        } => {
+            async {
+                let Prompt { text, images, .. } = Prompt::with_images(prompt, images)?;
+                let mut begin = Begin {
                     prompt: Some(text),
                     images,
                     model: model.map(ModelId::new),
@@ -158,21 +159,27 @@ pub async fn serve_session(
                     continues,
                     ..Begin::default()
                 };
-                let started = agents
+                if let Some(id) = &begin.continues {
+                    previous = agents.sessions.get(id);
+                    if previous.as_ref().is_some_and(|session| {
+                        !matches!(session.info().state.status, Status::Idle | Status::Ended)
+                    }) {
+                        return Err("Wait for this turn to finish before continuing.".to_owned());
+                    }
+                    begin.earlier =
+                        agents.transcripts.conversation(id).await.map_err(|error| {
+                            format!("Could not read the conversation: {error:#}")
+                        })?;
+                }
+
+                agents
                     .starter
                     .start_in(&kind, cwd.as_deref(), checkout, begin)
                     .await
-                    .map_err(|e| format!("{e:#}"));
-
-                // The chat goes on in the new session alone.
-                if let (Ok(_), Some(earlier)) = (&started, earlier) {
-                    earlier.close().await;
-                }
-
-                started
+                    .map_err(|e| format!("{e:#}"))
             }
-            Err(e) => Err(e),
-        },
+            .await
+        }
         Request::Resume {
             model: Some(model), ..
         } if !agent::valid_model(model.as_ref()) => Err(format!("{model:?} is not a model name")),
@@ -207,6 +214,13 @@ pub async fn serve_session(
     if let Err(reason) = session.named_info().await {
         trace.finish(false);
         return tx.send(&Event::Refused { reason }).await;
+    }
+
+    // Keep the original open if the destination failed to load its history.
+    if let Some(earlier) = previous
+        && earlier.info().state.status == Status::Idle
+    {
+        earlier.close().await;
     }
 
     let info = watched::read_and_update(&mut live, |live| live.info.clone());

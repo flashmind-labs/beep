@@ -213,9 +213,11 @@ impl Session {
         } = start;
         let Begin {
             prompt,
+            context: prompt_context,
             images: attached,
             resume,
-            earlier,
+            import,
+            mut earlier,
             timestamps,
             title,
             named,
@@ -239,7 +241,7 @@ impl Session {
         let prompt = prompt.map(|text| Prompt {
             text,
             images: attached,
-            context: None,
+            context: prompt_context,
         });
 
         // Only a new session takes the default model. A resumed one takes the
@@ -422,8 +424,13 @@ impl Session {
         if let Some(note) = note {
             first.push(EntryKind::Other, &note);
         }
-        // Known from the start, so a second takeover of it is refused.
-        first.agent_session = resume.clone();
+        if resume.is_none() && !earlier.is_empty() {
+            first.restore(std::mem::take(&mut earlier));
+        }
+        // A continuation must wait for the agent to accept the converted file.
+        if import.is_none() {
+            first.agent_session = resume.clone();
+        }
         first.root_pid = agent.running.pid();
         let (live_tx, live) = watch::channel(first);
         let (orders, orders_rx) = crate::actor::channel("session", ORDERS);
@@ -470,6 +477,7 @@ impl Session {
         let opening = Opening {
             cwd: cwd.to_path_buf(),
             resume,
+            import,
             earlier,
             model,
             effort,

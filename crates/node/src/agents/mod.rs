@@ -30,6 +30,8 @@ mod claude_direct;
 #[cfg(feature = "host")]
 mod codex_direct;
 #[cfg(feature = "host")]
+mod continuation;
+#[cfg(feature = "host")]
 pub(crate) mod mcp_launch;
 #[cfg(feature = "host")]
 pub(crate) mod skill_disk;

@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     env, fs,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
 };
 
@@ -28,6 +29,12 @@ const QUERY: &str = "SELECT m.chat_key, m.title, m.working_dir, m.created_at,
      FROM session_meta m
      WHERE m.working_dir IS NOT NULL AND m.working_dir != ''
      ORDER BY m.created_at DESC";
+
+pub(crate) fn folder_hash(folder: &Path) -> String {
+    let mut hasher = DefaultHasher::new();
+    folder.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
 
 /// flsh's sessions folder, when it has one here.
 pub(crate) fn locate() -> Option<PathBuf> {

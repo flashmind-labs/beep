@@ -4,8 +4,9 @@ use super::{
     Session, child_reach, family::Family, found_sessions::TranscriptPage, limits::MAX_TRANSCRIPT,
     listings::Listings, sessions::Sessions,
 };
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use beep_proto::SessionId;
+use beep_proto::node::agent::{Entry, EntryKind};
 use beep_proto::watched;
 use std::sync::Arc;
 
@@ -166,6 +167,59 @@ impl Transcripts {
         self.listings
             .found_transcript(session, last, before, followed, false)
             .await
+    }
+
+    /// The visible conversation in chronological order for a different agent.
+    pub(super) async fn conversation(&self, source: &SessionId) -> Result<Vec<Entry>> {
+        let mut before = None;
+        let mut entries = Vec::new();
+        let mut bytes = 0usize;
+
+        loop {
+            let Some(page) = self.read_transcript(source, MAX_TRANSCRIPT, before).await? else {
+                ensure!(
+                    before.is_none(),
+                    "the earlier session disappeared during conversion"
+                );
+                break;
+            };
+            for mut entry in page.entries.into_iter().rev() {
+                match entry.kind {
+                    EntryKind::User => {
+                        // Only the user's own words can become a user message. Other
+                        // sessions and child agents also arrive in User entries.
+                        entry.text = crate::tags::own_words(&crate::tags::untagged(&entry.text))
+                            .lines()
+                            .filter(|line| !line.trim().starts_with("[image: image-"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                    }
+                    EntryKind::Agent => (),
+                    _ => continue,
+                }
+                if entry.text.trim().is_empty() {
+                    continue;
+                }
+                // Refuse an oversized import rather than silently dropping the oldest turns.
+                bytes = bytes.saturating_add(entry.text.len() + size_of::<Entry>());
+                ensure!(
+                    bytes <= 32 * 1024 * 1024,
+                    "the conversation is too large to convert"
+                );
+                entries.push(entry);
+            }
+            if page.at_start {
+                break;
+            }
+            ensure!(
+                page.earlier > 0 && before.is_none_or(|n| page.earlier < n),
+                "could not read the entire conversation"
+            );
+            before = Some(page.earlier);
+        }
+
+        entries.reverse();
+        Ok(entries)
     }
 
     /// The last `last` entries of a session before entry `before`, with how

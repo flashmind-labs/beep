@@ -196,6 +196,7 @@ pub(super) struct Opening {
     pub(super) cwd: PathBuf,
     /// The agent's id of an earlier session to resume.
     pub(super) resume: Option<beep_proto::SessionId>,
+    pub(super) import: Option<tempfile::TempPath>,
     /// The transcript the resumed session had before the node restarted,
     /// shown again when the agent resumes without replaying it.
     pub(super) earlier: Vec<Entry>,
@@ -1409,6 +1410,9 @@ impl Actor {
         offered: Offered,
         mut opening: Opening,
     ) -> Option<End> {
+        if let Some(mut file) = opening.import.take() {
+            file.disable_cleanup(true);
+        }
         let earlier = std::mem::take(&mut opening.earlier);
         self.live.send_modify(|live| {
             live.finish_replay();

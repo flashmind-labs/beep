@@ -77,10 +77,14 @@ pub(in crate::agents) enum Lined {
 #[derive(Default)]
 pub(crate) struct Begin {
     pub(crate) prompt: Option<String>,
+    /// Quoted history for agents without an import format.
+    pub(crate) context: Option<String>,
     /// Images that go with `prompt`.
     pub(crate) images: Vec<Upload>,
     pub(crate) resume: Option<SessionId>,
-    /// The resumed session's transcript from before the node restarted.
+    /// Remove a converted transcript if its agent fails to open it.
+    pub(crate) import: Option<tempfile::TempPath>,
+    /// Earlier messages from a restart or a continuation.
     pub(crate) earlier: Vec<agent::Entry>,
     pub(crate) timestamps: Option<(u64, u64)>,
     pub(crate) title: Option<String>,

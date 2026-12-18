@@ -1441,6 +1441,7 @@ done
             Begin {
                 prompt: Some("status".into()),
                 continues: Some(earlier.id.clone()),
+                earlier: agents.transcripts.conversation(&earlier.id).await.unwrap(),
                 ..Begin::default()
             },
         )
@@ -1462,6 +1463,14 @@ done
         Some("Continue work on direct S3 ingestion")
     );
     assert_eq!(continued.info().continues.as_ref(), Some(&earlier.id));
+    let messages = agents
+        .transcripts
+        .conversation(&continued.id)
+        .await
+        .unwrap();
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[1].text, "Not prime.");
+    assert_eq!(messages[2].text, "status");
     earlier.close().await;
     continued.close().await;
 }

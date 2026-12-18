@@ -445,6 +445,7 @@ impl Actor {
         Some(watched::read_sent(&self.live, |live| Opening {
             cwd: recovery.cwd.clone(),
             resume: None,
+            import: None,
             earlier: Vec::new(),
             model: live.info.model.clone(),
             effort: live.effort,
