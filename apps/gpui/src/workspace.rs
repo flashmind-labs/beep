@@ -4133,17 +4133,69 @@ impl BeepWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.shortcuts_sheet.read(cx).is_open() || self.palette_modal.read(cx).is_open() {
+        if self.shortcuts_sheet.read(cx).is_open() {
+            self.shortcuts_sheet
+                .update(cx, |sheet, cx| sheet.dismiss(cx));
             return;
         }
-        // `handle_root_key_capture` already owns `Esc` when the session composer is focused
-        // (preserving non-empty drafts and stepping back on empty drafts/sessions).
-        if self.screen == MainScreen::Session && self.composer.read(cx).is_input_focused(window, cx)
-        {
+        if self.palette_modal.read(cx).is_open() {
+            self.palette_modal
+                .update(cx, |palette, cx| palette.dismiss(cx));
             return;
         }
-        self.focus_handle.focus(window, cx);
-        cx.notify();
+        if !self.handle_escape_shortcut(window, cx) {
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn handle_escape_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.shortcuts_sheet.read(cx).is_open() {
+            self.shortcuts_sheet
+                .update(cx, |sheet, cx| sheet.dismiss(cx));
+            true
+        } else if self.palette_modal.read(cx).is_open() {
+            self.palette_modal
+                .update(cx, |palette, cx| palette.dismiss(cx));
+            true
+        } else if self.top_bar_popover.is_some() {
+            self.set_top_bar_popover(None, cx);
+            true
+        } else if self.worktree_menu_open {
+            self.worktree_menu_open = false;
+            cx.notify();
+            true
+        } else if self.composer.read(cx).open_menu().is_some() {
+            self.composer.update(cx, |composer, cx| {
+                composer.close_menu(cx);
+                composer.focus_input(window, cx);
+            });
+            true
+        } else if self.chat_find_open {
+            self.close_chat_find(window, cx);
+            true
+        } else if self.file_edit_active {
+            self.end_file_edit(cx);
+            if self.screen == MainScreen::Session {
+                self.focus_chat_composer(window, cx);
+            } else {
+                self.focus_handle.focus(window, cx);
+            }
+            true
+        } else if matches!(
+            self.controller.voice_state().status,
+            VoiceStatus::Listening | VoiceStatus::Transcribing
+        ) {
+            self.controller.toggle_dictation();
+            cx.notify();
+            true
+        } else if self.screen == MainScreen::Session && self.show_global_sidebar_in_session {
+            self.show_global_sidebar_in_session = false;
+            cx.notify();
+            true
+        } else {
+            self.handle_escape_navigation(window, cx)
+        }
     }
 
     fn handle_root_key_capture(
@@ -4645,60 +4697,7 @@ impl BeepWorkspace {
                     .update(cx, |ft, cx| ft.focus_filter(window, cx));
             }
             WorkspaceShortcut::Escape => {
-                if self.shortcuts_sheet.read(cx).is_open() {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    self.shortcuts_sheet
-                        .update(cx, |sheet, cx| sheet.dismiss(cx));
-                } else if self.palette_modal.read(cx).is_open() {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    self.palette_modal
-                        .update(cx, |palette, cx| palette.dismiss(cx));
-                } else if self.top_bar_popover.is_some() {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    self.set_top_bar_popover(None, cx);
-                } else if self.worktree_menu_open {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    self.worktree_menu_open = false;
-                    cx.notify();
-                } else if self.composer.read(cx).open_menu().is_some() {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    self.composer.update(cx, |composer, cx| {
-                        composer.close_menu(cx);
-                        composer.focus_input(window, cx);
-                    });
-                } else if self.chat_find_open {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    self.close_chat_find(window, cx);
-                } else if self.file_edit_active {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    self.end_file_edit(cx);
-                    if self.screen == MainScreen::Session {
-                        self.focus_chat_composer(window, cx);
-                    } else {
-                        self.focus_handle.focus(window, cx);
-                    }
-                } else if matches!(
-                    self.controller.voice_state().status,
-                    VoiceStatus::Listening | VoiceStatus::Transcribing
-                ) {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    self.controller.toggle_dictation();
-                    cx.notify();
-                } else if self.screen == MainScreen::Session && self.show_global_sidebar_in_session
-                {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    self.show_global_sidebar_in_session = false;
-                    cx.notify();
-                } else if self.handle_escape_navigation(window, cx) {
+                if self.handle_escape_shortcut(window, cx) {
                     window.prevent_default();
                     cx.stop_propagation();
                 }
