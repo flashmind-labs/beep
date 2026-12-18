@@ -102,8 +102,15 @@ impl Provision {
     fn bin_of(&self, tool: Tool) -> PathBuf {
         match tool {
             Tool::Flsh => self.flsh_bin(),
-            Tool::Gh | Tool::Teacli => self.bin(),
+            Tool::Teacli => self.local_teacli_bin().unwrap_or_else(|| self.bin()),
+            Tool::Gh => self.bin(),
         }
+    }
+
+    fn local_teacli_bin(&self) -> Option<PathBuf> {
+        let bin = self.flsh_bin();
+        which::which_in("teacli", Some(&bin), "/").ok()?;
+        Some(bin)
     }
 
     /// Removes the teacli config a node before this one left, then
@@ -302,7 +309,7 @@ impl Provision {
         let pinned = tools::PINNED.iter().map(|tool| async move {
             let _one = self.installing(tool.name).await;
 
-            if !missing(tool.name) {
+            if (tool.name == "teacli" && self.local_teacli_bin().is_some()) || !missing(tool.name) {
                 return false;
             }
 
@@ -436,11 +443,27 @@ impl Provision {
     /// config when there are none. The one place tokens reach disk: teacli
     /// reads them only from a config file.
     async fn configure_teacli(&self) {
+        let _installing = self.installing(Tool::Teacli).await;
         let _writing = self.teacli.lock().await;
         let logins = lock(&self.forgejo).clone();
         let dir = self.dir.clone();
-        let teacli = which::which_in("teacli", Some(self.tool_path()), "/").ok();
+        let local_bin = self.local_teacli_bin();
+        let search = local_bin
+            .as_ref()
+            .and_then(|bin| env::join_paths([bin]).ok())
+            .unwrap_or_else(|| self.tool_path());
+        let teacli = which::which_in("teacli", Some(search), "/").ok();
+        let managed_bin = self.bin();
+        let preferred_bin = local_bin.clone();
         let configured = spawn_blocking(move || {
+            if preferred_bin.is_some_and(|bin| bin != managed_bin) && teacli.is_some() {
+                let duplicate = managed_bin.join(format!("teacli{}", env::consts::EXE_SUFFIX));
+                match fs::remove_file(duplicate) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => log::warn!("could not remove the duplicate node teacli: {err}"),
+                }
+            }
             let user_ini = dirs::home_dir()
                 .map(|home| teacli::user_config(&home))
                 .and_then(|path| fs::read_to_string(path).ok());
@@ -459,6 +482,7 @@ impl Provision {
         if shim {
             path.push(teacli::shims_dir(&self.dir));
         }
+        path.extend(local_bin);
         path.extend(self.tool_dirs());
         spawn_env::set_path(path);
     }
