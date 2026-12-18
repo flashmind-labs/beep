@@ -369,7 +369,7 @@ pub fn render_usage_popover(
 ) -> AnyElement {
     let p = palette;
     let now_ms = now_epoch_ms();
-    let bounded_height = max_height.min(px(680.0)).max(px(140.0));
+    let bounded_height = max_height.max(px(140.0));
 
     let mut stack = div().w_full().flex().flex_col().p(px(10.0)).gap(px(8.0));
 
@@ -417,7 +417,7 @@ pub fn render_usage_popover(
     div()
         .id("usage-popover")
         .debug_selector(|| "usage-popover".into())
-        .w(px(420.0))
+        .w(px(460.0))
         .max_h(bounded_height)
         .rounded(px(10.0))
         .bg(if p.dark {
@@ -437,15 +437,12 @@ pub fn render_usage_popover(
         .text_size(px(12.5))
         .line_height(px(17.0))
         .child(
-            div().flex_1().min_h_0().overflow_hidden().child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    .overflow_y_scrollbar()
-                    .id("usage-popover-scroll")
-                    .child(stack),
-            ),
+            div()
+                .id("usage-popover-scroll")
+                .w_full()
+                .max_h(bounded_height)
+                .overflow_y_scrollbar()
+                .child(stack),
         )
         .into_any_element()
 }
@@ -455,9 +452,9 @@ fn usage_card(p: BeepPalette) -> Div {
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .gap(px(10.0))
-        .px(px(14.0))
-        .py(px(12.0))
+        .gap(px(4.0))
+        .px(px(12.0))
+        .py(px(10.0))
         .rounded(px(8.0))
         .border_1()
         .border_color(p.dark_tint(0.065, p.border))
@@ -2159,26 +2156,20 @@ pub fn render_notifications_popover(
                 render_notification_row(item, sessions, idx + 1 < len, now_ms, p, dispatch.clone())
             }));
 
+        let list_max_h = (bounded_height - px(46.0)).max(px(120.0));
         div()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    .overflow_y_scrollbar()
-                    .id("notifications-list")
-                    .child(rows),
-            )
+            .id("notifications-list")
+            .w_full()
+            .max_h(list_max_h)
+            .overflow_y_scrollbar()
+            .child(rows)
             .into_any_element()
     };
 
     div()
         .id("notifications-popover")
         .debug_selector(|| "notifications-popover".into())
-        .w(px(360.0))
+        .w(px(420.0))
         .max_h(bounded_height)
         .rounded(px(10.0))
         .bg(if p.dark {
