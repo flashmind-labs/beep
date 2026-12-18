@@ -7,6 +7,21 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.23] - 2026-12-18
+
+### Added
+
+- Desktop: Press `Shift+Cmd+E` (`Ctrl+Shift+E` on Windows) to hide or show the left panel completely on every screen, including sessions and project windows, with a header button in the top-left corner to show it back (#1522).
+
+### Changed
+
+- On desktop, Projects lists every open session under compact project names with counts. Each project folds on its own. Groups sit in two columns where there is room. Turn on Previews for activity snippets.
+- Desktop sessions use compact Working, Idle and Past groups. Files starts narrower, finished subagent replies fold away, and usage stays visible. Selecting a session keeps its title the same size and weight.
+
+### Performance
+
+- Desktop: Opening the folder picker palette shows the target folder right away while warming subfolder read-ahead in the background, skips system, media, and build directories during home-folder scans, and removes extra round trips when browsing folders on a machine (#1518).
+
 ## [0.11.22] - 2026-12-17
 
 ### Added
