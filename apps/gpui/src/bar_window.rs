@@ -22,7 +22,7 @@ use crate::palette_view::{
     clamp_selection_index, format_truncation_footer, score_text, step_selection_index,
 };
 use crate::status::render_status_indicator;
-use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed width of the floating Quick Bar window (`640px`).
 pub const QUICK_BAR_WIDTH_PX: f32 = 640.0;
@@ -36,8 +36,8 @@ pub const QUICK_BAR_MAX_RESULTS: usize = 24;
 /// Maximum number of result rows mounted and navigable in [`QuickBar`] (`30`).
 pub const QUICK_BAR_VISIBLE_CAP: usize = 30;
 
-/// Size of bare 2x HiDPI harness vector marks inside Quick Bar session rows (`15px`).
-const HARNESS_ROW_ICON_PX: f32 = 15.0;
+/// Size of bare 2x HiDPI harness vector marks inside Quick Bar session rows (`18px`, `.dchat .dcoderav`).
+const HARNESS_ROW_ICON_PX: f32 = 18.0;
 
 /// Events emitted by [`QuickBar`] to the window/workspace coordinator.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +129,7 @@ struct QuickBarRowMeta {
     title: SharedString,
     subtitle: Option<SharedString>,
     agent: SharedString,
+    doing: Option<SharedString>,
     updated_label: SharedString,
 }
 
@@ -142,6 +143,11 @@ fn build_row_meta(
         .filter(|a| !a.is_empty())
         .map(|a| SharedString::from(a.to_owned()))
         .unwrap_or_else(|| SharedString::from("claude"));
+    let doing = session
+        .and_then(|s| s.doing.as_deref())
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(|d| SharedString::from(d.to_owned()));
     let updated_label = session
         .map(|s| s.updated_label.trim())
         .filter(|u| !u.is_empty())
@@ -157,6 +163,7 @@ fn build_row_meta(
             .filter(|s| !s.is_empty())
             .map(|s| SharedString::from(s.to_owned())),
         agent,
+        doing,
         updated_label,
     }
 }
@@ -316,8 +323,8 @@ fn session_to_bar_entry(session: &SessionRow, score: i32) -> QuickBarEntry {
         RowStatus::NeedsYou => "Needs you",
         RowStatus::Failed => "Failed",
         RowStatus::Working => "Working",
-        RowStatus::Unread => "Unread",
-        RowStatus::Idle => "Session",
+        RowStatus::Unread => "Done",
+        RowStatus::Idle => "Idle",
     };
 
     QuickBarEntry {
@@ -343,15 +350,10 @@ fn format_session_context(session: &SessionRow) -> String {
     {
         parts.push(project.to_owned());
     }
-    parts.push(session.machine_name.clone());
-    if let Some(doing) = session
-        .doing
-        .as_deref()
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
-    {
-        parts.push(doing.to_owned());
-    } else if !session.updated_label.trim().is_empty() {
+    if !session.machine_name.trim().is_empty() {
+        parts.push(session.machine_name.clone());
+    }
+    if !session.updated_label.trim().is_empty() {
         parts.push(session.updated_label.clone());
     }
     parts.join(" · ")
@@ -360,9 +362,9 @@ fn format_session_context(session: &SessionRow) -> String {
 const fn status_priority_bonus(status: RowStatus) -> i32 {
     match status {
         RowStatus::NeedsYou => 45,
-        RowStatus::Failed => 34,
-        RowStatus::Working => 26,
-        RowStatus::Unread => 16,
+        RowStatus::Failed => 38,
+        RowStatus::Unread => 32,
+        RowStatus::Working => 24,
         RowStatus::Idle => 0,
     }
 }
@@ -404,12 +406,30 @@ fn find_session<'a>(
         .find(|s| s.id == session_id && s.machine_id == machine_id)
 }
 
-fn format_active_sessions_label(sessions: &[SessionRow]) -> SharedString {
-    let active_count = sessions
-        .iter()
-        .filter(|s| s.status != RowStatus::Idle)
-        .count();
-    SharedString::from(format!("{active_count} active"))
+fn format_waiting_summary(sessions: &[SessionRow]) -> (SharedString, bool) {
+    let mut asking_count = 0usize;
+    let mut waiting_count = 0usize;
+    for session in sessions {
+        match session.status {
+            RowStatus::NeedsYou | RowStatus::Failed => {
+                asking_count += 1;
+                waiting_count += 1;
+            }
+            RowStatus::Unread => {
+                waiting_count += 1;
+            }
+            RowStatus::Working | RowStatus::Idle => {}
+        }
+    }
+
+    if waiting_count > 0 {
+        (
+            SharedString::from(format!("{waiting_count} waiting for you")),
+            asking_count > 0,
+        )
+    } else {
+        (SharedString::from("Nothing waiting"), false)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -448,7 +468,8 @@ pub struct QuickBar {
     cached_row_meta: Vec<QuickBarRowMeta>,
     cached_total_matches: usize,
     cached_truncation_note: Option<SharedString>,
-    cached_active_label: SharedString,
+    cached_waiting_summary: SharedString,
+    cached_has_urgent_waiting: bool,
     selected_index: usize,
     _subscriptions: Vec<Subscription>,
 }
@@ -459,8 +480,7 @@ impl QuickBar {
     /// Creates a focused `QuickBar` initialized with `sessions`.
     pub fn new(sessions: Vec<SessionRow>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Search active sessions or type a prompt to start...")
+            InputState::new(window, cx).placeholder("Filter sessions or type a prompt to start...")
         });
         input.update(cx, |state, cx| state.focus(window, cx));
 
@@ -486,7 +506,7 @@ impl QuickBar {
         let visible_len = cached_results.len().min(QUICK_BAR_VISIBLE_CAP);
         let cached_truncation_note =
             format_truncation_footer(visible_len, cached_total_matches).map(SharedString::from);
-        let cached_active_label = format_active_sessions_label(&sessions);
+        let (cached_waiting_summary, cached_has_urgent_waiting) = format_waiting_summary(&sessions);
 
         Self {
             input,
@@ -498,7 +518,8 @@ impl QuickBar {
             cached_row_meta,
             cached_total_matches,
             cached_truncation_note,
-            cached_active_label,
+            cached_waiting_summary,
+            cached_has_urgent_waiting,
             selected_index: 0,
             _subscriptions: vec![sub],
         }
@@ -511,7 +532,9 @@ impl QuickBar {
 
     /// Replaces the session snapshot and recomputes ranked entries for the active query.
     pub fn set_sessions(&mut self, sessions: Vec<SessionRow>, cx: &mut Context<Self>) {
-        self.cached_active_label = format_active_sessions_label(&sessions);
+        let (summary, urgent) = format_waiting_summary(&sessions);
+        self.cached_waiting_summary = summary;
+        self.cached_has_urgent_waiting = urgent;
         self.sessions = sessions;
         self.catalog_rev = self.catalog_rev.wrapping_add(1);
         let query = self.input.read(cx).value().to_string();
@@ -531,7 +554,9 @@ impl QuickBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cached_active_label = format_active_sessions_label(&sessions);
+        let (summary, urgent) = format_waiting_summary(&sessions);
+        self.cached_waiting_summary = summary;
+        self.cached_has_urgent_waiting = urgent;
         self.sessions = sessions;
         self.catalog_rev = self.catalog_rev.wrapping_add(1);
         self.selected_index = 0;
@@ -691,6 +716,15 @@ impl QuickBar {
                     let _ = self.confirm(window, cx);
                 }
             }
+            "n" if (ks.modifiers.platform || ks.modifiers.control) && !ks.modifiers.shift => {
+                window.prevent_default();
+                cx.stop_propagation();
+                if !self.input.read(cx).value().trim().is_empty() {
+                    let _ = self.submit_prompt(window, cx);
+                } else {
+                    self.focus_input(window, cx);
+                }
+            }
             "o" if (ks.modifiers.platform || ks.modifiers.control) && !ks.modifiers.shift => {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -699,7 +733,16 @@ impl QuickBar {
             "escape" => {
                 window.prevent_default();
                 cx.stop_propagation();
-                self.dismiss(cx);
+                if !self.input.read(cx).value().is_empty() {
+                    self.input.update(cx, |state, cx| {
+                        state.clean(window, cx);
+                        state.focus(window, cx);
+                    });
+                    let _ = self.refresh_cache("", true);
+                    cx.notify();
+                } else {
+                    self.dismiss(cx);
+                }
             }
             _ => {}
         }
@@ -715,6 +758,8 @@ impl QuickBar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
+        let selected_bg = palette.fg.opacity(0.10);
+        let hover_bg = palette.fg.opacity(0.05);
         let row_id = meta
             .map(|m| m.row_id.clone())
             .unwrap_or_else(|| ElementId::Name(SharedString::from(format!("quick-bar-row-{idx}"))));
@@ -741,7 +786,7 @@ impl QuickBar {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icons::render_glyph(UiGlyph::Plus, 13.5, palette.accent))
+                .child(icons::render_glyph(UiGlyph::Plus, 14.0, palette.accent))
                 .into_any_element(),
             QuickBarAction::OpenMainWindow => div()
                 .w(px(HARNESS_ROW_ICON_PX))
@@ -752,10 +797,16 @@ impl QuickBar {
                 .justify_center()
                 .child(icons::render_glyph(
                     UiGlyph::ExternalLink,
-                    13.0,
+                    13.5,
                     palette.muted,
                 ))
                 .into_any_element(),
+        };
+
+        let title_color = if is_selected {
+            palette.fg
+        } else {
+            palette.fg.opacity(0.92)
         };
 
         let mut text_col = div()
@@ -763,15 +814,15 @@ impl QuickBar {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(1.0))
+            .gap(px(2.0))
             .child(
                 div()
                     .truncate()
                     .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(13.0))
-                    .line_height(px(18.0))
-                    .text_color(palette.fg)
+                    .text_size(px(14.0))
+                    .line_height(px(19.0))
+                    .text_color(title_color)
                     .child(title_text),
             );
 
@@ -779,31 +830,30 @@ impl QuickBar {
             text_col = text_col.child(
                 div()
                     .truncate()
-                    .font_family(sans_font())
+                    .font_family(mono_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(11.5))
-                    .line_height(px(16.0))
+                    .text_size(px(11.0))
+                    .line_height(px(15.0))
                     .text_color(palette.muted)
                     .child(sub),
             );
         }
 
+        let doing_label = meta.and_then(|m| m.doing.clone());
         let updated_label = meta
             .map(|m| m.updated_label.clone())
             .unwrap_or_else(|| SharedString::from(""));
-        let trailing = render_row_trailing(entry, updated_label, &palette);
+        let trailing = render_row_trailing(entry, doing_label, updated_label, &palette);
 
         let mut row = div()
             .id(row_id)
             .w_full()
-            .min_h(px(38.0))
-            .px(px(10.0))
-            .py(px(5.5))
+            .py(px(8.0))
             .rounded(px(RADIUS_SM))
             .cursor_pointer()
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.execute_index(idx, window, cx);
             }))
@@ -812,9 +862,14 @@ impl QuickBar {
             .child(trailing);
 
         if is_selected {
-            row = row.bg(palette.bg_selected);
+            row = row
+                .pl(px(8.0))
+                .pr(px(10.0))
+                .border_l_2()
+                .border_color(palette.accent)
+                .bg(selected_bg);
         } else {
-            row = row.hover(move |s| s.bg(palette.bg_hover));
+            row = row.px(px(10.0)).hover(move |s| s.bg(hover_bg));
         }
 
         row.into_any_element()
@@ -837,39 +892,85 @@ impl Render for QuickBar {
             non_empty
         };
         let (send_bg, send_hover_bg, send_fg) = send_control_colors(has_text, &palette);
+        let ctl_fill = palette.fg.opacity(0.07);
+        let ctl_fill_hi = palette.fg.opacity(0.13);
 
-        let mut send_btn = div()
-            .id("quick-bar-send")
-            .w(px(24.0))
-            .h(px(24.0))
-            .flex_shrink_0()
-            .rounded(px(RADIUS_XS))
-            .bg(send_bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icons::render_glyph(UiGlyph::Send, 13.5, send_fg));
-
-        if has_text {
-            send_btn = send_btn
+        let right_header_controls: AnyElement = if has_text {
+            div()
+                .id("quick-bar-send")
+                .w(px(26.0))
+                .h(px(26.0))
+                .flex_shrink_0()
+                .rounded(px(RADIUS_SM))
+                .bg(send_bg)
                 .cursor_pointer()
                 .hover(move |s| s.bg(send_hover_bg))
+                .flex()
+                .items_center()
+                .justify_center()
                 .on_click(cx.listener(|this, _, window, cx| {
                     let _ = this.submit_prompt(window, cx);
-                }));
-        }
+                }))
+                .child(icons::render_glyph(UiGlyph::Send, 13.5, send_fg))
+                .into_any_element()
+        } else {
+            let summary_color = if self.cached_has_urgent_waiting {
+                palette.hot
+            } else {
+                palette.muted
+            };
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .font_family(mono_font())
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(11.0))
+                        .text_color(summary_color)
+                        .child(self.cached_waiting_summary.clone()),
+                )
+                .child(
+                    div()
+                        .id("quick-bar-new-agent")
+                        .h(px(26.0))
+                        .px(px(8.0))
+                        .rounded(px(RADIUS_SM))
+                        .bg(ctl_fill)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(ctl_fill_hi))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus_input(window, cx);
+                        }))
+                        .child(
+                            div()
+                                .font_family(mono_font())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(11.5))
+                                .text_color(palette.fg)
+                                .child("New"),
+                        )
+                        .child(render_kbd_tile("⌘N", &palette)),
+                )
+                .into_any_element()
+        };
 
         let top_bar = div()
             .w_full()
-            .px(px(14.0))
-            .py(px(10.0))
+            .px(px(16.0))
+            .py(px(11.0))
             .bg(bar_bg)
             .border_b_1()
             .border_color(divider_border)
             .flex()
             .items_center()
-            .gap(px(9.0))
-            .child(icons::search(palette.dim))
+            .gap(px(10.0))
+            .child(icons::search(palette.muted))
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&self.input)
@@ -877,15 +978,44 @@ impl Render for QuickBar {
                         .xsmall()
                         .w_full()
                         .font_family(sans_font())
-                        .text_size(px(14.0))
+                        .text_size(px(15.0))
                         .text_color(palette.fg),
                 ),
             )
-            .child(send_btn);
+            .child(right_header_controls);
 
         let visible_len = self.visible_len();
         let selected_idx = clamp_selection_index(self.selected_index, visible_len);
-        let mut list = div().w_full().p(px(6.0)).flex().flex_col().gap(px(2.0));
+        let no_session_matches = has_text
+            && visible_len == 1
+            && matches!(
+                self.cached_results.first().map(|e| &e.action),
+                Some(QuickBarAction::StartPrompt(_))
+            );
+
+        let mut list = div()
+            .w_full()
+            .px(px(8.0))
+            .pt(px(8.0))
+            .pb(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0));
+
+        if no_session_matches {
+            list = list.child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(12.5))
+                    .text_color(palette.muted)
+                    .child("Nothing matches."),
+            );
+        }
+
         for idx in 0..visible_len {
             let entry = &self.cached_results[idx];
             let meta = self.cached_row_meta.get(idx);
@@ -899,9 +1029,9 @@ impl Render for QuickBar {
                     .w_full()
                     .px(px(10.0))
                     .py(px(6.0))
-                    .font_family(sans_font())
+                    .font_family(mono_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(11.5))
+                    .text_size(px(11.0))
                     .text_color(palette.dim)
                     .child(note.clone()),
             );
@@ -915,71 +1045,61 @@ impl Render for QuickBar {
             .overflow_y_scrollbar()
             .child(list);
 
-        let count_label = self.cached_active_label.clone();
-
         let open_window_link = div()
             .id("quick-bar-open-main")
             .cursor_pointer()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(6.0))
             .text_color(palette.muted)
             .hover(move |s| s.text_color(palette.fg))
             .on_click(cx.listener(|this, _, _, cx| this.open_main_window(cx)))
+            .child(render_kbd_tile("⌘O", &palette))
             .child(
                 div()
                     .font_family(mono_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(10.5))
-                    .child("⌘O"),
-            )
-            .child(
-                div()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
-                    .child("window"),
+                    .child("open in window"),
             );
 
+        let esc_label = if has_text { "clear" } else { "to hide" };
+        let hints_bg = if palette.dark {
+            Hsla::from(rgb(0x0F1011)).opacity(0.45)
+        } else {
+            bar_bg
+        };
+
         let footer = div()
-            .h(px(28.0))
             .flex_shrink_0()
             .w_full()
-            .px(px(14.0))
-            .bg(bar_bg)
+            .px(px(16.0))
+            .py(px(8.0))
+            .bg(hints_bg)
             .border_t_1()
             .border_color(divider_border)
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(px(12.0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
-                    .child(render_hint_pair("↑↓", "move", &palette))
+                    .gap(px(16.0))
                     .child(render_hint_pair("↵", "open", &palette))
-                    .child(render_hint_pair("⌘↵", "new session", &palette))
-                    .child(render_hint_pair("esc", "hide", &palette)),
+                    .child(render_hint_pair("↑↓", "move", &palette))
+                    .child(render_hint_pair("⌘↵", "new agent", &palette))
+                    .child(render_hint_pair("esc", esc_label, &palette)),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(open_window_link)
-                    .child(
-                        div()
-                            .font_family(mono_font())
-                            .font_weight(FontWeight::NORMAL)
-                            .text_size(px(10.5))
-                            .text_color(palette.dim)
-                            .child(count_label),
-                    ),
-            );
+            .child(open_window_link);
 
-        // Sleek 640x420 Linear-dark #131416 surface with #2d2f36 hairline border and zero entrance animation.
+        let top_lit_edge = div()
+            .w_full()
+            .h(px(1.0))
+            .flex_shrink_0()
+            .bg(palette.fg.opacity(if palette.dark { 0.08 } else { 0.04 }));
+
         div()
             .id("quick-bar-root")
             .size_full()
@@ -996,6 +1116,7 @@ impl Render for QuickBar {
                 cx.stop_propagation();
             })
             .capture_key_down(cx.listener(Self::handle_key_capture))
+            .child(top_lit_edge)
             .child(top_bar)
             .child(body)
             .child(footer)
@@ -1004,65 +1125,71 @@ impl Render for QuickBar {
 
 fn render_row_trailing(
     entry: &QuickBarEntry,
+    doing: Option<SharedString>,
     updated_label: SharedString,
     palette: &BeepPalette,
 ) -> AnyElement {
     match &entry.action {
         QuickBarAction::OpenSession { .. } => match entry.status {
-            RowStatus::NeedsYou => {
-                render_bare_status(RowStatus::NeedsYou, "needs you", palette.needs_you, palette)
-            }
-            RowStatus::Failed => {
-                render_bare_status(RowStatus::Failed, "failed", palette.err, palette)
-            }
+            RowStatus::NeedsYou => render_dstate_badge("NEEDS YOU", palette.hot),
+            RowStatus::Unread => render_dstate_badge("DONE", palette.accent),
+            RowStatus::Failed => render_dstate_badge("FAILED", palette.err),
             RowStatus::Working => {
-                render_bare_status(RowStatus::Working, "working", palette.ok, palette)
+                let run_text = doing.unwrap_or_else(|| SharedString::from("Working"));
+                div()
+                    .flex_shrink_0()
+                    .max_w(px(230.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(render_status_indicator(RowStatus::Working, palette))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono_font())
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(11.0))
+                            .text_color(palette.accent)
+                            .child(run_text),
+                    )
+                    .into_any_element()
             }
-            RowStatus::Unread => render_bare_status(RowStatus::Unread, "done", palette.ok, palette),
-            RowStatus::Idle => div()
-                .flex_shrink_0()
-                .font_family(mono_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.0))
-                .text_color(palette.dim)
-                .child(updated_label)
-                .into_any_element(),
+            RowStatus::Idle => {
+                let _ = updated_label;
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
+                    .child("Idle")
+                    .into_any_element()
+            }
         },
-        QuickBarAction::StartPrompt(_) => div()
-            .flex_shrink_0()
-            .font_family(mono_font())
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(11.0))
-            .text_color(palette.dim)
-            .child("↵")
-            .into_any_element(),
-        QuickBarAction::OpenMainWindow => div()
-            .flex_shrink_0()
-            .font_family(mono_font())
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(10.5))
-            .text_color(palette.dim)
-            .child("⌘O")
-            .into_any_element(),
+        QuickBarAction::StartPrompt(_) => render_kbd_tile("↵", palette),
+        QuickBarAction::OpenMainWindow => render_kbd_tile("⌘O", palette),
     }
 }
 
-fn render_bare_status(
-    status: RowStatus,
-    label: &'static str,
-    color: Hsla,
-    palette: &BeepPalette,
-) -> AnyElement {
+fn render_dstate_badge(label: &'static str, color: Hsla) -> AnyElement {
     div()
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(4.0))
-        .child(render_status_indicator(status, palette))
+        .gap(px(6.0))
+        .child(
+            div()
+                .w(px(6.0))
+                .h(px(6.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(color),
+        )
         .child(
             div()
                 .font_family(mono_font())
-                .font_weight(FontWeight::NORMAL)
+                .font_weight(FontWeight::MEDIUM)
                 .text_size(px(10.5))
                 .text_color(color)
                 .child(label),
@@ -1070,25 +1197,37 @@ fn render_bare_status(
         .into_any_element()
 }
 
+fn render_kbd_tile(keys: &'static str, palette: &BeepPalette) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .min_w(px(18.0))
+        .h(px(16.0))
+        .px(px(4.5))
+        .rounded(px(RADIUS_SM))
+        .bg(palette.fg.opacity(0.09))
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(mono_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(10.5))
+        .text_color(palette.muted)
+        .child(keys)
+        .into_any_element()
+}
+
 fn render_hint_pair(keys: &'static str, action: &'static str, palette: &BeepPalette) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap(px(4.5))
+        .gap(px(6.0))
+        .child(render_kbd_tile(keys, palette))
         .child(
             div()
                 .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(10.5))
-                .text_color(palette.muted)
-                .child(keys),
-        )
-        .child(
-            div()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
-                .text_color(palette.dim)
+                .text_color(palette.muted)
                 .child(action),
         )
         .into_any_element()
@@ -1102,8 +1241,8 @@ mod tests {
     use super::{
         QUICK_BAR_HEIGHT_PX, QUICK_BAR_VISIBLE_CAP, QUICK_BAR_WIDTH_PX, QuickBarAction,
         QuickBarEntry, QuickBarEvent, QuickBarRowMeta, bar_surface_colors, find_session,
-        rank_quick_bar_entries, resolve_quick_bar_enter, send_control_colors,
-        sync_quick_bar_results_cache,
+        format_session_context, format_waiting_summary, rank_quick_bar_entries,
+        resolve_quick_bar_enter, send_control_colors, sync_quick_bar_results_cache,
     };
     use crate::palette_view::format_truncation_footer;
     use crate::theme::BeepPalette;
@@ -1217,6 +1356,60 @@ mod tests {
                 machine_id: "m-2".into(),
                 session_id: "s-needs-you".into(),
             })
+        );
+
+        let mut with_done = sessions;
+        with_done.push(SessionRow {
+            id: "s-done".into(),
+            machine_id: "m-1".into(),
+            machine_name: "build-box".into(),
+            project_id: Some("p-1".into()),
+            project_name: Some("acme/core".into()),
+            parent_id: None,
+            title: "Finished UI audit".into(),
+            agent: "claude".into(),
+            model: None,
+            status: RowStatus::Unread,
+            doing: None,
+            updated_label: "2m".into(),
+            updated_ms: 100,
+            changed_files: 2,
+            cwd: None,
+            branch: None,
+            last_message_preview: None,
+            last_command: None,
+            is_running: false,
+        });
+        let (summary, urgent) = format_waiting_summary(&with_done);
+        assert_eq!(summary.as_ref(), "2 waiting for you");
+        assert!(urgent);
+        assert_eq!(format_waiting_summary(&[]).0.as_ref(), "Nothing waiting");
+
+        let ranked_done = rank_quick_bar_entries("", &with_done);
+        assert_eq!(
+            ranked_done[0].action,
+            QuickBarAction::OpenSession {
+                machine_id: "m-2".into(),
+                session_id: "s-needs-you".into(),
+            }
+        );
+        assert_eq!(
+            ranked_done[1].action,
+            QuickBarAction::OpenSession {
+                machine_id: "m-1".into(),
+                session_id: "s-done".into(),
+            }
+        );
+        assert_eq!(
+            ranked_done[2].action,
+            QuickBarAction::OpenSession {
+                machine_id: "m-1".into(),
+                session_id: "s-working".into(),
+            }
+        );
+        assert_eq!(
+            format_session_context(&with_done[2]),
+            "acme/core · build-box · now"
         );
     }
 

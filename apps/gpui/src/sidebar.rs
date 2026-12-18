@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use crate::icons;
 use crate::painted_art::{self, RailScene};
-use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
 
 /// Fixed width of the Beep left navigation sidebar.
 pub const SIDEBAR_WIDTH_PX: f32 = 246.0;
@@ -520,6 +520,7 @@ struct CachedSidebarGroup {
     key: String,
     key_with_slash: String,
     label: SharedString,
+    is_custom_group: bool,
     element_id: ElementId,
     items: Vec<CachedSidebarProject>,
     total_active_count: usize,
@@ -591,6 +592,10 @@ impl CachedSidebarModel {
                 continue;
             }
 
+            let has_explicit_group = project
+                .group
+                .as_deref()
+                .is_some_and(|g| !g.trim().trim_matches('/').is_empty());
             let (group_key, short_name) = project_group_key_and_repo(project);
             if let Some(key) = group_key {
                 let item = CachedSidebarProject {
@@ -607,6 +612,7 @@ impl CachedSidebarModel {
                 if let Some(&node_idx) = group_indices.get(&key) {
                     if let CachedProjectTreeNode::Group(ref mut group) = project_tree[node_idx] {
                         group.total_active_count += project.active_count;
+                        group.is_custom_group |= has_explicit_group;
                         group.items.push(item);
                     }
                 } else {
@@ -620,6 +626,7 @@ impl CachedSidebarModel {
                         key,
                         key_with_slash,
                         label,
+                        is_custom_group: has_explicit_group,
                         element_id,
                         items: vec![item],
                         total_active_count: project.active_count,
@@ -776,11 +783,11 @@ pub fn resolve_sidebar_rail_scene(
 pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
     let palette = *props.palette;
     let sidebar_width_px = props.width_px.unwrap_or(SIDEBAR_WIDTH_PX);
-    let _ = props.attention_count;
+    let attention_count = props.attention_count.unwrap_or(0);
 
     with_cached_sidebar_model(props.projects, props.sessions, props.machines, |model| {
-        let rail_scene = model.resolve_rail_scene(props.active_screen, props.selected_project);
-        let rail_backdrop = painted_art::render_rail_backdrop(rail_scene, palette.dark);
+        let _rail_scene = model.resolve_rail_scene(props.active_screen, props.selected_project);
+        let haze_backdrop = painted_art::render_haze_backdrop(palette.dark);
 
         let titlebar_spacer = div()
             .id("sidebar-macos-titlebar-spacer")
@@ -793,6 +800,7 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
 
         let primary_nav = render_primary_nav(
             props.active_screen,
+            attention_count,
             props.terminals_count,
             &palette,
             Rc::clone(&props.handlers.on_open_palette),
@@ -802,10 +810,10 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
         let mut scroll_content = div()
             .w_full()
             .px(px(8.0))
-            .pt(px(4.0))
-            .pb(px(12.0))
+            .pb(px(10.0))
             .flex()
             .flex_col()
+            .gap(px(12.0))
             .child(primary_nav);
 
         if !model.pinned.is_empty() {
@@ -854,7 +862,7 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
             model.machines.len(),
             model.online_machines_count,
             &palette,
-            Rc::clone(&props.handlers.on_new_session),
+            Rc::clone(&props.handlers.on_add_machine),
         );
 
         div()
@@ -864,12 +872,10 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
             .flex_shrink_0()
             .h_full()
             .bg(palette.bg_sidebar)
-            .border_r_1()
-            .border_color(palette.dark_tint(0.06, palette.border))
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(rail_backdrop)
+            .child(haze_backdrop)
             .child(titlebar_spacer)
             .child(brand_row)
             .child(scroll_area)
@@ -878,23 +884,50 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
     })
 }
 
+/// Resolves the green/muted connectivity dot color for a machine in the sidebar (`palette.ok` when
+/// online, `palette.dim` when offline).
+pub fn sidebar_machine_dot_color(online: bool, palette: &BeepPalette) -> Hsla {
+    if online { palette.ok } else { palette.dim }
+}
+
 fn sidebar_active_fill(palette: &BeepPalette) -> Hsla {
-    palette.dark_tint(0.075, palette.bg_selected)
+    palette.fg.opacity(0.10)
+}
+
+fn sidebar_hover_fill(palette: &BeepPalette) -> Hsla {
+    palette.fg.opacity(0.06)
+}
+
+fn sidebar_ctl_fill(palette: &BeepPalette) -> Hsla {
+    palette.fg.opacity(0.07)
+}
+
+fn sidebar_kbd_fill(palette: &BeepPalette) -> Hsla {
+    palette.fg.opacity(0.09)
 }
 
 fn sidebar_item_color(active: bool, palette: &BeepPalette) -> Hsla {
-    match (palette.dark, active) {
-        (true, true) => rgb(0xE8EAEE).into(),
-        (true, false) => rgb(0xCFD3DB).into(),
-        (false, true) => palette.fg,
-        (false, false) => palette.fg.opacity(0.86),
+    if active {
+        palette.fg
+    } else {
+        palette.fg.opacity(0.86)
     }
 }
 
-fn render_sidebar_dot(color: Hsla) -> AnyElement {
+fn render_project_dot(color: Hsla) -> AnyElement {
     div()
-        .w(px(6.0))
-        .h(px(6.0))
+        .w(px(8.0))
+        .h(px(8.0))
+        .flex_shrink_0()
+        .rounded(px(RADIUS_SM))
+        .bg(color)
+        .into_any_element()
+}
+
+fn render_status_dot(color: Hsla) -> AnyElement {
+    div()
+        .w(px(7.0))
+        .h(px(7.0))
         .flex_shrink_0()
         .rounded_full()
         .bg(color)
@@ -903,14 +936,14 @@ fn render_sidebar_dot(color: Hsla) -> AnyElement {
 
 fn render_brand_row(palette: &BeepPalette, on_toggle_sidebar: SidebarAction) -> AnyElement {
     let palette = *palette;
-    let hover_bg = palette.bg_hover;
+    let hover_bg = sidebar_ctl_fill(&palette);
 
     let collapse_btn = div()
         .id("sidebar-collapse-btn")
-        .w(px(24.0))
-        .h(px(24.0))
+        .w(px(32.0))
+        .h(px(32.0))
         .flex_shrink_0()
-        .rounded(px(RADIUS_XS))
+        .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .flex()
@@ -922,21 +955,20 @@ fn render_brand_row(palette: &BeepPalette, on_toggle_sidebar: SidebarAction) -> 
         })
         .child(icons::render_glyph(
             icons::UiGlyph::SidebarToggle,
-            14.0,
-            palette.muted.opacity(0.75),
+            16.0,
+            palette.muted,
         ));
 
     div()
         .w_full()
         .flex_shrink_0()
         .px(px(14.0))
-        .pt(px(2.0))
-        .pb(px(6.0))
+        .pb(px(10.0))
         .window_control_area(WindowControlArea::Drag)
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(
             div()
                 .font_family(mono_font())
@@ -951,13 +983,14 @@ fn render_brand_row(palette: &BeepPalette, on_toggle_sidebar: SidebarAction) -> 
 
 fn render_primary_nav(
     active_screen: MainScreen,
+    attention_count: usize,
     terminals_count: usize,
     palette: &BeepPalette,
     on_open_palette: SidebarAction,
     on_navigate: NavigateAction,
 ) -> AnyElement {
     let palette = *palette;
-    let hover_bg = palette.bg_hover;
+    let hover_bg = sidebar_hover_fill(&palette);
 
     let search_row = div()
         .id("sidebar-nav-search")
@@ -991,6 +1024,7 @@ fn render_primary_nav(
         )
         .child(render_shortcut_chip(SHORTCUT_SEARCH, &palette));
 
+    let home_trailing = (attention_count > 0).then(|| render_hot_count(attention_count, &palette));
     let terms_trailing =
         (terminals_count > 0).then(|| render_muted_count(terminals_count, &palette));
 
@@ -1005,7 +1039,7 @@ fn render_primary_nav(
             MainScreen::Home,
             active_screen == MainScreen::Home,
             icons::home(nav_icon_color(active_screen == MainScreen::Home, &palette)),
-            None,
+            home_trailing,
             &palette,
             Rc::clone(&on_navigate),
         ))
@@ -1047,14 +1081,13 @@ fn render_screen_nav_row(
 ) -> AnyElement {
     let palette = *palette;
     let active_bg = sidebar_active_fill(&palette);
-    let hover_bg = palette.bg_hover;
+    let hover_bg = sidebar_hover_fill(&palette);
     let text_color = sidebar_item_color(is_active, &palette);
 
     let mut row = div()
         .id(id)
         .w_full()
         .h(px(NAV_ROW_HEIGHT_PX))
-        .px(px(8.0))
         .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .flex()
@@ -1082,9 +1115,14 @@ fn render_screen_nav_row(
         );
 
     if is_active {
-        row = row.bg(active_bg);
+        row = row
+            .pl(px(6.0))
+            .pr(px(8.0))
+            .border_l_2()
+            .border_color(palette.accent)
+            .bg(active_bg);
     } else {
-        row = row.hover(move |s| s.bg(hover_bg));
+        row = row.px(px(8.0)).hover(move |s| s.bg(hover_bg));
     }
 
     if let Some(badge) = trailing {
@@ -1103,7 +1141,6 @@ fn render_pinned_section(
 ) -> AnyElement {
     let mut section = div()
         .w_full()
-        .mt(px(12.0))
         .flex()
         .flex_col()
         .gap(px(1.0))
@@ -1140,7 +1177,6 @@ fn render_projects_section(
 
     let mut section = div()
         .w_full()
-        .mt(px(12.0))
         .flex()
         .flex_col()
         .gap(px(1.0))
@@ -1221,43 +1257,56 @@ fn render_group_heading_row(
     };
 
     let active_bg = sidebar_active_fill(&palette);
-    let hover_bg = palette.bg_hover;
+
+    let mut left = div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(icons::chevron(!collapsed, palette.dim));
+
+    if group.is_custom_group {
+        left = left.child(icons::render_glyph(
+            icons::UiGlyph::Folder,
+            12.0,
+            palette.dim,
+        ));
+    }
+
+    left = left.child(
+        div()
+            .min_w_0()
+            .truncate()
+            .font_family(sans_font())
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(11.5))
+            .child(group.label.clone()),
+    );
 
     let mut row = div()
         .id(row_id)
         .w_full()
+        .mt(px(2.0))
         .h(px(GROUP_ROW_HEIGHT_PX))
-        .px(px(8.0))
         .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .flex()
         .items_center()
         .justify_between()
         .gap(px(6.0))
+        .text_color(label_color)
         .on_click(move |_, window, cx| on_toggle_group(group_key.clone(), window, cx))
-        .child(
-            div()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .child(icons::chevron(!collapsed, palette.dim))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(13.0))
-                        .text_color(label_color)
-                        .child(group.label.clone()),
-                ),
-        );
+        .child(left);
 
     if holds_selected {
-        row = row.bg(active_bg);
+        row = row
+            .pl(px(6.0))
+            .pr(px(8.0))
+            .border_l_2()
+            .border_color(palette.accent)
+            .bg(active_bg);
     } else {
-        row = row.hover(move |s| s.bg(hover_bg));
+        row = row.px(px(8.0)).hover(move |s| s.text_color(palette.fg));
     }
 
     if collapsed && let Some(ref count_label) = group.total_active_label {
@@ -1276,18 +1325,16 @@ fn render_project_row(
 ) -> AnyElement {
     let palette = *palette;
     let active_bg = sidebar_active_fill(&palette);
-    let hover_bg = palette.bg_hover;
+    let hover_bg = sidebar_hover_fill(&palette);
     let project_id = project.id.clone();
     let row_id = project.element_id.clone();
-    let left_pad = if indented { 20.0 } else { 8.0 };
+    let base_left_pad = if indented { 18.0 } else { 8.0 };
     let text_color = sidebar_item_color(is_selected, &palette);
 
     let mut row = div()
         .id(row_id)
         .w_full()
         .h(px(ITEM_ROW_HEIGHT_PX))
-        .pl(px(left_pad))
-        .pr(px(8.0))
         .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .flex()
@@ -1301,7 +1348,7 @@ fn render_project_row(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(render_sidebar_dot(BeepPalette::swatch(project.color_index)))
+                .child(render_project_dot(BeepPalette::swatch(project.color_index)))
                 .child(
                     div()
                         .min_w_0()
@@ -1315,9 +1362,17 @@ fn render_project_row(
         );
 
     if is_selected {
-        row = row.bg(active_bg);
+        row = row
+            .pl(px(base_left_pad - 2.0))
+            .pr(px(8.0))
+            .border_l_2()
+            .border_color(palette.accent)
+            .bg(active_bg);
     } else {
-        row = row.hover(move |s| s.bg(hover_bg));
+        row = row
+            .pl(px(base_left_pad))
+            .pr(px(8.0))
+            .hover(move |s| s.bg(hover_bg));
     }
 
     if let Some(ref count_label) = project.active_count_label {
@@ -1342,7 +1397,6 @@ fn render_machines_section(
 
     let mut section = div()
         .w_full()
-        .mt(px(12.0))
         .flex()
         .flex_col()
         .gap(px(1.0))
@@ -1380,16 +1434,16 @@ fn render_machine_row(
 ) -> AnyElement {
     let palette = *palette;
     let active_bg = sidebar_active_fill(&palette);
-    let hover_bg = palette.bg_hover;
+    let hover_bg = sidebar_hover_fill(&palette);
     let machine_id = machine.id.clone();
     let row_id = machine.element_id.clone();
     let text_color = sidebar_item_color(is_selected, &palette);
+    let _ = machine.color_index;
 
     let mut row = div()
         .id(row_id)
         .w_full()
         .h(px(ITEM_ROW_HEIGHT_PX))
-        .px(px(8.0))
         .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .flex()
@@ -1403,9 +1457,8 @@ fn render_machine_row(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(render_sidebar_dot(icons::machine_dot_color(
+                .child(render_status_dot(sidebar_machine_dot_color(
                     machine.online,
-                    machine.color_index,
                     &palette,
                 )))
                 .child(
@@ -1421,9 +1474,14 @@ fn render_machine_row(
         );
 
     if is_selected {
-        row = row.bg(active_bg);
+        row = row
+            .pl(px(6.0))
+            .pr(px(8.0))
+            .border_l_2()
+            .border_color(palette.accent)
+            .bg(active_bg);
     } else {
-        row = row.hover(move |s| s.bg(hover_bg));
+        row = row.px(px(8.0)).hover(move |s| s.bg(hover_bg));
     }
 
     if let Some(ref count_label) = machine.running_label {
@@ -1443,7 +1501,6 @@ fn render_beep_section(
 
     div()
         .w_full()
-        .mt(px(12.0))
         .flex()
         .flex_col()
         .gap(px(1.0))
@@ -1467,23 +1524,19 @@ fn render_section_header(
     palette: &BeepPalette,
 ) -> AnyElement {
     let palette = *palette;
-    let hover_bg = palette.bg_hover;
+    let hover_bg = sidebar_ctl_fill(&palette);
 
     let label = div()
         .font_family(mono_font())
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(10.0))
-        .text_color(if palette.dark {
-            rgb(0x5F646F).into()
-        } else {
-            palette.dim
-        })
+        .text_size(px(10.5))
+        .text_color(palette.fg)
         .child(title);
     let title_el = if let Some((id, action)) = on_title {
         label
             .id(id)
             .cursor_pointer()
-            .hover(move |s| s.text_color(palette.fg))
+            .hover(|s| s.opacity(0.8))
             .on_click(move |_, window, cx| action(window, cx))
             .into_any_element()
     } else {
@@ -1492,7 +1545,8 @@ fn render_section_header(
 
     let mut header = div()
         .w_full()
-        .h(px(20.0))
+        .min_h(px(18.0))
+        .mb(px(3.0))
         .px(px(8.0))
         .flex()
         .items_center()
@@ -1507,7 +1561,7 @@ fn render_section_header(
                 .w(px(18.0))
                 .h(px(18.0))
                 .flex_shrink_0()
-                .rounded(px(RADIUS_XS))
+                .rounded(px(RADIUS_SM))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .flex()
@@ -1533,12 +1587,13 @@ fn render_footer_bar(
     total_machines: usize,
     online_machines: usize,
     palette: &BeepPalette,
-    on_new_session: SidebarAction,
+    on_add_machine: SidebarAction,
 ) -> AnyElement {
     let palette = *palette;
-    let hover_bg = palette.bg_hover;
+    let hover_bg = sidebar_ctl_fill(&palette);
     let (status_label, dot_color) =
         mesh_status_summary_counts(banner, total_machines, online_machines, &palette);
+    let show_dot = status_label != "No machines linked";
 
     let add_btn = div()
         .id("sidebar-footer-add-btn")
@@ -1551,67 +1606,100 @@ fn render_footer_bar(
         .flex()
         .items_center()
         .justify_center()
-        .on_click(move |_, window, cx| on_new_session(window, cx))
+        .on_click(move |_, window, cx| on_add_machine(window, cx))
         .child(icons::render_glyph(
             icons::UiGlyph::Plus,
             12.0,
             palette.muted,
         ));
 
+    let status_text = if let Some((online_num, rest)) = status_label.split_once(" of ") {
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .font_family(mono_font())
+            .text_size(px(11.0))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.fg)
+                    .child(SharedString::from(online_num.to_owned())),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(palette.muted)
+                    .child(SharedString::from(format!(" of {rest}"))),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .min_w_0()
+            .truncate()
+            .font_family(mono_font())
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(11.0))
+            .text_color(palette.muted)
+            .child(SharedString::from(status_label))
+            .into_any_element()
+    };
+
+    let mut left = div().min_w_0().flex().items_center().gap(px(6.0));
+    if show_dot {
+        left = left.child(render_status_dot(dot_color));
+    }
+    left = left.child(status_text);
+
     div()
         .h(px(STATUS_BAR_HEIGHT_PX))
         .flex_shrink_0()
         .w_full()
-        .px(px(12.0))
-        .bg(palette.bg_sidebar)
-        .border_t_1()
-        .border_color(palette.dark_tint(0.06, palette.border))
+        .px(px(16.0))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
-        .child(
-            div()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(7.0))
-                .child(render_sidebar_dot(dot_color))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono_font())
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(11.5))
-                        .text_color(palette.muted)
-                        .child(SharedString::from(status_label)),
-                ),
-        )
+        .gap(px(6.0))
+        .child(left)
         .child(add_btn)
         .into_any_element()
 }
 
 fn render_shortcut_chip(label: &'static str, palette: &BeepPalette) -> AnyElement {
-    let chip_bg = if palette.dark {
-        Hsla::from(rgb(0x26282E))
-    } else {
-        palette.bg_elevated
-    };
-
     div()
         .flex_shrink_0()
+        .h(px(16.0))
         .px(px(4.5))
-        .py(px(0.5))
-        .rounded(px(3.5))
-        .bg(chip_bg)
-        .border_1()
-        .border_color(palette.dark_tint(0.06, palette.border))
+        .rounded(px(RADIUS_SM))
+        .bg(sidebar_kbd_fill(palette))
+        .flex()
+        .items_center()
         .font_family(mono_font())
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(10.0))
-        .text_color(palette.muted.opacity(0.85))
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(10.5))
+        .text_color(palette.muted)
         .child(label)
+        .into_any_element()
+}
+
+fn render_hot_count(count: usize, palette: &BeepPalette) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .h(px(17.0))
+        .px(px(6.0))
+        .rounded_full()
+        .bg(palette.hot)
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(mono_font())
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(11.0))
+        .text_color(Hsla::from(rgb(0xFFFFFF)))
+        .child(SharedString::from(count.to_string()))
         .into_any_element()
 }
 
@@ -1625,11 +1713,7 @@ fn render_muted_count_label(label: SharedString, palette: &BeepPalette) -> AnyEl
         .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
-        .text_color(if palette.dark {
-            rgb(0x757A85).into()
-        } else {
-            palette.muted
-        })
+        .text_color(palette.dim)
         .child(label)
         .into_any_element()
 }
@@ -1796,8 +1880,8 @@ mod tests {
         NAV_ROW_HEIGHT_PX, ProjectTreeNode, SIDEBAR_WIDTH_PX, STATUS_BAR_HEIGHT_PX,
         TOP_HAZE_HEIGHT_PX, build_sidebar_groups, group_project_refs_tree, is_group_collapsed,
         mesh_status_summary, project_group_key_and_repo, project_short_repo_name,
-        resolve_sidebar_rail_scene, session_row_trailing_timestamp, split_pinned_projects,
-        with_cached_sidebar_model,
+        resolve_sidebar_rail_scene, session_row_trailing_timestamp, sidebar_machine_dot_color,
+        split_pinned_projects, with_cached_sidebar_model,
     };
     use crate::painted_art::RailScene;
     use crate::theme::BeepPalette;
@@ -1970,6 +2054,8 @@ mod tests {
         );
         assert_eq!(ready_label, "2 of 3 machines online");
         assert_eq!(ready_color, palette.ok);
+        assert_eq!(sidebar_machine_dot_color(true, &palette), palette.ok);
+        assert_eq!(sidebar_machine_dot_color(false, &palette), palette.dim);
 
         let (opening_label, opening_color) =
             mesh_status_summary(&MeshBanner::Opening, &machines, &palette);

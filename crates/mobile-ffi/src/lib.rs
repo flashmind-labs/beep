@@ -190,6 +190,7 @@ impl BeepMobileCore {
             machine_id,
             session_id,
             text,
+            images: Vec::new(),
         });
     }
 
@@ -219,6 +220,7 @@ impl BeepMobileCore {
             agent,
             model,
             prompt,
+            images: Vec::new(),
         });
     }
 

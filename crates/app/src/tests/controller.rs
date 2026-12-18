@@ -82,15 +82,33 @@ async fn offline_preview_seeds_snapshot_and_delivers_sink_events() {
         [
             ("plan:claude", "Claude", "47%"),
             ("plan:claude:scope:fable", "Fable", "2%"),
-            ("plan:codex", "Codex", "78%"),
-            ("plan:agy", "Antigravity", "81%"),
+            ("plan:codex", "Codex", "78% 5h 4%"),
+            ("plan:agy", "Antigravity", "83% 5h 1%"),
             ("credit:openrouter", "OpenRouter", "$1256 left"),
             ("credit:elevenlabs", "ElevenLabs", "33.8K left"),
         ]
     );
+    assert_eq!(usage.pills[0].five_hour_pct, None);
+    assert_eq!(usage.pills[2].five_hour_pct, Some(4));
+    assert_eq!(usage.pills[3].five_hour_pct, Some(1));
     assert_eq!(usage.today_cost_usd, Some(0.0));
     assert_eq!(usage.credits.len(), 2);
+    assert_eq!(usage.plans[0].agent_label, "Claude Code");
+    assert_eq!(usage.plans[0].plan_display.as_deref(), Some("Max plan"));
     assert_eq!(usage.plans[0].windows[2].scope.as_deref(), Some("Fable"));
+    assert_eq!(usage.plans[0].windows[2].label, "This week, Fable");
+    assert_eq!(usage.plans[1].agent_label, "Codex");
+    assert_eq!(usage.plans[1].plan_display.as_deref(), Some("ChatGPT Pro"));
+    assert_eq!(usage.plans[3].agent_label, "flsh");
+    assert_eq!(usage.plans[3].as_of_label, "as of 4 h ago");
+    assert_eq!(usage.plans[3].credits.len(), 1);
+    let voice = usage.voice.as_ref().expect("preview voice detail");
+    assert_eq!(voice.provider, "elevenlabs");
+    assert_eq!(voice.provider_label, "ElevenLabs");
+    assert_eq!(voice.tier_label.as_deref(), Some("Payg"));
+    assert_eq!(voice.used_percent, Some(66));
+    assert_eq!(voice.dictated_today_ms, 185_000);
+    assert_eq!(voice.dictated_month_ms, 2_640_000);
     assert!(
         usage.plans[0].windows[2]
             .resets_at
@@ -98,6 +116,9 @@ async fn offline_preview_seeds_snapshot_and_delivers_sink_events() {
     );
     for period in [&usage.today, &usage.week, &usage.month] {
         assert!(!period.harnesses.is_empty());
+        assert!(!period.cells.is_empty());
+        assert!(!period.daily.is_empty());
+        assert!(!period.models.is_empty());
         assert_eq!(
             period.tokens,
             period.harnesses.iter().map(|bill| bill.tokens).sum::<u64>()
@@ -167,6 +188,7 @@ async fn offline_select_send_and_start_update_snapshot_and_emit_events() {
         machine_id: target.machine_id.clone(),
         session_id: target.id.clone(),
         text: "Run clippy and report warnings.".to_owned(),
+        images: Vec::new(),
     });
     let updated = ctrl.open_session().expect("session still open");
     assert_eq!(updated.entries.len(), before_len + 1);
@@ -181,6 +203,7 @@ async fn offline_select_send_and_start_update_snapshot_and_emit_events() {
         machine_id: target.machine_id.clone(),
         session_id: target.id.clone(),
         text: "   ".to_owned(),
+        images: Vec::new(),
     });
     assert!(
         sink.snapshot()
@@ -197,6 +220,7 @@ async fn offline_select_send_and_start_update_snapshot_and_emit_events() {
         agent: "claude".to_owned(),
         model: Some("claude-sonnet-4-6".to_owned()),
         prompt: "Refactor sidebar list state".to_owned(),
+        images: Vec::new(),
     });
     assert_eq!(ctrl.sessions().len(), before_count + 1);
     let started = ctrl.open_session().expect("started session is open");
@@ -1125,6 +1149,7 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
             worktrees: Vec::new(),
             active_worktree: Some(repo.clone()),
             manual_worktree: false,
+            queued_messages: Vec::new(),
         }));
         snap.set_open_diff(None);
     }
@@ -1200,6 +1225,7 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
             worktrees: Vec::new(),
             active_worktree: Some(repo.clone()),
             manual_worktree: false,
+            queued_messages: Vec::new(),
         }));
         snap.set_open_diff(None);
         snap.clear_open_files();
@@ -1392,6 +1418,7 @@ async fn arc_getters_share_identity_and_revisions_bump_with_diff_loading_transit
         machine_id: second.machine_id.clone(),
         session_id: second.id.clone(),
         text: "Verify zero-clone getters.".to_owned(),
+        images: Vec::new(),
     });
     let sess_rev_2 = ctrl.session_revision();
     let snap_rev_1 = ctrl.snapshot_revision();
@@ -1784,6 +1811,7 @@ async fn repeated_refresh_with_active_worktree_cwd_stays_stable_and_load_diff_fi
             worktrees: Vec::new(),
             active_worktree: Some(repo.clone()),
             manual_worktree: false,
+            queued_messages: Vec::new(),
         }));
         snap.set_open_diff(None);
     }
@@ -1928,4 +1956,184 @@ async fn repeated_refresh_with_active_worktree_cwd_stays_stable_and_load_diff_fi
         .expect("extra.rs present");
     assert_eq!(extra_file.left_out_reason, None);
     assert_eq!(extra_file.lines.len(), 4);
+}
+
+#[tokio::test]
+async fn running_session_send_prompt_queues_steers_and_supports_remove_and_drop() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview starts");
+
+    let running = ctrl
+        .sessions()
+        .into_iter()
+        .find(|s| s.is_running)
+        .expect("preview includes a running session");
+    let other = ctrl
+        .sessions()
+        .into_iter()
+        .find(|s| s.id != running.id)
+        .expect("preview includes a second session");
+
+    ctrl.select_session(running.machine_id.clone(), running.id.clone());
+    let before = ctrl.open_session().expect("running session opened");
+    let before_entries_len = before.entries.len();
+    assert!(before.queued_messages.is_empty());
+
+    ctrl.send_prompt(SendPromptRequest {
+        machine_id: running.machine_id.clone(),
+        session_id: running.id.clone(),
+        text: "First steer".to_owned(),
+        images: Vec::new(),
+    });
+    ctrl.send_prompt(SendPromptRequest {
+        machine_id: running.machine_id.clone(),
+        session_id: running.id.clone(),
+        text: "Second steer".to_owned(),
+        images: Vec::new(),
+    });
+    ctrl.send_prompt(SendPromptRequest {
+        machine_id: running.machine_id.clone(),
+        session_id: running.id.clone(),
+        text: "   ".to_owned(),
+        images: vec![ImageAttachment {
+            name: "mock.png".to_owned(),
+            mime: "image/png".to_owned(),
+            data: b"\x89PNG\r\n\x1a\nstub".to_vec(),
+        }],
+    });
+
+    let after_queue = ctrl.open_session().expect("running session still open");
+    assert_eq!(
+        after_queue.entries.len(),
+        before_entries_len,
+        "queuing steers while running must not append fake transcript turns"
+    );
+    assert_eq!(
+        after_queue.queued_messages,
+        vec![
+            "First steer".to_owned(),
+            "Second steer".to_owned(),
+            "[Image: mock.png]".to_owned(),
+        ]
+    );
+
+    // Switching away and back preserves the session's queued steers.
+    ctrl.select_session(other.machine_id, other.id);
+    ctrl.select_session(running.machine_id.clone(), running.id.clone());
+    assert_eq!(
+        ctrl.open_session()
+            .expect("reselected")
+            .queued_messages
+            .len(),
+        3
+    );
+
+    // Removing a single queued steer returns its text and preserves remaining order.
+    let removed = ctrl.remove_queued_steer(running.machine_id.clone(), running.id.clone(), 1);
+    assert_eq!(removed.as_deref(), Some("Second steer"));
+    assert_eq!(
+        ctrl.open_session().expect("after remove").queued_messages,
+        vec!["First steer".to_owned(), "[Image: mock.png]".to_owned()]
+    );
+    assert_eq!(
+        ctrl.remove_queued_steer(running.machine_id.clone(), running.id.clone(), 99),
+        None
+    );
+
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    ctrl.drop_steers(running.machine_id.clone(), running.id.clone());
+    assert!(
+        ctrl.open_session()
+            .expect("after drop")
+            .queued_messages
+            .is_empty()
+    );
+    let events = sink.snapshot();
+    assert!(events.contains(&AppEvent::SessionsChanged));
+    assert!(events.contains(&AppEvent::TranscriptUpdated {
+        machine_id: running.machine_id,
+        session_id: running.id,
+    }));
+}
+
+#[tokio::test]
+async fn image_attachments_convert_to_uploads_and_support_image_only_start_and_steer_fallback() {
+    let attachment = ImageAttachment {
+        name: "wireframe.png".to_owned(),
+        mime: "image/png".to_owned(),
+        data: b"\x89PNG\r\n\x1a\npayload".to_vec(),
+    };
+    let upload: Upload = attachment.clone().into();
+    assert_eq!(upload.name, "wireframe.png");
+    assert_eq!(upload.mime, "image/png");
+    assert_eq!(ImageAttachment::from(upload.clone()), attachment);
+
+    // Verify `queued_instead` maps Steer -> Prompt or PromptImages for legacy node fallback.
+    assert_eq!(
+        queued_instead(&Request::Steer {
+            text: "check tests".to_owned(),
+            images: Vec::new(),
+        }),
+        Some(Request::Prompt {
+            text: "check tests".to_owned(),
+        })
+    );
+    assert_eq!(
+        queued_instead(&Request::Steer {
+            text: "inspect screenshot".to_owned(),
+            images: vec![upload],
+        }),
+        Some(Request::PromptImages {
+            text: "inspect screenshot".to_owned(),
+            images: vec![attachment.clone().into()],
+        })
+    );
+
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let sink = RecordingSink::new();
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        sink.clone(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("offline preview starts");
+
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+
+    let machine_id = ctrl.machines()[0].id.clone();
+    ctrl.start_session(StartSessionRequest {
+        machine_id,
+        project_id: ctrl.projects().first().map(|p| p.id.clone()),
+        cwd: None,
+        agent: "claude".to_owned(),
+        model: None,
+        prompt: "   ".to_owned(),
+        images: vec![attachment],
+    });
+
+    assert!(
+        !sink
+            .snapshot()
+            .iter()
+            .any(|e| matches!(e, AppEvent::Error(_))),
+        "image-only start_session must succeed without emitting an empty-prompt error"
+    );
+    let started = ctrl.open_session().expect("image-only session opened");
+    assert_eq!(started.row.title, "[Image: wireframe.png]");
+    assert_eq!(started.entries.len(), 1);
+    assert_eq!(started.entries[0].markdown, "[Image: wireframe.png]");
 }

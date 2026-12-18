@@ -16,47 +16,48 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, point, px, rgb, size,
 };
 
+use crate::chat_pane::render_dot_matrix_5x5;
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, mono_font, sans_font};
 
-/// Height of the top Changes summary strip (`32px`).
-const SUMMARY_HEADER_HEIGHT_PX: f32 = 32.0;
+/// Height of the top Changes toolbar strip (`36px`, `.dv-head`).
+const SUMMARY_HEADER_HEIGHT_PX: f32 = 36.0;
 
-/// Height of the scope control and Refresh button.
-const TOOLBAR_CONTROL_HEIGHT_PX: f32 = 26.0;
+/// Height of the segmented scope control and Refresh icon button (`24px`).
+const TOOLBAR_CONTROL_HEIGHT_PX: f32 = 24.0;
 
-/// Height of each per-file header strip (`32px`).
-const FILE_HEADER_HEIGHT_PX: f32 = 32.0;
+/// Height of each per-file header strip (`30px`, `.dv-fh`).
+const FILE_HEADER_HEIGHT_PX: f32 = 30.0;
 
-/// Height of each `@@ ... @@` hunk separator strip (`24px`).
-const HUNK_ROW_HEIGHT_PX: f32 = 24.0;
+/// Height of each `@@ ... @@` hunk separator strip (`23px`, `.dv-l.hunk`).
+const HUNK_ROW_HEIGHT_PX: f32 = 23.0;
 
-/// Crisp single-line height for unified diff code rows (`20px`).
+/// Crisp single-line height for unified diff code rows (`20px`, `.dv-l`).
 const DIFF_ROW_HEIGHT_PX: f32 = 20.0;
 
-/// Height of a folded-file or empty-file notice row (`24px`).
-const FOLDED_NOTICE_HEIGHT_PX: f32 = 24.0;
+/// Height of a folded-file or omitted-file `Load diff` notice row (`28px`, `.dv-note`).
+const FOLDED_NOTICE_HEIGHT_PX: f32 = 28.0;
 
-/// Vertical gap row inserted between consecutive files in the virtualized diff list (`10px`).
-const FILE_SPACER_HEIGHT_PX: f32 = 10.0;
+/// Vertical separator row inserted between consecutive files in the virtualized diff list (`6px`).
+const FILE_SPACER_HEIGHT_PX: f32 = 6.0;
 
-/// Base width of each (`old` and `new`) line-number gutter column (`38px`).
-const BASE_GUTTER_CELL_WIDTH_PX: f32 = 38.0;
+/// Base width of each (`old` and `new`) line-number gutter column (`34px`).
+const BASE_GUTTER_CELL_WIDTH_PX: f32 = 34.0;
 
 /// Extra width added per digit beyond 4 digits so 10,000+ line files never clip.
 const EXTRA_DIGIT_WIDTH_PX: f32 = 7.5;
 
-/// Width of the `+` / `-` / ` ` diff sign column (`18px`).
-const SIGN_COLUMN_WIDTH_PX: f32 = 18.0;
+/// Width of the `+` / `-` / ` ` diff sign column (`16px`).
+const SIGN_COLUMN_WIDTH_PX: f32 = 16.0;
 
 /// Width of the subtle left accent indicator on a keyboard-focused file header (`2px`).
 const FOCUSED_FILE_BORDER_WIDTH_PX: f32 = 2.0;
 
+/// Height of the `.dv-keys` keyboard review hint bar at the bottom of the Changes pane (`24px`).
+const KEYS_FOOTER_HEIGHT_PX: f32 = 24.0;
+
 /// Tab stop width matching `diff.css` (`tab-size: 4`).
 const TAB_STOP_SPACES: usize = 4;
-
-/// Number of proportional blocks in each file header's mini diffstat bar.
-const DIFFSTAT_BLOCK_COUNT: usize = 5;
 
 /// Single-letter git status badge inferred for a [`DiffFile`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,12 +134,12 @@ impl FileChangeStatus {
     }
 }
 
-/// One cell in a file header's 5-block proportional diffstat bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DiffStatBlock {
-    Added,
-    Removed,
-    Neutral,
+/// Precomputed vertical pixel span `[header_top_y, file_bottom_y)` for sticky header lookup.
+#[derive(Debug, Clone, Copy)]
+struct FileVerticalSpan {
+    file_idx: usize,
+    header_top_y: f32,
+    file_bottom_y: f32,
 }
 
 /// Events emitted by [`DiffPane`] when the user changes scope, clicks Refresh, or loads an omitted file.
@@ -300,6 +301,7 @@ pub struct DiffPane {
     focused_file_idx: Option<usize>,
     rows: Vec<DiffRow>,
     item_sizes: Rc<Vec<Size<Pixels>>>,
+    file_spans: Vec<FileVerticalSpan>,
     scroll_handle: VirtualListScrollHandle,
 }
 
@@ -332,6 +334,7 @@ impl DiffPane {
             focused_file_idx: None,
             rows: Vec::new(),
             item_sizes: Rc::new(Vec::new()),
+            file_spans: Vec::new(),
             scroll_handle: VirtualListScrollHandle::new(),
         }
     }
@@ -488,6 +491,7 @@ impl DiffPane {
                     .map(CachedFileMeta::for_file)
                     .collect();
                 let (rows, sizes) = flatten_diff_rows(worktree, &self.folded_files);
+                self.file_spans = compute_file_vertical_spans(&rows);
                 self.rows = rows;
                 self.item_sizes = sizes;
             } else {
@@ -495,6 +499,7 @@ impl DiffPane {
                 self.file_metas.clear();
                 self.rows.clear();
                 self.item_sizes = Rc::new(Vec::new());
+                self.file_spans.clear();
             }
         }
 
@@ -616,11 +621,31 @@ impl DiffPane {
     fn rebuild_rows(&mut self) {
         if let Some(worktree) = self.diff.as_deref() {
             let (rows, sizes) = flatten_diff_rows(worktree, &self.folded_files);
+            self.file_spans = compute_file_vertical_spans(&rows);
             self.rows = rows;
             self.item_sizes = sizes;
         } else {
             self.rows.clear();
             self.item_sizes = Rc::new(Vec::new());
+            self.file_spans.clear();
+        }
+    }
+
+    fn active_sticky_file_index(&self) -> Option<usize> {
+        let scroll_top = (-f32::from(self.scroll_handle.base_handle().offset().y)).max(0.0);
+        if scroll_top <= 0.5 || self.file_spans.is_empty() {
+            return None;
+        }
+        let pos = self
+            .file_spans
+            .partition_point(|span| span.file_bottom_y <= scroll_top);
+        let span = self.file_spans.get(pos)?;
+        if scroll_top > span.header_top_y + 1.0
+            && scroll_top + FILE_HEADER_HEIGHT_PX <= span.file_bottom_y
+        {
+            Some(span.file_idx)
+        } else {
+            None
         }
     }
 
@@ -711,6 +736,8 @@ impl DiffPane {
                     .w_full()
                     .h(px(FILE_SPACER_HEIGHT_PX))
                     .bg(palette.bg_base)
+                    .border_t_1()
+                    .border_color(diff_border(palette))
                     .into_any_element(),
             };
             elements.push(element);
@@ -728,15 +755,59 @@ impl DiffPane {
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.render_interactive_file_header(file, file_idx, status, is_folded, false, palette, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_interactive_file_header(
+        &self,
+        file: &DiffFile,
+        file_idx: usize,
+        status: FileChangeStatus,
+        is_folded: bool,
+        sticky_overlay: bool,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette_copy = *palette;
         let loadable_left_out = is_loadable_left_out(file);
         let binary_left_out = is_binary_left_out(file);
         let expanded = !(is_folded || loadable_left_out);
-        let mut header = file_header(file, status, Some(expanded), palette).id(ElementId::Name(
-            SharedString::from(format!("diff-file-header-{file_idx}")),
-        ));
+        let is_focused = self.focused_file_idx == Some(file_idx);
 
-        if self.focused_file_idx == Some(file_idx) {
+        let load_btn = loadable_left_out.then(|| {
+            let btn_id = ElementId::Name(SharedString::from(format!(
+                "diff-header-load-btn-{}{file_idx}",
+                if sticky_overlay { "sticky-" } else { "" }
+            )));
+            render_compact_diff_button(
+                btn_id,
+                "Load diff",
+                &palette_copy,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.request_load_file_by_index(file_idx, cx);
+                }),
+            )
+        });
+
+        let id_str = if sticky_overlay {
+            format!("diff-sticky-file-header-{file_idx}")
+        } else {
+            format!("diff-file-header-{file_idx}")
+        };
+        let mut header = file_header(
+            file,
+            status,
+            (!binary_left_out).then_some(expanded),
+            is_focused,
+            sticky_overlay,
+            load_btn,
+            palette,
+        )
+        .id(ElementId::Name(SharedString::from(id_str)));
+
+        if is_focused {
             header = header.child(
                 div()
                     .absolute()
@@ -749,9 +820,14 @@ impl DiffPane {
         }
 
         if !binary_left_out {
+            let hover_bg = if palette_copy.dark {
+                Hsla::from(rgb(0x212328))
+            } else {
+                palette_copy.bg_hover
+            };
             header = header
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette_copy.dark_tint(0.06, palette_copy.bg_hover)))
+                .hover(move |s| s.bg(hover_bg))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.on_file_header_click(file_idx, cx);
                 }));
@@ -778,22 +854,13 @@ impl DiffPane {
 
         let note = if is_folded && line_count > 0 {
             let noun = if line_count == 1 { "line" } else { "lines" };
-            format!(
-                "{} diff {noun} collapsed, click to expand",
-                format_grouped_usize(line_count)
-            )
+            format!("{} diff {noun} folded", format_grouped_usize(line_count))
         } else if let Some(reason) = left_out_reason {
-            reason.to_owned()
+            clean_omitted_reason(reason).to_owned()
         } else if status == FileChangeStatus::Renamed {
-            "Renamed without line changes.".to_owned()
+            "Renamed without line changes".to_owned()
         } else {
-            "No line changes shown.".to_owned()
-        };
-
-        let text_color = if loadable_left_out {
-            palette.link
-        } else {
-            palette.muted
+            "No line changes shown".to_owned()
         };
 
         let mut row = div()
@@ -807,25 +874,50 @@ impl DiffPane {
             .overflow_hidden()
             .flex()
             .items_center()
+            .gap(px(8.0))
             .font_family(sans_font())
-            .text_size(px(11.5))
-            .text_color(text_color)
-            .child(SharedString::from(note));
+            .text_size(px(12.0))
+            .text_color(palette.muted)
+            .child(div().min_w_0().truncate().child(SharedString::from(note)));
 
         if loadable_left_out {
+            let btn_id = ElementId::Name(SharedString::from(format!(
+                "diff-notice-load-btn-{file_idx}"
+            )));
             row = row
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette_copy.bg_hover).text_color(palette_copy.fg))
+                .hover(move |s| s.bg(palette_copy.bg_hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.request_load_file_by_index(file_idx, cx);
-                }));
-        } else if is_folded {
+                }))
+                .child(render_compact_diff_button(
+                    btn_id,
+                    "Load diff",
+                    &palette_copy,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.request_load_file_by_index(file_idx, cx);
+                    }),
+                ));
+        } else if is_folded && line_count > 0 {
+            let btn_id = ElementId::Name(SharedString::from(format!(
+                "diff-notice-expand-btn-{file_idx}"
+            )));
             row = row
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette_copy.bg_hover).text_color(palette_copy.fg))
+                .hover(move |s| s.bg(palette_copy.bg_hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_fold_by_index(file_idx, cx);
-                }));
+                }))
+                .child(render_compact_diff_button(
+                    btn_id,
+                    "Show diff",
+                    &palette_copy,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_fold_by_index(file_idx, cx);
+                    }),
+                ));
         }
 
         row.into_any_element()
@@ -880,6 +972,30 @@ impl Render for DiffPane {
         );
 
         let has_files = worktree.is_some_and(|d| !d.files.is_empty());
+        let sticky_overlay = if has_files {
+            self.active_sticky_file_index().and_then(|sticky_idx| {
+                let wt = worktree?;
+                let file = wt.files.get(sticky_idx)?;
+                let meta = self
+                    .file_metas
+                    .get(sticky_idx)
+                    .copied()
+                    .unwrap_or_else(|| CachedFileMeta::for_file(file));
+                let is_folded = self.folded_files.contains(&file.path);
+                Some(self.render_interactive_file_header(
+                    file,
+                    sticky_idx,
+                    meta.status,
+                    is_folded,
+                    true,
+                    &palette,
+                    cx,
+                ))
+            })
+        } else {
+            None
+        };
+
         let body = if has_files && !self.rows.is_empty() {
             let list = v_virtual_list(
                 cx.entity(),
@@ -889,7 +1005,7 @@ impl Render for DiffPane {
             )
             .track_scroll(&self.scroll_handle);
 
-            div()
+            let mut viewport = div()
                 .relative()
                 .flex()
                 .flex_col()
@@ -897,9 +1013,14 @@ impl Render for DiffPane {
                 .min_h_0()
                 .w_full()
                 .overflow_hidden()
-                .px(px(10.0))
-                .pt(px(10.0))
-                .child(list)
+                .child(list);
+
+            if let Some(sticky) = sticky_overlay {
+                viewport =
+                    viewport.child(div().absolute().top_0().left_0().right_0().child(sticky));
+            }
+
+            viewport
                 .vertical_scrollbar(&self.scroll_handle)
                 .into_any_element()
         } else if self.loading {
@@ -908,14 +1029,20 @@ impl Render for DiffPane {
             render_empty_state(self.scope, base, &on_refresh, &palette)
         };
 
-        div()
+        let mut root = div()
             .flex()
             .flex_col()
             .size_full()
             .min_w_0()
             .bg(palette.bg_base)
             .child(header)
-            .child(body)
+            .child(body);
+
+        if has_files {
+            root = root.child(render_keys_footer(&palette));
+        }
+
+        root
     }
 }
 
@@ -979,7 +1106,7 @@ pub fn render_diff_pane(props: DiffPaneProps<'_>) -> AnyElement {
         ));
 
     if let Some(worktree) = diff.filter(|d| !d.files.is_empty()) {
-        let mut list = div().flex().flex_col().w_full().p(px(10.0));
+        let mut list = div().flex().flex_col().w_full();
 
         for (index, file) in worktree.files.iter().enumerate() {
             list = list.child(render_file_section(file, index, palette));
@@ -993,7 +1120,7 @@ pub fn render_diff_pane(props: DiffPaneProps<'_>) -> AnyElement {
             .id("diff-pane-scroll")
             .child(list);
 
-        root = root.child(scroll_area);
+        root = root.child(scroll_area).child(render_keys_footer(palette));
     } else {
         root = root.child(render_empty_state(scope, base, &on_refresh, palette));
     }
@@ -1038,88 +1165,59 @@ fn render_summary_header_with_loading(
     palette: &BeepPalette,
 ) -> AnyElement {
     let has_files = file_count > 0;
-    let icon_color = if has_files {
-        palette.muted
-    } else {
-        palette.dim
-    };
 
     let summary_text = if !has_files && loading {
-        "Loading...".to_owned()
+        "Changes".to_owned()
     } else {
         format_changed_files_label(file_count)
     };
     let summary_color = if has_files { palette.fg } else { palette.muted };
-    let summary_weight = if has_files {
-        FontWeight::MEDIUM
-    } else {
-        FontWeight::NORMAL
-    };
 
     let mut left = div()
         .flex()
         .items_center()
-        .gap(px(5.5))
+        .gap(px(7.0))
         .flex_1()
         .min_w_0()
         .overflow_hidden()
-        .child(icons::render_glyph(UiGlyph::Changes, 12.0, icon_color))
         .child(
             div()
                 .flex_shrink_0()
                 .font_family(sans_font())
-                .text_size(px(12.0))
-                .font_weight(summary_weight)
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(summary_color)
                 .child(SharedString::from(summary_text)),
         );
 
     if has_files {
-        left = left
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .font_family(sans_font())
-                    .text_size(px(12.0))
-                    .text_color(palette.dim)
-                    .child("·"),
-            )
-            .child(render_stat_counts(additions, deletions, true, palette));
+        left = left.child(render_stat_counts(additions, deletions, false, palette));
     }
 
     if let Some(label) = comparison_label {
-        left = left
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .font_family(sans_font())
-                    .text_size(px(12.0))
-                    .text_color(palette.dim)
-                    .child("·"),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(palette.muted)
-                    .child(SharedString::from(label.to_owned())),
-            );
+        left = left.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_family(mono_font())
+                .text_size(px(11.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(palette.muted)
+                .child(SharedString::from(label.to_owned())),
+        );
     }
 
     let right = div()
         .flex()
         .items_center()
-        .gap(px(4.0))
+        .gap(px(5.0))
         .flex_shrink_0()
         .child(render_scope_segmented_toggle(
             scope,
             on_select_scope,
             palette,
         ))
-        .child(render_refresh_icon_button(on_refresh, palette));
+        .child(render_refresh_icon_button(loading, on_refresh, palette));
 
     div()
         .h(px(SUMMARY_HEADER_HEIGHT_PX))
@@ -1143,18 +1241,22 @@ fn render_scope_segmented_toggle(
     on_select_scope: &SelectDiffScopeHandler,
     palette: &BeepPalette,
 ) -> AnyElement {
-    div()
+    let mut track = div()
         .id("diff-scope-toggle")
         .h(px(TOOLBAR_CONTROL_HEIGHT_PX))
         .p(px(2.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(diff_border(palette))
-        .bg(palette.dark_tint(0.025, palette.bg_surface))
+        .rounded(px(3.5))
+        .bg(palette.dark_tint(0.06, palette.bg_elevated))
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(2.0))
+        .gap(px(2.0));
+
+    if !palette.dark {
+        track = track.border_1().border_color(palette.border);
+    }
+
+    track
         .child(render_scope_segment(
             "diff-scope-branch",
             "Branch",
@@ -1185,58 +1287,86 @@ fn render_scope_segment(
     let palette_copy = *palette;
     let callback = Rc::clone(on_select_scope);
 
-    let active_bg = palette.dark_tint(0.085, palette.bg_selected);
+    let active_bg = palette.dark_tint(0.13, palette.bg_surface);
+    let active_border = palette.dark_tint(0.18, palette.border_strong);
 
     let mut seg = div()
         .id(id)
         .h_full()
-        .px(px(6.0))
-        .rounded(px(5.0))
+        .px(px(7.0))
+        .rounded(px(2.5))
         .flex()
         .items_center()
         .justify_center()
         .font_family(mono_font())
         .text_size(px(11.0))
-        .font_weight(FontWeight::NORMAL)
         .cursor_pointer()
         .on_click(move |_, window, cx| {
             callback(target_scope, window, cx);
         });
 
     if selected {
-        seg = seg.bg(active_bg).text_color(palette.fg);
+        seg = seg
+            .bg(active_bg)
+            .border_1()
+            .border_color(active_border)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.fg);
     } else {
         seg = seg
+            .font_weight(FontWeight::NORMAL)
             .text_color(palette.muted)
-            .hover(move |s| s.bg(palette_copy.bg_hover).text_color(palette_copy.fg));
+            .hover(move |s| s.text_color(palette_copy.fg));
     }
 
     seg.child(label).into_any_element()
 }
 
 fn render_refresh_icon_button(
+    loading: bool,
     on_refresh: &RefreshDiffHandler,
     palette: &BeepPalette,
 ) -> AnyElement {
     let palette_copy = *palette;
     let callback = Rc::clone(on_refresh);
+    let icon_color = if loading {
+        palette.dim.opacity(0.6)
+    } else {
+        palette.muted
+    };
 
     div()
         .id("diff-toolbar-refresh")
         .w(px(TOOLBAR_CONTROL_HEIGHT_PX))
         .h(px(TOOLBAR_CONTROL_HEIGHT_PX))
-        .rounded(px(5.0))
+        .rounded(px(3.5))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |s| s.bg(palette_copy.bg_hover))
+        .hover(move |s| s.bg(palette_copy.dark_tint(0.07, palette_copy.bg_hover)))
         .on_click(move |_, window, cx| {
             callback(window, cx);
         })
-        .child(icons::render_glyph(UiGlyph::Refresh, 13.0, palette.muted))
+        .child(icons::render_glyph(UiGlyph::Refresh, 12.5, icon_color))
         .into_any_element()
+}
+
+fn diff_add_fg(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        palette.ok
+    } else {
+        Hsla::from(rgb(0x1E7A55))
+    }
+}
+
+fn diff_del_fg(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        palette.err
+    } else {
+        Hsla::from(rgb(0xB23A2B))
+    }
 }
 
 fn render_stat_counts(
@@ -1248,20 +1378,19 @@ fn render_stat_counts(
     let mut row = div()
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(5.0))
         .flex_shrink_0()
         .font_family(mono_font())
         .text_size(px(11.5))
         .font_weight(FontWeight::NORMAL);
 
     if additions == 0 && deletions == 0 && !always_show_both {
-        row = row.child(div().text_color(palette.dim).child("0"));
         return row.into_any_element();
     }
 
     if always_show_both || additions > 0 {
         let add_color = if additions > 0 {
-            palette.ok
+            diff_add_fg(palette)
         } else {
             palette.dim
         };
@@ -1277,7 +1406,7 @@ fn render_stat_counts(
 
     if always_show_both || deletions > 0 {
         let del_color = if deletions > 0 {
-            palette.err
+            diff_del_fg(palette)
         } else {
             palette.dim
         };
@@ -1294,22 +1423,38 @@ fn render_stat_counts(
     row.into_any_element()
 }
 
-fn render_diffstat_bar(additions: usize, deletions: usize, palette: &BeepPalette) -> AnyElement {
-    let neutral_bg = palette.dark_tint(0.10, palette.border);
+fn render_compact_diff_button(
+    id: ElementId,
+    label: &'static str,
+    palette: &BeepPalette,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let bg = palette.dark_tint(0.08, palette.bg_elevated);
+    let hover_bg = palette.dark_tint(0.15, palette.bg_hover);
+    let mut btn = div()
+        .id(id)
+        .h(px(20.0))
+        .px(px(7.0))
+        .rounded(px(3.0))
+        .bg(bg)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .font_family(mono_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(11.0))
+        .text_color(palette.fg)
+        .on_click(on_click)
+        .child(label);
 
-    let blocks = compute_diffstat_blocks(additions, deletions);
-    let mut bar = div().flex().items_center().gap(px(1.5)).flex_shrink_0();
-
-    for block in blocks {
-        let color = match block {
-            DiffStatBlock::Added => palette.ok,
-            DiffStatBlock::Removed => palette.err,
-            DiffStatBlock::Neutral => neutral_bg,
-        };
-        bar = bar.child(div().w(px(6.0)).h(px(6.0)).rounded(px(1.0)).bg(color));
+    if !palette.dark {
+        btn = btn.border_1().border_color(palette.border);
     }
 
-    bar.into_any_element()
+    btn.into_any_element()
 }
 
 fn render_loading_state(palette: &BeepPalette) -> AnyElement {
@@ -1324,17 +1469,16 @@ fn render_loading_state(palette: &BeepPalette) -> AnyElement {
         .child(
             div()
                 .flex()
-                .flex_col()
                 .items_center()
-                .gap(px(6.0))
-                .child(icons::changes(palette.dim))
+                .gap(px(8.0))
+                .child(render_dot_matrix_5x5(palette.accent, 0))
                 .child(
                     div()
                         .font_family(sans_font())
                         .text_size(px(12.5))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(palette.muted)
-                        .child("Loading changes..."),
+                        .child("Reading the changes..."),
                 ),
         )
         .into_any_element()
@@ -1352,25 +1496,26 @@ fn render_empty_state(
 
     let refresh_link = div()
         .id("diff-empty-refresh")
-        .mt(px(2.0))
-        .px(px(6.0))
-        .py(px(2.0))
-        .rounded(px(5.0))
+        .mt(px(4.0))
+        .h(px(24.0))
+        .px(px(9.0))
+        .rounded(px(3.5))
+        .bg(palette.dark_tint(0.07, palette.bg_elevated))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(4.0))
+        .gap(px(5.0))
         .cursor_pointer()
-        .font_family(sans_font())
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(11.5))
-        .text_color(palette.muted)
-        .hover(move |s| s.text_color(palette_copy.fg))
+        .font_family(mono_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(11.0))
+        .text_color(palette.fg)
+        .hover(move |s| s.bg(palette_copy.dark_tint(0.13, palette_copy.bg_hover)))
         .on_click(move |_, window, cx| {
             callback(window, cx);
         })
-        .child(icons::render_glyph(UiGlyph::Refresh, 12.0, palette.dim))
+        .child(icons::render_glyph(UiGlyph::Refresh, 11.5, palette.muted))
         .child("Refresh");
 
     div()
@@ -1386,15 +1531,14 @@ fn render_empty_state(
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(5.0))
+                .gap(px(4.0))
                 .max_w(px(280.0))
-                .child(icons::changes(palette.dim))
                 .child(
                     div()
                         .font_family(sans_font())
                         .text_size(px(13.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.fg.opacity(0.92))
+                        .text_color(palette.fg)
                         .child("Nothing changed"),
                 )
                 .child(
@@ -1411,6 +1555,57 @@ fn render_empty_state(
         .into_any_element()
 }
 
+fn render_keys_footer(palette: &BeepPalette) -> AnyElement {
+    let render_kbd = |key: &'static str| {
+        div()
+            .px(px(4.0))
+            .h(px(15.0))
+            .rounded(px(2.5))
+            .bg(palette.dark_tint(0.08, palette.bg_elevated))
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(mono_font())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(10.0))
+            .text_color(palette.muted)
+            .child(key)
+    };
+
+    div()
+        .w_full()
+        .h(px(KEYS_FOOTER_HEIGHT_PX))
+        .flex_shrink_0()
+        .px(px(10.0))
+        .bg(palette.bg_base)
+        .border_t_1()
+        .border_color(diff_border(palette))
+        .flex()
+        .items_center()
+        .gap(px(14.0))
+        .font_family(sans_font())
+        .text_size(px(11.0))
+        .text_color(palette.dim)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(3.5))
+                .child(render_kbd("j"))
+                .child(render_kbd("k"))
+                .child(div().ml(px(2.0)).child("next, previous file")),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.5))
+                .child(render_kbd("x"))
+                .child("fold file"),
+        )
+        .into_any_element()
+}
+
 fn diff_border(palette: &BeepPalette) -> Hsla {
     palette.dark_tint(0.06, palette.border)
 }
@@ -1419,28 +1614,43 @@ fn file_header(
     file: &DiffFile,
     status: FileChangeStatus,
     expanded: Option<bool>,
+    is_focused: bool,
+    sticky_overlay: bool,
+    trailing_action: Option<AnyElement>,
     palette: &BeepPalette,
 ) -> gpui_kit::Div {
-    let (dir, basename) = split_file_path(&file.path);
     let status_color = status.color(palette);
+    let base_bg = if palette.dark {
+        if is_focused {
+            Hsla::from(rgb(0x1E2028))
+        } else {
+            palette.bg_elevated
+        }
+    } else if is_focused {
+        Hsla::from(rgb(0xECEFFA))
+    } else {
+        Hsla::from(rgb(0xF4F6F8))
+    };
+
+    let border_col = if sticky_overlay {
+        palette.border_strong
+    } else {
+        diff_border(palette)
+    };
+
     let mut header = div()
         .relative()
         .h(px(FILE_HEADER_HEIGHT_PX))
         .flex_shrink_0()
         .w_full()
         .px(px(10.0))
-        .rounded_t(px(RADIUS_SM))
-        .bg(if palette.dark {
-            Hsla::from(rgb(0x141519))
-        } else {
-            Hsla::from(rgb(0xF4F5F8))
-        })
-        .border_1()
-        .border_color(diff_border(palette))
+        .bg(base_bg)
+        .border_b_1()
+        .border_color(border_col)
         .overflow_hidden()
         .flex()
         .items_center()
-        .gap(px(8.0));
+        .gap(px(7.0));
 
     if let Some(open) = expanded {
         header = header.child(
@@ -1453,50 +1663,25 @@ fn file_header(
                 .justify_center()
                 .child(icons::chevron(open, palette.muted)),
         );
+    } else {
+        header = header.child(div().w(px(12.0)).h(px(12.0)).flex_shrink_0());
     }
 
-    let mut path = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .overflow_hidden()
-        .font_family(mono_font())
-        .text_size(px(12.0))
-        .whitespace_nowrap();
-    if !dir.is_empty() {
-        path = path.child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(palette.muted)
-                .child(SharedString::from(dir.to_owned())),
-        );
-    }
-    path = path.child(
-        div()
-            .max_w_full()
-            .flex_shrink_0()
-            .truncate()
-            .text_color(palette.fg)
-            .child(SharedString::from(basename.to_owned())),
-    );
+    let path = render_file_header_path(&file.path, palette);
 
-    header
+    header = header
         .child(
             div()
-                .w(px(18.0))
-                .h(px(18.0))
+                .px(px(5.0))
+                .h(px(16.0))
                 .flex_shrink_0()
-                .rounded(px(4.0))
-                .bg(status_color.opacity(0.08))
-                .border_1()
-                .border_color(status_color.opacity(0.24))
+                .rounded(px(3.0))
+                .bg(status_color.opacity(0.14))
                 .flex()
                 .items_center()
                 .justify_center()
                 .font_family(mono_font())
-                .text_size(px(10.5))
+                .text_size(px(10.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(status_color)
                 .child(status.letter()),
@@ -1507,28 +1692,87 @@ fn file_header(
             file.deletions,
             false,
             palette,
-        ))
-        .child(render_diffstat_bar(file.additions, file.deletions, palette))
+        ));
+
+    if let Some(action_el) = trailing_action {
+        header = header.child(action_el);
+    }
+
+    header
+}
+
+fn render_file_header_path(raw_path: &str, palette: &BeepPalette) -> gpui_kit::Div {
+    let mut path = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .font_family(mono_font())
+        .text_size(px(12.0))
+        .whitespace_nowrap();
+
+    if let Some((old_disp, new_disp)) = parse_rename_display(raw_path) {
+        return path
+            .gap(px(5.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(palette.muted)
+                    .child(SharedString::from(old_disp)),
+            )
+            .child(div().flex_shrink_0().text_color(palette.dim).child("->"))
+            .child(
+                div()
+                    .max_w_full()
+                    .flex_shrink_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.fg)
+                    .child(SharedString::from(new_disp)),
+            );
+    }
+
+    let (dir, basename) = split_file_path(raw_path);
+    if !dir.is_empty() {
+        path = path.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(palette.muted)
+                .child(SharedString::from(dir.to_owned())),
+        );
+    }
+    path.child(
+        div()
+            .max_w_full()
+            .flex_shrink_0()
+            .truncate()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.fg)
+            .child(SharedString::from(basename.to_owned())),
+    )
 }
 
 fn render_file_section(file: &DiffFile, index: usize, palette: &BeepPalette) -> AnyElement {
     let status = FileChangeStatus::for_file(file);
-    let header = file_header(file, status, None, palette);
+    let header = file_header(file, status, None, false, false, None, palette);
     let cell_width_px = gutter_cell_width_px(file);
     let mut body = div().flex().flex_col().w_full();
 
     if file.lines.is_empty() {
         let note = if let Some(reason) = file.left_out_reason.as_deref() {
-            reason
+            clean_omitted_reason(reason)
         } else {
             match status {
-                FileChangeStatus::Renamed => "Renamed without line changes.",
-                _ => "No line changes shown.",
+                FileChangeStatus::Renamed => "Renamed without line changes",
+                _ => "No line changes shown",
             }
         };
         body = body.child(
             div()
-                .h(px(28.0))
+                .h(px(FOLDED_NOTICE_HEIGHT_PX))
                 .w_full()
                 .px(px(12.0))
                 .flex()
@@ -1547,6 +1791,8 @@ fn render_file_section(file: &DiffFile, index: usize, palette: &BeepPalette) -> 
     let mut section = div()
         .w_full()
         .bg(palette.bg_base)
+        .border_b_1()
+        .border_color(diff_border(palette))
         .flex()
         .flex_col()
         .child(header)
@@ -1559,80 +1805,135 @@ fn render_file_section(file: &DiffFile, index: usize, palette: &BeepPalette) -> 
     section.into_any_element()
 }
 
+struct DiffLinePaint {
+    edge_bar: Option<Hsla>,
+    row_bg: Option<Hsla>,
+    gutter_bg: Hsla,
+    gutter_fg: Hsla,
+    sign: &'static str,
+    sign_color: Hsla,
+    code_color: Hsla,
+}
+
+fn diff_line_paint(kind: DiffLineKind, palette: &BeepPalette) -> DiffLinePaint {
+    match (palette.dark, kind) {
+        (true, DiffLineKind::Added) => DiffLinePaint {
+            edge_bar: Some(palette.ok),
+            row_bg: Some(palette.ok.opacity(0.075)),
+            gutter_bg: Hsla::from(rgb(0x141D18)),
+            gutter_fg: palette.ok.opacity(0.82),
+            sign: "+",
+            sign_color: palette.ok.opacity(0.90),
+            code_color: palette.fg,
+        },
+        (true, DiffLineKind::Removed) => DiffLinePaint {
+            edge_bar: Some(palette.err),
+            row_bg: Some(palette.err.opacity(0.075)),
+            gutter_bg: Hsla::from(rgb(0x1E1516)),
+            gutter_fg: palette.err.opacity(0.82),
+            sign: "-",
+            sign_color: palette.err.opacity(0.90),
+            code_color: palette.fg,
+        },
+        (true, DiffLineKind::Context) => DiffLinePaint {
+            edge_bar: None,
+            row_bg: None,
+            gutter_bg: palette.bg_surface,
+            gutter_fg: palette.dim,
+            sign: " ",
+            sign_color: palette.dim,
+            code_color: palette.fg.opacity(0.88),
+        },
+        (false, DiffLineKind::Added) => {
+            let fg = Hsla::from(rgb(0x1E7A55));
+            DiffLinePaint {
+                edge_bar: Some(fg),
+                row_bg: Some(Hsla::from(rgb(0xEAF6EF))),
+                gutter_bg: Hsla::from(rgb(0xD8EFE2)),
+                gutter_fg: fg,
+                sign: "+",
+                sign_color: fg,
+                code_color: palette.fg,
+            }
+        }
+        (false, DiffLineKind::Removed) => {
+            let fg = Hsla::from(rgb(0xB23A2B));
+            DiffLinePaint {
+                edge_bar: Some(fg),
+                row_bg: Some(Hsla::from(rgb(0xFCEEEB))),
+                gutter_bg: Hsla::from(rgb(0xF7DCD7)),
+                gutter_fg: fg,
+                sign: "-",
+                sign_color: fg,
+                code_color: palette.fg,
+            }
+        }
+        (false, DiffLineKind::Context) => DiffLinePaint {
+            edge_bar: None,
+            row_bg: None,
+            gutter_bg: Hsla::from(rgb(0xF7F8FA)),
+            gutter_fg: palette.dim,
+            sign: " ",
+            sign_color: palette.dim,
+            code_color: palette.fg.opacity(0.90),
+        },
+        (_, DiffLineKind::HunkHeader) => unreachable!(),
+    }
+}
+
 fn render_diff_line(line: &DiffLine, gutter_cell_px: f32, palette: &BeepPalette) -> AnyElement {
     if line.kind == DiffLineKind::HunkHeader {
         return render_hunk_header_row(&line.text, gutter_cell_px, palette);
     }
 
-    let (row_bg, gutter_bg, gutter_fg, sign, sign_color, code_color) = match line.kind {
-        DiffLineKind::Added => (
-            Some(if palette.dark {
-                palette.ok.opacity(0.11)
-            } else {
-                palette.diff_add_bg
-            }),
-            palette.ok.opacity(if palette.dark { 0.10 } else { 0.18 }),
-            palette.ok.opacity(if palette.dark { 0.85 } else { 0.9 }),
-            "+",
-            palette.ok,
-            palette.fg,
-        ),
-        DiffLineKind::Removed => (
-            Some(if palette.dark {
-                palette.err.opacity(0.11)
-            } else {
-                palette.diff_del_bg
-            }),
-            palette.err.opacity(if palette.dark { 0.10 } else { 0.17 }),
-            palette.err.opacity(if palette.dark { 0.85 } else { 0.9 }),
-            "-",
-            palette.err,
-            palette.fg,
-        ),
-        DiffLineKind::Context => (
-            None,
-            palette.dark_tint(0.02, palette.bg_sidebar),
-            palette.dim,
-            " ",
-            palette.dim,
-            palette.fg.opacity(0.88),
-        ),
-        DiffLineKind::HunkHeader => unreachable!(),
-    };
+    let paint = diff_line_paint(line.kind, palette);
 
-    let gutter = div()
+    let mut gutter = div()
+        .relative()
         .h_full()
         .flex_shrink_0()
         .flex()
         .items_center()
-        .bg(gutter_bg)
+        .bg(paint.gutter_bg)
         .border_r_1()
         .border_color(diff_border(palette))
         .child(render_line_number_cell(
             line.old_line,
             gutter_cell_px,
-            gutter_fg,
+            paint.gutter_fg,
         ))
         .child(render_line_number_cell(
             line.new_line,
             gutter_cell_px,
-            gutter_fg,
+            paint.gutter_fg,
         ));
+
+    if let Some(edge_color) = paint.edge_bar {
+        gutter = gutter.child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(2.0))
+                .bg(edge_color),
+        );
+    }
 
     let sign_cell = div()
         .w(px(SIGN_COLUMN_WIDTH_PX))
         .flex_shrink_0()
         .line_height(px(DIFF_ROW_HEIGHT_PX))
         .text_center()
-        .text_color(sign_color)
-        .child(sign);
+        .text_color(paint.sign_color)
+        .child(paint.sign);
 
     let code_cell = div()
         .flex_1()
         .min_w_0()
         .pr(px(12.0))
         .line_height(px(DIFF_ROW_HEIGHT_PX))
-        .text_color(code_color)
+        .text_color(paint.code_color)
         .overflow_x_hidden()
         .whitespace_nowrap()
         .child(expand_tabs(&line.text));
@@ -1648,7 +1949,7 @@ fn render_diff_line(line: &DiffLine, gutter_cell_px: f32, palette: &BeepPalette)
         .line_height(px(DIFF_ROW_HEIGHT_PX))
         .font_weight(FontWeight::NORMAL);
 
-    if let Some(bg) = row_bg {
+    if let Some(bg) = paint.row_bg {
         row = row.bg(bg);
     }
 
@@ -1661,15 +1962,15 @@ fn render_diff_line(line: &DiffLine, gutter_cell_px: f32, palette: &BeepPalette)
 fn render_hunk_header_row(text: &str, gutter_cell_px: f32, palette: &BeepPalette) -> AnyElement {
     let (hunk_bg, hunk_gutter_bg, hunk_fg) = if palette.dark {
         (
-            palette.accent.opacity(0.08),
-            palette.accent.opacity(0.04),
-            palette.link,
+            palette.link.opacity(0.05),
+            palette.bg_surface,
+            palette.link.opacity(0.88),
         )
     } else {
         (
-            Hsla::from(rgb(0xEAF2FB)),
-            Hsla::from(rgb(0xE1ECF9)),
-            Hsla::from(rgb(0x2F6CA8)),
+            Hsla::from(rgb(0xF1F5FB)),
+            Hsla::from(rgb(0xEEF2F7)),
+            Hsla::from(rgb(0x2F5EA8)),
         )
     };
 
@@ -1681,14 +1982,7 @@ fn render_hunk_header_row(text: &str, gutter_cell_px: f32, palette: &BeepPalette
         .flex_shrink_0()
         .bg(hunk_gutter_bg)
         .border_r_1()
-        .border_color(diff_border(palette))
-        .flex()
-        .items_center()
-        .justify_center()
-        .font_family(mono_font())
-        .text_size(px(11.0))
-        .text_color(hunk_fg.opacity(0.7))
-        .child("⋯");
+        .border_color(diff_border(palette));
 
     let mut content = div()
         .flex_1()
@@ -1702,7 +1996,7 @@ fn render_hunk_header_row(text: &str, gutter_cell_px: f32, palette: &BeepPalette
         .child(
             div()
                 .flex_shrink_0()
-                .line_height(px(DIFF_ROW_HEIGHT_PX))
+                .line_height(px(HUNK_ROW_HEIGHT_PX))
                 .text_color(hunk_fg)
                 .child(SharedString::from(coords.to_owned())),
         );
@@ -1712,7 +2006,7 @@ fn render_hunk_header_row(text: &str, gutter_cell_px: f32, palette: &BeepPalette
             div()
                 .min_w_0()
                 .truncate()
-                .line_height(px(DIFF_ROW_HEIGHT_PX))
+                .line_height(px(HUNK_ROW_HEIGHT_PX))
                 .text_color(palette.muted)
                 .child(expand_tabs(section_tail)),
         );
@@ -1722,12 +2016,14 @@ fn render_hunk_header_row(text: &str, gutter_cell_px: f32, palette: &BeepPalette
         .w_full()
         .h(px(HUNK_ROW_HEIGHT_PX))
         .bg(hunk_bg)
+        .border_y_1()
+        .border_color(diff_border(palette))
         .overflow_hidden()
         .flex()
         .items_center()
         .font_family(mono_font())
         .text_size(px(11.5))
-        .line_height(px(DIFF_ROW_HEIGHT_PX))
+        .line_height(px(HUNK_ROW_HEIGHT_PX))
         .font_weight(FontWeight::NORMAL)
         .child(gutter)
         .child(content)
@@ -1899,37 +2195,82 @@ fn format_empty_state_subtitle(scope: DiffScope, base: Option<&str>) -> String {
     }
 }
 
-/// Computes the 5-block proportional GitHub/Beep diffstat bar for `(additions, deletions)`.
-fn compute_diffstat_blocks(
-    additions: usize,
-    deletions: usize,
-) -> [DiffStatBlock; DIFFSTAT_BLOCK_COUNT] {
-    let total = additions.saturating_add(deletions);
-    if total == 0 {
-        return [DiffStatBlock::Neutral; DIFFSTAT_BLOCK_COUNT];
+fn compute_file_vertical_spans(rows: &[DiffRow]) -> Vec<FileVerticalSpan> {
+    let mut spans: Vec<FileVerticalSpan> = Vec::new();
+    let mut y = 0.0f32;
+
+    for &row in rows {
+        let h = row.height_px();
+        match row {
+            DiffRow::FileHeader { file_idx } => {
+                spans.push(FileVerticalSpan {
+                    file_idx,
+                    header_top_y: y,
+                    file_bottom_y: y + h,
+                });
+            }
+            DiffRow::HunkHeader { file_idx, .. }
+            | DiffRow::CodeLine { file_idx, .. }
+            | DiffRow::FoldedNotice { file_idx, .. } => {
+                if let Some(last) = spans.last_mut()
+                    && last.file_idx == file_idx
+                {
+                    last.file_bottom_y = y + h;
+                }
+            }
+            DiffRow::FileSpacer => {}
+        }
+        y += h;
     }
 
-    let (green_count, red_count) = if total < DIFFSTAT_BLOCK_COUNT {
-        (additions, deletions)
-    } else if additions == 0 {
-        (0, DIFFSTAT_BLOCK_COUNT)
-    } else if deletions == 0 {
-        (DIFFSTAT_BLOCK_COUNT, 0)
-    } else {
-        let mut green =
-            ((additions as f64 / total as f64) * DIFFSTAT_BLOCK_COUNT as f64).round() as usize;
-        green = green.clamp(1, DIFFSTAT_BLOCK_COUNT - 1);
-        (green, DIFFSTAT_BLOCK_COUNT - green)
-    };
+    spans
+}
 
-    let mut blocks = [DiffStatBlock::Neutral; DIFFSTAT_BLOCK_COUNT];
-    for slot in blocks.iter_mut().take(green_count) {
-        *slot = DiffStatBlock::Added;
+fn clean_omitted_reason(reason: &str) -> &str {
+    let trimmed = reason.trim();
+    trimmed
+        .strip_suffix(", click to load")
+        .or_else(|| trimmed.strip_suffix(" - click to load"))
+        .unwrap_or(trimmed)
+}
+
+/// Parses Git rename notation (`src/{old.rs => new.rs}` or `old/a.rs => new/b.rs`) into `(old, new)`.
+fn parse_rename_display(raw_path: &str) -> Option<(String, String)> {
+    if !raw_path.contains(" => ") {
+        return None;
     }
-    for slot in blocks.iter_mut().skip(green_count).take(red_count) {
-        *slot = DiffStatBlock::Removed;
+    if let Some(open_brace) = raw_path.find('{')
+        && let Some(rel_close) = raw_path[open_brace + 1..].find('}')
+    {
+        let close_brace = open_brace + 1 + rel_close;
+        let inner = &raw_path[open_brace + 1..close_brace];
+        if let Some((old_mid, new_mid)) = inner.split_once(" => ") {
+            let prefix = &raw_path[..open_brace];
+            let suffix = &raw_path[close_brace + 1..];
+            let old_full = normalize_double_slashes(&format!("{prefix}{old_mid}{suffix}"));
+            let new_full = normalize_double_slashes(&format!("{prefix}{new_mid}{suffix}"));
+            return Some((old_full, new_full));
+        }
     }
-    blocks
+    let (old_p, new_p) = raw_path.split_once(" => ")?;
+    Some((old_p.trim().to_owned(), new_p.trim().to_owned()))
+}
+
+fn normalize_double_slashes(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                out.push('/');
+            }
+            prev_slash = true;
+        } else {
+            prev_slash = false;
+            out.push(ch);
+        }
+    }
+    out.trim_start_matches('/').to_owned()
 }
 
 /// Expands `\t` characters to 4-column tab stops (`tab-size: 4` from `diff.css`).
@@ -1962,11 +2303,13 @@ mod tests {
     use beep_app::diff::parse_unified_diff;
 
     use super::{
-        BASE_GUTTER_CELL_WIDTH_PX, DiffStatBlock, FileChangeStatus, compute_diffstat_blocks,
-        expand_tabs, format_branch_comparison_label, format_changed_files_label,
-        format_empty_state_subtitle, format_grouped_usize, format_line_number,
-        gutter_cell_width_px, split_file_path, split_hunk_header,
+        BASE_GUTTER_CELL_WIDTH_PX, FileChangeStatus, clean_omitted_reason,
+        compute_file_vertical_spans, diff_line_paint, expand_tabs, format_branch_comparison_label,
+        format_changed_files_label, format_empty_state_subtitle, format_grouped_usize,
+        format_line_number, gutter_cell_width_px, parse_rename_display, split_file_path,
+        split_hunk_header,
     };
+    use crate::theme::BeepPalette;
     use beep_app::{DiffFile, DiffLine, DiffLineKind, DiffScope};
 
     #[test]
@@ -2051,29 +2394,75 @@ diff --git a/src/lib.rs b/src/lib.rs
     }
 
     #[test]
-    fn computes_proportional_five_block_diffstat_bars() {
-        use DiffStatBlock::{Added, Neutral, Removed};
+    fn parses_rename_paths_omitted_reasons_sticky_spans_and_subtle_diff_tints() {
+        use super::{
+            DIFF_ROW_HEIGHT_PX, DiffRow, FILE_HEADER_HEIGHT_PX, FILE_SPACER_HEIGHT_PX,
+            HUNK_ROW_HEIGHT_PX,
+        };
 
-        assert_eq!(compute_diffstat_blocks(0, 0), [Neutral; 5]);
         assert_eq!(
-            compute_diffstat_blocks(2, 1),
-            [Added, Added, Removed, Neutral, Neutral]
-        );
-        assert_eq!(compute_diffstat_blocks(18, 0), [Added; 5]);
-        assert_eq!(compute_diffstat_blocks(0, 9), [Removed; 5]);
-        assert_eq!(
-            compute_diffstat_blocks(12, 3),
-            [Added, Added, Added, Added, Removed]
-        );
-        // Extreme ratios still keep 1 visible block for the minority non-zero side.
-        assert_eq!(
-            compute_diffstat_blocks(99, 1),
-            [Added, Added, Added, Added, Removed]
+            parse_rename_display("src/{old_view.rs => diff_view.rs}"),
+            Some(("src/old_view.rs".to_owned(), "src/diff_view.rs".to_owned()))
         );
         assert_eq!(
-            compute_diffstat_blocks(1, 99),
-            [Added, Removed, Removed, Removed, Removed]
+            parse_rename_display("crates/old/lib.rs => crates/new/lib.rs"),
+            Some((
+                "crates/old/lib.rs".to_owned(),
+                "crates/new/lib.rs".to_owned()
+            ))
         );
+        assert_eq!(parse_rename_display("src/plain.rs"), None);
+
+        assert_eq!(
+            clean_omitted_reason("Lockfile hidden, click to load"),
+            "Lockfile hidden"
+        );
+        assert_eq!(clean_omitted_reason("Binary file"), "Binary file");
+
+        let rows = [
+            DiffRow::FileHeader { file_idx: 0 },
+            DiffRow::HunkHeader {
+                file_idx: 0,
+                line_idx: 0,
+            },
+            DiffRow::CodeLine {
+                file_idx: 0,
+                line_idx: 1,
+            },
+            DiffRow::FileSpacer,
+            DiffRow::FileHeader { file_idx: 1 },
+            DiffRow::CodeLine {
+                file_idx: 1,
+                line_idx: 0,
+            },
+        ];
+        let spans = compute_file_vertical_spans(&rows);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].file_idx, 0);
+        assert_eq!(spans[0].header_top_y, 0.0);
+        assert_eq!(
+            spans[0].file_bottom_y,
+            FILE_HEADER_HEIGHT_PX + HUNK_ROW_HEIGHT_PX + DIFF_ROW_HEIGHT_PX
+        );
+        assert_eq!(spans[1].file_idx, 1);
+        assert_eq!(
+            spans[1].header_top_y,
+            spans[0].file_bottom_y + FILE_SPACER_HEIGHT_PX
+        );
+
+        let dark = BeepPalette::dark();
+        let dark_add = diff_line_paint(DiffLineKind::Added, &dark);
+        let dark_del = diff_line_paint(DiffLineKind::Removed, &dark);
+        assert_eq!(dark_add.edge_bar, Some(dark.ok));
+        assert_eq!(dark_del.edge_bar, Some(dark.err));
+        assert_eq!(dark_add.row_bg, Some(dark.ok.opacity(0.075)));
+        assert_eq!(dark_del.row_bg, Some(dark.err.opacity(0.075)));
+
+        let light = BeepPalette::light();
+        let light_add = diff_line_paint(DiffLineKind::Added, &light);
+        let light_del = diff_line_paint(DiffLineKind::Removed, &light);
+        assert!(light_add.edge_bar.is_some());
+        assert!(light_del.edge_bar.is_some());
     }
 
     #[test]

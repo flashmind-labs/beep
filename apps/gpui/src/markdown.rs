@@ -15,14 +15,14 @@ use gpui_kit::base::{
     TextView, TextViewStyle, markdown_ast::Node,
 };
 use gpui_kit::{
-    AnyElement, App, ElementId, FontStyle, FontWeight, HighlightStyle, Hsla,
+    AnyElement, App, ClipboardItem, ElementId, FontStyle, FontWeight, HighlightStyle, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, div, px, rems, rgb,
 };
 
 use crate::icons;
 use crate::openui_view::{OpenUiActionCallback, OpenUiDoc, parse_openui_block, render_openui_doc};
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
 /// Maximum entries retained per thread-local transcript Markdown/prompt parse cache.
 const MARKDOWN_CACHE_CAPACITY: usize = 256;
@@ -358,75 +358,98 @@ fn emphasis_color(palette: &BeepPalette) -> Hsla {
 
 fn inline_code_colors(palette: &BeepPalette) -> (Hsla, Hsla) {
     if palette.dark {
-        (
-            rgb(0xD2D7E0).into(),
-            Hsla::from(rgb(0xFFFFFF)).opacity(0.068),
-        )
+        (palette.fg, Hsla::from(rgb(0xFFFFFF)).opacity(0.07))
     } else {
-        (palette.fg, Hsla::from(rgb(0)).opacity(0.06))
+        (palette.fg, Hsla::from(rgb(0x000000)).opacity(0.06))
     }
 }
 
-/// Transcript styles at the workspace's 16px root size.
+fn fence_surface_colors(palette: &BeepPalette) -> (Hsla, Hsla, Hsla) {
+    if palette.dark {
+        (
+            Hsla::from(rgb(0x141517)),
+            Hsla::from(rgb(0x18191C)),
+            palette.card_border(),
+        )
+    } else {
+        (palette.bg_sidebar, palette.bg_elevated, palette.border)
+    }
+}
+
+/// Transcript styles matching original Beep `.dcoderen.agent.md` typography and spacing.
 pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
-    let link = Hsla::from(rgb(if palette.dark { 0x7E8CE8 } else { 0x4E5AC8 }));
+    let link = palette.link;
     let heading = emphasis_color(palette);
     let (code_fg, code_bg) = inline_code_colors(palette);
-    let marker = if palette.dark {
-        rgb(0x707580).into()
-    } else {
-        palette.muted
-    };
+    let (fence_bg, _, fence_border) = fence_surface_colors(palette);
     let code_block = StyleRefinement::default()
-        .bg(palette.code_background())
+        .bg(fence_bg)
         .border_1()
-        .border_color(palette.card_border())
-        .rounded(px(7.0))
-        .px(px(14.0))
-        .py(px(11.0))
+        .border_color(fence_border)
+        .rounded(px(RADIUS_SM))
+        .px(px(12.0))
+        .py(px(9.0))
         .font_family(mono_font())
-        .text_size(px(12.5))
-        .line_height(px(19.0));
+        .text_size(px(12.0))
+        .line_height(px(18.0));
 
     TextViewStyle::default()
-        .with_foreground(palette.prose())
+        .with_foreground(palette.fg)
         .with_muted_foreground(palette.muted)
         .with_link(link)
         .with_link_hover(link)
         .with_selection(palette.accent.opacity(0.32))
-        .with_code_background(palette.code_background())
+        .with_code_background(fence_bg)
         .with_border(palette.border)
-        .with_paragraph_gap(rems(10.0 / 16.0))
+        .with_paragraph_gap(rems(12.0 / 16.0))
         .with_list_style(
             StyleRefinement::default()
-                .min_w(px(16.0))
+                .min_w(px(18.0))
                 .pr(px(6.0))
-                // GPUI adds a quarter em before each subsequent item.
-                .pb(px(6.0 - 14.5 * 0.25))
-                .text_color(marker),
+                // GPUI adds a quarter em before each subsequent item; keep 4px net gap.
+                .pb(px(4.0 - 14.0 * 0.25))
+                .text_color(palette.muted),
+        )
+        .with_blockquote_style(
+            StyleRefinement::default()
+                .border_l_2()
+                .border_color(palette.border_strong)
+                .pl(px(10.0))
+                .py(px(1.0))
+                .text_color(palette.muted),
         )
         .with_heading(move |level| {
-            let (size, line_height) = match level {
-                1..=2 => (px(16.0), px(23.0)),
-                3..=4 => (px(15.0), px(22.0)),
-                _ => (px(14.0), px(21.0)),
+            let (size, line_height, pt_px, pb_px) = match level {
+                1 => (px(16.5), px(24.0), px(8.0), px(4.0)),
+                2 => (px(15.5), px(22.5), px(7.0), px(4.0)),
+                3 => (px(14.5), px(21.5), px(6.0), px(3.0)),
+                _ => (px(14.0), px(20.5), px(4.0), px(2.0)),
             };
             StyleRefinement::default()
                 .text_size(size)
                 .text_color(heading)
                 .line_height(line_height)
                 .font_weight(FontWeight::SEMIBOLD)
-                // The preceding paragraph already contributes 10px.
-                .pt(px(4.0))
-                .pb(px(6.0))
+                .pt(pt_px)
+                .pb(pb_px)
         })
         .with_code_block(code_block)
-        .with_table(StyleRefinement::default().rounded(px(RADIUS_SM)))
+        .with_table(
+            StyleRefinement::default()
+                .rounded(px(RADIUS_XS))
+                .text_size(px(13.0))
+                .line_height(px(19.0)),
+        )
         .with_table_head(
             StyleRefinement::default()
-                .bg(palette.bg_elevated)
+                .bg(palette.dark_tint(0.025, palette.bg_sidebar))
+                .font_family(mono_font())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(11.0))
+                .line_height(px(16.0))
                 .text_color(palette.muted),
         )
+        .with_table_cell(StyleRefinement::default().px(px(10.0)).py(px(6.0)))
         .with_table_row_hover(palette.bg_hover)
         .with_inline_code(HighlightStyle {
             background_color: Some(code_bg),
@@ -439,7 +462,7 @@ pub fn beep_markdown_style(palette: &BeepPalette) -> TextViewStyle {
         .with_dark(palette.dark)
 }
 
-/// Borderless code chips keep the surrounding paragraph's line height.
+/// Borderless translucent inline code pill matching `.dcoderen.agent.md :not(pre) > code`.
 pub fn beep_inline_code_style(palette: &BeepPalette) -> StyleRefinement {
     let (fg, bg) = inline_code_colors(palette);
     StyleRefinement::default()
@@ -448,8 +471,8 @@ pub fn beep_inline_code_style(palette: &BeepPalette) -> StyleRefinement {
         .text_size(px(12.5))
         .text_color(fg)
         .bg(bg)
-        .rounded(px(4.0))
-        .px(px(5.0))
+        .rounded(px(3.5))
+        .px(px(4.5))
         .py(px(1.0))
 }
 
@@ -491,23 +514,29 @@ impl MarkdownPlugin for LeadIn {
     }
 }
 
-struct NamedFence {
+struct CodeFence {
     language: SharedString,
     code: SharedString,
 }
 
 fn transcript_extensions(palette: BeepPalette) -> MarkdownExtensions {
+    let (fence_bg, header_bg, fence_border) = fence_surface_colors(&palette);
     MarkdownExtensions::default()
         .plugin(LeadIn(emphasis_color(&palette)))
         .block_parser(|node, cx| {
             let Node::Code(block) = node else { return None };
-            let language = block.lang.as_ref().filter(|lang| !lang.is_empty())?;
+            let language = block
+                .lang
+                .as_deref()
+                .and_then(|lang| lang.split_whitespace().next())
+                .unwrap_or("")
+                .to_owned();
             let code = SharedString::from(block.value.clone());
             Some(
                 MarkdownNode::new(
-                    "named-fence",
-                    NamedFence {
-                        language: language.clone().into(),
+                    "code-fence",
+                    CodeFence {
+                        language: language.into(),
                         code: code.clone(),
                     },
                 )
@@ -515,52 +544,92 @@ fn transcript_extensions(palette: BeepPalette) -> MarkdownExtensions {
                 .markdown(cx.node_source(node)?.to_owned()),
             )
         })
-        .block_renderer("named-fence", move |node, _, _| {
-            let Some(fence) = node.data::<NamedFence>() else {
+        .block_renderer("code-fence", move |node, window, cx| {
+            let Some(fence) = node.data::<CodeFence>() else {
                 return div().child(node.as_text().to_owned());
             };
             let offset = node.source_range().map_or(0, |span| span.start);
+            let copied_state = window.use_keyed_state(("fence-copied", offset), cx, |_, _| false);
+            let is_copied = *copied_state.read(cx);
+            let copy_code = fence.code.clone();
+            let copy_state = copied_state.clone();
+            let copy_btn_id =
+                ElementId::Name(SharedString::from(format!("fence-copy-btn-{offset}")));
+            let copy_hover_bg = palette.dark_tint(0.08, palette.bg_hover);
+
+            let copy_btn = div()
+                .id(copy_btn_id)
+                .flex_shrink_0()
+                .h(px(18.0))
+                .px(px(6.0))
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(copy_hover_bg).text_color(palette.fg))
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(mono_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(10.5))
+                .line_height(px(14.0))
+                .text_color(if is_copied { palette.ok } else { palette.dim })
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_code.to_string()));
+                    copy_state.update(cx, |copied, cx| {
+                        *copied = true;
+                        cx.notify();
+                    });
+                })
+                .child(if is_copied { "Copied" } else { "Copy" });
+
             div()
                 .w_full()
                 .min_w_0()
                 .overflow_hidden()
                 .border_1()
-                .border_color(palette.card_border())
-                .rounded(px(7.0))
-                .bg(palette.code_background())
+                .border_color(fence_border)
+                .rounded(px(RADIUS_SM))
+                .bg(fence_bg)
                 .font_family(mono_font())
                 .child(
                     div()
                         .w_full()
+                        .h(px(24.0))
                         .debug_selector(|| "fence-language".into())
-                        .truncate()
-                        .px(px(14.0))
-                        .py(px(4.0))
-                        .bg(if palette.dark {
-                            rgb(0x121316).into()
-                        } else {
-                            palette.bg_sidebar
-                        })
-                        .text_size(px(11.0))
-                        .line_height(px(16.0))
-                        .text_color(palette.muted)
-                        .child(fence.language.clone()),
+                        .px(px(12.0))
+                        .bg(header_bg)
+                        .border_b_1()
+                        .border_color(palette.border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.0))
+                                .line_height(px(16.0))
+                                .text_color(palette.muted)
+                                .child(fence.language.clone()),
+                        )
+                        .child(copy_btn),
                 )
                 .child(
                     div()
                         .w_full()
-                        .px(px(14.0))
-                        .py(px(11.0))
-                        .text_size(px(12.5))
-                        .line_height(px(19.0))
-                        .text_color(palette.prose())
+                        .px(px(12.0))
+                        .py(px(9.0))
+                        .text_size(px(12.0))
+                        .line_height(px(18.0))
+                        .text_color(palette.fg)
                         .child(
                             SelectableText::new(("fence", offset), fence.code.clone())
                                 .selection_color(palette.accent.opacity(0.32)),
                         ),
                 )
         })
-        .parser_revision(1)
+        .parser_revision(2)
 }
 
 pub(crate) fn transcript_markdown(
@@ -576,9 +645,9 @@ pub(crate) fn transcript_markdown(
         .w_full()
         .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(14.5))
+        .text_size(px(14.0))
         .line_height(px(23.0))
-        .text_color(palette.prose())
+        .text_color(palette.fg)
 }
 
 /// Segment of a user prompt entry split around Beep and Claude protocol XML tags
@@ -746,10 +815,11 @@ fn unescape_xml_attr(raw: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Rewrites standalone backticked relative file-path code spans outside fenced code blocks
-/// and existing Markdown links into compact clickable `[basename:line](full/path:line)` links.
+/// Rewrites standalone backticked relative file-path code spans and bare anchored file paths
+/// (`src/main.rs:42`, `apps/gpui/src/lib.rs#L10-L20`) outside fenced code blocks and existing
+/// Markdown links into compact clickable `[basename:line](full/path:line)` links.
 pub fn preprocess_beep_markdown(md: &str) -> String {
-    if !md.contains('`') {
+    if !md.contains('`') && !md.contains(':') && !md.contains("#L") {
         return md.to_owned();
     }
 
@@ -780,7 +850,9 @@ pub fn preprocess_beep_markdown(md: &str) -> String {
             continue;
         }
 
-        if is_reference_link_definition(line) || !line.contains('`') {
+        if is_reference_link_definition(line)
+            || (!line.contains('`') && !line.contains(':') && !line.contains("#L"))
+        {
             out.push_str(line);
             out.push_str(ending);
             continue;
@@ -859,12 +931,51 @@ fn rewrite_prose_line_file_spans(line: &str, out: &mut String) {
                 }
             }
             _ => {
+                let at_token_boundary =
+                    idx == 0 || matches!(bytes[idx - 1], b' ' | b'\t' | b'(' | b'<' | b'"' | b'\'');
+                if at_token_boundary
+                    && let Some((consumed, rewritten)) =
+                        try_rewrite_bare_anchored_path(&line[idx..])
+                {
+                    out.push_str(&rewritten);
+                    idx += consumed;
+                    continue;
+                }
                 let step = line[idx..].chars().next().map_or(1, char::len_utf8);
                 out.push_str(&line[idx..idx + step]);
                 idx += step;
             }
         }
     }
+}
+
+fn try_rewrite_bare_anchored_path(slice: &str) -> Option<(usize, String)> {
+    let raw_end = slice
+        .find(|c: char| {
+            c.is_whitespace() || matches!(c, '`' | '[' | ']' | '(' | ')' | '<' | '>' | '"' | '\'')
+        })
+        .unwrap_or(slice.len());
+    if raw_end < 5 {
+        return None;
+    }
+
+    let candidate = slice[..raw_end].trim_end_matches(['.', ',', ';', '!', '?']);
+    let candidate = candidate.strip_suffix(':').unwrap_or(candidate);
+    if !candidate.contains(':') && !candidate.contains("#L") {
+        return None;
+    }
+
+    let (path_part, anchor) = split_path_and_anchor(candidate)?;
+    if anchor.is_empty() {
+        return None;
+    }
+    let basename = path_part.rsplit('/').next()?;
+    if !has_known_file_extension(basename) {
+        return None;
+    }
+
+    let rewritten = rewrite_file_code_span(candidate)?;
+    Some((candidate.len(), rewritten))
 }
 
 fn find_matching_backticks(slice: &[u8], tick_len: usize) -> Option<usize> {
@@ -977,6 +1088,22 @@ fn try_consume_markdown_link(input: &str) -> Option<usize> {
     }
 }
 
+fn split_path_and_anchor(span: &str) -> Option<(&str, &str)> {
+    if let Some((before_hash, frag)) = span.split_once('#') {
+        if !is_valid_hash_line_anchor(frag) || before_hash.contains(':') {
+            return None;
+        }
+        Some((before_hash, &span[before_hash.len()..]))
+    } else if let Some((before_colon, after_colon)) = span.split_once(':') {
+        if !is_valid_colon_line_anchor(after_colon) {
+            return None;
+        }
+        Some((before_colon, &span[before_colon.len()..]))
+    } else {
+        Some((span, ""))
+    }
+}
+
 fn rewrite_file_code_span(span: &str) -> Option<String> {
     if span.is_empty()
         || span.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -988,19 +1115,7 @@ fn rewrite_file_code_span(span: &str) -> Option<String> {
         return None;
     }
 
-    let (path_part, anchor) = if let Some((before_hash, frag)) = span.split_once('#') {
-        if !is_valid_hash_line_anchor(frag) || before_hash.contains(':') {
-            return None;
-        }
-        (before_hash, &span[before_hash.len()..])
-    } else if let Some((before_colon, after_colon)) = span.split_once(':') {
-        if !is_valid_colon_line_anchor(after_colon) {
-            return None;
-        }
-        (before_colon, &span[before_colon.len()..])
-    } else {
-        (span, "")
-    };
+    let (path_part, anchor) = split_path_and_anchor(span)?;
 
     if path_part.starts_with('/') || path_part.ends_with('/') || path_part.contains("//") {
         return None;
@@ -1203,23 +1318,24 @@ fn has_known_file_extension(basename: &str) -> bool {
 }
 
 pub(crate) fn prompt_card(text: SharedString, palette: &BeepPalette) -> AnyElement {
-    div()
+    let mut card = div()
         .w_full()
-        .mt(px(6.0))
-        .mb(px(4.0))
-        .rounded(px(RADIUS_MD))
-        .bg(palette.dark_tint(0.035, palette.bg_surface))
-        .border_1()
-        .border_color(palette.card_border())
-        .px(px(14.0))
-        .py(px(10.0))
+        .rounded(px(RADIUS_SM))
+        .bg(palette.dark_tint(0.07, palette.bg_elevated))
+        .px(px(12.0))
+        .py(px(9.0))
         .font_family(sans_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(14.0))
-        .line_height(px(22.0))
-        .text_color(palette.primary_text())
-        .child(text)
-        .into_any_element()
+        .text_size(px(13.5))
+        .line_height(px(20.0))
+        .text_color(palette.fg)
+        .child(text);
+
+    if !palette.dark {
+        card = card.border_1().border_color(palette.border);
+    }
+
+    card.into_any_element()
 }
 
 fn render_user_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
@@ -1378,31 +1494,31 @@ fn render_system_note(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
 fn render_error_entry(entry: &ChatEntry, palette: &BeepPalette) -> AnyElement {
     div()
         .w_full()
-        .rounded(px(RADIUS_MD))
-        .bg(palette.diff_del_bg)
+        .rounded(px(RADIUS_SM))
+        .bg(palette.err.opacity(0.07))
         .border_1()
-        .border_color(palette.err.opacity(0.35))
+        .border_color(palette.err.opacity(0.45))
         .px(px(12.0))
-        .py(px(8.0))
+        .py(px(10.0))
         .flex()
-        .items_start()
-        .gap(px(8.0))
+        .flex_col()
+        .gap(px(3.0))
         .child(
             div()
-                .mt(px(5.0))
-                .w(px(7.0))
-                .h(px(7.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(palette.err),
+                .font_family(sans_font())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(13.0))
+                .line_height(px(18.0))
+                .text_color(palette.err)
+                .child("The turn did not finish"),
         )
         .child(
             div()
-                .flex_1()
+                .w_full()
                 .min_w_0()
                 .font_family(sans_font())
-                .text_size(px(13.0))
-                .line_height(px(19.0))
+                .text_size(px(12.5))
+                .line_height(px(18.0))
                 .text_color(palette.err)
                 .child(SharedString::from(entry.markdown.clone())),
         )
@@ -1598,28 +1714,28 @@ mod tests {
         let style = beep_markdown_style(&dark);
 
         assert!(style.is_dark());
-        assert_eq!(style.foreground(), Hsla::from(rgb(0xDCDFE4)));
-        assert_eq!(
-            style.list_style().text.color,
-            Some(Hsla::from(rgb(0x707580)))
-        );
+        assert_eq!(style.foreground(), dark.fg);
+        assert_eq!(style.list_style().text.color, Some(dark.muted));
         assert_eq!(style.heading(1).text.color, Some(Hsla::from(rgb(0xF0F2F5))));
-        let light = beep_markdown_style(&BeepPalette::light());
-        assert_eq!(light.link(), Hsla::from(rgb(0x4E5AC8)));
+
+        let light_palette = BeepPalette::light();
+        let light = beep_markdown_style(&light_palette);
+        assert_eq!(light.link(), light_palette.link);
         assert_eq!(
             light.inline_code().background_color,
             Some(Hsla::from(rgb(0)).opacity(0.06))
         );
-        assert_eq!(style.paragraph_gap(), rems(10.0 / 16.0));
-        assert_eq!(style.link(), Hsla::from(rgb(0x7E8CE8)));
+
+        assert_eq!(style.paragraph_gap(), rems(12.0 / 16.0));
+        assert_eq!(style.link(), dark.link);
         assert_eq!(
             style.inline_code().background_color,
-            Some(Hsla::from(rgb(0xFFFFFF)).opacity(0.068))
+            Some(Hsla::from(rgb(0xFFFFFF)).opacity(0.07))
         );
         assert_eq!(style.inline_code().font_style, Some(FontStyle::Normal));
         assert_eq!(
             style.code_block().background,
-            Some(Hsla::from(rgb(0x0B0C0E)).into())
+            Some(Hsla::from(rgb(0x141517)).into())
         );
         assert_eq!(
             style.code_block().border_color,
@@ -1627,33 +1743,36 @@ mod tests {
         );
 
         assert_eq!(style.code_block().text.font_family, Some(mono_font()));
-        assert_eq!(style.code_block().text.font_size, Some(px(12.5).into()));
-        assert_eq!(style.code_block().text.line_height, Some(px(19.0).into()));
+        assert_eq!(style.code_block().text.font_size, Some(px(12.0).into()));
+        assert_eq!(style.code_block().text.line_height, Some(px(18.0).into()));
 
         let inline_style = beep_inline_code_style(&dark);
         assert_eq!(inline_style.text.font_family, Some(mono_font()));
         assert_eq!(inline_style.text.font_size, Some(px(12.5).into()));
         assert_eq!(inline_style.border_widths, EdgesRefinement::default());
         assert_eq!(inline_style.border_color, None);
-        assert_eq!(inline_style.padding.left, Some(px(5.0).into()));
+        assert_eq!(inline_style.padding.left, Some(px(4.5).into()));
         assert_eq!(inline_style.padding.top, Some(px(1.0).into()));
 
-        for level in 1..=2 {
-            let h = style.heading(level);
-            assert_eq!(h.text.font_size, Some(px(16.0).into()));
-            assert_eq!(h.text.line_height, Some(px(23.0).into()));
-            assert_eq!(h.text.font_weight, Some(FontWeight::SEMIBOLD));
-        }
-        for level in 3..=4 {
-            let h = style.heading(level);
-            assert_eq!(h.text.font_size, Some(px(15.0).into()));
-            assert_eq!(h.text.line_height, Some(px(22.0).into()));
-            assert_eq!(h.text.font_weight, Some(FontWeight::SEMIBOLD));
-        }
-        for level in 5..=6 {
+        let h1 = style.heading(1);
+        assert_eq!(h1.text.font_size, Some(px(16.5).into()));
+        assert_eq!(h1.text.line_height, Some(px(24.0).into()));
+        assert_eq!(h1.text.font_weight, Some(FontWeight::SEMIBOLD));
+
+        let h2 = style.heading(2);
+        assert_eq!(h2.text.font_size, Some(px(15.5).into()));
+        assert_eq!(h2.text.line_height, Some(px(22.5).into()));
+        assert_eq!(h2.text.font_weight, Some(FontWeight::SEMIBOLD));
+
+        let h3 = style.heading(3);
+        assert_eq!(h3.text.font_size, Some(px(14.5).into()));
+        assert_eq!(h3.text.line_height, Some(px(21.5).into()));
+        assert_eq!(h3.text.font_weight, Some(FontWeight::SEMIBOLD));
+
+        for level in 4..=6 {
             let h = style.heading(level);
             assert_eq!(h.text.font_size, Some(px(14.0).into()));
-            assert_eq!(h.text.line_height, Some(px(21.0).into()));
+            assert_eq!(h.text.line_height, Some(px(20.5).into()));
             assert_eq!(h.text.font_weight, Some(FontWeight::SEMIBOLD));
         }
     }
@@ -1692,6 +1811,12 @@ mod tests {
         assert_eq!(
             preprocess_beep_markdown("`lib.rs:42` `main.rs` `host:42`"),
             "[lib.rs:42](lib.rs:42) `main.rs` `host:42`"
+        );
+        assert_eq!(
+            preprocess_beep_markdown(
+                "Check src/main.rs:42, (apps/gpui/src/lib.rs#L10-L20), and https://example.com:8080/a.rs."
+            ),
+            "Check [main.rs:42](src/main.rs:42), ([lib.rs#L10-L20](apps/gpui/src/lib.rs#L10-L20)), and https://example.com:8080/a.rs."
         );
     }
 

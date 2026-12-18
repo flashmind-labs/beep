@@ -114,6 +114,8 @@ pub struct UsagePill {
     #[serde(default)]
     pub percent: Option<u8>,
     #[serde(default)]
+    pub five_hour_pct: Option<u8>,
+    #[serde(default)]
     pub tone: UsageTone,
 }
 
@@ -129,6 +131,8 @@ pub struct UsageSnapshot {
     #[serde(default)]
     pub credits: Vec<UsageCreditDetail>,
     #[serde(default)]
+    pub voice: Option<UsageVoiceDetail>,
+    #[serde(default)]
     pub today: UsagePeriodDetail,
     #[serde(default)]
     pub week: UsagePeriodDetail,
@@ -140,18 +144,32 @@ pub struct UsageSnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsagePlanDetail {
     pub agent: String,
+    #[serde(default)]
+    pub agent_label: String,
     pub account: Option<String>,
     pub plan: Option<String>,
+    #[serde(default)]
+    pub plan_display: Option<String>,
     pub machine_name: String,
     pub as_of: i64,
+    #[serde(default)]
+    pub as_of_label: String,
     pub windows: Vec<UsageWindowDetail>,
+    #[serde(default)]
+    pub credits: Vec<UsageCreditDetail>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageWindowDetail {
     pub minutes: u32,
     pub used_percent: f64,
+    #[serde(default)]
+    pub used_pct: u8,
+    #[serde(default)]
+    pub label: String,
     pub resets_at: Option<i64>,
+    #[serde(default)]
+    pub reset_label: Option<String>,
     pub scope: Option<String>,
 }
 
@@ -164,6 +182,68 @@ pub struct UsageCreditDetail {
     pub detail: Option<String>,
     pub percent_used: Option<u8>,
     pub tone: UsageTone,
+    #[serde(default)]
+    pub scope_label: Option<String>,
+    #[serde(default)]
+    pub remaining_label: String,
+    #[serde(default)]
+    pub used_label: String,
+    #[serde(default)]
+    pub total_label: String,
+    #[serde(default)]
+    pub resets_label: Option<String>,
+    #[serde(default)]
+    pub unavailable_note: Option<String>,
+}
+
+/// ElevenLabs character balance and local dictation duration counters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageVoiceDetail {
+    pub provider: String,
+    pub provider_label: String,
+    #[serde(default)]
+    pub tier_label: Option<String>,
+    #[serde(default)]
+    pub as_of_label: Option<String>,
+    #[serde(default)]
+    pub characters_used: Option<u64>,
+    #[serde(default)]
+    pub characters_limit: Option<u64>,
+    #[serde(default)]
+    pub used_percent: Option<u8>,
+    #[serde(default)]
+    pub reset_label: Option<String>,
+    #[serde(default)]
+    pub dictated_today_ms: u64,
+    #[serde(default)]
+    pub dictated_month_ms: u64,
+}
+
+/// Spend for one `(project, agent, model, subscription)` cell within a period.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageSpendCell {
+    pub project: Option<String>,
+    pub agent: String,
+    pub model: String,
+    pub subscription: bool,
+    pub cost_usd: f64,
+    pub tokens: u64,
+}
+
+/// Daily project spend and token row within a period.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageDailyRow {
+    pub date_label: String,
+    pub project: String,
+    pub cost_usd: f64,
+    pub tokens: u64,
+}
+
+/// Aggregated token count for a single model within a period or harness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageModelSpend {
+    pub name: String,
+    pub tokens: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -171,15 +251,38 @@ pub struct UsagePeriodDetail {
     pub cost_usd: f64,
     pub tokens: u64,
     pub harnesses: Vec<UsageHarnessSpend>,
+    #[serde(default)]
+    pub cells: Vec<UsageSpendCell>,
+    #[serde(default)]
+    pub daily: Vec<UsageDailyRow>,
+    #[serde(default)]
+    pub models: Vec<UsageModelSpend>,
+}
+
+impl UsagePeriodDetail {
+    pub fn total_cost_usd(&self) -> f64 {
+        self.cost_usd
+    }
+
+    pub fn total_tokens(&self) -> u64 {
+        self.tokens
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageHarnessSpend {
     pub agent: String,
-    /// Subscription estimates are excluded from the period total.
+    #[serde(default)]
+    pub agent_label: String,
+    /// Metered API spend in USD (`None` for subscription rows or unpriced use).
     pub cost_usd: Option<f64>,
+    /// API-equivalent estimated USD for subscription rows, excluded from period totals.
+    #[serde(default)]
+    pub estimated_cost_usd: Option<f64>,
     pub tokens: u64,
     pub subscription: bool,
+    #[serde(default)]
+    pub models: Vec<UsageModelSpend>,
 }
 
 /// Discriminator for a Home review deck or forge item card.
@@ -382,6 +485,8 @@ pub struct SessionDetail {
     pub can_reply: bool,
     pub pending_question: Option<PendingQuestion>,
     #[serde(default)]
+    pub queued_messages: Vec<String>,
+    #[serde(default)]
     pub worktrees: Vec<WorktreeSummary>,
     #[serde(default)]
     pub active_worktree: Option<PathBuf>,
@@ -397,16 +502,46 @@ pub struct ModelChoice {
     pub label: String,
 }
 
+/// Image attachment uploaded alongside a prompt or new session request.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ImageAttachment {
+    pub name: String,
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
+impl From<ImageAttachment> for beep_proto::Upload {
+    fn from(value: ImageAttachment) -> Self {
+        Self {
+            name: value.name,
+            mime: value.mime,
+            data: value.data,
+        }
+    }
+}
+
+impl From<beep_proto::Upload> for ImageAttachment {
+    fn from(value: beep_proto::Upload) -> Self {
+        Self {
+            name: value.name,
+            mime: value.mime,
+            data: value.data,
+        }
+    }
+}
+
 /// Request to send a follow-up prompt to an open session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SendPromptRequest {
     pub machine_id: String,
     pub session_id: String,
     pub text: String,
+    #[serde(default)]
+    pub images: Vec<ImageAttachment>,
 }
 
 /// Request to start a new session in a project or directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct StartSessionRequest {
     pub machine_id: String,
     pub project_id: Option<String>,
@@ -414,4 +549,6 @@ pub struct StartSessionRequest {
     pub agent: String,
     pub model: Option<String>,
     pub prompt: String,
+    #[serde(default)]
+    pub images: Vec<ImageAttachment>,
 }

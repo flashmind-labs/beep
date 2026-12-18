@@ -10,9 +10,10 @@ use gpui_kit::{
     WindowControlArea, div, px, rgb, svg,
 };
 
-use crate::icons::{self, UiGlyph};
+use crate::icons;
+use crate::painted_art;
 use crate::terminal::{TERMINAL_HEADER_HEIGHT_PX, TerminalPane};
-use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_XS, mono_font, sans_font};
 
 /// Fixed height of the Terminals top page header (`40px`).
 pub const TERMINALS_HEADER_HEIGHT_PX: f32 = 40.0;
@@ -147,8 +148,10 @@ pub fn render_terminals_view(props: TerminalsViewProps<'_>) -> AnyElement {
     let local = groups.iter().find(|group| group.is_local);
     let local_selection = selected
         .filter(|terminal| local.is_some_and(|group| group.machine_id == terminal.machine_id));
+    let running_count = props.terminals.iter().filter(|t| t.running).count();
     let header = render_header(
         props.terminals.len(),
+        running_count,
         groups
             .iter()
             .filter(|group| !group.terminals.is_empty())
@@ -161,6 +164,7 @@ pub fn render_terminals_view(props: TerminalsViewProps<'_>) -> AnyElement {
     let right_pane = render_right_pane(
         props.terminal_pane,
         local_selection,
+        !props.terminals.is_empty(),
         local
             .map(|group| group.machine_name.as_str())
             .unwrap_or("Local"),
@@ -183,6 +187,13 @@ pub fn render_terminals_view(props: TerminalsViewProps<'_>) -> AnyElement {
         .bg(palette.sheet)
         .flex()
         .flex_col()
+        .child(
+            div()
+                .w_full()
+                .h(px(1.0))
+                .flex_shrink_0()
+                .bg(palette.dark_tint(0.08, palette.border)),
+        )
         .child(header)
         .child(split)
         .into_any_element()
@@ -191,49 +202,56 @@ pub fn render_terminals_view(props: TerminalsViewProps<'_>) -> AnyElement {
 fn new_terminal_button(
     id: &'static str,
     primary: bool,
+    full_width: bool,
     palette: &BeepPalette,
     on_click: NewLocalTerminalCallback,
 ) -> AnyElement {
     let palette = *palette;
-    let (fill, hover, text) = if primary {
+    let (fill, hover, text, weight) = if primary {
         (
             palette.accent,
-            palette.accent.opacity(0.85),
+            palette.accent.opacity(0.88),
             Hsla::from(rgb(0xFFFFFF)),
+            FontWeight::SEMIBOLD,
         )
     } else {
         (
-            palette.dark_tint(0.035, palette.elevated),
-            palette.dark_tint(0.075, palette.hover),
-            palette.primary_text(),
+            palette.bg_hover,
+            palette.bg_selected,
+            palette.fg,
+            FontWeight::MEDIUM,
         )
     };
-    div()
+    let mut btn = div()
         .id(id)
-        .h(px(26.0))
+        .h(px(CTL_HEIGHT_PX))
         .flex_shrink_0()
-        .px(px(9.0))
-        .rounded(px(RADIUS_SM))
+        .px(px(10.0))
+        .rounded(px(RADIUS_XS))
         .bg(fill)
-        .border_1()
-        .border_color(palette.border)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .flex()
         .items_center()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .font_family(sans_font())
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(weight)
         .text_size(px(12.0))
         .text_color(text)
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(icons::plus(text))
-        .child("New terminal")
-        .into_any_element()
+        .child("New terminal");
+
+    if full_width {
+        btn = btn.w_full().justify_center();
+    }
+
+    btn.into_any_element()
 }
 
 fn render_header(
     total_count: usize,
+    running_count: usize,
     machine_count: usize,
     palette: &BeepPalette,
     on_new_local: NewLocalTerminalCallback,
@@ -242,14 +260,14 @@ fn render_header(
 
     let count = match machine_count {
         0 => "None open".to_owned(),
-        1 => format!("{total_count} on 1 machine"),
-        _ => format!("{total_count} on {machine_count} machines"),
+        1 => format!("{running_count} running · {total_count} on 1 machine"),
+        _ => format!("{running_count} running · {total_count} on {machine_count} machines"),
     };
     let title_group = div()
         .min_w_0()
         .flex()
         .items_baseline()
-        .gap(px(8.0))
+        .gap(px(9.0))
         .child(
             div()
                 .font_family(sans_font())
@@ -269,7 +287,13 @@ fn render_header(
                 .child(count),
         );
 
-    let new_button = new_terminal_button("terminals-new-local-btn", false, &palette, on_new_local);
+    let new_button = new_terminal_button(
+        "terminals-new-local-btn",
+        true,
+        false,
+        &palette,
+        on_new_local,
+    );
 
     div()
         .h(px(TERMINALS_HEADER_HEIGHT_PX))
@@ -294,23 +318,37 @@ fn render_left_rail(
     props: &TerminalsViewProps<'_>,
 ) -> AnyElement {
     let palette = *props.palette;
+    let rail_top = div()
+        .w_full()
+        .px(px(12.0))
+        .pt(px(12.0))
+        .pb(px(4.0))
+        .flex_shrink_0()
+        .child(new_terminal_button(
+            "terminals-rail-new-btn",
+            false,
+            true,
+            &palette,
+            Rc::clone(&props.handlers.on_new_local_terminal),
+        ));
+
     let mut content = div()
         .w_full()
-        .py(px(12.0))
-        .px(px(8.0))
+        .py(px(10.0))
+        .px(px(12.0))
         .flex()
         .flex_col()
-        .gap(px(12.0));
+        .gap(px(14.0));
 
     if groups.is_empty() {
         content = content.child(
             div()
-                .px(px(8.0))
-                .py(px(12.0))
+                .px(px(9.0))
+                .py(px(8.0))
                 .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
-                .child("No terminals running on any machine."),
+                .child("No machines linked yet."),
         );
     } else {
         for group in groups {
@@ -324,9 +362,10 @@ fn render_left_rail(
         .h_full()
         .bg(palette.sheet)
         .border_r_1()
-        .border_color(palette.dark_tint(0.06, palette.border))
+        .border_color(palette.fg.opacity(0.06))
         .flex()
         .flex_col()
+        .child(rail_top)
         .child(
             div()
                 .flex_1()
@@ -347,7 +386,7 @@ fn render_machine_group(
     let dot_color = if group.online {
         palette.ok
     } else {
-        palette.dim
+        palette.dim.opacity(0.45)
     };
     let heading_label = if group.online {
         group.machine_name.clone()
@@ -357,8 +396,8 @@ fn render_machine_group(
 
     let mut header = div()
         .w_full()
-        .h(px(22.0))
-        .px(px(8.0))
+        .min_h(px(22.0))
+        .px(px(4.0))
         .flex()
         .items_center()
         .justify_between()
@@ -368,11 +407,10 @@ fn render_machine_group(
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(7.0))
+                .gap(px(6.0))
                 .child(
                     div()
-                        .w(px(6.0))
-                        .h(px(6.0))
+                        .size(px(7.0))
                         .flex_shrink_0()
                         .rounded_full()
                         .bg(dot_color),
@@ -381,14 +419,14 @@ fn render_machine_group(
                     div()
                         .truncate()
                         .font_family(mono_font())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(11.0))
                         .text_color(if group.online {
                             palette.muted
                         } else {
                             palette.dim
                         })
-                        .child(heading_label.to_uppercase()),
+                        .child(heading_label),
                 ),
         );
 
@@ -402,14 +440,21 @@ fn render_machine_group(
                     format!("term-new-machine-{machine_id}").into(),
                 ))
                 .flex_shrink_0()
-                .size(px(20.0))
+                .h(px(20.0))
+                .px(px(7.0))
                 .rounded(px(RADIUS_XS))
+                .bg(palette.bg_hover)
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.hover))
+                .hover(move |s| s.bg(palette.bg_selected).text_color(palette.fg))
                 .flex()
                 .items_center()
                 .justify_center()
-                .tooltip(|window, cx| Tooltip::new("New terminal").build(window, cx))
+                .font_family(mono_font())
+                .text_size(px(10.5))
+                .text_color(palette.muted)
+                .tooltip(|window, cx| {
+                    Tooltip::new("New terminal on this machine").build(window, cx)
+                })
                 .on_click(move |_, window, cx| {
                     if let Some(create) = &create {
                         create(machine_id.clone(), window, cx);
@@ -417,7 +462,7 @@ fn render_machine_group(
                         on_new_local(window, cx);
                     }
                 })
-                .child(icons::plus(palette.muted)),
+                .child("New"),
         );
     }
 
@@ -426,11 +471,11 @@ fn render_machine_group(
     if group.terminals.is_empty() {
         section = section.child(
             div()
-                .px(px(8.0))
+                .px(px(9.0))
                 .py(px(4.0))
                 .font_family(mono_font())
                 .text_size(px(11.0))
-                .text_color(palette.muted)
+                .text_color(palette.dim)
                 .child("No terminals."),
         );
     } else {
@@ -440,6 +485,7 @@ fn render_machine_group(
                 && props.selected_terminal_id == Some(terminal.id.as_str());
             rows = rows.child(render_terminal_row(
                 terminal,
+                group.online,
                 selected,
                 &palette,
                 Rc::clone(&props.handlers.on_select_terminal),
@@ -454,11 +500,12 @@ fn render_machine_group(
         if !group.online {
             section = section.child(
                 div()
-                    .px(px(8.0))
+                    .px(px(9.0))
                     .pt(px(2.0))
-                    .font_family(sans_font())
+                    .font_family(mono_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.0))
+                    .text_size(px(11.0))
+                    .line_height(px(15.0))
                     .text_color(palette.muted)
                     .child("They keep running there and show again when it is back."),
             );
@@ -470,6 +517,7 @@ fn render_machine_group(
 
 fn render_terminal_row(
     terminal: &TerminalSummary,
+    machine_online: bool,
     selected: bool,
     palette: &BeepPalette,
     on_select: SelectTerminalCallback,
@@ -477,42 +525,35 @@ fn render_terminal_row(
 ) -> AnyElement {
     let palette = *palette;
     let term_id = terminal.id.clone();
-    let mut row = div()
-        .id(ElementId::Name(format!("terminal-row-{term_id}").into()))
-        .group("terminal-row")
-        .relative()
+    let is_live = terminal.running && machine_online;
+    let dot_color = if is_live {
+        palette.ok
+    } else {
+        palette.dim.opacity(0.45)
+    };
+    let (badge_text, badge_fg, badge_bg) = if terminal.running {
+        ("running", palette.ok, palette.ok.opacity(0.14))
+    } else {
+        ("exited", palette.dim, palette.bg_hover)
+    };
+    let where_line = terminal
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("~");
+
+    let mut top_line = div()
         .w_full()
-        .h(px(30.0))
-        .flex_shrink_0()
-        .px(px(8.0))
-        .rounded(px(RADIUS_SM))
-        .cursor_pointer()
-        .hover(move |s| if selected { s } else { s.bg(palette.hover) })
         .flex()
         .items_center()
-        .gap(px(7.0))
-        .on_click(move |_, window, cx| on_select(term_id.clone(), window, cx))
-        .child(icons::render_glyph(
-            UiGlyph::Terminals,
-            14.0,
-            if !terminal.running {
-                palette.dim
-            } else if selected {
-                palette.primary_text()
-            } else {
-                palette.muted
-            },
-        ))
+        .gap(px(8.0))
         .child(
             div()
-                .min_w_0()
-                .max_w(px(112.0))
-                .truncate()
-                .font_family(sans_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(12.5))
-                .text_color(palette.primary_text())
-                .child(terminal.title.clone()),
+                .size(px(7.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(dot_color),
         )
         .child(
             div()
@@ -520,25 +561,72 @@ fn render_terminal_row(
                 .flex_1()
                 .truncate()
                 .font_family(mono_font())
-                .text_size(px(10.5))
-                .text_color(palette.muted)
-                .child(format_terminal_subtitle(terminal)),
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(12.5))
+                .text_color(palette.fg)
+                .child(terminal.title.clone()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(3.0))
+                .bg(badge_bg)
+                .font_family(mono_font())
+                .text_size(px(10.0))
+                .line_height(px(13.0))
+                .text_color(badge_fg)
+                .child(badge_text),
         );
 
+    if let Some(pane) = active_pane {
+        top_line = top_line.child(terminal_action(TerminalAction::Close, pane, true, &palette));
+    }
+
+    let sub_line = div()
+        .pl(px(15.0))
+        .w_full()
+        .truncate()
+        .font_family(mono_font())
+        .text_size(px(11.0))
+        .text_color(palette.muted)
+        .child(where_line.to_owned());
+
+    let mut row = div()
+        .id(ElementId::Name(format!("terminal-row-{term_id}").into()))
+        .group("terminal-row")
+        .relative()
+        .w_full()
+        .flex_shrink_0()
+        .px(px(9.0))
+        .py(px(7.0))
+        .rounded(px(RADIUS_XS))
+        .cursor_pointer()
+        .hover(move |s| {
+            if selected {
+                s
+            } else {
+                s.bg(palette.fg.opacity(0.04))
+            }
+        })
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .on_click(move |_, window, cx| on_select(term_id.clone(), window, cx))
+        .child(top_line)
+        .child(sub_line);
+
     if selected {
-        row = row.bg(palette.dark_tint(0.075, palette.active_pill)).child(
+        row = row.bg(palette.bg_selected).child(
             div()
                 .absolute()
                 .left_0()
-                .top(px(4.0))
-                .bottom(px(4.0))
+                .top_0()
+                .bottom_0()
                 .w(px(2.0))
-                .rounded_full()
                 .bg(palette.accent),
         );
-    }
-    if let Some(pane) = active_pane {
-        row = row.child(terminal_action(TerminalAction::Close, pane, true, &palette));
     }
 
     row.into_any_element()
@@ -564,18 +652,21 @@ fn terminal_action(
         <path d="M7 13H4L1.5 10.5 10 2l4 4-7 7Zm-2-6 4 4m-2 2h7" fill="none" stroke="black"
               stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>"#;
-    let (id, hint, icon) = match action {
+    let is_close = matches!(action, TerminalAction::Close);
+    let (id, label, hint, icon) = match action {
         TerminalAction::Restart => (
             "terminal-stage-restart",
+            None,
             "Restart local shell",
             icons::refresh(palette.muted),
         ),
         TerminalAction::Clear => (
             "terminal-stage-clear",
+            Some("Clear"),
             "Clear screen (Ctrl+L)",
             svg()
                 .data(ERASER)
-                .size(px(14.0))
+                .size(px(13.0))
                 .text_color(palette.muted)
                 .into_any_element(),
         ),
@@ -585,20 +676,21 @@ fn terminal_action(
             } else {
                 "terminal-stage-close"
             },
+            if in_row { None } else { Some("Close") },
             "Close local shell",
-            icons::close(palette.muted),
+            icons::close(if in_row { palette.muted } else { palette.err }),
         ),
     };
     let mut button = div()
         .id(id)
-        .size(px(if in_row { 18.0 } else { 24.0 }))
+        .h(px(if in_row { 18.0 } else { 22.0 }))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
+        .gap(px(4.0))
         .rounded(px(RADIUS_XS))
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.hover))
         .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
@@ -622,6 +714,22 @@ fn terminal_action(
         })
         .child(icon);
 
+    if let Some(text) = label {
+        button = button
+            .px(px(7.0))
+            .bg(palette.bg_hover)
+            .hover(move |s| s.bg(palette.bg_selected))
+            .font_family(sans_font())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(11.5))
+            .text_color(if is_close { palette.err } else { palette.fg })
+            .child(text);
+    } else {
+        button = button
+            .w(px(if in_row { 18.0 } else { 22.0 }))
+            .hover(move |s| s.bg(palette.bg_selected));
+    }
+
     if in_row {
         button = button
             .opacity(0.0)
@@ -630,13 +738,50 @@ fn terminal_action(
     button.into_any_element()
 }
 
+fn render_split_button(palette: &BeepPalette, on_split: NewLocalTerminalCallback) -> AnyElement {
+    let palette = *palette;
+    const SPLIT_SVG: &[u8] =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+        <rect x="2" y="2.5" width="12" height="11" rx="1.5" fill="none" stroke="black" stroke-width="1.4"/>
+        <path d="M8 2.5v11" fill="none" stroke="black" stroke-width="1.4"/>
+    </svg>"#;
+
+    div()
+        .id("terminal-stage-split")
+        .h(px(22.0))
+        .px(px(7.0))
+        .rounded(px(RADIUS_XS))
+        .bg(palette.bg_hover)
+        .cursor_pointer()
+        .hover(move |s| s.bg(palette.bg_selected))
+        .flex()
+        .items_center()
+        .gap(px(4.5))
+        .font_family(sans_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(11.5))
+        .text_color(palette.fg)
+        .tooltip(|window, cx| Tooltip::new("Open or focus split shell").build(window, cx))
+        .on_click(move |_, window, cx| on_split(window, cx))
+        .child(
+            svg()
+                .data(SPLIT_SVG)
+                .size(px(13.0))
+                .text_color(palette.muted),
+        )
+        .child("Split")
+        .into_any_element()
+}
+
 fn render_right_pane(
     terminal_pane: Option<Entity<TerminalPane>>,
     selected_summary: Option<&TerminalSummary>,
+    has_any_terminals: bool,
     local_machine: &str,
     palette: &BeepPalette,
     on_open_terminal: NewLocalTerminalCallback,
 ) -> AnyElement {
+    let palette = *palette;
     let stage = div()
         .flex_1()
         .min_w_0()
@@ -648,44 +793,101 @@ fn render_right_pane(
         .flex_col();
 
     if let Some(pane) = terminal_pane {
-        let detail = selected_summary.map_or("Shell", |terminal| {
-            terminal
-                .cwd
-                .as_deref()
-                .map(str::trim)
-                .filter(|cwd| !cwd.is_empty())
-                .unwrap_or(&terminal.title)
-        });
-        let toolbar = div()
-            .h(px(34.0))
-            .flex_shrink_0()
-            .px(px(10.0))
+        let shell_name = selected_summary
+            .map(|t| t.title.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("shell");
+        let cwd_label = selected_summary
+            .and_then(|t| t.cwd.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("~");
+        let is_running = selected_summary.is_none_or(|t| t.running);
+
+        let left_meta = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
-            .gap(px(2.0))
-            .border_b_1()
-            .border_color(palette.border)
-            .bg(palette.sheet)
+            .gap(px(7.0))
             .child(icons::terminals(palette.muted))
             .child(
                 div()
-                    .ml(px(6.0))
-                    .flex_1()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.5))
+                    .text_color(palette.fg)
+                    .child(shell_name.to_owned()),
+            )
+            .child(
+                div()
                     .min_w_0()
                     .truncate()
                     .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.prose())
-                    .child(format!("{local_machine} · {detail}")),
-            )
-            .children(
-                [
-                    TerminalAction::Restart,
-                    TerminalAction::Clear,
-                    TerminalAction::Close,
-                ]
-                .map(|action| terminal_action(action, &pane, false, palette)),
+                    .text_size(px(11.5))
+                    .text_color(palette.muted)
+                    .child(format!("{local_machine} · {cwd_label}")),
             );
+
+        let state_chip = div()
+            .flex_shrink_0()
+            .px(px(6.0))
+            .py(px(1.5))
+            .rounded(px(3.0))
+            .bg(if is_running {
+                palette.ok.opacity(0.14)
+            } else {
+                palette.bg_hover
+            })
+            .font_family(mono_font())
+            .text_size(px(10.5))
+            .text_color(if is_running {
+                palette.ok
+            } else {
+                palette.muted
+            })
+            .child(if is_running { "running" } else { "exited" });
+
+        let controls = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .child(state_chip)
+            .child(render_split_button(&palette, Rc::clone(&on_open_terminal)))
+            .child(terminal_action(
+                TerminalAction::Clear,
+                &pane,
+                false,
+                &palette,
+            ))
+            .child(terminal_action(
+                TerminalAction::Restart,
+                &pane,
+                false,
+                &palette,
+            ))
+            .child(terminal_action(
+                TerminalAction::Close,
+                &pane,
+                false,
+                &palette,
+            ));
+
+        let toolbar = div()
+            .h(px(38.0))
+            .flex_shrink_0()
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .border_b_1()
+            .border_color(palette.border)
+            .bg(palette.sheet)
+            .child(left_meta)
+            .child(controls);
 
         // Keep the dock's built-in toolbar outside the page viewport. The live
         // grid still measures its own space and handles input and scrolling.
@@ -705,34 +907,102 @@ fn render_right_pane(
                     .child(pane),
             );
 
-        return stage.child(toolbar).child(viewport).into_any_element();
+        let footer = div()
+            .h(px(28.0))
+            .flex_shrink_0()
+            .px(px(12.0))
+            .bg(palette.sheet)
+            .border_t_1()
+            .border_color(palette.border)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .font_family(mono_font())
+            .text_size(px(11.0))
+            .text_color(palette.muted)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(div().size(px(7.0)).rounded_full().bg(if is_running {
+                        palette.ok
+                    } else {
+                        palette.dim
+                    }))
+                    .child(format!("Attached to {local_machine}")),
+            )
+            .child(
+                div()
+                    .text_color(palette.dim)
+                    .child("Ctrl+L clear · Shift+Esc focus"),
+            );
+
+        return stage
+            .child(toolbar)
+            .child(viewport)
+            .child(footer)
+            .into_any_element();
     }
 
+    let empty_title = if has_any_terminals {
+        "Pick a terminal"
+    } else {
+        "No terminals yet"
+    };
+    let empty_sub = if has_any_terminals {
+        "Select a terminal in the machine list or start a fresh local shell."
+    } else {
+        "Open an interactive shell on this machine or run commands across your mesh."
+    };
+
+    let painting = div()
+        .relative()
+        .w_full()
+        .max_w(px(440.0))
+        .h(px(164.0))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(palette.border)
+        .overflow_hidden()
+        .bg(palette.sheet)
+        .child(painted_art::render_daily_backdrop(palette.dark));
+
     stage
+        .bg(palette.sheet)
         .items_center()
         .justify_center()
-        .gap(px(8.0))
+        .gap(px(12.0))
         .p(px(28.0))
-        .child(icons::render_glyph(UiGlyph::Terminals, 26.0, palette.dim))
+        .child(painting)
         .child(
             div()
-                .font_family(sans_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(14.0))
-                .text_color(palette.primary_text())
-                .child("No terminal open"),
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(14.0))
+                        .text_color(palette.fg)
+                        .child(empty_title),
+                )
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .text_size(px(12.5))
+                        .text_color(palette.muted)
+                        .child(empty_sub),
+                ),
         )
-        .child(
-            div()
-                .font_family(sans_font())
-                .text_size(px(12.0))
-                .text_color(palette.muted)
-                .child("Start a local shell or select a terminal in the list."),
-        )
-        .child(div().mt(px(6.0)).child(new_terminal_button(
+        .child(div().mt(px(2.0)).child(new_terminal_button(
             "terminals-empty-open-btn",
             true,
-            palette,
+            false,
+            &palette,
             on_open_terminal,
         )))
         .into_any_element()

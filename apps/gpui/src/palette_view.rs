@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
 /// Fixed width of the centered `.cc-pal` Command Palette dialog (`560px`).
 pub const PALETTE_WIDTH_PX: f32 = 560.0;
@@ -1217,7 +1217,7 @@ impl CommandPalette {
     /// Creates a closed `CommandPalette` entity ready to be toggled on `Cmd+K`.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search commands, projects, or sessions...")
+            InputState::new(window, cx).placeholder("Search projects, sessions, or actions...")
         });
 
         let sub = cx.subscribe_in(
@@ -1614,27 +1614,46 @@ impl Render for CommandPalette {
         if let Some(ref chip_label) = drilldown_chip {
             let chip_bg = palette_kbd_bg(&palette);
             let chip_border = palette_kbd_border(&palette, true);
+            let palette_copy = palette;
             search_row = search_row.child(
                 div()
                     .id("command-palette-drilldown-chip")
                     .flex_shrink_0()
-                    .max_w(px(220.0))
+                    .max_w(px(236.0))
+                    .h(px(22.0))
                     .px(px(7.0))
-                    .py(px(2.0))
                     .rounded(px(RADIUS_XS))
                     .bg(chip_bg)
                     .border_1()
                     .border_color(chip_border)
                     .cursor_pointer()
-                    .truncate()
-                    .font_family(mono_font())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(11.5))
-                    .text_color(palette.fg)
+                    .hover(move |s| {
+                        s.bg(palette_copy.bg_selected)
+                            .border_color(palette_copy.border_strong)
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let _ = this.exit_project_drilldown(cx);
                     }))
-                    .child(SharedString::from(chip_label.clone())),
+                    .child(
+                        div()
+                            .font_family(mono_font())
+                            .text_size(px(10.5))
+                            .text_color(palette.muted)
+                            .child("←"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono_font())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(11.0))
+                            .text_color(palette.fg)
+                            .child(SharedString::from(chip_label.clone())),
+                    ),
             );
         }
 
@@ -1647,7 +1666,7 @@ impl Render for CommandPalette {
                     .cleanable(true)
                     .w_full()
                     .font_family(sans_font())
-                    .text_size(px(15.0))
+                    .text_size(px(14.5))
                     .text_color(palette.fg),
             ),
         );
@@ -1664,7 +1683,7 @@ impl Render for CommandPalette {
             let empty_message = if let Some(ref chip_label) = drilldown_chip {
                 SharedString::from(format!("No sessions in {chip_label}."))
             } else if trimmed_query.is_empty() {
-                SharedString::from("No matching commands, projects, or sessions.")
+                SharedString::from("No matching projects, sessions, or actions.")
             } else {
                 SharedString::from(format!("Nothing matches \"{trimmed_query}\"."))
             };
@@ -1694,14 +1713,27 @@ impl Render for CommandPalette {
                 let show_header = idx == 0 || self.cached_results[idx - 1].kind != entry.kind;
                 if show_header {
                     let header_text = match &drilldown_chip {
-                        Some(chip) => SharedString::from(chip.clone()),
+                        Some(chip) => SharedString::from(chip.to_ascii_uppercase()),
                         None => SharedString::from(entry.kind.section_label()),
                     };
                     list = list.child(render_section_label(header_text, idx == 0, &palette));
                 }
 
                 let is_selected = idx == selected_idx;
-                list = list.child(self.render_entry_row(idx, entry, is_selected, &palette, cx));
+                let has_project_sessions = self.project_drilldown.is_none()
+                    && matches!(
+                        &entry.command,
+                        PaletteCommand::SelectProject { project_id }
+                            if self.sessions.iter().any(|s| s.project_id.as_deref() == Some(project_id.as_str()))
+                    );
+                list = list.child(self.render_entry_row(
+                    idx,
+                    entry,
+                    is_selected,
+                    has_project_sessions,
+                    &palette,
+                    cx,
+                ));
             }
 
             if let Some(note) = &self.cached_truncation_note {
@@ -1710,9 +1742,9 @@ impl Render for CommandPalette {
                         .w_full()
                         .px(px(10.0))
                         .py(px(6.0))
-                        .font_family(sans_font())
+                        .font_family(mono_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(11.5))
+                        .text_size(px(11.0))
                         .text_color(palette.dim)
                         .child(note.clone()),
                 );
@@ -1737,27 +1769,43 @@ impl Render for CommandPalette {
         let mut footer = div()
             .w_full()
             .px(px(14.0))
-            .py(px(6.0))
+            .py(px(6.5))
             .border_t_1()
             .border_color(palette.border)
             .flex()
             .items_center()
-            .gap(px(14.0))
-            .child(render_footer_pair(&["Up", "Down"], "move", &palette))
-            .child(render_footer_pair(&["Enter"], "open", &palette));
+            .gap(px(8.0))
+            .child(render_footer_pair("↑↓", "navigate", true, &palette))
+            .child(render_footer_dot(&palette))
+            .child(render_footer_pair("↵", "open", true, &palette))
+            .child(render_footer_dot(&palette));
 
         if drilldown_chip.is_some() {
-            footer = footer.child(render_footer_pair(&["Left"], "back", &palette));
-        } else if selected_is_project {
-            footer = footer.child(render_footer_pair(&["Right"], "sessions", &palette));
+            footer = footer
+                .child(render_footer_pair("←", "back", true, &palette))
+                .child(render_footer_dot(&palette));
+        } else {
+            footer = footer
+                .child(render_footer_pair(
+                    "→",
+                    "sessions",
+                    selected_is_project,
+                    &palette,
+                ))
+                .child(render_footer_dot(&palette));
         }
 
-        footer = footer.child(render_footer_pair(&["Esc"], "close", &palette));
+        footer = footer.child(render_footer_pair("esc", "close", true, &palette));
+
+        let lit_top = div()
+            .w_full()
+            .h(px(1.0))
+            .bg(palette.dark_tint(0.08, palette.border));
 
         let dialog = div()
             .id("command-palette-dialog")
             .w(px(PALETTE_WIDTH_PX))
-            .rounded(px(10.0))
+            .rounded(px(RADIUS_MD))
             .bg(palette_panel_bg(&palette))
             .border_1()
             .border_color(palette_panel_border(&palette))
@@ -1769,12 +1817,13 @@ impl Render for CommandPalette {
                 cx.stop_propagation();
             })
             .capture_key_down(cx.listener(Self::handle_key_capture))
+            .child(lit_top)
             .child(search_row)
             .child(results)
             .child(footer);
 
         let scrim_bg = if palette.dark {
-            Hsla::from(rgb(0x000000)).opacity(0.50)
+            Hsla::from(rgb(0x000000)).opacity(0.52)
         } else {
             palette.fg.opacity(0.18)
         };
@@ -1808,6 +1857,7 @@ impl CommandPalette {
         idx: usize,
         entry: &PaletteEntry,
         is_selected: bool,
+        has_project_sessions: bool,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1819,19 +1869,57 @@ impl CommandPalette {
         let title_text = prepared
             .map(|r| r.title.clone())
             .unwrap_or_else(|| SharedString::from(entry.title.clone()));
-        let trailing_meta = prepared.and_then(|r| r.trailing_meta.clone());
+        let subtitle_text = prepared.and_then(|r| r.trailing_meta.clone()).or_else(|| {
+            entry
+                .subtitle
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| SharedString::from(s.to_owned()))
+        });
         let hover_bg = palette_row_hover_bg(&palette);
 
         let leading_icon = render_entry_icon(entry, is_selected, &palette);
 
         let title_el = div()
-            .min_w_0()
+            .flex_shrink_0()
+            .max_w(px(290.0))
             .truncate()
             .font_family(sans_font())
-            .font_weight(FontWeight::NORMAL)
+            .font_weight(if is_selected {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
             .text_size(px(13.0))
             .text_color(palette.fg)
             .child(title_text);
+
+        let mut text_group = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(title_el);
+
+        if let Some(sub) = subtitle_text {
+            text_group = text_group.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(if entry.subtitle_is_path {
+                        mono_font()
+                    } else {
+                        sans_font()
+                    })
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.5))
+                    .text_color(palette.muted)
+                    .child(sub),
+            );
+        }
 
         let mut row = div()
             .id(row_id)
@@ -1845,7 +1933,7 @@ impl CommandPalette {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .gap(px(10.0))
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 if this.last_mouse_position != Some(event.position) {
                     this.last_mouse_position = Some(event.position);
@@ -1880,11 +1968,13 @@ impl CommandPalette {
             .items_center()
             .gap(px(10.0))
             .child(leading_icon)
-            .child(title_el);
+            .child(text_group);
 
         row = row.child(left);
 
-        if let Some(trailing) = render_entry_trailing(entry, trailing_meta, is_selected, &palette) {
+        if let Some(trailing) =
+            render_entry_trailing(entry, is_selected, has_project_sessions, &palette)
+        {
             row = row.child(trailing);
         }
 
@@ -1900,9 +1990,9 @@ fn render_section_label(label: SharedString, is_first: bool, palette: &BeepPalet
         .items_center()
         .truncate()
         .font_family(mono_font())
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(10.5))
-        .text_color(palette.muted)
+        .text_color(palette.dim)
         .child(label);
 
     if is_first {
@@ -1952,8 +2042,8 @@ fn render_entry_icon(entry: &PaletteEntry, is_selected: bool, palette: &BeepPale
 
 fn render_entry_trailing(
     entry: &PaletteEntry,
-    prepared_meta: Option<SharedString>,
     is_selected: bool,
+    has_project_sessions: bool,
     palette: &BeepPalette,
 ) -> Option<AnyElement> {
     if let Some(shortcut) = entry.shortcut {
@@ -1963,51 +2053,46 @@ fn render_entry_trailing(
         }
     }
 
-    if entry.kind == PaletteEntryKind::Action {
-        return None;
-    }
-
-    let meta = prepared_meta.or_else(|| {
-        entry
-            .subtitle
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| SharedString::from(s.to_owned()))
-    });
-    let status_dot = session_status_dot_color(entry, palette);
-
-    if meta.is_none() && status_dot.is_none() {
-        return None;
-    }
-
-    let mut right = div().flex_shrink_0().flex().items_center().gap(px(6.0));
-
-    if let Some(dot_color) = status_dot {
-        right = right.child(
+    if entry.kind == PaletteEntryKind::Project && has_project_sessions {
+        return Some(
             div()
-                .w(px(PALETTE_STATUS_DOT_PX))
-                .h(px(PALETTE_STATUS_DOT_PX))
                 .flex_shrink_0()
-                .rounded_full()
-                .bg(dot_color),
+                .flex()
+                .items_center()
+                .gap(px(4.5))
+                .child(render_kbd_key("→", is_selected, palette))
+                .child(
+                    div()
+                        .font_family(mono_font())
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(10.5))
+                        .text_color(if is_selected {
+                            palette.muted
+                        } else {
+                            palette.dim
+                        })
+                        .child("sessions"),
+                )
+                .into_any_element(),
         );
     }
 
-    if let Some(text) = meta {
-        right = right.child(
-            div()
-                .max_w(px(230.0))
-                .truncate()
-                .font_family(mono_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.5))
-                .text_color(palette.muted)
-                .child(text),
-        );
-    }
-
-    Some(right.into_any_element())
+    let status_dot = session_status_dot_color(entry, palette)?;
+    Some(
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .w(px(PALETTE_STATUS_DOT_PX))
+                    .h(px(PALETTE_STATUS_DOT_PX))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(status_dot),
+            )
+            .into_any_element(),
+    )
 }
 
 fn session_status_dot_color(entry: &PaletteEntry, palette: &BeepPalette) -> Option<Hsla> {
@@ -2030,35 +2115,71 @@ fn render_shortcut_chord(keys: &[&str], selected: bool, palette: &BeepPalette) -
     row.into_any_element()
 }
 
+fn display_keycap_label(label: &str) -> &str {
+    if label == "Cmd" {
+        if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl"
+        }
+    } else if label == "Alt" || label == "Opt" {
+        if cfg!(target_os = "macos") {
+            "⌥"
+        } else {
+            "Alt"
+        }
+    } else if label == "Shift" {
+        if cfg!(target_os = "macos") {
+            "⇧"
+        } else {
+            "Shift"
+        }
+    } else {
+        label
+    }
+}
+
 fn render_kbd_key(label: &str, selected: bool, palette: &BeepPalette) -> AnyElement {
     let fg = if selected { palette.fg } else { palette.muted };
+    let display = display_keycap_label(label);
 
     div()
         .flex_shrink_0()
         .px(px(4.5))
         .py(px(1.0))
-        .rounded(px(4.0))
+        .rounded(px(RADIUS_XS))
         .bg(palette_kbd_bg(palette))
         .border_1()
         .border_color(palette_kbd_border(palette, selected))
         .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(11.0))
+        .text_size(px(10.5))
         .text_color(fg)
-        .child(SharedString::from(label.to_owned()))
+        .child(SharedString::from(display.to_owned()))
+        .into_any_element()
+}
+
+fn render_footer_dot(palette: &BeepPalette) -> AnyElement {
+    div()
+        .font_family(mono_font())
+        .text_size(px(10.5))
+        .text_color(palette.dim.opacity(0.75))
+        .child("·")
         .into_any_element()
 }
 
 fn render_footer_pair(
-    keys: &[&'static str],
+    key_cap: &'static str,
     desc: &'static str,
+    active: bool,
     palette: &BeepPalette,
 ) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap(px(5.0))
-        .child(render_shortcut_chord(keys, false, palette))
+        .gap(px(4.5))
+        .opacity(if active { 1.0 } else { 0.62 })
+        .child(render_kbd_key(key_cap, false, palette))
         .child(
             div()
                 .font_family(mono_font())

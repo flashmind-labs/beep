@@ -4,12 +4,12 @@
 //!
 //! - When `selected_project` is `None`: renders the Projects index with subtle top Monet
 //!   `HazeArt`, open sessions above a responsive grid of repositories grouped by folder and org.
-//! - When `selected_project` is `Some(project)`: pairs with [`render_project_rail`] (`268px`
-//!   left session + project-card rail replacing the global sidebar) to render the `38px` `.cc-top`
-//!   window bar, `34px` `.cc-mstrip.pj-strip` status strip, atmospheric bottom-right `HorizonArt`
-//!   board lanes (`NEEDS YOU`, `WORKING`, `READY TO REVIEW`, `DONE TODAY`) + floating `.cc-pjc`
-//!   project composer, and full-width sub-tab detail lists (`PullRequests`, `Issues`, `Sessions`,
-//!   `Machines`).
+//! - When `selected_project` is `Some(project)`: pairs with [`render_project_rail`] (`240px`
+//!   left session + project-card rail replacing the global sidebar) to render the `42px` `.cc-top`
+//!   window bar, `26px` `.cc-mstrip.pj-strip` status strip pills, atmospheric bottom-right
+//!   `HorizonArt` board lanes (`NEEDS YOU`, `WORKING`, `READY TO REVIEW`, `DONE TODAY`) + floating
+//!   `.cc-pjc` project composer, and full-width sub-tab detail lists (`PullRequests`, `Issues`,
+//!   `Sessions`, `Running`, `Machines`, `Sync`).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -34,20 +34,20 @@ use gpui_kit::{
 
 use crate::icons::{self, UiGlyph};
 use crate::painted_art;
-use crate::theme::{BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, CTL_HEIGHT_PX, mono_font, sans_font};
 use crate::top_bar_popovers::{TopBarCluster, render_top_bar_right_cluster};
 
-/// Fixed height of the Projects index header (`40px`).
-pub const PROJECTS_HEADER_HEIGHT_PX: f32 = 40.0;
+/// Fixed height of the Projects index header (`42px`).
+pub const PROJECTS_HEADER_HEIGHT_PX: f32 = 42.0;
 
-/// Fixed height of the single-project `.cc-top` top window bar (`38px`).
-pub const SINGLE_PROJECT_TOP_BAR_HEIGHT_PX: f32 = 38.0;
+/// Fixed height of the single-project `.cc-top` top window bar (`42px`).
+pub const SINGLE_PROJECT_TOP_BAR_HEIGHT_PX: f32 = 42.0;
 
-/// Fixed height of the `.cc-mstrip.pj-strip` status strip (`34px`).
-pub const PROJECT_STATUS_STRIP_HEIGHT_PX: f32 = 34.0;
+/// Fixed height of the `.cc-mstrip.pj-strip` status strip pills (`26px`, `--ctl-h`).
+pub const PROJECT_STATUS_STRIP_HEIGHT_PX: f32 = 26.0;
 
-/// Fixed width of the `.rail` left project session rail (`268px`).
-pub const PROJECT_RAIL_WIDTH_PX: f32 = 268.0;
+/// Fixed width of the `.cc-rail` left project session rail (`240px`).
+pub const PROJECT_RAIL_WIDTH_PX: f32 = 240.0;
 
 /// Legacy width constant preserved for external callers.
 pub const PROJECT_NAV_RAIL_WIDTH_PX: f32 = 236.0;
@@ -70,11 +70,11 @@ pub const BOARD_READY_TO_REVIEW_CAP: usize = 8;
 /// Maximum cards rendered in the `DONE TODAY` board lane (`10`).
 pub const BOARD_DONE_TODAY_CAP: usize = 10;
 
-/// Target width of each populated lane column on the Project Board (`308px`, max `320px`).
+/// Target width of each populated lane column on the Project Board (`308px`, max `420px`).
 pub const PROJECT_BOARD_LANE_WIDTH_PX: f32 = 308.0;
 
-/// Maximum width of the floating bottom `.cc-pjc` project composer card (`580px`).
-pub const PROJECT_COMPOSER_MAX_WIDTH_PX: f32 = 580.0;
+/// Maximum width of the floating bottom `.cc-pjc` project composer card (`760px`).
+pub const PROJECT_COMPOSER_MAX_WIDTH_PX: f32 = 760.0;
 
 /// Height of the feathered top `HazeArt` backdrop on the Projects index (`180px`).
 pub const PROJECTS_INDEX_HAZE_HEIGHT_PX: f32 = 180.0;
@@ -518,7 +518,7 @@ struct CachedProjectIndexCard {
     repo_label: SharedString,
     latest_ms: i64,
     latest_label: SharedString,
-    where_label: Option<SharedString>,
+    where_machine: Option<SharedString>,
     run_label: Option<SharedString>,
     open: Vec<SessionRow>,
 }
@@ -581,6 +581,12 @@ const SVG_ISSUE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24"
 
 /// Exact pin vector glyph from `icons.tsx`.
 const SVG_PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#000"><path d="M15 3l6 6-3 1-4 4 1 5-2 2-4-4-5 5-1-1 5-5-4-4 2-2 5 1 4-4z"/></svg>"##;
+
+/// Exact team/group vector glyph from `icons.tsx`.
+const SVG_GROUP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.2" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14a5 5 0 0 1 6 5"/></svg>"##;
+
+/// Exact run/actions vector glyph from `icons.tsx`.
+const SVG_RUN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M10 8l6 4-6 4z" fill="#000" stroke="none"/></svg>"##;
 
 /// Deterministic 8-slot swatch palette matching Beep's project and machine colors.
 const SWATCH_HEX: [u32; 8] = [
@@ -1275,6 +1281,8 @@ fn plural_count(count: usize, singular: &str, plural: &str) -> String {
 enum ProjectLocalGlyph {
     Issue,
     Pin,
+    Group,
+    Run,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1378,6 +1386,14 @@ fn render_issue_glyph(size_px: f32, color: Hsla) -> AnyElement {
 
 fn render_pin_glyph(size_px: f32, color: Hsla) -> AnyElement {
     render_cached_project_svg(ProjectLocalGlyph::Pin, SVG_PIN, size_px, color)
+}
+
+fn render_group_glyph(size_px: f32, color: Hsla) -> AnyElement {
+    render_cached_project_svg(ProjectLocalGlyph::Group, SVG_GROUP, size_px, color)
+}
+
+fn render_run_glyph(size_px: f32, color: Hsla) -> AnyElement {
+    render_cached_project_svg(ProjectLocalGlyph::Run, SVG_RUN, size_px, color)
 }
 
 fn render_arrow_left_glyph(size_px: f32, color: Hsla) -> AnyElement {
@@ -2215,20 +2231,21 @@ fn cached_project_index_model(
         sort_folded_by_recent(&mut open);
         let project_machines = filter_project_machines(project, &project_sessions, machines);
         let latest = project_sessions.iter().max_by_key(|s| s.updated_ms);
-        let where_label = match project_machines.as_slice() {
+        let where_machine = match project_machines.as_slice() {
             [] => None,
-            [first] => Some(SharedString::from(format!("on {}", first.name))),
+            [first] => Some(SharedString::from(first.name.clone())),
             [first, rest @ ..] => Some(SharedString::from(format!(
-                "on {} +{}",
+                "{} +{}",
                 first.name,
                 rest.len()
             ))),
         };
-        let live = project.active_count > 0 || project.needs_you_count > 0;
-        let run_label = live.then(|| {
-            let count = project.active_count.max(project.needs_you_count);
-            SharedString::from(plural_count(count, "agent", "agents"))
-        });
+        let live_count = project
+            .active_count
+            .max(project.needs_you_count)
+            .max(open.len());
+        let run_label = (live_count > 0)
+            .then(|| SharedString::from(plural_count(live_count, "agent", "agents")));
 
         cards.push(CachedProjectIndexCard {
             project: project.clone(),
@@ -2239,7 +2256,7 @@ fn cached_project_index_model(
                 || "No activity".into(),
                 |row| row.updated_label.clone().into(),
             ),
-            where_label,
+            where_machine,
             run_label,
             open: open.into_iter().map(|entry| entry.row.clone()).collect(),
         });
@@ -2252,12 +2269,41 @@ fn cached_project_index_model(
         .iter()
         .filter(|folder| !folder.custom && folder.name.as_ref() != "Other projects")
         .count();
+    let total_running: usize = cards
+        .iter()
+        .map(|card| {
+            card.project
+                .active_count
+                .max(card.project.needs_you_count)
+                .max(card.open.len())
+        })
+        .sum();
+    let mut where_parts = Vec::with_capacity(2);
+    if groups > 0 {
+        where_parts.push(plural_count(groups, "group", "groups"));
+    }
+    if orgs > 0 {
+        where_parts.push(plural_count(orgs, "org", "orgs"));
+    }
+    let where_clause = if where_parts.is_empty() {
+        String::new()
+    } else {
+        format!(" in {}", where_parts.join(" and "))
+    };
+    let running_clause = if total_running > 0 {
+        format!(
+            ", {} running",
+            plural_count(total_running, "agent", "agents")
+        )
+    } else {
+        ", no agents running".to_owned()
+    };
     let computed = Arc::new(CachedProjectIndexModel {
         summary: format!(
-            "{} in {} and {}",
+            "{}{}{}",
             plural_count(projects.len(), "project", "projects"),
-            plural_count(groups, "group", "groups"),
-            plural_count(orgs, "org", "orgs")
+            where_clause,
+            running_clause,
         )
         .into(),
         active_indices: needs_attention_indices,
@@ -2416,35 +2462,43 @@ fn cached_project_workspace_model(
     computed
 }
 
-/// Single-project header with navigation, pinning and the shared title bar controls.
+/// Single-project `42px` `.cc-top` header with painted swatch, host/group subtitle, and mono controls.
 pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyElement {
     let palette = *props.palette;
     let project = props.project;
+    let fill = ctl_fill(&palette);
+    let fill_hi = ctl_fill_hi(&palette);
 
-    let mut left = div().flex().items_baseline().gap(px(8.0)).min_w_0().child(
-        div()
-            .flex_shrink_0()
-            .font_family(sans_font())
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(14.0))
-            .text_color(palette.fg)
-            .child(SharedString::from(project.name.clone())),
-    );
+    let mut left = div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .min_w_0()
+        .child(project_badge(project.color_index, 14.0, 12.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_family(sans_font())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(14.0))
+                .text_color(palette.fg)
+                .child(SharedString::from(project.name.clone())),
+        );
 
     if let Some(host_or_group) = resolve_project_host_or_group(project) {
         left = left.child(
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(sans_font())
+                .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.0))
-                .text_color(palette.dim)
+                .text_size(px(11.0))
+                .text_color(palette.muted)
                 .child(SharedString::from(host_or_group)),
         );
     }
 
-    let mut right = div().flex().items_center().gap(px(10.0)).min_w_0();
+    let mut right = div().flex().items_center().gap(px(6.0)).min_w_0();
 
     if props.active_tab != ProjectTab::Overview
         && let Some(on_select_tab) = props.on_select_tab.clone()
@@ -2452,19 +2506,17 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
         right = right.child(
             div()
                 .id("single-project-top-board-btn")
-                .h(px(24.0))
+                .h(px(22.0))
                 .px(px(8.0))
-                .rounded(px(RADIUS_XS))
-                .bg(palette.bg_surface)
-                .border_1()
-                .border_color(palette.border)
+                .rounded(px(3.0))
+                .bg(fill)
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.bg_hover).text_color(palette.fg))
+                .hover(move |s| s.bg(fill_hi).text_color(palette.fg))
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
+                .font_family(mono_font())
+                .font_weight(FontWeight::MEDIUM)
                 .text_size(px(11.5))
                 .text_color(palette.fg)
                 .on_click(move |_, window, cx| on_select_tab(ProjectTab::Overview, window, cx))
@@ -2479,19 +2531,17 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
         right = right.child(
             div()
                 .id("single-project-pin-toggle")
-                .h(px(24.0))
+                .h(px(22.0))
                 .px(px(8.0))
-                .rounded(px(RADIUS_XS))
-                .bg(palette.bg_surface)
-                .border_1()
-                .border_color(palette.border)
+                .rounded(px(3.0))
+                .bg(fill)
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.bg_hover).text_color(palette.fg))
+                .hover(move |s| s.bg(fill_hi).text_color(palette.fg))
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
+                .font_family(mono_font())
+                .font_weight(FontWeight::MEDIUM)
                 .text_size(px(11.5))
                 .text_color(if pinned { palette.fg } else { palette.muted })
                 .on_click(move |_, window, cx| on_pin(project_id.clone(), window, cx))
@@ -2500,6 +2550,30 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                     if pinned { palette.hot } else { palette.dim },
                 ))
                 .child(if pinned { "Unpin" } else { "Pin" }),
+        );
+    }
+
+    if let Some(on_new) = props.on_new_session {
+        let project_id = project.id.clone();
+        right = right.child(
+            div()
+                .id("single-project-new-agent")
+                .h(px(22.0))
+                .px(px(8.0))
+                .rounded(px(3.0))
+                .bg(fill)
+                .cursor_pointer()
+                .hover(move |s| s.bg(fill_hi).text_color(palette.fg))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .font_family(mono_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(11.5))
+                .text_color(palette.fg)
+                .on_click(move |_, window, cx| on_new(Some(project_id.clone()), window, cx))
+                .child(icons::render_glyph(UiGlyph::Plus, 11.5, palette.fg))
+                .child("New"),
         );
     }
 
@@ -2513,7 +2587,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
         .px(px(16.0))
         .bg(palette.bg_base)
         .border_b_1()
-        .border_color(palette.border)
+        .border_color(project_tint(&palette, 0.055))
         .window_control_area(WindowControlArea::Drag)
         .flex()
         .items_center()
@@ -2533,10 +2607,78 @@ pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
         return render_single_project_screen(project, props, &palette);
     }
 
-    let index_model = cached_project_index_model(props.projects, props.sessions, props.machines);
-    let header = render_overview_header(&props, index_model.summary.clone());
+    let summary = if props.projects.is_empty() {
+        SharedString::from("Repositories on your machines")
+    } else {
+        cached_project_index_model(props.projects, props.sessions, props.machines)
+            .summary
+            .clone()
+    };
+    let header = render_overview_header(&props, summary);
 
     let body = if props.projects.is_empty() {
+        let mut empty_card = div()
+            .relative()
+            .overflow_hidden()
+            .w(px(340.0))
+            .max_w_full()
+            .px(px(22.0))
+            .py(px(20.0))
+            .rounded(px(4.0))
+            .bg(project_color(&palette, 0x0F1011, palette.bg_surface).opacity(0.84))
+            .border_1()
+            .border_color(project_tint(&palette, 0.10))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(8.0))
+            .child(render_lit_top_edge(&palette))
+            .child(
+                div()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(16.0))
+                    .text_color(palette.fg)
+                    .child("No projects yet"),
+            )
+            .child(
+                div()
+                    .font_family(mono_font())
+                    .text_size(px(11.5))
+                    .line_height(px(17.0))
+                    .text_color(palette.muted)
+                    .child("Choose a folder, clone a repository or start a new one."),
+            );
+
+        if let Some(add_cb) = props.on_new_session.clone() {
+            empty_card = empty_card.child(
+                div()
+                    .id("projects-empty-add-btn")
+                    .mt(px(4.0))
+                    .h(px(CTL_HEIGHT_PX))
+                    .px(px(10.0))
+                    .rounded(px(3.0))
+                    .bg(palette.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.92))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(11.5))
+                    .text_color(Hsla::from(rgb(0xFFFFFF)))
+                    .on_click(move |_, window, cx| add_cb(None, window, cx))
+                    .child(icons::render_glyph(
+                        UiGlyph::Plus,
+                        12.0,
+                        Hsla::from(rgb(0xFFFFFF)),
+                    ))
+                    .child("Add a project"),
+            );
+        }
+
         div()
             .relative()
             .overflow_hidden()
@@ -2545,42 +2687,16 @@ pub fn render_projects_view(props: ProjectsViewProps<'_>) -> AnyElement {
             .w_full()
             .flex()
             .flex_col()
-            .items_center()
+            .items_start()
             .justify_center()
-            .p(px(28.0))
+            .px(px(56.0))
+            .py(px(28.0))
             .child(painted_art::render_daily_backdrop(palette.dark))
-            .child(
-                div()
-                    .px(px(22.0))
-                    .py(px(18.0))
-                    .rounded(px(RADIUS_SM))
-                    .bg(palette.bg_surface)
-                    .border_1()
-                    .border_color(palette.border)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .font_family(sans_font())
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(13.5))
-                            .text_color(palette.fg)
-                            .child("No projects yet"),
-                    )
-                    .child(
-                        div()
-                            .font_family(sans_font())
-                            .text_size(px(12.0))
-                            .text_color(palette.muted)
-                            .child(
-                                "Shared folders and Git repositories across your mesh appear here.",
-                            ),
-                    ),
-            )
+            .child(empty_card)
             .into_any_element()
     } else {
+        let index_model =
+            cached_project_index_model(props.projects, props.sessions, props.machines);
         let column = ProjectIndex {
             model: index_model,
             palette,
@@ -2657,25 +2773,21 @@ fn render_projects_index_haze_backdrop(palette: &BeepPalette) -> AnyElement {
 
 fn render_overview_header(props: &ProjectsViewProps<'_>, summary: SharedString) -> AnyElement {
     let palette = *props.palette;
-    let mut bar = div()
-        .h(px(PROJECTS_HEADER_HEIGHT_PX))
-        .flex_shrink_0()
-        .w_full()
-        .px(px(10.0))
-        .bg(project_color(&palette, 0x0f1011, palette.bg_base))
-        .border_b_1()
-        .border_color(project_tint(&palette, 0.06))
+    let fill = ctl_fill(&palette);
+    let fill_hi = ctl_fill_hi(&palette);
+
+    let left = div()
         .flex()
-        .items_center()
+        .items_baseline()
         .gap(px(8.0))
-        .whitespace_nowrap()
+        .min_w_0()
         .child(
             div()
                 .flex_shrink_0()
                 .font_family(sans_font())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(13.5))
-                .text_color(project_color(&palette, 0xeceef1, palette.fg))
+                .text_size(px(14.0))
+                .text_color(palette.fg)
                 .child("Projects"),
         )
         .child(
@@ -2683,57 +2795,72 @@ fn render_overview_header(props: &ProjectsViewProps<'_>, summary: SharedString) 
                 .min_w_0()
                 .truncate()
                 .font_family(mono_font())
-                .text_size(px(12.0))
-                .text_color(project_color(&palette, 0x727782, palette.muted))
+                .text_size(px(11.0))
+                .text_color(palette.muted)
                 .child(summary),
         );
 
-    for (label, glyph) in [
-        ("New group", UiGlyph::Folder),
-        ("Join team", UiGlyph::Subagents),
-        ("Add a project", UiGlyph::Plus),
+    let mut tools = div().flex_shrink_0().flex().items_center().gap(px(6.0));
+    for (btn_id, label, is_add) in [
+        ("New group", "New group", false),
+        ("Join team", "Join team", false),
+        ("Add a project", "Add a project", true),
     ] {
-        let color = project_color(&palette, 0xd4d8e0, palette.fg);
+        let icon = match btn_id {
+            "New group" => icons::render_glyph(UiGlyph::Folder, 12.5, palette.fg),
+            "Join team" => render_group_glyph(12.5, palette.fg),
+            _ => icons::render_glyph(UiGlyph::Plus, 12.5, palette.fg),
+        };
         let mut button = div()
-            .id(label)
+            .id(btn_id)
             .flex_shrink_0()
-            .h(px(26.0))
-            .px(px(9.0))
-            .rounded(px(5.0))
-            .bg(project_tint(&palette, 0.04))
-            .border_1()
-            .border_color(project_tint(&palette, 0.08))
+            .h(px(22.0))
+            .px(px(8.0))
+            .rounded(px(3.0))
+            .bg(fill)
             .flex()
             .items_center()
             .gap(px(5.0))
-            .font_family(sans_font())
-            .text_size(px(12.0))
-            .text_color(color)
-            .child(icons::render_glyph(glyph, 13.0, color))
+            .font_family(mono_font())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(11.5))
+            .text_color(palette.fg)
+            .child(icon)
             .child(label);
-        if let Some(add) = props
-            .on_new_session
-            .clone()
-            .filter(|_| label == "Add a project")
-        {
+
+        if let Some(add) = props.on_new_session.clone().filter(|_| is_add) {
             button = button
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.bg_hover))
+                .hover(move |s| s.bg(fill_hi))
                 .on_click(move |_, window, cx| add(None, window, cx));
         } else {
-            button = button.opacity(0.7);
+            button = button.cursor_pointer().hover(move |s| s.bg(fill_hi));
         }
-        bar = bar.child(button);
+        tools = tools.child(button);
     }
 
-    bar.child(
-        div()
-            .flex_1()
-            .h_full()
-            .window_control_area(WindowControlArea::Drag),
-    )
-    .child(render_top_bar_right_cluster(&props.top_bar, &palette))
-    .into_any_element()
+    div()
+        .h(px(PROJECTS_HEADER_HEIGHT_PX))
+        .flex_shrink_0()
+        .w_full()
+        .px(px(16.0))
+        .bg(palette.bg_base)
+        .border_b_1()
+        .border_color(project_tint(&palette, 0.055))
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .whitespace_nowrap()
+        .child(left)
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
+        )
+        .child(tools)
+        .child(render_top_bar_right_cluster(&props.top_bar, &palette))
+        .into_any_element()
 }
 
 #[derive(IntoElement)]
@@ -2745,10 +2872,30 @@ struct ProjectIndex {
     open: Option<ProjectSessionCallback>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ProjectIndexSort {
+    Default,
+    #[default]
+    RecentActivity,
+    LastOpened,
+}
+
+impl ProjectIndexSort {
+    const ALL: [Self; 3] = [Self::Default, Self::RecentActivity, Self::LastOpened];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::RecentActivity => "Recent activity",
+            Self::LastOpened => "Last opened",
+        }
+    }
+}
+
 #[derive(Default)]
 struct IndexOptions {
     today: bool,
-    default_sort: bool,
+    sort: ProjectIndexSort,
     collapsed: HashSet<SharedString>,
 }
 
@@ -2777,12 +2924,17 @@ impl RenderOnce for ProjectIndex {
         window.use_keyed_state("project-index-shortcut", cx, |window, cx| {
             let id = window.window_handle().window_id();
             cx.observe_keystrokes(move |_, event, window, cx| {
-                if window.window_handle().window_id() == id
-                    && event.action.is_none()
-                    && matches!(event.keystroke.key.as_str(), "/" | "slash")
+                if window.window_handle().window_id() != id || event.action.is_some() {
+                    return;
+                }
+                let is_slash = matches!(event.keystroke.key.as_str(), "/" | "slash")
                     && event.keystroke.modifiers == Default::default()
-                    && !focus.is_focused(window)
-                {
+                    && !focus.is_focused(window);
+                let is_find = event.keystroke.key.eq_ignore_ascii_case("f")
+                    && (event.keystroke.modifiers.platform || event.keystroke.modifiers.control)
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.shift;
+                if is_slash || is_find {
                     focus.focus(window, cx);
                 }
             })
@@ -2790,9 +2942,11 @@ impl RenderOnce for ProjectIndex {
         let options =
             window.use_keyed_state("project-index-options", cx, |_, _| IndexOptions::default());
         let state = options.read(cx);
+        let today_filter = state.today;
+        let sort_mode = state.sort;
         let query = input.read(cx).value().trim().to_lowercase();
         let now = current_epoch_ms();
-        let since = if state.today {
+        let since = if today_filter {
             now - now.rem_euclid(ONE_DAY_MS)
         } else {
             0
@@ -2837,14 +2991,14 @@ impl RenderOnce for ProjectIndex {
             }
             matches = true;
             cards.sort_by_key(|card| {
-                (
-                    !card.project.pinned,
-                    std::cmp::Reverse(if state.default_sort {
-                        0
-                    } else {
-                        card.latest_ms
-                    }),
-                )
+                let rank_ms = match sort_mode {
+                    ProjectIndexSort::Default => 0,
+                    ProjectIndexSort::RecentActivity => card.latest_ms,
+                    ProjectIndexSort::LastOpened => {
+                        card.open.first().map_or(card.latest_ms, |s| s.updated_ms)
+                    }
+                };
+                (!card.project.pinned, std::cmp::Reverse(rank_ms))
             });
             column = column.child(self.section(
                 folder,
@@ -2855,14 +3009,59 @@ impl RenderOnce for ProjectIndex {
             ));
         }
         if !matches {
-            column = column.child(render_quiet_empty_panel(
-                if query.is_empty() {
-                    "No projects active today."
-                } else {
-                    "No projects match."
-                },
-                &self.palette,
-            ));
+            if query.is_empty() && today_filter {
+                let options_reset = options.clone();
+                let palette = self.palette;
+                let fill = ctl_fill(&palette);
+                let fill_hi = ctl_fill_hi(&palette);
+                column = column.child(
+                    lit_panel(&palette)
+                        .px(px(18.0))
+                        .py(px(22.0))
+                        .items_center()
+                        .justify_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .font_family(sans_font())
+                                .text_size(px(13.0))
+                                .text_color(palette.muted)
+                                .child("No projects active today."),
+                        )
+                        .child(
+                            div()
+                                .id("projects-today-show-all")
+                                .h(px(22.0))
+                                .px(px(10.0))
+                                .rounded(px(3.0))
+                                .bg(fill)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(fill_hi))
+                                .flex()
+                                .items_center()
+                                .font_family(mono_font())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(11.5))
+                                .text_color(palette.fg)
+                                .on_click(move |_, _, cx| {
+                                    options_reset.update(cx, |st, cx| {
+                                        st.today = false;
+                                        cx.notify();
+                                    });
+                                })
+                                .child("Show all"),
+                        ),
+                );
+            } else {
+                column = column.child(render_quiet_empty_panel(
+                    if query.is_empty() {
+                        "No projects active today."
+                    } else {
+                        "No projects match."
+                    },
+                    &self.palette,
+                ));
+            }
         }
         column
     }
@@ -2877,17 +3076,27 @@ impl ProjectIndex {
         empty: bool,
     ) -> impl IntoElement {
         let palette = self.palette;
+        let fill = ctl_fill(&palette);
+        let fill_hi = ctl_fill_hi(&palette);
+
         let search = div()
-            .w(px(240.0))
-            .min_w_0()
+            .flex_1()
+            .max_w(px(320.0))
+            .min_w(px(180.0))
             .h(px(28.0))
-            .px(px(7.0))
-            .rounded(px(6.0))
-            .bg(project_tint(&palette, 0.04))
+            .px(px(9.0))
+            .rounded(px(3.0))
+            .bg(project_tint(&palette, 0.05))
             .border_1()
-            .border_color(project_tint(&palette, 0.08))
+            .border_color(if palette.dark {
+                palette.bg_base.opacity(0.0)
+            } else {
+                palette.border
+            })
             .flex()
             .items_center()
+            .gap(px(6.0))
+            .child(icons::render_glyph(UiGlyph::Search, 12.5, palette.dim))
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(input)
@@ -2895,16 +3104,17 @@ impl ProjectIndex {
                         .xsmall()
                         .w_full()
                         .font_family(sans_font())
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .text_color(palette.fg),
                 ),
             )
             .children(empty.then(|| {
                 div()
-                    .px(px(5.0))
+                    .px(px(4.5))
                     .rounded(px(3.0))
-                    .bg(project_tint(&palette, 0.06))
+                    .bg(project_tint(&palette, 0.09))
                     .font_family(mono_font())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_size(px(10.5))
                     .line_height(px(16.0))
                     .text_color(palette.muted)
@@ -2913,12 +3123,11 @@ impl ProjectIndex {
 
         let mut toggle = div()
             .flex_shrink_0()
-            .h(px(26.0))
-            .rounded(px(5.0))
-            .bg(project_tint(&palette, 0.04))
+            .h(px(CTL_HEIGHT_PX))
+            .rounded(px(3.0))
+            .bg(fill)
             .flex()
-            .items_center()
-            .p(px(1.0));
+            .items_center();
         for (today, label) in [(false, "All"), (true, "Today")] {
             let options = options.clone();
             let active = state.today == today;
@@ -2927,12 +3136,21 @@ impl ProjectIndex {
                     .id(label)
                     .h_full()
                     .px(px(10.0))
-                    .rounded(px(4.0))
-                    .bg(project_tint(&palette, if active { 0.09 } else { 0.0 }))
+                    .rounded(px(3.0))
+                    .bg(if active {
+                        fill_hi
+                    } else {
+                        palette.bg_base.opacity(0.0)
+                    })
                     .border_1()
-                    .border_color(project_tint(&palette, if active { 0.13 } else { 0.0 }))
+                    .border_color(if active {
+                        palette.fg.opacity(0.30)
+                    } else {
+                        palette.bg_base.opacity(0.0)
+                    })
                     .text_color(if active { palette.fg } else { palette.muted })
                     .cursor_pointer()
+                    .hover(move |s| if active { s } else { s.text_color(palette.fg) })
                     .flex()
                     .items_center()
                     .child(label)
@@ -2946,40 +3164,37 @@ impl ProjectIndex {
         }
 
         let options = options.clone();
-        let default_sort = state.default_sort;
+        let active_sort = state.sort;
         let sort = Button::new("project-sort")
             .ghost()
             .xsmall()
             .flex_shrink_0()
-            .h(px(26.0))
-            .px(px(6.0))
-            .rounded(px(5.0))
+            .h(px(CTL_HEIGHT_PX))
+            .px(px(10.0))
+            .rounded(px(3.0))
+            .bg(fill)
             .font_family(mono_font())
             .text_size(px(11.5))
             .gap(px(6.0))
-            .text_color(palette.muted)
-            .child(div().flex().flex_col().gap(px(3.0)).children(
-                [11.0, 7.0, 3.0].map(|width| div().w(px(width)).h(px(1.0)).bg(palette.muted)),
+            .text_color(palette.fg)
+            .child(div().flex().flex_col().gap(px(2.5)).children(
+                [11.0, 7.5, 4.0].map(|width| div().w(px(width)).h(px(1.2)).bg(palette.muted)),
             ))
-            .child(if state.default_sort {
-                "Default"
-            } else {
-                "Recent activity"
-            })
+            .child(active_sort.label())
             .child(icons::render_glyph(
                 UiGlyph::ChevronDown,
-                11.0,
+                10.5,
                 palette.muted,
             ))
             .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
-                for (default, label) in [(true, "Default"), (false, "Recent activity")] {
+                for candidate in ProjectIndexSort::ALL {
                     let options = options.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(default == default_sort)
+                        PopupMenuItem::new(candidate.label())
+                            .checked(candidate == active_sort)
                             .on_click(move |_, _, cx| {
                                 options.update(cx, |state, cx| {
-                                    state.default_sort = default;
+                                    state.sort = candidate;
                                     cx.notify();
                                 });
                             }),
@@ -2987,17 +3202,25 @@ impl ProjectIndex {
                 }
                 menu
             });
+
         div()
             .w_full()
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .justify_between()
+            .gap(px(12.0))
             .font_family(mono_font())
             .text_size(px(11.5))
             .child(search)
-            .child(div().flex_1())
-            .child(toggle)
-            .child(sort)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(toggle)
+                    .child(sort),
+            )
     }
 
     fn active_projects(&self, since: i64, now: i64, narrow: bool) -> Option<AnyElement> {
@@ -3024,14 +3247,14 @@ impl ProjectIndex {
         blocks.sort_by_key(|(_, rows)| std::cmp::Reverse(rows[0].updated_ms));
         let heights: Vec<_> = blocks
             .iter()
-            .map(|(_, rows)| 46 + 55 * rows.len().min(INDEX_SESSION_LIMIT))
+            .map(|(_, rows)| 42 + 52 * rows.len().min(INDEX_SESSION_LIMIT))
             .collect();
         let split = if narrow {
             blocks.len()
         } else {
             index_split(&heights)
         };
-        let mut columns = div().w_full().flex().flex_row().gap(px(20.0)).mb(px(14.0));
+        let mut columns = div().w_full().flex().flex_row().gap(px(12.0)).mb(px(6.0));
         for group in [&blocks[..split], &blocks[split..]] {
             let mut column = div().flex_1().min_w_0().flex().flex_col().gap(px(18.0));
             for (card, rows) in group {
@@ -3049,45 +3272,40 @@ impl ProjectIndex {
         let palette = self.palette;
         let select = self.select.clone();
         let id = project.id.clone();
+        let card_hover = card_fill_hi(&palette);
+
         let heading = div()
             .id(SharedString::from(format!("project-heading-{id}")))
             .debug_selector(|| format!("project-heading-{id}"))
             .mb(px(6.0))
-            .px(px(6.0))
-            .h(px(18.0))
+            .px(px(2.0))
+            .h(px(20.0))
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(7.0))
             .cursor_pointer()
-            .text_color(project_color(&palette, 0xb6bcc7, palette.muted))
+            .text_color(palette.muted)
             .hover(move |s| s.text_color(palette.fg))
-            .font_family(sans_font())
-            .text_size(px(12.5))
+            .font_family(mono_font())
+            .text_size(px(11.5))
             .font_weight(FontWeight::MEDIUM)
-            .child(project_badge(project.color_index, 16.0, 11.0))
+            .child(project_badge(project.color_index, 14.0, 12.0))
             .child(div().min_w_0().truncate().child(project.name.clone()))
-            .child(icons::render_glyph(
-                UiGlyph::ExternalLink,
-                10.0,
-                palette.dim,
-            ))
             .children((rows.len() > INDEX_SESSION_LIMIT).then(|| {
                 div()
                     .ml_auto()
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .rounded(px(3.0))
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(format!("All {}", rows.len()))
             }))
             .on_click(move |_, window, cx| select(id.clone(), window, cx));
-        let mut sessions = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .rounded(px(9.0))
-            .bg(project_color(&palette, 0x15161a, palette.bg_surface).opacity(0.86))
-            .border_1()
-            .border_color(project_tint(&palette, 0.075))
-            .overflow_hidden();
-        for (i, row) in rows.iter().take(INDEX_SESSION_LIMIT).enumerate() {
+
+        let mut sessions = lit_panel(&palette);
+        for row in rows.iter().take(INDEX_SESSION_LIMIT) {
             let open = self.open.clone();
             let machine = row.machine_id.clone();
             let session = row.id.clone();
@@ -3098,35 +3316,44 @@ impl ProjectIndex {
                 } else {
                     format!("{} · {preview}", row.machine_name)
                 };
-            let mut item = div()
+            let item = div()
                 .id(SharedString::from(format!(
                     "index-session-{}-{machine}-{session}",
                     project.id
                 )))
                 .w_full()
-                .px(px(13.0))
-                .py(px(10.0))
+                .px(px(12.0))
+                .py(px(8.5))
                 .flex()
                 .items_center()
-                .gap(px(12.0))
+                .gap(px(10.0))
                 .cursor_pointer()
-                .hover(move |s| s.bg(project_tint(&palette, 0.04)))
-                .child(icons::render_harness_icon_sized(&row.agent, 16.0, &palette))
+                .hover(move |s| s.bg(card_hover))
+                .child(
+                    div()
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icons::render_harness_icon_sized(&row.agent, 16.0, &palette)),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
+                        .gap(px(1.5))
                         .font_family(sans_font())
                         .child(
                             div()
                                 .truncate()
                                 .text_size(px(13.0))
-                                .line_height(px(17.0))
+                                .line_height(px(18.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(project_color(&palette, 0xe6e8ec, palette.fg))
+                                .text_color(palette.fg)
                                 .child(row.title.clone()),
                         )
                         .child(
@@ -3134,14 +3361,14 @@ impl ProjectIndex {
                                 .truncate()
                                 .text_size(px(11.5))
                                 .line_height(px(15.0))
-                                .text_color(project_color(&palette, 0x727782, palette.muted))
+                                .text_color(palette.muted)
                                 .child(preview),
                         ),
                 )
-                .child(session_age(
-                    row.status,
+                .child(render_running_status(
+                    row,
                     compact_age(row, now),
-                    11.5,
+                    false,
                     &palette,
                 ))
                 .on_click(move |_, window, cx| {
@@ -3149,11 +3376,9 @@ impl ProjectIndex {
                         cb(machine.clone(), session.clone(), window, cx);
                     }
                 });
-            if i > 0 {
-                item = item.border_t_1().border_color(project_tint(&palette, 0.05));
-            }
             sessions = sessions.child(item);
         }
+
         div()
             .w_full()
             .flex()
@@ -3179,15 +3404,16 @@ impl ProjectIndex {
             .debug_selector(|| folder.key.to_string())
             .group("projects-group")
             .w_full()
-            .h(px(18.0))
+            .h(px(20.0))
             .flex()
             .items_center()
             .gap(px(8.0))
             .font_family(mono_font())
             .text_size(px(11.5))
-            .text_color(project_color(&palette, 0x5e636d, palette.dim))
+            .text_color(palette.dim)
             .cursor_pointer()
-            .child(icons::chevron(!collapsed, palette.muted))
+            .hover(move |s| s.text_color(palette.fg))
+            .child(icons::chevron(!collapsed, palette.dim))
             .on_click(move |_, _, cx| {
                 options.update(cx, |state, cx| {
                     if !state.collapsed.remove(&key) {
@@ -3197,10 +3423,12 @@ impl ProjectIndex {
                 })
             });
         if folder.custom {
-            heading = heading.child(icons::render_glyph(UiGlyph::Folder, 13.0, palette.muted));
+            heading = heading.child(icons::render_glyph(UiGlyph::Folder, 12.0, palette.dim));
         }
-        let name = if folder.custom || folder.name.as_ref() == "Other projects" {
+        let name: SharedString = if folder.custom {
             folder.name.clone()
+        } else if folder.name.as_ref() == "Other projects" {
+            "Other folders".into()
         } else {
             format!("{}/", folder.name).into()
         };
@@ -3208,13 +3436,16 @@ impl ProjectIndex {
             .child(
                 div()
                     .truncate()
-                    .text_size(px(12.5))
-                    .text_color(project_color(&palette, 0xb0b5c0, palette.fg))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(11.5))
+                    .text_color(palette.muted)
                     .child(name),
             )
             .child(
                 div()
                     .flex_shrink_0()
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
                     .child(plural_count(cards.len(), "repo", "repos")),
             );
         if folder.custom {
@@ -3238,6 +3469,8 @@ impl ProjectIndex {
                     div()
                         .min_w_0()
                         .truncate()
+                        .text_size(px(11.0))
+                        .text_color(palette.dim)
                         .child(display.display().to_string()),
                 );
             }
@@ -3246,12 +3479,14 @@ impl ProjectIndex {
                     .ml_auto()
                     .flex_shrink_0()
                     .flex()
-                    .gap(px(18.0))
+                    .gap(px(12.0))
                     .opacity(0.0)
                     .id("group-actions")
                     .cursor_default()
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
                     .on_click(|_, _, cx| cx.stop_propagation())
-                    .group_hover("projects-group", |s| s.opacity(0.7))
+                    .group_hover("projects-group", |s| s.opacity(0.85))
                     .child("Rename")
                     .child("Folders...")
                     .child(div().text_color(palette.err).child("Remove")),
@@ -3262,10 +3497,10 @@ impl ProjectIndex {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .mb(px(12.0))
+            .mb(px(8.0))
             .child(heading);
         if !collapsed {
-            let mut grid = div().w_full().flex().flex_wrap().gap(px(10.0));
+            let mut grid = div().w_full().flex().flex_wrap().gap(px(8.0));
             for card in cards {
                 grid = grid.child(self.tile(card, now));
             }
@@ -3279,22 +3514,30 @@ impl ProjectIndex {
         let project = &card.project;
         let id = project.id.clone();
         let select = self.select.clone();
+        let is_live = card.run_label.is_some();
+        let fill = card_fill(&palette);
+        let fill_hi = card_fill_hi(&palette);
+
         let mut head = div()
             .w_full()
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .child(project_badge(project.color_index, 14.0, 10.0))
+            .gap(px(8.0))
+            .child(project_badge(project.color_index, 14.0, 12.0))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
                     .font_family(sans_font())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(12.5))
-                    .line_height(px(17.0))
-                    .text_color(project_color(&palette, 0xe6e8ec, palette.fg))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(13.5))
+                    .line_height(px(18.0))
+                    .text_color(if is_live {
+                        palette.fg
+                    } else {
+                        palette.fg.opacity(0.78)
+                    })
                     .child(card.repo_label.clone()),
             );
         if let Some(pin) = self.pin.clone() {
@@ -3310,11 +3553,11 @@ impl ProjectIndex {
                     .opacity(if project.pinned { 1.0 } else { 0.0 })
                     .group_hover("repo-tile", |s| s.opacity(1.0))
                     .child(render_pin_glyph(
-                        11.0,
+                        11.5,
                         if project.pinned {
                             palette.hot
                         } else {
-                            palette.muted
+                            palette.dim
                         },
                     ))
                     .on_click(move |_, window, cx| {
@@ -3323,7 +3566,7 @@ impl ProjectIndex {
                     }),
             );
         } else if project.pinned {
-            head = head.child(render_pin_glyph(11.0, palette.hot));
+            head = head.child(render_pin_glyph(11.5, palette.hot));
         }
         if let Some(label) = &card.run_label {
             head = head.child(
@@ -3333,12 +3576,15 @@ impl ProjectIndex {
                     .flex()
                     .items_center()
                     .gap(px(5.0))
-                    .text_color(project_color(&palette, 0x9aa0aa, palette.muted))
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.fg)
                     .child(div().size(px(6.0)).rounded_full().bg(palette.accent))
                     .child(label.clone()),
             );
         }
-        let age = if card.latest_ms > 0 {
+        let has_activity = card.latest_ms > 0;
+        let age: SharedString = if has_activity {
             let short = display_short_age(card.latest_ms, now, &card.latest_label);
             match short.as_str() {
                 "now" => "just now".into(),
@@ -3352,38 +3598,60 @@ impl ProjectIndex {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(7.0))
-            .text_color(project_color(&palette, 0x686d78, palette.muted))
-            .child(div().flex_shrink_0().child(age))
-            .children(
-                card.where_label
-                    .clone()
-                    .map(|label| div().min_w_0().truncate().child(label)),
+            .gap(px(8.0))
+            .font_family(mono_font())
+            .text_size(px(11.0))
+            .text_color(palette.muted)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(if has_activity {
+                        palette.muted
+                    } else {
+                        palette.dim
+                    })
+                    .child(age),
             )
+            .children(card.where_machine.clone().map(|machine_label| {
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(div().flex_shrink_0().text_color(palette.dim).child("on"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(palette.muted)
+                            .child(machine_label),
+                    )
+            }))
             .children((project.machine_count > 1).then(|| {
                 div()
                     .ml_auto()
                     .flex_shrink_0()
-                    .text_size(px(10.5))
-                    .text_color(project_color(&palette, 0x525762, palette.dim))
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
                     .child("Beep sync")
             }));
-        div()
+
+        let mut tile = div()
             .id(SharedString::from(format!("project-tile-{id}")))
             .debug_selector(|| format!("project-tile-{id}"))
             .group("repo-tile")
+            .relative()
+            .overflow_hidden()
             .flex_1()
             .flex_basis(px(210.0))
             .min_w(px(195.0))
-            .max_w(px(260.0))
+            .max_w(px(268.0))
             .px(px(12.0))
             .py(px(9.0))
-            .rounded(px(8.0))
-            .bg(project_color(&palette, 0x141519, palette.bg_surface).opacity(0.84))
-            .border_1()
-            .border_color(project_tint(&palette, 0.07))
+            .rounded(px(4.0))
+            .bg(fill)
             .cursor_pointer()
-            .hover(move |s| s.border_color(project_tint(&palette, 0.14)))
+            .hover(move |s| s.bg(fill_hi))
             .flex()
             .flex_col()
             .gap(px(5.0))
@@ -3391,9 +3659,15 @@ impl ProjectIndex {
             .text_size(px(11.0))
             .line_height(px(15.0))
             .on_click(move |_, window, cx| select(id.clone(), window, cx))
+            .child(render_lit_top_edge(&palette))
             .child(head)
-            .child(foot)
-            .into_any_element()
+            .child(foot);
+
+        if !palette.dark {
+            tile = tile.border_1().border_color(palette.border);
+        }
+
+        tile.into_any_element()
     }
 }
 
@@ -3412,21 +3686,31 @@ fn compact_age(row: &SessionRow, now: i64) -> SharedString {
     }
 }
 
+/// 5-band brushstroke painted `.pj-swatch` (`center.css:77`, default `14x12px`, `2px` radius).
 fn project_badge(color_index: u8, width: f32, height: f32) -> impl IntoElement {
     let color = crate::theme::swatch_color(color_index);
+    let b1 = (height * 0.22).max(1.5);
+    let b2 = (height * 0.25).max(1.5);
+    let b3 = (height * 0.21).max(1.5);
+    let b4 = (height * 0.17).max(1.5);
+    let b5 = (height - b1 - b2 - b3 - b4).max(1.5);
+    let white = Hsla::from(rgb(0xFFFFFF));
+    let black = Hsla::from(rgb(0x000000));
+
     div()
         .w(px(width))
         .h(px(height))
         .flex_shrink_0()
-        .rounded(px(3.0))
+        .rounded(px(2.0))
         .overflow_hidden()
         .bg(color)
         .flex()
         .flex_col()
-        .justify_between()
-        .child(div().h(px(2.0)).bg(Hsla::from(rgb(0xffffff)).opacity(0.32)))
-        .child(div().h(px(2.0)).bg(Hsla::from(rgb(0)).opacity(0.4)))
-        .child(div().h(px(2.0)).bg(Hsla::from(rgb(0)).opacity(0.52)))
+        .child(div().w_full().h(px(b1)).bg(white.opacity(0.32)))
+        .child(div().w_full().h(px(b2)).bg(white.opacity(0.0)))
+        .child(div().w_full().h(px(b3)).bg(black.opacity(0.38)))
+        .child(div().w_full().h(px(b4)).bg(white.opacity(0.18)))
+        .child(div().w_full().h(px(b5)).bg(black.opacity(0.50)))
 }
 
 fn project_color(palette: &BeepPalette, dark: u32, light: Hsla) -> Hsla {
@@ -3441,66 +3725,228 @@ fn project_tint(palette: &BeepPalette, alpha: f32) -> Hsla {
     project_color(palette, 0xffffff, palette.fg).opacity(alpha)
 }
 
-fn session_age(
-    status: RowStatus,
-    label: SharedString,
-    size: f32,
-    palette: &BeepPalette,
-) -> gpui_kit::Div {
-    let mut age = div()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .font_family(mono_font())
-        .text_size(px(size))
-        .text_color(project_color(palette, 0x727782, palette.muted));
-    match status {
-        RowStatus::NeedsYou | RowStatus::Failed => {
-            age = age.child(div().size(px(6.0)).rounded_full().bg(palette.needs_you));
-        }
-        RowStatus::Working => {
-            let mark = div()
-                .grid()
-                .grid_cols(2)
-                .grid_rows(2)
-                .size(px(7.0))
-                .gap(px(1.0))
-                .children(
-                    [0.45, 1.0, 0.8, 0.55].map(|opacity| div().bg(palette.accent.opacity(opacity))),
-                );
-            return age.child(mark).child("now");
-        }
-        RowStatus::Idle | RowStatus::Unread => {}
-    }
-    age.child(label)
-}
-
-fn rail_active_fill(palette: &BeepPalette) -> Hsla {
+/// `--ctl-fill` (`color-mix(in srgb, var(--fg) 7%, transparent)` in `native.css:275`).
+fn ctl_fill(palette: &BeepPalette) -> Hsla {
     if palette.dark {
-        Hsla::from(rgb(0xFFFFFF)).opacity(0.065)
+        Hsla::from(rgb(0xFFFFFF)).opacity(0.07)
     } else {
-        palette.bg_selected
+        palette.fg.opacity(0.06)
     }
 }
 
-fn rail_hover_fill(palette: &BeepPalette) -> Hsla {
+/// `--ctl-fill-hi` (`color-mix(in srgb, var(--fg) 13%, transparent)` in `native.css:275`).
+fn ctl_fill_hi(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0xFFFFFF)).opacity(0.13)
+    } else {
+        palette.fg.opacity(0.11)
+    }
+}
+
+/// `--card-fill` (`color-mix(in srgb, var(--fg) 4%, transparent)` in `skins.css`).
+fn card_fill(palette: &BeepPalette) -> Hsla {
     if palette.dark {
         Hsla::from(rgb(0xFFFFFF)).opacity(0.04)
+    } else {
+        palette.bg_surface
+    }
+}
+
+/// `--card-fill-hi` (`color-mix(in srgb, var(--fg) 7%, transparent)` in `skins.css`).
+fn card_fill_hi(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0xFFFFFF)).opacity(0.07)
     } else {
         palette.bg_hover
     }
 }
 
-/// Renders the `268px` left Project Rail (`.rail`) replacing the global Home sidebar whenever
-/// `MainScreen::Projects` has `selected_project: Some(project)`.
+/// Specular 1px top edge highlight (`--lit` in `native.css:275`, fading symmetrically from
+/// transparent corners to a centered accent-tinted highlight peak).
+fn render_lit_top_edge(palette: &BeepPalette) -> AnyElement {
+    let peak = if palette.dark {
+        Hsla::from(rgb(0x9BA3E8)).opacity(0.26)
+    } else {
+        palette.accent.opacity(0.16)
+    };
+
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(1.0))
+        .flex()
+        .flex_row()
+        .child(div().flex_1().h_full().bg(linear_gradient(
+            90.0,
+            linear_color_stop(peak.opacity(0.0), 0.15),
+            linear_color_stop(peak, 1.0),
+        )))
+        .child(div().flex_1().h_full().bg(linear_gradient(
+            90.0,
+            linear_color_stop(peak, 0.0),
+            linear_color_stop(peak.opacity(0.0), 0.85),
+        )))
+        .into_any_element()
+}
+
+/// Native desktop lit card container (`background: var(--lit), var(--card-fill)`, borderless in
+/// dark mode, subtle `1px` border in light mode, `4px` `--radius`).
+fn lit_panel(palette: &BeepPalette) -> gpui_kit::Div {
+    let mut panel = div()
+        .relative()
+        .w_full()
+        .rounded(px(4.0))
+        .bg(card_fill(palette))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(render_lit_top_edge(palette));
+
+    if !palette.dark {
+        panel = panel.border_1().border_color(palette.border);
+    }
+
+    panel
+}
+
+/// `4x4` Neural Spark `DotMatrix` spinner (`MATRIX_4` in `kit.tsx:272-285`).
+fn render_dot_matrix_spinner(palette: &BeepPalette) -> AnyElement {
+    const SPARK_4X4: [f32; 16] = [
+        0.16, 0.52, 1.00, 0.52, 0.52, 1.00, 0.52, 0.16, 0.16, 0.52, 1.00, 0.52, 0.16, 0.16, 0.52,
+        0.16,
+    ];
+
+    div()
+        .grid()
+        .grid_cols(4)
+        .grid_rows(4)
+        .size(px(10.0))
+        .flex_shrink_0()
+        .gap(px(1.0))
+        .children(SPARK_4X4.map(|alpha| div().rounded(px(0.6)).bg(palette.accent.opacity(alpha))))
+        .into_any_element()
+}
+
+/// Outlined pill chip matching `.chip`, `.chip.wait`, `.chip.bad`, `.chip.run` in `style.css:1162`.
+fn render_status_chip(label: &'static str, tone: Hsla) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .h(px(18.0))
+        .px(px(7.0))
+        .rounded_full()
+        .border_1()
+        .border_color(tone.opacity(0.45))
+        .bg(tone.opacity(0.08))
+        .flex()
+        .items_center()
+        .font_family(mono_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(10.5))
+        .text_color(tone)
+        .child(label)
+        .into_any_element()
+}
+
+/// `RunningStatus` (`split-view.tsx:69-72`): `"needs you"` chip when waiting, `"failed"` chip on
+/// error, `4x4` Neural Spark `DotMatrix` + step/age when working, or compact age when idle.
+fn render_running_status(
+    row: &SessionRow,
+    age_label: SharedString,
+    show_doing: bool,
+    palette: &BeepPalette,
+) -> AnyElement {
+    match row.status {
+        RowStatus::NeedsYou => render_status_chip("needs you", palette.needs_you),
+        RowStatus::Failed => render_status_chip("failed", palette.err),
+        RowStatus::Working => {
+            let text: SharedString = if show_doing
+                && let Some(doing) = row
+                    .doing
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                SharedString::from(doing.to_owned())
+            } else {
+                SharedString::from("now")
+            };
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .font_family(mono_font())
+                .text_size(px(11.0))
+                .text_color(palette.muted)
+                .child(render_dot_matrix_spinner(palette))
+                .child(div().max_w(px(140.0)).truncate().child(text))
+                .into_any_element()
+        }
+        RowStatus::Idle | RowStatus::Unread => {
+            if row.is_running {
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
+                    .child(render_dot_matrix_spinner(palette))
+                    .child("now")
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
+                    .child(age_label)
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+fn rail_surface_bg(palette: &BeepPalette) -> Hsla {
+    if palette.dark {
+        Hsla::from(rgb(0x131416))
+    } else {
+        palette.bg_sidebar
+    }
+}
+
+/// Renders the exact `240px` left Project Rail (`.cc-rail`) replacing the global Home sidebar
+/// whenever a project or project session is open.
 pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
     let palette = *props.palette;
     let project = props.project;
-    let active_bg = rail_active_fill(&palette);
-    let hover_bg = rail_hover_fill(&palette);
+    let active_bg = ctl_fill_hi(&palette);
+    let hover_bg = ctl_fill(&palette);
+    let rail_bg = rail_surface_bg(&palette);
 
-    let rail_backdrop = painted_art::render_project_rail_art(&project.name, palette.dark);
+    let rail_model = cached_project_rail_model(project, props.sessions, props.filter_query);
+    let workspace_model = cached_project_workspace_model(
+        project,
+        props.sessions,
+        props.forge_notices,
+        props.machines,
+    );
+    let now_ms = current_epoch_ms();
+
+    // In `native.css:374-375`, `.cc-rail > .painted-art` shows clearer when the list does not
+    // reach down into the bottom-anchored portrait painting.
+    let list_is_short = rail_model.running.len() + rail_model.past_shown.len() <= 6;
+    let rail_backdrop = div()
+        .absolute()
+        .inset_0()
+        .opacity(if list_is_short { 1.0 } else { 0.85 })
+        .child(painted_art::render_project_rail_art(
+            &project.name,
+            palette.dark,
+        ));
 
     #[cfg(target_os = "macos")]
     let top_spacer = div()
@@ -3523,9 +3969,9 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .flex_1()
         .h(px(26.0))
         .px(px(6.0))
-        .rounded(px(RADIUS_XS))
+        .rounded(px(3.0))
         .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
+        .hover(move |s| s.bg(hover_bg).text_color(palette.fg))
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -3535,17 +3981,46 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
                 cb(window, cx);
             }
         })
-        .child(render_arrow_left_glyph(12.0, palette.muted))
+        .child(render_arrow_left_glyph(11.5, palette.muted))
+        .child(project_badge(project.color_index, 13.0, 11.0))
         .child(
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(mono_font())
-                .font_weight(FontWeight::NORMAL)
+                .font_family(sans_font())
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(12.5))
-                .text_color(palette.muted)
-                .child(SharedString::from(project.name.clone())),
+                .text_color(palette.fg)
+                .child(SharedString::from(
+                    project_repo_basename(&project.name).to_owned(),
+                )),
         );
+
+    let new_tab_cb = props.on_select_tab.clone();
+    let new_btn = div()
+        .id("project-rail-new-btn")
+        .h(px(22.0))
+        .px(px(6.0))
+        .flex_shrink_0()
+        .rounded(px(3.0))
+        .bg(hover_bg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(active_bg))
+        .flex()
+        .items_center()
+        .gap(px(3.5))
+        .font_family(mono_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(11.0))
+        .text_color(palette.fg)
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            if let Some(ref cb) = new_tab_cb {
+                cb(ProjectTab::Overview, window, cx);
+            }
+        })
+        .child(icons::render_glyph(UiGlyph::Plus, 10.5, palette.fg))
+        .child("New");
 
     let toggle_cb = props.on_toggle_sidebar;
     let collapse_btn = div()
@@ -3553,7 +4028,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .w(px(24.0))
         .h(px(24.0))
         .flex_shrink_0()
-        .rounded(px(RADIUS_XS))
+        .rounded(px(3.0))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .flex()
@@ -3567,22 +4042,22 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         })
         .child(icons::render_glyph(
             UiGlyph::SidebarToggle,
-            14.0,
-            palette.muted.opacity(0.78),
+            13.5,
+            palette.muted,
         ));
 
     let header_row = div()
         .w_full()
-        .h(px(32.0))
+        .h(px(30.0))
         .flex_shrink_0()
         .px(px(8.0))
-        .mb(px(4.0))
         .window_control_area(WindowControlArea::Drag)
         .flex()
         .items_center()
         .justify_between()
         .gap(px(4.0))
         .child(back_btn)
+        .child(new_btn)
         .child(collapse_btn);
 
     let filter_field = if let Some(input_el) = props.filter_input {
@@ -3603,7 +4078,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
             .min_w_0()
             .truncate()
             .font_family(sans_font())
-            .text_size(px(12.0))
+            .text_size(px(12.5))
             .text_color(placeholder_color)
             .child(placeholder_text)
             .into_any_element()
@@ -3611,30 +4086,27 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
 
     let filter_row = div()
         .id("project-rail-filter-box")
-        .mx(px(10.0))
-        .mb(px(8.0))
+        .mx(px(8.0))
+        .mt(px(8.0))
+        .mb(px(4.0))
         .h(px(28.0))
         .px(px(8.0))
         .flex_shrink_0()
-        .rounded(px(6.0))
-        .bg(project_tint(&palette, 0.035))
+        .rounded(px(3.0))
+        .bg(project_tint(&palette, 0.05))
         .border_1()
-        .border_color(project_tint(&palette, 0.075))
+        .border_color(if palette.dark {
+            rail_bg.opacity(0.0)
+        } else {
+            palette.border
+        })
         .flex()
         .items_center()
         .gap(px(6.0))
+        .child(icons::render_glyph(UiGlyph::Search, 11.5, palette.dim))
         .child(filter_field);
 
-    let rail_model = cached_project_rail_model(project, props.sessions, props.filter_query);
-    let workspace_model = cached_project_workspace_model(
-        project,
-        props.sessions,
-        props.forge_notices,
-        props.machines,
-    );
-    let now_ms = current_epoch_ms();
-
-    let mut list_col = div().w_full().pb(px(10.0)).flex().flex_col().gap(px(2.0));
+    let mut list_col = div().w_full().pb(px(10.0)).flex().flex_col().gap(px(1.5));
 
     if !rail_model.running.is_empty() {
         list_col = list_col.child(render_rail_section_heading(
@@ -3691,18 +4163,18 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
             list_col = list_col.child(
                 div()
                     .id("project-rail-all-sessions-btn")
-                    .mx(px(6.0))
-                    .mt(px(4.0))
-                    .h(px(26.0))
-                    .px(px(8.0))
-                    .rounded(px(RADIUS_XS))
+                    .mx(px(8.0))
+                    .mt(px(6.0))
+                    .h(px(24.0))
+                    .px(px(6.0))
+                    .rounded(px(3.0))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg).text_color(palette.fg))
                     .flex()
                     .items_center()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.0))
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(11.5))
                     .text_color(palette.muted)
                     .on_click(move |_, window, cx| {
                         if let Some(ref cb) = tab_cb {
@@ -3722,10 +4194,10 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         };
         list_col = list_col.child(
             div()
-                .px(px(12.0))
+                .px(px(14.0))
                 .py(px(8.0))
-                .font_family(sans_font())
-                .text_size(px(12.0))
+                .font_family(mono_font())
+                .text_size(px(11.0))
                 .text_color(palette.dim)
                 .child(empty_hint),
         );
@@ -3768,6 +4240,8 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
 
     let mut bottom_card = div()
         .id("project-rail-bottom-card")
+        .relative()
+        .overflow_hidden()
         .flex_shrink_0()
         .mx(px(8.0))
         .mt(px(8.0))
@@ -3775,11 +4249,12 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .p(px(4.0))
         .rounded(px(8.0))
         .border_1()
-        .border_color(project_tint(&palette, 0.075))
-        .bg(project_color(&palette, 0x0f1011, palette.bg_base).opacity(0.86))
+        .border_color(palette.border)
+        .bg(project_color(&palette, 0x0F1011, palette.bg_surface).opacity(0.88))
         .flex()
         .flex_col()
-        .gap(px(1.0));
+        .gap(px(1.0))
+        .child(render_lit_top_edge(&palette));
 
     for (row_id, label, count_label, tab) in card_rows {
         let is_active = props.active_tab == tab
@@ -3787,31 +4262,42 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         let next_tab = if is_active { ProjectTab::Overview } else { tab };
         let icon_color = if is_active { palette.fg } else { palette.muted };
         let icon = match tab {
-            ProjectTab::PullRequests => icons::render_glyph(UiGlyph::Pr, 13.0, icon_color),
-            ProjectTab::Issues => render_issue_glyph(13.0, icon_color),
-            ProjectTab::Sessions => icons::render_glyph(UiGlyph::Terminals, 13.0, icon_color),
-            _ => icons::render_glyph(UiGlyph::Refresh, 13.0, icon_color),
+            ProjectTab::PullRequests => icons::render_glyph(UiGlyph::Pr, 14.0, icon_color),
+            ProjectTab::Issues => render_issue_glyph(14.0, icon_color),
+            ProjectTab::Sessions => render_run_glyph(14.0, icon_color),
+            _ => icons::render_glyph(UiGlyph::Refresh, 14.0, icon_color),
         };
         let tab_cb = props.on_select_tab.clone();
 
         bottom_card = bottom_card.child(
             div()
                 .id(row_id)
+                .relative()
+                .overflow_hidden()
                 .w_full()
-                .h(px(28.0))
-                .px(px(8.0))
-                .rounded(px(RADIUS_XS))
+                .h(px(27.0))
+                .px(px(7.0))
+                .rounded(px(3.0))
                 .bg(if is_active {
                     active_bg
                 } else {
-                    palette.bg_sidebar.opacity(0.0)
+                    rail_bg.opacity(0.0)
                 })
                 .cursor_pointer()
                 .hover(move |s| s.bg(if is_active { active_bg } else { hover_bg }))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(px(10.0))
+                .children(is_active.then(|| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.0))
+                        .bg(palette.accent)
+                }))
                 .on_click(move |_, window, cx| {
                     if let Some(ref cb) = tab_cb {
                         cb(next_tab, window, cx);
@@ -3822,7 +4308,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(9.0))
                         .child(icon)
                         .child(
                             div()
@@ -3856,7 +4342,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .w(px(PROJECT_RAIL_WIDTH_PX))
         .flex_shrink_0()
         .h_full()
-        .bg(palette.bg_sidebar)
+        .bg(rail_bg)
         .border_r_1()
         .border_color(palette.border)
         .overflow_hidden()
@@ -3879,17 +4365,17 @@ fn render_rail_section_heading(
 ) -> AnyElement {
     div()
         .w_full()
-        .px(px(12.0))
+        .px(px(14.0))
         .pt(px(pt_px))
-        .pb(px(4.0))
+        .pb(px(3.0))
         .flex()
         .items_center()
         .gap(px(6.0))
         .child(
             div()
                 .font_family(mono_font())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(10.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(10.5))
                 .text_color(palette.dim)
                 .child(title),
         )
@@ -3897,8 +4383,8 @@ fn render_rail_section_heading(
             div()
                 .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(10.0))
-                .text_color(palette.dim)
+                .text_size(px(10.5))
+                .text_color(palette.muted)
                 .child(count_label),
         )
         .into_any_element()
@@ -3941,63 +4427,57 @@ fn render_rail_running_row(
 ) -> AnyElement {
     let palette = *palette;
     let _ = entry.subagent_count;
-    let active_bg = rail_active_fill(&palette);
-    let hover_bg = rail_hover_fill(&palette);
+    let active_bg = ctl_fill_hi(&palette);
+    let hover_bg = ctl_fill(&palette);
     let item_id = entry.item_id.clone();
     let m_id = row.machine_id.clone();
     let s_id = row.id.clone();
 
-    let top_line = div()
-        .w_full()
+    let center_col = div()
+        .flex_1()
+        .min_w_0()
         .flex()
-        .items_center()
-        .gap(px(7.0))
-        .child(icons::render_harness_icon_sized(&row.agent, 15.0, &palette))
+        .flex_col()
+        .gap(px(2.0))
         .child(
             div()
-                .flex_1()
-                .min_w_0()
+                .w_full()
                 .truncate()
                 .font_family(sans_font())
-                .font_weight(if is_current {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_size(px(12.5))
-                .line_height(px(17.0))
-                .text_color(project_color(&palette, 0xe6e8ec, palette.fg))
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(13.0))
+                .line_height(px(17.5))
+                .text_color(palette.fg)
                 .child(entry.title.clone()),
         )
-        .child(session_age(
-            row.status,
-            entry.updated_label.clone(),
-            11.0,
-            &palette,
-        ));
-
-    let mut second_line = div()
-        .w_full()
-        .pl(px(22.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0))
         .child(
             div()
-                .flex_1()
-                .min_w_0()
+                .w_full()
+                .min_h(px(17.0))
                 .truncate()
-                .font_family(sans_font())
+                .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.5))
+                .text_size(px(11.0))
                 .line_height(px(15.0))
-                .text_color(project_color(&palette, 0x727782, palette.muted))
+                .text_color(palette.dim)
                 .child(entry.work_preview.clone()),
         );
 
+    let mut right_col = div()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap(px(2.0))
+        .child(render_running_status(
+            row,
+            entry.updated_label.clone(),
+            false,
+            &palette,
+        ));
+
     if let Some((add, del)) = diff_counts {
-        let mut diff_row = div().flex_shrink_0().flex().items_center().gap(px(4.0));
+        let mut diff_row = div().flex_shrink_0().flex().items_center().gap(px(5.0));
         if add > 0 {
             diff_row = diff_row.child(
                 div()
@@ -4016,35 +4496,53 @@ fn render_rail_running_row(
                     .child(SharedString::from(format!("-{del}"))),
             );
         }
-        second_line = second_line.child(diff_row);
+        right_col = right_col.child(diff_row);
     } else if let Some(ref badge) = entry.subagent_badge {
-        second_line = second_line.child(
+        right_col = right_col.child(
             div()
-                .flex_shrink_0()
+                .px(px(4.5))
+                .rounded(px(2.5))
+                .bg(hover_bg)
                 .font_family(mono_font())
-                .text_size(px(11.0))
-                .text_color(palette.dim)
+                .text_size(px(10.5))
+                .text_color(palette.muted)
                 .child(badge.clone()),
+        );
+    } else if let Some(branch) = row
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty() && *b != "main" && *b != "master")
+    {
+        right_col = right_col.child(
+            div()
+                .max_w(px(74.0))
+                .truncate()
+                .px(px(4.5))
+                .rounded(px(2.5))
+                .bg(hover_bg)
+                .font_family(mono_font())
+                .text_size(px(10.0))
+                .text_color(palette.dim)
+                .child(SharedString::from(branch.to_owned())),
         );
     }
 
     div()
         .id(item_id)
         .relative()
-        .mx(px(6.0))
-        .px(px(10.0))
+        .overflow_hidden()
+        .mx(px(8.0))
+        .px(px(7.0))
         .py(px(7.0))
-        .rounded(px(7.0))
-        .border_1()
-        .border_color(project_tint(&palette, if is_current { 0.09 } else { 0.0 }))
+        .rounded(px(3.0))
         .children(is_current.then(|| {
             div()
                 .absolute()
                 .left_0()
-                .top(px(5.0))
-                .bottom(px(5.0))
+                .top_0()
+                .bottom_0()
                 .w(px(2.0))
-                .rounded_r(px(2.0))
                 .bg(palette.accent)
         }))
         .bg(if is_current {
@@ -4055,15 +4553,21 @@ fn render_rail_running_row(
         .cursor_pointer()
         .hover(move |s| s.bg(if is_current { active_bg } else { hover_bg }))
         .flex()
-        .flex_col()
-        .gap(px(2.0))
+        .items_start()
+        .gap(px(9.0))
         .on_click(move |_, window, cx| {
             if let Some(ref cb) = on_open_session {
                 cb(m_id.clone(), s_id.clone(), window, cx);
             }
         })
-        .child(top_line)
-        .child(second_line)
+        .child(
+            div()
+                .mt(px(1.0))
+                .flex_shrink_0()
+                .child(icons::render_harness_icon_sized(&row.agent, 17.0, &palette)),
+        )
+        .child(center_col)
+        .child(right_col)
         .into_any_element()
 }
 
@@ -4077,18 +4581,29 @@ fn render_rail_past_row(
 ) -> AnyElement {
     let palette = *palette;
     let _ = entry.subagent_count;
-    let active_bg = rail_active_fill(&palette);
-    let hover_bg = rail_hover_fill(&palette);
+    let active_bg = ctl_fill_hi(&palette);
+    let hover_bg = ctl_fill(&palette);
     let item_id = entry.item_id.clone();
     let m_id = row.machine_id.clone();
     let s_id = row.id.clone();
 
     div()
         .id(item_id)
-        .mx(px(6.0))
-        .h(px(28.0))
-        .px(px(10.0))
-        .rounded(px(6.0))
+        .relative()
+        .overflow_hidden()
+        .mx(px(8.0))
+        .py(px(4.5))
+        .px(px(7.0))
+        .rounded(px(3.0))
+        .children(is_current.then(|| {
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(2.0))
+                .bg(palette.accent)
+        }))
         .bg(if is_current {
             active_bg
         } else {
@@ -4098,13 +4613,13 @@ fn render_rail_past_row(
         .hover(move |s| s.bg(if is_current { active_bg } else { hover_bg }))
         .flex()
         .items_center()
-        .gap(px(7.0))
+        .gap(px(8.0))
         .on_click(move |_, window, cx| {
             if let Some(ref cb) = on_open_session {
                 cb(m_id.clone(), s_id.clone(), window, cx);
             }
         })
-        .child(icons::render_harness_icon_sized(&row.agent, 13.0, &palette))
+        .child(icons::render_harness_icon_sized(&row.agent, 14.0, &palette))
         .child(
             div()
                 .flex_1()
@@ -4112,11 +4627,11 @@ fn render_rail_past_row(
                 .truncate()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.0))
+                .text_size(px(13.0))
                 .text_color(if is_current {
                     palette.fg
                 } else {
-                    project_color(&palette, 0xa8adb8, palette.muted)
+                    palette.fg.opacity(0.84)
                 })
                 .child(entry.title.clone()),
         )
@@ -4126,7 +4641,7 @@ fn render_rail_past_row(
                 .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
-                .text_color(project_color(&palette, 0x727782, palette.muted))
+                .text_color(palette.dim)
                 .child(SharedString::from(short_age)),
         )
         .into_any_element()
@@ -4155,10 +4670,6 @@ fn render_single_project_screen(
         props.forge_notices,
         props.machines,
     );
-    let _ = (
-        workspace_model.online_machines,
-        workspace_model.total_machines,
-    );
 
     let status_strip = render_project_status_strip(
         &workspace_model,
@@ -4170,9 +4681,11 @@ fn render_single_project_screen(
     let main_body = match props.active_tab {
         ProjectTab::Overview => render_project_board_overview(
             project,
+            &workspace_model,
             props.sessions,
             props.composer,
             &palette,
+            props.on_select_tab,
             props.on_open_session,
             props.on_new_session,
         ),
@@ -4230,7 +4743,7 @@ fn render_single_project_screen(
         ),
         ProjectTab::Machines => render_project_machines_detail(
             project,
-            &workspace_model.machine_indices,
+            &workspace_model,
             props.machines,
             &palette,
             props.on_select_tab,
@@ -4251,6 +4764,8 @@ fn render_single_project_screen(
         .into_any_element()
 }
 
+/// Desktop `.cc-mstrip.pj-strip` (`native.css:469-471, 478`): individual `26px` borderless
+/// `--ctl-fill` pills separated by `4px` gap (`12px` bold sans label + `11px` mono detail).
 fn render_project_status_strip(
     workspace_model: &CachedProjectWorkspaceModel,
     active_tab: ProjectTab,
@@ -4258,6 +4773,14 @@ fn render_project_status_strip(
     on_select_tab: Option<SelectProjectTabCallback>,
 ) -> AnyElement {
     let palette = *palette;
+    let fill = ctl_fill(&palette);
+    let fill_hi = ctl_fill_hi(&palette);
+
+    let sync_machines_suffix = if workspace_model.total_machines > 1 {
+        SharedString::from(format!("{} · sync", workspace_model.rail_machines_label))
+    } else {
+        workspace_model.rail_machines_label.clone()
+    };
 
     let cells: [(&str, SharedString, SharedString, ProjectTab, bool); 6] = [
         (
@@ -4271,13 +4794,13 @@ fn render_project_status_strip(
             "pj-strip-running",
             workspace_model.strip_running_label.clone(),
             SharedString::from("running"),
-            ProjectTab::Overview,
-            false,
+            ProjectTab::Running,
+            true,
         ),
         (
             "pj-strip-machines",
             SharedString::from("Machines"),
-            workspace_model.rail_machines_label.clone(),
+            sync_machines_suffix,
             ProjectTab::Machines,
             true,
         ),
@@ -4304,44 +4827,46 @@ fn render_project_status_strip(
         ),
     ];
 
-    let cell_len = cells.len();
     let mut strip = div()
         .id("project-status-strip")
-        .mx(px(14.0))
-        .my(px(10.0))
-        .h(px(PROJECT_STATUS_STRIP_HEIGHT_PX))
+        .mx(px(16.0))
+        .mt(px(10.0))
+        .mb(px(6.0))
+        .min_h(px(PROJECT_STATUS_STRIP_HEIGHT_PX))
         .flex_shrink_0()
-        .bg(project_tint(&palette, 0.025))
-        .border_1()
-        .border_color(project_tint(&palette, 0.07))
-        .rounded(px(8.0))
-        .overflow_hidden()
         .flex()
-        .items_center();
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.0));
 
-    for (idx, (id, bold_text, muted_text, target_tab, toggleable)) in cells.into_iter().enumerate()
-    {
-        let is_active = toggleable && active_tab == target_tab;
+    for (id, bold_text, muted_text, target_tab, toggleable) in cells {
+        let is_active = toggleable
+            && (active_tab == target_tab
+                || (target_tab == ProjectTab::PullRequests
+                    && active_tab == ProjectTab::PrsAndIssues));
         let click_tab = if is_active {
             ProjectTab::Overview
         } else {
             target_tab
         };
         let cb = on_select_tab.clone();
-        let mut cell = div()
+        let cell = div()
             .id(id)
-            .h_full()
-            .px(px(12.0))
-            .bg(if is_active {
-                palette.bg_elevated
+            .h(px(PROJECT_STATUS_STRIP_HEIGHT_PX))
+            .px(px(9.0))
+            .rounded(px(3.0))
+            .bg(if is_active { fill_hi } else { fill })
+            .border_1()
+            .border_color(if is_active {
+                palette.fg.opacity(0.28)
             } else {
-                palette.bg_surface.opacity(0.0)
+                palette.bg_base.opacity(0.0)
             })
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.bg_elevated))
+            .hover(move |s| s.bg(fill_hi))
             .flex()
             .items_center()
-            .gap(px(5.0))
+            .gap(px(6.0))
             .on_click(move |_, window, cx| {
                 if let Some(ref select) = cb {
                     select(click_tab, window, cx);
@@ -4357,16 +4882,12 @@ fn render_project_status_strip(
             )
             .child(
                 div()
-                    .font_family(sans_font())
+                    .font_family(mono_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.0))
+                    .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(muted_text),
             );
-
-        if idx + 1 < cell_len {
-            cell = cell.border_r_1().border_color(palette.border);
-        }
 
         strip = strip.child(cell);
     }
@@ -4374,11 +4895,14 @@ fn render_project_status_strip(
     strip.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_project_board_overview(
     project: &ProjectSummary,
+    workspace_model: &CachedProjectWorkspaceModel,
     all_sessions: &[SessionRow],
     composer: Option<ProjectFloatingComposerProps<'_>>,
     palette: &BeepPalette,
+    on_select_tab: Option<SelectProjectTabCallback>,
     on_open_session: Option<ProjectSessionCallback>,
     on_new_session: Option<ProjectNewSessionCallback>,
 ) -> AnyElement {
@@ -4386,64 +4910,181 @@ fn render_project_board_overview(
     let now_ms = quantize_board_now_ms(current_epoch_ms());
     let board_model = cached_project_board_model(project, all_sessions, now_ms);
     let populated = board_model.populated_lanes();
+    let active_cards =
+        board_model.needs_you.len() + board_model.working.len() + board_model.ready_to_review.len();
+
+    // Density-responsive HorizonArt dimming (`split.tsx:284-286`, `native.css:574-581`).
+    let veil_alpha = if active_cards == 0 {
+        0.0
+    } else if active_cards < 4 {
+        0.16
+    } else {
+        0.48
+    };
 
     let lanes_content = if populated.is_empty() {
-        div().w_full().pb(px(124.0)).into_any_element()
+        let repo_name = project_repo_basename(&project.name);
+        div()
+            .w_full()
+            .h_full()
+            .px(px(24.0))
+            .pb(px(130.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .px(px(18.0))
+                    .py(px(12.0))
+                    .rounded(px(6.0))
+                    .bg(palette.bg_base.opacity(0.62))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .font_family(sans_font())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(15.0))
+                            .text_color(palette.fg)
+                            .child(SharedString::from(format!("Start an agent in {repo_name}"))),
+                    )
+                    .child(
+                        div()
+                            .font_family(mono_font())
+                            .text_size(px(11.5))
+                            .text_color(palette.muted)
+                            .child("Describe a task below, or open Pull requests and Issues."),
+                    ),
+            )
+            .into_any_element()
     } else {
         let mut row = div()
             .w_full()
             .px(px(16.0))
             .pt(px(6.0))
-            .pb(px(124.0))
+            .pb(px(130.0))
             .flex()
             .flex_row()
             .items_start()
-            .gap(px(16.0));
+            .gap(px(12.0));
 
         for (lane_kind, count_label, entries) in populated {
-            let mut col = div()
-                .w(px(PROJECT_BOARD_LANE_WIDTH_PX))
-                .flex_1()
-                .min_w(px(216.0))
-                .max_w(px(320.0))
+            let is_done_log = lane_kind == ProjectBoardLaneKind::DoneToday;
+            let lane_target_tab = match lane_kind {
+                ProjectBoardLaneKind::Working => Some(ProjectTab::Running),
+                ProjectBoardLaneKind::DoneToday => Some(ProjectTab::Sessions),
+                ProjectBoardLaneKind::NeedsYou | ProjectBoardLaneKind::ReadyToReview => None,
+            };
+
+            let heading_inner = div()
+                .w_full()
+                .px(px(2.0))
+                .pb(px(2.0))
                 .flex()
-                .flex_col()
+                .items_center()
+                .justify_between()
                 .gap(px(8.0))
                 .child(
                     div()
-                        .w_full()
-                        .px(px(2.0))
-                        .pb(px(2.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .font_family(mono_font())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(10.5))
-                                .text_color(palette.dim)
-                                .child(lane_kind.label()),
-                        )
-                        .child(
-                            div()
-                                .font_family(mono_font())
-                                .font_weight(FontWeight::NORMAL)
-                                .text_size(px(10.5))
-                                .text_color(palette.dim)
-                                .child(count_label.clone()),
-                        ),
+                        .font_family(mono_font())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(10.5))
+                        .text_color(palette.dim)
+                        .child(lane_kind.label()),
+                )
+                .child(
+                    div()
+                        .font_family(mono_font())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(10.5))
+                        .text_color(palette.muted)
+                        .child(count_label.clone()),
                 );
 
-            for card in entries {
-                col = col.child(render_project_board_card(
-                    lane_kind,
-                    card,
-                    &all_sessions[card.session_idx],
-                    &palette,
-                    on_open_session.clone(),
-                ));
+            let lane_heading =
+                if let (Some(tab), Some(cb)) = (lane_target_tab, on_select_tab.clone()) {
+                    let heading_id = match lane_kind {
+                        ProjectBoardLaneKind::Working => "board-lane-head-working",
+                        ProjectBoardLaneKind::DoneToday => "board-lane-head-done",
+                        _ => "board-lane-head",
+                    };
+                    div()
+                        .id(heading_id)
+                        .w_full()
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.85))
+                        .on_click(move |_, window, cx| cb(tab, window, cx))
+                        .child(heading_inner)
+                        .into_any_element()
+                } else {
+                    heading_inner.into_any_element()
+                };
+
+            let mut col = div()
+                .w(px(PROJECT_BOARD_LANE_WIDTH_PX))
+                .flex_1()
+                .min_w(px(210.0))
+                .max_w(px(if is_done_log { 340.0 } else { 420.0 }))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(lane_heading);
+
+            if is_done_log {
+                col = col.ml_auto();
+                let mut log_stack = div().w_full().flex().flex_col().gap(px(4.0));
+                for card in entries {
+                    log_stack = log_stack.child(render_project_board_done_row(
+                        card,
+                        &all_sessions[card.session_idx],
+                        now_ms,
+                        &palette,
+                        on_open_session.clone(),
+                    ));
+                }
+                col = col.child(log_stack);
+
+                if workspace_model.folded.idle_count > entries.len()
+                    && let Some(tab_cb) = on_select_tab.clone()
+                {
+                    let fill = ctl_fill(&palette);
+                    let fill_hi = ctl_fill_hi(&palette);
+                    col = col.child(
+                        div()
+                            .id("board-done-all-sessions-btn")
+                            .self_start()
+                            .h(px(22.0))
+                            .px(px(8.0))
+                            .rounded(px(3.0))
+                            .bg(fill)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(fill_hi))
+                            .flex()
+                            .items_center()
+                            .font_family(mono_font())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(11.0))
+                            .text_color(palette.fg)
+                            .on_click(move |_, window, cx| tab_cb(ProjectTab::Sessions, window, cx))
+                            .child(SharedString::from(format!(
+                                "All {}",
+                                workspace_model.folded.idle_count
+                            ))),
+                    );
+                }
+            } else {
+                for card in entries {
+                    col = col.child(render_project_board_card(
+                        lane_kind,
+                        card,
+                        &all_sessions[card.session_idx],
+                        &palette,
+                        on_open_session.clone(),
+                    ));
+                }
             }
 
             row = row.child(col);
@@ -4464,7 +5105,7 @@ fn render_project_board_overview(
     let floating_composer =
         render_project_floating_composer(project, composer, &palette, on_new_session);
 
-    div()
+    let mut root = div()
         .id("project-board-overview")
         .relative()
         .flex_1()
@@ -4477,8 +5118,18 @@ fn render_project_board_overview(
         .child(painted_art::render_project_horizon_backdrop(
             &project.name,
             palette.dark,
-        ))
-        .child(board_scroll)
+        ));
+
+    if veil_alpha > 0.0 {
+        root = root.child(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(palette.bg_base.opacity(veil_alpha)),
+        );
+    }
+
+    root.child(board_scroll)
         .child(floating_composer)
         .into_any_element()
 }
@@ -4495,6 +5146,74 @@ fn format_branch_machine_meta(row: &SessionRow) -> String {
     }
 }
 
+/// Compact 1-line `.bd-log .cc-row` inside the right-anchored `DONE TODAY` lane
+/// (`lanes-view.tsx:778`, `native.css:584, 586-590`).
+fn render_project_board_done_row(
+    card: &CachedBoardCard,
+    row: &SessionRow,
+    now_ms: i64,
+    palette: &BeepPalette,
+    on_open_session: Option<ProjectSessionCallback>,
+) -> AnyElement {
+    let palette = *palette;
+    let m_id = row.machine_id.clone();
+    let s_id = row.id.clone();
+    let hover_fill = ctl_fill(&palette);
+    let age = compact_age(row, now_ms);
+
+    div()
+        .id(card.card_id.clone())
+        .w_full()
+        .px(px(9.0))
+        .py(px(6.0))
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(project_tint(&palette, 0.05))
+        .bg(project_color(&palette, 0x0F1011, palette.bg_surface).opacity(0.52))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_fill))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .on_click(move |_, window, cx| {
+            if let Some(ref cb) = on_open_session {
+                cb(m_id.clone(), s_id.clone(), window, cx);
+            }
+        })
+        .child(
+            div()
+                .w(px(18.0))
+                .h(px(18.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icons::render_harness_icon_sized(&row.agent, 13.0, &palette)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(sans_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(13.0))
+                .line_height(px(18.0))
+                .text_color(palette.fg.opacity(0.90))
+                .child(card.title.clone()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_family(mono_font())
+                .text_size(px(11.0))
+                .text_color(palette.muted)
+                .child(age),
+        )
+        .into_any_element()
+}
+
+/// Active `.pj-board .bd-card` (`lanes-view.tsx:795-806`, `center.css:1200-1214`, `native.css:585`).
 fn render_project_board_card(
     lane_kind: ProjectBoardLaneKind,
     card: &CachedBoardCard,
@@ -4507,7 +5226,7 @@ fn render_project_board_card(
     let m_id = row.machine_id.clone();
     let s_id = row.id.clone();
 
-    let mut title_row = div().w_full().flex().items_center().gap(px(6.0)).child(
+    let mut title_row = div().w_full().flex().items_start().gap(px(6.0)).child(
         div()
             .flex_1()
             .min_w_0()
@@ -4523,9 +5242,14 @@ fn render_project_board_card(
         title_row = title_row.child(
             div()
                 .flex_shrink_0()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(palette.accent.opacity(0.42))
                 .font_family(mono_font())
-                .text_size(px(10.5))
-                .text_color(palette.dim)
+                .text_size(px(10.0))
+                .text_color(palette.accent)
                 .child(badge.clone()),
         );
     }
@@ -4535,7 +5259,16 @@ fn render_project_board_card(
         .flex()
         .items_center()
         .gap(px(6.0))
-        .child(icons::render_harness_icon_sized(&row.agent, 14.0, &palette))
+        .child(
+            div()
+                .w(px(18.0))
+                .h(px(18.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icons::render_harness_icon_sized(&row.agent, 13.0, &palette)),
+        )
         .child(
             div()
                 .flex_1()
@@ -4543,60 +5276,68 @@ fn render_project_board_card(
                 .truncate()
                 .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.5))
+                .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(card.branch_machine_meta.clone()),
         );
 
     let footer_row = match lane_kind {
-        ProjectBoardLaneKind::NeedsYou => div()
-            .w_full()
-            .pt(px(2.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(palette.needs_you)
-                    .child(card.footer_text.clone()),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .h(px(21.0))
-                    .px(px(8.0))
-                    .rounded(px(RADIUS_XS))
-                    .bg(palette.needs_you.opacity(0.14))
-                    .border_1()
-                    .border_color(palette.needs_you.opacity(0.45))
-                    .flex()
-                    .items_center()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(11.0))
-                    .text_color(palette.needs_you)
-                    .child("Answer"),
-            )
-            .into_any_element(),
+        ProjectBoardLaneKind::NeedsYou => {
+            let status_chip = if row.status == RowStatus::Failed {
+                render_status_chip("failed", palette.err)
+            } else {
+                render_status_chip("needs you", palette.needs_you)
+            };
+            div()
+                .w_full()
+                .min_h(px(22.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(status_chip)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(mono_font())
+                                .text_size(px(11.0))
+                                .text_color(palette.muted)
+                                .child(card.footer_text.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .h(px(22.0))
+                        .px(px(9.0))
+                        .rounded(px(3.0))
+                        .bg(palette.accent)
+                        .flex()
+                        .items_center()
+                        .font_family(mono_font())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(11.5))
+                        .text_color(Hsla::from(rgb(0xFFFFFF)))
+                        .child("Answer"),
+                )
+                .into_any_element()
+        }
         ProjectBoardLaneKind::Working => div()
             .w_full()
+            .min_h(px(22.0))
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(
-                div()
-                    .w(px(5.5))
-                    .h(px(5.5))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(palette.ok),
-            )
+            .child(render_dot_matrix_spinner(&palette))
             .child(
                 div()
                     .flex_1()
@@ -4604,40 +5345,47 @@ fn render_project_board_card(
                     .truncate()
                     .font_family(mono_font())
                     .text_size(px(11.0))
-                    .text_color(palette.dim)
+                    .text_color(palette.muted)
                     .child(card.footer_text.clone()),
             )
             .into_any_element(),
         ProjectBoardLaneKind::ReadyToReview | ProjectBoardLaneKind::DoneToday => div()
             .w_full()
+            .min_h(px(22.0))
+            .flex()
+            .items_center()
             .font_family(mono_font())
             .text_size(px(11.0))
-            .text_color(palette.dim)
+            .text_color(palette.muted)
             .child(card.footer_text.clone())
             .into_any_element(),
     };
 
     div()
         .id(card.card_id.clone())
+        .relative()
+        .overflow_hidden()
         .w_full()
-        .p(px(13.0))
-        .rounded(px(9.0))
-        .bg(project_color(&palette, 0x16171b, palette.bg_surface).opacity(0.84))
+        .px(px(12.0))
+        .py(px(11.0))
+        .rounded(px(6.0))
+        .bg(project_color(&palette, 0x151618, palette.bg_surface).opacity(0.84))
         .border_1()
-        .border_color(project_tint(&palette, 0.085))
+        .border_color(project_tint(&palette, 0.09))
         .cursor_pointer()
         .hover(move |s| {
-            s.bg(palette.bg_elevated.opacity(0.94))
-                .border_color(palette.border_strong)
+            s.bg(project_color(&palette, 0x1B1D21, palette.bg_hover).opacity(0.92))
+                .border_color(project_tint(&palette, 0.16))
         })
         .flex()
         .flex_col()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .on_click(move |_, window, cx| {
             if let Some(ref cb) = on_open_session {
                 cb(m_id.clone(), s_id.clone(), window, cx);
             }
         })
+        .child(render_lit_top_edge(&palette))
         .child(title_row)
         .child(meta_row)
         .child(footer_row)
@@ -4651,6 +5399,8 @@ fn render_project_floating_composer(
     on_new_session: Option<ProjectNewSessionCallback>,
 ) -> AnyElement {
     let palette = *palette;
+    let fill = ctl_fill(&palette);
+    let fill_hi = ctl_fill_hi(&palette);
 
     let (
         input_area,
@@ -4704,14 +5454,13 @@ fn render_project_floating_composer(
 
     let mut mode_pill = div()
         .flex_shrink_0()
-        .p(px(1.0))
-        .rounded(px(RADIUS_XS))
-        .bg(palette.bg_base)
+        .mr(px(4.0))
+        .rounded(px(3.0))
+        .overflow_hidden()
         .border_1()
         .border_color(palette.border)
         .flex()
-        .items_center()
-        .gap(px(1.0));
+        .items_center();
 
     for entry_mode in [ProjectComposerMode::Agent, ProjectComposerMode::Manager] {
         let is_selected = mode == entry_mode;
@@ -4723,27 +5472,26 @@ fn render_project_floating_composer(
         mode_pill = mode_pill.child(
             div()
                 .id(btn_id)
-                .h(px(20.0))
-                .px(px(7.0))
-                .rounded(px(3.5))
+                .h(px(22.0))
+                .px(px(8.0))
                 .bg(if is_selected {
-                    palette.bg_elevated
+                    fill_hi
                 } else {
                     palette.bg_base.opacity(0.0)
                 })
                 .cursor_pointer()
                 .hover(move |s| {
                     if is_selected {
-                        s.bg(palette.bg_elevated)
+                        s.bg(fill_hi)
                     } else {
-                        s.bg(palette.bg_hover)
+                        s.bg(fill).text_color(palette.fg)
                     }
                 })
                 .flex()
                 .items_center()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.0))
+                .font_family(mono_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(11.5))
                 .text_color(if is_selected {
                     palette.fg
                 } else {
@@ -4761,14 +5509,14 @@ fn render_project_floating_composer(
     let machine_btn = div()
         .id("project-composer-machine-btn")
         .flex_shrink_0()
-        .h(px(22.0))
+        .h(px(CTL_HEIGHT_PX))
         .px(px(6.0))
-        .rounded(px(RADIUS_XS))
+        .rounded(px(3.0))
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.bg_hover))
+        .hover(move |s| s.bg(fill))
         .flex()
         .items_center()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .on_click(move |_, window, cx| {
             if let Some(ref cb) = on_cycle_machine {
                 cb(window, cx);
@@ -4781,10 +5529,33 @@ fn render_project_floating_composer(
         ))
         .child(
             div()
-                .font_family(sans_font())
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(machine_name)),
+        );
+
+    let checkout_pill = div()
+        .min_w_0()
+        .h(px(CTL_HEIGHT_PX))
+        .px(px(6.0))
+        .rounded(px(3.0))
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .font_family(mono_font())
+        .text_size(px(11.5))
+        .child(
+            div()
+                .truncate()
+                .text_color(palette.muted)
+                .child("Current checkout"),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(palette.dim)
+                .child("as it is"),
         );
 
     let left_controls = div()
@@ -4792,69 +5563,52 @@ fn render_project_floating_composer(
         .flex_1()
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .child(mode_pill)
         .child(machine_btn)
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_family(sans_font())
-                .text_size(px(11.5))
-                .text_color(palette.dim)
-                .child("Current checkout as it is"),
-        );
+        .child(checkout_pill);
 
     let model_btn = div()
         .id("project-composer-model-btn")
-        .h(px(22.0))
-        .px(px(6.0))
-        .rounded(px(RADIUS_XS))
+        .h(px(CTL_HEIGHT_PX))
+        .px(px(7.0))
+        .rounded(px(3.0))
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.bg_hover))
+        .hover(move |s| s.bg(fill))
         .flex()
         .items_center()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .on_click(move |_, window, cx| {
             if let Some(ref cb) = on_cycle_model {
                 cb(window, cx);
             }
         })
-        .child(icons::render_harness_icon_sized(&agent_id, 14.0, &palette))
+        .child(icons::render_harness_icon_sized(&agent_id, 15.0, &palette))
         .child(
             div()
-                .max_w(px(140.0))
+                .max_w(px(168.0))
                 .truncate()
-                .font_family(sans_font())
+                .font_family(mono_font())
                 .text_size(px(11.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(model_label)),
-        );
+        )
+        .child(icons::render_glyph(UiGlyph::ChevronDown, 10.0, palette.dim));
 
     let project_id_fallback = project.id.clone();
     let send_btn = div()
         .id("project-composer-send-btn")
-        .w(px(22.0))
-        .h(px(22.0))
+        .w(px(CTL_HEIGHT_PX))
+        .h(px(CTL_HEIGHT_PX))
         .flex_shrink_0()
-        .rounded(px(RADIUS_XS))
-        .bg(if has_text {
-            palette.accent
-        } else {
-            palette.bg_elevated
-        })
-        .border_1()
-        .border_color(if has_text {
-            palette.accent
-        } else {
-            palette.border
-        })
+        .rounded(px(3.0))
+        .bg(if has_text { palette.accent } else { fill })
         .cursor_pointer()
         .hover(move |s| {
             if has_text {
                 s.opacity(0.92)
             } else {
-                s.bg(palette.bg_hover)
+                s.bg(fill_hi)
             }
         })
         .flex()
@@ -4869,7 +5623,7 @@ fn render_project_floating_composer(
         })
         .child(icons::render_glyph(
             UiGlyph::Send,
-            11.5,
+            12.0,
             if has_text {
                 Hsla::from(rgb(0xFFFFFF))
             } else {
@@ -4881,7 +5635,7 @@ fn render_project_floating_composer(
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .child(model_btn)
         .child(send_btn);
 
@@ -4896,41 +5650,37 @@ fn render_project_floating_composer(
 
     let card = div()
         .id("project-floating-composer-card")
+        .relative()
+        .overflow_hidden()
         .w_full()
         .max_w(px(PROJECT_COMPOSER_MAX_WIDTH_PX))
         .occlude()
-        .px(px(14.0))
-        .py(px(10.0))
-        .rounded(px(12.0))
-        .bg(project_color(&palette, 0x111215, palette.bg_surface).opacity(0.88))
+        .pl(px(12.0))
+        .pr(px(8.0))
+        .pt(px(8.0))
+        .pb(px(6.0))
+        .rounded(px(10.0))
+        .bg(project_color(&palette, 0x131417, palette.bg_surface).opacity(0.88))
         .border_1()
-        .border_color(project_tint(&palette, 0.12))
+        .border_color(project_tint(&palette, 0.16))
         .shadow_lg()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(6.0))
+        .child(render_lit_top_edge(&palette))
         .child(input_area)
         .child(controls_row);
 
-    let hints = div()
-        .font_family(mono_font())
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(10.5))
-        .text_color(palette.dim)
-        .child("⌘M model   esc back");
-
     div()
         .absolute()
-        .bottom(px(16.0))
+        .bottom(px(14.0))
         .left_0()
         .right_0()
         .px(px(16.0))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(5.0))
         .child(card)
-        .child(hints)
         .into_any_element()
 }
 
@@ -4941,17 +5691,17 @@ fn render_fallback_project_composer_prompt(
 ) -> AnyElement {
     let palette = *palette;
     let project_id = project.id.clone();
-    let placeholder = format!("Describe a task for a coding agent in {}", project.name);
+    let placeholder = format!("Start an agent in {}", project_repo_basename(&project.name));
 
     div()
         .id("project-floating-composer-fallback")
         .w_full()
-        .min_h(px(22.0))
+        .min_h(px(24.0))
         .cursor_pointer()
         .flex()
         .items_center()
         .font_family(sans_font())
-        .text_size(px(13.0))
+        .text_size(px(13.5))
         .text_color(palette.dim)
         .on_click(move |_, window, cx| {
             if let Some(ref cb) = on_new_session {
@@ -4968,26 +5718,30 @@ fn render_subtab_back_bar(
     on_select_tab: Option<SelectProjectTabCallback>,
 ) -> AnyElement {
     let palette = *palette;
+    let fill = ctl_fill(&palette);
+    let fill_hi = ctl_fill_hi(&palette);
+
     let back_btn = div()
         .id("project-subtab-back-board")
         .h(px(24.0))
-        .px(px(7.0))
-        .rounded(px(RADIUS_XS))
+        .px(px(8.0))
+        .rounded(px(3.0))
+        .bg(fill)
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.bg_hover).text_color(palette.fg))
+        .hover(move |s| s.bg(fill_hi).text_color(palette.fg))
         .flex()
         .items_center()
         .gap(px(5.0))
-        .font_family(sans_font())
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(12.0))
-        .text_color(palette.muted)
+        .font_family(mono_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(11.5))
+        .text_color(palette.fg)
         .on_click(move |_, window, cx| {
             if let Some(ref cb) = on_select_tab {
                 cb(ProjectTab::Overview, window, cx);
             }
         })
-        .child(render_arrow_left_glyph(11.5, palette.muted))
+        .child(render_arrow_left_glyph(11.0, palette.muted))
         .child("Board");
 
     let mut bar = div()
@@ -5021,7 +5775,7 @@ fn render_overview_box(
     let mut head_left = div().flex().items_center().gap(px(6.0)).child(
         div()
             .font_family(mono_font())
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::MEDIUM)
             .text_size(px(10.5))
             .text_color(palette.dim)
             .child(title),
@@ -5068,29 +5822,14 @@ fn render_overview_box(
     section.into_any_element()
 }
 
-fn hairline_panel(palette: &BeepPalette) -> gpui_kit::Div {
-    div()
-        .w_full()
-        .rounded(px(RADIUS_SM))
-        .bg(palette.bg_surface)
-        .border_1()
-        .border_color(palette.border)
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-}
-
 fn render_quiet_empty_panel(message: &str, palette: &BeepPalette) -> AnyElement {
-    div()
-        .w_full()
-        .px(px(14.0))
-        .py(px(12.0))
-        .rounded(px(RADIUS_SM))
-        .bg(palette.bg_surface)
-        .border_1()
-        .border_color(palette.border)
+    lit_panel(palette)
+        .px(px(18.0))
+        .py(px(22.0))
+        .items_center()
+        .justify_center()
         .font_family(sans_font())
-        .text_size(px(12.5))
+        .text_size(px(13.0))
         .text_color(palette.muted)
         .child(SharedString::from(message.to_owned()))
         .into_any_element()
@@ -5110,21 +5849,9 @@ fn render_active_hairline_row(
     let row_id = ElementId::Name(SharedString::from(format!("{prefix}-{idx}-{}", row.id)));
     let m_id = row.machine_id.clone();
     let s_id = row.id.clone();
+    let card_hover = card_fill_hi(&palette);
 
-    let mut title_line = div().flex().items_center().gap(px(7.0)).min_w_0();
-
-    if attention {
-        title_line = title_line.child(
-            div()
-                .w(px(7.0))
-                .h(px(7.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(palette.needs_you),
-        );
-    }
-
-    title_line = title_line.child(
+    let mut title_line = div().flex().items_center().gap(px(7.0)).min_w_0().child(
         div()
             .min_w_0()
             .truncate()
@@ -5140,7 +5867,8 @@ fn render_active_hairline_row(
         title_line = title_line.child(render_subagent_count_badge(entry.subagent_count, &palette));
     }
 
-    let detail_text = row
+    let meta_prefix = format_machine_branch_meta(row);
+    let detail_text = match row
         .doing
         .as_deref()
         .map(str::trim)
@@ -5150,9 +5878,11 @@ fn render_active_hairline_row(
                 .as_deref()
                 .map(str::trim)
                 .filter(|c| !c.is_empty())
-        })
-        .map(str::to_owned)
-        .unwrap_or_else(|| format_machine_branch_meta(row));
+        }) {
+        Some(step) if !meta_prefix.is_empty() => format!("{meta_prefix} · {step}"),
+        Some(step) => step.to_owned(),
+        None => meta_prefix,
+    };
 
     let center = div()
         .flex_1()
@@ -5166,7 +5896,7 @@ fn render_active_hairline_row(
                 .w_full()
                 .truncate()
                 .font_family(mono_font())
-                .text_size(px(11.5))
+                .text_size(px(11.0))
                 .text_color(if attention {
                     palette.needs_you
                 } else {
@@ -5179,9 +5909,9 @@ fn render_active_hairline_row(
         .id(row_id)
         .w_full()
         .px(px(12.0))
-        .py(px(8.0))
+        .py(px(8.5))
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.bg_hover))
+        .hover(move |s| s.bg(card_hover))
         .flex()
         .items_center()
         .gap(px(10.0))
@@ -5191,24 +5921,33 @@ fn render_active_hairline_row(
             }
         });
 
-    if top_border {
+    if top_border && !palette.dark {
         container = container.border_t_1().border_color(palette.border);
     }
 
     container
-        .child(icons::render_harness_icon_sized(&row.agent, 14.0, &palette))
-        .child(center)
         .child(
             div()
+                .w(px(24.0))
+                .h(px(24.0))
                 .flex_shrink_0()
-                .font_family(mono_font())
-                .text_size(px(11.5))
-                .text_color(palette.dim)
-                .child(SharedString::from(row.updated_label.clone())),
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icons::render_harness_icon_sized(&row.agent, 16.0, &palette)),
         )
+        .child(center)
+        .child(render_running_status(
+            row,
+            SharedString::from(row.updated_label.clone()),
+            false,
+            &palette,
+        ))
         .into_any_element()
 }
 
+/// 2-line `.pv-row` inside `ProjectTab::Sessions` (`sessions-view.tsx`, `center.css:335-348`,
+/// `native.css:141, 340`).
 fn render_past_session_hairline_row(
     prefix: &str,
     idx: usize,
@@ -5223,115 +5962,131 @@ fn render_past_session_hairline_row(
     let row_id = ElementId::Name(SharedString::from(format!("{prefix}-{idx}-{}", row.id)));
     let m_id = row.machine_id.clone();
     let s_id = row.id.clone();
+    let card_hover = card_fill_hi(&palette);
 
-    let meta = format_machine_branch_meta(row);
-    let active_dot = match row.status {
-        RowStatus::NeedsYou | RowStatus::Failed => Some(palette.needs_you),
-        RowStatus::Working => Some(palette.ok),
-        RowStatus::Unread => Some(palette.accent),
-        RowStatus::Idle if row.is_running => Some(palette.ok),
-        RowStatus::Idle => None,
+    let (status_word, status_color) = match row.status {
+        RowStatus::NeedsYou => ("waiting", palette.needs_you),
+        RowStatus::Failed => ("failed", palette.err),
+        RowStatus::Working => ("working", palette.accent),
+        RowStatus::Unread => ("ready", palette.fg),
+        RowStatus::Idle if row.is_running => ("running", palette.accent),
+        RowStatus::Idle => ("ended", palette.dim),
     };
+
+    let top_line = div()
+        .w_full()
+        .flex()
+        .items_baseline()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(sans_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(13.0))
+                .line_height(px(18.0))
+                .text_color(if indent_subagent && entry.is_subagent {
+                    palette.muted
+                } else {
+                    palette.fg
+                })
+                .child(SharedString::from(row.title.clone())),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_family(mono_font())
+                .text_size(px(11.0))
+                .text_color(palette.dim)
+                .child(SharedString::from(row.updated_label.clone())),
+        );
+
+    let mut meta_line = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .font_family(mono_font())
+        .text_size(px(11.0))
+        .text_color(palette.muted)
+        .child(icons::render_harness_icon_sized(&row.agent, 14.0, &palette))
+        .child(div().text_color(status_color).child(status_word));
+
+    if !row.machine_name.trim().is_empty() {
+        meta_line = meta_line.child(
+            div()
+                .text_color(palette.muted)
+                .child(SharedString::from(row.machine_name.clone())),
+        );
+    }
+
+    if let Some(branch) = row
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+    {
+        meta_line = meta_line.child(
+            div()
+                .text_color(palette.dim)
+                .child(SharedString::from(branch.to_owned())),
+        );
+    }
+
+    if !indent_subagent && entry.subagent_count > 0 {
+        meta_line = meta_line.child(render_subagent_count_badge(entry.subagent_count, &palette));
+    } else if indent_subagent && entry.is_subagent {
+        meta_line = meta_line.child(div().text_color(palette.dim).child("subagent"));
+    }
 
     let mut container = div()
         .id(row_id)
         .w_full()
-        .h(px(34.0))
         .pl(px(if indent_subagent && entry.is_subagent {
-            24.0
+            26.0
         } else {
             12.0
         }))
         .pr(px(12.0))
+        .py(px(8.0))
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.bg_hover))
+        .hover(move |s| s.bg(card_hover))
         .flex()
-        .items_center()
-        .gap(px(9.0))
+        .flex_col()
+        .gap(px(3.0))
         .on_click(move |_, window, cx| {
             if let Some(ref cb) = on_open_session {
                 cb(m_id.clone(), s_id.clone(), window, cx);
             }
-        });
+        })
+        .child(top_line)
+        .child(meta_line);
 
-    if top_border {
+    if top_border && !palette.dark {
         container = container.border_t_1().border_color(palette.border);
     }
 
-    container = container.child(icons::render_harness_icon_sized(&row.agent, 14.0, &palette));
-
-    if let Some(dot_color) = active_dot {
-        container = container.child(
-            div()
-                .w(px(6.0))
-                .h(px(6.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(dot_color),
-        );
-    }
-
-    container = container.child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .font_family(sans_font())
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(13.0))
-            .line_height(px(18.0))
-            .text_color(if indent_subagent && entry.is_subagent {
-                palette.muted
-            } else {
-                palette.fg
-            })
-            .child(SharedString::from(row.title.clone())),
-    );
-
-    if !indent_subagent && entry.subagent_count > 0 {
-        container = container.child(render_subagent_count_badge(entry.subagent_count, &palette));
-    } else if indent_subagent && entry.is_subagent {
-        container = container.child(
-            div()
-                .flex_shrink_0()
-                .font_family(mono_font())
-                .text_size(px(11.5))
-                .text_color(palette.dim)
-                .child("sub"),
-        );
-    }
-
-    container
-        .child(
-            div()
-                .flex_shrink_0()
-                .max_w(px(210.0))
-                .truncate()
-                .font_family(mono_font())
-                .text_size(px(11.5))
-                .text_color(palette.muted)
-                .child(SharedString::from(meta)),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .min_w(px(52.0))
-                .text_right()
-                .font_family(mono_font())
-                .text_size(px(11.5))
-                .text_color(palette.dim)
-                .child(SharedString::from(row.updated_label.clone())),
-        )
-        .into_any_element()
+    container.into_any_element()
 }
 
 fn render_subagent_count_badge(count: usize, palette: &BeepPalette) -> AnyElement {
     div()
         .flex_shrink_0()
+        .px(px(5.0))
+        .rounded(px(2.5))
+        .bg(ctl_fill(palette))
         .font_family(mono_font())
-        .text_size(px(11.5))
+        .text_size(px(10.5))
         .text_color(palette.muted)
-        .child(SharedString::from(format!("{count} sub")))
+        .child(SharedString::from(plural_count(
+            count,
+            "subagent",
+            "subagents",
+        )))
         .into_any_element()
 }
 
@@ -5360,46 +6115,52 @@ fn render_forge_hairline_row(
 ) -> AnyElement {
     let palette = *palette;
     let row_id = ElementId::Name(SharedString::from(format!("{prefix}-{idx}")));
+    let card_hover = card_fill_hi(&palette);
 
     let glyph = match notice.kind {
         ForgeNoticeKind::PullRequest => icons::render_glyph(
             UiGlyph::Pr,
-            13.0,
+            14.0,
             if notice.needs_you {
                 palette.needs_you
             } else {
                 palette.muted
             },
         ),
-        ForgeNoticeKind::Issue => render_issue_glyph(13.0, palette.ok),
-        ForgeNoticeKind::Approval => icons::render_glyph(UiGlyph::Bell, 13.0, palette.needs_you),
+        ForgeNoticeKind::Issue => render_issue_glyph(14.0, palette.ok),
+        ForgeNoticeKind::Approval => icons::render_glyph(UiGlyph::Bell, 14.0, palette.needs_you),
     };
 
     let clickable = (notice.session_pair.is_some() && on_open_session.is_some())
         || (notice.url_target.is_some() && on_open_forge_url.is_some());
 
-    let mut title_line = div().flex().items_center().gap(px(6.0)).min_w_0();
-    if let Some(ref num) = notice.num_badge {
-        title_line = title_line.child(
+    let is_pr = notice.kind == ForgeNoticeKind::PullRequest;
+    let mut lead = div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(glyph);
+    if is_pr && let Some(ref num) = notice.num_badge {
+        lead = lead.child(
             div()
-                .flex_shrink_0()
+                .min_w(px(30.0))
                 .font_family(mono_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(num.clone()),
         );
     }
-    title_line = title_line.child(
-        div()
-            .min_w_0()
-            .truncate()
-            .font_family(sans_font())
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(13.0))
-            .line_height(px(18.0))
-            .text_color(palette.fg)
-            .child(notice.title.clone()),
-    );
+
+    let title_line = div()
+        .min_w_0()
+        .truncate()
+        .font_family(sans_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(13.0))
+        .line_height(px(18.0))
+        .text_color(palette.fg)
+        .child(notice.title.clone());
 
     let mut center = div()
         .flex_1()
@@ -5408,7 +6169,33 @@ fn render_forge_hairline_row(
         .flex_col()
         .gap(px(2.0))
         .child(title_line);
-    if !notice.clean_meta.is_empty() {
+
+    if !is_pr && (notice.num_badge.is_some() || !notice.clean_meta.is_empty()) {
+        let mut sub_row = div().w_full().min_w_0().flex().items_center().gap(px(6.0));
+        if let Some(ref num) = notice.num_badge {
+            sub_row = sub_row.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
+                    .child(num.clone()),
+            );
+        }
+        if !notice.clean_meta.is_empty() {
+            sub_row = sub_row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .text_size(px(11.5))
+                    .text_color(palette.muted)
+                    .child(notice.clean_meta.clone()),
+            );
+        }
+        center = center.child(sub_row);
+    } else if !notice.clean_meta.is_empty() {
         center = center.child(
             div()
                 .w_full()
@@ -5423,16 +6210,29 @@ fn render_forge_hairline_row(
     let clamped_now_ms = now_ms.max(notice.updated_ms);
     let age_label = icons::format_relative_time_compact(notice.updated_ms, clamped_now_ms);
 
+    let mut right = div().flex_shrink_0().flex().items_center().gap(px(8.0));
+    if notice.needs_you {
+        let chip_label = if is_pr { "needs review" } else { "needs you" };
+        right = right.child(render_status_chip(chip_label, palette.needs_you));
+    }
+    right = right.child(
+        div()
+            .font_family(mono_font())
+            .text_size(px(11.0))
+            .text_color(palette.dim)
+            .child(SharedString::from(age_label)),
+    );
+
     let mut row = div()
         .id(row_id)
         .w_full()
         .px(px(12.0))
-        .py(px(8.0))
+        .py(px(8.5))
         .flex()
         .items_center()
         .gap(px(10.0));
 
-    if top_border {
+    if top_border && !palette.dark {
         row = row.border_t_1().border_color(palette.border);
     }
 
@@ -5441,7 +6241,7 @@ fn render_forge_hairline_row(
         let url_target = notice.url_target.clone();
         row = row
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.bg_hover))
+            .hover(move |s| s.bg(card_hover))
             .on_click(move |_, window, cx| {
                 if let (Some((m, s)), Some(cb)) = (&session_pair, &on_open_session) {
                     cb(m.clone(), s.clone(), window, cx);
@@ -5451,16 +6251,9 @@ fn render_forge_hairline_row(
             });
     }
 
-    row.child(glyph)
+    row.child(lead)
         .child(center)
-        .child(
-            div()
-                .flex_shrink_0()
-                .font_family(mono_font())
-                .text_size(px(11.5))
-                .text_color(palette.dim)
-                .child(SharedString::from(age_label)),
-        )
+        .child(right)
         .into_any_element()
 }
 
@@ -5477,6 +6270,8 @@ fn render_project_sessions_detail(
     on_toggle_subagents: Option<ProjectsActionCallback>,
 ) -> AnyElement {
     let palette = *palette;
+    let fill = ctl_fill(&palette);
+    let fill_hi = ctl_fill_hi(&palette);
     let limit = sessions_limit.max(1);
     let active_list = if show_subagents {
         &folded.all
@@ -5501,10 +6296,10 @@ fn render_project_sessions_detail(
         )
     };
 
-    let mut right_tools = div().flex().items_center().gap(px(10.0)).child(
+    let mut right_tools = div().flex().items_center().gap(px(8.0)).child(
         div()
             .font_family(mono_font())
-            .text_size(px(11.5))
+            .text_size(px(11.0))
             .text_color(palette.muted)
             .child(SharedString::from(summary_text)),
     );
@@ -5515,19 +6310,17 @@ fn render_project_sessions_detail(
         right_tools = right_tools.child(
             div()
                 .id("project-sessions-toggle-subagents")
-                .h(px(CTL_HEIGHT_PX))
-                .px(px(10.0))
-                .rounded(px(RADIUS_XS))
-                .bg(palette.bg_elevated)
-                .border_1()
-                .border_color(palette.border_strong)
+                .h(px(24.0))
+                .px(px(9.0))
+                .rounded(px(3.0))
+                .bg(if show_subagents { fill_hi } else { fill })
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.bg_hover))
+                .hover(move |s| s.bg(fill_hi))
                 .flex()
                 .items_center()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.0))
+                .font_family(mono_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(11.5))
                 .text_color(palette.fg)
                 .on_click(move |_, window, cx| toggle_cb(window, cx))
                 .child(if show_subagents {
@@ -5552,12 +6345,18 @@ fn render_project_sessions_detail(
         ));
 
     if active_list.is_empty() {
-        column = column.child(render_quiet_empty_panel(
-            "No sessions in this project yet.",
+        column = column.child(render_overview_box(
+            "sess-tab-empty",
+            "PAST SESSIONS",
+            None,
+            None,
+            render_quiet_empty_panel("No sessions in this project yet.", &palette),
+            None,
             &palette,
+            None,
         ));
     } else {
-        let mut panel = hairline_panel(&palette);
+        let mut panel = lit_panel(&palette);
         for (idx, entry) in active_list.iter().take(limit).enumerate() {
             let folded_row = FoldedSessionRow {
                 row: &all_sessions[entry.session_idx],
@@ -5574,38 +6373,47 @@ fn render_project_sessions_detail(
                 on_open_session.clone(),
             ));
         }
-        column = column.child(panel);
 
-        if active_list.len() > limit {
+        let show_more_btn = (active_list.len() > limit).then(|| {
             let remaining = active_list.len() - limit;
             let more_label = format!(
                 "Show {} more ({remaining} remaining)",
                 DEFAULT_PROJECT_SESSIONS_LIMIT
             );
+            let mut btn = div()
+                .id("project-sessions-show-more")
+                .self_start()
+                .mt(px(4.0))
+                .h(px(CTL_HEIGHT_PX))
+                .px(px(10.0))
+                .rounded(px(3.0))
+                .bg(fill)
+                .flex()
+                .items_center()
+                .font_family(mono_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(11.5))
+                .text_color(palette.fg)
+                .child(SharedString::from(more_label));
             if let Some(more_cb) = on_show_more {
-                column = column.child(
-                    div()
-                        .id("project-sessions-show-more")
-                        .self_start()
-                        .h(px(CTL_HEIGHT_PX))
-                        .px(px(11.0))
-                        .rounded(px(RADIUS_XS))
-                        .bg(palette.bg_elevated)
-                        .border_1()
-                        .border_color(palette.border_strong)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(palette.bg_hover))
-                        .flex()
-                        .items_center()
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(12.0))
-                        .text_color(palette.fg)
-                        .on_click(move |_, window, cx| more_cb(window, cx))
-                        .child(SharedString::from(more_label)),
-                );
+                btn = btn
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(fill_hi))
+                    .on_click(move |_, window, cx| more_cb(window, cx));
             }
-        }
+            btn.into_any_element()
+        });
+
+        column = column.child(render_overview_box(
+            "sess-tab-head",
+            "SESSIONS",
+            Some(active_list.len()),
+            None,
+            panel.into_any_element(),
+            show_more_btn,
+            &palette,
+            None,
+        ));
     }
 
     div()
@@ -5639,17 +6447,17 @@ fn render_project_running_detail(
     if needs_you.is_empty() && running.is_empty() {
         column = column.child(render_overview_box(
             "run-tab-empty",
-            "RUNNING",
+            "AGENTS",
             None,
             None,
-            render_quiet_empty_panel("No agents running in this project.", &palette),
+            render_quiet_empty_panel("No agent is working in this project right now.", &palette),
             None,
             &palette,
             None,
         ));
     } else {
         if !needs_you.is_empty() {
-            let mut panel = hairline_panel(&palette);
+            let mut panel = lit_panel(&palette);
             for (idx, entry) in needs_you.iter().enumerate() {
                 let folded_row = FoldedSessionRow {
                     row: &all_sessions[entry.session_idx],
@@ -5679,7 +6487,7 @@ fn render_project_running_detail(
         }
 
         if !running.is_empty() {
-            let mut panel = hairline_panel(&palette);
+            let mut panel = lit_panel(&palette);
             for (idx, entry) in running.iter().enumerate() {
                 let folded_row = FoldedSessionRow {
                     row: &all_sessions[entry.session_idx],
@@ -5698,7 +6506,7 @@ fn render_project_running_detail(
             }
             column = column.child(render_overview_box(
                 "run-tab-live",
-                "RUNNING",
+                "AGENTS",
                 Some(running.len()),
                 None,
                 panel.into_any_element(),
@@ -5719,6 +6527,12 @@ fn render_project_running_detail(
         .into_any_element()
 }
 
+#[derive(Clone, Copy, Default)]
+struct ForgeListFilterState {
+    oldest_first: bool,
+    needs_you_only: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_bounded_forge_section(
     header_id: &'static str,
@@ -5735,12 +6549,14 @@ fn render_bounded_forge_section(
     on_open_forge_url: Option<ProjectOpenUrlCallback>,
 ) -> AnyElement {
     let palette = *palette;
+    let fill = ctl_fill(&palette);
+    let fill_hi = ctl_fill_hi(&palette);
     let shown_limit = limit.max(DEFAULT_PROJECT_FORGE_PAGE_LIMIT);
 
     let (body, footer) = if rows.is_empty() {
         (render_quiet_empty_panel(empty_message, &palette), None)
     } else {
-        let mut panel = hairline_panel(&palette);
+        let mut panel = lit_panel(&palette);
         for (idx, notice) in rows.iter().take(shown_limit).enumerate() {
             panel = panel.child(render_forge_hairline_row(
                 row_prefix,
@@ -5765,18 +6581,16 @@ fn render_bounded_forge_section(
                 .self_start()
                 .mt(px(4.0))
                 .h(px(CTL_HEIGHT_PX))
-                .px(px(11.0))
-                .rounded(px(RADIUS_XS))
-                .bg(palette.bg_elevated)
-                .border_1()
-                .border_color(palette.border_strong)
+                .px(px(10.0))
+                .rounded(px(3.0))
+                .bg(fill)
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.bg_hover))
+                .hover(move |s| s.bg(fill_hi))
                 .flex()
                 .items_center()
-                .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.0))
+                .font_family(mono_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(11.5))
                 .text_color(palette.fg)
                 .on_click(move |_, _, cx| {
                     limit_state.update(cx, |cur, cx| {
@@ -5808,6 +6622,7 @@ fn render_bounded_forge_section(
 #[derive(IntoElement)]
 struct ProjectForgeListDetailElement {
     state_id: ElementId,
+    filter_state_id: ElementId,
     show_more_id: &'static str,
     section_title: &'static str,
     rows: Arc<[CachedForgeNoticeRow]>,
@@ -5821,10 +6636,96 @@ struct ProjectForgeListDetailElement {
 impl RenderOnce for ProjectForgeListDetailElement {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = self.palette;
+        let fill = ctl_fill(&palette);
+        let fill_hi = ctl_fill_hi(&palette);
         let limit_state =
             window.use_keyed_state(self.state_id, cx, |_, _| DEFAULT_PROJECT_FORGE_PAGE_LIMIT);
+        let filter_entity = window.use_keyed_state(self.filter_state_id, cx, |_, _| {
+            ForgeListFilterState::default()
+        });
         let limit = *limit_state.read(cx);
+        let filter = *filter_entity.read(cx);
         let now_ms = current_epoch_ms();
+
+        let has_attention_items = self.rows.iter().any(|r| r.needs_you);
+        let mut filtered: Vec<CachedForgeNoticeRow> = self
+            .rows
+            .iter()
+            .filter(|r| !filter.needs_you_only || r.needs_you)
+            .cloned()
+            .collect();
+        if filter.oldest_first {
+            filtered.sort_by_key(|r| r.updated_ms);
+        } else {
+            filtered.sort_by_key(|r| std::cmp::Reverse(r.updated_ms));
+        }
+
+        let trailing = (!self.rows.is_empty()).then(|| {
+            let mut controls = div().flex().items_center().gap(px(6.0));
+            if has_attention_items {
+                let filter_toggle = filter_entity.clone();
+                let active = filter.needs_you_only;
+                controls = controls.child(
+                    div()
+                        .id("pj-forge-filter-needs-you")
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .rounded(px(3.0))
+                        .bg(if active { fill_hi } else { fill })
+                        .border_1()
+                        .border_color(if active {
+                            palette.fg.opacity(0.28)
+                        } else {
+                            palette.bg_base.opacity(0.0)
+                        })
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(fill_hi))
+                        .flex()
+                        .items_center()
+                        .font_family(mono_font())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(11.5))
+                        .text_color(if active { palette.fg } else { palette.muted })
+                        .on_click(move |_, _, cx| {
+                            filter_toggle.update(cx, |st, cx| {
+                                st.needs_you_only = !st.needs_you_only;
+                                cx.notify();
+                            });
+                        })
+                        .child("Needs you"),
+                );
+            }
+            let sort_toggle = filter_entity;
+            controls = controls.child(
+                div()
+                    .id("pj-forge-sort-order")
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .rounded(px(3.0))
+                    .bg(fill)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(fill_hi))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .font_family(mono_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(11.5))
+                    .text_color(palette.fg)
+                    .on_click(move |_, _, cx| {
+                        sort_toggle.update(cx, |st, cx| {
+                            st.oldest_first = !st.oldest_first;
+                            cx.notify();
+                        });
+                    })
+                    .child(if filter.oldest_first {
+                        "Oldest first"
+                    } else {
+                        "Newest first"
+                    }),
+            );
+            controls.into_any_element()
+        });
 
         let section = render_bounded_forge_section(
             "pj-forge-list-head",
@@ -5832,7 +6733,7 @@ impl RenderOnce for ProjectForgeListDetailElement {
             self.show_more_id,
             self.section_title,
             self.empty_message,
-            &self.rows,
+            &filtered,
             limit,
             limit_state,
             now_ms,
@@ -5848,7 +6749,11 @@ impl RenderOnce for ProjectForgeListDetailElement {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(render_subtab_back_bar(None, &palette, self.on_select_tab))
+            .child(render_subtab_back_bar(
+                trailing,
+                &palette,
+                self.on_select_tab,
+            ))
             .child(section);
 
         div()
@@ -5877,6 +6782,9 @@ fn render_project_forge_list_detail(
     ProjectForgeListDetailElement {
         state_id: ElementId::Name(SharedString::from(format!(
             "pj-forge-limit-{state_tag}-{project_id}"
+        ))),
+        filter_state_id: ElementId::Name(SharedString::from(format!(
+            "pj-forge-filter-{state_tag}-{project_id}"
         ))),
         show_more_id,
         section_title,
@@ -5992,118 +6900,85 @@ fn render_project_combined_forge_detail(
     .into_any_element()
 }
 
+/// `Machines` & `Sync` detail tab (`detailsections.tsx:341-399`, `native.css:488-504`):
+/// renders an individual lit `.pm-machine` card per paired machine with Git/Beep sync status,
+/// branch badge, active sessions, disk space, and the sync footer note.
 fn render_project_machines_detail(
     project: &ProjectSummary,
-    machine_indices: &[usize],
+    workspace_model: &CachedProjectWorkspaceModel,
     all_machines: &[MachineSummary],
     palette: &BeepPalette,
     on_select_tab: Option<SelectProjectTabCallback>,
 ) -> AnyElement {
     let palette = *palette;
+    let fill = ctl_fill(&palette);
+    let machine_indices = &workspace_model.machine_indices;
+    let total = workspace_model.total_machines;
+    let online = workspace_model.online_machines;
+    let active_branch = &workspace_model.folded.branch;
 
-    let body = if machine_indices.is_empty() {
-        render_quiet_empty_panel("No paired machines currently host this project.", &palette)
-    } else {
-        let mut panel = hairline_panel(&palette);
-        for (idx, &m_idx) in machine_indices.iter().enumerate() {
-            let machine = &all_machines[m_idx];
-            let disk_text = format_disk_space(machine.free_disk_bytes, machine.total_disk_bytes)
-                .unwrap_or_else(|| "Disk capacity unavailable".to_owned());
-
-            let mut title_line = div().flex().items_center().gap(px(8.0)).min_w_0().child(
-                div()
-                    .truncate()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(13.0))
-                    .line_height(px(18.0))
-                    .text_color(if machine.online {
-                        palette.fg
-                    } else {
-                        palette.muted
-                    })
-                    .child(SharedString::from(machine.name.clone())),
-            );
-
-            if machine.is_local {
-                title_line = title_line.child(
-                    div()
-                        .font_family(mono_font())
-                        .text_size(px(11.5))
-                        .text_color(palette.dim)
-                        .child("this computer"),
-                );
-            }
-
-            if let Some(platform) = machine.platform.as_deref().filter(|p| !p.trim().is_empty()) {
-                title_line = title_line.child(
-                    div()
-                        .font_family(mono_font())
-                        .text_size(px(11.5))
-                        .text_color(palette.muted)
-                        .child(SharedString::from(platform.to_owned())),
-                );
-            }
-
-            let mut left_col = div()
-                .flex_1()
-                .min_w_0()
+    let sync_summary = if total == 0 {
+        None
+    } else if total > 1 {
+        Some(
+            div()
                 .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(title_line);
+                .items_center()
+                .gap(px(8.0))
+                .font_family(mono_font())
+                .text_size(px(11.0))
+                .text_color(palette.muted)
+                .child(SharedString::from(format!("{online} of {total} online")))
+                .child(render_status_chip("Beep sync", palette.ok))
+                .into_any_element(),
+        )
+    } else {
+        Some(
+            div()
+                .font_family(mono_font())
+                .text_size(px(11.0))
+                .text_color(palette.muted)
+                .child(SharedString::from(format!(
+                    "{online} of 1 online · local only"
+                )))
+                .into_any_element(),
+        )
+    };
 
-            if machine.is_local
+    let (body, footer_note) = if machine_indices.is_empty() {
+        (
+            render_quiet_empty_panel("No paired machines currently host this project.", &palette),
+            None,
+        )
+    } else {
+        let mut list = div().w_full().flex().flex_col().gap(px(6.0));
+        for &m_idx in machine_indices {
+            let machine = &all_machines[m_idx];
+            let disk_text = format_disk_space(machine.free_disk_bytes, machine.total_disk_bytes);
+
+            let folder_display = if machine.is_local
                 && let Some(path) = &project.local_path
             {
-                left_col = left_col.child(
-                    div()
-                        .w_full()
-                        .truncate()
-                        .font_family(mono_font())
-                        .text_size(px(11.5))
-                        .text_color(palette.dim)
-                        .child(SharedString::from(path.display().to_string())),
-                );
-            }
-
-            let status_text = if !machine.online {
-                "offline".to_owned()
-            } else if machine.running_sessions > 0 {
-                format!("online · {} running", machine.running_sessions)
+                let shortened = dirs::home_dir()
+                    .and_then(|home| path.strip_prefix(home).ok())
+                    .map_or_else(
+                        || path.display().to_string(),
+                        |rel| std::path::Path::new("~").join(rel).display().to_string(),
+                    );
+                Some(shortened)
+            } else if total > 1 {
+                Some("synced checkout".to_owned())
             } else {
-                "online".to_owned()
+                None
             };
 
-            let right_col = div()
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .font_family(mono_font())
-                        .text_size(px(11.5))
-                        .text_color(if machine.online {
-                            palette.fg
-                        } else {
-                            palette.dim
-                        })
-                        .child(SharedString::from(status_text)),
-                )
-                .child(
-                    div()
-                        .font_family(mono_font())
-                        .text_size(px(11.5))
-                        .text_color(palette.muted)
-                        .child(SharedString::from(disk_text)),
-                );
-
-            let mut row = div()
+            let mut pm_head = div()
                 .w_full()
-                .px(px(12.0))
-                .py(px(9.0))
+                .min_h(px(36.0))
+                .pl(px(12.0))
+                .pr(px(12.0))
+                .pt(px(7.0))
+                .pb(px(3.0))
                 .flex()
                 .items_center()
                 .gap(px(10.0))
@@ -6112,16 +6987,136 @@ fn render_project_machines_detail(
                     machine.color_index,
                     &palette,
                 ))
-                .child(left_col)
-                .child(right_col);
+                .child(
+                    div()
+                        .truncate()
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.5))
+                        .line_height(px(18.0))
+                        .text_color(if machine.online {
+                            palette.fg
+                        } else {
+                            palette.muted
+                        })
+                        .child(SharedString::from(machine.name.clone())),
+                );
 
-            if idx > 0 {
-                row = row.border_t_1().border_color(palette.border);
+            if machine.is_local {
+                pm_head = pm_head.child(
+                    div()
+                        .px(px(5.0))
+                        .rounded(px(2.5))
+                        .bg(fill)
+                        .font_family(mono_font())
+                        .text_size(px(10.5))
+                        .text_color(palette.muted)
+                        .child("this computer"),
+                );
             }
 
-            panel = panel.child(row);
+            if let Some(folder) = folder_display {
+                pm_head = pm_head.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono_font())
+                        .text_size(px(11.0))
+                        .text_color(palette.muted)
+                        .child(SharedString::from(folder)),
+                );
+            } else {
+                pm_head = pm_head.child(div().flex_1());
+            }
+
+            let mut head_right = div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .font_family(mono_font())
+                .text_size(px(11.0));
+            if let Some(platform) = machine.platform.as_deref().filter(|p| !p.trim().is_empty()) {
+                head_right = head_right.child(
+                    div()
+                        .text_color(palette.dim)
+                        .child(SharedString::from(platform.to_owned())),
+                );
+            }
+            head_right = head_right.child(
+                div()
+                    .text_color(if machine.online {
+                        palette.ok
+                    } else {
+                        palette.dim
+                    })
+                    .child(if machine.online { "online" } else { "offline" }),
+            );
+            pm_head = pm_head.child(head_right);
+
+            let sync_chip = if !machine.online {
+                render_status_chip("offline", palette.dim)
+            } else if total > 1 {
+                render_status_chip("in sync", palette.ok)
+            } else {
+                render_status_chip("local", palette.muted)
+            };
+
+            let mut pm_body = div()
+                .w_full()
+                .pl(px(30.0))
+                .pr(px(12.0))
+                .pt(px(2.0))
+                .pb(px(10.0))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .font_family(mono_font())
+                .text_size(px(11.0))
+                .child(div().text_color(palette.muted).child("Git sync"))
+                .child(sync_chip)
+                .child(
+                    div()
+                        .px(px(5.5))
+                        .py(px(1.0))
+                        .rounded(px(3.0))
+                        .bg(fill)
+                        .text_color(palette.fg)
+                        .child(active_branch.clone()),
+                );
+
+            if machine.online && machine.running_sessions > 0 {
+                pm_body = pm_body.child(div().text_color(palette.accent).child(
+                    SharedString::from(format!(
+                        "{} active",
+                        plural_count(machine.running_sessions, "agent", "agents")
+                    )),
+                ));
+            }
+
+            if let Some(disk) = disk_text {
+                pm_body = pm_body.child(
+                    div()
+                        .ml_auto()
+                        .text_color(palette.dim)
+                        .child(SharedString::from(disk)),
+                );
+            }
+
+            list = list.child(lit_panel(&palette).child(pm_head).child(pm_body));
         }
-        panel.into_any_element()
+
+        let note = div()
+            .pt(px(2.0))
+            .font_family(mono_font())
+            .text_size(px(11.0))
+            .text_color(palette.dim)
+            .child("Git checkouts sync commits. Uncommitted edits stay on their machine.")
+            .into_any_element();
+
+        (list.into_any_element(), Some(note))
     };
 
     let column = div()
@@ -6131,14 +7126,18 @@ fn render_project_machines_detail(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .child(render_subtab_back_bar(None, &palette, on_select_tab))
+        .child(render_subtab_back_bar(
+            sync_summary,
+            &palette,
+            on_select_tab,
+        ))
         .child(render_overview_box(
             "pj-machines-head",
-            "MACHINES",
+            "MACHINES & SYNC",
             (!machine_indices.is_empty()).then_some(machine_indices.len()),
             None,
             body,
-            None,
+            footer_note,
             &palette,
             None,
         ));
@@ -6160,7 +7159,7 @@ mod tests {
         DEFAULT_PROJECT_SESSIONS_LIMIT, OVERVIEW_PAST_SESSIONS_CAP, PROJECT_RAIL_WIDTH_PX,
         PROJECTS_INDEX_HAZE_HEIGHT_PX, PROJECTS_INDEX_HAZE_OPACITY_DARK,
         PROJECTS_INDEX_HAZE_OPACITY_LIGHT, ProjectBoardLaneKind, ProjectComposerMode, ProjectTab,
-        RAIL_PAST_CAP, SINGLE_PROJECT_TOP_BAR_HEIGHT_PX, SVG_ISSUE, SVG_PIN,
+        RAIL_PAST_CAP, SINGLE_PROJECT_TOP_BAR_HEIGHT_PX, SVG_GROUP, SVG_ISSUE, SVG_PIN, SVG_RUN,
         build_project_rail_buckets, cached_project_board_lanes, cached_project_board_model,
         cached_project_index_groups, cached_project_index_model, cached_project_rail_buckets,
         cached_project_rail_model, cached_project_workspace_model, extract_forge_number_and_meta,
@@ -6253,7 +7252,10 @@ mod tests {
             sample_session("past", "p1", "host", None, RowStatus::Idle, false),
         ];
         let model = cached_project_index_model(&[pinned, grouped], &sessions, &[]);
-        assert_eq!(model.summary.as_ref(), "2 projects in 1 group and 1 org");
+        assert_eq!(
+            model.summary.as_ref(),
+            "2 projects in 1 group and 1 org, 1 agent running"
+        );
         assert_eq!(model.folders[0].project_indices, [1]);
         assert_eq!(model.folders[1].project_indices, [0]);
         assert_eq!(model.cards[0].open.len(), 1);
@@ -6325,11 +7327,13 @@ mod tests {
         let options = resvg::usvg::Options::default();
         assert!(resvg::usvg::Tree::from_data(SVG_ISSUE, &options).is_ok());
         assert!(resvg::usvg::Tree::from_data(SVG_PIN, &options).is_ok());
+        assert!(resvg::usvg::Tree::from_data(SVG_GROUP, &options).is_ok());
+        assert!(resvg::usvg::Tree::from_data(SVG_RUN, &options).is_ok());
         assert_eq!(OVERVIEW_PAST_SESSIONS_CAP, 5);
         assert_eq!(DEFAULT_PROJECT_SESSIONS_LIMIT, 40);
         assert_eq!(RAIL_PAST_CAP, 40);
-        assert_eq!(PROJECT_RAIL_WIDTH_PX, 268.0);
-        assert_eq!(SINGLE_PROJECT_TOP_BAR_HEIGHT_PX, 38.0);
+        assert_eq!(PROJECT_RAIL_WIDTH_PX, 240.0);
+        assert_eq!(SINGLE_PROJECT_TOP_BAR_HEIGHT_PX, 42.0);
         assert_eq!(PROJECTS_INDEX_HAZE_HEIGHT_PX, 180.0);
         assert_eq!(PROJECTS_INDEX_HAZE_OPACITY_DARK, 0.42);
         assert_eq!(PROJECTS_INDEX_HAZE_OPACITY_LIGHT, 0.30);

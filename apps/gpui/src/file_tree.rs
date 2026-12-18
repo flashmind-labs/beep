@@ -20,7 +20,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
     Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, point, px, rgb, size,
+    Task, Window, div, point, px, rgb, size,
 };
 
 use crate::icons::{self, UiGlyph};
@@ -671,6 +671,9 @@ pub struct FileTreePane {
     remote_entries: Option<Vec<RemoteFileEntry>>,
     nodes: Vec<FileNode>,
     truncated: bool,
+    loading: bool,
+    scan_generation: u64,
+    scan_task: Option<Task<()>>,
     show_ignored: bool,
     max_entries: usize,
     collapsed_dirs: HashSet<PathBuf>,
@@ -712,6 +715,9 @@ impl FileTreePane {
             remote_entries: None,
             nodes: Vec::new(),
             truncated: false,
+            loading: false,
+            scan_generation: 0,
+            scan_task: None,
             show_ignored: false,
             max_entries: DEFAULT_MAX_FILE_ENTRIES,
             collapsed_dirs: HashSet::new(),
@@ -736,36 +742,83 @@ impl FileTreePane {
         pane
     }
 
-    /// Scans `root` (bounded to `DEFAULT_MAX_FILE_ENTRIES = 500`), marks the pane open,
-    /// and notifies GPUI to render.
+    /// Asynchronously scans `root` (bounded to `DEFAULT_MAX_FILE_ENTRIES = 500`) on a background
+    /// executor, marks the pane open immediately, and notifies GPUI when the scan finishes.
     pub fn open_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        self.apply_open_root(root);
+        self.spawn_local_scan(root, cx);
+    }
+
+    fn spawn_local_scan(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let generation = self.begin_local_scan(root.clone());
+        let max_entries = self.max_entries;
+        let show_ignored = self.show_ignored;
+
+        let bg = cx.background_spawn(async move {
+            scan_project_files_inner(&root, max_entries, show_ignored)
+        });
+        self.scan_task = Some(cx.spawn(async move |weak, cx| {
+            let (nodes, truncated) = bg.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.finish_local_scan(generation, nodes, truncated) {
+                    cx.notify();
+                }
+            });
+        }));
+
         cx.notify();
     }
 
-    fn apply_open_root(&mut self, root: PathBuf) {
+    fn begin_local_scan(&mut self, root: PathBuf) -> u64 {
         let same_root = self.root.as_ref() == Some(&root);
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        let generation = self.scan_generation;
+
+        self.open = true;
+        self.root = Some(root);
+        self.remote_entries = None;
+        self.loading = true;
+
         if !same_root {
             self.collapsed_dirs.clear();
             self.expanded_dirs.clear();
             self.selected_path = None;
             self.selected_paths.clear();
             self.anchor_path = None;
+            self.nodes.clear();
+            self.truncated = false;
             self.scroll_handle
                 .base_handle()
                 .set_offset(point(px(0.0), px(0.0)));
+            self.mark_visible_cache_dirty();
         }
 
-        let (nodes, truncated) =
-            scan_project_files_inner(&root, self.max_entries, self.show_ignored);
-        self.sync_collapsed_dirs_for_nodes(&nodes);
+        generation
+    }
 
-        self.open = true;
-        self.root = Some(root);
-        self.remote_entries = None;
+    fn finish_local_scan(
+        &mut self,
+        generation: u64,
+        nodes: Vec<FileNode>,
+        truncated: bool,
+    ) -> bool {
+        if self.scan_generation != generation || !self.open {
+            return false;
+        }
+
+        self.loading = false;
+        self.sync_collapsed_dirs_for_nodes(&nodes);
         self.nodes = nodes;
         self.truncated = truncated;
         self.mark_visible_cache_dirty();
+        true
+    }
+
+    #[cfg(test)]
+    fn open_root_sync(&mut self, root: PathBuf) {
+        let generation = self.begin_local_scan(root.clone());
+        let (nodes, truncated) =
+            scan_project_files_inner(&root, self.max_entries, self.show_ignored);
+        let _ = self.finish_local_scan(generation, nodes, truncated);
     }
 
     /// Populates the file tree from controller-fetched [`RemoteFileEntry`] records for `root`,
@@ -781,6 +834,10 @@ impl FileTreePane {
     }
 
     fn apply_remote_entries(&mut self, root: PathBuf, entries: &[RemoteFileEntry]) {
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        self.loading = false;
+        self.scan_task = None;
+
         let same_root = self.root.as_ref() == Some(&root);
         let had_remote_nodes = same_root && self.remote_entries.is_some() && !self.nodes.is_empty();
         if !same_root {
@@ -836,6 +893,9 @@ impl FileTreePane {
                 self.max_entries,
                 self.show_ignored,
             );
+            self.scan_generation = self.scan_generation.wrapping_add(1);
+            self.loading = false;
+            self.scan_task = None;
             self.sync_collapsed_dirs_for_nodes(&nodes);
             self.nodes = nodes;
             self.truncated = truncated;
@@ -843,13 +903,7 @@ impl FileTreePane {
             cx.notify();
             return;
         }
-        let (nodes, truncated) =
-            scan_project_files_inner(&root, self.max_entries, self.show_ignored);
-        self.sync_collapsed_dirs_for_nodes(&nodes);
-        self.nodes = nodes;
-        self.truncated = truncated;
-        self.mark_visible_cache_dirty();
-        cx.notify();
+        self.spawn_local_scan(root, cx);
     }
 
     /// Toggles whether ignored build/worktree folders (`target`, `node_modules`, `.worktrees`)
@@ -863,6 +917,9 @@ impl FileTreePane {
                 self.max_entries,
                 self.show_ignored,
             );
+            self.scan_generation = self.scan_generation.wrapping_add(1);
+            self.loading = false;
+            self.scan_task = None;
             self.sync_collapsed_dirs_for_nodes(&nodes);
             self.nodes = nodes;
             self.truncated = truncated;
@@ -871,11 +928,13 @@ impl FileTreePane {
             return;
         }
         self.refresh(cx);
-        cx.notify();
     }
 
     /// Closes the file tree pane, clears cached entries, and emits [`FileTreeEvent::Close`].
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        self.loading = false;
+        self.scan_task = None;
         self.open = false;
         self.remote_entries = None;
         self.nodes.clear();
@@ -890,6 +949,16 @@ impl FileTreePane {
     /// True while the file tree pane is open.
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// True while an asynchronous local directory scan is in flight.
+    pub const fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// Monotonic generation counter incremented on each scan or root replacement.
+    pub const fn scan_generation(&self) -> u64 {
+        self.scan_generation
     }
 
     /// Currently opened project root directory, if any.
@@ -1124,7 +1193,9 @@ impl Render for FileTreePane {
 
         let filter_bar = self.render_filter_bar(&search_input, &palette, cx);
 
-        let body = if self.nodes.is_empty() {
+        let body = if self.loading && self.nodes.is_empty() {
+            render_empty_state("Scanning files...", &palette)
+        } else if self.nodes.is_empty() {
             render_empty_state("No project files", &palette)
         } else if self.visible_cache.is_empty() {
             render_empty_state("No matching files", &palette)
@@ -1493,7 +1564,7 @@ mod tests {
     use super::{
         DEFAULT_MAX_FILE_ENTRIES, FILE_TREE_ROW_HEIGHT_PX, FileNodeKind, FileTreePane,
         FileViewerKind, extension_badge, remote_entries_to_file_nodes, scan_project_files,
-        scan_project_files_with_ignored, visible_file_nodes,
+        scan_project_files_inner, scan_project_files_with_ignored, visible_file_nodes,
     };
 
     fn touch(path: &Path) {
@@ -1804,7 +1875,7 @@ mod tests {
         touch(&root.join("Cargo.toml"));
 
         let mut pane = FileTreePane::new_idle();
-        pane.apply_open_root(root.to_path_buf());
+        pane.open_root_sync(root.to_path_buf());
 
         let initial_visible: Vec<&str> = pane
             .visible_cache
@@ -1828,12 +1899,53 @@ mod tests {
         );
 
         // Re-opening the same root preserves expanded `apps` while keeping nested `apps/gpui` collapsed.
-        pane.apply_open_root(root.to_path_buf());
+        pane.open_root_sync(root.to_path_buf());
         let after_refresh: Vec<String> = pane
             .visible_cache
             .iter()
             .map(|n| n.rel_path.clone())
             .collect();
         assert_eq!(after_refresh, expanded_visible);
+    }
+
+    #[test]
+    fn async_scan_generation_discards_stale_results_and_tracks_loading_state() {
+        let dir_a = tempdir().expect("tempdir a");
+        let dir_b = tempdir().expect("tempdir b");
+        touch(&dir_a.path().join("alpha.rs"));
+        touch(&dir_b.path().join("src/beta.rs"));
+
+        let mut pane = FileTreePane::new_idle();
+        assert!(!pane.is_loading());
+        assert_eq!(pane.scan_generation(), 0);
+
+        let gen_a = pane.begin_local_scan(dir_a.path().to_path_buf());
+        assert_eq!(gen_a, 1);
+        assert!(pane.is_open());
+        assert!(pane.is_loading());
+        assert!(pane.nodes().is_empty());
+
+        // Switching roots before scan A completes bumps scan_generation and clears old nodes.
+        let gen_b = pane.begin_local_scan(dir_b.path().to_path_buf());
+        assert_eq!(gen_b, 2);
+        assert!(pane.is_loading());
+        assert_eq!(pane.root(), Some(dir_b.path()));
+
+        let (nodes_a, trunc_a) =
+            scan_project_files_inner(dir_a.path(), DEFAULT_MAX_FILE_ENTRIES, false);
+        assert!(
+            !pane.finish_local_scan(gen_a, nodes_a, trunc_a),
+            "stale scan generation must be ignored"
+        );
+        assert!(pane.is_loading());
+        assert!(pane.nodes().is_empty());
+
+        let (nodes_b, trunc_b) =
+            scan_project_files_inner(dir_b.path(), DEFAULT_MAX_FILE_ENTRIES, false);
+        assert!(pane.finish_local_scan(gen_b, nodes_b, trunc_b));
+        assert!(!pane.is_loading());
+        assert_eq!(pane.nodes().len(), 2);
+        assert_eq!(pane.visible_cache.len(), 1);
+        assert_eq!(pane.visible_cache[0].rel_path, "src");
     }
 }

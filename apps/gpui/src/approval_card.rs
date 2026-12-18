@@ -11,16 +11,16 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
-/// Compact horizontal `.bd-answers` option button height (`28px`).
-pub const APPROVAL_BUTTON_HEIGHT_PX: f32 = 28.0;
+/// Compact horizontal `.bd-answers` option button height (`--ctl-h: 26px`).
+pub const APPROVAL_BUTTON_HEIGHT_PX: f32 = 26.0;
 
-/// Horizontal padding inside each compact `.bd-answers` option button (`12px`).
-pub const APPROVAL_BUTTON_PAD_X_PX: f32 = 12.0;
+/// Horizontal padding inside each compact `.bd-answers` option button (`10px`).
+pub const APPROVAL_BUTTON_PAD_X_PX: f32 = 10.0;
 
-/// Horizontal and wrapping gap between `.bd-answers` option buttons (`8px`).
-pub const APPROVAL_BUTTON_GAP_PX: f32 = 8.0;
+/// Horizontal and wrapping gap between `.bd-answers` option buttons (`6px`).
+pub const APPROVAL_BUTTON_GAP_PX: f32 = 6.0;
 
 /// Maximum number of short, description-free options arranged on a single inline row.
 pub const MAX_INLINE_OPTIONS: usize = 4;
@@ -242,7 +242,6 @@ pub fn render_approval_card(
 ) -> AnyElement {
     let palette = *palette;
     let (card_bg, card_border, command_bg) = card_surface_colors(&palette);
-    let header_label = card_header_label(data);
 
     let prompt_text = {
         let trimmed = data.title.trim();
@@ -253,47 +252,26 @@ pub fn render_approval_card(
         }
     };
 
-    let header_row = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .child(
-            div()
-                .w(px(5.5))
-                .h(px(5.5))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(palette.needs_you),
-        )
-        .child(
-            div()
-                .font_family(mono_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(10.0))
-                .line_height(px(14.0))
-                .text_color(palette.muted)
-                .child(header_label),
-        );
-
     let prompt_row = div()
         .w_full()
         .font_family(sans_font())
-        .font_weight(FontWeight::NORMAL)
+        .font_weight(FontWeight::MEDIUM)
         .text_size(px(13.0))
-        .line_height(px(19.5))
+        .line_height(px(18.5))
         .text_color(palette.fg)
         .child(SharedString::from(prompt_text.to_owned()));
 
-    let mut body = div()
-        .flex_1()
-        .min_w_0()
+    let mut card = div()
+        .w_full()
+        .rounded(px(RADIUS_SM))
+        .bg(card_bg)
+        .border_1()
+        .border_color(card_border)
         .px(px(12.0))
-        .py(px(10.0))
+        .py(px(11.0))
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .child(header_row)
+        .gap(px(7.0))
         .child(prompt_row);
 
     if let Some(detail) = data
@@ -302,28 +280,29 @@ pub fn render_approval_card(
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
-        body = body.child(
+        card = card.child(
             div()
                 .w_full()
-                .px(px(10.0))
-                .py(px(7.0))
-                .rounded(px(RADIUS_SM))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(RADIUS_XS))
                 .bg(command_bg)
                 .border_1()
-                .border_color(palette.border)
+                .border_color(palette.card_border())
                 .font_family(mono_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.0))
                 .line_height(px(18.0))
-                .text_color(palette.fg)
+                .text_color(palette.muted)
                 .child(SharedString::from(detail.to_owned())),
         );
     }
 
-    let (_layout, resolved_options) = resolve_approval_options(&data.options);
+    let (layout, resolved_options) = resolve_approval_options(&data.options);
     if !resolved_options.is_empty() {
-        body = body.child(render_options(
+        card = card.child(render_options(
             &data.id,
+            layout,
             &resolved_options,
             &palette,
             &on_answer,
@@ -332,68 +311,73 @@ pub fn render_approval_card(
 
     if data.allow_free_text {
         let hint = if resolved_options.is_empty() {
-            "Type a reply in the composer below."
+            "Type a reply in the composer below"
         } else {
-            "Or type a custom reply in the composer below."
+            "Or type a custom reply in the composer below"
         };
-        body = body.child(
+        card = card.child(
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
+                .line_height(px(15.0))
                 .text_color(palette.dim)
                 .child(hint),
         );
     }
 
-    let accent_bar = div().w(px(2.0)).flex_shrink_0().bg(palette.needs_you);
-
-    div()
-        .w_full()
-        .rounded(px(9.0))
-        .bg(card_bg)
-        .border_1()
-        .border_color(card_border)
-        .overflow_hidden()
-        .flex()
-        .flex_row()
-        .child(accent_bar)
-        .child(body)
-        .into_any_element()
+    card.into_any_element()
 }
 
 fn card_surface_colors(palette: &BeepPalette) -> (Hsla, Hsla, Hsla) {
     if palette.dark {
         (
-            Hsla::from(rgb(0x15161A)),
-            palette.needs_you.opacity(0.28),
-            palette.code_background(),
+            Hsla::from(rgb(0x161719)),
+            Hsla::from(rgb(0xFFFFFF)).opacity(0.09),
+            palette.bg_base,
         )
     } else {
         (palette.bg_surface, palette.border, palette.bg_sidebar)
     }
 }
 
-fn card_header_label(data: &ApprovalCardData) -> &'static str {
-    let has_command = data
-        .detail
-        .as_deref()
-        .is_some_and(|detail| !detail.trim().is_empty());
-    let has_permission_choice = data
-        .options
+fn is_permission_prompt(options: &[ResolvedApprovalOption]) -> bool {
+    options
         .iter()
-        .any(|opt| is_allow_token(&opt.id) || is_deny_option(&opt.id, &opt.label));
+        .any(|opt| is_allow_option(&opt.id, &opt.label) || is_deny_option(&opt.id, &opt.label))
+}
 
-    if has_command || has_permission_choice {
-        "APPROVAL"
-    } else {
-        "NEEDS YOU"
-    }
+fn is_allow_option(id: &str, label: &str) -> bool {
+    is_allow_token(id) || is_allow_token(label)
 }
 
 fn is_allow_token(value: &str) -> bool {
     let lower = value.trim().to_ascii_lowercase();
     lower.starts_with("allow") || lower.starts_with("approve")
+}
+
+fn has_leading_choice_number(label: &str) -> bool {
+    let trimmed = label.trim_start();
+    let digit_len = trimmed
+        .as_bytes()
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if digit_len == 0 {
+        return false;
+    }
+    matches!(
+        trimmed.as_bytes().get(digit_len),
+        Some(b'.' | b')' | b':' | b'-')
+    )
+}
+
+fn approve_shortcut_label(is_macos: bool) -> &'static str {
+    if is_macos { "⌘↩" } else { "Ctrl+Enter" }
+}
+
+fn deny_shortcut_label(is_macos: bool) -> &'static str {
+    if is_macos { "⌘D" } else { "Ctrl+D" }
 }
 
 fn is_deny_option(id: &str, label: &str) -> bool {
@@ -434,71 +418,154 @@ fn classify_button_tone(opt: &ResolvedApprovalOption) -> ApprovalButtonTone {
 }
 
 fn button_paint(tone: ApprovalButtonTone, palette: &BeepPalette) -> ButtonPaint {
+    let subtle_border = if palette.dark {
+        Hsla::transparent_black()
+    } else {
+        palette.border
+    };
+    let subtle_hover_border = if palette.dark {
+        Hsla::transparent_black()
+    } else {
+        palette.border_strong
+    };
+
     match tone {
         ApprovalButtonTone::Primary => ButtonPaint {
             bg: palette.accent,
-            hover_bg: palette.accent.opacity(0.9),
-            border: palette.accent,
-            hover_border: palette.accent,
+            hover_bg: palette.accent.opacity(0.88),
+            border: Hsla::transparent_black(),
+            hover_border: Hsla::transparent_black(),
             fg: Hsla::from(rgb(0xFFFFFF)),
         },
         ApprovalButtonTone::Secondary => ButtonPaint {
-            bg: palette.dark_tint(0.06, palette.bg_elevated),
-            hover_bg: palette.dark_tint(0.10, palette.bg_hover),
-            border: palette.border,
-            hover_border: palette.border_strong,
+            bg: palette.dark_tint(0.07, palette.bg_elevated),
+            hover_bg: palette.dark_tint(0.13, palette.bg_hover),
+            border: subtle_border,
+            hover_border: subtle_hover_border,
             fg: palette.fg,
         },
         ApprovalButtonTone::Deny => ButtonPaint {
-            bg: palette.err.opacity(0.06),
-            hover_bg: palette.err.opacity(0.12),
-            border: palette.err.opacity(0.22),
-            hover_border: palette.err.opacity(0.42),
+            bg: palette.dark_tint(0.07, palette.bg_elevated),
+            hover_bg: palette.dark_tint(0.13, palette.bg_hover),
+            border: subtle_border,
+            hover_border: subtle_hover_border,
             fg: palette.err,
         },
     }
 }
 
-fn option_tooltip_text(opt: &ResolvedApprovalOption) -> Option<String> {
-    if let Some(desc) = &opt.description {
-        return Some(desc.clone());
-    }
-    if opt.label.chars().count() > MAX_SINGLE_INLINE_LABEL_CHARS {
-        return Some(opt.label.clone());
+fn option_tooltip_text(
+    opt: &ResolvedApprovalOption,
+    layout: ApprovalOptionLayout,
+) -> Option<String> {
+    if layout == ApprovalOptionLayout::Inline {
+        if let Some(desc) = &opt.description {
+            return Some(desc.clone());
+        }
+        if opt.label.chars().count() > MAX_SINGLE_INLINE_LABEL_CHARS {
+            return Some(opt.label.clone());
+        }
     }
     None
 }
 
+fn render_kbd_chip(label: &'static str, on_primary: bool, palette: &BeepPalette) -> AnyElement {
+    let (chip_bg, chip_fg) = if on_primary {
+        (
+            Hsla::from(rgb(0xFFFFFF)).opacity(0.18),
+            Hsla::from(rgb(0xFFFFFF)).opacity(0.92),
+        )
+    } else {
+        (palette.dark_tint(0.09, palette.bg_selected), palette.muted)
+    };
+
+    div()
+        .px(px(4.0))
+        .h(px(16.0))
+        .rounded(px(3.0))
+        .bg(chip_bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .font_family(mono_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(10.0))
+        .line_height(px(14.0))
+        .text_color(chip_fg)
+        .child(label)
+        .into_any_element()
+}
+
 fn render_options(
     card_id: &str,
+    layout: ApprovalOptionLayout,
     options: &[ResolvedApprovalOption],
     palette: &BeepPalette,
     on_answer: &ApprovalAnswerCallback,
 ) -> AnyElement {
     let palette = *palette;
+    let permission_mode = is_permission_prompt(options);
+    let numbered_choices = !permission_mode && options.len() >= 2;
+    let first_deny_idx = if permission_mode {
+        options
+            .iter()
+            .position(|opt| !opt.is_primary && is_deny_option(&opt.id, &opt.label))
+    } else {
+        None
+    };
 
-    let mut row = div()
+    let mut container = div()
         .id(ElementId::Name(SharedString::from(format!(
             "approval-answers-{card_id}"
         ))))
         .w_full()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(APPROVAL_BUTTON_GAP_PX));
+        .flex();
+
+    container = match layout {
+        ApprovalOptionLayout::Inline => container
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(APPROVAL_BUTTON_GAP_PX)),
+        ApprovalOptionLayout::Stacked => container.flex_col().gap(px(5.0)),
+    };
 
     for (idx, opt) in options.iter().enumerate() {
-        row = row.child(render_option_button(card_id, idx, opt, &palette, on_answer));
+        let shortcut = if permission_mode && opt.is_primary && is_allow_option(&opt.id, &opt.label)
+        {
+            Some(approve_shortcut_label(cfg!(target_os = "macos")))
+        } else if first_deny_idx == Some(idx) {
+            Some(deny_shortcut_label(cfg!(target_os = "macos")))
+        } else {
+            None
+        };
+        let choice_number =
+            (numbered_choices && !has_leading_choice_number(&opt.label)).then_some(idx + 1);
+
+        container = container.child(render_option_button(
+            card_id,
+            idx,
+            opt,
+            layout,
+            choice_number,
+            shortcut,
+            &palette,
+            on_answer,
+        ));
     }
 
-    row.into_any_element()
+    container.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_option_button(
     card_id: &str,
     idx: usize,
     opt: &ResolvedApprovalOption,
+    layout: ApprovalOptionLayout,
+    choice_number: Option<usize>,
+    shortcut: Option<&'static str>,
     palette: &BeepPalette,
     on_answer: &ApprovalAnswerCallback,
 ) -> AnyElement {
@@ -514,39 +581,139 @@ fn render_option_button(
 
     let mut btn = div()
         .id(btn_id)
-        .max_w_full()
         .min_w_0()
-        .h(px(APPROVAL_BUTTON_HEIGHT_PX))
         .px(px(APPROVAL_BUTTON_PAD_X_PX))
-        .rounded(px(RADIUS_SM))
+        .rounded(px(3.5))
         .bg(paint.bg)
         .border_1()
         .border_color(paint.border)
         .cursor_pointer()
         .hover(move |s| s.bg(paint.hover_bg).border_color(paint.hover_border))
-        .flex()
-        .items_center()
-        .justify_center()
-        .whitespace_nowrap()
-        .font_family(sans_font())
-        .font_weight(if opt.is_primary {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::NORMAL
-        })
-        .text_size(px(12.0))
-        .text_color(paint.fg)
         .on_click(move |_, window, cx| {
             cb(owned_card_id.clone(), owned_option_id.clone(), window, cx);
-        })
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .child(SharedString::from(opt.label.clone())),
-        );
+        });
 
-    if let Some(tip) = option_tooltip_text(opt) {
+    match layout {
+        ApprovalOptionLayout::Inline => {
+            btn = btn
+                .max_w_full()
+                .h(px(APPROVAL_BUTTON_HEIGHT_PX))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(5.0))
+                .whitespace_nowrap()
+                .font_family(mono_font())
+                .font_weight(if opt.is_primary {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_size(px(11.5))
+                .text_color(paint.fg);
+
+            if let Some(num) = choice_number {
+                let num_color = if opt.is_primary {
+                    Hsla::from(rgb(0xFFFFFF)).opacity(0.75)
+                } else {
+                    palette.dim
+                };
+                btn = btn.child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(mono_font())
+                        .text_size(px(10.5))
+                        .text_color(num_color)
+                        .child(SharedString::from(format!("{num}."))),
+                );
+            }
+
+            btn = btn.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(opt.label.clone())),
+            );
+
+            if let Some(key_hint) = shortcut {
+                btn = btn.child(render_kbd_chip(key_hint, opt.is_primary, palette));
+            }
+        }
+        ApprovalOptionLayout::Stacked => {
+            let desc_color = if opt.is_primary {
+                Hsla::from(rgb(0xFFFFFF)).opacity(0.82)
+            } else {
+                palette.muted
+            };
+            let num_color = if opt.is_primary {
+                Hsla::from(rgb(0xFFFFFF)).opacity(0.78)
+            } else {
+                palette.dim
+            };
+
+            let mut top_line = div().w_full().min_w_0().flex().items_center().gap(px(6.0));
+
+            if let Some(num) = choice_number {
+                top_line = top_line.child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(mono_font())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(11.0))
+                        .line_height(px(17.0))
+                        .text_color(num_color)
+                        .child(SharedString::from(format!("{num}."))),
+                );
+            }
+
+            top_line = top_line.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(mono_font())
+                    .font_weight(if opt.is_primary {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_size(px(11.5))
+                    .line_height(px(17.0))
+                    .text_color(paint.fg)
+                    .child(SharedString::from(opt.label.clone())),
+            );
+
+            if let Some(key_hint) = shortcut {
+                top_line = top_line.child(render_kbd_chip(key_hint, opt.is_primary, palette));
+            }
+
+            btn = btn
+                .w_full()
+                .min_h(px(APPROVAL_BUTTON_HEIGHT_PX))
+                .py(px(5.0))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(px(2.0))
+                .child(top_line);
+
+            if let Some(desc) = &opt.description {
+                let mut desc_row = div()
+                    .w_full()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(11.5))
+                    .line_height(px(16.0))
+                    .text_color(desc_color)
+                    .child(SharedString::from(desc.clone()));
+                if choice_number.is_some() {
+                    desc_row = desc_row.pl(px(18.0));
+                }
+                btn = btn.child(desc_row);
+            }
+        }
+    }
+
+    if let Some(tip) = option_tooltip_text(opt, layout) {
         let tip_str = SharedString::from(tip);
         btn = btn
             .aria_description(tip_str.clone())
@@ -562,8 +729,9 @@ mod tests {
 
     use super::{
         APPROVAL_BUTTON_GAP_PX, APPROVAL_BUTTON_HEIGHT_PX, APPROVAL_BUTTON_PAD_X_PX,
-        ApprovalButtonTone, ApprovalCardData, ApprovalOption, ApprovalOptionLayout, button_paint,
-        card_header_label, card_surface_colors, classify_button_tone, option_layout_for,
+        ApprovalButtonTone, ApprovalCardData, ApprovalOption, ApprovalOptionLayout,
+        approve_shortcut_label, button_paint, card_surface_colors, classify_button_tone,
+        deny_shortcut_label, has_leading_choice_number, is_permission_prompt, option_layout_for,
         option_tooltip_text, primary_option_index, resolve_approval_options,
     };
     use crate::theme::{BeepPalette, CTL_HEIGHT_PX};
@@ -690,17 +858,18 @@ mod tests {
     fn linear_dark_surfaces_and_button_tones_match_original_beep_spec() {
         let dark = BeepPalette::dark();
         let (card_bg, card_border, command_bg) = card_surface_colors(&dark);
-        assert_eq!(card_bg, Hsla::from(rgb(0x15161A)));
-        assert_eq!(card_border, Hsla::from(rgb(0xF2C94C)).opacity(0.28));
-        assert_eq!(command_bg, Hsla::from(rgb(0x0B0C0E)));
+        assert_eq!(card_bg, Hsla::from(rgb(0x161719)));
+        assert_eq!(card_border, Hsla::from(rgb(0xFFFFFF)).opacity(0.09));
+        assert_eq!(command_bg, dark.bg_base);
         assert_eq!(CTL_HEIGHT_PX, 26.0);
 
         let options = vec![
             ApprovalOption::new("allow_once", "Allow once", true),
-            ApprovalOption::new("allow_session", "Allow for session", false),
+            ApprovalOption::new("allow_session", "Allow session", false),
             ApprovalOption::new("deny", "Deny", false),
         ];
         let (_, resolved) = resolve_approval_options(&options);
+        assert!(is_permission_prompt(&resolved));
         assert_eq!(
             classify_button_tone(&resolved[0]),
             ApprovalButtonTone::Primary
@@ -713,38 +882,32 @@ mod tests {
 
         let allow_paint = button_paint(ApprovalButtonTone::Primary, &dark);
         assert_eq!(allow_paint.bg, Hsla::from(rgb(0x5E6AD2)));
+        assert_eq!(allow_paint.border, Hsla::transparent_black());
         assert_eq!(allow_paint.fg, Hsla::from(rgb(0xFFFFFF)));
 
         let secondary_paint = button_paint(ApprovalButtonTone::Secondary, &dark);
-        assert_eq!(secondary_paint.bg, Hsla::from(rgb(0xFFFFFF)).opacity(0.06));
-        assert_eq!(secondary_paint.border, dark.border);
+        assert_eq!(secondary_paint.bg, Hsla::from(rgb(0xFFFFFF)).opacity(0.07));
+        assert_eq!(secondary_paint.border, Hsla::transparent_black());
         assert_eq!(secondary_paint.fg, dark.fg);
 
         let deny_paint = button_paint(ApprovalButtonTone::Deny, &dark);
-        assert_eq!(deny_paint.bg, dark.err.opacity(0.06));
-        assert_eq!(deny_paint.border, dark.err.opacity(0.22));
+        assert_eq!(deny_paint.bg, Hsla::from(rgb(0xFFFFFF)).opacity(0.07));
+        assert_eq!(deny_paint.border, Hsla::transparent_black());
         assert_eq!(deny_paint.fg, Hsla::from(rgb(0xEB5757)));
 
-        let approval_card = ApprovalCardData {
-            id: "c-1".into(),
-            title: "Run cargo test".into(),
-            detail: Some("cargo test -p beep-gpui".into()),
-            options,
-            allow_free_text: false,
-        };
-        assert_eq!(card_header_label(&approval_card), "APPROVAL");
-
-        let question_card = ApprovalCardData {
-            id: "c-2".into(),
-            title: "Which target should we check first?".into(),
-            detail: None,
-            options: vec![
-                ApprovalOption::new("desktop", "Desktop", true),
-                ApprovalOption::new("mobile", "Mobile", false),
-            ],
-            allow_free_text: true,
-        };
-        assert_eq!(card_header_label(&question_card), "NEEDS YOU");
+        let multi_choice = vec![
+            ApprovalOption::new("desktop", "Desktop", true),
+            ApprovalOption::new("mobile", "Mobile", false),
+        ];
+        let (_, resolved_choices) = resolve_approval_options(&multi_choice);
+        assert!(!is_permission_prompt(&resolved_choices));
+        assert!(!has_leading_choice_number("Desktop"));
+        assert!(has_leading_choice_number("1. Desktop"));
+        assert!(has_leading_choice_number("2) Mobile"));
+        assert_eq!(approve_shortcut_label(true), "⌘↩");
+        assert_eq!(approve_shortcut_label(false), "Ctrl+Enter");
+        assert_eq!(deny_shortcut_label(true), "⌘D");
+        assert_eq!(deny_shortcut_label(false), "Ctrl+D");
     }
 
     #[test]
@@ -755,7 +918,7 @@ mod tests {
                 APPROVAL_BUTTON_PAD_X_PX,
                 APPROVAL_BUTTON_GAP_PX,
             ),
-            (28.0, 12.0, 8.0)
+            (26.0, 10.0, 6.0)
         );
 
         let options = vec![
@@ -768,14 +931,19 @@ mod tests {
                 false,
             ),
         ];
-        let (_, resolved) = resolve_approval_options(&options);
+        let (layout, resolved) = resolve_approval_options(&options);
+        assert_eq!(layout, ApprovalOptionLayout::Stacked);
+        assert_eq!(option_tooltip_text(&resolved[0], layout), None);
         assert_eq!(
-            option_tooltip_text(&resolved[0]).as_deref(),
+            option_tooltip_text(&resolved[0], ApprovalOptionLayout::Inline).as_deref(),
             Some("Run this command once")
         );
-        assert_eq!(option_tooltip_text(&resolved[1]), None);
         assert_eq!(
-            option_tooltip_text(&resolved[2]).as_deref(),
+            option_tooltip_text(&resolved[1], ApprovalOptionLayout::Inline),
+            None
+        );
+        assert_eq!(
+            option_tooltip_text(&resolved[2], ApprovalOptionLayout::Inline).as_deref(),
             Some("Approve and persist this rule for every workspace peer")
         );
     }

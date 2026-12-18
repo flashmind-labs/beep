@@ -89,8 +89,9 @@ use crate::timeline_view::{
 };
 pub use crate::top_bar_popovers::TopBarPopover;
 use crate::top_bar_popovers::{
-    PopoverAction, PopoverHandler, TopBarAction, TopBarCluster, UsagePeriodTab, notification_items,
-    render_notifications_popover, render_usage_popover,
+    PopoverAction, PopoverHandler, TopBarAction, TopBarCluster, UsagePopoverState,
+    notification_item_id, notification_items, render_notifications_popover, render_usage_popover,
+    visible_notification_items,
 };
 use crate::viewer_3d::{Viewer3dPane, load_gltf_bytes, load_obj_bytes, load_stl_bytes};
 use crate::webview::LazyHtmlPreview;
@@ -477,7 +478,8 @@ pub struct BeepWorkspace {
     screen: MainScreen,
     home_view: Entity<HomeView>,
     pub top_bar_popover: Option<TopBarPopover>,
-    pub usage_popover_period: UsagePeriodTab,
+    pub usage_popover_state: UsagePopoverState,
+    dismissed_notifications: HashSet<String>,
     projects_view_selection: Option<String>,
     project_tab: ProjectTab,
     project_sessions_limit: usize,
@@ -531,10 +533,11 @@ pub struct BeepWorkspace {
     worktree_menu_open: bool,
     remote_file_seq: u64,
     synced_home_snapshot_rev: u64,
+    home_view_dirty: bool,
     cached_artifacts_rev: u64,
     cached_artifacts_project_id: Option<String>,
     cached_artifacts: Vec<SessionArtifactItem>,
-    cached_attention_rev: u64,
+    cached_attention_key: Option<(u64, usize)>,
     cached_attention_count: usize,
     cached_subagents_revs: (u64, u64),
     cached_subagents_count: usize,
@@ -649,11 +652,11 @@ impl BeepWorkspace {
 
         let initial_home_data = HomeViewData {
             banner: initial_banner,
-            machines: (*initial_machines).to_vec(),
-            projects: (*initial_projects).to_vec(),
-            sessions: (*initial_sessions).to_vec(),
-            usage: (*initial_usage).clone(),
-            forge_notices: (*initial_forge_notices).to_vec(),
+            machines: initial_machines,
+            projects: initial_projects,
+            sessions: Arc::clone(&initial_sessions),
+            usage: initial_usage,
+            forge_notices: Arc::clone(&initial_forge_notices),
             pairing_qr: None,
             pairing_ticket: None,
         };
@@ -662,14 +665,7 @@ impl BeepWorkspace {
             view.sync_data(initial_home_data, cx);
             view
         });
-        let initial_tree_root = initial_cwd
-            .clone()
-            .unwrap_or_else(|| controller.paths().root().to_path_buf());
-        let file_tree = cx.new(|cx| {
-            let mut pane = FileTreePane::new(window, cx);
-            pane.open_root(initial_tree_root, cx);
-            pane
-        });
+        let file_tree = cx.new(|cx| FileTreePane::new(window, cx));
         let diff_pane = cx.new(|cx| DiffPane::new(window, cx));
         let device_pane = cx.new(|cx| {
             let mut pane = DeviceMirrorPane::new();
@@ -939,7 +935,8 @@ impl BeepWorkspace {
             screen: initial_screen,
             home_view,
             top_bar_popover: None,
-            usage_popover_period: UsagePeriodTab::default(),
+            usage_popover_state: UsagePopoverState::default(),
+            dismissed_notifications: HashSet::new(),
             projects_view_selection: None,
             project_tab: ProjectTab::Overview,
             project_sessions_limit: DEFAULT_PROJECT_SESSIONS_LIMIT,
@@ -993,13 +990,15 @@ impl BeepWorkspace {
             worktree_menu_open: false,
             remote_file_seq: 0,
             synced_home_snapshot_rev: initial_snapshot_rev,
+            home_view_dirty: false,
             cached_artifacts_rev: 0,
             cached_artifacts_project_id: None,
             cached_artifacts: Vec::new(),
-            cached_attention_rev: initial_snapshot_rev,
+            cached_attention_key: Some((initial_snapshot_rev, 0)),
             cached_attention_count: compute_attention_count(
                 &initial_sessions,
                 &initial_forge_notices,
+                &HashSet::new(),
             ),
             cached_subagents_revs: (0, 0),
             cached_subagents_count: 0,
@@ -1029,9 +1028,11 @@ impl BeepWorkspace {
             last_error: None,
             _subscriptions: subscriptions,
         };
-        workspace.hydrate_dock_mode(initial_top_dock, cx);
-        if let Some(bottom_mode) = initial_bottom_dock {
-            workspace.hydrate_dock_mode(bottom_mode, cx);
+        if matches!(workspace.screen, MainScreen::Session | MainScreen::Timeline) {
+            workspace.hydrate_dock_mode(initial_top_dock, cx);
+            if let Some(bottom_mode) = initial_bottom_dock {
+                workspace.hydrate_dock_mode(bottom_mode, cx);
+            }
         }
         workspace.sync_diff_pane(cx);
         workspace
@@ -1127,6 +1128,9 @@ impl BeepWorkspace {
             self.ensure_default_files_dock(cx);
         }
         self.set_screen(screen);
+        if screen == MainScreen::Home {
+            self.sync_home_view(self.home_view_dirty, cx);
+        }
         self.record_current_nav(cx);
         cx.notify();
     }
@@ -1609,6 +1613,7 @@ impl BeepWorkspace {
             agent,
             model,
             prompt: trimmed,
+            images: Vec::new(),
         });
 
         self.set_screen(MainScreen::Session);
@@ -1649,9 +1654,11 @@ impl BeepWorkspace {
         }
         if self.right_dock == RightDockMode::Closed {
             self.restore_default_open_dock(cx);
-        } else if self.is_dock_mode_open(RightDockMode::Files) && !self.file_tree.read(cx).is_open()
-        {
-            self.sync_files_dock_for_active_root(true, cx);
+        } else {
+            self.hydrate_dock_mode(self.right_dock, cx);
+            if let Some(bottom_mode) = self.right_bottom_dock {
+                self.hydrate_dock_mode(bottom_mode, cx);
+            }
         }
     }
 
@@ -3060,6 +3067,7 @@ impl BeepWorkspace {
                 machine_id,
                 session_id,
                 text: prompt,
+                images: Vec::new(),
             });
             self.chat_scroll.scroll_to_bottom();
             cx.notify();
@@ -3557,13 +3565,43 @@ impl BeepWorkspace {
         cx: &mut Context<Self>,
     ) {
         match action {
-            PopoverAction::Refresh => self.controller.refresh_usage(),
-            PopoverAction::Period(period) => {
-                self.usage_popover_period = period;
+            PopoverAction::Close => self.set_top_bar_popover(None, cx),
+            PopoverAction::RefreshUsage => self.controller.refresh_usage(),
+            PopoverAction::SetUsagePeriod(period) => {
+                self.usage_popover_state.period = period;
+                self.usage_popover_state.show_all_daily = false;
                 cx.notify();
             }
-            PopoverAction::Close => self.set_top_bar_popover(None, cx),
-            PopoverAction::Home => {
+            PopoverAction::SetUsageHarness(harness) => {
+                self.usage_popover_state.harness = harness;
+                self.usage_popover_state.show_all_daily = false;
+                cx.notify();
+            }
+            PopoverAction::SetUsageProject(project) => {
+                self.usage_popover_state.project = project;
+                self.usage_popover_state.show_all_daily = false;
+                cx.notify();
+            }
+            PopoverAction::ToggleUsageDailyExpanded => {
+                self.usage_popover_state.show_all_daily = !self.usage_popover_state.show_all_daily;
+                cx.notify();
+            }
+            PopoverAction::DismissNotification(id) => {
+                self.dismissed_notifications.insert(id);
+                self.cached_attention_key = None;
+                cx.notify();
+            }
+            PopoverAction::ClearNotifications => {
+                let sessions = self.controller.sessions_arc();
+                let notices = self.controller.forge_notices_arc();
+                for item in notification_items(&sessions, &notices) {
+                    self.dismissed_notifications
+                        .insert(notification_item_id(item));
+                }
+                self.cached_attention_key = None;
+                cx.notify();
+            }
+            PopoverAction::OpenHome => {
                 self.set_top_bar_popover(None, cx);
                 self.sync_current_nav_substate(cx);
                 self.home_view
@@ -3571,7 +3609,39 @@ impl BeepWorkspace {
                 self.navigate(MainScreen::Home, cx);
                 self.focus_handle.focus(window, cx);
             }
-            PopoverAction::Session {
+            PopoverAction::OpenNotice(notice_id) => {
+                self.set_top_bar_popover(None, cx);
+                let target = self
+                    .controller
+                    .forge_notices_arc()
+                    .iter()
+                    .find(|n| n.id == notice_id)
+                    .map(|n| (n.machine_id.clone(), n.session_id.clone(), n.url.clone()));
+                if let Some((Some(m), Some(s), _)) = target.as_ref().map(|(m, s, u)| {
+                    (
+                        m.as_deref().filter(|v| !v.is_empty()),
+                        s.as_deref().filter(|v| !v.is_empty()),
+                        u,
+                    )
+                }) {
+                    self.select_session(m.to_owned(), s.to_owned(), cx);
+                } else if let Some(url) = target
+                    .and_then(|(_, _, u)| u)
+                    .filter(|u| !u.trim().is_empty())
+                {
+                    if let Err(err) = open_external_url(url.trim()) {
+                        self.last_error = Some(format!("{err}"));
+                        cx.notify();
+                    }
+                } else {
+                    self.sync_current_nav_substate(cx);
+                    self.home_view
+                        .update(cx, |home, cx| home.set_tab(HomeTab::PrsAndIssues, cx));
+                    self.navigate(MainScreen::Home, cx);
+                    self.focus_handle.focus(window, cx);
+                }
+            }
+            PopoverAction::OpenSession {
                 machine_id,
                 session_id,
             } => {
@@ -3725,6 +3795,7 @@ impl BeepWorkspace {
             agent,
             model,
             prompt: trimmed,
+            images: Vec::new(),
         });
 
         self.set_screen(MainScreen::Session);
@@ -4386,7 +4457,11 @@ impl BeepWorkspace {
         }
 
         if home_needs_sync {
-            self.sync_home_view(banner_changed, cx);
+            if self.screen == MainScreen::Home {
+                self.sync_home_view(banner_changed, cx);
+            } else {
+                self.home_view_dirty = true;
+            }
         }
 
         if catalog_changed && self.palette_modal.read(cx).is_open() {
@@ -4404,23 +4479,23 @@ impl BeepWorkspace {
     }
 
     fn sync_home_view(&mut self, banner_changed: bool, cx: &mut Context<Self>) {
-        let rev = self.controller.snapshot_revision();
-        if !banner_changed && rev == self.synced_home_snapshot_rev {
+        if self.screen != MainScreen::Home {
+            self.home_view_dirty = true;
             return;
         }
+        let rev = self.controller.snapshot_revision();
+        if !banner_changed && !self.home_view_dirty && rev == self.synced_home_snapshot_rev {
+            return;
+        }
+        self.home_view_dirty = false;
         self.synced_home_snapshot_rev = rev;
-        let machines = self.controller.machines_arc();
-        let projects = self.controller.projects_arc();
-        let sessions = self.controller.sessions_arc();
-        let usage = self.controller.usage_arc();
-        let forge_notices = self.controller.forge_notices_arc();
         let data = HomeViewData {
             banner: self.controller.banner(),
-            machines: (*machines).to_vec(),
-            projects: (*projects).to_vec(),
-            sessions: (*sessions).to_vec(),
-            usage: (*usage).clone(),
-            forge_notices: (*forge_notices).to_vec(),
+            machines: self.controller.machines_arc(),
+            projects: self.controller.projects_arc(),
+            sessions: self.controller.sessions_arc(),
+            usage: self.controller.usage_arc(),
+            forge_notices: self.controller.forge_notices_arc(),
             pairing_qr: self.pairing_qr.clone(),
             pairing_ticket: self.pairing_ticket.clone(),
         };
@@ -4545,9 +4620,11 @@ impl Render for BeepWorkspace {
                 .map(|p| p.name.as_str())
         });
 
-        if snapshot_rev != self.cached_attention_rev {
-            self.cached_attention_count = compute_attention_count(&sessions, &forge_notices);
-            self.cached_attention_rev = snapshot_rev;
+        let attention_key = (snapshot_rev, self.dismissed_notifications.len());
+        if self.cached_attention_key != Some(attention_key) {
+            self.cached_attention_count =
+                compute_attention_count(&sessions, &forge_notices, &self.dismissed_notifications);
+            self.cached_attention_key = Some(attention_key);
         }
         let attention_count = self.cached_attention_count;
 
@@ -4924,7 +5001,26 @@ impl Render for BeepWorkspace {
                                 palette: &palette,
                                 handlers: Self::build_chat_handlers(&workspace),
                             });
-                            inspector_pane = inspector_pane.child(split_chat);
+                            let split_chat_col = div()
+                                .id("timeline-chat-drop-column")
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .on_drop(cx.listener(
+                                    |this, paths: &gpui_kit::ExternalPaths, window, cx| {
+                                        this.composer.update(cx, |composer, cx| {
+                                            if composer.attach_external_paths(paths.paths(), cx) > 0
+                                            {
+                                                composer.focus_input(window, cx);
+                                            }
+                                        });
+                                    },
+                                ))
+                                .child(split_chat);
+                            inspector_pane = inspector_pane.child(split_chat_col);
                             if let Some(dock_el) = dock_el {
                                 inspector_pane = inspector_pane
                                     .child(self.render_vertical_splitter(
@@ -5280,7 +5376,26 @@ impl Render for BeepWorkspace {
                         handlers: Self::build_chat_handlers(&workspace),
                     });
 
-                    body_row = body_row.child(chat_el);
+                    let chat_col = div()
+                        .id("session-chat-drop-column")
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .on_drop(cx.listener(
+                            |this, paths: &gpui_kit::ExternalPaths, window, cx| {
+                                this.composer.update(cx, |composer, cx| {
+                                    if composer.attach_external_paths(paths.paths(), cx) > 0 {
+                                        composer.focus_input(window, cx);
+                                    }
+                                });
+                            },
+                        ))
+                        .child(chat_el);
+
+                    body_row = body_row.child(chat_col);
                     if let Some(dock_el) = dock_el {
                         body_row = body_row
                             .child(self.render_vertical_splitter(
@@ -5611,7 +5726,7 @@ impl Render for BeepWorkspace {
             let panel = match popover {
                 TopBarPopover::Usage => render_usage_popover(
                     &self.controller.usage_arc(),
-                    self.usage_popover_period,
+                    &self.usage_popover_state,
                     max_height,
                     palette,
                     dispatch,
@@ -5619,6 +5734,7 @@ impl Render for BeepWorkspace {
                 TopBarPopover::Notifications => render_notifications_popover(
                     &sessions,
                     &forge_notices,
+                    &self.dismissed_notifications,
                     max_height,
                     palette,
                     dispatch,
@@ -6434,23 +6550,68 @@ impl BeepWorkspace {
 
         if slot_mode.is_preview() {
             scroll.reveal(slot_mode, tabs.len());
-            let preview_id = match slot {
-                DockSlot::Top => "right-dock-tab-preview",
-                DockSlot::Bottom => "right-bottom-dock-tab-preview",
+            let (preview_id, close_id) = match slot {
+                DockSlot::Top => ("right-dock-tab-preview", "right-dock-tab-preview-close"),
+                DockSlot::Bottom => (
+                    "right-bottom-dock-tab-preview",
+                    "right-bottom-dock-tab-preview-close",
+                ),
+            };
+            let preview_label = match (slot_mode, &self.file_preview) {
+                (
+                    RightDockMode::FilePreview,
+                    Some(
+                        LocalFilePreview::Code { title, .. }
+                        | LocalFilePreview::Image { title, .. },
+                    ),
+                ) if !title.trim().is_empty() => title.clone(),
+                _ => "PREVIEW".to_owned(),
             };
             let fg = dock_tab_color(true, &palette);
+            let close_hover = palette.dark_tint(0.08, palette.hover);
             left_tabs = left_tabs.child(
                 dock_tab_pill(true, &palette)
                     .id(preview_id)
-                    .child(icons::render_glyph(icons::UiGlyph::File, 11.0, fg))
+                    .max_w(px(180.0))
+                    .child(icons::render_glyph(
+                        icons::UiGlyph::File,
+                        11.0,
+                        palette.muted,
+                    ))
                     .child(
                         div()
-                            .whitespace_nowrap()
+                            .min_w_0()
+                            .truncate()
                             .font_family(mono_font())
                             .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(10.0))
+                            .text_size(px(10.5))
                             .text_color(fg)
-                            .child("PREVIEW"),
+                            .child(SharedString::from(preview_label)),
+                    )
+                    .child(
+                        div()
+                            .id(close_id)
+                            .size(px(14.0))
+                            .flex_shrink_0()
+                            .rounded(px(RADIUS_XS))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(close_hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                if this.preview_origin == RightDockMode::Artifacts {
+                                    this.open_artifacts_dock(cx);
+                                } else {
+                                    this.open_files_dock(cx);
+                                }
+                            }))
+                            .child(icons::render_glyph(
+                                icons::UiGlyph::Close,
+                                9.5,
+                                palette.muted,
+                            )),
                     ),
             );
         }
@@ -6981,7 +7142,7 @@ impl BeepWorkspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(px(24.0))
+                .p(px(20.0))
                 .child(
                     div()
                         .max_w(px(320.0))
@@ -6990,24 +7151,32 @@ impl BeepWorkspace {
                         .line_height(px(18.5))
                         .text_color(palette.muted)
                         .child(
-                            "Pages, diagrams, PDFs, 3D models, and images linked in the session transcript appear here. Repo files are in Files.",
+                            "Pages the agent publishes, writes outside its folder or makes with a command show here. Repo files it edits are in Files.",
                         ),
                 )
                 .into_any_element();
         }
 
-        let mut list = div().w_full().p(px(8.0)).flex().flex_col().gap(px(4.0));
+        let row_hover = palette.dark_tint(0.05, palette.hover);
+        let badge_border = palette.dark_tint(0.065, palette.border);
+        let mut list = div().w_full().p(px(4.0)).flex().flex_col().gap(px(1.0));
 
         for (idx, item) in artifacts.iter().enumerate() {
             let row_id = ElementId::Name(SharedString::from(format!("dock-artifact-row-{idx}")));
-            let badge_text = match item.kind {
-                ArtifactKind::Pdf => "PDF",
-                ArtifactKind::Model3d => "3D",
-                ArtifactKind::Svg => "SVG",
-                ArtifactKind::Html => "HTML",
-                ArtifactKind::Image => "IMG",
-                ArtifactKind::Diff => "DIFF",
-                ArtifactKind::CodeText => "FILE",
+            let is_md = item
+                .raw_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("mdx"));
+            let (badge_text, badge_fg) = match item.kind {
+                ArtifactKind::Pdf => ("PDF", palette.err),
+                ArtifactKind::Model3d => ("3D", palette.muted),
+                ArtifactKind::Svg => ("SVG", palette.accent),
+                ArtifactKind::Html => ("HTML", palette.warn),
+                ArtifactKind::Image => ("IMG", palette.muted),
+                ArtifactKind::Diff => ("DIFF", palette.muted),
+                ArtifactKind::CodeText if is_md => ("MD", Hsla::from(rgb(0x6FA8DC))),
+                ArtifactKind::CodeText => ("FILE", palette.muted),
             };
 
             let meta_text = match item.timestamp_label.as_deref() {
@@ -7020,33 +7189,33 @@ impl BeepWorkspace {
                 div()
                     .id(row_id)
                     .w_full()
-                    .px(px(10.0))
-                    .py(px(8.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
                     .rounded(px(RADIUS_SM))
-                    .bg(palette.elevated)
-                    .border_1()
-                    .border_color(palette.border)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+                    .hover(move |s| s.bg(row_hover))
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(8.0))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.preview_origin = RightDockMode::Artifacts;
                         this.open_artifact_path(&resolved, true, window, cx);
                     }))
                     .child(
                         div()
+                            .w(px(52.0))
                             .flex_shrink_0()
-                            .px(px(5.0))
-                            .py(px(2.0))
-                            .rounded(px(RADIUS_XS))
-                            .bg(palette.active_pill)
+                            .py(px(1.0))
+                            .rounded(px(RADIUS_SM))
                             .border_1()
-                            .border_color(palette.border_strong)
+                            .border_color(badge_border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .font_family(mono_font())
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(10.0))
-                            .text_color(palette.accent)
+                            .text_color(badge_fg)
                             .child(badge_text),
                     )
                     .child(
@@ -7055,14 +7224,14 @@ impl BeepWorkspace {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(1.0))
                             .child(
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .font_family(sans_font())
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_size(px(12.5))
+                                    .font_family(mono_font())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(12.0))
+                                    .line_height(px(16.0))
                                     .text_color(palette.fg)
                                     .child(SharedString::from(item.display_name.clone())),
                             )
@@ -7072,7 +7241,8 @@ impl BeepWorkspace {
                                     .truncate()
                                     .font_family(mono_font())
                                     .text_size(px(11.0))
-                                    .text_color(palette.muted)
+                                    .line_height(px(15.0))
+                                    .text_color(palette.dim)
                                     .child(SharedString::from(item.display_rel.clone())),
                             ),
                     )
@@ -7080,8 +7250,8 @@ impl BeepWorkspace {
                         div()
                             .flex_shrink_0()
                             .font_family(mono_font())
-                            .text_size(px(10.5))
-                            .text_color(palette.dim)
+                            .text_size(px(11.0))
+                            .text_color(palette.muted)
                             .child(SharedString::from(meta_text)),
                     ),
             );
@@ -7115,7 +7285,7 @@ impl BeepWorkspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(px(24.0))
+                .p(px(20.0))
                 .child(
                     div()
                         .font_family(sans_font())
@@ -7126,7 +7296,9 @@ impl BeepWorkspace {
                 .into_any_element();
         }
 
-        let mut list = div().w_full().p(px(8.0)).flex().flex_col().gap(px(5.0));
+        let row_hover = palette.dark_tint(0.05, palette.hover);
+        let hairline = palette.dark_tint(0.065, palette.border);
+        let mut list = div().w_full().p(px(6.0)).flex().flex_col().gap(px(2.0));
 
         if let Some(parent) = parent_row {
             let p_machine = parent.machine_id.clone();
@@ -7135,14 +7307,11 @@ impl BeepWorkspace {
                 div()
                     .id("dock-subagent-parent-link")
                     .w_full()
-                    .px(px(10.0))
-                    .py(px(7.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
                     .rounded(px(RADIUS_SM))
-                    .bg(palette.elevated)
-                    .border_1()
-                    .border_color(palette.border)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover))
+                    .hover(move |s| s.bg(row_hover))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -7157,73 +7326,17 @@ impl BeepWorkspace {
                     .child(
                         div()
                             .min_w_0()
-                            .truncate()
-                            .font_family(sans_font())
-                            .text_size(px(12.0))
-                            .text_color(palette.fg)
-                            .child(SharedString::from(format!("Parent: {}", parent.title))),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .font_family(mono_font())
-                            .text_size(px(10.5))
-                            .text_color(palette.accent)
-                            .child("Open"),
-                    ),
-            );
-        }
-
-        for (idx, sub) in subagents.iter().enumerate() {
-            let row_id = ElementId::Name(SharedString::from(format!(
-                "dock-subagent-row-{idx}-{}",
-                sub.id
-            )));
-            let subtitle = sub
-                .doing
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    sub.last_message_preview
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                })
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("@ {}", sub.machine_name));
-
-            let sub_machine = sub.machine_id.clone();
-            let sub_id = sub.id.clone();
-
-            list = list.child(
-                div()
-                    .id(row_id)
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(RADIUS_SM))
-                    .bg(palette.elevated)
-                    .border_1()
-                    .border_color(palette.border)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
-                    .flex()
-                    .items_center()
-                    .gap(px(9.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.activate_session_preserving_screen(
-                            sub_machine.clone(),
-                            sub_id.clone(),
-                            cx,
-                        );
-                    }))
-                    .child(icons::render_harness_icon_sized(&sub.agent, 15.0, &palette))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
                             .flex()
-                            .flex_col()
-                            .gap(px(1.0))
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(mono_font())
+                                    .text_size(px(11.0))
+                                    .text_color(palette.dim)
+                                    .child("Parent"),
+                            )
                             .child(
                                 div()
                                     .min_w_0()
@@ -7232,31 +7345,122 @@ impl BeepWorkspace {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_size(px(12.5))
                                     .text_color(palette.fg)
-                                    .child(SharedString::from(sub.title.clone())),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(sans_font())
-                                    .text_size(px(11.0))
-                                    .text_color(palette.muted)
-                                    .child(SharedString::from(subtitle)),
+                                    .child(SharedString::from(parent.title.clone())),
                             ),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
+                            .font_family(mono_font())
+                            .text_size(px(10.5))
+                            .text_color(palette.muted)
+                            .child("Open"),
+                    ),
+            );
+            if !subagents.is_empty() {
+                list = list.child(div().w_full().h(px(1.0)).my(px(2.0)).bg(hairline));
+            }
+        }
+
+        for (idx, sub) in subagents.iter().enumerate() {
+            let row_id = ElementId::Name(SharedString::from(format!(
+                "dock-subagent-row-{idx}-{}",
+                sub.id
+            )));
+            let base_subtitle = sub
+                .doing
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    sub.last_message_preview
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .map(str::trim)
+                .unwrap_or(sub.machine_name.as_str());
+            let meta_line = if sub.updated_label.trim().is_empty() {
+                base_subtitle.to_owned()
+            } else {
+                format!("{base_subtitle} · {}", sub.updated_label.trim())
+            };
+
+            let sub_machine = sub.machine_id.clone();
+            let sub_id = sub.id.clone();
+
+            let mut title_row = div().min_w_0().flex().items_center().gap(px(6.0)).child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(13.0))
+                    .line_height(px(18.0))
+                    .text_color(palette.fg)
+                    .child(SharedString::from(sub.title.clone())),
+            );
+            if !sub.agent.trim().is_empty() {
+                title_row = title_row.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(5.0))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(hairline)
+                        .font_family(mono_font())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(10.5))
+                        .line_height(px(15.0))
+                        .text_color(palette.muted)
+                        .child(SharedString::from(sub.agent.clone())),
+                );
+            }
+
+            list = list.child(
+                div()
+                    .id(row_id)
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(RADIUS_SM))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(row_hover))
+                    .flex()
+                    .items_start()
+                    .gap(px(8.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.activate_session_preserving_screen(
+                            sub_machine.clone(),
+                            sub_id.clone(),
+                            cx,
+                        );
+                    }))
+                    .child(
+                        div()
+                            .w(px(16.0))
+                            .h(px(18.0))
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
-                            .child(render_status_indicator(sub.status, &palette))
+                            .justify_center()
+                            .child(render_status_indicator(sub.status, &palette)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(title_row)
                             .child(
                                 div()
-                                    .font_family(mono_font())
-                                    .text_size(px(10.5))
-                                    .text_color(palette.dim)
-                                    .child(SharedString::from(sub.updated_label.clone())),
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(sans_font())
+                                    .text_size(px(11.5))
+                                    .line_height(px(16.0))
+                                    .text_color(palette.muted)
+                                    .child(SharedString::from(meta_line)),
                             ),
                     ),
             );
@@ -7659,7 +7863,7 @@ impl BeepWorkspace {
             .px(px(10.0))
             .bg(palette.sheet)
             .border_b_1()
-            .border_color(palette.border)
+            .border_color(palette.dark_tint(0.06, palette.border))
             .flex()
             .items_center()
             .justify_between()
@@ -7704,28 +7908,26 @@ impl BeepWorkspace {
                 let (fitted_w, fitted_h) = fit_screenshot_dimensions(
                     raw_w,
                     raw_h,
-                    (self.right_dock_width_px - 36.0).max(64.0),
+                    (self.right_dock_width_px - 24.0).max(64.0),
                     560.0,
                 )
                 .unwrap_or((240.0, 240.0));
+                let deep_bg = if palette.dark {
+                    Hsla::from(rgb(0x0B0C0E))
+                } else {
+                    palette.bg_base
+                };
 
                 div()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .p(px(16.0))
+                    .p(px(10.0))
+                    .bg(deep_bg)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        div()
-                            .p(px(4.0))
-                            .rounded(px(RADIUS_MD))
-                            .bg(palette.elevated)
-                            .border_1()
-                            .border_color(palette.border)
-                            .child(img(image.clone()).w(px(fitted_w)).h(px(fitted_h))),
-                    )
+                    .child(img(image.clone()).w(px(fitted_w)).h(px(fitted_h)))
                     .into_any_element()
             }
             (
@@ -7798,34 +8000,16 @@ impl BeepWorkspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(px(24.0))
+                .p(px(20.0))
                 .child(
                     div()
-                        .max_w(px(340.0))
-                        .p(px(16.0))
-                        .rounded(px(RADIUS_MD))
-                        .bg(palette.elevated)
-                        .border_1()
-                        .border_color(palette.border)
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
+                        .max_w(px(320.0))
+                        .font_family(sans_font())
+                        .text_size(px(12.5))
+                        .line_height(px(18.5))
+                        .text_color(palette.muted)
                         .child(
-                            div()
-                                .font_family(sans_font())
-                                .text_size(px(13.5))
-                                .text_color(palette.fg)
-                                .child("No preview loaded"),
-                        )
-                        .child(
-                            div()
-                                .font_family(sans_font())
-                                .text_size(px(12.5))
-                                .line_height(px(18.0))
-                                .text_color(palette.muted)
-                                .child(
-                                    "Click an HTML, PDF, SVG, or 3D file in the Files dock or chat to open it here.",
-                                ),
+                            "Click an HTML, PDF, SVG, or 3D file in the Files dock or chat to open it here.",
                         ),
                 )
                 .into_any_element(),
@@ -7855,20 +8039,18 @@ fn dock_tab_pill(active: bool, palette: &BeepPalette) -> gpui_kit::Div {
     let hover = palette.dark_tint(0.05, palette.hover);
     let tab = div()
         .h(px(24.0))
+        .px(px(7.0))
         .flex_shrink_0()
         .whitespace_nowrap()
-        .rounded(px(5.0))
+        .rounded(px(RADIUS_SM))
         .flex()
         .items_center()
         .gap(px(4.0));
 
     if active {
-        tab.px(px(8.0))
-            .bg(palette.dark_tint(0.085, palette.active_pill))
-            .border_1()
-            .border_color(palette.dark_tint(0.095, palette.border))
+        tab.bg(palette.dark_tint(0.08, palette.active_pill))
     } else {
-        tab.px(px(7.0)).hover(move |s| s.bg(hover))
+        tab.hover(move |s| s.bg(hover))
     }
 }
 
@@ -8228,8 +8410,12 @@ fn populate_default_collapsed_groups(
     }
 }
 
-fn compute_attention_count(sessions: &[SessionRow], forge_notices: &[ForgeNotice]) -> usize {
-    notification_items(sessions, forge_notices).len()
+fn compute_attention_count(
+    sessions: &[SessionRow],
+    forge_notices: &[ForgeNotice],
+    dismissed_notifications: &HashSet<String>,
+) -> usize {
+    visible_notification_items(sessions, forge_notices, dismissed_notifications).len()
 }
 
 fn format_local_node_status(banner: &MeshBanner) -> String {
@@ -9051,6 +9237,7 @@ mod tests {
             load: TranscriptLoad::Loaded,
             can_reply: true,
             pending_question: None,
+            queued_messages: Vec::new(),
             worktrees: Vec::new(),
             active_worktree: None,
             manual_worktree: false,
@@ -9294,6 +9481,7 @@ mod tests {
             load: TranscriptLoad::Loaded,
             can_reply: true,
             pending_question: None,
+            queued_messages: Vec::new(),
             worktrees: vec![
                 WorktreeSummary {
                     path: cwd.to_path_buf(),
@@ -9633,11 +9821,29 @@ mod tests {
         });
 
         workspace.update(cx, |ws, cx| {
+            assert_eq!(ws.active_screen(), MainScreen::Home);
+            assert!(
+                !ws.file_tree.read(cx).is_open(),
+                "file_tree must remain unscanned on Home startup"
+            );
+            assert!(!ws.home_view_dirty);
             assert_eq!(ws.right_dock_mode(), RightDockMode::Files);
             ws.open_diff_dock(cx);
             assert_eq!(ws.right_dock_mode(), RightDockMode::Diff);
             assert_eq!(ws.diff_pane.read(cx).revision(), initial_rev);
             assert!(ws.diff_pane.read(cx).row_count() > 0);
+
+            ws.navigate(MainScreen::Settings, cx);
+            ws.handle_controller_events(&[AppEvent::UsageChanged], cx);
+            assert!(
+                ws.home_view_dirty,
+                "events off Home mark home_view_dirty instead of syncing HomeView eagerly"
+            );
+            ws.navigate(MainScreen::Home, cx);
+            assert!(
+                !ws.home_view_dirty,
+                "navigating back to Home flushes home_view_dirty immediately"
+            );
 
             let after_diff = controller
                 .open_diff_arc()
@@ -9847,6 +10053,7 @@ mod tests {
             load: TranscriptLoad::Loaded,
             can_reply: true,
             pending_question: None,
+            queued_messages: Vec::new(),
             worktrees: Vec::new(),
             active_worktree: None,
             manual_worktree: false,
@@ -9895,7 +10102,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[gpui_kit::test]
     fn top_bar_popovers_switch_and_dismiss_on_each_header(cx: &mut TestAppContext) {
-        use super::{TopBarPopover, UsagePeriodTab};
+        use crate::top_bar_popovers::{TopBarPopover, UsagePeriodTab};
 
         with_preview_workspace(cx, |workspace, cx| {
             let click = |cx: &mut gpui_kit::VisualTestContext, selector| {
@@ -9915,11 +10122,15 @@ mod tests {
                     workspace.update(cx, |ws, _| ws.top_bar_popover),
                     Some(TopBarPopover::Usage)
                 );
-                click(cx, "popover-header-action");
                 click(cx, "This week");
                 assert_eq!(
-                    workspace.update(cx, |ws, _| ws.usage_popover_period),
+                    workspace.update(cx, |ws, _| ws.usage_popover_state.period),
                     UsagePeriodTab::Week
+                );
+                click(cx, "Today");
+                assert_eq!(
+                    workspace.update(cx, |ws, _| ws.usage_popover_state.period),
+                    UsagePeriodTab::Today
                 );
                 click(cx, "top-bar-notifications-btn");
                 assert_eq!(
@@ -9936,13 +10147,18 @@ mod tests {
             });
             cx.run_until_parked();
             click(cx, "top-bar-usage-pill");
-            click(cx, "popover-close");
+            click(cx, "top-bar-usage-pill");
             assert_eq!(workspace.update(cx, |ws, _| ws.top_bar_popover), None);
             click(cx, "top-bar-notifications-btn");
             assert_eq!(
                 workspace.update(cx, |ws, _| ws.top_bar_popover),
                 Some(TopBarPopover::Notifications)
             );
+            if let Some(clear_bounds) = cx.debug_bounds("notifications-clear-btn") {
+                cx.simulate_click(clear_bounds.center(), Modifiers::default());
+                cx.run_until_parked();
+                assert_eq!(workspace.update(cx, |ws, _| ws.cached_attention_count), 0);
+            }
             cx.simulate_click(point(px(10.0), px(120.0)), Modifiers::default());
             assert_eq!(workspace.update(cx, |ws, _| ws.top_bar_popover), None);
         });

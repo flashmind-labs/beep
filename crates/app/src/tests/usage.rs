@@ -289,3 +289,317 @@ fn credit_amounts_round_half_up_and_hide_negative_zero() {
     assert_eq!(compact_characters(1005), "1.01K");
     assert_eq!(compact_characters(999_500), "1M");
 }
+
+#[test]
+fn window_name_ports_legacy_labels_with_and_without_scopes() {
+    assert_eq!(window_name(300, None), "5 hours");
+    assert_eq!(
+        window_name(300, Some("Gemini Models")),
+        "5 hours, Gemini Models"
+    );
+    assert_eq!(window_name(10080, None), "This week");
+    assert_eq!(
+        window_name(10080, Some("Claude and GPT models")),
+        "This week, Claude and GPT models"
+    );
+    assert_eq!(window_name(1440, None), "1 days");
+    assert_eq!(window_name(2880, Some("Opus")), "2 days, Opus");
+    assert_eq!(window_name(120, None), "2 hours");
+    assert_eq!(window_name(180, Some("Fast")), "3 hours, Fast");
+}
+
+#[test]
+fn five_hour_pct_populates_on_multi_window_pills_and_omits_sub_percent_or_sole_window() {
+    let agy_report = SpendReport {
+        limits: vec![PlanLimits {
+            agent: "agy".into(),
+            plan: None,
+            machine_name: "build-box".to_owned(),
+            as_of: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
+            windows: vec![
+                window(300, 1.0, Some("Gemini Models")),
+                window(300, 0.0, Some("Claude and GPT models")),
+                window(10080, 83.0, Some("Gemini Models")),
+                window(10080, 19.0, Some("Claude and GPT models")),
+            ],
+            credits: Vec::new(),
+            account: Some("personal".parse().expect("account")),
+        }],
+        ..SpendReport::default()
+    };
+    let agy_snap = snapshot_from_spend_at(&agy_report, 1_000_000);
+    assert_eq!(agy_snap.pills.len(), 1);
+    assert_eq!(agy_snap.pills[0].id, "plan:agy:personal");
+    assert_eq!(agy_snap.pills[0].percent, Some(83));
+    assert_eq!(agy_snap.pills[0].five_hour_pct, Some(1));
+    assert_eq!(agy_snap.pills[0].value, "83% 5h 1%");
+    assert_eq!(
+        agy_snap.plans[0]
+            .windows
+            .iter()
+            .map(|w| w.label.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "5 hours, Gemini Models",
+            "5 hours, Claude and GPT models",
+            "This week, Gemini Models",
+            "This week, Claude and GPT models",
+        ]
+    );
+
+    let sole_5h = snapshot_from_spend(&report_with_windows(vec![window(300, 24.0, None)]));
+    assert_eq!(sole_5h.pills[0].percent, Some(24));
+    assert_eq!(sole_5h.pills[0].five_hour_pct, None);
+    assert_eq!(sole_5h.pills[0].value, "5h 24%");
+
+    let sub_pct_5h = snapshot_from_spend(&report_with_windows(vec![
+        window(300, 0.9, None),
+        window(10080, 47.0, None),
+    ]));
+    assert_eq!(sub_pct_5h.pills[0].percent, Some(47));
+    assert_eq!(sub_pct_5h.pills[0].five_hour_pct, None);
+    assert_eq!(sub_pct_5h.pills[0].value, "47%");
+}
+
+#[test]
+fn plan_headers_as_of_labels_and_inline_credits_match_usage_view() {
+    assert_eq!(agent_label("claude"), "Claude Code");
+    assert_eq!(
+        plan_name("claude", Some("max")),
+        Some("Max plan".to_owned())
+    );
+    assert_eq!(
+        plan_name("codex", Some("pro")),
+        Some("ChatGPT Pro".to_owned())
+    );
+    assert_eq!(agent_label("agy"), "Antigravity");
+    assert_eq!(plan_name("agy", None), None);
+
+    let now_ms = 1_800_000_000_000_i64;
+    assert_eq!(as_of_label_at(now_ms - 15_000, now_ms), "as of just now");
+    assert_eq!(as_of_label_at(now_ms - 60_000, now_ms), "as of 1 min ago");
+    assert_eq!(
+        as_of_label_at(now_ms - 4 * 3_600_000, now_ms),
+        "as of 4 h ago"
+    );
+    assert_eq!(
+        as_of_label_at(now_ms - 2 * 86_400_000, now_ms),
+        "as of 2 d ago"
+    );
+
+    let report = SpendReport {
+        limits: vec![
+            PlanLimits {
+                agent: "claude".into(),
+                plan: Some("max".to_owned()),
+                machine_name: "build-box".to_owned(),
+                as_of: SystemTime::UNIX_EPOCH + Duration::from_millis(now_ms as u64),
+                windows: vec![window(300, 12.0, None)],
+                credits: Vec::new(),
+                account: None,
+            },
+            PlanLimits {
+                agent: "codex".into(),
+                plan: Some("pro".to_owned()),
+                machine_name: "build-box".to_owned(),
+                as_of: SystemTime::UNIX_EPOCH + Duration::from_millis(now_ms as u64),
+                windows: vec![window(300, 8.0, None)],
+                credits: Vec::new(),
+                account: None,
+            },
+            PlanLimits {
+                agent: "flsh".into(),
+                plan: None,
+                machine_name: "build-box".to_owned(),
+                as_of: SystemTime::UNIX_EPOCH
+                    + Duration::from_millis((now_ms - 4 * 3_600_000) as u64),
+                windows: Vec::new(),
+                credits: vec![ProviderCredits {
+                    provider: "openrouter".to_owned(),
+                    scope: CreditScope::Account,
+                    unit: CreditUnit::Usd,
+                    remaining: Some("1255.61".to_owned()),
+                    total: Some("7100.00".to_owned()),
+                    used: Some("5844.39".to_owned()),
+                    resets: None,
+                }],
+                account: Some("team".parse().expect("account")),
+            },
+        ],
+        ..SpendReport::default()
+    };
+    let snap = snapshot_from_spend_at(&report, now_ms);
+    assert_eq!(snap.plans.len(), 3);
+    assert_eq!(plan_header_title(&snap.plans[0]), "Claude Code · Max plan");
+    assert_eq!(plan_header_title(&snap.plans[1]), "Codex · ChatGPT Pro");
+
+    let flsh = &snap.plans[2];
+    assert_eq!(flsh.agent_label, "flsh");
+    assert_eq!(flsh.plan_display, None);
+    assert_eq!(flsh.account.as_deref(), Some("team"));
+    assert_eq!(flsh.as_of_label, "as of 4 h ago");
+    assert_eq!(plan_header_title(flsh), "flsh · team · OpenRouter credits");
+    assert_eq!(flsh.credits.len(), 1);
+    assert_eq!(flsh.credits[0].display_name, "OpenRouter");
+    assert_eq!(flsh.credits[0].scope_label.as_deref(), Some("Account"));
+    assert_eq!(flsh.credits[0].remaining_label, "$1255.61");
+    assert_eq!(flsh.credits[0].used_label, "$5844.39");
+    assert_eq!(flsh.credits[0].total_label, "$7100.00");
+    assert_eq!(
+        flsh.credits[0].detail.as_deref(),
+        Some("Account · $1255.61 remaining · $5844.39 used · $7100.00 total")
+    );
+}
+
+#[test]
+fn voice_detail_populates_elevenlabs_subscription_and_local_dictation_ms() {
+    let now_ms = 1_776_513_600_000_i64; // 2026-04-18T12:00:00Z
+    let today = Local::now().date_naive();
+    let dir = TempDir::new().expect("tempdir");
+    let stored = serde_json::json!({
+        "day": today.num_days_from_ce(),
+        "today_ms": 185_000_u64,
+        "month": [today.year(), today.month()],
+        "month_ms": 600_000_u64,
+    });
+    std::fs::write(dir.path().join("voice-usage.json"), stored.to_string())
+        .expect("write voice-usage.json");
+    let (today_ms, month_ms) = load_dictated_voice_ms(dir.path());
+    assert_eq!(today_ms, 185_000);
+    assert_eq!(month_ms, 600_000);
+
+    let mut snap = snapshot_from_spend_at(&SpendReport::default(), now_ms);
+    snap.set_voice_balance(Some(VoiceReading::from_subscription_at(
+        Subscription {
+            tier: Some("payg".to_owned()),
+            character_count: 14_200,
+            character_limit: 100_000,
+            next_character_count_reset_unix: Some(now_ms / 1_000 + (9 * 24 + 1) * 3_600),
+        },
+        now_ms,
+    )));
+    snap.set_dictated_voice_ms(today_ms, month_ms);
+
+    let voice = snap.voice.as_ref().expect("voice card populated");
+    assert_eq!(voice.provider, "elevenlabs");
+    assert_eq!(voice.provider_label, "ElevenLabs");
+    assert_eq!(voice.tier_label.as_deref(), Some("Payg"));
+    assert_eq!(voice.as_of_label.as_deref(), Some("as of just now"));
+    assert_eq!(voice.characters_used, Some(14_200));
+    assert_eq!(voice.characters_limit, Some(100_000));
+    assert_eq!(voice.used_percent, Some(14));
+    assert_eq!(voice.reset_label.as_deref(), Some("resets in 9d 1h"));
+    assert_eq!(voice.dictated_today_ms, 185_000);
+    assert_eq!(voice.dictated_month_ms, 600_000);
+}
+
+#[test]
+fn period_detail_populates_cells_daily_models_and_subscription_estimates() {
+    use beep_proto::{HarnessBill, ModelSpend, SpendCell, UsageTableRow};
+
+    let period = SpendPeriod {
+        cost_usd: 24.68,
+        metered_tokens: 685_000,
+        subscription_tokens: 4_520_000,
+        harnesses: vec![
+            HarnessBill {
+                agent: "flsh".into(),
+                subscription: false,
+                cost_usd: Some(24.68),
+                tokens: 685_000,
+                models: vec![ModelSpend {
+                    model: "qwen-3-coder".into(),
+                    tokens: 685_000,
+                }],
+            },
+            HarnessBill {
+                agent: "claude".into(),
+                subscription: true,
+                cost_usd: Some(39.10),
+                tokens: 4_520_000,
+                models: vec![
+                    ModelSpend {
+                        model: "claude-opus-4-6".into(),
+                        tokens: 2_720_000,
+                    },
+                    ModelSpend {
+                        model: "claude-sonnet-4-6".into(),
+                        tokens: 1_800_000,
+                    },
+                ],
+            },
+        ],
+        daily: vec![UsageTableRow {
+            first: Some("2026-04-18".to_owned()),
+            last: Some("2026-04-18".to_owned()),
+            project: Some("acme/api".to_owned()),
+            agent: None,
+            cost_usd: 15.40,
+            tokens: 1_480_000,
+        }],
+        cells: vec![
+            SpendCell {
+                project: Some("acme/api".to_owned()),
+                agent: "flsh".into(),
+                model: "qwen-3-coder".into(),
+                subscription: false,
+                cost_usd: 24.68,
+                tokens: 685_000,
+            },
+            SpendCell {
+                project: Some("acme/api".to_owned()),
+                agent: "claude".into(),
+                model: "claude-opus-4-6".into(),
+                subscription: true,
+                cost_usd: 26.50,
+                tokens: 2_720_000,
+            },
+            SpendCell {
+                project: Some("acme/web".to_owned()),
+                agent: "claude".into(),
+                model: "claude-sonnet-4-6".into(),
+                subscription: true,
+                cost_usd: 12.60,
+                tokens: 1_800_000,
+            },
+        ],
+        ..SpendPeriod::default()
+    };
+
+    let report = SpendReport {
+        week: period,
+        ..SpendReport::default()
+    };
+    let snap = snapshot_from_spend(&report);
+    let week = &snap.week;
+
+    assert_eq!(week.cost_usd, 24.68);
+    assert_eq!(week.total_cost_usd(), 24.68);
+    assert_eq!(week.total_tokens(), 5_205_000);
+    assert_eq!(week.cells.len(), 3);
+    assert_eq!(week.daily.len(), 1);
+    assert_eq!(week.daily[0].date_label, "Apr 18");
+    assert_eq!(week.daily[0].project, "acme/api");
+
+    assert_eq!(week.harnesses.len(), 2);
+    assert!(!week.harnesses[0].subscription);
+    assert_eq!(week.harnesses[0].cost_usd, Some(24.68));
+    assert_eq!(week.harnesses[0].estimated_cost_usd, None);
+
+    assert!(week.harnesses[1].subscription);
+    assert_eq!(week.harnesses[1].agent_label, "Claude Code");
+    assert_eq!(week.harnesses[1].cost_usd, None);
+    assert_eq!(week.harnesses[1].estimated_cost_usd, Some(39.10));
+
+    assert_eq!(
+        week.models
+            .iter()
+            .map(|m| (m.name.as_str(), m.tokens))
+            .collect::<Vec<_>>(),
+        [
+            ("claude-opus-4-6", 2_720_000),
+            ("claude-sonnet-4-6", 1_800_000),
+            ("qwen-3-coder", 685_000),
+        ]
+    );
+}

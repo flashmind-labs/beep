@@ -136,6 +136,7 @@ fn handle_quick_bar_event(
                     agent: "claude".to_owned(),
                     model: None,
                     prompt,
+                    images: Vec::new(),
                 });
             }
         }

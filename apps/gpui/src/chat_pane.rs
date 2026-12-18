@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use beep_app::state::{TodoItem, TodoStatus, ToolStep};
 use beep_app::{ChatEntry, ChatEntryKind, RowStatus, SessionDetail, TranscriptLoad, UsageSnapshot};
@@ -18,7 +19,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, WindowControlArea, div, px, rgb,
+    Styled as _, Window, WindowControlArea, div, px,
 };
 
 use crate::approval_card::{ApprovalAnswerCallback, ApprovalCardData, render_approval_card};
@@ -29,7 +30,7 @@ use crate::markdown::{
     transcript_markdown,
 };
 use crate::openui_view::{OpenUiActionCallback, render_openui_doc};
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 use crate::top_bar_popovers::{TopBarCluster, render_top_bar_right_cluster};
 
 /// Fixed height of the Beep session header (`44px`).
@@ -44,11 +45,11 @@ pub const CHAT_COLUMN_MAX_WIDTH_PX: f32 = 900.0;
 /// Default tail window rendered for very large transcripts before expanding history.
 pub const MAX_INITIAL_VISIBLE_ENTRIES: usize = 36;
 
-/// Width of the subtle context meter bar in the session header (`46px`).
-const CONTEXT_METER_WIDTH_PX: f32 = 46.0;
+/// Width of the subtle context meter bar in the session header (`36px`, `.aguse .ctx`).
+const CONTEXT_METER_WIDTH_PX: f32 = 36.0;
 
-/// Height of the subtle context meter bar in the session header (`3px`).
-const CONTEXT_METER_HEIGHT_PX: f32 = 3.0;
+/// Height of the subtle context meter bar in the session header (`4px`, `.aguse .ctx`).
+const CONTEXT_METER_HEIGHT_PX: f32 = 4.0;
 
 /// Maximum cached sessions retained in the thread-local context meter MRU cache.
 const CONTEXT_METER_CACHE_CAPACITY: usize = 32;
@@ -271,14 +272,337 @@ pub fn infer_worktree_branch(cwd: Option<&Path>) -> Option<String> {
     None
 }
 
-/// Keep the running command on its own row, outside the count of finished calls.
+/// Semantic tool category used for quiet activity icons, verbs, and collapsed turn summaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolVerbKind {
+    Read,
+    Edited,
+    Wrote,
+    Searched,
+    Delegated,
+    Ran,
+}
+
+impl ToolVerbKind {
+    const fn glyph(self) -> icons::UiGlyph {
+        match self {
+            Self::Read => icons::UiGlyph::File,
+            Self::Edited | Self::Wrote => icons::UiGlyph::Changes,
+            Self::Searched => icons::UiGlyph::Search,
+            Self::Delegated => icons::UiGlyph::Subagents,
+            Self::Ran => icons::UiGlyph::Terminals,
+        }
+    }
+
+    const fn verb(self, running: bool, failed: bool) -> &'static str {
+        if failed {
+            return match self {
+                Self::Read => "Read failed",
+                Self::Edited => "Edit failed",
+                Self::Wrote => "Write failed",
+                Self::Searched => "Search failed",
+                Self::Delegated => "Subagent failed",
+                Self::Ran => "Failed",
+            };
+        }
+        if running {
+            match self {
+                Self::Read => "Reading",
+                Self::Edited => "Editing",
+                Self::Wrote => "Writing",
+                Self::Searched => "Searching",
+                Self::Delegated => "Delegating",
+                Self::Ran => "Running",
+            }
+        } else {
+            match self {
+                Self::Read => "Read",
+                Self::Edited => "Edited",
+                Self::Wrote => "Wrote",
+                Self::Searched => "Searched",
+                Self::Delegated => "Delegated",
+                Self::Ran => "Ran",
+            }
+        }
+    }
+
+    const fn is_file_operation(self) -> bool {
+        matches!(self, Self::Read | Self::Edited | Self::Wrote)
+    }
+}
+
+struct ClassifiedToolStep {
+    kind: ToolVerbKind,
+    target: String,
+    extra_detail: Option<String>,
+}
+
+fn classify_tool_kind_and_rest(clean_label: &str) -> (ToolVerbKind, &str) {
+    let trimmed = clean_label.trim();
+    let (first, rest) = match trimmed.split_once(char::is_whitespace) {
+        Some((w, r)) => (w, r.trim()),
+        None => (trimmed, ""),
+    };
+    let lower = first.to_ascii_lowercase();
+
+    match lower.as_str() {
+        "read" | "reading" | "read_file" | "view" | "view_file" | "open_file" => {
+            (ToolVerbKind::Read, rest)
+        }
+        "edit" | "edited" | "editing" | "edit_file" | "multi_edit" | "replace" | "apply_patch"
+        | "patch" => (ToolVerbKind::Edited, rest),
+        "write" | "wrote" | "writing" | "write_file" | "create_file" => (ToolVerbKind::Wrote, rest),
+        "search" | "searched" | "searching" | "grep" | "rg" | "glob" | "find" | "find_by_name"
+        | "grep_search" | "search_web" | "list_dir" | "ls" => (ToolVerbKind::Searched, rest),
+        "subagent" | "invoke_subagent" | "start_agent" | "task" | "delegate" | "delegated" => {
+            (ToolVerbKind::Delegated, rest)
+        }
+        "bash" | "shell" | "sh" | "zsh" | "run" | "ran" | "running" | "run_command"
+        | "exec_command" | "execute" | "terminal" => (ToolVerbKind::Ran, rest),
+        _ => (ToolVerbKind::Ran, trimmed),
+    }
+}
+
+fn classify_tool_step(clean_label: &str, clean_detail: Option<&str>) -> ClassifiedToolStep {
+    let (kind, rest) = classify_tool_kind_and_rest(clean_label);
+    let detail_trimmed = clean_detail.map(str::trim).filter(|s| !s.is_empty());
+
+    match detail_trimmed {
+        Some(det) if rest.is_empty() => {
+            if let Some((first_line, more)) = det.split_once('\n') {
+                let first_clean = first_line.trim();
+                let more_clean = more.trim();
+                ClassifiedToolStep {
+                    kind,
+                    target: if first_clean.is_empty() {
+                        clean_label.to_owned()
+                    } else {
+                        first_clean.to_owned()
+                    },
+                    extra_detail: (!more_clean.is_empty()).then(|| more_clean.to_owned()),
+                }
+            } else {
+                ClassifiedToolStep {
+                    kind,
+                    target: det.to_owned(),
+                    extra_detail: None,
+                }
+            }
+        }
+        Some(det) => ClassifiedToolStep {
+            kind,
+            target: rest.to_owned(),
+            extra_detail: Some(det.to_owned()),
+        },
+        None => ClassifiedToolStep {
+            kind,
+            target: if rest.is_empty() {
+                clean_label.to_owned()
+            } else {
+                rest.to_owned()
+            },
+            extra_detail: None,
+        },
+    }
+}
+
+/// Summarizes finished tool calls by kind (`Thought · Read 2 files, edited 1 file, ran 1 command`),
+/// keeping any actively running call outside the finished count.
 pub fn format_thought_tool_summary(steps: &[ToolStep]) -> String {
-    let count = steps.iter().filter(|step| !step.running).count();
-    if count == 0 {
+    let mut reads = 0usize;
+    let mut edits = 0usize;
+    let mut searches = 0usize;
+    let mut subagents = 0usize;
+    let mut commands = 0usize;
+
+    for step in steps.iter().filter(|step| !step.running) {
+        let cleaned = clean_tool_label(&step.label);
+        let (kind, _) = classify_tool_kind_and_rest(&cleaned);
+        match kind {
+            ToolVerbKind::Read => reads += 1,
+            ToolVerbKind::Edited | ToolVerbKind::Wrote => edits += 1,
+            ToolVerbKind::Searched => searches += 1,
+            ToolVerbKind::Delegated => subagents += 1,
+            ToolVerbKind::Ran => commands += 1,
+        }
+    }
+
+    let mut clauses: Vec<String> = Vec::new();
+    if edits > 0 {
+        let noun = if edits == 1 { "file" } else { "files" };
+        clauses.push(format!("edited {edits} {noun}"));
+    }
+    if reads > 0 {
+        let noun = if reads == 1 { "file" } else { "files" };
+        clauses.push(format!("read {reads} {noun}"));
+    }
+    if searches > 0 {
+        let noun = if searches == 1 { "search" } else { "searches" };
+        clauses.push(format!("ran {searches} {noun}"));
+    }
+    if subagents > 0 {
+        let noun = if subagents == 1 {
+            "subagent"
+        } else {
+            "subagents"
+        };
+        clauses.push(format!("started {subagents} {noun}"));
+    }
+    if commands > 0 {
+        let noun = if commands == 1 { "command" } else { "commands" };
+        clauses.push(format!("ran {commands} {noun}"));
+    }
+
+    if clauses.is_empty() {
         return "Thought".to_owned();
     }
-    let noun = if count == 1 { "command" } else { "commands" };
-    format!("Thought · Ran {count} {noun}")
+
+    if let Some(first) = clauses.first_mut()
+        && let Some(ch) = first.get_mut(0..1)
+    {
+        ch.make_ascii_uppercase();
+    }
+
+    format!("Thought · {}", clauses.join(", "))
+}
+
+/// Formats an elapsed turn duration in original Beep compact units (`18s`, `3m 54s`, `1h 04m`).
+pub fn format_working_elapsed(elapsed_secs: u64) -> Option<String> {
+    if elapsed_secs == 0 || elapsed_secs >= 86_400 {
+        return None;
+    }
+    if elapsed_secs < 60 {
+        Some(format!("{elapsed_secs}s"))
+    } else if elapsed_secs < 3_600 {
+        let mins = elapsed_secs / 60;
+        let secs = elapsed_secs % 60;
+        Some(format!("{mins}m {secs}s"))
+    } else {
+        let hours = elapsed_secs / 3_600;
+        let mins = (elapsed_secs % 3_600) / 60;
+        Some(format!("{hours}h {mins:02}m"))
+    }
+}
+
+struct WorkingSinceSlot {
+    session_id: String,
+    turn_anchor: String,
+    started_ms: i64,
+}
+
+thread_local! {
+    static WORKING_SINCE_TRACKER: RefCell<Vec<WorkingSinceSlot>> =
+        RefCell::new(Vec::with_capacity(16));
+}
+
+fn current_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn resolve_working_elapsed_label(open: &SessionDetail) -> Option<String> {
+    let now_ms = current_unix_ms();
+    if now_ms <= 0 {
+        return None;
+    }
+
+    let turn_anchor = open
+        .entries
+        .iter()
+        .rfind(|e| matches!(e.kind, ChatEntryKind::User))
+        .map(|e| e.id.as_str())
+        .unwrap_or("initial");
+
+    let started_ms = WORKING_SINCE_TRACKER.with(|tracker| {
+        let mut slots = tracker.borrow_mut();
+        if let Some(existing) = slots
+            .iter()
+            .find(|s| s.session_id == open.row.id && s.turn_anchor == turn_anchor)
+        {
+            return existing.started_ms;
+        }
+        slots.retain(|s| s.session_id != open.row.id);
+        let seed_ms = if open.row.updated_ms > 0
+            && open.row.updated_ms <= now_ms
+            && (now_ms - open.row.updated_ms) < 86_400_000
+        {
+            open.row.updated_ms
+        } else {
+            now_ms
+        };
+        if slots.len() >= 16 {
+            slots.remove(0);
+        }
+        slots.push(WorkingSinceSlot {
+            session_id: open.row.id.clone(),
+            turn_anchor: turn_anchor.to_owned(),
+            started_ms: seed_ms,
+        });
+        seed_ms
+    });
+
+    let elapsed_secs = ((now_ms - started_ms).max(0) / 1_000) as u64;
+    format_working_elapsed(elapsed_secs)
+}
+
+fn clear_working_tracker(session_id: &str) {
+    WORKING_SINCE_TRACKER.with(|tracker| {
+        tracker.borrow_mut().retain(|s| s.session_id != session_id);
+    });
+}
+
+const DOT_MATRIX_5X5_FRAMES: [[[f32; 5]; 5]; 4] = [
+    [
+        [0.14, 0.28, 0.72, 0.28, 0.14],
+        [0.28, 0.65, 1.00, 0.65, 0.28],
+        [0.72, 1.00, 0.45, 1.00, 0.72],
+        [0.28, 0.65, 1.00, 0.65, 0.28],
+        [0.14, 0.28, 0.72, 0.28, 0.14],
+    ],
+    [
+        [0.22, 0.55, 0.30, 0.55, 0.22],
+        [0.55, 0.30, 0.92, 0.30, 0.55],
+        [0.30, 0.92, 1.00, 0.92, 0.30],
+        [0.55, 0.30, 0.92, 0.30, 0.55],
+        [0.22, 0.55, 0.30, 0.55, 0.22],
+    ],
+    [
+        [0.42, 0.20, 0.85, 0.20, 0.42],
+        [0.20, 0.88, 0.48, 0.88, 0.20],
+        [0.85, 0.48, 0.24, 0.48, 0.85],
+        [0.20, 0.88, 0.48, 0.88, 0.20],
+        [0.42, 0.20, 0.85, 0.20, 0.42],
+    ],
+    [
+        [0.16, 0.42, 0.58, 0.42, 0.16],
+        [0.42, 0.95, 0.70, 0.95, 0.42],
+        [0.58, 0.70, 0.90, 0.70, 0.58],
+        [0.42, 0.95, 0.70, 0.95, 0.42],
+        [0.16, 0.42, 0.58, 0.42, 0.16],
+    ],
+];
+
+/// Renders Beep's crisp `5x5` pixel/dot Neural Spark matrix (`14x14px`: `2px` dots, `1px` gaps).
+pub(crate) fn render_dot_matrix_5x5(color: Hsla, phase: usize) -> AnyElement {
+    let pattern = &DOT_MATRIX_5X5_FRAMES[phase % DOT_MATRIX_5X5_FRAMES.len()];
+    div()
+        .w(px(14.0))
+        .h(px(14.0))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .justify_between()
+        .children(pattern.map(|row| {
+            div()
+                .w_full()
+                .h(px(2.0))
+                .flex()
+                .justify_between()
+                .children(row.map(|alpha| div().size(px(2.0)).bg(color.opacity(alpha))))
+        }))
+        .into_any_element()
 }
 
 /// Cleans a tool step label, collapsing multi-line whitespace, stripping raw JSON blobs,
@@ -721,29 +1045,69 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
         .flex()
         .flex_col();
 
-    if detail.is_some_and(|open| open.row.status == RowStatus::Working) {
-        let grid = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .children([[1.0, 0.6], [0.6, 1.0]].map(|row| {
-                div().flex().gap(px(2.0)).children(
-                    row.map(|opacity| div().size(px(4.0)).bg(palette.accent.opacity(opacity))),
-                )
-            }));
-        bottom_inner = bottom_inner.child(
-            div()
+    if let Some(open) = detail {
+        if open.row.status == RowStatus::Working || open.row.is_running {
+            let phase = open
+                .entries
+                .len()
+                .wrapping_add(open.entries.last().map_or(0, |e| e.markdown.len() / 24));
+            let elapsed = resolve_working_elapsed_label(open);
+            let doing_detail = open
+                .row
+                .doing
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case("working"))
+                .map(clean_tool_label);
+
+            let mut working_row = div()
+                .w_full()
+                .min_w_0()
+                .py(px(4.0))
+                .mb(px(4.0))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .mb(px(10.0))
+                .gap(px(7.0))
                 .font_family(sans_font())
-                .text_size(px(12.0))
+                .text_size(px(12.5))
                 .line_height(px(18.0))
-                .text_color(palette.muted)
-                .child(grid)
-                .child("Working"),
-        );
+                .child(render_dot_matrix_5x5(palette.accent, phase))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(palette.muted)
+                        .child("Working"),
+                );
+
+            if let Some(elapsed_str) = elapsed {
+                working_row = working_row.child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(mono_font())
+                        .text_size(px(11.5))
+                        .text_color(palette.dim)
+                        .child(SharedString::from(elapsed_str)),
+                );
+            }
+
+            if let Some(doing_str) = doing_detail {
+                working_row = working_row
+                    .child(div().flex_shrink_0().text_color(palette.dim).child("·"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono_font())
+                            .text_size(px(11.5))
+                            .text_color(palette.dim)
+                            .child(SharedString::from(doing_str)),
+                    );
+            }
+
+            bottom_inner = bottom_inner.child(working_row);
+        } else {
+            clear_working_tracker(&open.row.id);
+        }
     }
 
     if let Some(open) = detail
@@ -848,7 +1212,7 @@ fn session_identity(meta: &SessionHeaderMeta<'_>, palette: &BeepPalette) -> gpui
         .flex_auto()
         .flex_basis(px(168.0))
         .overflow_hidden()
-        .child(icons::render_harness_icon_sized(meta.agent, 16.0, palette))
+        .child(icons::render_harness_icon_sized(meta.agent, 18.0, palette))
         .child(
             div()
                 .flex()
@@ -860,25 +1224,31 @@ fn session_identity(meta: &SessionHeaderMeta<'_>, palette: &BeepPalette) -> gpui
                         .truncate()
                         .font_family(sans_font())
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(13.5))
+                        .text_size(px(13.0))
                         .line_height(px(16.0))
-                        .text_color(palette.primary_text())
+                        .text_color(palette.fg)
                         .child(meta.title_label.clone()),
                 )
                 .child(
                     div()
                         .truncate()
                         .font_family(mono_font())
-                        .text_size(px(11.5))
+                        .text_size(px(11.0))
                         .line_height(px(14.0))
-                        .text_color(if palette.dark {
-                            rgb(0x727782).into()
-                        } else {
-                            palette.muted
-                        })
+                        .text_color(palette.muted)
                         .child(meta.location_label.clone()),
                 ),
         )
+}
+
+fn context_meter_fill_color(ratio: f32, palette: &BeepPalette) -> Hsla {
+    if ratio >= 0.90 {
+        palette.err
+    } else if ratio >= 0.75 {
+        palette.warn
+    } else {
+        palette.accent
+    }
 }
 
 fn session_stats(
@@ -889,51 +1259,68 @@ fn session_stats(
 ) -> gpui_kit::Div {
     let (label, color) = match meta.status {
         RowStatus::Working => ("WORKING", palette.accent),
-        RowStatus::NeedsYou => ("NEEDS YOU", palette.hot),
+        RowStatus::NeedsYou => ("WAITING FOR YOU", palette.hot),
         RowStatus::Failed => ("FAILED", palette.err),
-        RowStatus::Unread | RowStatus::Idle => ("READY", palette.ok),
+        RowStatus::Unread => ("UNREAD", palette.accent),
+        RowStatus::Idle => ("IDLE", palette.muted),
     };
-    let meter = div()
-        .w(px(CONTEXT_METER_WIDTH_PX))
-        .h(px(CONTEXT_METER_HEIGHT_PX))
-        .flex_shrink_0()
-        .rounded_full()
-        .bg(palette.dark_tint(0.10, palette.border_strong))
-        .overflow_hidden()
-        .child(
-            div()
-                .w(px(if meta.meter_ratio > 0.0 {
-                    (meta.meter_ratio * CONTEXT_METER_WIDTH_PX).max(1.0)
-                } else {
-                    0.0
-                }))
-                .h_full()
-                .rounded_full()
-                .bg(palette.accent),
-        );
+
     let mut stats = div()
         .flex()
         .min_w_0()
         .flex_shrink_0()
-        .max_w(gpui_kit::relative(0.39))
+        .max_w(gpui_kit::relative(0.42))
         .items_center()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .font_family(mono_font())
         .text_size(px(11.0))
-        .text_color(palette.muted)
-        .child(meter);
+        .text_color(palette.muted);
 
     if let Some(tokens) = &meta.token_label {
-        stats = stats.child(div().min_w_0().truncate().child(tokens.clone()));
+        let bar_fill = context_meter_fill_color(meta.meter_ratio, &palette);
+        let meter = div()
+            .w(px(CONTEXT_METER_WIDTH_PX))
+            .h(px(CONTEXT_METER_HEIGHT_PX))
+            .flex_shrink_0()
+            .rounded(px(2.0))
+            .bg(palette.dark_tint(0.12, palette.border_strong))
+            .overflow_hidden()
+            .child(
+                div()
+                    .w(px(if meta.meter_ratio > 0.0 {
+                        (meta.meter_ratio.clamp(0.0, 1.0) * CONTEXT_METER_WIDTH_PX).max(1.5)
+                    } else {
+                        0.0
+                    }))
+                    .h_full()
+                    .rounded(px(2.0))
+                    .bg(bar_fill),
+            );
+
+        let context_pill = div()
+            .min_w_0()
+            .h(px(22.0))
+            .px(px(7.0))
+            .rounded(px(RADIUS_XS))
+            .bg(palette.dark_tint(0.04, palette.bg_elevated))
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .child(meter)
+            .child(div().min_w_0().truncate().child(tokens.clone()));
+
+        stats = stats.child(context_pill);
     }
+
     if meta.changed_files > 0 {
         stats = stats.child(
             div()
                 .id(files_id)
-                .px(px(4.0))
-                .py(px(1.0))
+                .h(px(22.0))
+                .px(px(6.0))
                 .whitespace_nowrap()
                 .rounded(px(RADIUS_XS))
+                .bg(palette.dark_tint(0.04, palette.bg_elevated))
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
                 .on_click(move |_, window, cx| {
@@ -948,29 +1335,18 @@ fn session_stats(
         );
     }
 
-    stats
-        .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .whitespace_nowrap()
-                .gap(px(5.0))
-                .text_color(color)
-                .child(div().size(px(5.0)).rounded_full().bg(color))
-                .child(label),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(1.5))
-                .mx(px(8.0))
-                .children(
-                    [4.0, 8.0, 12.0, 7.0, 4.0]
-                        .map(|h| div().w(px(1.5)).h(px(h)).rounded_full().bg(palette.muted)),
-                ),
-        )
+    stats.child(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .whitespace_nowrap()
+            .gap(px(5.5))
+            .text_size(px(10.5))
+            .text_color(color)
+            .child(div().size(px(5.5)).rounded_full().bg(color))
+            .child(label),
+    )
 }
 
 /// Renders the unified full-width `42px` Beep Session Top Bar (`#0f1011`, `1px` bottom border,
@@ -1322,17 +1698,36 @@ fn render_transcript_area(
     };
 
     if open.entries.is_empty() && open.pending_question.is_none() {
+        let is_loading = matches!(open.load, TranscriptLoad::Loading);
         let (title, tone) = match &open.load {
             TranscriptLoad::Loading => (SharedString::from("Loading transcript..."), palette.muted),
             TranscriptLoad::Failed(err) => (
                 SharedString::from(format!("Failed to load transcript: {err}")),
                 palette.err,
             ),
-            TranscriptLoad::Idle | TranscriptLoad::Loaded => (
-                SharedString::from("No messages yet. Send a prompt below."),
-                palette.muted,
-            ),
+            TranscriptLoad::Idle | TranscriptLoad::Loaded => {
+                if open.row.status == RowStatus::Working || open.row.is_running {
+                    (SharedString::from("Starting the agent..."), palette.muted)
+                } else {
+                    (
+                        SharedString::from("No messages yet. Send a prompt below."),
+                        palette.muted,
+                    )
+                }
+            }
         };
+
+        let mut row = div().flex().items_center().gap(px(8.0));
+        if is_loading || open.row.status == RowStatus::Working || open.row.is_running {
+            row = row.child(render_dot_matrix_5x5(palette.accent, 0));
+        }
+        row = row.child(
+            div()
+                .font_family(sans_font())
+                .text_size(px(13.0))
+                .text_color(tone)
+                .child(title),
+        );
 
         return div()
             .flex_1()
@@ -1342,13 +1737,7 @@ fn render_transcript_area(
             .items_center()
             .justify_center()
             .p(px(24.0))
-            .child(
-                div()
-                    .font_family(sans_font())
-                    .text_size(px(13.5))
-                    .text_color(tone)
-                    .child(title),
-            )
+            .child(row)
             .into_any_element();
     }
 
@@ -1359,7 +1748,8 @@ fn render_transcript_area(
         .w_full()
         .max_w(px(CHAT_COLUMN_MAX_WIDTH_PX))
         .px(px(20.0))
-        .py(px(14.0))
+        .pt(px(14.0))
+        .pb(px(18.0))
         .flex()
         .flex_col()
         .gap(px(14.0));
@@ -1369,16 +1759,19 @@ fn render_transcript_area(
             div().w_full().flex().justify_start().child(
                 div()
                     .id("chat-show-earlier-entries")
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .rounded(px(RADIUS_SM))
-                    .bg(palette.elevated)
-                    .border_1()
-                    .border_color(palette.border)
+                    .h(px(24.0))
+                    .px(px(9.0))
+                    .rounded(px(RADIUS_XS))
+                    .bg(palette.dark_tint(0.06, palette.bg_elevated))
                     .cursor_pointer()
-                    .hover(move |s| s.bg(palette.active_pill))
-                    .font_family(sans_font())
-                    .text_size(px(12.0))
+                    .hover(move |s| {
+                        s.bg(palette.dark_tint(0.11, palette.bg_hover))
+                            .text_color(palette.fg)
+                    })
+                    .flex()
+                    .items_center()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
                     .text_color(palette.muted)
                     .on_click(move |_, window, cx| on_show_all_entries(window, cx))
                     .child(SharedString::from(format!(
@@ -1409,19 +1802,49 @@ fn render_transcript_area(
             &on_openui_action,
             &on_link_click,
         );
-        let matches_find = find_needle_lower
+        let match_hits = find_needle_lower
             .as_deref()
-            .is_some_and(|needle| entry_matches_lower_query(entry, needle));
-        if matches_find {
+            .map_or(0, |needle| count_entry_query_occurrences(entry, needle));
+        if match_hits > 0 {
+            let badge_label = if match_hits == 1 {
+                SharedString::from("1 match")
+            } else {
+                SharedString::from(format!("{match_hits} matches"))
+            };
+            let match_wash = if palette.dark {
+                palette.warn.opacity(0.07)
+            } else {
+                palette.warn.opacity(0.11)
+            };
             column = column.child(
                 div()
                     .w_full()
                     .min_w_0()
+                    .rounded(px(RADIUS_XS))
                     .pl(px(10.0))
-                    .py(px(2.0))
+                    .pr(px(8.0))
+                    .py(px(4.0))
                     .border_l_2()
-                    .border_color(palette.accent)
-                    .bg(palette.accent.opacity(0.05))
+                    .border_color(palette.warn)
+                    .bg(match_wash)
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div().w_full().flex().justify_end().child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(3.0))
+                                .bg(palette.warn.opacity(0.16))
+                                .font_family(mono_font())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(10.0))
+                                .line_height(px(14.0))
+                                .text_color(palette.warn)
+                                .child(badge_label),
+                        ),
+                    )
                     .child(rendered),
             );
         } else {
@@ -1439,9 +1862,14 @@ fn render_transcript_area(
     if matches!(open.load, TranscriptLoad::Loading) {
         column = column.child(
             div()
-                .font_family(mono_font())
-                .text_size(px(11.0))
-                .text_color(palette.dim)
+                .py(px(2.0))
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .font_family(sans_font())
+                .text_size(px(12.0))
+                .text_color(palette.muted)
+                .child(render_dot_matrix_5x5(palette.accent, visible_entries.len()))
                 .child("Syncing latest updates..."),
         );
     }
@@ -1461,6 +1889,22 @@ fn render_transcript_area(
         .child(scroll_inner)
         .vertical_scrollbar(scroll_handle)
         .into_any_element()
+}
+
+fn count_entry_query_occurrences(entry: &ChatEntry, needle_lower: &str) -> usize {
+    if needle_lower.is_empty() {
+        return 0;
+    }
+    let mut hits = entry.markdown.to_lowercase().matches(needle_lower).count();
+    if let ChatEntryKind::Assistant { tools, .. } = &entry.kind {
+        for step in tools {
+            hits += step.label.to_lowercase().matches(needle_lower).count();
+            if let Some(detail) = &step.detail {
+                hits += detail.to_lowercase().matches(needle_lower).count();
+            }
+        }
+    }
+    hits
 }
 
 const fn hidden_transcript_entry_count(total: usize, show_all_entries: bool) -> usize {
@@ -1546,34 +1990,41 @@ where
 
 #[derive(Clone, Copy)]
 enum PromptBadgeTone {
-    Warn,
+    Hot,
+    Accent,
     Err,
-    Ok,
     Muted,
 }
 
 impl PromptBadgeTone {
-    fn from_state(state_trimmed: &str) -> Self {
+    fn from_state(state_trimmed: &str) -> (&'static str, Self) {
         if state_trimmed.eq_ignore_ascii_case("asking") {
-            Self::Warn
+            ("Waiting on you", Self::Hot)
         } else if state_trimmed.eq_ignore_ascii_case("failed")
             || state_trimmed.eq_ignore_ascii_case("error")
         {
-            Self::Err
+            ("Failed", Self::Err)
         } else if state_trimmed.eq_ignore_ascii_case("running")
             || state_trimmed.eq_ignore_ascii_case("working")
         {
-            Self::Ok
+            ("Working", Self::Accent)
+        } else if state_trimmed.eq_ignore_ascii_case("stopped") {
+            ("Stopped", Self::Muted)
+        } else if state_trimmed.eq_ignore_ascii_case("finished")
+            || state_trimmed.eq_ignore_ascii_case("done")
+            || state_trimmed.eq_ignore_ascii_case("completed")
+        {
+            ("Done", Self::Muted)
         } else {
-            Self::Muted
+            ("", Self::Muted)
         }
     }
 
     const fn resolve(self, palette: &BeepPalette) -> Hsla {
         match self {
-            Self::Warn => palette.warn,
+            Self::Hot => palette.hot,
+            Self::Accent => palette.accent,
             Self::Err => palette.err,
-            Self::Ok => palette.ok,
             Self::Muted => palette.muted,
         }
     }
@@ -1582,6 +2033,8 @@ impl PromptBadgeTone {
 struct PreparedChildPrompt {
     id: ElementId,
     toggle_id: ElementId,
+    open_link_id: ElementId,
+    session_href: Option<SharedString>,
     md_cache_id: SharedString,
     md_id: ElementId,
     default_open: bool,
@@ -1593,6 +2046,8 @@ struct PreparedChildPrompt {
 struct PreparedSessionPrompt {
     id: ElementId,
     toggle_id: ElementId,
+    open_link_id: ElementId,
+    session_href: Option<SharedString>,
     md_cache_id: SharedString,
     md_id: ElementId,
     label: SharedString,
@@ -1633,8 +2088,14 @@ struct PreparedAssistantSlot {
 }
 
 struct PreparedToolLine {
+    kind: ToolVerbKind,
+    #[cfg(test)]
     label: SharedString,
+    target: SharedString,
+    #[cfg(test)]
     detail: Option<SharedString>,
+    extra_detail: Option<SharedString>,
+    clickable_path: Option<SharedString>,
     running: bool,
     failed: bool,
 }
@@ -1719,6 +2180,7 @@ fn prepared_prompt_items(
             } => {
                 let base = format!("prompt-child-{entry_id}-{idx}");
                 let toggle = SharedString::from(format!("{base}-toggle"));
+                let open_link = SharedString::from(format!("{base}-open-link"));
                 let md_cache_id = SharedString::from(format!("{base}-md"));
                 let state_trimmed = state.trim();
                 let default_open = state_trimmed.eq_ignore_ascii_case("asking");
@@ -1730,14 +2192,22 @@ fn prepared_prompt_items(
                     SharedString::from("Subagent")
                 };
                 let state_badge = (!state_trimmed.is_empty()).then(|| {
-                    (
-                        SharedString::from(state_trimmed.to_owned()),
-                        PromptBadgeTone::from_state(state_trimmed),
-                    )
+                    let (pretty, tone) = PromptBadgeTone::from_state(state_trimmed);
+                    let badge = if pretty.is_empty() {
+                        SharedString::from(state_trimmed.to_owned())
+                    } else {
+                        SharedString::from(pretty)
+                    };
+                    (badge, tone)
                 });
+                let id_trimmed = id.trim();
+                let session_href = (!id_trimmed.is_empty() && !id_trimmed.starts_with("uds:"))
+                    .then(|| SharedString::from(format!("beep://session/{id_trimmed}")));
                 PreparedPromptItem::Child(Arc::new(PreparedChildPrompt {
                     id: ElementId::Name(SharedString::from(base)),
                     toggle_id: ElementId::Name(toggle),
+                    open_link_id: ElementId::Name(open_link),
+                    session_href,
                     md_id: ElementId::Name(md_cache_id.clone()),
                     md_cache_id,
                     default_open,
@@ -1749,6 +2219,7 @@ fn prepared_prompt_items(
             PromptPart::Session { id, name, text } => {
                 let base = format!("prompt-session-{entry_id}-{idx}");
                 let toggle = SharedString::from(format!("{base}-toggle"));
+                let open_link = SharedString::from(format!("{base}-open-link"));
                 let md_cache_id = SharedString::from(format!("{base}-md"));
                 let source_name = if !name.trim().is_empty() {
                     name.trim()
@@ -1757,9 +2228,14 @@ fn prepared_prompt_items(
                 } else {
                     "another session"
                 };
+                let id_trimmed = id.trim();
+                let session_href = (!id_trimmed.is_empty() && !id_trimmed.starts_with("uds:"))
+                    .then(|| SharedString::from(format!("beep://session/{id_trimmed}")));
                 PreparedPromptItem::Session(Arc::new(PreparedSessionPrompt {
                     id: ElementId::Name(SharedString::from(base)),
                     toggle_id: ElementId::Name(toggle),
+                    open_link_id: ElementId::Name(open_link),
+                    session_href,
                     md_id: ElementId::Name(md_cache_id.clone()),
                     md_cache_id,
                     label: SharedString::from(format!("From {source_name}")),
@@ -1868,9 +2344,20 @@ fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSt
                 ),
                 detail => format_clean_tool_detail(&step.label, detail),
             };
+            let classified = classify_tool_step(&clean_label, clean_detail.as_deref());
+            let clickable_path = (classified.kind.is_file_operation()
+                && looks_like_openable_file_target(&classified.target))
+            .then(|| SharedString::from(classified.target.clone()));
+
             PreparedToolLine {
+                kind: classified.kind,
+                #[cfg(test)]
                 label: SharedString::from(clean_label),
+                target: SharedString::from(classified.target),
+                #[cfg(test)]
                 detail: clean_detail.map(SharedString::from),
+                extra_detail: classified.extra_detail.map(SharedString::from),
+                clickable_path,
                 running: step.running,
                 failed: step.failed,
             }
@@ -1955,6 +2442,23 @@ fn visible_prompt_parts(parts: Vec<PromptPart>) -> Vec<PromptPart> {
         .collect()
 }
 
+fn looks_like_openable_file_target(target: &str) -> bool {
+    let trimmed = target.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(char::is_whitespace)
+        || trimmed.contains("://")
+        || trimmed.starts_with('{')
+    {
+        return false;
+    }
+    let path_only = trimmed
+        .split_once('#')
+        .map_or(trimmed, |(p, _)| p)
+        .split_once(':')
+        .map_or(trimmed, |(p, _)| p);
+    path_only.contains('.') || path_only.contains('/')
+}
+
 fn render_beep_user_card(
     entry: &ChatEntry,
     palette: &BeepPalette,
@@ -1963,18 +2467,35 @@ fn render_beep_user_card(
 ) -> AnyElement {
     let cached_parts = cached_prompt_parts(&entry.id, &entry.markdown);
     let parts = prepared_prompt_items(&entry.id, &cached_parts);
+    let ts = entry
+        .timestamp_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     if parts.is_empty() {
         let fallback = entry.markdown.trim();
         if fallback.is_empty() {
             return div().into_any_element();
         }
-        return render_user_prompt_bubble(cached_entry_shared_text(&entry.id, fallback), palette);
+        return render_user_prompt_bubble(
+            cached_entry_shared_text(&entry.id, fallback),
+            ts,
+            palette,
+        );
     }
 
+    let last_user_idx = parts
+        .iter()
+        .rposition(|p| matches!(p, PreparedPromptItem::User(_)));
     let mut elements = Vec::with_capacity(parts.len());
-    for part in parts.iter() {
+    for (idx, part) in parts.iter().enumerate() {
         let el = match part {
-            PreparedPromptItem::User(text) => render_user_prompt_bubble(text.clone(), palette),
+            PreparedPromptItem::User(text) => render_user_prompt_bubble(
+                text.clone(),
+                if last_user_idx == Some(idx) { ts } else { None },
+                palette,
+            ),
             PreparedPromptItem::Child(prepared) => PromptChildRow {
                 prepared: Arc::clone(prepared),
                 palette: *palette,
@@ -2011,15 +2532,42 @@ fn render_beep_user_card(
     }
 }
 
-fn render_user_prompt_bubble(text: SharedString, palette: &BeepPalette) -> AnyElement {
+fn render_user_prompt_bubble(
+    text: SharedString,
+    timestamp: Option<&str>,
+    palette: &BeepPalette,
+) -> AnyElement {
     if is_conversation_compacted_text(text.as_ref()) {
         return render_compacted_divider(palette);
     }
 
-    crate::markdown::prompt_card(text, palette)
+    let card = crate::markdown::prompt_card(text, palette);
+    let Some(ts) = timestamp else {
+        return card;
+    };
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .child(card)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .pr(px(2.0))
+                .font_family(mono_font())
+                .text_size(px(10.0))
+                .line_height(px(13.0))
+                .text_color(palette.dim)
+                .child(SharedString::from(ts.to_owned())),
+        )
+        .into_any_element()
 }
 
-/// Compact collapsible hairline row (`<name> · <state>`) for `<beep-child>` replies.
+/// Compact collapsible subagent card (`<name> · <state>`) for `<beep-child>` replies.
 #[derive(IntoElement)]
 struct PromptChildRow {
     prepared: Arc<PreparedChildPrompt>,
@@ -2038,60 +2586,99 @@ impl RenderOnce for PromptChildRow {
 
         let toggle_state = open_state.clone();
 
+        let mut left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(icons::chevron(is_open, palette.dim))
+            .child(icons::render_glyph(
+                icons::UiGlyph::Subagents,
+                12.5,
+                palette.muted,
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(12.5))
+                    .text_color(palette.fg)
+                    .child(prepared.display_name.clone()),
+            );
+
+        if let Some((badge_text, tone)) = &prepared.state_badge {
+            let badge_color = tone.resolve(&palette);
+            left = left.child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .rounded(px(3.0))
+                    .bg(badge_color.opacity(0.12))
+                    .font_family(mono_font())
+                    .text_size(px(10.5))
+                    .line_height(px(14.0))
+                    .text_color(badge_color)
+                    .child(badge_text.clone()),
+            );
+        }
+
         let mut header = div()
             .id(prepared.toggle_id.clone())
             .w_full()
-            .h(px(26.0))
+            .h(px(28.0))
             .px(px(10.0))
             .cursor_pointer()
             .hover(move |s| s.bg(palette.hover))
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .justify_between()
+            .gap(px(8.0))
             .on_click(move |_, _, cx| {
                 toggle_state.update(cx, |open, cx| {
                     *open = !*open;
                     cx.notify();
                 });
             })
-            .child(icons::chevron(is_open, palette.dim))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.5))
-                    .text_color(palette.muted)
-                    .child(prepared.display_name.clone()),
-            );
+            .child(left);
 
-        if let Some((badge_text, tone)) = &prepared.state_badge {
-            header = header
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(sans_font())
-                        .text_size(px(12.5))
-                        .text_color(palette.dim)
-                        .child("·"),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(5.0))
-                        .py(px(1.0))
-                        .rounded(px(3.0))
-                        .bg(palette.bg_elevated)
-                        .font_family(mono_font())
-                        .text_size(px(11.0))
-                        .text_color(tone.resolve(&palette))
-                        .child(badge_text.clone()),
-                );
+        if let (Some(href), Some(link_cb)) =
+            (prepared.session_href.clone(), self.on_link_click.clone())
+        {
+            let link_hover = palette.dark_tint(0.08, palette.bg_hover);
+            header = header.child(
+                div()
+                    .id(prepared.open_link_id.clone())
+                    .flex_shrink_0()
+                    .h(px(20.0))
+                    .px(px(6.0))
+                    .rounded(px(3.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(link_hover).text_color(palette.fg))
+                    .flex()
+                    .items_center()
+                    .gap(px(3.5))
+                    .font_family(mono_font())
+                    .text_size(px(10.5))
+                    .text_color(palette.muted)
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        link_cb(href.as_ref(), window, cx);
+                    })
+                    .child("Open")
+                    .child(icons::render_glyph(
+                        icons::UiGlyph::ExternalLink,
+                        10.5,
+                        palette.dim,
+                    )),
+            );
         }
 
         let surface_bg = if palette.dark {
-            palette.bg_surface
+            palette.dark_tint(0.03, palette.bg_surface)
         } else {
             palette.bg_sidebar
         };
@@ -2101,7 +2688,7 @@ impl RenderOnce for PromptChildRow {
             .rounded(px(RADIUS_SM))
             .bg(surface_bg)
             .border_1()
-            .border_color(palette.border)
+            .border_color(palette.card_border())
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -2125,7 +2712,7 @@ impl RenderOnce for PromptChildRow {
                     .border_t_1()
                     .border_color(palette.border)
                     .px(px(12.0))
-                    .py(px(8.0))
+                    .py(px(9.0))
                     .child(body_view),
             );
         }
@@ -2134,7 +2721,7 @@ impl RenderOnce for PromptChildRow {
     }
 }
 
-/// Compact collapsible hairline row (`From <name>`) for `<from-session>` messages.
+/// Compact collapsible cross-session row (`From <name>`) for `<from-session>` messages.
 #[derive(IntoElement)]
 struct PromptSessionRow {
     prepared: Arc<PreparedSessionPrompt>,
@@ -2152,36 +2739,82 @@ impl RenderOnce for PromptSessionRow {
 
         let toggle_state = open_state.clone();
 
-        let header = div()
+        let left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(icons::chevron(is_open, palette.dim))
+            .child(icons::render_glyph(
+                icons::UiGlyph::Subagents,
+                12.5,
+                palette.muted,
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(12.5))
+                    .text_color(palette.fg)
+                    .child(prepared.label.clone()),
+            );
+
+        let mut header = div()
             .id(prepared.toggle_id.clone())
             .w_full()
-            .h(px(26.0))
+            .h(px(28.0))
             .px(px(10.0))
             .cursor_pointer()
             .hover(move |s| s.bg(palette.hover))
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .justify_between()
+            .gap(px(8.0))
             .on_click(move |_, _, cx| {
                 toggle_state.update(cx, |open, cx| {
                     *open = !*open;
                     cx.notify();
                 });
             })
-            .child(icons::chevron(is_open, palette.dim))
-            .child(
+            .child(left);
+
+        if let (Some(href), Some(link_cb)) =
+            (prepared.session_href.clone(), self.on_link_click.clone())
+        {
+            let link_hover = palette.dark_tint(0.08, palette.bg_hover);
+            header = header.child(
                 div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.5))
+                    .id(prepared.open_link_id.clone())
+                    .flex_shrink_0()
+                    .h(px(20.0))
+                    .px(px(6.0))
+                    .rounded(px(3.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(link_hover).text_color(palette.fg))
+                    .flex()
+                    .items_center()
+                    .gap(px(3.5))
+                    .font_family(mono_font())
+                    .text_size(px(10.5))
                     .text_color(palette.muted)
-                    .child(prepared.label.clone()),
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        link_cb(href.as_ref(), window, cx);
+                    })
+                    .child("Open")
+                    .child(icons::render_glyph(
+                        icons::UiGlyph::ExternalLink,
+                        10.5,
+                        palette.dim,
+                    )),
             );
+        }
 
         let surface_bg = if palette.dark {
-            palette.bg_surface
+            palette.dark_tint(0.03, palette.bg_surface)
         } else {
             palette.bg_sidebar
         };
@@ -2191,7 +2824,7 @@ impl RenderOnce for PromptSessionRow {
             .rounded(px(RADIUS_SM))
             .bg(surface_bg)
             .border_1()
-            .border_color(palette.border)
+            .border_color(palette.card_border())
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -2215,7 +2848,7 @@ impl RenderOnce for PromptSessionRow {
                     .border_t_1()
                     .border_color(palette.border)
                     .px(px(12.0))
-                    .py(px(8.0))
+                    .py(px(9.0))
                     .child(body_view),
             );
         }
@@ -2298,7 +2931,7 @@ fn render_beep_assistant_turn(
     on_openui_action: &Option<OpenUiActionCallback>,
     on_link_click: &Option<MarkdownLinkCallback>,
 ) -> AnyElement {
-    let mut root = div().w_full().min_w_0().flex().flex_col().gap(px(6.0));
+    let mut root = div().w_full().min_w_0().flex().flex_col().gap(px(8.0));
 
     if !tools.is_empty() {
         root = root.child(SessionToolStepsBlock {
@@ -2306,6 +2939,7 @@ fn render_beep_assistant_turn(
             timestamp: entry.timestamp_label.clone().map(SharedString::from),
             fold_override: tool_fold_override,
             is_last_tool_block,
+            on_link_click: on_link_click.clone(),
             palette: *palette,
         });
     }
@@ -2359,13 +2993,14 @@ fn render_beep_assistant_turn(
     root.into_any_element()
 }
 
-/// Show only the current or most recent command until the user expands the group.
+/// Quiet collapsible thought and tool-call group matching original Beep `.dthink` / `.dcoderen.tool.row`.
 #[derive(IntoElement)]
 struct SessionToolStepsBlock {
     prepared: Arc<PreparedToolSteps>,
     timestamp: Option<SharedString>,
     fold_override: Option<(u64, ToolFoldOverride)>,
     is_last_tool_block: bool,
+    on_link_click: Option<MarkdownLinkCallback>,
     palette: BeepPalette,
 }
 
@@ -2408,32 +3043,35 @@ impl RenderOnce for SessionToolStepsBlock {
             .w_full()
             .min_w_0()
             .overflow_hidden()
-            .px(px(6.0))
-            .py(px(3.0))
-            .rounded(px(5.0))
+            .px(px(4.0))
+            .py(px(2.0))
+            .rounded(px(3.5))
             .cursor_pointer()
             .flex()
             .items_center()
             .gap(px(6.0))
             .text_color(palette.muted)
-            .hover(move |s| s.bg(palette.dark_tint(0.04, palette.hover)))
+            .hover(move |s| {
+                s.bg(palette.dark_tint(0.04, palette.hover))
+                    .text_color(palette.fg)
+            })
             .on_click(move |_, _, cx| {
                 toggle_state.update(cx, |open, cx| {
                     *open = !*open;
                     cx.notify();
                 });
             })
+            .child(icons::render_glyph(chevron, 11.0, palette.dim))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(12.5))
                     .line_height(px(18.0))
                     .child(prepared.summary.clone()),
-            )
-            .child(icons::render_glyph(chevron, 11.0, palette.muted));
+            );
 
         let mut container = div()
             .w_full()
@@ -2441,50 +3079,65 @@ impl RenderOnce for SessionToolStepsBlock {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .gap(px(3.0))
+            .gap(px(2.0))
             .child(header);
 
         if is_open {
             let mut list = div()
                 .min_w_0()
-                .ml(px(6.0))
-                .pl(px(11.0))
+                .ml(px(9.0))
+                .pl(px(10.0))
                 .border_l_1()
-                .border_color(palette.dark_tint(0.08, palette.border))
+                .border_color(palette.border)
                 .flex()
                 .flex_col()
-                .gap(px(4.0));
+                .gap(px(2.0));
 
             for (index, step) in prepared.steps.iter().enumerate() {
                 let timestamp = self.timestamp.as_ref().filter(|_| latest == Some(index));
+                let row_id = ElementId::Name(SharedString::from(format!(
+                    "tool-step-row-{}-{index}",
+                    prepared.entry_id
+                )));
                 list = list.child(render_beep_tool_command_line(
-                    step, &palette, timestamp, true,
+                    row_id,
+                    step,
+                    &palette,
+                    timestamp,
+                    &self.on_link_click,
                 ));
-                if let Some(detail) = &step.detail {
+                if let Some(extra) = &step.extra_detail {
                     list = list.child(
                         div()
-                            .rounded(px(RADIUS_SM))
-                            .bg(palette.code_background())
-                            .px(px(12.0))
-                            .py(px(8.0))
+                            .ml(px(18.0))
+                            .mb(px(2.0))
+                            .rounded(px(RADIUS_XS))
+                            .bg(palette.bg_surface)
+                            .border_1()
+                            .border_color(palette.border)
+                            .px(px(9.0))
+                            .py(px(6.0))
                             .font_family(mono_font())
-                            .text_size(px(12.0))
-                            .line_height(px(19.0))
+                            .text_size(px(11.5))
+                            .line_height(px(17.0))
                             .text_color(palette.muted)
-                            .child(detail.clone()),
+                            .child(extra.clone()),
                     );
                 }
             }
             container = container.child(list);
-        } else if (self.is_last_tool_block || prepared.active.is_some())
-            && let Some(index) = latest
-        {
-            container = container.child(render_beep_tool_command_line(
-                &prepared.steps[index],
+        } else if let Some(active_idx) = prepared.active {
+            let row_id = ElementId::Name(SharedString::from(format!(
+                "tool-step-live-{}-{active_idx}",
+                prepared.entry_id
+            )));
+            container = container.child(div().pl(px(4.0)).child(render_beep_tool_command_line(
+                row_id,
+                &prepared.steps[active_idx],
                 &palette,
                 self.timestamp.as_ref(),
-                false,
-            ));
+                &self.on_link_click,
+            )));
         }
 
         container.into_any_element()
@@ -2492,75 +3145,85 @@ impl RenderOnce for SessionToolStepsBlock {
 }
 
 fn render_beep_tool_command_line(
+    row_id: ElementId,
     step: &PreparedToolLine,
     palette: &BeepPalette,
     timestamp: Option<&SharedString>,
-    expanded: bool,
+    on_link_click: &Option<MarkdownLinkCallback>,
 ) -> AnyElement {
-    let (verb, mark) = if step.failed {
-        (
-            "Failed",
-            icons::render_glyph(icons::UiGlyph::Alert, 12.0, palette.err),
-        )
+    let verb = step.kind.verb(step.running, step.failed);
+    let verb_color = if step.failed {
+        palette.err
     } else if step.running {
-        (
-            "Running",
-            div()
-                .size(px(5.0))
-                .rounded_full()
-                .bg(palette.accent)
-                .into_any_element(),
-        )
+        palette.fg
     } else {
-        (
-            "Ran",
-            icons::render_glyph(icons::UiGlyph::Check, 12.0, palette.ok),
-        )
+        palette.muted
     };
-    let command = match step.label.as_ref() {
-        "Bash" | "Shell" | "run_command" | "exec_command" if !expanded => step
-            .detail
-            .as_ref()
-            .filter(|detail| !detail.contains('\n'))
-            .unwrap_or(&step.label),
-        _ => &step.label,
+    let target_color = if step.failed {
+        palette.err.opacity(0.85)
+    } else if step.running {
+        palette.muted
+    } else {
+        palette.dim
     };
+    let mark = if step.failed {
+        icons::render_glyph(icons::UiGlyph::Alert, 11.5, palette.err)
+    } else if step.running {
+        render_dot_matrix_5x5(palette.accent, step.target.len())
+    } else {
+        icons::render_glyph(icons::UiGlyph::Check, 11.0, palette.ok.opacity(0.8))
+    };
+
+    let mut target_el = div()
+        .id(row_id)
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .font_family(mono_font())
+        .text_size(px(12.0))
+        .line_height(px(18.0))
+        .text_color(target_color)
+        .child(step.target.clone());
+
+    if let (Some(path_href), Some(link_cb)) = (step.clickable_path.clone(), on_link_click.clone()) {
+        let hover_link = palette.link;
+        target_el = target_el
+            .cursor_pointer()
+            .hover(move |s| s.text_color(hover_link))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                link_cb(path_href.as_ref(), window, cx);
+            });
+    }
+
     div()
         .w_full()
         .min_w_0()
         .overflow_hidden()
-        .h(px(24.0))
+        .h(px(22.0))
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .font_family(mono_font())
-        .text_size(px(12.0))
-        .line_height(px(18.0))
-        .text_color(if palette.dark {
-            rgb(0x9AA0AA).into()
-        } else {
-            palette.muted
-        })
+        .gap(px(6.5))
+        .child(icons::render_glyph(step.kind.glyph(), 12.0, palette.dim))
         .child(
             div()
                 .flex_shrink_0()
-                .text_color(if palette.dark {
-                    rgb(0x6E737E).into()
-                } else {
-                    palette.dim
-                })
-                .child(">_"),
+                .font_family(sans_font())
+                .text_size(px(12.5))
+                .line_height(px(18.0))
+                .text_color(verb_color)
+                .child(verb),
         )
-        .child(div().flex_shrink_0().child(verb))
-        .child(div().flex_1().min_w_0().truncate().child(command.clone()))
-        .child(mark)
+        .child(target_el)
         .children(timestamp.map(|ts| {
             div()
                 .flex_shrink_0()
-                .text_size(px(11.0))
+                .font_family(mono_font())
+                .text_size(px(10.5))
                 .text_color(palette.dim)
                 .child(ts.clone())
         }))
+        .child(mark)
         .into_any_element()
 }
 
@@ -2571,15 +3234,14 @@ fn render_compacted_divider(palette: &BeepPalette) -> AnyElement {
         .py(px(6.0))
         .flex()
         .items_center()
-        .gap(px(10.0))
-        .child(div().flex_1().h(px(1.0)).bg(palette.border))
+        .gap(px(12.0))
         .child(
             div()
                 .flex_shrink_0()
-                .font_family(mono_font())
-                .text_size(px(11.0))
-                .text_color(palette.dim)
-                .child("conversation compacted"),
+                .font_family(sans_font())
+                .text_size(px(12.0))
+                .text_color(palette.muted)
+                .child("Conversation compacted"),
         )
         .child(div().flex_1().h(px(1.0)).bg(palette.border))
         .into_any_element()
@@ -2630,30 +3292,30 @@ fn render_beep_error_card(entry: &ChatEntry, palette: &BeepPalette) -> AnyElemen
     div()
         .w_full()
         .rounded(px(RADIUS_SM))
-        .bg(palette.diff_del_bg)
+        .bg(palette.err.opacity(0.07))
         .border_1()
-        .border_color(palette.err.opacity(0.35))
+        .border_color(palette.err.opacity(0.45))
         .px(px(12.0))
-        .py(px(8.0))
+        .py(px(10.0))
         .flex()
-        .items_start()
-        .gap(px(8.0))
+        .flex_col()
+        .gap(px(3.0))
         .child(
             div()
-                .mt(px(5.0))
-                .w(px(6.0))
-                .h(px(6.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(palette.err),
+                .font_family(sans_font())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(13.0))
+                .line_height(px(18.0))
+                .text_color(palette.err)
+                .child("The turn did not finish"),
         )
         .child(
             div()
-                .flex_1()
+                .w_full()
                 .min_w_0()
                 .font_family(sans_font())
-                .text_size(px(13.0))
-                .line_height(px(19.0))
+                .text_size(px(12.5))
+                .line_height(px(18.0))
                 .text_color(palette.err)
                 .child(cached_entry_shared_text(&entry.id, &entry.markdown)),
         )
@@ -2673,14 +3335,13 @@ fn render_todo_dock(
     let header = div()
         .id("chat-todo-dock-toggle")
         .w_full()
-        .py(px(6.0))
-        .line_height(px(18.0))
-        .px(px(12.0))
+        .h(px(26.0))
+        .px(px(10.0))
         .cursor_pointer()
         .hover(move |s| s.bg(palette.hover))
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(7.0))
         .on_click(move |_, window, cx| on_toggle(window, cx))
         .child(icons::chevron(expanded, palette.dim))
         .child(
@@ -2712,8 +3373,8 @@ fn render_todo_dock(
 
     let mut container = div()
         .w_full()
-        .rounded(px(RADIUS_MD))
-        .mb(px(8.0))
+        .rounded(px(RADIUS_SM))
+        .mb(px(6.0))
         .bg(palette.dark_tint(0.03, palette.bg_surface))
         .border_1()
         .border_color(palette.card_border())
@@ -2727,11 +3388,11 @@ fn render_todo_dock(
             .w_full()
             .border_t_1()
             .border_color(palette.border)
-            .px(px(12.0))
-            .py(px(6.0))
+            .px(px(10.0))
+            .py(px(5.0))
             .flex()
             .flex_col()
-            .gap(px(4.0));
+            .gap(px(3.0));
 
         for item in todos {
             let (mark_el, text_color) = match item.status {
@@ -2803,12 +3464,14 @@ mod tests {
     use super::{
         CHAT_COLUMN_MAX_WIDTH_PX, CHAT_HEADER_HEIGHT_PX, CONTEXT_METER_COMPUTE_COUNT,
         MAX_INITIAL_VISIBLE_ENTRIES, SESSION_TOP_BAR_HEIGHT_PX, TodoDockSummary, ToolFoldOverride,
-        cached_context_meter, chat_entry_matches_query, clean_tool_label, estimate_context_meter,
-        format_clean_tool_detail, format_session_location, format_thought_tool_summary,
+        ToolVerbKind, cached_context_meter, chat_entry_matches_query, clean_tool_label,
+        context_meter_fill_color, estimate_context_meter, format_clean_tool_detail,
+        format_session_location, format_thought_tool_summary, format_working_elapsed,
         hidden_transcript_entry_count, infer_worktree_branch, is_conversation_compacted_text,
         prepared_tool_steps, resolve_tool_fold_override, todo_dock_summary, visible_prompt_parts,
     };
     use crate::markdown::{PromptPart, split_prompt_parts};
+    use crate::theme::BeepPalette;
     use beep_app::state::{TodoItem, TodoStatus, ToolStep};
     use beep_app::{ChatEntry, ChatEntryKind, RowStatus};
 
@@ -2899,13 +3562,28 @@ mod tests {
         ];
         assert_eq!(
             format_thought_tool_summary(&steps),
-            "Thought · Ran 2 commands"
+            "Thought · Read 1 file, ran 1 command"
         );
         steps[1].running = true;
         let running = prepared_tool_steps("in-flight", &steps);
         assert_eq!(running.active, Some(1));
-        assert_eq!(running.summary.as_ref(), "Thought · Ran 1 command");
+        assert_eq!(running.summary.as_ref(), "Thought · Read 1 file");
+        assert_eq!(running.steps[0].kind, ToolVerbKind::Read);
+        assert_eq!(running.steps[0].target.as_ref(), "src/lib.rs");
+        assert_eq!(running.steps[0].extra_detail, None);
+        assert_eq!(running.steps[1].kind, ToolVerbKind::Ran);
+        assert_eq!(running.steps[1].target.as_ref(), "cargo test");
         assert_eq!(running.steps[1].detail.as_deref(), Some("cargo test"));
+
+        assert_eq!(format_working_elapsed(0), None);
+        assert_eq!(format_working_elapsed(18).as_deref(), Some("18s"));
+        assert_eq!(format_working_elapsed(234).as_deref(), Some("3m 54s"));
+        assert_eq!(format_working_elapsed(3840).as_deref(), Some("1h 04m"));
+
+        let dark = BeepPalette::dark();
+        assert_eq!(context_meter_fill_color(0.40, &dark), dark.accent);
+        assert_eq!(context_meter_fill_color(0.80, &dark), dark.warn);
+        assert_eq!(context_meter_fill_color(0.95, &dark), dark.err);
     }
 
     #[test]
@@ -3099,14 +3777,23 @@ mod tests {
         ];
         assert_eq!(
             format_thought_tool_summary(&finished_with_failure),
-            "Thought · Ran 2 commands"
+            "Thought · Read 2 files"
         );
         let prepared = prepared_tool_steps("entry-failed-turn", &finished_with_failure);
         assert!(prepared.active.is_none());
-        assert_eq!(prepared.summary.as_ref(), "Thought · Ran 2 commands");
+        assert_eq!(prepared.summary.as_ref(), "Thought · Read 2 files");
         assert_eq!(
             prepared.steps[0].label.as_ref(),
             "Read apps/gpui/src/missing.rs"
+        );
+        assert_eq!(prepared.steps[0].kind, ToolVerbKind::Read);
+        assert_eq!(
+            prepared.steps[0].target.as_ref(),
+            "apps/gpui/src/missing.rs"
+        );
+        assert_eq!(
+            prepared.steps[0].clickable_path.as_deref(),
+            Some("apps/gpui/src/missing.rs")
         );
         assert_eq!(prepared.steps[0].detail, None);
 

@@ -10,10 +10,10 @@ use crate::{
     paths::AppPaths,
     preview,
     state::{
-        AppSnapshot, ChatEntry, ChatEntryKind, ForgeNotice, MachineSummary, MeshBanner,
-        ModelChoice, ProjectSummary, RemoteFileEntry, SendPromptRequest, SessionDetail, SessionRow,
-        StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TranscriptLoad,
-        UsageCreditDetail, UsageSnapshot, WorktreeSummary, deterministic_color_index,
+        AppSnapshot, ChatEntry, ChatEntryKind, ForgeNotice, ImageAttachment, MachineSummary,
+        MeshBanner, ModelChoice, ProjectSummary, RemoteFileEntry, SendPromptRequest, SessionDetail,
+        SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TranscriptLoad,
+        UsageSnapshot, WorktreeSummary, deterministic_color_index,
     },
     status::{RowStatus, RowStatusFacts},
     transcript, usage,
@@ -31,15 +31,15 @@ use beep_mesh::{
     machine::{
         Host, NodeFile, NodeWork, WorkRead, WorkWrite, beep_session, beep_view, entries_for,
         listing::{self, Linked},
-        open_agent, open_agent_staged, order, sessions,
+        open_agent, open_agent_staged, order, queued_instead, sessions,
         terminals::{self as mesh_terminals, Kept as KeptTerminal},
     },
 };
 use beep_proto::{
     AGENT_FILE_CHUNK, ApiKey, ListWorkTree, MAX_TREE_DEPTH, MachineSession, SessionId,
-    TerminalState,
+    TerminalState, Upload, check_agent_images,
     node::{
-        agent::{DiffAsk, FileAction, RelPath, Request},
+        agent::{DiffAsk, FileAction, RelPath, Request, SessionInfo, Status as NodeSessionStatus},
         mesh_state::{StateValue, TerminalRecord},
         process::{Task as NodeProcessTask, TaskState},
         status::{PROTOCOL as STATUS_PROTOCOL, Report as StatusReport},
@@ -124,6 +124,7 @@ struct Snapshot {
     timeline: Arc<[TimelineEntry]>,
     preview_transcripts: PreviewTranscriptMap,
     pending_questions: HashMap<(String, String), PendingQuestion>,
+    queued_messages: HashMap<(String, String), Vec<String>>,
     devices: Vec<DeviceSummary>,
     last_device_frames: HashMap<String, (u32, u32)>,
     voice: VoiceState,
@@ -445,6 +446,14 @@ impl SnapshotGuard<'_> {
         self.guard.pending_questions = next;
     }
 
+    fn queued_messages_mut(&mut self) -> &mut HashMap<(String, String), Vec<String>> {
+        &mut self.guard.queued_messages
+    }
+
+    fn set_queued_messages(&mut self, next: HashMap<(String, String), Vec<String>>) {
+        self.guard.queued_messages = next;
+    }
+
     fn set_devices(&mut self, next: Vec<DeviceSummary>) {
         self.guard.devices = next;
     }
@@ -594,6 +603,7 @@ impl AppController {
             timeline: Arc::default(),
             preview_transcripts: seed.transcripts,
             pending_questions: seed.pending_questions,
+            queued_messages: HashMap::new(),
             devices: seed.devices,
             last_device_frames: HashMap::new(),
             voice: VoiceState::for_data_root(paths.root()),
@@ -865,6 +875,7 @@ impl AppController {
                     machine_id,
                     session_id,
                     text,
+                    images: Vec::new(),
                 });
             }
         }
@@ -1181,17 +1192,23 @@ impl AppController {
                 .get(&(machine_id.clone(), session_id.clone()))
                 .cloned();
 
-            let (worktrees, active_worktree, manual_worktree) =
+            let (worktrees, active_worktree, manual_worktree, queued_messages) =
                 if !switching && let Some(existing) = snap.open_session.as_ref() {
                     (
                         existing.worktrees.clone(),
                         existing.active_worktree.clone(),
                         existing.manual_worktree,
+                        existing.queued_messages.clone(),
                     )
                 } else {
                     let manual = manual_pick.is_some();
                     let active = manual_pick.or_else(|| cwd.clone());
-                    (Vec::new(), active, manual)
+                    let queued = snap
+                        .queued_messages
+                        .get(&(machine_id.clone(), session_id.clone()))
+                        .cloned()
+                        .unwrap_or_default();
+                    (Vec::new(), active, manual, queued)
                 };
 
             snap.set_open_session(Some(SessionDetail {
@@ -1201,6 +1218,7 @@ impl AppController {
                 load,
                 can_reply: true,
                 pending_question,
+                queued_messages,
                 worktrees,
                 active_worktree,
                 manual_worktree,
@@ -1524,28 +1542,33 @@ impl AppController {
             .map_err(|_| anyhow!("remote file write task was cancelled"))?
     }
 
-    /// Sends a follow-up prompt to an existing session, updating optimistic state immediately.
+    /// Sends a follow-up prompt or in-turn steer to an existing session, updating optimistic state immediately.
     pub fn send_prompt(&self, req: SendPromptRequest) {
         let text = req.text.trim().to_owned();
-        if text.is_empty() {
+        if text.is_empty() && req.images.is_empty() {
             self.inner
                 .sink
                 .emit(AppEvent::Error("Prompt cannot be empty.".to_owned()));
             return;
         }
 
+        let display_text = prompt_display_text(&text, &req.images);
+        let uploads: Vec<Upload> = req.images.into_iter().map(Into::into).collect();
         let machine_id = req.machine_id.clone();
         let session_id = req.session_id.clone();
         let now_ms = transcript::now_epoch_ms();
-        let optimistic = ChatEntry {
-            id: format!("local-{}", Uuid::new_v4().simple()),
-            kind: ChatEntryKind::User,
-            markdown: text.clone(),
-            timestamp_label: Some("just now".to_owned()),
-        };
 
-        let (known_agent, notices_changed) = {
+        let (known_agent, was_running, notices_changed) = {
             let mut snap = self.inner.write_snapshot();
+            let open_is_running = snap
+                .open_session
+                .as_ref()
+                .filter(|open| open.row.machine_id == machine_id && open.row.id == session_id)
+                .map(|open| open.row.is_running);
+            let was_running = snap
+                .session_row(&machine_id, &session_id)
+                .is_some_and(|row| row.is_running)
+                || open_is_running.unwrap_or(false);
             let mut agent = None;
 
             snap.mutate_sessions(|sessions| {
@@ -1553,11 +1576,13 @@ impl AppController {
                     .iter_mut()
                     .find(|s| s.machine_id == machine_id && s.id == session_id)
                 {
-                    row.status = RowStatus::from_facts(RowStatusFacts {
-                        working: true,
-                        ..Default::default()
-                    });
-                    row.is_running = true;
+                    if !was_running {
+                        row.status = RowStatus::from_facts(RowStatusFacts {
+                            working: true,
+                            ..Default::default()
+                        });
+                        row.is_running = true;
+                    }
                     row.updated_ms = now_ms;
                     row.updated_label = "just now".to_owned();
                     agent = Some(row.agent.clone());
@@ -1567,30 +1592,56 @@ impl AppController {
                 }
             });
 
-            snap.update_open_session_if(
-                |open| open.row.machine_id == machine_id && open.row.id == session_id,
-                |open| {
-                    if agent.is_none() {
-                        agent = Some(open.row.agent.clone());
-                    }
-                    open.row.status = RowStatus::Working;
-                    open.row.is_running = true;
-                    open.row.updated_ms = now_ms;
-                    open.row.updated_label = "just now".to_owned();
-                    open.entries.push(optimistic.clone());
-                },
-            );
-
-            if self.inner.offline_preview {
-                snap.preview_transcripts_mut()
+            if was_running {
+                snap.queued_messages_mut()
                     .entry((machine_id.clone(), session_id.clone()))
                     .or_default()
-                    .0
-                    .push(optimistic);
+                    .push(display_text.clone());
+
+                snap.update_open_session_if(
+                    |open| open.row.machine_id == machine_id && open.row.id == session_id,
+                    |open| {
+                        if agent.is_none() {
+                            agent = Some(open.row.agent.clone());
+                        }
+                        open.row.updated_ms = now_ms;
+                        open.row.updated_label = "just now".to_owned();
+                        open.queued_messages.push(display_text.clone());
+                    },
+                );
+            } else {
+                let optimistic = ChatEntry {
+                    id: format!("local-{}", Uuid::new_v4().simple()),
+                    kind: ChatEntryKind::User,
+                    markdown: display_text,
+                    timestamp_label: Some("just now".to_owned()),
+                };
+
+                snap.update_open_session_if(
+                    |open| open.row.machine_id == machine_id && open.row.id == session_id,
+                    |open| {
+                        if agent.is_none() {
+                            agent = Some(open.row.agent.clone());
+                        }
+                        open.row.status = RowStatus::Working;
+                        open.row.is_running = true;
+                        open.row.updated_ms = now_ms;
+                        open.row.updated_label = "just now".to_owned();
+                        open.entries.push(optimistic.clone());
+                    },
+                );
+
+                if self.inner.offline_preview {
+                    snap.preview_transcripts_mut()
+                        .entry((machine_id.clone(), session_id.clone()))
+                        .or_default()
+                        .0
+                        .push(optimistic);
+                }
             }
 
             let notices_changed = snap.recompute_derived(now_ms);
-            (agent, notices_changed)
+            (agent, was_running, notices_changed)
         };
 
         self.inner.sink.emit(AppEvent::SessionsChanged);
@@ -1608,20 +1659,147 @@ impl AppController {
 
         let inner = Arc::clone(&self.inner);
         let handle = self.inner.runtime.spawn(async move {
-            send_prompt_live(inner, machine_id, session_id, text, known_agent).await;
+            send_prompt_live(
+                inner,
+                machine_id,
+                session_id,
+                text,
+                uploads,
+                was_running,
+                known_agent,
+            )
+            .await;
         });
         self.inner.track_task(handle.abort_handle());
+    }
+
+    /// Clears all pending queued steers on `(machine_id, session_id)` optimistically and sends
+    /// `Request::DropSteers {}` to the live node.
+    pub fn drop_steers(&self, machine_id: String, session_id: String) {
+        if machine_id.trim().is_empty() || session_id.trim().is_empty() {
+            return;
+        }
+
+        let known_agent = {
+            let mut snap = self.inner.write_snapshot();
+            let agent = snap
+                .session_row(&machine_id, &session_id)
+                .map(|row| row.agent.clone());
+            snap.queued_messages_mut()
+                .remove(&(machine_id.clone(), session_id.clone()));
+            snap.update_open_session_if(
+                |open| open.row.machine_id == machine_id && open.row.id == session_id,
+                |open| {
+                    open.queued_messages.clear();
+                },
+            );
+            agent
+        };
+
+        self.inner.sink.emit(AppEvent::SessionsChanged);
+        self.inner.sink.emit(AppEvent::TranscriptUpdated {
+            machine_id: machine_id.clone(),
+            session_id: session_id.clone(),
+        });
+
+        if self.inner.offline_preview {
+            return;
+        }
+
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            drop_steers_live(inner, machine_id, session_id, known_agent).await;
+        });
+        self.inner.track_task(handle.abort_handle());
+    }
+
+    /// Removes the queued steer at `index` on `(machine_id, session_id)`, returning its text so
+    /// the UI can restore it into the composer or discard it, and syncing remaining steers live.
+    pub fn remove_queued_steer(
+        &self,
+        machine_id: String,
+        session_id: String,
+        index: usize,
+    ) -> Option<String> {
+        if machine_id.trim().is_empty() || session_id.trim().is_empty() {
+            return None;
+        }
+
+        let (removed, remaining, known_agent) = {
+            let mut snap = self.inner.write_snapshot();
+            let agent = snap
+                .session_row(&machine_id, &session_id)
+                .map(|row| row.agent.clone());
+            let key = (machine_id.clone(), session_id.clone());
+
+            let mut extracted: Option<(String, Vec<String>)> = None;
+            snap.update_open_session_if(
+                |open| {
+                    open.row.machine_id == machine_id
+                        && open.row.id == session_id
+                        && index < open.queued_messages.len()
+                },
+                |open| {
+                    let text = open.queued_messages.remove(index);
+                    extracted = Some((text, open.queued_messages.clone()));
+                },
+            );
+
+            let (removed, remaining) = match extracted {
+                Some((removed, remaining)) => {
+                    if remaining.is_empty() {
+                        snap.queued_messages_mut().remove(&key);
+                    } else {
+                        snap.queued_messages_mut().insert(key, remaining.clone());
+                    }
+                    (removed, remaining)
+                }
+                None => {
+                    let list = snap.queued_messages_mut().get_mut(&key)?;
+                    if index >= list.len() {
+                        return None;
+                    }
+                    let removed = list.remove(index);
+                    let remaining = list.clone();
+                    if remaining.is_empty() {
+                        snap.queued_messages_mut().remove(&key);
+                    }
+                    (removed, remaining)
+                }
+            };
+
+            (removed, remaining, agent)
+        };
+
+        self.inner.sink.emit(AppEvent::SessionsChanged);
+        self.inner.sink.emit(AppEvent::TranscriptUpdated {
+            machine_id: machine_id.clone(),
+            session_id: session_id.clone(),
+        });
+
+        if !self.inner.offline_preview {
+            let inner = Arc::clone(&self.inner);
+            let handle = self.inner.runtime.spawn(async move {
+                replace_queued_steers_live(inner, machine_id, session_id, remaining, known_agent)
+                    .await;
+            });
+            self.inner.track_task(handle.abort_handle());
+        }
+
+        Some(removed)
     }
 
     /// Starts a new coding-agent session in a project or directory.
     pub fn start_session(&self, req: StartSessionRequest) {
         let prompt = req.prompt.trim().to_owned();
-        if prompt.is_empty() {
+        if prompt.is_empty() && req.images.is_empty() {
             self.inner
                 .sink
                 .emit(AppEvent::Error("Prompt cannot be empty.".to_owned()));
             return;
         }
+        let display_prompt = prompt_display_text(&prompt, &req.images);
+        let uploads: Vec<Upload> = req.images.into_iter().map(Into::into).collect();
 
         let agent = if req.agent.trim().is_empty() {
             "claude".to_owned()
@@ -1677,7 +1855,7 @@ impl AppController {
             project_id: req.project_id.clone(),
             project_name,
             parent_id: None,
-            title: first_line_title(&prompt),
+            title: first_line_title(&display_prompt),
             agent: agent.clone(),
             model: req.model.clone(),
             status: RowStatus::from_facts(RowStatusFacts {
@@ -1690,7 +1868,7 @@ impl AppController {
             changed_files: 0,
             cwd: resolved_cwd.clone(),
             branch: None,
-            last_message_preview: Some(transcript::first_preview_line(&prompt, 140)),
+            last_message_preview: Some(transcript::first_preview_line(&display_prompt, 140)),
             last_command: Some("Starting session...".to_owned()),
             is_running: true,
         };
@@ -1698,7 +1876,7 @@ impl AppController {
         let first_entry = ChatEntry {
             id: format!("prompt-{}", Uuid::new_v4().simple()),
             kind: ChatEntryKind::User,
-            markdown: prompt.clone(),
+            markdown: display_prompt,
             timestamp_label: Some("just now".to_owned()),
         };
 
@@ -1719,6 +1897,7 @@ impl AppController {
                 },
                 can_reply: true,
                 pending_question: None,
+                queued_messages: Vec::new(),
                 worktrees: Vec::new(),
                 active_worktree: resolved_cwd.clone(),
                 manual_worktree: false,
@@ -1760,6 +1939,7 @@ impl AppController {
                 model,
                 resolved_cwd,
                 prompt,
+                uploads,
             )
             .await;
         });
@@ -2654,11 +2834,28 @@ async fn boot_live(inner: Arc<Inner>) {
 }
 
 async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
-    // Hydrate cached usage.msgpack immediately off the async workers so the top bar renders
-    // saved numbers before network handshakes finish.
+    #[cfg(feature = "desktop")]
+    let detect_handle = if local_node_disabled() {
+        None
+    } else {
+        let detect_dir = inner.paths.local_node_dir();
+        Some(tokio::task::spawn_blocking(move || {
+            let _ = std::fs::create_dir_all(&detect_dir);
+            beep_node::agents::detect(&[], Some(&detect_dir))
+        }))
+    };
+
+    // Hydrate cached usage.msgpack and local dictation counters immediately off the async workers
+    // so the top bar renders saved numbers before network handshakes finish.
     let cached_usage_path = inner.paths.usage_file();
-    if let Ok(Some(cached_usage)) =
-        tokio::task::spawn_blocking(move || usage::load_cached_usage_file(&cached_usage_path)).await
+    let voice_root = inner.paths.root().to_path_buf();
+    if let Ok(Some(cached_usage)) = tokio::task::spawn_blocking(move || {
+        let (today_ms, month_ms) = usage::load_dictated_voice_ms(&voice_root);
+        let mut snap = usage::load_cached_usage_file(&cached_usage_path).unwrap_or_default();
+        snap.set_dictated_voice_ms(today_ms, month_ms);
+        (snap != UsageSnapshot::default()).then_some(snap)
+    })
+    .await
     {
         let changed = inner.write_snapshot().set_usage(cached_usage);
         if changed {
@@ -2687,10 +2884,11 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
         .with_context(|| format!("creating mesh directory {}", mesh_dir.display()))?;
 
     #[cfg(feature = "desktop")]
-    let local_node = if local_node_disabled() {
-        None
-    } else {
-        Some(start_local_node(inner, &endpoint, &machine_name).await?)
+    let local_node = match detect_handle {
+        Some(detect_handle) => {
+            Some(start_local_node(inner, &endpoint, &machine_name, detect_handle).await?)
+        }
+        None => None,
     };
 
     #[cfg(feature = "desktop")]
@@ -2895,9 +3093,10 @@ async fn start_local_node(
     inner: &Arc<Inner>,
     endpoint: &iroh::Endpoint,
     machine_name: &str,
+    detect_handle: tokio::task::JoinHandle<Vec<beep_node::agents::AgentKind>>,
 ) -> Result<(beep_mesh::SessionFn, beep_node::link::peers::Peers, Router)> {
     use beep_node::{
-        agents::{Parts, detect, skills::Skills},
+        agents::{Parts, skills::Skills},
         files::{
             Folders,
             transfer::{Late, Transfers},
@@ -2912,13 +3111,9 @@ async fn start_local_node(
         .await
         .with_context(|| format!("creating local node directory {}", node_dir.display()))?;
 
-    let detect_dir = node_dir.clone();
-    let kinds = tokio::task::spawn_blocking(move || detect(&[], Some(&detect_dir)))
-        .await
-        .context("agent detection panicked")?;
-
     let mcp = tools::bind(&node_dir);
     let provision = Provision::new(&node_dir);
+    let kinds = detect_handle.await.context("agent detection panicked")?;
     let parts = Parts {
         kinds,
         node_dir: Some(node_dir.clone()),
@@ -3439,10 +3634,12 @@ async fn sync_voice_balance(
     replace_voice_balance(inner, balance)
 }
 
-fn replace_voice_balance(inner: &Inner, balance: Option<UsageCreditDetail>) -> bool {
+fn replace_voice_balance(inner: &Inner, balance: Option<usage::VoiceReading>) -> bool {
+    let (today_ms, month_ms) = usage::load_dictated_voice_ms(inner.paths.root());
     let mut snapshot = inner.write_snapshot();
     let mut next = (*snapshot.usage).clone();
     next.set_voice_balance(balance);
+    next.set_dictated_voice_ms(today_ms, month_ms);
     snapshot.set_usage(next)
 }
 
@@ -3450,20 +3647,40 @@ async fn refresh_usage_live(inner: &Inner, core: &LiveCore, refresh: bool) {
     let Ok(report) = core.fleet_session.spend(refresh).await else {
         return;
     };
+    let (today_ms, month_ms) = usage::load_dictated_voice_ms(inner.paths.root());
     let mut next = usage::snapshot_from_spend(&report);
+    next.set_dictated_voice_ms(today_ms, month_ms);
     if next == UsageSnapshot::default() {
         return;
     }
 
     let changed = {
         let mut snapshot = inner.write_snapshot();
-        if let Some(voice) = snapshot
+        if let Some(credit) = snapshot
             .usage
             .credits
             .iter()
             .find(|row| row.provider == "elevenlabs")
+            .cloned()
         {
-            next.set_voice_balance(Some(voice.clone()));
+            let voice = snapshot
+                .usage
+                .voice
+                .clone()
+                .unwrap_or(crate::state::UsageVoiceDetail {
+                    provider: "elevenlabs".to_owned(),
+                    provider_label: "ElevenLabs".to_owned(),
+                    tier_label: credit.scope_label.clone(),
+                    as_of_label: None,
+                    characters_used: None,
+                    characters_limit: None,
+                    used_percent: credit.percent_used,
+                    reset_label: credit.resets_label.clone(),
+                    dictated_today_ms: today_ms,
+                    dictated_month_ms: month_ms,
+                });
+            next.set_voice_balance(Some(usage::VoiceReading { credit, voice }));
+            next.set_dictated_voice_ms(today_ms, month_ms);
         }
         snapshot.set_usage(next)
     };
@@ -3730,8 +3947,11 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
         });
     }
 
-    let mut collected: Vec<(MachineSession, Option<beep_proto::node::agent::ParentLink>)> =
-        Vec::new();
+    let mut collected: Vec<(
+        MachineSession,
+        Option<beep_proto::node::agent::ParentLink>,
+        Vec<String>,
+    )> = Vec::new();
     while let Some(joined) = set.join_next().await {
         if let Ok(rows) = joined {
             collected.extend(rows);
@@ -3740,15 +3960,17 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
 
     let now_ms = transcript::now_epoch_ms();
     let mut fresh_questions: HashMap<(String, String), PendingQuestion> = HashMap::new();
+    let mut fresh_queued: HashMap<(String, String), Vec<String>> = HashMap::new();
     let mut rows: Vec<SessionRow> = collected
         .into_iter()
-        .map(|(mut session, parent)| {
+        .map(|(mut session, parent, queued_messages)| {
             beep_fleet::session_titles::apply(&core.mesh, &mut session);
+            let key = (session.machine_id.clone(), session.id.to_string());
             if let Some(q) = session.question.as_ref() {
-                fresh_questions.insert(
-                    (session.machine_id.clone(), session.id.to_string()),
-                    PendingQuestion::from(q),
-                );
+                fresh_questions.insert(key.clone(), PendingQuestion::from(q));
+            }
+            if !queued_messages.is_empty() {
+                fresh_queued.insert(key, queued_messages);
             }
             transcript::session_row(&session, parent.as_ref(), &projects, &places, false, now_ms)
         })
@@ -3759,7 +3981,7 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    let notices_changed = {
+    let (notices_changed, open_transcript_changed) = {
         let mut snap = inner.write_snapshot();
         // Preserve already-computed file change counts per session (falling back to matching cwd).
         let prev_by_session: HashMap<(String, String), usize> = snap
@@ -3837,27 +4059,37 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
             any
         });
 
-        if let Some((fresh_row, fresh_q)) = snap.open_session.as_ref().and_then(|open| {
-            let fresh = rows
-                .iter()
-                .find(|r| r.machine_id == open.row.machine_id && r.id == open.row.id)?;
-            let next_q = fresh_questions
-                .get(&(fresh.machine_id.clone(), fresh.id.clone()))
-                .cloned();
-            (&open.row != fresh || open.pending_question != next_q).then(|| (fresh.clone(), next_q))
-        }) {
+        let mut open_queued_updated: Option<(String, String)> = None;
+        if let Some((fresh_row, fresh_q, fresh_q_msgs, queued_changed)) =
+            snap.open_session.as_ref().and_then(|open| {
+                let fresh = rows
+                    .iter()
+                    .find(|r| r.machine_id == open.row.machine_id && r.id == open.row.id)?;
+                let key = (fresh.machine_id.clone(), fresh.id.clone());
+                let next_q = fresh_questions.get(&key).cloned();
+                let next_queued = fresh_queued.get(&key).cloned().unwrap_or_default();
+                let queued_changed = open.queued_messages != next_queued;
+                (&open.row != fresh || open.pending_question != next_q || queued_changed)
+                    .then(|| (fresh.clone(), next_q, next_queued, queued_changed))
+            })
+        {
+            if queued_changed {
+                open_queued_updated = Some((fresh_row.machine_id.clone(), fresh_row.id.clone()));
+            }
             snap.update_open_session_if(
                 |_| true,
                 |open| {
                     open.row = fresh_row;
                     open.pending_question = fresh_q;
+                    open.queued_messages = fresh_q_msgs;
                 },
             );
         }
 
         snap.set_pending_questions(fresh_questions);
+        snap.set_queued_messages(fresh_queued);
         snap.set_sessions(rows);
-        snap.recompute_derived(now_ms)
+        (snap.recompute_derived(now_ms), open_queued_updated)
     };
 
     inner.sink.emit(AppEvent::SessionsChanged);
@@ -3866,13 +4098,23 @@ async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
     if notices_changed {
         inner.sink.emit(AppEvent::NoticesChanged);
     }
+    if let Some((machine_id, session_id)) = open_transcript_changed {
+        inner.sink.emit(AppEvent::TranscriptUpdated {
+            machine_id,
+            session_id,
+        });
+    }
 }
 
 async fn fetch_machine_sessions(
     core: &LiveCore,
     machine: EndpointId,
     folders: Vec<String>,
-) -> Vec<(MachineSession, Option<beep_proto::node::agent::ParentLink>)> {
+) -> Vec<(
+    MachineSession,
+    Option<beep_proto::node::agent::ParentLink>,
+    Vec<String>,
+)> {
     let host = Host {
         id: machine.to_string(),
         name: core.machines.name_of(machine),
@@ -3880,8 +4122,8 @@ async fn fetch_machine_sessions(
 
     let fetch = async {
         let client = core.machines.client(machine).await.ok()?;
-        let (owned, outside, history) = tokio::join!(
-            listing::listed_sessions(&client, &host, false),
+        let (owned_raw, outside, history) = tokio::join!(
+            timeout(listing::NODE_LIMIT, sessions::list(&client)),
             listing::outside_sessions(&client, &host),
             async {
                 if folders.is_empty() {
@@ -3892,7 +4134,27 @@ async fn fetch_machine_sessions(
             }
         );
 
-        let owned: Vec<Linked> = owned.unwrap_or_default();
+        let mut queued_by_key: HashMap<(String, SessionId), Vec<String>> = HashMap::new();
+        let owned: Vec<Linked> = match owned_raw {
+            Ok(Ok(list)) => list
+                .into_iter()
+                .map(|info| {
+                    let parent = info.parent.clone();
+                    let reviewer = info.reviewer;
+                    let queued = info.state.queued_messages.clone();
+                    let session = beep_session(&host, info);
+                    if !queued.is_empty() {
+                        queued_by_key.insert((session.agent.clone(), session.id.clone()), queued);
+                    }
+                    Linked {
+                        session,
+                        parent,
+                        reviewer,
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut parent_by_key: HashMap<(String, SessionId), beep_proto::node::agent::ParentLink> =
             HashMap::new();
         for linked in &owned {
@@ -3934,10 +4196,10 @@ async fn fetch_machine_sessions(
             merged
                 .into_iter()
                 .map(|session| {
-                    let parent = parent_by_key
-                        .get(&(session.agent.clone(), session.id.clone()))
-                        .cloned();
-                    (session, parent)
+                    let key = (session.agent.clone(), session.id.clone());
+                    let parent = parent_by_key.get(&key).cloned();
+                    let queued = queued_by_key.remove(&key).unwrap_or_default();
+                    (session, parent, queued)
                 })
                 .collect::<Vec<_>>(),
         )
@@ -4002,7 +4264,7 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
         .and_then(|res| res.ok())
         .and_then(|list| list.into_iter().find(|info| info.id == sid));
 
-    let (mut row, todos, model_for_entries, pending_question) = match found_info {
+    let (mut row, todos, model_for_entries, pending_question, live_queued) = match found_info {
         Some(info) => {
             let parent = info.parent.clone();
             let pending_question = info.question.as_ref().map(PendingQuestion::from);
@@ -4014,12 +4276,19 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
                 transcript::session_row(&ms, parent.as_ref(), &projects, &places, failed, now_ms);
             let todos = transcript::todo_items(view.plan);
             let model = view.model.or_else(|| row.model.clone());
-            (row, todos, model, pending_question)
+            (
+                row,
+                todos,
+                model,
+                pending_question,
+                Some(view.queued_messages),
+            )
         }
         None => (
             initial_row.clone(),
             Vec::new(),
             initial_row.model.clone(),
+            None,
             None,
         ),
     };
@@ -4058,6 +4327,23 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
                     .remove(&(machine_id.clone(), session_id.clone()));
             }
         }
+        let session_key = (machine_id.clone(), session_id.clone());
+        let queued_messages = match live_queued {
+            Some(msgs) => {
+                if msgs.is_empty() {
+                    snap.queued_messages_mut().remove(&session_key);
+                } else {
+                    snap.queued_messages_mut()
+                        .insert(session_key.clone(), msgs.clone());
+                }
+                msgs
+            }
+            None => snap
+                .queued_messages
+                .get(&session_key)
+                .cloned()
+                .unwrap_or_default(),
+        };
         let still_selected = snap
             .open_session
             .as_ref()
@@ -4075,10 +4361,7 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
                     )
                 })
                 .unwrap_or_default();
-            let manual_pick = snap
-                .manual_worktrees
-                .get(&(machine_id.clone(), session_id.clone()))
-                .cloned();
+            let manual_pick = snap.manual_worktrees.get(&session_key).cloned();
             let active_worktree = match row.cwd.as_deref() {
                 Some(cwd) => Some(worktree::resolve_active_worktree(
                     cwd,
@@ -4096,6 +4379,7 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
                 load,
                 can_reply: true,
                 pending_question,
+                queued_messages,
                 worktrees: prev_worktrees,
                 active_worktree,
                 manual_worktree: manual_pick.is_some() || prev_manual,
@@ -4149,20 +4433,81 @@ fn set_open_load_failed(inner: &Inner, machine_id: &str, session_id: &str, msg: 
     inner.sink.emit(AppEvent::Error(msg.to_owned()));
 }
 
+fn prompt_display_text(text: &str, images: &[ImageAttachment]) -> String {
+    if !text.is_empty() {
+        return text.to_owned();
+    }
+    images
+        .iter()
+        .map(|img| {
+            let name = img.name.trim();
+            if name.is_empty() {
+                "[Image]".to_owned()
+            } else {
+                format!("[Image: {name}]")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn session_info_is_running(info: &SessionInfo) -> bool {
+    match info.state.status {
+        NodeSessionStatus::Starting => true,
+        NodeSessionStatus::Asking | NodeSessionStatus::Idle => info.state.subagents > 0,
+        NodeSessionStatus::Ended => false,
+        _ => true,
+    }
+}
+
+async fn order_with_steer_fallback(
+    opened: &mut beep_mesh::machine::Opened,
+    request: Request,
+) -> Result<()> {
+    let fallback = queued_instead(&request);
+    match (order(opened, request, ORDER_WAIT).await, fallback) {
+        (Err(err), Some(prompt_req)) if format!("{err:#}").contains("unknown request") => {
+            order(opened, prompt_req, ORDER_WAIT)
+                .await
+                .map_err(|e| anyhow!("{e:#}"))
+        }
+        (res, _) => res.map_err(|e| anyhow!("{e:#}")),
+    }
+}
+
+async fn refresh_after_session_mutation(inner: Arc<Inner>, machine_id: &str, session_id: &str) {
+    if let Some(core) = inner.live_core() {
+        refresh_sessions(Arc::clone(&inner), core).await;
+    }
+    let maybe_row = {
+        let snap = inner.read_snapshot();
+        snap.open_session
+            .as_ref()
+            .filter(|s| s.row.machine_id == machine_id && s.row.id == session_id)
+            .map(|s| s.row.clone())
+    };
+    if let Some(row) = maybe_row {
+        load_live_session(inner, row).await;
+    }
+}
+
 async fn send_prompt_live(
     inner: Arc<Inner>,
     machine_id: String,
     session_id: String,
     text: String,
+    images: Vec<Upload>,
+    was_running: bool,
     known_agent: Option<String>,
 ) {
     let result: Result<()> = async {
+        if !images.is_empty() {
+            check_agent_images(&images).map_err(|e| anyhow!("{e}"))?;
+        }
         let core = inner
             .live_core()
             .ok_or_else(|| anyhow!("Mesh is not open yet."))?;
-        let machine: EndpointId = machine_id
-            .parse()
-            .with_context(|| format!("invalid machine id {machine_id}"))?;
+        let machine = parse_target_machine(&machine_id, core.me)?;
         let client = core.machines.client(machine).await?;
         let sid: SessionId = Into::<SessionId>::into(session_id.as_str());
 
@@ -4185,15 +4530,41 @@ async fn send_prompt_live(
         };
         match open_agent(&client, &agent, attach).await {
             Ok(mut opened) => {
-                order(&mut opened, Request::Prompt { text }, ORDER_WAIT).await?;
+                if was_running || session_info_is_running(&opened.info) {
+                    order_with_steer_fallback(&mut opened, Request::Steer { text, images }).await?;
+                } else if !images.is_empty() {
+                    order(
+                        &mut opened,
+                        Request::PromptImages { text, images },
+                        ORDER_WAIT,
+                    )
+                    .await?;
+                } else {
+                    order(&mut opened, Request::Prompt { text }, ORDER_WAIT).await?;
+                }
             }
             Err(_) => {
-                let resume = Request::Resume {
-                    session: sid,
-                    prompt: Some(text),
-                    model: None,
-                };
-                open_agent(&client, &agent, resume).await?;
+                if images.is_empty() {
+                    let resume = Request::Resume {
+                        session: sid,
+                        prompt: (!text.is_empty()).then_some(text),
+                        model: None,
+                    };
+                    open_agent(&client, &agent, resume).await?;
+                } else {
+                    let resume = Request::Resume {
+                        session: sid,
+                        prompt: None,
+                        model: None,
+                    };
+                    let mut opened = open_agent(&client, &agent, resume).await?;
+                    order(
+                        &mut opened,
+                        Request::PromptImages { text, images },
+                        ORDER_WAIT,
+                    )
+                    .await?;
+                }
             }
         }
 
@@ -4203,19 +4574,7 @@ async fn send_prompt_live(
 
     match result {
         Ok(()) => {
-            if let Some(core) = inner.live_core() {
-                refresh_sessions(Arc::clone(&inner), core).await;
-            }
-            let maybe_row = {
-                let snap = inner.read_snapshot();
-                snap.open_session
-                    .as_ref()
-                    .filter(|s| s.row.machine_id == machine_id && s.row.id == session_id)
-                    .map(|s| s.row.clone())
-            };
-            if let Some(row) = maybe_row {
-                load_live_session(inner, row).await;
-            }
+            refresh_after_session_mutation(inner, &machine_id, &session_id).await;
         }
         Err(err) => {
             let message = format!("Could not send prompt: {err:#}");
@@ -4224,6 +4583,92 @@ async fn send_prompt_live(
     }
 }
 
+async fn drop_steers_live(
+    inner: Arc<Inner>,
+    machine_id: String,
+    session_id: String,
+    known_agent: Option<String>,
+) {
+    let result = send_session_order(
+        &inner,
+        &machine_id,
+        &session_id,
+        known_agent,
+        Request::DropSteers {},
+    )
+    .await;
+    match result {
+        Ok(()) => {
+            refresh_after_session_mutation(inner, &machine_id, &session_id).await;
+        }
+        Err(err) => {
+            inner.sink.emit(AppEvent::Error(format!(
+                "Could not drop queued messages: {err:#}"
+            )));
+        }
+    }
+}
+
+async fn replace_queued_steers_live(
+    inner: Arc<Inner>,
+    machine_id: String,
+    session_id: String,
+    remaining: Vec<String>,
+    known_agent: Option<String>,
+) {
+    let result: Result<()> = async {
+        let core = inner
+            .live_core()
+            .ok_or_else(|| anyhow!("Mesh is not open yet."))?;
+        let machine = parse_target_machine(&machine_id, core.me)?;
+        let client = core.machines.client(machine).await?;
+        let sid: SessionId = Into::<SessionId>::into(session_id.as_str());
+
+        let agent = match known_agent {
+            Some(agent) if !agent.is_empty() => agent,
+            _ => {
+                let listed = timeout(MACHINE_READ_LIMIT, sessions::list_all(&client))
+                    .await
+                    .context("timed out listing sessions")??;
+                listed
+                    .into_iter()
+                    .find(|info| info.id == sid)
+                    .map(|info| info.agent)
+                    .ok_or_else(|| anyhow!("Session {session_id} was not found on machine."))?
+            }
+        };
+
+        let mut opened = open_agent(&client, &agent, Request::Attach { session: sid })
+            .await
+            .map_err(|err| anyhow!("{err:#}"))?;
+        order(&mut opened, Request::DropSteers {}, ORDER_WAIT).await?;
+        for text in remaining {
+            order_with_steer_fallback(
+                &mut opened,
+                Request::Steer {
+                    text,
+                    images: Vec::new(),
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    .await;
+
+    match result {
+        Ok(()) => {
+            refresh_after_session_mutation(inner, &machine_id, &session_id).await;
+        }
+        Err(err) => {
+            inner.sink.emit(AppEvent::Error(format!(
+                "Could not update queued messages: {err:#}"
+            )));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn start_session_live(
     inner: Arc<Inner>,
     pending_id: String,
@@ -4232,8 +4677,12 @@ async fn start_session_live(
     model: Option<String>,
     cwd: Option<PathBuf>,
     prompt: String,
+    images: Vec<Upload>,
 ) {
-    let result: Result<(String, SessionRow)> = async {
+    let result: Result<(String, SessionRow, Vec<String>)> = async {
+        if !images.is_empty() {
+            check_agent_images(&images).map_err(|e| anyhow!("{e}"))?;
+        }
         let core = inner
             .live_core()
             .ok_or_else(|| anyhow!("Mesh is not open yet."))?;
@@ -4252,13 +4701,14 @@ async fn start_session_live(
             effort: None,
             fast: None,
             checkout: None,
-            images: Vec::new(),
+            images,
             assistant: false,
             continues: None,
         };
         let opened = open_agent_staged(&client, &agent, first)
             .await
             .map_err(|err| anyhow!("{err:#}"))?;
+        let live_queued = opened.info.state.queued_messages.clone();
         let host = Host {
             id: machine.to_string(),
             name: core.machines.name_of(machine),
@@ -4278,16 +4728,22 @@ async fn start_session_live(
             false,
             transcript::now_epoch_ms(),
         );
-        Ok((machine.to_string(), row))
+        Ok((machine.to_string(), row, live_queued))
     }
     .await;
 
     match result {
-        Ok((real_machine_id, row)) => {
+        Ok((real_machine_id, row, live_queued)) => {
             let real_id = row.id.clone();
             let now_ms = transcript::now_epoch_ms();
             let notices_changed = {
                 let mut snap = inner.write_snapshot();
+                if !live_queued.is_empty() {
+                    snap.queued_messages_mut().insert(
+                        (real_machine_id.clone(), real_id.clone()),
+                        live_queued.clone(),
+                    );
+                }
                 snap.mutate_sessions(|sessions| {
                     sessions.retain(|s| s.id != pending_id && s.id != real_id);
                     sessions.insert(0, row.clone());
@@ -4298,6 +4754,7 @@ async fn start_session_live(
                     |open| {
                         open.row = row.clone();
                         open.load = TranscriptLoad::Loaded;
+                        open.queued_messages = live_queued;
                     },
                 );
                 snap.recompute_derived(now_ms)

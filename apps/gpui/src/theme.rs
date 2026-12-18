@@ -228,14 +228,6 @@ impl BeepPalette {
         }
     }
 
-    pub(crate) fn prose(self) -> Hsla {
-        if self.dark {
-            rgb(0xDCDFE4).into()
-        } else {
-            self.fg
-        }
-    }
-
     pub(crate) fn code_background(self) -> Hsla {
         if self.dark {
             rgb(0x0B0C0E).into()

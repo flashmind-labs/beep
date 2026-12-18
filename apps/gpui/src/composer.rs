@@ -1,17 +1,23 @@
 //! Prompt composer with model and machine pickers.
 
-use std::path::PathBuf;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use beep_app::state::{MachineSummary, ModelChoice, SendPromptRequest, StartSessionRequest};
+use beep_app::state::{
+    ImageAttachment, MachineSummary, ModelChoice, SendPromptRequest, StartSessionRequest,
+};
 use beep_app::{ControllerHandle, RowStatus, VoiceState, VoiceStatus};
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Paste};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable as _, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
-    ParentElement as _, Render, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred, div, px, rgb,
+    AnyElement, AnyWindowHandle, App, AppContext as _, ClipboardEntry, Context, Div, Entity,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable as _, Hsla, Image, ImageFormat,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ObjectFit, ParentElement as _,
+    PathPromptOptions, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, deferred,
+    div, img, px, rgb,
 };
 
 use crate::icons::{self, HarnessKind, classify_harness};
@@ -43,6 +49,215 @@ pub enum ComposerMenu {
 pub enum ComposerEvent {
     Submitted,
     AttachFiles,
+}
+
+/// Maximum number of image attachments queued on a single composer prompt.
+pub const MAX_ATTACHMENTS: usize = 8;
+
+/// Maximum encoded byte size per attached image (`10 MiB`).
+pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// Upper bound on raw uncompressed clipboard/disk image bytes decoded for PNG conversion (`64 MiB`).
+const MAX_RAW_DECODE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// One pending image attachment queued in the composer with its thumbnail preview handle.
+#[derive(Debug, Clone)]
+pub struct PendingImage {
+    pub id: u64,
+    pub attachment: ImageAttachment,
+    pub preview: Option<Arc<Image>>,
+}
+
+/// Returns `true` when `ext` (with or without a leading `.`) is a supported image extension.
+pub fn is_supported_image_ext(ext: &str) -> bool {
+    matches!(
+        ext.trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase()
+            .as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tiff" | "tif"
+    )
+}
+
+/// Formats a dropped or attached non-image path as an `@path` mention, relativizing against
+/// `workdir` when inside it and quoting paths that contain whitespace.
+pub fn format_path_mention(path: &Path, workdir: Option<&Path>) -> String {
+    let display_path = workdir
+        .filter(|base| !base.as_os_str().is_empty() && path.is_absolute())
+        .and_then(|base| path.strip_prefix(base).ok())
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .unwrap_or(path);
+    let raw = display_path.to_string_lossy();
+    if raw.chars().any(char::is_whitespace) {
+        let escaped = raw.replace('"', "\\\"");
+        format!("@\"{escaped}\"")
+    } else {
+        format!("@{raw}")
+    }
+}
+
+fn convert_image_bytes_to_png(
+    bytes: &[u8],
+    hint: Option<image::ImageFormat>,
+) -> Result<Vec<u8>, String> {
+    if bytes.is_empty() {
+        return Err("Cannot attach an empty image.".to_owned());
+    }
+    let decoded = match hint {
+        Some(fmt) => image::load_from_memory_with_format(bytes, fmt)
+            .or_else(|_| image::load_from_memory(bytes)),
+        None => image::load_from_memory(bytes),
+    }
+    .map_err(|err| format!("Unsupported or corrupt image ({err})."))?;
+
+    let mut png_bytes = Vec::new();
+    decoded
+        .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .map_err(|err| format!("Could not convert image to PNG ({err})."))?;
+    Ok(png_bytes)
+}
+
+fn png_file_name(original_name: &str) -> String {
+    let stem = Path::new(original_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("image");
+    format!("{stem}.png")
+}
+
+fn decode_file_attachment(path: &Path) -> Result<(ImageAttachment, ImageFormat), String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let orig_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("image.png")
+        .to_owned();
+
+    let needs_png_conversion = matches!(ext.as_str(), "bmp" | "tiff" | "tif");
+    let meta =
+        std::fs::metadata(path).map_err(|err| format!("Could not read {orig_name} ({err})."))?;
+    if meta.len() == 0 {
+        return Err(format!("{orig_name} is empty."));
+    }
+    if needs_png_conversion {
+        if meta.len() > MAX_RAW_DECODE_BYTES {
+            return Err(format!("{orig_name} exceeds the 10 MiB attachment limit."));
+        }
+    } else if meta.len() > MAX_IMAGE_BYTES as u64 {
+        return Err(format!("{orig_name} exceeds the 10 MiB attachment limit."));
+    }
+
+    let raw_bytes =
+        std::fs::read(path).map_err(|err| format!("Could not read {orig_name} ({err})."))?;
+    if raw_bytes.is_empty() {
+        return Err(format!("{orig_name} is empty."));
+    }
+
+    let (name, mime, format, data) = match ext.as_str() {
+        "png" => (
+            orig_name,
+            "image/png".to_owned(),
+            ImageFormat::Png,
+            raw_bytes,
+        ),
+        "jpg" | "jpeg" => (
+            orig_name,
+            "image/jpeg".to_owned(),
+            ImageFormat::Jpeg,
+            raw_bytes,
+        ),
+        "webp" => (
+            orig_name,
+            "image/webp".to_owned(),
+            ImageFormat::Webp,
+            raw_bytes,
+        ),
+        "gif" => (
+            orig_name,
+            "image/gif".to_owned(),
+            ImageFormat::Gif,
+            raw_bytes,
+        ),
+        "bmp" => {
+            let png = convert_image_bytes_to_png(&raw_bytes, Some(image::ImageFormat::Bmp))?;
+            (
+                png_file_name(&orig_name),
+                "image/png".to_owned(),
+                ImageFormat::Png,
+                png,
+            )
+        }
+        "tiff" | "tif" => {
+            let png = convert_image_bytes_to_png(&raw_bytes, Some(image::ImageFormat::Tiff))?;
+            (
+                png_file_name(&orig_name),
+                "image/png".to_owned(),
+                ImageFormat::Png,
+                png,
+            )
+        }
+        _ => return Err(format!("{orig_name} is not a supported image format.")),
+    };
+
+    if data.len() > MAX_IMAGE_BYTES {
+        return Err(format!("{name} exceeds the 10 MiB attachment limit."));
+    }
+
+    Ok((ImageAttachment { name, mime, data }, format))
+}
+
+fn decode_clipboard_image(img: &Image, id: u64) -> Result<(ImageAttachment, ImageFormat), String> {
+    if img.bytes.is_empty() {
+        return Err("Clipboard image is empty.".to_owned());
+    }
+
+    let (ext, mime, format, data) = match img.format {
+        ImageFormat::Png => ("png", "image/png", ImageFormat::Png, img.bytes.clone()),
+        ImageFormat::Jpeg => ("jpg", "image/jpeg", ImageFormat::Jpeg, img.bytes.clone()),
+        ImageFormat::Webp => ("webp", "image/webp", ImageFormat::Webp, img.bytes.clone()),
+        ImageFormat::Gif => ("gif", "image/gif", ImageFormat::Gif, img.bytes.clone()),
+        ImageFormat::Tiff => {
+            if img.bytes.len() as u64 > MAX_RAW_DECODE_BYTES {
+                return Err("Pasted image exceeds the 10 MiB attachment limit.".to_owned());
+            }
+            let png = convert_image_bytes_to_png(&img.bytes, Some(image::ImageFormat::Tiff))?;
+            ("png", "image/png", ImageFormat::Png, png)
+        }
+        ImageFormat::Bmp => {
+            if img.bytes.len() as u64 > MAX_RAW_DECODE_BYTES {
+                return Err("Pasted image exceeds the 10 MiB attachment limit.".to_owned());
+            }
+            let png = convert_image_bytes_to_png(&img.bytes, Some(image::ImageFormat::Bmp))?;
+            ("png", "image/png", ImageFormat::Png, png)
+        }
+        ImageFormat::Ico | ImageFormat::Pnm => {
+            if img.bytes.len() as u64 > MAX_RAW_DECODE_BYTES {
+                return Err("Pasted image exceeds the 10 MiB attachment limit.".to_owned());
+            }
+            let png = convert_image_bytes_to_png(&img.bytes, None)?;
+            ("png", "image/png", ImageFormat::Png, png)
+        }
+        ImageFormat::Svg => {
+            return Err("SVG clipboard images are not supported.".to_owned());
+        }
+    };
+
+    if data.len() > MAX_IMAGE_BYTES {
+        return Err("Pasted image exceeds the 10 MiB attachment limit.".to_owned());
+    }
+
+    let attachment = ImageAttachment {
+        name: format!("pasted-image-{id}.{ext}"),
+        mime: mime.to_owned(),
+        data,
+    };
+    Ok((attachment, format))
 }
 
 /// Human-friendly harness display name used in `"Message {agent}"` placeholders.
@@ -246,12 +461,17 @@ impl ComposerPickerState {
 /// Compact bottom prompt composer entity.
 pub struct Composer {
     controller: ControllerHandle,
+    window_handle: AnyWindowHandle,
     input: Entity<InputState>,
     placeholder: SharedString,
     voice_controls: Entity<VoiceControls>,
     picker: ComposerPickerState,
     menu_focus: FocusHandle,
     menu_scroll: ScrollHandle,
+    pending_images: Vec<PendingImage>,
+    next_attachment_id: u64,
+    pending_mentions: Vec<String>,
+    attachment_notice: Option<String>,
     prewarmed: bool,
     show_more_hints: bool,
     _subscriptions: Vec<Subscription>,
@@ -322,15 +542,21 @@ impl Composer {
         );
 
         let picker = ComposerPickerState::new(target, &controller.machines_arc());
+        let window_handle = window.window_handle();
 
         Self {
             controller,
+            window_handle,
             input,
             placeholder: initial_placeholder,
             voice_controls,
             picker,
             menu_focus: cx.focus_handle(),
             menu_scroll: ScrollHandle::new(),
+            pending_images: Vec::new(),
+            next_attachment_id: 1,
+            pending_mentions: Vec::new(),
+            attachment_notice: None,
             prewarmed: false,
             show_more_hints: false,
             _subscriptions: vec![sub, voice_sub],
@@ -435,6 +661,7 @@ impl Composer {
         if !self.picker.set_target(target) {
             return;
         }
+        self.attachment_notice = None;
         if self.prewarmed && !is_new_draft {
             self.controller.cancel_prewarm();
             self.prewarmed = false;
@@ -472,6 +699,311 @@ impl Composer {
         (self.resolved_machine_id(), agent, model)
     }
 
+    /// Returns the number of pending image attachments currently queued in the composer.
+    pub fn pending_image_count(&self) -> usize {
+        self.pending_images.len()
+    }
+
+    /// Returns the slice of pending image attachments currently queued in the composer.
+    pub fn pending_images(&self) -> &[PendingImage] {
+        &self.pending_images
+    }
+
+    /// Returns the current inline attachment validation notice, if any.
+    pub fn attachment_notice(&self) -> Option<&str> {
+        self.attachment_notice.as_deref()
+    }
+
+    /// Removes a single pending image attachment by `id`.
+    pub fn remove_attachment(&mut self, id: u64, cx: &mut Context<Self>) {
+        let before = self.pending_images.len();
+        self.pending_images.retain(|item| item.id != id);
+        if self.pending_images.len() != before {
+            let text = self.input.read(cx).value().to_string();
+            self.handle_draft_change(&text, cx);
+        }
+    }
+
+    /// Clears all pending image attachments and dismisses any inline attachment notice.
+    pub fn clear_attachments(&mut self, cx: &mut Context<Self>) {
+        let had_any = !self.pending_images.is_empty() || self.attachment_notice.is_some();
+        self.pending_images.clear();
+        self.attachment_notice = None;
+        if had_any {
+            let text = self.input.read(cx).value().to_string();
+            self.handle_draft_change(&text, cx);
+        }
+    }
+
+    /// Attaches dropped or selected external `paths`: supported image files become pending
+    /// thumbnail attachments, and non-image files or folders insert `@path` references into the
+    /// composer prompt. Returns the total count of attached images and inserted path mentions.
+    pub fn attach_external_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> usize {
+        if paths.is_empty() {
+            return 0;
+        }
+
+        let workdir = self.active_local_workdir();
+        let mut attached_count = 0usize;
+        let mut new_mentions = Vec::new();
+        let mut latest_error: Option<String> = None;
+
+        for path in paths {
+            let is_dir = std::fs::metadata(path).is_ok_and(|meta| meta.is_dir());
+            let is_image = !is_dir
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(is_supported_image_ext);
+
+            if is_image {
+                if self.pending_images.len() >= MAX_ATTACHMENTS {
+                    latest_error = Some(format!(
+                        "Maximum of {MAX_ATTACHMENTS} image attachments reached."
+                    ));
+                    continue;
+                }
+                match decode_file_attachment(path) {
+                    Ok((attachment, format)) => {
+                        let id = self.alloc_attachment_id();
+                        let preview =
+                            Some(Arc::new(Image::from_bytes(format, attachment.data.clone())));
+                        self.pending_images.push(PendingImage {
+                            id,
+                            attachment,
+                            preview,
+                        });
+                        attached_count += 1;
+                    }
+                    Err(err) => {
+                        latest_error = Some(err);
+                    }
+                }
+            } else {
+                let mention = format_path_mention(path, workdir.as_deref());
+                new_mentions.push(mention);
+                attached_count += 1;
+            }
+        }
+
+        if let Some(err) = latest_error {
+            self.attachment_notice = Some(err);
+        } else if attached_count > 0 {
+            self.attachment_notice = None;
+        }
+
+        if !new_mentions.is_empty() {
+            self.enqueue_or_insert_mentions(new_mentions, cx);
+        }
+
+        let current_text = self.input.read(cx).value().to_string();
+        self.handle_draft_change(&current_text, cx);
+        attached_count
+    }
+
+    /// Inspects the OS clipboard for image entries or copied external file paths.
+    /// Returns `true` when clipboard media/paths were handled (including validation errors on an
+    /// image entry), or `false` when normal plain-text paste should proceed.
+    pub fn try_paste_clipboard_media(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+
+        let entries = item.entries();
+        let has_string_entry = entries
+            .iter()
+            .any(|entry| matches!(entry, ClipboardEntry::String(_)));
+        let mut handled_images = false;
+        let mut latest_error: Option<String> = None;
+
+        for entry in entries {
+            if let ClipboardEntry::Image(clipboard_img) = entry {
+                if matches!(clipboard_img.format, ImageFormat::Svg) && has_string_entry {
+                    continue;
+                }
+                handled_images = true;
+                if self.pending_images.len() >= MAX_ATTACHMENTS {
+                    latest_error = Some(format!(
+                        "Maximum of {MAX_ATTACHMENTS} image attachments reached."
+                    ));
+                    continue;
+                }
+                let next_id = self.next_attachment_id;
+                match decode_clipboard_image(clipboard_img, next_id) {
+                    Ok((attachment, format)) => {
+                        let id = self.alloc_attachment_id();
+                        let preview =
+                            Some(Arc::new(Image::from_bytes(format, attachment.data.clone())));
+                        self.pending_images.push(PendingImage {
+                            id,
+                            attachment,
+                            preview,
+                        });
+                    }
+                    Err(err) => {
+                        latest_error = Some(err);
+                    }
+                }
+            }
+        }
+
+        if handled_images {
+            if let Some(err) = latest_error {
+                self.attachment_notice = Some(err);
+            } else {
+                self.attachment_notice = None;
+            }
+            let current_text = self.input.read(cx).value().to_string();
+            self.handle_draft_change(&current_text, cx);
+            return true;
+        }
+
+        let mut external_paths = Vec::new();
+        for entry in entries {
+            if let ClipboardEntry::ExternalPaths(ext) = entry {
+                external_paths.extend(ext.paths().iter().cloned());
+            }
+        }
+        if !external_paths.is_empty() {
+            let count = self.attach_external_paths(&external_paths, cx);
+            self.flush_pending_mentions(window, cx);
+            if count > 0 {
+                self.focus_input(window, cx);
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Opens the native OS file chooser to attach images or insert `@path` file references.
+    pub fn prompt_attach_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(SharedString::from("Attach images or files")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(result) = receiver.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(Some(paths)) if !paths.is_empty() => {
+                    this.attach_external_paths(&paths, cx);
+                    this.flush_pending_mentions(window, cx);
+                    this.focus_input(window, cx);
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    if !this.try_paste_clipboard_media(window, cx) {
+                        this.attachment_notice = Some(format!("Could not open file picker: {err}"));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn alloc_attachment_id(&mut self) -> u64 {
+        let id = self.next_attachment_id;
+        self.next_attachment_id = self.next_attachment_id.saturating_add(1);
+        id
+    }
+
+    fn active_local_workdir(&self) -> Option<PathBuf> {
+        match &self.picker.target {
+            ComposerTarget::Existing {
+                machine_id,
+                session_id,
+            } => {
+                let is_local = self
+                    .controller
+                    .machines_arc()
+                    .iter()
+                    .any(|m| &m.id == machine_id && m.is_local);
+                if !is_local {
+                    return None;
+                }
+                self.controller
+                    .open_session_arc()
+                    .filter(|open| &open.row.machine_id == machine_id && &open.row.id == session_id)
+                    .and_then(|open| {
+                        open.active_worktree
+                            .clone()
+                            .or_else(|| open.row.cwd.clone())
+                    })
+            }
+            ComposerTarget::NewDraft { project_id, cwd } => cwd.clone().or_else(|| {
+                project_id.as_deref().and_then(|pid| {
+                    self.controller
+                        .projects_arc()
+                        .iter()
+                        .find(|p| p.id == pid)
+                        .and_then(|p| p.local_path.clone())
+                })
+            }),
+        }
+    }
+
+    fn enqueue_or_insert_mentions(&mut self, mentions: Vec<String>, cx: &mut Context<Self>) {
+        if mentions.is_empty() {
+            return;
+        }
+        let joined = mentions.join(" ");
+        let input = self.input.clone();
+        let window_handle = self.window_handle;
+        let inserted_now = window_handle
+            .update(cx, |_, window, cx| {
+                input.update(cx, |state, cx| {
+                    Self::insert_mention_piece(state, &joined, window, cx);
+                });
+            })
+            .is_ok();
+
+        if !inserted_now {
+            self.pending_mentions.extend(mentions);
+            let weak = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.flush_pending_mentions(window, cx);
+                    });
+                });
+            });
+        }
+    }
+
+    fn flush_pending_mentions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_mentions.is_empty() {
+            return;
+        }
+        let joined = std::mem::take(&mut self.pending_mentions).join(" ");
+        self.input.update(cx, |state, cx| {
+            Self::insert_mention_piece(state, &joined, window, cx);
+        });
+    }
+
+    fn insert_mention_piece(
+        state: &mut InputState,
+        joined: &str,
+        window: &mut Window,
+        cx: &mut Context<InputState>,
+    ) {
+        let existing = state.value().to_string();
+        let piece = if !existing.is_empty() && !existing.ends_with(char::is_whitespace) {
+            format!(" {joined} ")
+        } else {
+            format!("{joined} ")
+        };
+        state.insert(piece, window, cx);
+    }
+
     fn insert_transcript_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -491,14 +1023,21 @@ impl Composer {
         self.handle_draft_change(&updated, cx);
     }
 
-    /// Sends the current prompt text to either the active session or a new session.
+    /// Sends the current prompt text and/or pending images to the active session or a new session.
     pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_pending_mentions(window, cx);
         let raw = self.input.read(cx).value().to_string();
         let trimmed = raw.trim().to_owned();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() && self.pending_images.is_empty() {
             return;
         }
 
+        let images: Vec<ImageAttachment> = self
+            .pending_images
+            .drain(..)
+            .map(|item| item.attachment)
+            .collect();
+        self.attachment_notice = None;
         self.picker.close_menu();
         self.input.update(cx, |state, cx| state.clean(window, cx));
         self.prewarmed = false;
@@ -519,7 +1058,9 @@ impl Composer {
                             .map(|q| q.id.clone())
                     });
 
-                if let Some(question_id) = pending_free_text_id {
+                if let Some(question_id) = pending_free_text_id
+                    && images.is_empty()
+                {
                     self.controller
                         .answer_question(machine_id, session_id, question_id, trimmed);
                 } else {
@@ -527,6 +1068,7 @@ impl Composer {
                         machine_id,
                         session_id,
                         text: trimmed,
+                        images,
                     });
                 }
             }
@@ -540,6 +1082,7 @@ impl Composer {
                     agent,
                     model,
                     prompt: trimmed,
+                    images,
                 });
             }
         }
@@ -550,7 +1093,10 @@ impl Composer {
 
     fn handle_draft_change(&mut self, text: &str, cx: &mut Context<Self>) {
         if let ComposerTarget::NewDraft { cwd, .. } = &self.picker.target {
-            if text.trim().is_empty() {
+            let empty = text.trim().is_empty()
+                && self.pending_images.is_empty()
+                && self.pending_mentions.is_empty();
+            if empty {
                 if self.prewarmed {
                     self.prewarmed = false;
                     self.controller.cancel_prewarm();
@@ -564,6 +1110,13 @@ impl Composer {
         cx.notify();
     }
 
+    fn handle_paste_action(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_input_focused(window, cx) && self.try_paste_clipboard_media(window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -571,6 +1124,18 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let ks = &event.keystroke;
+        let is_paste_shortcut = (ks.modifiers.platform || ks.modifiers.control)
+            && !ks.modifiers.alt
+            && !ks.modifiers.shift
+            && ks.key.eq_ignore_ascii_case("v");
+        if is_paste_shortcut && self.is_input_focused(window, cx) {
+            if self.try_paste_clipboard_media(window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
+
         if self.picker.handle_keystroke(ks) {
             self.input.update(cx, |state, cx| state.focus(window, cx));
             window.prevent_default();
@@ -729,6 +1294,303 @@ impl Composer {
     fn resolved_machine_label(&self) -> (String, bool) {
         self.picker
             .resolved_machine_label(&self.controller.machines_arc())
+    }
+
+    fn active_queued_messages(&self) -> Option<(String, String, Vec<String>)> {
+        let ComposerTarget::Existing {
+            machine_id,
+            session_id,
+        } = &self.picker.target
+        else {
+            return None;
+        };
+        let open = self.controller.open_session_arc()?;
+        if &open.row.machine_id != machine_id || &open.row.id != session_id {
+            return None;
+        }
+        if open.queued_messages.is_empty() {
+            return None;
+        }
+        Some((
+            machine_id.clone(),
+            session_id.clone(),
+            open.queued_messages.clone(),
+        ))
+    }
+
+    fn edit_queued_steer(
+        &mut self,
+        machine_id: &str,
+        session_id: &str,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(removed) = self.controller.remove_queued_steer(
+            machine_id.to_owned(),
+            session_id.to_owned(),
+            index,
+        ) else {
+            return;
+        };
+        let updated = self.input.update(cx, |state, cx| {
+            let existing = state.value().to_string();
+            let combined = if existing.trim().is_empty() {
+                removed
+            } else if existing.ends_with(char::is_whitespace) {
+                format!("{existing}{removed}")
+            } else {
+                format!("{existing} {removed}")
+            };
+            state.set_value(combined.clone(), window, cx);
+            state.focus(window, cx);
+            combined
+        });
+        self.handle_draft_change(&updated, cx);
+    }
+
+    fn drop_queued_steer_at(
+        &mut self,
+        machine_id: &str,
+        session_id: &str,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .controller
+            .remove_queued_steer(machine_id.to_owned(), session_id.to_owned(), index)
+            .is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    fn render_steer_queue_bar(
+        &self,
+        machine_id: String,
+        session_id: String,
+        queued_messages: &[String],
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (label_fg, msg_fg, when_fg, action_fg, action_hover_fg) = if palette.dark {
+            (
+                Hsla::from(rgb(0x7a808c)),
+                Hsla::from(rgb(0xcfd4dc)),
+                Hsla::from(rgb(0x6e737e)),
+                Hsla::from(rgb(0x9aa0aa)),
+                Hsla::from(rgb(0xffffff)),
+            )
+        } else {
+            (
+                palette.muted,
+                palette.fg,
+                palette.dim,
+                palette.muted,
+                palette.fg,
+            )
+        };
+
+        let mut queue_box = div()
+            .id("composer-steer-queue")
+            .debug_selector(|| "composer-steer-queue".into())
+            .w_full()
+            .mb(px(6.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(palette.dark_tint(0.10, palette.border))
+            .bg(palette.dark_tint(0.03, palette.bg_surface))
+            .px(px(12.0))
+            .py(px(6.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0));
+
+        for (idx, msg) in queued_messages.iter().enumerate() {
+            let single_line = msg.replace(['\r', '\n'], " ");
+            let mid_edit = machine_id.clone();
+            let sid_edit = session_id.clone();
+            let mid_remove = machine_id.clone();
+            let sid_remove = session_id.clone();
+            let hover_bg = palette.hover;
+
+            let row = div()
+                .id(("composer-steer-row", idx))
+                .w_full()
+                .min_h(px(20.0))
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(mono_font())
+                        .text_size(px(11.5))
+                        .text_color(label_fg)
+                        .child("Steer"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .font_family(sans_font())
+                        .text_size(px(12.5))
+                        .text_color(msg_fg)
+                        .child(SharedString::from(single_line)),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .font_family(mono_font())
+                                .text_size(px(11.0))
+                                .text_color(when_fg)
+                                .child("after the current step"),
+                        )
+                        .child(
+                            div()
+                                .id(("composer-steer-edit", idx))
+                                .debug_selector(move || format!("composer-steer-edit-{idx}"))
+                                .cursor_pointer()
+                                .font_family(mono_font())
+                                .text_size(px(11.5))
+                                .text_color(action_fg)
+                                .hover(move |s| s.text_color(action_hover_fg))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.edit_queued_steer(&mid_edit, &sid_edit, idx, window, cx);
+                                }))
+                                .child("Edit"),
+                        )
+                        .child(
+                            div()
+                                .id(("composer-steer-remove", idx))
+                                .debug_selector(move || format!("composer-steer-remove-{idx}"))
+                                .size(px(18.0))
+                                .rounded(px(RADIUS_XS))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.drop_queued_steer_at(&mid_remove, &sid_remove, idx, cx);
+                                }))
+                                .child(icons::render_glyph(icons::UiGlyph::Close, 11.0, action_fg)),
+                        ),
+                );
+            queue_box = queue_box.child(row);
+        }
+
+        queue_box
+    }
+
+    fn render_attachment_strip(
+        &self,
+        palette: &BeepPalette,
+        muted: Hsla,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let chip_border = palette.dark_tint(0.10, palette.border);
+        let chip_bg = palette.dark_tint(0.04, palette.bg_surface);
+        let thumb_bg = palette.dark_tint(0.06, palette.bg_elevated);
+        let hover_bg = palette.hover;
+
+        let mut strip = div()
+            .id("composer-attachments")
+            .debug_selector(|| "composer-attachments".into())
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .pt(px(2.0));
+
+        for item in &self.pending_images {
+            let att_id = item.id;
+            let name = item.attachment.name.clone();
+            let fallback_color = muted;
+            let thumb: AnyElement = if let Some(preview) = item.preview.clone() {
+                img(preview)
+                    .w(px(38.0))
+                    .h(px(38.0))
+                    .object_fit(ObjectFit::Cover)
+                    .with_fallback(move || {
+                        icons::render_glyph(icons::UiGlyph::Artifacts, 15.0, fallback_color)
+                    })
+                    .into_any_element()
+            } else {
+                icons::render_glyph(icons::UiGlyph::Artifacts, 15.0, muted)
+            };
+
+            let chip = div()
+                .id(("composer-att-chip", att_id))
+                .debug_selector(move || format!("composer-att-chip-{att_id}"))
+                .h(px(48.0))
+                .max_w(px(220.0))
+                .pl(px(5.0))
+                .pr(px(6.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(chip_border)
+                .bg(chip_bg)
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(38.0))
+                        .h(px(38.0))
+                        .flex_shrink_0()
+                        .rounded(px(4.0))
+                        .overflow_hidden()
+                        .bg(thumb_bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(thumb),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w(px(132.0))
+                        .truncate()
+                        .font_family(mono_font())
+                        .text_size(px(11.5))
+                        .text_color(palette.fg)
+                        .child(SharedString::from(name)),
+                )
+                .child(
+                    div()
+                        .id(("composer-att-remove", att_id))
+                        .debug_selector(move || format!("composer-att-remove-{att_id}"))
+                        .size(px(18.0))
+                        .flex_shrink_0()
+                        .rounded(px(RADIUS_XS))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_attachment(att_id, cx);
+                        }))
+                        .child(icons::render_glyph(icons::UiGlyph::Close, 11.0, muted)),
+                );
+
+            strip = strip.child(chip);
+        }
+
+        strip
     }
 
     fn render_model_menu_popover(
@@ -955,8 +1817,13 @@ fn menu_row(
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.pending_mentions.is_empty() {
+            self.flush_pending_mentions(window, cx);
+        }
         let palette = BeepPalette::current(cx);
         let has_text = !self.input.read(cx).value().trim().is_empty();
+        let has_images = !self.pending_images.is_empty();
+        let has_content = has_text || has_images;
         let (agent_id, model_name, session_running) = self.active_session_meta();
 
         let desired_placeholder =
@@ -993,6 +1860,7 @@ impl Render for Composer {
         };
         let attach_btn = div()
             .id("composer-attach-btn")
+            .debug_selector(|| "composer-attach-btn".into())
             .w(px(24.0))
             .h(px(24.0))
             .flex_shrink_0()
@@ -1002,8 +1870,8 @@ impl Render for Composer {
             .flex()
             .items_center()
             .justify_center()
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(ComposerEvent::AttachFiles);
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.prompt_attach_files(window, cx);
             }))
             .child(icons::render_glyph(icons::UiGlyph::Plus, 15.0, muted));
 
@@ -1159,8 +2027,8 @@ impl Render for Composer {
             right_controls = right_controls.child(self.voice_controls.clone());
         }
 
-        let show_stop = !has_text && session_running;
-        let enabled = has_text || show_stop;
+        let show_stop = !has_content && session_running;
+        let enabled = has_content || show_stop;
         let (action_bg, action_fg) = if enabled {
             (Hsla::from(rgb(0xe6e8ec)), Hsla::from(rgb(0x141519)))
         } else if palette.dark {
@@ -1215,19 +2083,88 @@ impl Render for Composer {
             .child(input_el)
             .child(right_controls);
 
-        let container = div()
+        let drop_accent = palette.accent;
+        let drop_tint = palette
+            .accent
+            .opacity(if palette.dark { 0.08 } else { 0.06 });
+        let mut container = div()
+            .id("composer-card")
             .w_full()
             .min_h(px(44.0))
             .flex()
-            .items_center()
+            .flex_col()
+            .justify_center()
+            .gap(px(6.0))
             .rounded(px(10.0))
             .shadow_sm()
             .bg(bar_bg)
             .border_1()
             .border_color(bar_border)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.border_color(drop_accent).bg(drop_tint)
+            })
             .px(px(12.0))
-            .py(px(7.0))
-            .child(main_row);
+            .py(px(7.0));
+
+        if has_images {
+            container = container.child(self.render_attachment_strip(&palette, muted, cx));
+        }
+
+        if let Some(notice) = self.attachment_notice.clone() {
+            let notice_err = palette.err;
+            let notice_hover = palette.hover;
+            container = container.child(
+                div()
+                    .id("composer-attachment-notice")
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(notice_err.opacity(0.32))
+                    .bg(notice_err.opacity(0.10))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(icons::alert(notice_err))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(sans_font())
+                                    .text_size(px(12.0))
+                                    .text_color(notice_err)
+                                    .child(SharedString::from(notice)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("composer-attachment-notice-dismiss")
+                            .size(px(18.0))
+                            .flex_shrink_0()
+                            .rounded(px(RADIUS_XS))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(move |s| s.bg(notice_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.attachment_notice = None;
+                                cx.notify();
+                            }))
+                            .child(icons::render_glyph(icons::UiGlyph::Close, 11.0, notice_err)),
+                    ),
+            );
+        }
+
+        container = container.child(main_row);
 
         let hints_left_text = if self.show_more_hints {
             "⇧Tab mode   ⌘. stop   esc back   ⌘2 files   ⌘3 changes   ⌘4 artifacts"
@@ -1274,14 +2211,32 @@ impl Render for Composer {
                     .child(hints_right_text),
             );
 
+        let steer_queue = self
+            .active_queued_messages()
+            .map(|(mid, sid, msgs)| self.render_steer_queue_bar(mid, sid, &msgs, &palette, cx));
+
+        let root_drop_accent = palette.accent;
+        let root_drop_tint = palette.accent.opacity(0.04);
         div()
             .id("composer-root")
             .relative()
             .w_full()
+            .rounded(px(10.0))
             .track_focus(&self.menu_focus)
+            .capture_action(cx.listener(Self::handle_paste_action))
             .capture_key_down(cx.listener(Self::handle_key_down))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.border_color(root_drop_accent).bg(root_drop_tint)
+            })
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                if this.attach_external_paths(paths.paths(), cx) > 0 {
+                    this.flush_pending_mentions(window, cx);
+                    this.focus_input(window, cx);
+                }
+            }))
             .flex()
             .flex_col()
+            .when_some(steer_queue, |root, queue| root.child(queue))
             .child(container)
             .child(hints_bar)
     }
@@ -1576,5 +2531,285 @@ mod tests {
         }));
         assert_eq!(picker.open_menu, None);
         assert_eq!(picker.highlighted_model, None);
+    }
+
+    fn make_test_image_bytes(format: image::ImageFormat) -> Vec<u8> {
+        let img = image::RgbaImage::from_fn(2, 2, |x, y| {
+            image::Rgba([(x * 100) as u8, (y * 100) as u8, 180, 255])
+        });
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), format)
+            .expect("encode test image");
+        out
+    }
+
+    #[test]
+    fn supported_image_extensions_path_mentions_and_tiff_to_png_conversion() {
+        use super::{convert_image_bytes_to_png, format_path_mention, is_supported_image_ext};
+        use std::path::Path;
+
+        for ext in [
+            "png", ".PNG", "jpg", "JPEG", "webp", "GIF", "bmp", "tiff", ".TIF",
+        ] {
+            assert!(
+                is_supported_image_ext(ext),
+                "expected {ext} to be supported"
+            );
+        }
+        for ext in ["rs", "txt", "toml", "svg", "pdf", ""] {
+            assert!(
+                !is_supported_image_ext(ext),
+                "expected {ext} to be unsupported"
+            );
+        }
+
+        assert_eq!(
+            format_path_mention(Path::new("src/main.rs"), None),
+            "@src/main.rs"
+        );
+        assert_eq!(
+            format_path_mention(Path::new("/srv/project/with spaces/file.rs"), None),
+            "@\"/srv/project/with spaces/file.rs\""
+        );
+        assert_eq!(
+            format_path_mention(
+                Path::new("/srv/project/src/lib.rs"),
+                Some(Path::new("/srv/project"))
+            ),
+            "@src/lib.rs"
+        );
+        assert_eq!(
+            format_path_mention(
+                Path::new("/srv/project/my folder/lib.rs"),
+                Some(Path::new("/srv/project"))
+            ),
+            "@\"my folder/lib.rs\""
+        );
+
+        let tiff_bytes = make_test_image_bytes(image::ImageFormat::Tiff);
+        let png_from_tiff = convert_image_bytes_to_png(&tiff_bytes, Some(image::ImageFormat::Tiff))
+            .expect("tiff converts to png");
+        assert!(png_from_tiff.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let decoded = image::load_from_memory_with_format(&png_from_tiff, image::ImageFormat::Png)
+            .expect("valid png output");
+        assert_eq!((decoded.width(), decoded.height()), (2, 2));
+
+        let bmp_bytes = make_test_image_bytes(image::ImageFormat::Bmp);
+        let png_from_bmp = convert_image_bytes_to_png(&bmp_bytes, Some(image::ImageFormat::Bmp))
+            .expect("bmp converts to png");
+        assert!(png_from_bmp.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn attach_external_paths_clipboard_paste_image_only_submit_and_steer_queue(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::Composer;
+        use beep_app::state::SendPromptRequest;
+        use beep_app::{AppController, AppPaths, NullSink, RowStatus};
+        use gpui_kit::{
+            AppContext as _, ClipboardItem, Context, Entity, Image, ImageFormat, IntoElement,
+            ParentElement as _, Render, Styled as _, Window, div,
+        };
+        use std::sync::Arc;
+
+        struct TestView(Entity<Composer>);
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(self.0.clone())
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let controller = AppController::start_offline_preview(
+            AppPaths::new(dir.path().join("app")).expect("paths"),
+            Arc::new(NullSink),
+            runtime.handle().clone(),
+        )
+        .expect("preview controller");
+
+        let files_dir = dir.path().join("with space");
+        std::fs::create_dir_all(&files_dir).expect("create files dir");
+        let png_path = files_dir.join("diagram.png");
+        std::fs::write(&png_path, make_test_image_bytes(image::ImageFormat::Png))
+            .expect("write png");
+        let source_path = files_dir.join("helper.rs");
+        std::fs::write(&source_path, "fn helper() {}\n").expect("write source");
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply_beep_theme(true, cx);
+        });
+
+        let handle = controller.clone();
+        let (root, cx) = cx.add_window_view(move |window, cx| {
+            TestView(cx.new(|cx| {
+                Composer::new(
+                    handle,
+                    ComposerTarget::NewDraft {
+                        project_id: None,
+                        cwd: None,
+                    },
+                    window,
+                    cx,
+                )
+            }))
+        });
+        let composer = root.update(cx, |view, _| view.0.clone());
+
+        // 1. attach_external_paths attaches PNG to pending_images and inserts @path for non-image.
+        let attached = composer.update(cx, |composer, cx| {
+            composer.attach_external_paths(&[png_path.clone(), source_path.clone()], cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(attached, 2);
+        composer.read_with(cx, |composer, cx| {
+            assert_eq!(composer.pending_image_count(), 1);
+            assert_eq!(composer.pending_images()[0].attachment.name, "diagram.png");
+            assert_eq!(composer.pending_images()[0].attachment.mime, "image/png");
+            assert!(composer.pending_images()[0].preview.is_some());
+            let input_val = composer.input.read(cx).value().to_string();
+            let expected_mention = format!("@\"{}\"", source_path.to_string_lossy());
+            assert!(
+                input_val.contains(&expected_mention),
+                "expected {input_val:?} to contain {expected_mention:?}"
+            );
+        });
+        assert!(cx.debug_bounds("composer-attachments").is_some());
+
+        // 2. Clipboard TIFF image paste converts to PNG and leaves plain-text paste untouched.
+        let tiff_clip = Image::from_bytes(
+            ImageFormat::Tiff,
+            make_test_image_bytes(image::ImageFormat::Tiff),
+        );
+        cx.write_to_clipboard(ClipboardItem::new_image(&tiff_clip));
+        let pasted_media = cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.try_paste_clipboard_media(window, cx)
+            })
+        });
+        assert!(pasted_media);
+        composer.read_with(cx, |composer, _| {
+            assert_eq!(composer.pending_image_count(), 2);
+            assert_eq!(composer.pending_images()[1].attachment.mime, "image/png");
+            assert_eq!(
+                composer.pending_images()[1].attachment.name,
+                "pasted-image-2.png"
+            );
+        });
+
+        cx.write_to_clipboard(ClipboardItem::new_string("plain text".to_owned()));
+        let pasted_plain = cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.try_paste_clipboard_media(window, cx)
+            })
+        });
+        assert!(!pasted_plain);
+
+        // 3. Image-only submission works when text is empty and pending_images is non-empty.
+        cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.clear_attachments(cx);
+                composer
+                    .input
+                    .update(cx, |state, cx| state.clean(window, cx));
+                composer.attach_external_paths(std::slice::from_ref(&png_path), cx);
+            });
+        });
+        cx.run_until_parked();
+        composer.read_with(cx, |composer, cx| {
+            assert!(composer.input.read(cx).value().trim().is_empty());
+            assert_eq!(composer.pending_image_count(), 1);
+        });
+        let send_btn = cx.debug_bounds("composer-action").expect("send button");
+        cx.simulate_click(send_btn.center(), Modifiers::default());
+        cx.run_until_parked();
+        composer.read_with(cx, |composer, _| {
+            assert_eq!(composer.pending_image_count(), 0);
+        });
+        let opened = controller.open_session_arc().expect("image-only session");
+        assert!(
+            opened
+                .entries
+                .iter()
+                .any(|entry| entry.markdown.contains("diagram.png")),
+            "expected image-only session transcript to reference diagram.png"
+        );
+
+        // 4. Steer queue bar renders queued steers above composer, supports Edit and x remove.
+        let running = controller
+            .sessions_arc()
+            .iter()
+            .find(|row| row.status == RowStatus::Working)
+            .expect("working session")
+            .clone();
+        controller.select_session(running.machine_id.clone(), running.id.clone());
+        controller.send_prompt(SendPromptRequest {
+            machine_id: running.machine_id.clone(),
+            session_id: running.id.clone(),
+            text: "First steer step".to_owned(),
+            images: Vec::new(),
+        });
+        controller.send_prompt(SendPromptRequest {
+            machine_id: running.machine_id.clone(),
+            session_id: running.id.clone(),
+            text: "Second steer step".to_owned(),
+            images: Vec::new(),
+        });
+
+        composer.update(cx, |composer, cx| {
+            composer.set_target(
+                ComposerTarget::Existing {
+                    machine_id: running.machine_id.clone(),
+                    session_id: running.id.clone(),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("composer-steer-queue").is_some());
+
+        let edit_first = cx
+            .debug_bounds("composer-steer-edit-0")
+            .expect("edit first steer");
+        cx.simulate_click(edit_first.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            controller.open_session_arc().expect("open").queued_messages,
+            vec!["Second steer step".to_owned()]
+        );
+        cx.update(|window, cx| {
+            let composer_ref = composer.read(cx);
+            assert_eq!(
+                composer_ref.input.read(cx).value().as_ref(),
+                "First steer step"
+            );
+            assert!(composer_ref.is_input_focused(window, cx));
+        });
+
+        let remove_remaining = cx
+            .debug_bounds("composer-steer-remove-0")
+            .expect("remove remaining steer");
+        cx.simulate_click(remove_remaining.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            controller
+                .open_session_arc()
+                .expect("open")
+                .queued_messages
+                .is_empty()
+        );
+        assert!(cx.debug_bounds("composer-steer-queue").is_none());
     }
 }

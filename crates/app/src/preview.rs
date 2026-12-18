@@ -11,12 +11,12 @@ use crate::{
         TodoStatus, ToolStep, TranscriptLoad, UsageSnapshot,
     },
     status::{RowStatus, RowStatusFacts},
-    transcript::now_epoch_ms,
-    usage::{Subscription, snapshot_from_spend},
+    transcript::{now_epoch_ms, system_time_ms},
+    usage::{Subscription, VoiceReading, snapshot_from_spend_at},
 };
 use beep_proto::{
-    CreditScope, CreditUnit, HarnessBill, PlanLimits, PlanWindow, ProviderCredits, SpendPeriod,
-    SpendReport,
+    CreditScope, CreditUnit, HarnessBill, ModelSpend, PlanLimits, PlanWindow, ProviderCredits,
+    SpendCell, SpendPeriod, SpendReport, UsageTableRow,
 };
 use std::{
     collections::HashMap,
@@ -62,22 +62,25 @@ struct IdleSeed<'a> {
 
 fn preview_usage() -> UsageSnapshot {
     let now = SystemTime::now();
+    let now_ms = system_time_ms(now);
     let window = |minutes, used_percent, scope: Option<&str>, hours: u64| PlanWindow {
         minutes,
         used_percent,
         scope: scope.map(str::to_owned),
         resets_at: now.checked_add(Duration::from_secs(hours * 3600)),
     };
-    let plan = |agent: &str, tier: &str, windows| PlanLimits {
+    let plan = |agent: &str, tier: Option<&str>, age_secs: u64, windows| PlanLimits {
         agent: agent.into(),
-        plan: Some(tier.to_owned()),
+        plan: tier.map(str::to_owned),
         windows,
         machine_name: "build-box".to_owned(),
         account: None,
-        as_of: now,
+        as_of: now
+            .checked_sub(Duration::from_secs(age_secs))
+            .unwrap_or(now),
         credits: Vec::new(),
     };
-    let mut router = plan("flsh", "API", Vec::new());
+    let mut router = plan("flsh", None, 4 * 3600, Vec::new());
     router.credits.push(ProviderCredits {
         provider: "openrouter".to_owned(),
         scope: CreditScope::Account,
@@ -88,66 +91,301 @@ fn preview_usage() -> UsageSnapshot {
         resets: None,
     });
 
-    let mut usage = snapshot_from_spend(&SpendReport {
-        limits: vec![
-            plan(
-                "claude",
-                "max",
-                vec![
-                    window(300, 0.0, None, 3),
-                    window(10080, 47.0, None, 65),
-                    window(10080, 2.0, Some("Fable"), 65),
-                ],
-            ),
-            plan("codex", "pro", vec![window(10080, 78.0, None, 42)]),
-            plan(
-                "agy",
-                "ultra",
-                vec![
-                    window(1440, 1.0, Some("Flash"), 9),
-                    window(1440, 81.0, Some("Pro"), 9),
-                ],
-            ),
-            router,
-        ],
-        today: preview_period(0.0, 0, 875_000, 490_000),
-        week: preview_period(24.68, 685_000, 4_520_000, 2_280_000),
-        month: preview_period(118.32, 3_120_000, 16_600_000, 8_970_000),
-        historical: Vec::new(),
-    });
-    usage.set_voice_balance(Some(
+    let today_cells = vec![
+        preview_cell(
+            Some("acme/api"),
+            "claude",
+            "claude-opus-4-6",
+            true,
+            9.80,
+            520_000,
+        ),
+        preview_cell(
+            Some("acme/web"),
+            "claude",
+            "claude-sonnet-4-6",
+            true,
+            4.40,
+            355_000,
+        ),
+        preview_cell(Some("acme/cli"), "codex", "gpt-5.4", true, 8.10, 490_000),
+    ];
+    let week_cells = vec![
+        preview_cell(
+            Some("acme/api"),
+            "flsh",
+            "qwen-3-coder",
+            false,
+            15.40,
+            430_000,
+        ),
+        preview_cell(
+            Some("acme/mobile"),
+            "flsh",
+            "qwen-3-coder",
+            false,
+            9.28,
+            255_000,
+        ),
+        preview_cell(
+            Some("acme/api"),
+            "claude",
+            "claude-opus-4-6",
+            true,
+            26.50,
+            2_720_000,
+        ),
+        preview_cell(
+            Some("acme/web"),
+            "claude",
+            "claude-sonnet-4-6",
+            true,
+            12.60,
+            1_800_000,
+        ),
+        preview_cell(Some("acme/cli"), "codex", "gpt-5.4", true, 18.40, 2_280_000),
+        preview_cell(
+            Some("acme/docs"),
+            "agy",
+            "gemini-3.1-pro",
+            true,
+            6.20,
+            640_000,
+        ),
+    ];
+    let month_cells = vec![
+        preview_cell(
+            Some("acme/api"),
+            "flsh",
+            "qwen-3-coder",
+            false,
+            64.12,
+            1_690_000,
+        ),
+        preview_cell(
+            Some("acme/mobile"),
+            "flsh",
+            "qwen-3-coder",
+            false,
+            34.80,
+            910_000,
+        ),
+        preview_cell(
+            Some("acme/web"),
+            "flsh",
+            "claude-sonnet-4-6",
+            false,
+            19.40,
+            520_000,
+        ),
+        preview_cell(
+            Some("acme/api"),
+            "claude",
+            "claude-opus-4-6",
+            true,
+            108.40,
+            10_200_000,
+        ),
+        preview_cell(
+            Some("acme/web"),
+            "claude",
+            "claude-sonnet-4-6",
+            true,
+            41.20,
+            6_400_000,
+        ),
+        preview_cell(Some("acme/cli"), "codex", "gpt-5.4", true, 72.80, 8_970_000),
+        preview_cell(
+            Some("acme/docs"),
+            "agy",
+            "gemini-3.1-pro",
+            true,
+            21.50,
+            2_450_000,
+        ),
+    ];
+
+    let today_daily = vec![
+        preview_daily("2026-04-18", Some("acme/api"), 0.0, 520_000),
+        preview_daily("2026-04-18", Some("acme/cli"), 0.0, 490_000),
+        preview_daily("2026-04-18", Some("acme/web"), 0.0, 355_000),
+    ];
+    let week_daily = vec![
+        preview_daily("2026-04-18", Some("acme/api"), 8.20, 1_480_000),
+        preview_daily("2026-04-18", Some("acme/mobile"), 5.10, 140_000),
+        preview_daily("2026-04-17", Some("acme/api"), 7.20, 1_670_000),
+        preview_daily("2026-04-17", Some("acme/cli"), 0.0, 2_280_000),
+        preview_daily("2026-04-16", Some("acme/mobile"), 4.18, 115_000),
+        preview_daily("2026-04-16", Some("acme/web"), 0.0, 1_800_000),
+        preview_daily("2026-04-15", Some("acme/docs"), 0.0, 640_000),
+    ];
+    let month_daily = vec![
+        preview_daily("2026-04-18", Some("acme/api"), 24.12, 4_200_000),
+        preview_daily("2026-04-17", Some("acme/mobile"), 18.80, 910_000),
+        preview_daily("2026-04-15", Some("acme/web"), 19.40, 6_920_000),
+        preview_daily("2026-04-12", Some("acme/api"), 40.00, 7_690_000),
+        preview_daily("2026-04-09", Some("acme/cli"), 0.0, 8_970_000),
+        preview_daily("2026-04-04", Some("acme/docs"), 16.00, 2_450_000),
+    ];
+
+    let mut usage = snapshot_from_spend_at(
+        &SpendReport {
+            limits: vec![
+                plan(
+                    "claude",
+                    Some("max"),
+                    60,
+                    vec![
+                        window(300, 0.0, None, 3),
+                        window(10080, 47.0, None, 65),
+                        window(10080, 2.0, Some("Fable"), 65),
+                    ],
+                ),
+                plan(
+                    "codex",
+                    Some("pro"),
+                    0,
+                    vec![window(300, 4.0, None, 2), window(10080, 78.0, None, 42)],
+                ),
+                plan(
+                    "agy",
+                    None,
+                    0,
+                    vec![
+                        window(300, 1.0, Some("Gemini Models"), 4),
+                        window(300, 0.0, Some("Claude and GPT models"), 4),
+                        window(10080, 83.0, Some("Gemini Models"), 84),
+                        window(10080, 19.0, Some("Claude and GPT models"), 84),
+                    ],
+                ),
+                router,
+            ],
+            today: preview_period_from_cells(today_cells, today_daily),
+            week: preview_period_from_cells(week_cells, week_daily),
+            month: preview_period_from_cells(month_cells, month_daily),
+            historical: Vec::new(),
+        },
+        now_ms,
+    );
+    usage.set_voice_balance(Some(VoiceReading::from_subscription_at(
         Subscription {
-            tier: Some("creator".to_owned()),
+            tier: Some("payg".to_owned()),
             character_count: 66_200,
             character_limit: 100_000,
-            next_character_count_reset_unix: Some(now_epoch_ms() / 1000 + 12 * 86400),
-        }
-        .into(),
-    ));
+            next_character_count_reset_unix: Some(now_ms / 1_000 + (9 * 24 + 1) * 3_600),
+        },
+        now_ms,
+    )));
+    usage.set_dictated_voice_ms(185_000, 2_640_000);
 
     usage
 }
 
-fn preview_period(cost_usd: f64, metered_tokens: u64, claude: u64, codex: u64) -> SpendPeriod {
-    let bill = |agent: &str, tokens, subscription, cost_usd| HarnessBill {
+fn preview_cell(
+    project: Option<&str>,
+    agent: &str,
+    model: &str,
+    subscription: bool,
+    cost_usd: f64,
+    tokens: u64,
+) -> SpendCell {
+    SpendCell {
+        project: project.map(str::to_owned),
         agent: agent.into(),
-        tokens,
+        model: model.into(),
         subscription,
         cost_usd,
-        models: Vec::new(),
-    };
-    let mut harnesses = Vec::new();
-    if metered_tokens > 0 {
-        harnesses.push(bill("flsh", metered_tokens, false, Some(cost_usd)));
+        tokens,
     }
-    harnesses.push(bill("claude", claude, true, None));
-    harnesses.push(bill("codex", codex, true, None));
+}
+
+fn preview_daily(date: &str, project: Option<&str>, cost_usd: f64, tokens: u64) -> UsageTableRow {
+    UsageTableRow {
+        first: Some(date.to_owned()),
+        last: Some(date.to_owned()),
+        project: project.map(str::to_owned),
+        agent: None,
+        cost_usd,
+        tokens,
+    }
+}
+
+fn preview_period_from_cells(cells: Vec<SpendCell>, daily: Vec<UsageTableRow>) -> SpendPeriod {
+    use std::{cmp::Reverse, collections::BTreeMap};
+
+    #[derive(Default)]
+    struct HarnessAccum {
+        cost_usd: f64,
+        tokens: u64,
+        models: BTreeMap<String, u64>,
+    }
+
+    let mut cost_usd = 0.0;
+    let mut metered_tokens: u64 = 0;
+    let mut subscription_tokens: u64 = 0;
+    let mut by_harness: BTreeMap<(String, bool), HarnessAccum> = BTreeMap::new();
+
+    for cell in &cells {
+        if cell.subscription {
+            subscription_tokens = subscription_tokens.saturating_add(cell.tokens);
+        } else {
+            cost_usd += cell.cost_usd;
+            metered_tokens = metered_tokens.saturating_add(cell.tokens);
+        }
+        let entry = by_harness
+            .entry((cell.agent.to_string(), cell.subscription))
+            .or_default();
+        entry.cost_usd += cell.cost_usd;
+        entry.tokens = entry.tokens.saturating_add(cell.tokens);
+        let model_tokens = entry.models.entry(cell.model.to_string()).or_default();
+        *model_tokens = model_tokens.saturating_add(cell.tokens);
+    }
+
+    let mut harnesses: Vec<HarnessBill> = by_harness
+        .into_iter()
+        .map(|((agent, subscription), accum)| {
+            let mut models: Vec<ModelSpend> = accum
+                .models
+                .into_iter()
+                .map(|(m, t)| ModelSpend {
+                    model: m.into(),
+                    tokens: t,
+                })
+                .collect();
+            models.sort_by_key(|a| Reverse(a.tokens));
+            HarnessBill {
+                agent: agent.into(),
+                subscription,
+                cost_usd: (accum.cost_usd > 0.0).then_some(accum.cost_usd),
+                tokens: accum.tokens,
+                models,
+            }
+        })
+        .collect();
+    harnesses.sort_by(|a, b| {
+        let paid_a = if a.subscription {
+            0.0
+        } else {
+            a.cost_usd.unwrap_or(0.0)
+        };
+        let paid_b = if b.subscription {
+            0.0
+        } else {
+            b.cost_usd.unwrap_or(0.0)
+        };
+        paid_b
+            .partial_cmp(&paid_a)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.tokens.cmp(&a.tokens))
+    });
 
     SpendPeriod {
         cost_usd,
         metered_tokens,
-        subscription_tokens: claude + codex,
+        subscription_tokens,
         harnesses,
+        daily,
+        cells,
         ..SpendPeriod::default()
     }
 }
@@ -1274,6 +1512,7 @@ index 1111111..2222222 100644
         load: TranscriptLoad::Loaded,
         can_reply: true,
         pending_question: None,
+        queued_messages: Vec::new(),
         worktrees: Vec::new(),
         active_worktree,
         manual_worktree: false,

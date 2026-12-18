@@ -13,35 +13,39 @@ use beep_app::state::{
     ChatEntryKind, ProjectSummary, SessionDetail, SessionRow, UsageSnapshot,
     deterministic_color_index,
 };
-use gpui_kit::component::{scroll::ScrollableElement as _, tooltip::Tooltip};
+use gpui_kit::component::{
+    input::{Input, InputEvent, InputState},
+    scroll::ScrollableElement as _,
+    tooltip::Tooltip,
+};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div, point, px, rgb,
-    svg,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, RenderOnce,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    WindowControlArea, div, point, px,
 };
 
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, mono_font, sans_font, swatch_color};
+use crate::theme::{BeepPalette, CTL_HEIGHT_PX, RADIUS_XS, mono_font, sans_font, swatch_color};
 use crate::top_bar_popovers::{TopBarCluster, render_top_bar_right_cluster};
 
 /// Fixed height of the Timeline top page header (`40px`).
 pub const TIMELINE_HEADER_HEIGHT_PX: f32 = 40.0;
 
-/// Fixed height of the Timeline filter/zoom/split toolbar (`34px`).
-pub const TIMELINE_TOOLBAR_HEIGHT_PX: f32 = 34.0;
+/// Fixed height of the Timeline filter/zoom/split toolbar (`38px`).
+pub const TIMELINE_TOOLBAR_HEIGHT_PX: f32 = 38.0;
 
-/// Fixed width of the left sticky session column (`236px`).
-pub const TIMELINE_LEFT_COL_WIDTH_PX: f32 = 236.0;
+/// Fixed width of the left sticky session column (`248px`, matching `.htl-left`).
+pub const TIMELINE_LEFT_COL_WIDTH_PX: f32 = 248.0;
 
-/// Fixed height of the Gantt header row (`SESSION | STATE` + time axis ticks, `26px`).
-pub const TIMELINE_AXIS_HEADER_HEIGHT_PX: f32 = 26.0;
+/// Fixed height of the Gantt header row (`SESSION | STATE` + time axis ticks, `28px`).
+pub const TIMELINE_AXIS_HEADER_HEIGHT_PX: f32 = 28.0;
 
 /// Fixed height of each session swimlane row (`44px`).
 pub const TIMELINE_ROW_HEIGHT_PX: f32 = 44.0;
 
-/// Fixed height of the bottom keyboard hints bar (`24px`).
-pub const TIMELINE_FOOTER_HEIGHT_PX: f32 = 24.0;
+/// Fixed height of the bottom keyboard hints bar (`28px`).
+pub const TIMELINE_FOOTER_HEIGHT_PX: f32 = 28.0;
 
 /// Preferred minimum width of an uncrowded turn pill (`112px`).
 pub const MIN_TURN_PILL_WIDTH_PX: f32 = 112.0;
@@ -58,8 +62,8 @@ pub const DEFAULT_TIMELINE_VISIBLE_ROWS: usize = 50;
 /// Height of each horizontal turn bar inside a `44px` swimlane row (`26px`).
 const TURN_BAR_HEIGHT_PX: f32 = 26.0;
 
-/// Corner radius of each horizontal turn bar (`3.5px`).
-const TURN_BAR_RADIUS_PX: f32 = 3.5;
+/// Corner radius of each horizontal turn bar (`4.5px`).
+const TURN_BAR_RADIUS_PX: f32 = RADIUS_XS;
 
 /// Minimum width at which delicate `1px` tool-call tick hairlines render along a turn bar.
 const TURN_TICK_MIN_WIDTH_PX: f32 = 96.0;
@@ -317,6 +321,7 @@ struct CachedTimelineBarMeta {
     pill_id: ElementId,
     snippet: SharedString,
     meta_label: SharedString,
+    tooltip: SharedString,
     anchor_ms: Option<i64>,
 }
 
@@ -325,6 +330,7 @@ struct CachedTimelineRowMeta {
     track_id: ElementId,
     title: SharedString,
     subtitle: SharedString,
+    agent: SharedString,
     is_selected: bool,
     latest_turn_action: Option<(String, Option<i64>)>,
     bars_meta: Vec<CachedTimelineBarMeta>,
@@ -333,7 +339,6 @@ struct CachedTimelineRowMeta {
 struct CachedTimelineModel {
     layout: TimelineLayout,
     any_open: bool,
-    selected_row_index: Option<usize>,
     filter_button_labels: [SharedString; 3],
     tick_labels: Vec<SharedString>,
     rows_meta: Vec<CachedTimelineRowMeta>,
@@ -367,7 +372,7 @@ impl TimelineFilter {
         match self {
             Self::All => "All",
             Self::Active => "Active",
-            Self::Attention => "Needs you",
+            Self::Attention => "Attention",
         }
     }
 
@@ -395,10 +400,17 @@ pub enum TimelineDensity {
     #[default]
     Normal,
     Wide,
+    Hour1,
+    Hours6,
+    Hours24,
+    Days7,
 }
 
 impl TimelineDensity {
     pub const ALL: [Self; 3] = [Self::Tight, Self::Normal, Self::Wide];
+
+    /// Canonical toolbar zoom range presets (`1h | 6h | 24h | 7d`).
+    pub const ZOOM_RANGES: [Self; 4] = [Self::Hour1, Self::Hours6, Self::Hours24, Self::Days7];
 
     /// Toolbar segment label.
     pub const fn label(self) -> &'static str {
@@ -406,6 +418,20 @@ impl TimelineDensity {
             Self::Tight => "Tight",
             Self::Normal => "Normal",
             Self::Wide => "Wide",
+            Self::Hour1 => "1h",
+            Self::Hours6 => "6h",
+            Self::Hours24 => "24h",
+            Self::Days7 => "7d",
+        }
+    }
+
+    /// Maps any density preset onto the highlighted toolbar zoom range pill (`1h | 6h | 24h | 7d`).
+    pub const fn active_zoom_range(self) -> Self {
+        match self {
+            Self::Wide | Self::Normal | Self::Hour1 => Self::Hour1,
+            Self::Tight | Self::Hours6 => Self::Hours6,
+            Self::Hours24 => Self::Hours24,
+            Self::Days7 => Self::Days7,
         }
     }
 
@@ -415,6 +441,10 @@ impl TimelineDensity {
             Self::Tight => 210,
             Self::Normal => 110,
             Self::Wide => 80,
+            Self::Hour1 => 60,
+            Self::Hours6 => 360,
+            Self::Hours24 => 1_440,
+            Self::Days7 => 7 * 1_440,
         }
     }
 
@@ -424,6 +454,10 @@ impl TimelineDensity {
             Self::Tight => 6.0,
             Self::Normal => 12.0,
             Self::Wide => 20.0,
+            Self::Hour1 => 20.0,
+            Self::Hours6 => 4.0,
+            Self::Hours24 => 1.25,
+            Self::Days7 => 0.25,
         }
     }
 
@@ -437,6 +471,10 @@ impl TimelineDensity {
             Self::Tight => "timeline-density-tight",
             Self::Normal => "timeline-density-normal",
             Self::Wide => "timeline-density-wide",
+            Self::Hour1 => "timeline-zoom-1h",
+            Self::Hours6 => "timeline-zoom-6h",
+            Self::Hours24 => "timeline-zoom-24h",
+            Self::Days7 => "timeline-zoom-7d",
         }
     }
 }
@@ -796,11 +834,11 @@ pub fn filter_sessions(sessions: &[SessionRow], filter: TimelineFilter) -> Vec<&
     out
 }
 
-/// Picks a `10`, `15`, or `30` minute tick step from [`TimelineDensity`] and the active time window span.
+/// Picks a clean tick step in minutes from [`TimelineDensity`] and the active time window span.
 pub fn select_tick_step_minutes(density: TimelineDensity, window_span_ms: i64) -> i64 {
     let span_min = (window_span_ms / MINUTE_MS).max(10);
     match density {
-        TimelineDensity::Wide => {
+        TimelineDensity::Wide | TimelineDensity::Hour1 => {
             if span_min <= 150 {
                 10
             } else if span_min <= 300 {
@@ -818,13 +856,17 @@ pub fn select_tick_step_minutes(density: TimelineDensity, window_span_ms: i64) -
                 30
             }
         }
-        TimelineDensity::Tight => {
+        TimelineDensity::Tight | TimelineDensity::Hours6 => {
             if span_min <= 135 {
                 15
-            } else {
+            } else if span_min <= 420 {
                 30
+            } else {
+                60
             }
         }
+        TimelineDensity::Hours24 => 120,
+        TimelineDensity::Days7 => 720,
     }
 }
 
@@ -835,6 +877,23 @@ pub fn format_clock_hh_mm(timestamp_ms: i64) -> String {
     let hours = day_minutes / 60;
     let minutes = day_minutes % 60;
     format!("{hours:02}:{minutes:02}")
+}
+
+fn format_axis_tick_label(timestamp_ms: i64, span_ms: i64) -> String {
+    let clock = format_clock_hh_mm(timestamp_ms);
+    if span_ms <= 24 * HOUR_MS + 30 * MINUTE_MS {
+        return clock;
+    }
+    let total_minutes = timestamp_ms.div_euclid(MINUTE_MS);
+    let day_minutes = total_minutes.rem_euclid(1_440);
+    if day_minutes == 0 {
+        const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        let days_since_epoch = total_minutes.div_euclid(1_440);
+        let weekday = WEEKDAYS[(days_since_epoch + 3).rem_euclid(7) as usize];
+        format!("{weekday} {clock}")
+    } else {
+        clock
+    }
 }
 
 /// Formats a turn duration in milliseconds as `"45 s"`, `"4 min"`, or `"1 h 15 m"`.
@@ -884,7 +943,7 @@ pub fn generate_time_axis_ticks(
         ticks.push(TimeAxisTick {
             timestamp_ms: ts,
             x_px,
-            label: format_clock_hh_mm(ts),
+            label: format_axis_tick_label(ts, span_ms),
         });
         ts += step_ms;
     }
@@ -1418,7 +1477,41 @@ fn cached_timeline_model(input: TimelineLayoutInput<'_>) -> Arc<CachedTimelineMo
         return hit;
     }
 
-    let layout = build_timeline_layout(input);
+    let agent_by_session: HashMap<(&str, &str), (&str, &str)> = input
+        .sessions
+        .iter()
+        .map(|s| {
+            (
+                (s.machine_id.as_str(), s.id.as_str()),
+                (s.agent.trim(), s.machine_name.trim()),
+            )
+        })
+        .collect();
+
+    let mut row_agents: Vec<(String, String)> = Vec::new();
+    let layout = {
+        let built = build_timeline_layout(input);
+        for row in &built.rows {
+            let (ag, mach) = agent_by_session
+                .get(&(row.machine_id.as_str(), row.session_id.as_str()))
+                .copied()
+                .unwrap_or(("agent", row.machine_id.as_str()));
+            row_agents.push((
+                if ag.is_empty() {
+                    "agent".to_owned()
+                } else {
+                    ag.to_owned()
+                },
+                if mach.is_empty() {
+                    row.machine_id.clone()
+                } else {
+                    mach.to_owned()
+                },
+            ));
+        }
+        built
+    };
+
     let filter_button_labels = [
         SharedString::from(format!("All {}", layout.counts.total)),
         SharedString::from(format!("Active {}", layout.counts.active)),
@@ -1435,18 +1528,15 @@ fn cached_timeline_model(input: TimelineLayoutInput<'_>) -> Arc<CachedTimelineMo
         .collect();
 
     let mut any_open = false;
-    let mut selected_row_index = None;
     let mut rows_meta = Vec::with_capacity(layout.rows.len());
 
     for (r_idx, row) in layout.rows.iter().enumerate() {
         let is_selected = row.is_open || row.bars.iter().any(|b| b.selected);
         if is_selected {
             any_open = true;
-            if selected_row_index.is_none() {
-                selected_row_index = Some(r_idx);
-            }
         }
 
+        let (ref agent_str, ref machine_str) = row_agents[r_idx];
         let latest_turn_action = row.bars.last().map(|b| {
             let anchor = b
                 .clamped_before_window
@@ -1460,12 +1550,35 @@ fn cached_timeline_model(input: TimelineLayoutInput<'_>) -> Arc<CachedTimelineMo
             .enumerate()
             .map(|(b_idx, bar)| {
                 let snippet = SharedString::from(bar.turn.prompt_preview.clone());
+                let meta = bar.turn.meta_label();
+                let clock = format_clock_hh_mm(bar.turn.started_ms);
+                let status_note = if bar.turn.needs_you {
+                    "Needs you"
+                } else if bar.turn.running {
+                    "Working"
+                } else if bar.turn.failed {
+                    "Failed"
+                } else {
+                    "Finished"
+                };
+                let tooltip = if meta.is_empty() {
+                    format!(
+                        "{} | {} · {} @ {} · {} ({status_note})",
+                        bar.turn.prompt_preview, row.title, agent_str, machine_str, clock
+                    )
+                } else {
+                    format!(
+                        "{} | {} · {} @ {} · {} · {} ({status_note})",
+                        bar.turn.prompt_preview, row.title, agent_str, machine_str, clock, meta
+                    )
+                };
                 CachedTimelineBarMeta {
                     pill_id: ElementId::Name(SharedString::from(format!(
                         "timeline-pill-{r_idx}-{b_idx}"
                     ))),
                     snippet,
-                    meta_label: SharedString::from(bar.turn.meta_label()),
+                    meta_label: SharedString::from(meta),
+                    tooltip: SharedString::from(tooltip),
                     anchor_ms: bar
                         .clamped_before_window
                         .then_some(bar.turn.ended_ms.max(row.updated_ms)),
@@ -1484,6 +1597,7 @@ fn cached_timeline_model(input: TimelineLayoutInput<'_>) -> Arc<CachedTimelineMo
             ))),
             title: SharedString::from(row.title.clone()),
             subtitle: SharedString::from(row.subtitle.clone()),
+            agent: SharedString::from(agent_str.clone()),
             is_selected,
             latest_turn_action,
             bars_meta,
@@ -1493,7 +1607,6 @@ fn cached_timeline_model(input: TimelineLayoutInput<'_>) -> Arc<CachedTimelineMo
     let computed = Arc::new(CachedTimelineModel {
         layout,
         any_open,
-        selected_row_index,
         filter_button_labels,
         tick_labels,
         rows_meta,
@@ -1587,12 +1700,119 @@ pub fn handle_timeline_key_down(
     }
 }
 
+struct TimelineSearchBoxState {
+    input: Entity<InputState>,
+    palette: BeepPalette,
+    _sub: Subscription,
+}
+
+impl TimelineSearchBoxState {
+    fn new(window: &mut Window, cx: &mut Context<Self>, palette: BeepPalette) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions…"));
+        let sub = cx.subscribe_in(&input, window, |_, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                window.refresh();
+                cx.notify();
+            }
+        });
+        Self {
+            input,
+            palette,
+            _sub: sub,
+        }
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+}
+
+impl Render for TimelineSearchBoxState {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let has_query = !self.input.read(cx).value().trim().is_empty();
+        let input_entity = self.input.clone();
+
+        let mut wrap = div()
+            .id("timeline-search-box")
+            .h(px(CTL_HEIGHT_PX))
+            .w(px(196.0))
+            .px(px(8.0))
+            .rounded(px(RADIUS_XS))
+            .bg(palette.bg_hover)
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .flex_shrink_0()
+            .child(icons::render_glyph(UiGlyph::Search, 12.0, palette.dim))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.input)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false),
+                ),
+            );
+
+        if has_query {
+            wrap = wrap.child(
+                div()
+                    .id("timeline-search-clear")
+                    .size(px(16.0))
+                    .rounded(px(3.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.bg_selected))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        input_entity.update(cx, |s, cx| s.clean(window, cx));
+                        window.refresh();
+                    })
+                    .child(icons::render_glyph(UiGlyph::Close, 10.0, palette.muted)),
+            );
+        }
+
+        wrap
+    }
+}
+
+fn timeline_row_matches_query(
+    row: &TimelineSwimlaneRow,
+    meta: &CachedTimelineRowMeta,
+    query: &str,
+) -> bool {
+    let words: Vec<String> = query
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        return true;
+    }
+
+    let mut hay = String::with_capacity(128);
+    hay.push_str(&row.title.to_ascii_lowercase());
+    hay.push(' ');
+    hay.push_str(&row.subtitle.to_ascii_lowercase());
+    hay.push(' ');
+    hay.push_str(&meta.agent.to_ascii_lowercase());
+    for bar in &row.bars {
+        hay.push(' ');
+        hay.push_str(&bar.turn.prompt_preview.to_ascii_lowercase());
+    }
+
+    words.iter().all(|w| hay.contains(w.as_str()))
+}
+
 /// Renders the complete Beep Horizontal Gantt Timeline pane.
 pub fn render_timeline_view(props: TimelineViewProps<'_>) -> AnyElement {
     let palette = *props.palette;
     let now_ms = props
         .now_ms
         .unwrap_or_else(|| quantize_timeline_now_ms(current_epoch_ms()));
+    let has_unfiltered_sessions = !props.sessions.is_empty();
 
     let cached = cached_timeline_model(TimelineLayoutInput {
         sessions: props.sessions,
@@ -1629,38 +1849,25 @@ pub fn render_timeline_view(props: TimelineViewProps<'_>) -> AnyElement {
         &palette,
     );
 
-    let toolbar = render_toolbar(
-        &cached.filter_button_labels,
-        props.filter,
-        props.density,
-        props.split,
-        &palette,
-        Rc::clone(&props.handlers.on_set_filter),
-        Rc::clone(&props.handlers.on_set_density),
-        Rc::clone(&props.handlers.on_set_split),
-        Rc::clone(&props.handlers.on_jump_now),
-    );
+    let body_and_toolbar = TimelineInteractiveBodyElement {
+        cached: Arc::clone(&cached),
+        has_unfiltered_sessions,
+        filter: props.filter,
+        density: props.density,
+        split: props.split,
+        v_scroll: props.v_scroll.clone(),
+        h_scroll: props.h_scroll.clone(),
+        focus_handle: props.focus_handle.cloned(),
+        palette,
+        on_set_filter: Rc::clone(&props.handlers.on_set_filter),
+        on_set_density: Rc::clone(&props.handlers.on_set_density),
+        on_set_split: Rc::clone(&props.handlers.on_set_split),
+        on_jump_now: Rc::clone(&props.handlers.on_jump_now),
+        on_open_session: Rc::clone(&props.handlers.on_open_session),
+    }
+    .into_any_element();
 
-    let grid = if cached.layout.rows.is_empty() {
-        render_empty_state(
-            !props.sessions.is_empty(),
-            &palette,
-            Rc::clone(&props.handlers.on_set_filter),
-        )
-    } else {
-        TimelineGanttGridElement {
-            cached: Arc::clone(&cached),
-            filter: props.filter,
-            v_scroll: props.v_scroll.clone(),
-            h_scroll: props.h_scroll.clone(),
-            focus_handle: props.focus_handle.cloned(),
-            palette,
-            on_open_session: Rc::clone(&props.handlers.on_open_session),
-        }
-        .into_any_element()
-    };
-
-    let footer = render_keyboard_hints_footer(&palette);
+    let footer = render_keyboard_hints_footer(&cached.layout, &palette);
 
     let mut root = div()
         .id("timeline-gantt-root")
@@ -1671,7 +1878,14 @@ pub fn render_timeline_view(props: TimelineViewProps<'_>) -> AnyElement {
         .bg(palette.sheet)
         .flex()
         .flex_col()
-        .overflow_hidden();
+        .overflow_hidden()
+        .child(
+            div()
+                .w_full()
+                .h(px(1.0))
+                .flex_shrink_0()
+                .bg(palette.dark_tint(0.08, palette.border)),
+        );
 
     if let Some(focus) = props.focus_handle {
         root = root.track_focus(focus);
@@ -1681,8 +1895,7 @@ pub fn render_timeline_view(props: TimelineViewProps<'_>) -> AnyElement {
     }
 
     root.child(header)
-        .child(toolbar)
-        .child(grid)
+        .child(body_and_toolbar)
         .child(footer)
         .into_any_element()
 }
@@ -1735,12 +1948,119 @@ fn render_top_header(top_bar: &TopBarCluster<'_>, palette: &BeepPalette) -> AnyE
         .into_any_element()
 }
 
+#[derive(IntoElement)]
+struct TimelineInteractiveBodyElement {
+    cached: Arc<CachedTimelineModel>,
+    has_unfiltered_sessions: bool,
+    filter: TimelineFilter,
+    density: TimelineDensity,
+    split: TimelineSplit,
+    v_scroll: ScrollHandle,
+    h_scroll: ScrollHandle,
+    focus_handle: Option<FocusHandle>,
+    palette: BeepPalette,
+    on_set_filter: TimelineFilterCallback,
+    on_set_density: TimelineDensityCallback,
+    on_set_split: TimelineSplitCallback,
+    on_jump_now: TimelineNowCallback,
+    on_open_session: TimelineSelectTurnCallback,
+}
+
+impl RenderOnce for TimelineInteractiveBodyElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = self.palette;
+        let search_entity = window.use_keyed_state(
+            ElementId::Name("timeline-search-box-state".into()),
+            cx,
+            |window, cx| TimelineSearchBoxState::new(window, cx, palette),
+        );
+        search_entity.update(cx, |s, _| {
+            s.palette = palette;
+        });
+        let query = search_entity.read(cx).query(cx);
+        let has_query = !query.trim().is_empty();
+
+        let matched_indices: Vec<usize> = if has_query {
+            (0..self.cached.layout.rows.len())
+                .filter(|&idx| {
+                    timeline_row_matches_query(
+                        &self.cached.layout.rows[idx],
+                        &self.cached.rows_meta[idx],
+                        &query,
+                    )
+                })
+                .collect()
+        } else {
+            (0..self.cached.layout.rows.len()).collect()
+        };
+
+        let toolbar = render_toolbar(
+            &self.cached.filter_button_labels,
+            self.filter,
+            self.density,
+            self.split,
+            search_entity.clone().into_any_element(),
+            &palette,
+            Rc::clone(&self.on_set_filter),
+            Rc::clone(&self.on_set_density),
+            Rc::clone(&self.on_set_split),
+            Rc::clone(&self.on_jump_now),
+        );
+
+        let limit_state = window.use_keyed_state(
+            ElementId::Name(SharedString::from(self.filter.limit_state_id())),
+            cx,
+            |_, _| DEFAULT_TIMELINE_VISIBLE_ROWS,
+        );
+        let raw_limit = (*limit_state.read(cx)).max(DEFAULT_TIMELINE_VISIBLE_ROWS);
+        let total_rows = matched_indices.len();
+        let min_for_selected = matched_indices
+            .iter()
+            .position(|&orig_idx| self.cached.rows_meta[orig_idx].is_selected)
+            .map_or(0, |pos| pos + 1);
+        let shown_rows = raw_limit.max(min_for_selected).min(total_rows);
+        let remaining = total_rows.saturating_sub(shown_rows);
+
+        let grid = if matched_indices.is_empty() {
+            render_empty_state(
+                self.has_unfiltered_sessions || has_query,
+                has_query,
+                search_entity,
+                &palette,
+                Rc::clone(&self.on_set_filter),
+            )
+        } else {
+            render_gantt_grid(
+                &self.cached,
+                &matched_indices[..shown_rows],
+                remaining,
+                limit_state,
+                &self.v_scroll,
+                &self.h_scroll,
+                self.focus_handle,
+                &palette,
+                self.on_open_session,
+            )
+        };
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(toolbar)
+            .child(grid)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_toolbar(
     filter_labels: &[SharedString; 3],
     active_filter: TimelineFilter,
     active_density: TimelineDensity,
     active_split: TimelineSplit,
+    search_box: AnyElement,
     palette: &BeepPalette,
     on_set_filter: TimelineFilterCallback,
     on_set_density: TimelineDensityCallback,
@@ -1756,65 +2076,65 @@ fn render_toolbar(
         filter_group = filter_group.child(render_segment_button(
             id,
             filter_labels[idx].clone(),
-            None,
             active_filter == mode,
             &palette,
             Rc::new(move |window, cx| cb(mode, window, cx)),
         ));
     }
 
-    let mut density_group = render_segment_container(&palette);
-    for mode in TimelineDensity::ALL {
+    let left_controls = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .flex_shrink_0()
+        .child(filter_group)
+        .child(search_box);
+
+    let highlighted_zoom = active_density.active_zoom_range();
+    let mut zoom_group = render_segment_container(&palette);
+    for mode in TimelineDensity::ZOOM_RANGES {
         let cb = Rc::clone(&on_set_density);
         let id = ElementId::Name(SharedString::from(mode.element_id()));
-        density_group = density_group.child(render_segment_button(
+        zoom_group = zoom_group.child(render_segment_button(
             id,
             SharedString::from(mode.label()),
-            Some(match mode {
-                TimelineDensity::Tight => "M2 3h12M2 6.5h12M2 10h12M2 13.5h12",
-                TimelineDensity::Normal => "M2 3h12M2 8h12M2 13h12",
-                TimelineDensity::Wide => "M2 4h12M2 12h12",
-            }),
-            active_density == mode,
+            highlighted_zoom == mode,
             &palette,
             Rc::new(move |window, cx| cb(mode, window, cx)),
         ));
     }
 
     let mut split_group = render_segment_container(&palette);
-    for mode in TimelineSplit::ALL {
+    for mode in [TimelineSplit::SplitBottom, TimelineSplit::SplitRight] {
         let cb = Rc::clone(&on_set_split);
         let id = ElementId::Name(SharedString::from(mode.element_id()));
+        let is_on = active_split == mode;
         split_group = split_group.child(render_segment_button(
             id,
             SharedString::from(mode.label()),
-            Some(match mode {
-                TimelineSplit::SplitBottom => "M2 2h12v12H2zM2 9h12",
-                TimelineSplit::SplitRight => "M2 2h12v12H2zM9 2v12",
-                TimelineSplit::None => "M2 2h12v12H2z",
-            }),
-            active_split == mode,
+            is_on,
             &palette,
-            Rc::new(move |window, cx| cb(mode, window, cx)),
+            Rc::new(move |window, cx| {
+                let next = if is_on { TimelineSplit::None } else { mode };
+                cb(next, window, cx);
+            }),
         ));
     }
 
     let now_btn = div()
         .id("timeline-now-btn")
-        .h(px(24.0))
-        .px(px(9.0))
-        .rounded(px(4.0))
-        .bg(palette.dark_tint(0.04, palette.elevated))
-        .border_1()
-        .border_color(palette.border)
+        .h(px(CTL_HEIGHT_PX))
+        .px(px(10.0))
+        .rounded(px(RADIUS_XS))
+        .bg(palette.bg_hover)
         .cursor_pointer()
-        .hover(move |s| s.bg(palette.dark_tint(0.075, palette.hover)))
+        .hover(move |s| s.bg(palette.bg_selected))
         .flex()
         .items_center()
         .justify_center()
-        .font_family(mono_font())
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(11.0))
+        .font_family(sans_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(12.0))
         .text_color(palette.fg)
         .on_click(move |_, window, cx| on_jump_now(window, cx))
         .child("Now");
@@ -1824,7 +2144,7 @@ fn render_toolbar(
         .items_center()
         .gap(px(6.0))
         .flex_shrink_0()
-        .child(density_group)
+        .child(zoom_group)
         .child(split_group)
         .child(now_btn);
 
@@ -1834,27 +2154,27 @@ fn render_toolbar(
         .h(px(TIMELINE_TOOLBAR_HEIGHT_PX))
         .flex_shrink_0()
         .w_full()
-        .px(px(12.0))
+        .px(px(10.0))
         .bg(palette.sheet)
         .border_b_1()
         .border_color(palette.border)
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(10.0))
-        .child(filter_group)
+        .gap(px(8.0))
+        .child(left_controls)
         .child(right_controls)
         .into_any_element()
 }
 
 fn render_segment_container(palette: &BeepPalette) -> gpui_kit::Div {
     div()
-        .h(px(24.0))
-        .rounded(px(4.0))
-        .bg(palette.dark_tint(0.04, palette.bg_elevated))
+        .h(px(CTL_HEIGHT_PX))
+        .rounded(px(RADIUS_XS))
+        .bg(palette.bg_hover)
+        .overflow_hidden()
         .flex()
         .items_center()
-        .gap(px(1.0))
         .flex_shrink_0()
 }
 
@@ -1863,30 +2183,29 @@ type SegmentClick = Rc<dyn Fn(&mut Window, &mut App)>;
 fn render_segment_button(
     id: ElementId,
     label: SharedString,
-    icon_path: Option<&'static str>,
     active: bool,
     palette: &BeepPalette,
     on_click: SegmentClick,
 ) -> AnyElement {
     let palette = *palette;
-    let active_bg = palette.dark_tint(0.085, palette.active_pill);
-    let active_border = palette.dark_tint(0.09, palette.border_strong);
+    let active_bg = palette.bg_selected;
+    let active_ring = palette.fg.opacity(0.24);
     let transparent = palette.sheet.opacity(0.0);
 
-    let segment = div()
+    div()
         .id(id)
-        .h(px(24.0))
+        .h(px(CTL_HEIGHT_PX))
         .px(px(8.0))
-        .rounded(px(4.0))
+        .rounded(px(RADIUS_XS))
         .bg(if active { active_bg } else { transparent })
         .border_1()
-        .border_color(if active { active_border } else { transparent })
+        .border_color(if active { active_ring } else { transparent })
         .cursor_pointer()
         .hover(move |s| {
             if active {
                 s
             } else {
-                s.bg(palette.hover.opacity(0.55)).text_color(palette.fg)
+                s.bg(palette.bg_selected).text_color(palette.fg)
             }
         })
         .flex()
@@ -1896,73 +2215,15 @@ fn render_segment_button(
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
         .text_color(if active { palette.fg } else { palette.muted })
-        .on_click(move |_, window, cx| on_click(window, cx));
-
-    if let Some(path) = icon_path {
-        let icon = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><path d="{path}" fill="none" stroke="black" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></svg>"#
-        );
-        segment
-            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-            .child(
-                svg()
-                    .data(icon.as_bytes())
-                    .size(px(14.0))
-                    .text_color(if active {
-                        palette.primary_text()
-                    } else {
-                        palette.muted
-                    }),
-            )
-            .into_any_element()
-    } else {
-        segment.child(label).into_any_element()
-    }
-}
-
-#[derive(IntoElement)]
-struct TimelineGanttGridElement {
-    cached: Arc<CachedTimelineModel>,
-    filter: TimelineFilter,
-    v_scroll: ScrollHandle,
-    h_scroll: ScrollHandle,
-    focus_handle: Option<FocusHandle>,
-    palette: BeepPalette,
-    on_open_session: TimelineSelectTurnCallback,
-}
-
-impl RenderOnce for TimelineGanttGridElement {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let palette = self.palette;
-        let limit_state = window.use_keyed_state(
-            ElementId::Name(SharedString::from(self.filter.limit_state_id())),
-            cx,
-            |_, _| DEFAULT_TIMELINE_VISIBLE_ROWS,
-        );
-        let raw_limit = (*limit_state.read(cx)).max(DEFAULT_TIMELINE_VISIBLE_ROWS);
-        let total_rows = self.cached.layout.rows.len();
-        let min_for_selected = self.cached.selected_row_index.map_or(0, |idx| idx + 1);
-        let shown_rows = raw_limit.max(min_for_selected).min(total_rows);
-        let remaining = total_rows.saturating_sub(shown_rows);
-
-        render_gantt_grid(
-            &self.cached,
-            shown_rows,
-            remaining,
-            limit_state,
-            &self.v_scroll,
-            &self.h_scroll,
-            self.focus_handle,
-            &palette,
-            self.on_open_session,
-        )
-    }
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(label)
+        .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_gantt_grid(
     cached: &CachedTimelineModel,
-    shown_rows: usize,
+    visible_row_indices: &[usize],
     remaining: usize,
     limit_state: gpui_kit::Entity<usize>,
     v_scroll: &ScrollHandle,
@@ -1974,6 +2235,7 @@ fn render_gantt_grid(
     let palette = *palette;
     let layout = &cached.layout;
     let any_open = cached.any_open;
+    let shown_rows = visible_row_indices.len();
 
     let corner_header = div()
         .h(px(TIMELINE_AXIS_HEADER_HEIGHT_PX))
@@ -2003,7 +2265,7 @@ fn render_gantt_grid(
         .flex()
         .flex_col();
 
-    for idx in 0..shown_rows {
+    for &idx in visible_row_indices {
         left_col = left_col.child(render_left_session_cell(
             &layout.rows[idx],
             &cached.rows_meta[idx],
@@ -2059,7 +2321,7 @@ fn render_gantt_grid(
         );
     }
 
-    for idx in 0..shown_rows {
+    for &idx in visible_row_indices {
         canvas = canvas.child(render_swimlane_track(
             &layout.rows[idx],
             &cached.rows_meta[idx],
@@ -2197,18 +2459,21 @@ fn render_time_axis_header(
         );
 
         if !collides_with_now {
-            let label_left = (tick.x_px - 15.5).clamp(4.0, layout.canvas_width_px - 38.0);
+            let label = &tick_labels[idx];
+            let half_w = (label.chars().count() as f32 * 3.1).max(15.5);
+            let label_left = (tick.x_px - half_w)
+                .clamp(4.0, (layout.canvas_width_px - half_w * 2.0 - 6.0).max(4.0));
             ruler = ruler.child(
                 div()
                     .absolute()
-                    .bottom(px(5.0))
+                    .bottom(px(6.0))
                     .left(px(label_left))
                     .font_family(mono_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(10.0))
                     .line_height(px(13.0))
                     .text_color(palette.dim)
-                    .child(tick_labels[idx].clone()),
+                    .child(label.clone()),
             );
         }
     }
@@ -2216,7 +2481,7 @@ fn render_time_axis_header(
     if let Some(now_x) = layout.now_x_px {
         let pill_bg = palette.primary_text();
         let pill_fg = palette.sheet;
-        let pill_left = (now_x - 13.5).clamp(4.0, layout.canvas_width_px - 32.0);
+        let pill_left = (now_x - 14.5).clamp(4.0, layout.canvas_width_px - 34.0);
 
         ruler = ruler.child(
             div()
@@ -2224,7 +2489,7 @@ fn render_time_axis_header(
                 .absolute()
                 .bottom(px(4.0))
                 .left(px(pill_left))
-                .px(px(5.0))
+                .px(px(6.0))
                 .py(px(1.0))
                 .rounded(px(3.0))
                 .bg(pill_bg)
@@ -2232,7 +2497,7 @@ fn render_time_axis_header(
                 .items_center()
                 .justify_center()
                 .font_family(mono_font())
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::BOLD)
                 .text_size(px(10.0))
                 .line_height(px(13.0))
                 .text_color(pill_fg)
@@ -2261,12 +2526,44 @@ fn render_left_session_cell(
     let session_id = row.session_id.clone();
 
     let stripe_color = if row.state == TimelineRowState::Idle {
-        accent_color.opacity(0.26)
+        accent_color.opacity(0.32)
     } else if is_selected {
-        accent_color.opacity(0.92)
+        accent_color.opacity(0.95)
     } else {
-        accent_color.opacity(0.68)
+        accent_color.opacity(0.75)
     };
+
+    let title_row = div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .opacity(if faint { 0.72 } else { 1.0 })
+                .child(icons::render_harness_icon_sized(
+                    &row_meta.agent,
+                    12.5,
+                    &palette,
+                )),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .font_family(sans_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(12.5))
+                .line_height(px(16.0))
+                .text_color(if faint {
+                    palette.fg.opacity(0.72)
+                } else {
+                    palette.fg
+                })
+                .child(row_meta.title.clone()),
+        );
 
     let info = div()
         .flex_1()
@@ -2275,20 +2572,7 @@ fn render_left_session_cell(
         .flex_col()
         .justify_center()
         .gap(px(2.0))
-        .child(
-            div()
-                .truncate()
-                .font_family(sans_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(12.5))
-                .line_height(px(16.0))
-                .text_color(if faint {
-                    palette.fg.opacity(0.75)
-                } else {
-                    palette.fg
-                })
-                .child(row_meta.title.clone()),
-        )
+        .child(title_row)
         .child(
             div()
                 .truncate()
@@ -2300,9 +2584,7 @@ fn render_left_session_cell(
                 .child(row_meta.subtitle.clone()),
         );
 
-    let badge = render_row_state_pill(row.state, &palette);
-
-    let selected_bg = palette.dark_tint(0.055, palette.active_pill);
+    let selected_bg = palette.bg_hover;
     let mut cell = div()
         .id(row_meta.left_cell_id.clone())
         .relative()
@@ -2318,7 +2600,13 @@ fn render_left_session_cell(
         .border_b_1()
         .border_color(palette.border.opacity(0.55))
         .cursor_pointer()
-        .hover(move |s| if is_selected { s } else { s.bg(palette.hover) })
+        .hover(move |s| {
+            if is_selected {
+                s
+            } else {
+                s.bg(palette.fg.opacity(0.04))
+            }
+        })
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -2343,12 +2631,15 @@ fn render_left_session_cell(
             div()
                 .w(px(3.0))
                 .h(px(22.0))
-                .rounded_full()
+                .rounded(px(2.0))
                 .flex_shrink_0()
                 .bg(stripe_color),
         )
-        .child(info)
-        .child(badge);
+        .child(info);
+
+    if let Some(badge) = render_row_state_pill(row.state, &palette) {
+        cell = cell.child(badge);
+    }
 
     if is_selected {
         cell = cell.child(
@@ -2365,32 +2656,32 @@ fn render_left_session_cell(
     cell.into_any_element()
 }
 
-fn render_row_state_pill(state: TimelineRowState, palette: &BeepPalette) -> AnyElement {
-    let badge_fg = match state {
-        TimelineRowState::Working => palette.ok,
-        TimelineRowState::Failed => palette.err,
-        TimelineRowState::NeedsYou => palette.needs_you,
-        TimelineRowState::Idle => palette.dim,
+fn render_row_state_pill(state: TimelineRowState, palette: &BeepPalette) -> Option<AnyElement> {
+    if state == TimelineRowState::Idle {
+        return None;
+    }
+    let (badge_fg, bg_alpha) = match state {
+        TimelineRowState::NeedsYou => (palette.accent, 0.16),
+        TimelineRowState::Working => (palette.ok, 0.15),
+        TimelineRowState::Failed => (palette.err, 0.16),
+        TimelineRowState::Idle => (palette.dim, 0.06),
     };
-    let badge_bg = badge_fg.opacity(if state == TimelineRowState::Idle {
-        0.06
-    } else {
-        0.12
-    });
 
-    div()
-        .flex_shrink_0()
-        .px(px(5.0))
-        .py(px(1.0))
-        .rounded(px(3.0))
-        .bg(badge_bg)
-        .font_family(mono_font())
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(10.0))
-        .line_height(px(13.0))
-        .text_color(badge_fg)
-        .child(state.label())
-        .into_any_element()
+    Some(
+        div()
+            .flex_shrink_0()
+            .px(px(5.0))
+            .py(px(1.0))
+            .rounded(px(3.0))
+            .bg(badge_fg.opacity(bg_alpha))
+            .font_family(mono_font())
+            .font_weight(FontWeight::NORMAL)
+            .text_size(px(10.0))
+            .line_height(px(13.0))
+            .text_color(badge_fg)
+            .child(state.label())
+            .into_any_element(),
+    )
 }
 
 fn render_swimlane_track(
@@ -2403,6 +2694,10 @@ fn render_swimlane_track(
 ) -> AnyElement {
     let palette = *palette;
     let swatch = swatch_color(row.project_color_index);
+    let agent_color = {
+        let hc = icons::harness_color(&row_meta.agent, &palette);
+        if hc == palette.muted { swatch } else { hc }
+    };
     let is_selected = row_meta.is_selected;
     let faint = any_open && !is_selected;
 
@@ -2440,32 +2735,30 @@ fn render_swimlane_track(
         });
 
     if is_selected {
-        track = track.bg(palette.dark_tint(0.03, palette.fg.opacity(0.025)));
+        track = track.bg(palette.fg.opacity(0.03));
     }
 
-    let connector_y = TIMELINE_ROW_HEIGHT_PX * 0.5;
-    for pair in row.bars.windows(2) {
-        let seg_left = pair[0].left_px + pair[0].width_px;
-        let seg_width = pair[1].left_px - seg_left;
-        if seg_width > 1.0 {
-            track = track.child(
-                div()
-                    .absolute()
-                    .top(px(connector_y))
-                    .left(px(seg_left))
-                    .w(px(seg_width))
-                    .h(px(1.0))
-                    .bg(swatch.opacity(if faint { 0.14 } else { 0.22 })),
-            );
-        }
+    if let Some((base_left, base_width)) = row.baseline
+        && base_width > 1.0
+    {
+        track = track.child(
+            div()
+                .absolute()
+                .top(px(TIMELINE_ROW_HEIGHT_PX * 0.5))
+                .left(px(base_left))
+                .w(px(base_width))
+                .h(px(1.0))
+                .bg(swatch.opacity(if faint { 0.18 } else { 0.34 })),
+        );
     }
 
     for (bar_idx, bar) in row.bars.iter().enumerate() {
         track = track.child(render_turn_pill(
             row,
+            &row_meta.agent,
             bar,
             &row_meta.bars_meta[bar_idx],
-            swatch,
+            agent_color,
             faint,
             focus_handle.clone(),
             &palette,
@@ -2479,9 +2772,10 @@ fn render_swimlane_track(
 #[allow(clippy::too_many_arguments)]
 fn render_turn_pill(
     row: &TimelineSwimlaneRow,
+    agent: &str,
     bar: &PlacedTimelineTurn,
     bar_meta: &CachedTimelineBarMeta,
-    swatch: Hsla,
+    agent_color: Hsla,
     faint: bool,
     focus_handle: Option<FocusHandle>,
     palette: &BeepPalette,
@@ -2491,27 +2785,19 @@ fn render_turn_pill(
     let bar_color = if bar.turn.failed {
         palette.err
     } else if bar.turn.needs_you {
-        palette.needs_you
+        palette.accent
     } else {
-        swatch
+        agent_color
     };
 
     let machine_id = row.machine_id.clone();
     let session_id = row.session_id.clone();
     let turn_key = bar.turn.key.clone();
     let anchor_ms = bar_meta.anchor_ms;
+    let tooltip_text = bar_meta.tooltip.clone();
 
-    let dot_color = if bar.turn.running {
-        palette.ok
-    } else {
-        bar_color.opacity(0.88)
-    };
-    let dot = div()
-        .w(px(4.0))
-        .h(px(4.0))
-        .flex_shrink_0()
-        .rounded_full()
-        .bg(dot_color);
+    let fill_alpha = if faint && !bar.selected { 0.13 } else { 0.19 };
+    let border_alpha = if faint && !bar.selected { 0.45 } else { 0.72 };
 
     let bar_top = (TIMELINE_ROW_HEIGHT_PX - TURN_BAR_HEIGHT_PX) * 0.5;
     let mut bar_el = div()
@@ -2521,20 +2807,22 @@ fn render_turn_pill(
         .left(px(bar.left_px))
         .w(px(bar.width_px))
         .h(px(TURN_BAR_HEIGHT_PX))
-        .px(px(7.0))
+        .pl(px(8.0))
+        .pr(px(7.0))
         .rounded(px(TURN_BAR_RADIUS_PX))
-        .bg(bar_color.opacity(0.12))
+        .bg(bar_color.opacity(fill_alpha))
         .border_1()
-        .border_color(bar_color.opacity(0.42))
+        .border_color(bar_color.opacity(border_alpha))
         .hover(move |s| {
-            s.bg(bar_color.opacity(0.18))
-                .border_color(bar_color.opacity(0.68))
+            s.bg(bar_color.opacity(0.28))
+                .border_color(bar_color.opacity(0.95))
         })
+        .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
         .cursor_pointer()
         .overflow_hidden()
         .flex()
         .items_center()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             if let Some(ref focus) = focus_handle {
@@ -2561,32 +2849,70 @@ fn render_turn_pill(
                     .left(px(tick_x))
                     .w(px(1.0))
                     .h(px(5.0))
-                    .bg(bar_color.opacity(0.55)),
+                    .bg(bar_color.opacity(0.68)),
             );
         }
     }
 
-    let prompt_fg = palette.prose();
+    if bar.turn.needs_you {
+        bar_el = bar_el.child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(2.5))
+                .bg(palette.accent),
+        );
+    }
 
     if bar.clamped_before_window {
         bar_el = bar_el.child(icons::render_glyph(
             UiGlyph::ChevronLeft,
             9.5,
-            bar_color.opacity(0.88),
+            bar_color.opacity(0.92),
         ));
     }
 
-    bar_el = bar_el.child(dot).child(
+    if bar.width_px >= 56.0 {
+        bar_el = bar_el.child(
+            div()
+                .flex_shrink_0()
+                .opacity(if faint && !bar.selected { 0.78 } else { 1.0 })
+                .child(icons::render_harness_icon_sized(agent, 12.0, &palette)),
+        );
+    }
+
+    if bar.turn.running {
+        bar_el = bar_el.child(
+            div()
+                .size(px(6.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(palette.ok),
+        );
+    } else if bar.width_px < 56.0 {
+        bar_el = bar_el.child(
+            div()
+                .size(px(6.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(bar_color),
+        );
+    }
+
+    let prompt_fg = palette.fg;
+    bar_el = bar_el.child(
         div()
             .flex_1()
             .min_w_0()
             .truncate()
             .font_family(sans_font())
-            .font_weight(FontWeight::NORMAL)
-            .text_size(px(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(11.5))
             .line_height(px(14.0))
             .text_color(if faint && !bar.selected {
-                prompt_fg.opacity(0.74)
+                prompt_fg.opacity(0.72)
             } else {
                 prompt_fg
             })
@@ -2594,7 +2920,7 @@ fn render_turn_pill(
     );
 
     if bar.width_px
-        >= TURN_DETAIL_MIN_WIDTH_PX.max(70.0 + bar_meta.meta_label.chars().count() as f32 * 6.0)
+        >= TURN_DETAIL_MIN_WIDTH_PX.max(76.0 + bar_meta.meta_label.chars().count() as f32 * 6.0)
         && !bar_meta.meta_label.is_empty()
     {
         bar_el = bar_el.child(
@@ -2604,7 +2930,7 @@ fn render_turn_pill(
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(10.0))
                 .line_height(px(13.0))
-                .text_color(palette.dim)
+                .text_color(palette.muted)
                 .child(bar_meta.meta_label.clone()),
         );
     }
@@ -2628,20 +2954,24 @@ fn render_turn_pill(
 
 fn render_empty_state(
     has_unfiltered_sessions: bool,
+    has_search_query: bool,
+    search_entity: Entity<TimelineSearchBoxState>,
     palette: &BeepPalette,
     on_set_filter: TimelineFilterCallback,
 ) -> AnyElement {
     let palette = *palette;
-    let (title, body) = if has_unfiltered_sessions {
+    let (title, body) = if has_search_query {
         (
             "No matching sessions",
-            "Switch back to All to see every session across your machines.",
+            "Clear your filter query or switch back to All to see every session.",
+        )
+    } else if has_unfiltered_sessions {
+        (
+            "No matching sessions",
+            "Switch back to All to see every session.",
         )
     } else {
-        (
-            "Nothing yet",
-            "Prompts you send to your agents show here along the horizontal timeline.",
-        )
+        ("Nothing yet", "Prompts you send to your agents show here.")
     };
 
     let mut box_el = div()
@@ -2652,13 +2982,13 @@ fn render_empty_state(
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .p(px(24.0))
         .child(
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::MEDIUM)
-                .text_size(px(13.0))
+                .text_size(px(14.0))
                 .text_color(palette.fg)
                 .child(title),
         )
@@ -2666,87 +2996,103 @@ fn render_empty_state(
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(12.0))
+                .text_size(px(12.5))
                 .text_color(palette.muted)
                 .child(body),
         );
 
-    if has_unfiltered_sessions {
+    if has_search_query || has_unfiltered_sessions {
         box_el = box_el.child(
             div()
                 .id("timeline-empty-reset-all")
                 .mt(px(4.0))
-                .h(px(24.0))
-                .px(px(9.0))
-                .rounded(px(4.0))
-                .bg(palette.dark_tint(0.04, palette.elevated))
-                .border_1()
-                .border_color(palette.border)
+                .h(px(CTL_HEIGHT_PX))
+                .px(px(10.0))
+                .rounded(px(RADIUS_XS))
+                .bg(palette.bg_hover)
                 .cursor_pointer()
-                .hover(move |s| s.bg(palette.hover).border_color(palette.border_strong))
+                .hover(move |s| s.bg(palette.bg_selected))
                 .flex()
                 .items_center()
                 .font_family(sans_font())
-                .font_weight(FontWeight::NORMAL)
-                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(12.0))
                 .text_color(palette.fg)
-                .on_click(move |_, window, cx| on_set_filter(TimelineFilter::All, window, cx))
-                .child("Show All"),
+                .on_click(move |_, window, cx| {
+                    if has_search_query {
+                        let input = search_entity.read(cx).input.clone();
+                        input.update(cx, |s, cx| s.clean(window, cx));
+                        window.refresh();
+                    }
+                    on_set_filter(TimelineFilter::All, window, cx);
+                })
+                .child(if has_search_query {
+                    "Clear filter"
+                } else {
+                    "Show All"
+                }),
         );
     }
 
     box_el.into_any_element()
 }
 
-fn render_keyboard_hints_footer(palette: &BeepPalette) -> AnyElement {
+fn render_keyboard_hints_footer(layout: &TimelineLayout, palette: &BeepPalette) -> AnyElement {
     let palette = *palette;
-    let footer_bg = if palette.dark {
-        Hsla::from(rgb(0x0D0E10))
-    } else {
-        palette.frame
-    };
+
+    let hints = div().flex().items_center().gap(px(14.0)).children(
+        [("↑↓", "sessions"), ("←→", "turns"), ("↵", "open")].map(|(key, action)| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .px(px(4.0))
+                        .rounded(px(3.0))
+                        .border_1()
+                        .border_color(palette.border)
+                        .bg(palette.elevated)
+                        .font_family(mono_font())
+                        .text_size(px(10.5))
+                        .text_color(palette.muted)
+                        .line_height(px(15.0))
+                        .child(key),
+                )
+                .child(action)
+        }),
+    );
+
+    let window_summary = format!(
+        "{} to {} · {} {}",
+        format_clock_hh_mm(layout.window_start_ms),
+        format_clock_hh_mm(layout.window_end_ms),
+        layout.rows.len(),
+        if layout.rows.len() == 1 {
+            "session"
+        } else {
+            "sessions"
+        }
+    );
 
     div()
         .id("timeline-keyboard-hints")
         .h(px(TIMELINE_FOOTER_HEIGHT_PX))
         .flex_shrink_0()
         .w_full()
-        .px(px(12.0))
-        .bg(footer_bg)
+        .px(px(10.0))
+        .bg(palette.sheet)
         .border_t_1()
         .border_color(palette.border)
         .flex()
         .items_center()
+        .justify_between()
         .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(10.5))
+        .text_size(px(11.0))
         .text_color(palette.dim)
-        .gap(px(14.0))
-        .children(
-            [
-                ("Up/Down", "sessions"),
-                ("Left/Right", "turns"),
-                ("Enter", "open"),
-            ]
-            .map(|(key, action)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .px(px(4.0))
-                            .rounded(px(3.0))
-                            .border_1()
-                            .border_color(palette.border)
-                            .bg(palette.dark_tint(0.04, palette.bg_elevated))
-                            .text_color(palette.muted)
-                            .line_height(px(14.0))
-                            .child(key),
-                    )
-                    .child(action)
-            }),
-        )
+        .child(hints)
+        .child(div().text_color(palette.dim).child(window_summary))
         .into_any_element()
 }
 
@@ -3263,6 +3609,7 @@ mod tests {
             worktrees: Vec::new(),
             active_worktree: None,
             manual_worktree: false,
+            queued_messages: Vec::new(),
         };
 
         let turns = extract_turns_from_session_detail(&detail, now);
@@ -3416,6 +3763,7 @@ mod tests {
             worktrees: Vec::new(),
             active_worktree: None,
             manual_worktree: false,
+            queued_messages: Vec::new(),
         };
 
         for filter in TimelineFilter::ALL {

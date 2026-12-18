@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
 /// Fixed width of the centered 2-column Keyboard Shortcuts dialog (`760px`).
 pub const SHORTCUTS_SHEET_WIDTH_PX: f32 = 760.0;
@@ -1022,10 +1022,40 @@ impl Render for ShortcutsSheet {
             }
         }
 
+        let total_rows: usize = self
+            .filtered_sections
+            .iter()
+            .map(|(_, rows)| rows.len())
+            .sum();
+        let is_filtering = !self.cached_query.trim().is_empty();
+
+        let mut header_right = div().flex().items_center().gap(px(8.0));
+        if is_filtering {
+            header_right = header_right.child(
+                div()
+                    .font_family(mono_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(format!(
+                        "{total_rows} {}",
+                        if total_rows == 1 { "match" } else { "matches" }
+                    ))),
+            );
+        }
+        header_right = header_right.child(
+            div()
+                .id("shortcuts-sheet-esc-close")
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.dismiss(cx);
+                }))
+                .child(render_kbd_cap(SharedString::from("esc"), true, &palette)),
+        );
+
         let header = div()
             .w_full()
-            .px(px(18.0))
-            .pt(px(14.0))
+            .px(px(20.0))
+            .pt(px(15.0))
             .pb(px(10.0))
             .flex()
             .items_center()
@@ -1035,47 +1065,48 @@ impl Render for ShortcutsSheet {
                 div()
                     .font_family(sans_font())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(14.5))
+                    .text_size(px(15.0))
                     .text_color(palette.fg)
                     .child("Keyboard shortcuts"),
             )
-            .child(
-                div()
-                    .id("shortcuts-sheet-esc-close")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.dismiss(cx);
-                    }))
-                    .child(render_kbd_cap(SharedString::from("esc"), true, &palette)),
-            );
+            .child(header_right);
 
         let filter_row = div()
             .w_full()
-            .h(px(SHORTCUTS_FILTER_HEIGHT_PX))
-            .px(px(18.0))
-            .border_t_1()
+            .px(px(20.0))
+            .pb(px(12.0))
             .border_b_1()
             .border_color(palette.border)
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(icons::render_glyph(
-                UiGlyph::Search,
-                SHORTCUTS_SEARCH_GLYPH_PX,
-                palette.muted,
-            ))
             .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.input)
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .cleanable(true)
-                        .w_full()
-                        .font_family(sans_font())
-                        .text_size(px(13.5))
-                        .text_color(palette.fg),
-                ),
+                div()
+                    .w_full()
+                    .h(px(SHORTCUTS_FILTER_HEIGHT_PX - 4.0))
+                    .px(px(10.0))
+                    .rounded(px(RADIUS_SM))
+                    .bg(palette.bg_hover)
+                    .border_1()
+                    .border_color(palette.border)
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icons::render_glyph(
+                        UiGlyph::Search,
+                        SHORTCUTS_SEARCH_GLYPH_PX,
+                        palette.muted,
+                    ))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.input)
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false)
+                                .cleanable(true)
+                                .w_full()
+                                .font_family(sans_font())
+                                .text_size(px(13.0))
+                                .text_color(palette.fg),
+                        ),
+                    ),
             );
 
         let body = render_sections_scroll_body(
@@ -1085,10 +1116,16 @@ impl Render for ShortcutsSheet {
             &palette,
         );
 
+        let footer = render_shortcuts_footer(total_rows, &palette);
+        let lit_top = div()
+            .w_full()
+            .h(px(1.0))
+            .bg(palette.dark_tint(0.08, palette.border));
+
         let dialog = div()
             .id("shortcuts-sheet-dialog")
             .w(px(SHORTCUTS_SHEET_WIDTH_PX))
-            .rounded(px(10.0))
+            .rounded(px(RADIUS_MD))
             .bg(shortcuts_panel_bg(&palette))
             .border_1()
             .border_color(shortcuts_panel_border(&palette))
@@ -1100,12 +1137,14 @@ impl Render for ShortcutsSheet {
                 cx.stop_propagation();
             })
             .capture_key_down(cx.listener(Self::handle_key_capture))
+            .child(lit_top)
             .child(header)
             .child(filter_row)
-            .child(body);
+            .child(body)
+            .child(footer);
 
         let scrim_bg = if palette.dark {
-            Hsla::from(rgb(0x000000)).opacity(0.50)
+            Hsla::from(rgb(0x000000)).opacity(0.52)
         } else {
             palette.fg.opacity(0.18)
         };
@@ -1146,14 +1185,15 @@ pub fn render_shortcuts_sheet(
     }
 
     let sections = unfiltered_shortcuts();
+    let total_rows: usize = sections.iter().map(|(_, rows)| rows.len()).sum();
     let close_for_esc = Rc::clone(&on_close);
     let close_for_key = Rc::clone(&on_close);
     let close_for_backdrop = on_close;
 
     let header = div()
         .w_full()
-        .px(px(18.0))
-        .py(px(12.0))
+        .px(px(20.0))
+        .py(px(13.0))
         .border_b_1()
         .border_color(palette.border)
         .flex()
@@ -1164,7 +1204,7 @@ pub fn render_shortcuts_sheet(
             div()
                 .font_family(sans_font())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(14.5))
+                .text_size(px(15.0))
                 .text_color(palette.fg)
                 .child("Keyboard shortcuts"),
         )
@@ -1177,11 +1217,16 @@ pub fn render_shortcuts_sheet(
         );
 
     let body = render_sections_scroll_body(sections, None, "shortcuts-sheet-stateless", palette);
+    let footer = render_shortcuts_footer(total_rows, palette);
+    let lit_top = div()
+        .w_full()
+        .h(px(1.0))
+        .bg(palette.dark_tint(0.08, palette.border));
 
     let dialog = div()
         .id("shortcuts-sheet-stateless-dialog")
         .w(px(SHORTCUTS_SHEET_WIDTH_PX))
-        .rounded(px(10.0))
+        .rounded(px(RADIUS_MD))
         .bg(shortcuts_panel_bg(palette))
         .border_1()
         .border_color(shortcuts_panel_border(palette))
@@ -1208,11 +1253,13 @@ pub fn render_shortcuts_sheet(
                 close_for_key(window, cx);
             }
         })
+        .child(lit_top)
         .child(header)
-        .child(body);
+        .child(body)
+        .child(footer);
 
     let scrim_bg = if palette.dark {
-        Hsla::from(rgb(0x000000)).opacity(0.50)
+        Hsla::from(rgb(0x000000)).opacity(0.52)
     } else {
         palette.fg.opacity(0.18)
     };
@@ -1232,6 +1279,81 @@ pub fn render_shortcuts_sheet(
             close_for_backdrop(window, cx);
         })
         .child(dialog)
+        .into_any_element()
+}
+
+fn render_shortcuts_footer(total_rows: usize, palette: &BeepPalette) -> AnyElement {
+    let toggle_cap = if cfg!(target_os = "macos") {
+        "⌘/"
+    } else {
+        "Ctrl+/"
+    };
+
+    div()
+        .w_full()
+        .px(px(20.0))
+        .py(px(6.5))
+        .border_t_1()
+        .border_color(palette.border)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(render_kbd_cap(SharedString::from("↑↓"), true, palette))
+                .child(
+                    div()
+                        .font_family(mono_font())
+                        .text_size(px(11.0))
+                        .text_color(palette.dim)
+                        .child("scroll"),
+                )
+                .child(
+                    div()
+                        .font_family(mono_font())
+                        .text_size(px(10.5))
+                        .text_color(palette.dim.opacity(0.75))
+                        .child("·"),
+                )
+                .child(render_kbd_cap(
+                    SharedString::from(toggle_cap),
+                    true,
+                    palette,
+                ))
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .text_size(px(11.0))
+                        .text_color(palette.dim)
+                        .child("or"),
+                )
+                .child(render_kbd_cap(SharedString::from("esc"), true, palette))
+                .child(
+                    div()
+                        .font_family(mono_font())
+                        .text_size(px(11.0))
+                        .text_color(palette.dim)
+                        .child("close"),
+                ),
+        )
+        .child(
+            div()
+                .font_family(mono_font())
+                .text_size(px(11.0))
+                .text_color(palette.dim)
+                .child(SharedString::from(format!(
+                    "{total_rows} {}",
+                    if total_rows == 1 {
+                        "shortcut"
+                    } else {
+                        "shortcuts"
+                    }
+                ))),
+        )
         .into_any_element()
 }
 
@@ -1296,14 +1418,14 @@ fn render_sections_scroll_body(
     if sections.is_empty() {
         return div()
             .w_full()
-            .px(px(18.0))
-            .py(px(28.0))
+            .px(px(20.0))
+            .py(px(30.0))
             .flex()
             .items_center()
             .justify_center()
             .font_family(sans_font())
             .font_weight(FontWeight::NORMAL)
-            .text_size(px(13.0))
+            .text_size(px(12.5))
             .text_color(palette.muted)
             .child("No shortcut matches.")
             .into_any_element();
@@ -1313,33 +1435,35 @@ fn render_sections_scroll_body(
     let split_idx = split_sections_two_columns(sections);
     let (left_slice, right_slice) = sections.split_at(split_idx);
 
-    let mut left_col = div().flex_1().min_w_0().flex().flex_col().gap(px(14.0));
+    let mut left_col = div().flex_1().min_w_0().flex().flex_col().gap(px(16.0));
     for (sec_idx, (title, rows)) in left_slice.iter().enumerate() {
         left_col = left_col.child(render_shortcut_section(
             sec_idx, title, rows, prepared, palette,
         ));
     }
 
-    let mut right_col = div().flex_1().min_w_0().flex().flex_col().gap(px(14.0));
-    for (offset, (title, rows)) in right_slice.iter().enumerate() {
-        right_col = right_col.child(render_shortcut_section(
-            split_idx + offset,
-            title,
-            rows,
-            prepared,
-            palette,
-        ));
-    }
-
-    let grid = div()
+    let mut grid = div()
         .w_full()
-        .px(px(18.0))
+        .px(px(20.0))
         .py(px(14.0))
         .flex()
         .items_start()
-        .gap(px(24.0))
-        .child(left_col)
-        .child(right_col);
+        .gap(px(28.0))
+        .child(left_col);
+
+    if !right_slice.is_empty() {
+        let mut right_col = div().flex_1().min_w_0().flex().flex_col().gap(px(16.0));
+        for (offset, (title, rows)) in right_slice.iter().enumerate() {
+            right_col = right_col.child(render_shortcut_section(
+                split_idx + offset,
+                title,
+                rows,
+                prepared,
+                palette,
+            ));
+        }
+        grid = grid.child(right_col);
+    }
 
     if let Some(handle) = scroll_handle {
         let scroll_inner = div()
@@ -1389,11 +1513,14 @@ fn render_shortcut_section(
 
     let heading = div()
         .w_full()
-        .pb(px(3.0))
+        .pb(px(4.0))
+        .mb(px(2.0))
+        .border_b_1()
+        .border_color(palette.border.opacity(0.65))
         .font_family(mono_font())
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(10.5))
-        .text_color(palette.muted)
+        .text_color(palette.dim)
         .child(upper_title);
 
     let mut block = div()
@@ -1401,7 +1528,7 @@ fn render_shortcut_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(3.0))
+        .gap(px(2.5))
         .child(heading);
 
     for row in rows {
@@ -1427,7 +1554,7 @@ fn render_shortcut_row(
                 PreparedKeycapToken::Or => {
                     caps = caps.child(
                         div()
-                            .px(px(1.5))
+                            .px(px(2.0))
                             .font_family(sans_font())
                             .font_weight(FontWeight::NORMAL)
                             .text_size(px(11.0))
@@ -1447,7 +1574,7 @@ fn render_shortcut_row(
                 KeycapToken::Or => {
                     caps = caps.child(
                         div()
-                            .px(px(1.5))
+                            .px(px(2.0))
                             .font_family(sans_font())
                             .font_weight(FontWeight::NORMAL)
                             .text_size(px(11.0))
@@ -1461,7 +1588,7 @@ fn render_shortcut_row(
 
     div()
         .w_full()
-        .py(px(2.5))
+        .py(px(3.0))
         .flex()
         .items_center()
         .justify_between()
@@ -1473,6 +1600,7 @@ fn render_shortcut_row(
                 .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(12.5))
+                .line_height(px(18.0))
                 .text_color(palette.fg)
                 .child(row.does),
         )
@@ -1491,15 +1619,19 @@ fn render_kbd_cap(label: SharedString, subtle: bool, palette: &BeepPalette) -> A
 
     div()
         .flex_shrink_0()
+        .min_w(px(20.0))
         .px(px(5.0))
-        .py(px(1.0))
-        .rounded(px(4.0))
+        .py(px(1.5))
+        .rounded(px(RADIUS_XS))
         .bg(shortcuts_kbd_bg(palette))
         .border_1()
         .border_color(shortcuts_kbd_border(palette))
+        .flex()
+        .items_center()
+        .justify_center()
         .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
-        .text_size(px(11.0))
+        .text_size(px(10.5))
         .text_color(text_color)
         .child(label)
         .into_any_element()
