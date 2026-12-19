@@ -89,6 +89,7 @@ pub struct TimelineHistory {
     pub turns: HashMap<String, HashMap<String, Vec<beep_proto::node::agent::TimelineTurn>>>,
 }
 
+#[derive(Default)]
 pub struct DesktopSettings {
     pub models: HashMap<String, String>,
     pub libraries: Vec<(String, usize)>,
@@ -151,6 +152,29 @@ pub enum GitQuery {
 pub enum GitResult {
     History(crate::History),
     Patch(WorktreeDiff),
+}
+
+pub enum SharedChange {
+    DefaultModel {
+        agent: String,
+        model: Option<crate::ModelId>,
+    },
+    Routing {
+        sort: Option<crate::FlshSort>,
+        precisions: Vec<crate::FlshQuantization>,
+    },
+    AddLibrary(String),
+    UpdateLibrary(String),
+    GlobalSkills {
+        name: String,
+        all: bool,
+    },
+    SelectSkill {
+        name: String,
+        skill: String,
+        enabled: bool,
+    },
+    RemoveLibrary(String),
 }
 
 pub enum DesktopSetting {
@@ -1396,7 +1420,7 @@ impl AppController {
                 .into_iter()
                 .map(|(name, lib)| (name, lib.skills.len()))
                 .collect(),
-            models: ["claude", "codex", "agy", "hermes", "pi", "flsh"]
+            models: ["claude", "codex", "opencode", "agy", "hermes", "pi", "flsh"]
                 .into_iter()
                 .filter_map(|id| {
                     core.desk
@@ -1459,6 +1483,94 @@ impl AppController {
         });
         self.inner.track_task(task.abort_handle());
         rx
+    }
+
+    pub fn change_shared_setting(&self, change: SharedChange) -> oneshot::Receiver<Result<()>> {
+        let (tx, rx) = oneshot::channel();
+        let inner = self.inner.clone();
+        let task = self.inner.runtime.spawn(async move {
+            let result = async {
+                let core = inner
+                    .live_core()
+                    .context("Settings require a connected mesh.")?;
+                let desk = &core.desk;
+                match change {
+                    SharedChange::DefaultModel { agent, model } => {
+                        desk.save_harness_default_model(&agent, model).await?
+                    }
+                    SharedChange::Routing { sort, precisions } => {
+                        let mut flsh = desk.flsh();
+                        flsh.sort = sort;
+                        flsh.quantizations = precisions;
+                        desk.save_flsh(&flsh).await?;
+                    }
+                    SharedChange::AddLibrary(url) => {
+                        desk.add_skill_library(url, false).await?;
+                    }
+                    SharedChange::UpdateLibrary(name) => desk.update_skill_library(&name).await?,
+                    SharedChange::GlobalSkills { name, all } => {
+                        use beep_proto::node::mesh_state::Pick;
+                        desk.edit_skill_library(&name, |lib| {
+                            lib.global = if all { Pick::All } else { Pick::None }
+                        })
+                        .await?;
+                    }
+                    SharedChange::SelectSkill {
+                        name,
+                        skill,
+                        enabled,
+                    } => {
+                        desk.edit_skill_library(&name, |lib| {
+                            use beep_proto::node::mesh_state::Pick;
+                            let selected = lib
+                                .skills
+                                .iter()
+                                .filter(|item| {
+                                    if item.name == skill {
+                                        enabled
+                                    } else {
+                                        lib.global.has(&item.name)
+                                    }
+                                })
+                                .map(|item| item.name.clone())
+                                .collect();
+                            lib.global = Pick::Only(selected);
+                        })
+                        .await?;
+                    }
+                    SharedChange::RemoveLibrary(name) => desk.remove_skill_library(&name).await?,
+                }
+                Ok(())
+            }
+            .await;
+            inner.sink.emit(AppEvent::SettingsChanged);
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(task.abort_handle());
+        rx
+    }
+
+    pub fn library_selections(&self) -> Vec<(String, Vec<(String, bool)>)> {
+        self.inner
+            .live_core()
+            .map(|core| {
+                core.desk
+                    .skill_libraries()
+                    .into_iter()
+                    .map(|(name, lib)| {
+                        let skills = lib
+                            .skills
+                            .into_iter()
+                            .map(|s| {
+                                let enabled = lib.global.has(&s.name);
+                                (s.name, enabled)
+                            })
+                            .collect();
+                        (name, skills)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn update_desktop_setting(&self, setting: DesktopSetting) {

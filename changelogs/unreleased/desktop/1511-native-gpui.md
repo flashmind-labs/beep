@@ -11,3 +11,4 @@
 - Desktop users can sign in to agents on connected machines in Settings. Saved accounts are listed separately from sign-in status.
 - Desktop users can view historical spend when daily totals are unavailable.
 - Desktop users can filter and sort Home pull requests and issues by date.
+- Desktop users can manage skill libraries across machines, edit default agent models and set OpenRouter sorting and precisions.

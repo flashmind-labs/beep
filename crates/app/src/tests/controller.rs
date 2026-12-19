@@ -3147,3 +3147,25 @@ fn sign_in_links_use_https_without_embedded_credentials() {
         assert!(validate_sign_in_url(invalid).is_err());
     }
 }
+
+#[tokio::test]
+async fn offline_settings_do_not_report_success() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        RecordingSink::new(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("preview");
+    let change = SharedChange::DefaultModel {
+        agent: "codex".into(),
+        model: None,
+    };
+    assert!(
+        ctrl.change_shared_setting(change)
+            .await
+            .expect("reply")
+            .is_err()
+    );
+}

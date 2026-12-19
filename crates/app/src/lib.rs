@@ -30,12 +30,14 @@ pub use approvals::{PendingQuestion, QuestionOption};
 pub use beep_projects::history::{CommitId, History};
 pub use beep_proto::node::agent::StopReason;
 pub use beep_proto::node::{mcp_servers, sign_in};
+pub use beep_proto::{FlshQuantization, FlshSort, ModelId};
 #[cfg(feature = "desktop")]
 pub use beep_report::{Draft as ReportDraft, Period as ReportPeriod};
 pub use controller::{
     AppController, AttachmentUpload, ControllerHandle, DesktopSetting, DesktopSettings, GitQuery,
     GitResult, PairingTarget, ProjectIndexSnapshot, ProjectSource, SessionMoveAction,
-    SessionMoveStatus, TerminalConnection, TerminalInput, TimelineHistory, UploadDestination,
+    SessionMoveStatus, SharedChange, TerminalConnection, TerminalInput, TimelineHistory,
+    UploadDestination,
 };
 pub use devices::{DeviceAction, DeviceKind, DeviceScreenFrame, DeviceSummary};
 pub use diff::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};

@@ -24,6 +24,7 @@ pub mod platform;
 pub mod projects_view;
 mod report_view;
 pub mod settings_view;
+mod shared_settings;
 pub mod shortcuts;
 pub mod sidebar;
 mod sign_in_view;

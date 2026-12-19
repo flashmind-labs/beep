@@ -284,6 +284,7 @@ pub struct SettingsHandlers {
     pub on_toggle_skills_sync: Option<SettingsToggleCallback>,
     pub on_toggle_push_to_talk: Option<SettingsToggleCallback>,
     pub on_open_data_folder: Option<SettingsOpenPathCallback>,
+    pub on_manage: Option<SettingsAction>,
     pub on_sign_in: Option<SettingsAction>,
     pub on_report: Option<SettingsAction>,
     pub on_edit_instructions: Option<SettingsAction>,
@@ -302,6 +303,7 @@ impl SettingsHandlers {
             on_toggle_skills_sync: None,
             on_toggle_push_to_talk: None,
             on_open_data_folder: None,
+            on_manage: None,
             on_sign_in: None,
             on_report: None,
             on_edit_instructions: None,
@@ -1057,7 +1059,7 @@ fn render_providers_section(
         chain.into_any_element()
     };
 
-    let rows = [
+    let mut rows = vec![
         render_static_value_row(
             "Provider sorting",
             "How Flsh sorts OpenRouter providers.",
@@ -1081,6 +1083,20 @@ fn render_providers_section(
         ),
     ];
 
+    if let Some(open) = handlers.on_manage.clone() {
+        rows.push(render_row_shell(
+            "Agent defaults and routing",
+            "Choose default models, sorting and allowed precisions.",
+            div()
+                .id("edit-routing")
+                .cursor_pointer()
+                .text_color(palette.accent)
+                .child("Edit")
+                .on_click(move |_, window, cx| open(window, cx))
+                .into_any_element(),
+            palette,
+        ));
+    }
     render_st_group("OpenRouter & routing", setting_rows(rows, palette), palette)
 }
 
@@ -1164,6 +1180,20 @@ fn render_skills_section(
     )];
 
     let mut skill_rows = Vec::new();
+    if let Some(open) = handlers.on_manage.clone() {
+        skill_rows.push(render_row_shell(
+            "Manage libraries",
+            "Add repositories and choose which skills to install.",
+            div()
+                .id("manage-skills")
+                .cursor_pointer()
+                .text_color(palette.accent)
+                .child("Manage")
+                .on_click(move |_, window, cx| open(window, cx))
+                .into_any_element(),
+            palette,
+        ));
+    }
     for skill in &state.skills {
         skill_rows.push(render_row_shell(
             &skill.name,

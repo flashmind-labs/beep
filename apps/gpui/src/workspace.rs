@@ -6801,6 +6801,32 @@ impl Render for BeepWorkspace {
                             }
                         }
                     })),
+                    on_manage: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |window, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                let skills =
+                                    this.settings.active_section == SettingsSection::Skills;
+                                let view = cx.new(|cx| {
+                                    crate::shared_settings::SharedSettings::new(
+                                        this.controller.clone(),
+                                        skills,
+                                        window,
+                                        cx,
+                                    )
+                                });
+                                this.workspace_dialog = Some(WorkspaceDialog::Panel {
+                                    title: if skills {
+                                        "Skill libraries"
+                                    } else {
+                                        "Agent defaults and routing"
+                                    },
+                                    view: view.into(),
+                                });
+                                cx.notify();
+                            });
+                        }
+                    })),
                     on_sign_in: Some(Rc::new({
                         let workspace = workspace.clone();
                         move |window, cx| {
