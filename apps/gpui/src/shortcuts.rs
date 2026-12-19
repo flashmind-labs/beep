@@ -462,6 +462,7 @@ pub enum WorkspaceShortcut {
     ToggleShortcuts,
     ToggleSidebar,
     ToggleLeftPanel,
+    OpenWindow,
     NewSession,
     NewTerminal,
     NavBack,
@@ -653,6 +654,9 @@ pub fn resolve_workspace_shortcut(
     }
 
     if m.shift {
+        if key.eq_ignore_ascii_case("n") {
+            return Some(WorkspaceShortcut::OpenWindow);
+        }
         if key.eq_ignore_ascii_case("e") {
             return Some(WorkspaceShortcut::ToggleLeftPanel);
         }
@@ -1796,6 +1800,12 @@ mod tests {
         let ctx = ShortcutContext::default();
 
         for make in [ks_cmd, ks_ctrl] {
+            let mut new_window = make("n");
+            new_window.modifiers.shift = true;
+            assert_eq!(
+                resolve_workspace_shortcut(&new_window, ctx),
+                Some(WorkspaceShortcut::OpenWindow)
+            );
             let mut toggle = make("e");
             toggle.modifiers.shift = true;
             assert_eq!(

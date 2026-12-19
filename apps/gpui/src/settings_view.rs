@@ -886,7 +886,7 @@ fn render_general_section(
         render_switch_row(
             "settings-window-restoration",
             "Window restoration",
-            "Reopen your last active project, session, and window bounds on launch.",
+            "Restore open projects, conversations and window positions on launch.",
             state.window_restoration,
             palette,
             restore_cb,

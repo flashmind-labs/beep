@@ -318,30 +318,118 @@ impl SavedWindowBounds {
             serde_json::to_vec_pretty(&clean).context("serializing SavedWindowBounds")?;
         payload.push(b'\n');
 
-        let dest = Self::path(data_dir);
-        let pid = std::process::id();
-        let seq = TMP_NONCE.fetch_add(1, Ordering::Relaxed);
-        let tmp = data_dir.join(format!(".{WINDOW_STATE_FILE}.{pid}.{seq}.tmp"));
+        atomic_save(data_dir, WINDOW_STATE_FILE, &payload)
+    }
+}
 
-        let write_result = (|| -> Result<()> {
-            let mut file = File::create(&tmp)
-                .with_context(|| format!("creating temporary file {}", tmp.display()))?;
-            file.write_all(&payload)
-                .with_context(|| format!("writing temporary file {}", tmp.display()))?;
-            file.sync_all()
-                .with_context(|| format!("syncing temporary file {}", tmp.display()))?;
-            drop(file);
+fn atomic_save(data_dir: &Path, name: &str, payload: &[u8]) -> Result<()> {
+    let dest = data_dir.join(name);
+    let pid = std::process::id();
+    let seq = TMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let tmp = data_dir.join(format!(".{name}.{pid}.{seq}.tmp"));
 
-            fs::rename(&tmp, &dest)
-                .with_context(|| format!("renaming {} to {}", tmp.display(), dest.display()))?;
-            Ok(())
-        })();
+    let write_result = (|| -> Result<()> {
+        let mut file = File::create(&tmp)
+            .with_context(|| format!("creating temporary file {}", tmp.display()))?;
+        file.write_all(payload)
+            .with_context(|| format!("writing temporary file {}", tmp.display()))?;
+        file.sync_all()
+            .with_context(|| format!("syncing temporary file {}", tmp.display()))?;
+        drop(file);
 
-        if write_result.is_err() {
-            let _ = fs::remove_file(&tmp);
+        fs::rename(&tmp, &dest)
+            .with_context(|| format!("renaming {} to {}", tmp.display(), dest.display()))?;
+        Ok(())
+    })();
+
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+
+    write_result
+}
+
+const WINDOWS: &str = "gpui-windows.json";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowTarget {
+    #[default]
+    Home,
+    Project(String),
+    Session {
+        machine: String,
+        session: String,
+    },
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedWorkspace {
+    pub main: bool,
+    pub target: WindowTarget,
+    pub bounds: Option<SavedWindowBounds>,
+}
+
+impl SavedWorkspace {
+    pub fn save_all(dir: &Path, windows: &[Self]) -> Result<()> {
+        atomic_save(dir, WINDOWS, &serde_json::to_vec(windows)?)
+    }
+
+    pub fn restore(dir: &Path, enabled: bool) -> Vec<Self> {
+        let main = Self {
+            main: true,
+            bounds: enabled.then(|| SavedWindowBounds::load(dir)).flatten(),
+            ..Self::default()
+        };
+        if !enabled {
+            return vec![main];
         }
-
-        write_result
+        if let Ok(bytes) = fs::read(dir.join(WINDOWS))
+            && let Ok(windows) = serde_json::from_slice::<Vec<Self>>(&bytes)
+        {
+            return if windows.is_empty() {
+                vec![main]
+            } else {
+                windows
+            };
+        }
+        // The former desktop stored UTF-8 project names as hex in window labels.
+        #[derive(Deserialize)]
+        struct Legacy {
+            open: bool,
+        }
+        let legacy = fs::read(dir.join("windows.json"))
+            .ok()
+            .and_then(|bytes| {
+                serde_json::from_slice::<std::collections::BTreeMap<String, Legacy>>(&bytes).ok()
+            })
+            .unwrap_or_default();
+        let mut windows = Vec::new();
+        for (label, state) in &legacy {
+            if !state.open {
+                continue;
+            }
+            let Some(hex) = label.strip_prefix("project-") else {
+                continue;
+            };
+            if hex.is_empty() || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+                continue;
+            }
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+                .collect::<Result<Vec<_>, _>>();
+            if let Ok(bytes) = bytes
+                && let Ok(name) = String::from_utf8(bytes)
+            {
+                windows.push(Self {
+                    target: WindowTarget::Project(name),
+                    ..Self::default()
+                });
+            }
+        }
+        if windows.is_empty() || legacy.get("center").is_none_or(|entry| entry.open) {
+            windows.insert(0, main)
+        }
+        windows
     }
 }
 
@@ -351,6 +439,36 @@ mod tests {
         DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
         SavedWindowBounds, ViewportRect, WINDOW_STATE_FILE,
     };
+
+    #[test]
+    fn imports_open_projects_once_and_respects_closed_windows() {
+        use super::{SavedWorkspace, WindowTarget};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::write(dir.join("windows.json"),r#"{"center":{"open":false},"project-612f62":{"open":true},"project-63":{"open":false},"project-xx":{"open":true}}"#).unwrap();
+        let mut saved = SavedWorkspace::restore(dir, true);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].target, WindowTarget::Project("a/b".into()));
+        assert!(SavedWorkspace::restore(dir, false)[0].main);
+        saved.push(SavedWorkspace {
+            main: true,
+            bounds: Some(SavedWindowBounds::default()),
+            target: WindowTarget::Session {
+                machine: "machine".into(),
+                session: "chat".into(),
+            },
+        });
+        SavedWorkspace::save_all(dir, &saved).unwrap();
+        assert_eq!(SavedWorkspace::restore(dir, true), saved);
+        SavedWorkspace::save_all(dir, &[]).unwrap();
+        assert_eq!(
+            SavedWorkspace::restore(dir, true),
+            vec![SavedWorkspace {
+                main: true,
+                ..Default::default()
+            }]
+        );
+    }
 
     #[test]
     fn roundtrips_window_bounds_atomically_with_no_leftover_tmp() {

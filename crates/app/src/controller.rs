@@ -453,6 +453,59 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    fn copy_catalog(&mut self, source: &Self, event: Option<&AppEvent>) {
+        if matches!(event, None | Some(AppEvent::MeshStatusChanged(_))) {
+            self.banner = source.banner.clone();
+        }
+        if matches!(event, None | Some(AppEvent::MachinesChanged)) {
+            self.machines = source.machines.clone();
+        }
+        if matches!(event, None | Some(AppEvent::ProjectsChanged)) {
+            self.projects = source.projects.clone();
+            self.project_groups.clone_from(&source.project_groups);
+            self.project_places.clone_from(&source.project_places);
+            self.found_folders.clone_from(&source.found_folders);
+            self.found_checkouts.clone_from(&source.found_checkouts);
+        }
+        if matches!(event, None | Some(AppEvent::SessionsChanged)) {
+            self.sessions = source.sessions.clone();
+            self.timeline = source.timeline.clone();
+            self.queued_messages.clone_from(&source.queued_messages);
+            self.pending_questions.clone_from(&source.pending_questions);
+            if let Some(detail) = &mut self.open_session
+                && let Some(row) = self
+                    .sessions
+                    .iter()
+                    .find(|row| row.machine_id == detail.row.machine_id && row.id == detail.row.id)
+                && detail.row != *row
+            {
+                Arc::make_mut(detail).row = row.clone();
+            }
+        }
+        if matches!(
+            event,
+            None | Some(
+                AppEvent::SettingsChanged | AppEvent::SessionsChanged | AppEvent::MachinesChanged
+            )
+        ) {
+            self.models = source.models.clone();
+        }
+        if matches!(event, None | Some(AppEvent::NoticesChanged)) {
+            self.git_notices.clone_from(&source.git_notices);
+            self.forge_notices = source.forge_notices.clone();
+            self.git_kept.clone_from(&source.git_kept);
+        }
+        if matches!(event, None | Some(AppEvent::UsageChanged)) {
+            self.usage = source.usage.clone();
+        }
+        if matches!(event, None | Some(AppEvent::TerminalsChanged)) {
+            self.terminals = source.terminals.clone();
+        }
+        if matches!(event, None | Some(AppEvent::DevicesChanged)) {
+            self.devices.clone_from(&source.devices);
+        }
+    }
+
     fn session_row(&self, machine: &str, session: &str) -> Option<&SessionRow> {
         let matches = |row: &SessionRow| row.machine_id == machine && row.id == session;
         self.open_session
@@ -870,7 +923,7 @@ struct Inner {
     effort: RwLock<HashMap<(String, String), String>>,
     fast: RwLock<HashMap<(String, String), bool>>,
     session_images: Mutex<SessionImageCache>,
-    core: RwLock<Option<Arc<LiveCore>>>,
+    core: Arc<RwLock<Option<Arc<LiveCore>>>>,
     tasks: Mutex<Vec<AbortHandle>>,
     prewarm: Mutex<Option<AbortHandle>>,
     history: RwLock<Arc<TimelineHistory>>,
@@ -910,6 +963,57 @@ impl Drop for AppController {
 }
 
 impl AppController {
+    /// Each workspace owns its selection, transcript, file pane and tasks. Only the
+    /// original controller boots the node and subscribes to mesh updates.
+    pub fn new_window(&self, sink: SharedSink) -> ControllerHandle {
+        let parent = &self.inner;
+        let mut snapshot = Snapshot::default();
+        {
+            let from = parent.read_snapshot();
+            snapshot.voice = VoiceState::for_data_root(parent.paths.root());
+            snapshot
+                .preview_transcripts
+                .clone_from(&from.preview_transcripts);
+            snapshot.copy_catalog(&from, None);
+        }
+        let inner = Inner::new(
+            parent.paths.clone(),
+            sink,
+            parent.runtime.clone(),
+            snapshot,
+            parent.offline_preview,
+            parent.core.clone(),
+        );
+        Arc::new(Self { inner })
+    }
+
+    /// Called by the desktop event dispatcher, serially, before waking a sibling window.
+    pub fn receive_window_event(&self, source: &Self, event: &AppEvent) -> bool {
+        if std::ptr::eq(self, source) {
+            return true;
+        }
+        if !matches!(
+            event,
+            AppEvent::ProjectsChanged
+                | AppEvent::MachinesChanged
+                | AppEvent::MeshStatusChanged(_)
+                | AppEvent::SessionsChanged
+                | AppEvent::NoticesChanged
+                | AppEvent::SettingsChanged
+                | AppEvent::TerminalsChanged
+                | AppEvent::DevicesChanged
+                | AppEvent::UsageChanged
+        ) {
+            return false;
+        }
+        let mut patch = Snapshot::default();
+        patch.copy_catalog(&source.inner.read_snapshot(), Some(event));
+        let mut target = self.inner.write_snapshot();
+        target.guard.copy_catalog(&patch, Some(event));
+        target.snapshot_dirty = true;
+        true
+    }
+
     /// Starts the controller against Beep's real mesh and optional local desktop node.
     ///
     /// Returns immediately so frame 1 is never blocked on disk I/O, socket binding, or network
@@ -920,35 +1024,18 @@ impl AppController {
         runtime: tokio::runtime::Handle,
     ) -> Result<ControllerHandle> {
         let voice = VoiceState::for_data_root(paths.root());
-        let inner = Arc::new(Inner {
-            #[cfg(feature = "desktop")]
-            setup: Mutex::new(None),
+        let inner = Inner::new(
             paths,
             sink,
-            runtime: runtime.clone(),
-            snapshot: RwLock::new(Snapshot {
+            runtime.clone(),
+            Snapshot {
                 banner: MeshBanner::Opening,
                 voice,
                 ..Snapshot::default()
-            }),
-            effort: RwLock::new(HashMap::new()),
-            fast: RwLock::new(HashMap::new()),
-            session_images: Mutex::new(SessionImageCache::default()),
-            core: RwLock::new(None),
-            tasks: Mutex::new(Vec::new()),
-            prewarm: Mutex::new(None),
-            history: RwLock::default(),
-            history_request: Mutex::default(),
-            diff_seq: AtomicU64::new(0),
-            files_seq: AtomicU64::new(0),
-            diff_loading: AtomicBool::new(false),
-            diff_rev: AtomicU64::new(1),
-            session_rev: AtomicU64::new(1),
-            snapshot_rev: AtomicU64::new(1),
-            ui_cache_dirty: AtomicBool::new(false),
-            ui_cache_saving: AtomicBool::new(false),
-            offline_preview: false,
-        });
+            },
+            false,
+            Arc::default(),
+        );
 
         inner
             .sink
@@ -1012,31 +1099,7 @@ impl AppController {
         };
         let _ = snapshot.recompute_derived_raw(transcript::now_epoch_ms());
 
-        let inner = Arc::new(Inner {
-            #[cfg(feature = "desktop")]
-            setup: Mutex::new(None),
-            paths,
-            sink,
-            runtime,
-            snapshot: RwLock::new(snapshot),
-            effort: RwLock::new(HashMap::new()),
-            fast: RwLock::new(HashMap::new()),
-            session_images: Mutex::new(SessionImageCache::default()),
-            core: RwLock::new(None),
-            tasks: Mutex::new(Vec::new()),
-            prewarm: Mutex::new(None),
-            history: RwLock::default(),
-            history_request: Mutex::default(),
-            diff_seq: AtomicU64::new(0),
-            files_seq: AtomicU64::new(0),
-            diff_loading: AtomicBool::new(false),
-            diff_rev: AtomicU64::new(1),
-            session_rev: AtomicU64::new(1),
-            snapshot_rev: AtomicU64::new(1),
-            ui_cache_dirty: AtomicBool::new(false),
-            ui_cache_saving: AtomicBool::new(false),
-            offline_preview: true,
-        });
+        let inner = Inner::new(paths, sink, runtime, snapshot, true, Arc::default());
 
         inner.sink.emit(AppEvent::MeshStatusChanged(banner));
         inner.sink.emit(AppEvent::MachinesChanged);
@@ -3831,6 +3894,41 @@ impl AppController {
 }
 
 impl Inner {
+    fn new(
+        paths: AppPaths,
+        sink: SharedSink,
+        runtime: tokio::runtime::Handle,
+        snapshot: Snapshot,
+        offline_preview: bool,
+        core: Arc<RwLock<Option<Arc<LiveCore>>>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            #[cfg(feature = "desktop")]
+            setup: Mutex::new(None),
+            paths,
+            sink,
+            runtime,
+            snapshot: RwLock::new(snapshot),
+            effort: RwLock::new(HashMap::new()),
+            fast: RwLock::new(HashMap::new()),
+            session_images: Mutex::new(SessionImageCache::default()),
+            core,
+            tasks: Mutex::new(Vec::new()),
+            prewarm: Mutex::new(None),
+            history: RwLock::default(),
+            history_request: Mutex::default(),
+            diff_seq: AtomicU64::new(0),
+            files_seq: AtomicU64::new(0),
+            diff_loading: AtomicBool::new(false),
+            diff_rev: AtomicU64::new(1),
+            session_rev: AtomicU64::new(1),
+            snapshot_rev: AtomicU64::new(1),
+            ui_cache_dirty: AtomicBool::new(false),
+            ui_cache_saving: AtomicBool::new(false),
+            offline_preview,
+        })
+    }
+
     fn read_snapshot(&self) -> RwLockReadGuard<'_, Snapshot> {
         self.snapshot.read().unwrap_or_else(PoisonError::into_inner)
     }

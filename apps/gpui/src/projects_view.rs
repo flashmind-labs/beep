@@ -934,6 +934,7 @@ pub struct SingleProjectHeaderProps<'a> {
     pub on_back_to_projects: Option<ProjectsActionCallback>,
     pub on_select_tab: Option<SelectProjectTabCallback>,
     pub on_toggle_pin: Option<ToggleProjectPinCallback>,
+    pub on_window: Option<ProjectsActionCallback>,
     pub on_remotes: Option<ProjectsActionCallback>,
     pub on_history: Option<ProjectsActionCallback>,
     pub on_new_session: Option<ProjectNewSessionCallback>,
@@ -957,6 +958,7 @@ pub struct ProjectsViewProps<'a> {
     pub on_select_tab: Option<SelectProjectTabCallback>,
     pub on_toggle_pin: Option<ToggleProjectPinCallback>,
     pub on_back_to_projects: Option<ProjectsActionCallback>,
+    pub on_window: Option<ProjectsActionCallback>,
     pub on_remotes: Option<ProjectsActionCallback>,
     pub on_history: Option<ProjectsActionCallback>,
     pub on_new_session: Option<ProjectNewSessionCallback>,
@@ -2782,6 +2784,17 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
         );
     }
 
+    if let Some(window_action) = props.on_window {
+        right = right.child(
+            div()
+                .id("project-new-window")
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(palette.fg)
+                .child("New window")
+                .on_click(move |_, window, cx| window_action(window, cx)),
+        );
+    }
     if let Some(remotes) = props.on_remotes {
         right = right.child(
             div()
@@ -5634,6 +5647,7 @@ fn render_single_project_screen(
         on_back_to_projects: props.on_back_to_projects.clone(),
         on_select_tab: props.on_select_tab.clone(),
         on_toggle_pin: props.on_toggle_pin.clone(),
+        on_window: props.on_window.clone(),
         on_remotes: props.on_remotes.clone(),
         on_history: props.on_history.clone(),
         on_new_session: props.on_new_session.clone(),

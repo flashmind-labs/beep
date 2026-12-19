@@ -1,0 +1,288 @@
+//! Native workspace windows share one running node and keep their own navigation.
+use super::{LiveWindowSlot, TitlebarOptions, WindowBackgroundAppearance, WindowOptions};
+use beep_app::{
+    AppEvent, ControllerHandle,
+    events::{FnSink, SharedSink},
+};
+use beep_gpui::{
+    platform::{
+        SavedWindowBounds,
+        window_state::{SavedWorkspace, WindowTarget},
+    },
+    workspace::{BeepWorkspace, WorkspaceWindowEvent},
+};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, point, px};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+use tokio::sync::mpsc;
+
+type Bus = mpsc::UnboundedSender<(usize, AppEvent)>;
+type Manager = Rc<RefCell<Windows>>;
+type OpenWindow = (AnyWindowHandle, Entity<BeepWorkspace>);
+
+pub(super) fn sink(bus: Bus, id: usize) -> SharedSink {
+    Arc::new(FnSink(move |event| {
+        let _ = bus.send((id, event));
+    }))
+}
+
+struct Slot {
+    id: usize,
+    saved: SavedWorkspace,
+    controller: ControllerHandle,
+    events: mpsc::UnboundedSender<AppEvent>,
+    open: Option<OpenWindow>,
+}
+
+struct Windows {
+    root: ControllerHandle,
+    live: LiveWindowSlot,
+    bus: Bus,
+    next: usize,
+    restore: bool,
+    slots: Vec<Slot>,
+}
+
+impl Windows {
+    fn save(&self) {
+        if !self.restore {
+            return;
+        }
+        let windows = self
+            .slots
+            .iter()
+            .map(|slot| slot.saved.clone())
+            .collect::<Vec<_>>();
+        if let Err(error) = SavedWorkspace::save_all(self.root.paths().root(), &windows) {
+            tracing::warn!("Could not save open windows: {error}");
+        }
+    }
+    fn dispatch(&self, id: usize, event: AppEvent) {
+        let source = if id == 0 {
+            &self.root
+        } else if let Some(slot) = self.slots.iter().find(|slot| slot.id == id) {
+            &slot.controller
+        } else {
+            return;
+        };
+        if id != 0 && !self.slots.iter().any(|slot| slot.id == 0) {
+            self.root.receive_window_event(source, &event);
+        }
+        for slot in &self.slots {
+            if slot.controller.receive_window_event(source, &event) {
+                let _ = slot.events.send(event.clone());
+            }
+        }
+    }
+    fn remove(&mut self, id: usize) {
+        self.slots.retain(|slot| slot.id != id);
+        *self.live.borrow_mut() = self.slots.iter().find_map(|slot| slot.open.clone());
+        self.save();
+    }
+}
+
+pub(super) fn start(
+    root: ControllerHandle,
+    bus: Bus,
+    mut rx: mpsc::UnboundedReceiver<(usize, AppEvent)>,
+    restore: bool,
+    cx: &mut App,
+) -> LiveWindowSlot {
+    let live = Rc::new(RefCell::new(None));
+    let saved = SavedWorkspace::restore(root.paths().root(), restore);
+    let manager = Rc::new(RefCell::new(Windows {
+        root,
+        bus,
+        next: 1,
+        restore,
+        slots: vec![],
+        live: live.clone(),
+    }));
+    for window in saved {
+        open(&manager, window, cx);
+    }
+    let closed = manager.clone();
+    cx.on_window_closed(move |cx, window| {
+        let mut state = closed.borrow_mut();
+        let id = state
+            .slots
+            .iter()
+            .find(|slot| {
+                slot.open
+                    .as_ref()
+                    .is_some_and(|(handle, _)| handle.window_id() == window)
+            })
+            .map(|slot| slot.id);
+        if let Some(id) = id {
+            state.remove(id);
+            if state.slots.is_empty() {
+                cx.quit();
+            }
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        while let Some((id, event)) = rx.recv().await {
+            cx.update(|_| manager.borrow().dispatch(id, event));
+        }
+    })
+    .detach();
+    live
+}
+
+fn open(manager: &Manager, mut saved: SavedWorkspace, cx: &mut App) {
+    let (events, rx) = mpsc::unbounded_channel();
+    let (id, controller, options) = {
+        let mut state = manager.borrow_mut();
+        let id = if saved.main {
+            0
+        } else {
+            let id = state.next;
+            state.next += 1;
+            id
+        };
+        let controller = if saved.main {
+            state.root.clone()
+        } else {
+            state.root.new_window(sink(state.bus.clone(), id))
+        };
+        let bounds = *saved.bounds.get_or_insert_with(|| {
+            let mut bounds = SavedWindowBounds::from_gpui(SavedWindowBounds::load_gpui_bounds(
+                state.root.paths().root(),
+                cx,
+            ));
+            if !state.slots.is_empty() {
+                let offset = 28. * (state.slots.len() % 8) as f32;
+                bounds.x += offset;
+                bounds.y += offset;
+                bounds.maximized = false;
+            }
+            bounds
+        });
+        let title = match &saved.target {
+            WindowTarget::Project(name) => format!("Beep - {name}"),
+            WindowTarget::Session { .. } => "Beep - Conversation".into(),
+            WindowTarget::Home => "Beep".into(),
+        };
+        let options = WindowOptions {
+            window_bounds: Some(bounds.to_gpui(cx)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(14.), px(12.))),
+            }),
+            window_background: WindowBackgroundAppearance::Opaque,
+            ..WindowOptions::default()
+        };
+        state.slots.push(Slot {
+            id,
+            saved: saved.clone(),
+            controller: controller.clone(),
+            events,
+            open: None,
+        });
+        (id, controller, options)
+    };
+    let state = manager.clone();
+    let task = gpui_kit::open_window(options, cx, move |window, cx| {
+        let workspace = cx.new(|cx| {
+            let mut ws = BeepWorkspace::new(controller, rx, window, cx);
+            ws.restore_window(saved.target, cx);
+            ws
+        });
+        let manager = state.clone();
+        cx.subscribe(
+            &workspace,
+            move |_, event: &WorkspaceWindowEvent, cx| match event {
+                WorkspaceWindowEvent::Open(target) => {
+                    let existing = {
+                        let state = manager.borrow();
+                        state
+                            .slots
+                            .iter()
+                            .find(|slot| {
+                                slot.id != id
+                                    && !slot.saved.main
+                                    && &slot.saved.target == target
+                                    && *target != WindowTarget::Home
+                            })
+                            .map(|slot| slot.open.as_ref().map(|(handle, _)| *handle))
+                    };
+                    match existing {
+                        Some(Some(handle)) => {
+                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                        }
+                        Some(None) => (),
+                        None => open(
+                            &manager,
+                            SavedWorkspace {
+                                target: target.clone(),
+                                ..Default::default()
+                            },
+                            cx,
+                        ),
+                    }
+                }
+                WorkspaceWindowEvent::Bounds(bounds) => {
+                    let mut state = manager.borrow_mut();
+                    if let Some(slot) = state.slots.iter_mut().find(|slot| slot.id == id)
+                        && slot.saved.bounds != Some(*bounds)
+                    {
+                        slot.saved.bounds = Some(*bounds);
+                        state.save();
+                    }
+                }
+                WorkspaceWindowEvent::Restore(enabled) => {
+                    let mut state = manager.borrow_mut();
+                    state.restore = *enabled;
+                    for slot in &state.slots {
+                        if slot.id != id
+                            && let Some((_, ws)) = &slot.open
+                        {
+                            ws.update(cx, |ws, cx| ws.set_restore_windows(*enabled, cx));
+                        }
+                    }
+                    state.save();
+                }
+            },
+        )
+        .detach();
+        cx.observe(&workspace, move |workspace, cx| {
+            let target = workspace.read(cx).window_target();
+            let mut state = state.borrow_mut();
+            if let Some(slot) = state.slots.iter_mut().find(|slot| slot.id == id)
+                && slot.saved.target != target
+            {
+                slot.saved.target = target;
+                state.save();
+            }
+        })
+        .detach();
+        workspace
+    });
+    let manager = manager.clone();
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            let mut state = manager.borrow_mut();
+            match result {
+                Ok(handles) => {
+                    if let Some(slot) = state.slots.iter_mut().find(|slot| slot.id == id) {
+                        slot.open = Some(handles.clone());
+                    }
+                    if id == 0 || state.live.borrow().is_none() {
+                        *state.live.borrow_mut() = Some(handles);
+                    }
+                    state.save();
+                }
+                Err(error) => {
+                    tracing::error!("Failed to open workspace: {error:#}");
+                    state.remove(id);
+                    if state.slots.is_empty() {
+                        cx.quit()
+                    }
+                }
+            }
+        });
+    })
+    .detach();
+}

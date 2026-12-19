@@ -632,8 +632,18 @@ enum WorkspaceDialog {
     },
 }
 
+use crate::platform::window_state::WindowTarget;
+
+pub enum WorkspaceWindowEvent {
+    Open(WindowTarget),
+    Bounds(SavedWindowBounds),
+    Restore(bool),
+}
+impl gpui_kit::EventEmitter<WorkspaceWindowEvent> for BeepWorkspace {}
+
 /// Root 3-pane Beep workspace view.
 pub struct BeepWorkspace {
+    pending_window: Option<WindowTarget>,
     controller: ControllerHandle,
     screen: MainScreen,
     home_view: Entity<HomeView>,
@@ -1144,14 +1154,10 @@ impl BeepWorkspace {
                 this.controller.cancel_voice_dictation();
             }
         }));
-        subscriptions.push(cx.observe_window_bounds(window, |this, window, _cx| {
-            if !this.settings.window_restoration {
-                return;
-            }
-            let bounds = SavedWindowBounds::from_gpui(window.window_bounds());
-            if let Err(err) = bounds.save(this.controller.paths().root()) {
-                tracing::debug!("failed to persist GPUI window bounds: {err:#}");
-            }
+        subscriptions.push(cx.observe_window_bounds(window, |_, window, cx| {
+            cx.emit(WorkspaceWindowEvent::Bounds(SavedWindowBounds::from_gpui(
+                window.window_bounds(),
+            )));
         }));
 
         // Event-driven wakeup loop: suspends completely when no controller events arrive.
@@ -1190,6 +1196,7 @@ impl BeepWorkspace {
             .map(|tab| tab.to_dock_mode());
 
         let mut workspace = Self {
+            pending_window: None,
             controller,
             screen: initial_screen,
             home_view,
@@ -1365,7 +1372,92 @@ impl BeepWorkspace {
         DockTabKind::from_dock_mode(mode, self.preview_origin)
     }
 
+    pub fn window_target(&self) -> WindowTarget {
+        if let Some(target) = &self.pending_window {
+            return target.clone();
+        }
+        if self.screen == MainScreen::Session
+            && !self.new_session_mode
+            && let (Some(machine), Some(session)) = (&self.machine_id, &self.session_id)
+        {
+            return WindowTarget::Session {
+                machine: machine.clone(),
+                session: session.clone(),
+            };
+        }
+        let id = match self.screen {
+            MainScreen::Projects => self.projects_view_selection.as_ref(),
+            MainScreen::Session => self.project_id.as_ref(),
+            _ => None,
+        };
+        id.and_then(|id| {
+            self.controller
+                .projects_arc()
+                .iter()
+                .find(|p| &p.id == id)
+                .map(|p| WindowTarget::Project(p.name.clone()))
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn restore_window(&mut self, target: WindowTarget, cx: &mut Context<Self>) {
+        self.pending_window = Some(target);
+        self.resolve_pending_window(cx);
+    }
+
+    fn resolve_pending_window(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.pending_window.take() else {
+            return;
+        };
+        match &target {
+            WindowTarget::Home => (),
+            WindowTarget::Project(name) => {
+                if let Some(project) = self
+                    .controller
+                    .projects_arc()
+                    .iter()
+                    .find(|p| &p.name == name)
+                {
+                    self.open_project_view(project.id.clone(), cx);
+                } else {
+                    self.pending_window = Some(target);
+                }
+            }
+            WindowTarget::Session { machine, session } => {
+                if matches!(self.controller.banner(), MeshBanner::Ready { .. })
+                    && self
+                        .controller
+                        .sessions_arc()
+                        .iter()
+                        .any(|row| &row.id == session && &row.machine_id == machine)
+                {
+                    self.select_session(machine.clone(), session.clone(), cx);
+                } else {
+                    self.pending_window = Some(target);
+                }
+            }
+        }
+    }
+    pub fn set_restore_windows(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.window_restoration = enabled;
+        cx.notify();
+    }
+
+    fn select_or_detach(&mut self, id: String, window: &Window, cx: &mut Context<Self>) {
+        let m = window.modifiers();
+        if (m.platform || m.control)
+            && let Some(project) = self.controller.projects_arc().iter().find(|p| p.id == id)
+        {
+            cx.emit(WorkspaceWindowEvent::Open(WindowTarget::Project(
+                project.name.clone(),
+            )));
+        } else {
+            self.open_project_view(id, cx);
+        }
+    }
+
     fn set_screen(&mut self, next: MainScreen) {
+        self.pending_window = None;
         if self.screen != next {
             if std::mem::take(&mut self.holding_dictation) {
                 self.controller.cancel_voice_dictation();
@@ -5054,6 +5146,11 @@ impl BeepWorkspace {
                 cx.stop_propagation();
                 self.toggle_shortcuts_sheet(window, cx);
             }
+            WorkspaceShortcut::OpenWindow => {
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.emit(WorkspaceWindowEvent::Open(self.window_target()));
+            }
             WorkspaceShortcut::ToggleLeftPanel => {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -5587,6 +5684,9 @@ impl BeepWorkspace {
             }
         }
 
+        if catalog_changed || banner_changed {
+            self.resolve_pending_window(cx);
+        }
         if catalog_changed && self.palette_modal.read(cx).is_open() {
             let projects = (*self.controller.projects_arc()).to_vec();
             let sessions = (*self.controller.sessions_arc()).to_vec();
@@ -5963,10 +6063,10 @@ impl Render for BeepWorkspace {
             }),
             on_select_project: Rc::new({
                 let workspace = workspace.clone();
-                move |project_id, _, cx| {
+                move |project_id, window, cx| {
                     let _ = workspace.update(cx, |this, cx| {
                         if let Some(pid) = project_id {
-                            this.open_project_view(pid, cx);
+                            this.select_or_detach(pid, window, cx);
                         } else {
                             this.navigate(MainScreen::Projects, cx);
                         }
@@ -6394,6 +6494,17 @@ impl Render for BeepWorkspace {
                 };
 
                 self.project_index.render(ProjectsViewProps {
+                    on_window: scoped_project.map(|project| {
+                        let name = project.name.clone();
+                        let workspace = workspace.clone();
+                        Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+                            let _ = workspace.update(cx, |_, cx| {
+                                cx.emit(WorkspaceWindowEvent::Open(WindowTarget::Project(
+                                    name.clone(),
+                                )))
+                            });
+                        }) as crate::projects_view::ProjectsActionCallback
+                    }),
                     on_remotes: scoped_project.map(|project| {
                         let project = project.name.clone();
                         let workspace = workspace.clone();
@@ -6453,9 +6564,9 @@ impl Render for BeepWorkspace {
                     palette: &palette,
                     on_select_project: Rc::new({
                         let workspace = workspace.clone();
-                        move |project_id, _, cx| {
+                        move |project_id, window, cx| {
                             let _ = workspace.update(cx, |this, cx| {
-                                this.open_project_view(project_id, cx);
+                                this.select_or_detach(project_id, window, cx);
                             });
                         }
                     }),
@@ -6808,6 +6919,7 @@ impl Render for BeepWorkspace {
                         move |enabled, _, cx| {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.settings.window_restoration = enabled;
+                                cx.emit(WorkspaceWindowEvent::Restore(enabled));
                                 this.save_preferences();
                                 cx.notify();
                             });

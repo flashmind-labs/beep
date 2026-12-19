@@ -3179,3 +3179,25 @@ async fn offline_settings_do_not_report_success() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn project_windows_share_the_catalog_but_select_conversations_independently() {
+    let dir = TempDir::new().unwrap();
+    let primary = AppController::start_offline_preview(
+        AppPaths::new(dir.path().into()).unwrap(),
+        RecordingSink::new(),
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let first = primary.open_session_arc().unwrap();
+    let other = primary.new_window(RecordingSink::new());
+    assert_eq!(other.projects_arc(), primary.projects_arc());
+    assert!(other.open_session_arc().is_none());
+    let rows = primary.sessions_arc();
+    let second = rows.iter().find(|row| row.id != first.row.id).unwrap();
+    other.select_session(second.machine_id.clone(), second.id.clone());
+    assert!(other.receive_window_event(&primary, &AppEvent::SessionsChanged));
+    assert_eq!(other.open_session_arc().unwrap().row.id, second.id);
+    assert_eq!(primary.open_session_arc().unwrap().row.id, first.row.id);
+    assert!(!primary.receive_window_event(&other, &AppEvent::FilesUpdated));
+}

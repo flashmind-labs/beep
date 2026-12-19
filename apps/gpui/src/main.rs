@@ -2,23 +2,22 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use anyhow::Result;
-use beep_app::events::{FnSink, SharedSink};
+mod windows;
 use beep_app::state::StartSessionRequest;
 use beep_app::{AppController, AppEvent, AppPaths, ControllerHandle};
 use beep_gpui::bar_window::{QuickBar, QuickBarEvent, quick_bar_window_options};
 use beep_gpui::bench;
 use beep_gpui::platform::{
-    APART_APP_ID, AUTOSTART_ARG, DEFAULT_APP_ID, HotkeyManager, SavedWindowBounds, TrayAction,
-    TrayController, acquire_single_instance,
+    APART_APP_ID, AUTOSTART_ARG, DEFAULT_APP_ID, HotkeyManager, TrayAction, TrayController,
+    acquire_single_instance,
 };
 use beep_gpui::theme::apply_beep_theme;
 use beep_gpui::workspace::BeepWorkspace;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, KeyBinding, Menu, MenuItem, TitlebarOptions,
-    WindowBackgroundAppearance, WindowOptions, actions, point, px,
+    WindowBackgroundAppearance, WindowOptions, actions,
 };
 use tokio::sync::mpsc;
 
@@ -289,10 +288,8 @@ fn main() -> Result<()> {
     };
     let data_dir = paths.root().to_path_buf();
 
-    let (tx, rx) = mpsc::unbounded_channel::<AppEvent>();
-    let sink: SharedSink = Arc::new(FnSink(move |event| {
-        let _ = tx.send(event);
-    }));
+    let (tx, rx) = mpsc::unbounded_channel::<(usize, AppEvent)>();
+    let sink = windows::sink(tx.clone(), 0);
 
     let controller = if flags.preview {
         AppController::start_offline_preview(paths, sink, runtime.handle().clone())?
@@ -315,12 +312,6 @@ fn main() -> Result<()> {
                     let _ = window.update(cx, |_, window, _| window.remove_window());
                 }
             });
-            cx.on_window_closed(|cx, _window_id| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("ctrl-q", Quit, None),
@@ -331,45 +322,17 @@ fn main() -> Result<()> {
                 Menu::new("Window").items([MenuItem::action("Close Window", CloseWindow)]),
             ]);
 
-            let window_bounds = if preferences.window_restoration {
-                SavedWindowBounds::load_gpui_bounds(&data_dir, cx)
-            } else {
-                SavedWindowBounds::default().to_gpui(cx)
-            };
-            let options = WindowOptions {
-                window_bounds: Some(window_bounds),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Beep".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.0), px(12.0))),
-                }),
-                window_background: WindowBackgroundAppearance::Opaque,
-                ..WindowOptions::default()
-            };
-
             let rx = events_rx
                 .take()
                 .expect("application run closure executes once");
-            let controller_for_workspace = controller.clone();
-            let live_window: LiveWindowSlot = Rc::new(RefCell::new(None));
+            let live_window = windows::start(
+                controller.clone(),
+                tx.clone(),
+                rx,
+                preferences.window_restoration,
+                cx,
+            );
             let quick_bar_window: QuickBarSlot = Rc::new(RefCell::new(QuickBarState::default()));
-
-            let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| BeepWorkspace::new(controller_for_workspace, rx, window, cx))
-            });
-
-            {
-                let live_slot = Rc::clone(&live_window);
-                cx.spawn(async move |_cx| match open_task.await {
-                    Ok(handles) => {
-                        *live_slot.borrow_mut() = Some(handles);
-                    }
-                    Err(err) => {
-                        tracing::error!("failed to open primary Beep window: {err:#}");
-                    }
-                })
-                .detach();
-            }
 
             match TrayController::start() {
                 Ok((tray_controller, mut tray_rx)) => {
