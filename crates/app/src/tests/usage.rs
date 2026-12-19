@@ -603,3 +603,23 @@ fn period_detail_populates_cells_daily_models_and_subscription_estimates() {
         ]
     );
 }
+
+#[test]
+fn historical_spend_stays_out_of_daily_totals() {
+    let report = SpendReport {
+        historical: vec![beep_proto::UsageTableRow {
+            first: None,
+            last: None,
+            agent: Some("codex".into()),
+            project: Some("example".into()),
+            cost_usd: 2.5,
+            tokens: 120,
+        }],
+        ..SpendReport::default()
+    };
+    let snapshot = snapshot_from_spend(&report);
+    assert_eq!(snapshot.historical[0].agent.as_deref(), Some("codex"));
+    assert_eq!(snapshot.historical[0].cost_usd, 2.5);
+    assert!(snapshot.today.daily.is_empty());
+    assert_eq!(snapshot.today.tokens, 0);
+}

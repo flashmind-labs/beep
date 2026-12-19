@@ -4174,16 +4174,24 @@ impl BeepWorkspace {
             PopoverAction::SetUsagePeriod(period) => {
                 self.usage_popover_state.period = period;
                 self.usage_popover_state.show_all_daily = false;
+                self.usage_popover_state.show_all_history = false;
                 cx.notify();
             }
             PopoverAction::SetUsageHarness(harness) => {
                 self.usage_popover_state.harness = harness;
                 self.usage_popover_state.show_all_daily = false;
+                self.usage_popover_state.show_all_history = false;
                 cx.notify();
             }
             PopoverAction::SetUsageProject(project) => {
                 self.usage_popover_state.project = project;
                 self.usage_popover_state.show_all_daily = false;
+                self.usage_popover_state.show_all_history = false;
+                cx.notify();
+            }
+            PopoverAction::ToggleUsageHistoryExpanded => {
+                self.usage_popover_state.show_all_history =
+                    !self.usage_popover_state.show_all_history;
                 cx.notify();
             }
             PopoverAction::ToggleUsageDailyExpanded => {

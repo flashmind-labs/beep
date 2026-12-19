@@ -173,6 +173,8 @@ pub struct UsageSnapshot {
     pub week: UsagePeriodDetail,
     #[serde(default)]
     pub month: UsagePeriodDetail,
+    #[serde(default)]
+    pub historical: Vec<UsageDailyRow>,
 }
 
 /// A plan as reported by a machine. Times are Unix milliseconds.
@@ -268,6 +270,8 @@ pub struct UsageSpendCell {
 /// Daily project spend and token row within a period.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageDailyRow {
+    #[serde(default)]
+    pub agent: Option<String>,
     pub date_label: String,
     pub project: String,
     pub cost_usd: f64,

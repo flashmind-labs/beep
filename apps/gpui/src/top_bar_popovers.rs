@@ -84,6 +84,7 @@ pub struct UsagePopoverState {
     pub harness: Option<String>,
     pub project: Option<String>,
     pub show_all_daily: bool,
+    pub show_all_history: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +95,7 @@ pub enum PopoverAction {
     SetUsageHarness(Option<String>),
     SetUsageProject(Option<String>),
     ToggleUsageDailyExpanded,
+    ToggleUsageHistoryExpanded,
     DismissNotification(String),
     ClearNotifications,
     OpenSession {
@@ -1476,6 +1478,7 @@ fn render_spend_card(
         card = card.child(render_daily_table(
             &data.daily,
             state.show_all_daily,
+            SpendTable::Daily,
             p,
             dispatch.clone(),
         ));
@@ -1516,7 +1519,31 @@ fn render_spend_card(
         card = card.child(render_by_project_table(&data.filtered_projects, p));
     }
 
-    let shows_dollars = data.total_cost_usd > 0.0
+    let historical: Vec<_> = usage
+        .historical
+        .iter()
+        .filter(|row| {
+            data.settled_harness
+                .as_ref()
+                .is_none_or(|agent| row.agent.as_ref() == Some(agent))
+                && data
+                    .settled_project
+                    .as_ref()
+                    .is_none_or(|project| row.project == *project)
+        })
+        .cloned()
+        .collect();
+    if !historical.is_empty() {
+        card = card.child(render_daily_table(
+            &historical,
+            state.show_all_history,
+            SpendTable::Historical,
+            p,
+            dispatch,
+        ));
+    }
+    let shows_dollars = historical.iter().any(|r| r.cost_usd > 0.)
+        || data.total_cost_usd > 0.0
         || data.daily.iter().any(|r| r.cost_usd > 0.0)
         || data
             .harnesses
@@ -1628,12 +1655,30 @@ fn table_row_border(p: BeepPalette) -> Hsla {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SpendTable {
+    Daily,
+    Historical,
+}
 fn render_daily_table(
     rows: &[UsageDailyRow],
     expanded: bool,
+    kind: SpendTable,
     p: BeepPalette,
     dispatch: PopoverHandler,
 ) -> Div {
+    let (caption, toggle, action) = match kind {
+        SpendTable::Daily => (
+            "DAILY USAGE",
+            "usage-daily-toggle",
+            PopoverAction::ToggleUsageDailyExpanded,
+        ),
+        SpendTable::Historical => (
+            "HISTORICAL SPEND · DAILY SPLIT UNKNOWN",
+            "usage-history-toggle",
+            PopoverAction::ToggleUsageHistoryExpanded,
+        ),
+    };
     let shown = if expanded || rows.len() <= DAILY_PREVIEW_LIMIT {
         rows
     } else {
@@ -1672,7 +1717,7 @@ fn render_daily_table(
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .child(section_caption("DAILY USAGE", p))
+        .child(section_caption(caption, p))
         .child(header);
 
     let mut body = div().w_full().flex().flex_col();
@@ -1698,7 +1743,12 @@ fn render_daily_table(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(item.project.clone()),
+                    .child(match (kind, &item.agent) {
+                        (SpendTable::Historical, Some(agent)) => {
+                            format!("{} · {}", agent_label(agent), item.project)
+                        }
+                        _ => item.project.clone(),
+                    }),
             )
             .child(
                 div()
@@ -1729,8 +1779,8 @@ fn render_daily_table(
         };
         table = table.child(
             div()
-                .id("usage-daily-toggle")
-                .debug_selector(|| "usage-daily-toggle".into())
+                .id(toggle)
+                .debug_selector(move || toggle.into())
                 .pt(px(2.0))
                 .cursor_pointer()
                 .font_family(mono_font())
@@ -1739,7 +1789,7 @@ fn render_daily_table(
                 .hover(move |s| s.text_color(p.fg))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    dispatch(PopoverAction::ToggleUsageDailyExpanded, window, cx);
+                    dispatch(action.clone(), window, cx);
                 })
                 .child(label),
         );
@@ -2541,12 +2591,14 @@ mod tests {
             ],
             daily: vec![
                 UsageDailyRow {
+                    agent: None,
                     date_label: "Dec 18".to_owned(),
                     project: "acme/api".to_owned(),
                     cost_usd: 0.19,
                     tokens: 97_000_000,
                 },
                 UsageDailyRow {
+                    agent: None,
                     date_label: "Dec 18".to_owned(),
                     project: "acme/web".to_owned(),
                     cost_usd: 0.0,

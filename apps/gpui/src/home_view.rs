@@ -206,6 +206,25 @@ impl TimeBucket {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeRange {
+    All,
+    Day,
+    Week,
+    Month,
+}
+impl NoticeRange {
+    fn includes(self, updated: i64, now: i64) -> bool {
+        let days = match self {
+            Self::All => return true,
+            Self::Day => 1,
+            Self::Week => 7,
+            Self::Month => 30,
+        };
+        updated > 0 && now.saturating_sub(updated) <= days * 86_400_000
+    }
+}
+
 /// Filter options for the `PRS AND ISSUES` tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum NoticeFilter {
@@ -1102,6 +1121,8 @@ pub struct HomeView {
     board_layout: BoardLayout,
     idle_order: IdleOrder,
     project_filter: Option<String>,
+    notice_range: NoticeRange,
+    notice_order: IdleOrder,
     notice_filter: NoticeFilter,
     bucket_overrides: HashMap<TimeBucket, bool>,
     selected_review_key: Option<(String, String)>,
@@ -1180,6 +1201,8 @@ impl HomeView {
             idle_order: IdleOrder::Latest,
             project_filter: None,
             notice_filter: NoticeFilter::All,
+            notice_range: NoticeRange::All,
+            notice_order: IdleOrder::Latest,
             bucket_overrides: HashMap::new(),
             selected_review_key: None,
             review_index: 0,
@@ -1399,6 +1422,27 @@ impl HomeView {
         }
     }
 
+    fn order_notices(&mut self, now: i64) {
+        let notices = &self.forge_notices;
+        self.cached_filtered_notices
+            .retain(|&idx| self.notice_range.includes(notices[idx].updated_ms, now));
+        self.cached_filtered_notices.sort_by(|&a, &b| {
+            let order = notices[a].updated_ms.cmp(&notices[b].updated_ms);
+            match self.notice_order {
+                IdleOrder::Latest => order.reverse(),
+                IdleOrder::Oldest => order,
+            }
+        });
+    }
+
+    fn refresh_notice_list(&mut self, cx: &mut Context<Self>) {
+        self.notices_limit = DEFAULT_NOTICES_LIMIT;
+        self.cached_filtered_notices =
+            compute_filtered_notice_indices(&self.forge_notices, self.notice_filter);
+        self.order_notices(current_epoch_ms());
+        cx.notify();
+    }
+
     /// Active filter on the `PRS AND ISSUES` tab.
     pub const fn notice_filter(&self) -> NoticeFilter {
         self.notice_filter
@@ -1408,14 +1452,7 @@ impl HomeView {
     pub fn set_notice_filter(&mut self, filter: NoticeFilter, cx: &mut Context<Self>) {
         if self.notice_filter != filter {
             self.notice_filter = filter;
-            self.notices_limit = DEFAULT_NOTICES_LIMIT;
-            if self.derived_dirty {
-                self.ensure_derived_cache(current_epoch_ms());
-            } else {
-                self.cached_filtered_notices =
-                    compute_filtered_notice_indices(&self.forge_notices, self.notice_filter);
-            }
-            cx.notify();
+            self.refresh_notice_list(cx);
         }
     }
 
@@ -1527,6 +1564,7 @@ impl HomeView {
         self.cached_notice_counts = computed.notice_counts;
         self.cached_pr_issue_total = computed.pr_issue_total;
         self.cached_filtered_notices = computed.filtered_notices;
+        self.order_notices(now_ms);
         self.cached_project_chips = computed.project_chips;
         self.cached_session_colors = computed.session_colors;
         self.cached_lanes = computed.lanes;
@@ -3740,6 +3778,48 @@ impl HomeView {
             filter_bar = filter_bar.child(btn);
         }
 
+        let mut dates = div()
+            .flex()
+            .gap(px(14.))
+            .items_center()
+            .text_size(px(12.))
+            .font_family(mono_font());
+        for (label, range) in [
+            ("All dates", NoticeRange::All),
+            ("24 hours", NoticeRange::Day),
+            ("7 days", NoticeRange::Week),
+            ("30 days", NoticeRange::Month),
+        ] {
+            dates = dates.child(
+                div()
+                    .id(label)
+                    .cursor_pointer()
+                    .text_color(if self.notice_range == range {
+                        palette.accent
+                    } else {
+                        palette.muted
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.notice_range = range;
+                        this.refresh_notice_list(cx);
+                    })),
+            );
+        }
+        dates = dates.child(
+            div()
+                .id("sort-notices")
+                .cursor_pointer()
+                .text_color(palette.fg)
+                .child(self.notice_order.label())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.notice_order = match this.notice_order {
+                        IdleOrder::Latest => IdleOrder::Oldest,
+                        IdleOrder::Oldest => IdleOrder::Latest,
+                    };
+                    this.refresh_notice_list(cx);
+                })),
+        );
         let toolbar = div()
             .w_full()
             .flex()
@@ -3755,7 +3835,8 @@ impl HomeView {
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .child(toolbar);
+            .child(toolbar)
+            .child(dates);
 
         if visible_len == 0 {
             column = column.child(
@@ -5040,6 +5121,17 @@ mod tests {
             last_command: doing.map(str::to_owned),
             is_running: status == RowStatus::Working,
         }
+    }
+
+    #[test]
+    fn notice_ranges_include_the_boundary_and_skip_unknown_updates() {
+        use super::NoticeRange;
+        let now = 40 * 86_400_000i64;
+        assert!(NoticeRange::All.includes(0, now));
+        assert!(!NoticeRange::Day.includes(0, now));
+        assert!(NoticeRange::Day.includes(now - 86_400_000, now));
+        assert!(!NoticeRange::Week.includes(now - 7 * 86_400_000 - 1, now));
+        assert!(NoticeRange::Month.includes(now - 8 * 86_400_000, now));
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::{
 };
 use beep_proto::{
     CreditScope, CreditUnit, PlanLimits, PlanWindow, ProviderCredits, SpendPeriod, SpendReport,
+    UsageTableRow,
 };
 use chrono::{DateTime, Datelike, Local, NaiveDate};
 use secrecy::{ExposeSecret, SecretString};
@@ -91,6 +92,7 @@ pub fn snapshot_from_spend_at(report: &SpendReport, now_ms: i64) -> UsageSnapsho
         today,
         week,
         month,
+        historical: report.historical.iter().map(UsageDailyRow::from).collect(),
     }
 }
 
@@ -159,6 +161,24 @@ pub fn token_count(tokens: u64) -> String {
     format!("{}{suffix}", number.trim_end_matches(".0"))
 }
 
+impl From<&UsageTableRow> for UsageDailyRow {
+    fn from(row: &UsageTableRow) -> Self {
+        Self {
+            agent: row.agent.as_ref().map(ToString::to_string),
+            date_label: format_usage_date_range(row.first.as_deref(), row.last.as_deref()),
+            project: row
+                .project
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Other projects")
+                .to_owned(),
+            cost_usd: clean_cost(row.cost_usd),
+            tokens: row.tokens,
+        }
+    }
+}
+
 impl From<&SpendPeriod> for UsagePeriodDetail {
     fn from(period: &SpendPeriod) -> Self {
         let harnesses: Vec<UsageHarnessSpend> = period
@@ -205,22 +225,7 @@ impl From<&SpendPeriod> for UsagePeriodDetail {
             })
             .collect();
 
-        let daily: Vec<UsageDailyRow> = period
-            .daily
-            .iter()
-            .map(|row| UsageDailyRow {
-                date_label: format_usage_date_range(row.first.as_deref(), row.last.as_deref()),
-                project: row
-                    .project
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Other projects")
-                    .to_owned(),
-                cost_usd: clean_cost(row.cost_usd),
-                tokens: row.tokens,
-            })
-            .collect();
+        let daily: Vec<UsageDailyRow> = period.daily.iter().map(UsageDailyRow::from).collect();
 
         let models = aggregate_period_models(&harnesses, &cells);
 
