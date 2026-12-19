@@ -39,7 +39,7 @@ export interface GitItemsView {
 }
 
 /// The fields of an item the helpers read.
-type Item = Pick<GitItemRow, "kind" | "review_requested" | "authored" | "review" | "checks_failing">;
+type Item = Pick<GitItemRow, "kind" | "assigned" | "review_requested" | "authored" | "review" | "checks_failing">;
 
 /// A project as the open rows need it.
 type OpenProject = Pick<Project, "name" | "imported" | "machines">;
@@ -59,10 +59,10 @@ export interface OpenRow<P = OpenProject> {
   items: GitItemRow[];
 }
 
-/// Whether an item waits on the user: a PR asking for their review, or
+/// An assigned issue, a PR asking for review, or
 /// one of theirs with changes requested or failing checks.
 export function waitsOnYou(item: Item) {
-  if (item.kind !== "pull_request") return false;
+  if (item.kind === "issue") return item.assigned;
   return item.review_requested || (item.authored && (item.review === "changes_requested" || item.checks_failing));
 }
 
@@ -150,7 +150,7 @@ export function projectsWithOpen<P extends OpenProject>(
 }
 
 /// The state chips of an item.
-export function itemChips(item: Item & Pick<GitItemRow, "draft" | "assigned">) {
+export function itemChips(item: Item & Pick<GitItemRow, "draft">) {
   const out: { text: string; cls: string }[] = [];
 
   if (item.kind === "pull_request") {

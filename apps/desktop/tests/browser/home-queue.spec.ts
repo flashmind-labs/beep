@@ -212,3 +212,29 @@ test("Review keeps the folded stretch of the session in hand open", async ({ pag
   await expect(log.getByRole("button", { name: /Older/ })).toHaveAttribute("aria-expanded", "true");
   await expect(log.locator(".cc-line[aria-current]")).toContainText("Pin the toolchain");
 });
+
+test("Needs you scrolls after three rows and keeps the board still across filters", async ({ page }) => {
+  const items = [1, 2, 3, 4].map(number => ({
+    host: "example.test", repo: "example/widget", number, title: `Change ${number}`,
+    kind: number === 1 ? "pull_request" : "issue", url: `https://example.test/example/widget/${number}`,
+    updated_at: number, authored: false, assigned: number !== 4, review_requested: number === 1,
+    draft: false, review: "none", checks_failing: false,
+  }));
+  await openDesktop(page, false, { center_home: home, git_items: { items, hosts: [] }, projects_sessions: [] });
+  const queue = page.locator("#sec-needs");
+  const list = queue.locator(".needs-list");
+  await expect(list.locator(".cc-row")).toHaveCount(4);
+  const position = () => page.locator("#sec-running").evaluate(el => el.getBoundingClientRect().top);
+  const top = await position();
+  expect(await list.evaluate(el => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop === el.clientHeight / 3 && el.scrollTop > 0;
+  })).toBe(true);
+
+  for (const [label, text] of [["Issues 2", "Change 2"], ["Agents 1", "Restart"], ["PRs 1", "Change 1"], ["All 4", "Restart"]]) {
+    await queue.getByText(label, { exact: true }).click();
+    await expect(list).toContainText(text);
+    expect(await position()).toBe(top);
+    expect(await list.evaluate(el => el.scrollTop)).toBe(0);
+  }
+});

@@ -17,7 +17,7 @@ import { type HomeView, needsLine } from "../../stores/center/home-state.ts";
 import { answerNeed, openAsking } from "./needs.ts";
 import { homeSessions } from "./homesessions.ts";
 import { itemChips, newestFirst, projectsWithOpen, waitsOnYou } from "../../stores/center/openitems-state.ts";
-import { continueButton, reviewButton } from "../../parts/center/openitems.ts";
+import { continueButton, reviewButton, startIssue } from "../../parts/center/openitems.ts";
 import { addProject, importFromPage, loadFound } from "../../parts/project/addflow.ts";
 import { projectName } from "../../stores/project/projects-state.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
@@ -96,9 +96,11 @@ function needsCards(home: HomeView, managers: ReadonlySet<string>, openWindows: 
       : item.review_requested ? reviewButton(item, project, machines)
       : item.authored ? continueButton(item, project, machines) : null;
 
-    cards.push({ key: item.url, lane: "needs", project: project?.name ?? item.repo, color: projectColor(project?.name ?? null), session: false, lead: <span style={{ display: "contents" }}><Icon name={item.kind === "pull_request" ? "pr" : "issue"} /></span>,
+    cards.push({ gitKind: item.kind, key: item.url, lane: "needs", project: project?.name ?? item.repo, color: projectColor(project?.name ?? null), session: false, lead: <span style={{ display: "contents" }}><Icon name={item.kind === "pull_request" ? "pr" : "issue"} /></span>,
       title: `#${item.number} ${item.title}`, sub: [item.repo, itemChips(item).map(c => c.text).join(", ")].filter(Boolean).join(" · "), foot: null,
-      action: agent ? { kind: "agent", item: agent } : { kind: "run", label: "Open", primary: false, run: open }, dim: false, theirs: false, hint: item.url, open, menu: null });
+      action: project && item.kind === "issue"
+        ? { kind: "run", label: "Work on issue", primary: false, run: () => startIssue(project, item) }
+        : agent ? { kind: "agent", item: agent } : { kind: "run", label: "Open", primary: false, run: open }, dim: false, theirs: false, hint: item.url, open, menu: null });
   }
 
   // A project's conflicts share one card: its Machines section lists them.
@@ -179,10 +181,34 @@ export function HomeOverview({ home, review }: { home: HomeView; review: boolean
   const queue = cards.filter(card => card.lane === "needs"), lanes = cards.filter(card => card.lane !== "needs" && !(review && card.lane === "done"));
 
   return <>
-    {!!queue.length && <Section id="sec-needs" title="Needs you" count={queue.length}>{queue.map(card => <CardRow key={card.key} card={card}/>)}</Section>}
+    {!!queue.length && <NeedsQueue cards={queue}/>}
     {!!lanes.length && <div id="sec-running">{review ? <Review cards={lanes} rows={new Map((home.running || []).map(row => [runningKey(row), row]))}/> : <Board cards={lanes} lanes={QUEUED_LANES} spread more={{ working: () => go("pane", "agents"), done: () => go("pane", "agents") }}/>}</div>}
     {!queue.length && !lanes.length && <Empty home={home} />}
   </>;
+}
+
+type NeedsFilter = "all" | "agents" | "pull_request" | "issue";
+
+function NeedsQueue({ cards }: { cards: BoardCard[] }) {
+  const [filter, setFilter] = useState<NeedsFilter>("all");
+  const groups = {
+    all: cards,
+    agents: cards.filter(card => card.session),
+    pull_request: cards.filter(card => card.gitKind === "pull_request"),
+    issue: cards.filter(card => card.gitKind === "issue"),
+  };
+  const options = (["all", "agents", "pull_request", "issue"] as const).map(id => {
+    const name = { all: "All", agents: "Agents", pull_request: "PRs", issue: "Issues" }[id];
+    return { id, label: `${name} ${groups[id].length}`, disabled: !groups[id].length };
+  });
+  const selected = groups[filter].length ? filter : "all";
+
+  return <Section id="sec-needs" title="Needs you" count={cards.length}
+    action={<Segmented<NeedsFilter> label="Filter Needs you" options={options} value={selected} onChange={setFilter}/>}>
+    <div key={selected} className="needs-list">
+      {groups[selected].map(card => <CardRow key={card.key} card={card}/>)}
+    </div>
+  </Section>;
 }
 
 /// The open sessions for review: the idle one in hand over those that run, beside every idle

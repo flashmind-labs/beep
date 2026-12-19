@@ -50,6 +50,11 @@ export function continueButton(item: GitItemRow, project: StartProject, machines
   });
 }
 
+export function startIssue(project: StartProject, item: GitItemRow) {
+  go("projects", { project: project.name });
+  workOnIssue(project.name, item);
+}
+
 /// The row menu of an item of `project`: Fix with agent fills the project's
 /// bar to work on an issue, Reply with agent opens the start form, and Open
 /// project shows the project's issues or pull requests.
@@ -58,7 +63,7 @@ export function itemMenu(item: GitItemRow, project: StartProject, machines: Host
   const open = { label: "Open project", on: () => go("projects", { project: project.name, tile: item.kind === "issue" ? "issues" : "prs" }) };
   if (item.kind === "pull_request") return [reply, open];
 
-  const fix = { label: "Fix with agent", on: () => { go("projects", { project: project.name }); workOnIssue(project.name, item); } };
+  const fix = { label: "Fix with agent", on: () => startIssue(project, item) };
   return [fix, reply, { kind: "separator" }, open];
 }
 

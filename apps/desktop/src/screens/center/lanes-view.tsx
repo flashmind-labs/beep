@@ -19,6 +19,7 @@ export interface BoardCard {
   windowProps?: ProjectWindowProps;
   key: string;
   lane: Lane;
+  gitKind?: "issue" | "pull_request";
   /// The project it belongs to; null for a card of no project.
   project: string | null;
   /// Its project's colour, shown as a dot before the muted line; null shows none.

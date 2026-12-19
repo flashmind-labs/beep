@@ -14,7 +14,8 @@ test("an item waits on you when it asks for your review or your PR needs work", 
   assert.equal(waitsOnYou(item({ authored: true, review: "changes_requested" })), true);
   assert.equal(waitsOnYou(item({ authored: true, checks_failing: true })), true);
   assert.equal(waitsOnYou(item({ authored: true, review: "approved" })), false);
-  assert.equal(waitsOnYou(item({ kind: "issue", assigned: true })), false);
+  assert.equal(waitsOnYou(item({ kind: "issue", assigned: true })), true);
+  assert.equal(waitsOnYou(item({ kind: "issue" })), false);
 });
 
 test("items group by project, waiting ones first, with counts", () => {
