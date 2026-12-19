@@ -100,6 +100,34 @@ pub(super) fn start(
     for window in saved {
         open(&manager, window, cx);
     }
+    // A window can change Spaces without moving or resizing. Capture every
+    // open window before GPUI tears down its native handles.
+    let quitting = manager.clone();
+    cx.on_app_quit(move |cx| {
+        if quitting.borrow().restore {
+            let handles = quitting
+                .borrow()
+                .slots
+                .iter()
+                .filter_map(|slot| slot.open.as_ref().map(|(handle, _)| (slot.id, *handle)))
+                .collect::<Vec<_>>();
+            for (id, handle) in handles {
+                if let Ok(Some(archive)) =
+                    handle.update(cx, |_, window, _| window.native_window_state())
+                    && let Some(slot) = quitting
+                        .borrow_mut()
+                        .slots
+                        .iter_mut()
+                        .find(|slot| slot.id == id)
+                {
+                    slot.saved.native_state = Some(archive);
+                }
+            }
+            quitting.borrow().save();
+        }
+        std::future::ready(())
+    })
+    .detach();
     let closed = manager.clone();
     cx.on_window_closed(move |cx, window| {
         let mut state = closed.borrow_mut();
@@ -184,6 +212,9 @@ fn open(manager: &Manager, mut saved: SavedWorkspace, cx: &mut App) {
     };
     let state = manager.clone();
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
+        if let Some(archive) = saved.native_state.as_deref() {
+            window.restore_native_window_state(archive);
+        }
         let workspace = cx.new(|cx| {
             let mut ws = BeepWorkspace::new(controller, rx, window, cx);
             ws.restore_window(saved.target, cx);

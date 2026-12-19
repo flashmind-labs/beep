@@ -16,6 +16,7 @@ use beep_app::state::{TodoItem, TodoStatus, ToolStep};
 use beep_app::{ChatEntry, ChatEntryKind, RowStatus, SessionDetail, TranscriptLoad, UsageSnapshot};
 use gpui_kit::base::TextViewStyle;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, RenderImage, RenderOnce,
@@ -45,15 +46,6 @@ pub const CHAT_COLUMN_MAX_WIDTH_PX: f32 = 900.0;
 
 /// Default tail window rendered for very large transcripts before expanding history.
 pub const MAX_INITIAL_VISIBLE_ENTRIES: usize = 36;
-
-/// Width of the subtle context meter bar in the session header (`36px`, `.aguse .ctx`).
-const CONTEXT_METER_WIDTH_PX: f32 = 36.0;
-
-/// Height of the subtle context meter bar in the session header (`4px`, `.aguse .ctx`).
-const CONTEXT_METER_HEIGHT_PX: f32 = 4.0;
-
-/// Maximum cached sessions retained in the thread-local context meter MRU cache.
-const CONTEXT_METER_CACHE_CAPACITY: usize = 32;
 
 /// Maximum prepared transcript entries retained per thread-local render cache.
 const PREPARED_ENTRY_CACHE_CAPACITY: usize = 128;
@@ -372,7 +364,7 @@ fn entry_matches_lower_query(entry: &ChatEntry, needle_lower: &str) -> bool {
 
 /// Props for the unified full-width `42px` Beep session top bar spanning Chat + Right Dock.
 pub struct SessionTopBarProps<'a> {
-    pub on_left: ChatAction,
+    pub sidebar_reopen: Option<AnyElement>,
     pub on_move: ChatAction,
     pub detail: Option<&'a SessionDetail>,
     pub draft_project_name: Option<&'a str>,
@@ -1361,8 +1353,6 @@ struct SessionHeaderMeta<'a> {
     location_label: SharedString,
     status: RowStatus,
     changed_files: usize,
-    meter_ratio: f32,
-    token_label: Option<SharedString>,
 }
 
 fn resolve_session_header_meta<'a>(
@@ -1389,15 +1379,12 @@ fn resolve_session_header_meta<'a>(
             };
             let branch = explicit_branch.or(inferred_branch.as_deref());
             let location = format_session_location(project, branch, Some(&open.row.machine_name));
-            let (meter_ratio, token_label) = cached_context_meter(&open.row.id, &open.entries);
             SessionHeaderMeta {
                 agent: open.row.agent.as_str(),
                 title_label: SharedString::from(open.row.title.clone()),
                 location_label: SharedString::from(location),
                 status: open.row.status,
                 changed_files: open.row.changed_files,
-                meter_ratio,
-                token_label,
             }
         }
         None if new_session_mode => SessionHeaderMeta {
@@ -1410,8 +1397,6 @@ fn resolve_session_header_meta<'a>(
             )),
             status: RowStatus::Idle,
             changed_files: 0,
-            meter_ratio: 0.0,
-            token_label: None,
         },
         None => SessionHeaderMeta {
             agent: "claude",
@@ -1423,8 +1408,6 @@ fn resolve_session_header_meta<'a>(
             )),
             status: RowStatus::Idle,
             changed_files: 0,
-            meter_ratio: 0.0,
-            token_label: None,
         },
     }
 }
@@ -1467,16 +1450,6 @@ fn session_identity(meta: &SessionHeaderMeta<'_>, palette: &BeepPalette) -> gpui
         )
 }
 
-fn context_meter_fill_color(ratio: f32, palette: &BeepPalette) -> Hsla {
-    if ratio >= 0.90 {
-        palette.err
-    } else if ratio >= 0.75 {
-        palette.warn
-    } else {
-        palette.accent
-    }
-}
-
 fn session_stats(
     meta: &SessionHeaderMeta<'_>,
     palette: BeepPalette,
@@ -1501,42 +1474,6 @@ fn session_stats(
         .font_family(mono_font())
         .text_size(px(11.0))
         .text_color(palette.muted);
-
-    if let Some(tokens) = &meta.token_label {
-        let bar_fill = context_meter_fill_color(meta.meter_ratio, &palette);
-        let meter = div()
-            .w(px(CONTEXT_METER_WIDTH_PX))
-            .h(px(CONTEXT_METER_HEIGHT_PX))
-            .flex_shrink_0()
-            .rounded(px(2.0))
-            .bg(palette.dark_tint(0.12, palette.border_strong))
-            .overflow_hidden()
-            .child(
-                div()
-                    .w(px(if meta.meter_ratio > 0.0 {
-                        (meta.meter_ratio.clamp(0.0, 1.0) * CONTEXT_METER_WIDTH_PX).max(1.5)
-                    } else {
-                        0.0
-                    }))
-                    .h_full()
-                    .rounded(px(2.0))
-                    .bg(bar_fill),
-            );
-
-        let context_pill = div()
-            .min_w_0()
-            .h(px(22.0))
-            .px(px(7.0))
-            .rounded(px(RADIUS_XS))
-            .bg(palette.dark_tint(0.04, palette.bg_elevated))
-            .flex()
-            .items_center()
-            .gap(px(7.0))
-            .child(meter)
-            .child(div().min_w_0().truncate().child(tokens.clone()));
-
-        stats = stats.child(context_pill);
-    }
 
     if meta.changed_files > 0 {
         stats = stats.child(
@@ -1576,7 +1513,7 @@ fn session_stats(
 }
 
 /// Renders the unified full-width `42px` Beep Session Top Bar (`#0f1011`, `1px` bottom border,
-/// draggable) with left harness/title/location + context meter/files/status, and right live
+/// draggable) with left harness/title/location + files/status, and right live
 /// inline `UsageSnapshot` pills + notification bell badge + reopen-dock button.
 pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
     let palette = *props.palette;
@@ -1598,16 +1535,9 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
         .min_w_0()
         .items_center()
         .gap(px(8.))
-        .child(
-            div()
-                .id("toggle-left-panel")
-                .cursor_pointer()
-                .text_size(px(12.))
-                .text_color(palette.muted)
-                .hover(move |s| s.text_color(palette.fg))
-                .child("Sidebar")
-                .on_click(move |_, window, cx| (props.on_left)(window, cx)),
-        )
+        .when_some(props.sidebar_reopen, |left, button| {
+            left.pl(px(64.)).child(button)
+        })
         .child(session_identity(&meta, &palette));
     let stats = session_stats(
         &meta,
@@ -1753,94 +1683,6 @@ fn render_header(
         .child(left)
         .child(right)
         .into_any_element()
-}
-
-struct ContextMeterCacheSlot {
-    session_id: String,
-    entry_count: usize,
-    last_entry_id: String,
-    last_entry_markdown_len: usize,
-    value: (f32, Option<SharedString>),
-}
-
-thread_local! {
-    static CONTEXT_METER_CACHE: RefCell<Vec<ContextMeterCacheSlot>> =
-        RefCell::new(Vec::with_capacity(CONTEXT_METER_CACHE_CAPACITY));
-    #[cfg(test)]
-    static CONTEXT_METER_COMPUTE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-fn cached_context_meter(session_id: &str, entries: &[ChatEntry]) -> (f32, Option<SharedString>) {
-    let Some(last) = entries.last() else {
-        return (0.0, None);
-    };
-
-    let entry_count = entries.len();
-    let last_id = last.id.as_str();
-    let last_len = last.markdown.len();
-
-    if let Some(hit) = CONTEXT_METER_CACHE.with(|cache| {
-        let mut slots = cache.borrow_mut();
-        let idx = slots.iter().rposition(|slot| {
-            slot.entry_count == entry_count
-                && slot.last_entry_markdown_len == last_len
-                && slot.session_id == session_id
-                && slot.last_entry_id == last_id
-        })?;
-        let last_slot_idx = slots.len() - 1;
-        if idx == last_slot_idx {
-            Some(slots[idx].value.clone())
-        } else {
-            let slot = slots.remove(idx);
-            let value = slot.value.clone();
-            slots.push(slot);
-            Some(value)
-        }
-    }) {
-        return hit;
-    }
-
-    #[cfg(test)]
-    CONTEXT_METER_COMPUTE_COUNT.with(|c| c.set(c.get() + 1));
-
-    let computed = estimate_context_meter(entries);
-    CONTEXT_METER_CACHE.with(|cache| {
-        let mut slots = cache.borrow_mut();
-        if slots.len() >= CONTEXT_METER_CACHE_CAPACITY {
-            slots.remove(0);
-        }
-        slots.push(ContextMeterCacheSlot {
-            session_id: session_id.to_owned(),
-            entry_count,
-            last_entry_id: last_id.to_owned(),
-            last_entry_markdown_len: last_len,
-            value: computed.clone(),
-        });
-    });
-    computed
-}
-
-fn estimate_context_meter(entries: &[ChatEntry]) -> (f32, Option<SharedString>) {
-    if entries.is_empty() {
-        return (0.0, None);
-    }
-    let total_chars: usize = entries.iter().map(|e| e.markdown.len()).sum();
-    let est_tokens = (total_chars / 4).max(entries.len() * 24);
-    // SessionDetail has no provider context limit or usage total.
-    let ratio = (est_tokens as f32 / 128_000.0).min(1.0);
-    let tokens = if est_tokens >= 1_000_000 {
-        format!("{:.1}M", est_tokens as f64 / 1_000_000.0)
-    } else if est_tokens >= 1_000 {
-        format!("{:.1}k", est_tokens as f64 / 1_000.0)
-    } else {
-        est_tokens.to_string()
-    };
-    let label = if ratio < 0.01 {
-        format!("<1% of 128k  ~{tokens} tokens")
-    } else {
-        format!("~{:.0}% of 128k  {tokens} tokens", ratio * 100.0)
-    };
-    (ratio, Some(label.into()))
 }
 
 fn render_error_banner(
@@ -3907,16 +3749,14 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        CHAT_COLUMN_MAX_WIDTH_PX, CHAT_HEADER_HEIGHT_PX, CONTEXT_METER_COMPUTE_COUNT,
-        MAX_INITIAL_VISIBLE_ENTRIES, SESSION_TOP_BAR_HEIGHT_PX, TodoDockSummary, ToolFoldOverride,
-        ToolVerbKind, cached_context_meter, chat_entry_matches_query, clean_tool_label,
-        context_meter_fill_color, estimate_context_meter, format_clean_tool_detail,
+        CHAT_COLUMN_MAX_WIDTH_PX, CHAT_HEADER_HEIGHT_PX, MAX_INITIAL_VISIBLE_ENTRIES,
+        SESSION_TOP_BAR_HEIGHT_PX, TodoDockSummary, ToolFoldOverride, ToolVerbKind,
+        chat_entry_matches_query, clean_tool_label, format_clean_tool_detail,
         format_session_location, format_thought_tool_summary, format_working_elapsed,
         hidden_transcript_entry_count, infer_worktree_branch, is_conversation_compacted_text,
         prepared_tool_steps, resolve_tool_fold_override, todo_dock_summary, visible_prompt_parts,
     };
     use crate::markdown::{PromptPart, split_prompt_parts};
-    use crate::theme::BeepPalette;
     use beep_app::state::{TodoItem, TodoStatus, ToolStep};
     use beep_app::{ChatEntry, ChatEntryKind, RowStatus};
 
@@ -4024,11 +3864,6 @@ mod tests {
         assert_eq!(format_working_elapsed(18).as_deref(), Some("18s"));
         assert_eq!(format_working_elapsed(234).as_deref(), Some("3m 54s"));
         assert_eq!(format_working_elapsed(3840).as_deref(), Some("1h 04m"));
-
-        let dark = BeepPalette::dark();
-        assert_eq!(context_meter_fill_color(0.40, &dark), dark.accent);
-        assert_eq!(context_meter_fill_color(0.80, &dark), dark.warn);
-        assert_eq!(context_meter_fill_color(0.95, &dark), dark.err);
     }
 
     #[test]
@@ -4066,82 +3901,6 @@ mod tests {
         assert_eq!(hidden_transcript_entry_count(37, false), 1);
         assert_eq!(hidden_transcript_entry_count(120, false), 84);
         assert_eq!(hidden_transcript_entry_count(120, true), 0);
-    }
-
-    #[test]
-    fn caches_context_meter_and_invalidates_on_session_count_last_id_or_len() {
-        fn entry(id: &str, len: usize) -> ChatEntry {
-            ChatEntry {
-                id: id.to_owned(),
-                kind: ChatEntryKind::User,
-                markdown: "x".repeat(len),
-                timestamp_label: None,
-            }
-        }
-
-        assert_eq!(cached_context_meter("s-empty", &[]), (0.0, None));
-
-        let mut entries = vec![entry("e-1", 4_000), entry("e-2", 8_000)];
-        let start_computes = CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get);
-
-        let first = cached_context_meter("sess-alpha", &entries);
-        assert_eq!(first, estimate_context_meter(&entries));
-        assert_eq!(first.0, 3_000.0 / 128_000.0);
-        assert_eq!(first.1.as_deref(), Some("~2% of 128k  3.0k tokens"));
-        let after_first = CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get);
-        assert_eq!(after_first, start_computes + 1);
-
-        // Repeated frame with identical (session_id, len, last_id, last_markdown_len) hits cache.
-        let hit = cached_context_meter("sess-alpha", &entries);
-        assert_eq!(hit, first);
-        assert_eq!(
-            CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get),
-            after_first
-        );
-
-        // Streaming growth on last entry markdown length invalidates and recomputes accurately.
-        entries[1].markdown.push_str(&"x".repeat(4_000));
-        let after_stream = cached_context_meter("sess-alpha", &entries);
-        assert_eq!(after_stream, estimate_context_meter(&entries));
-        assert_ne!(after_stream, first);
-        assert_eq!(
-            CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get),
-            after_first + 1
-        );
-
-        // Appending a new entry invalidates by entries.len() and last_entry_id.
-        entries.push(entry("e-3", 12_000));
-        let after_append = cached_context_meter("sess-alpha", &entries);
-        assert_eq!(after_append, estimate_context_meter(&entries));
-        assert_eq!(
-            CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get),
-            after_first + 2
-        );
-
-        // Changing last_entry_id with same entry count and length invalidates.
-        entries[2].id = "e-3-replaced".to_owned();
-        let after_id_swap = cached_context_meter("sess-alpha", &entries);
-        assert_eq!(after_id_swap, estimate_context_meter(&entries));
-        assert_eq!(
-            CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get),
-            after_first + 3
-        );
-
-        // Switching session_id invalidates while retaining previous session in MRU cache.
-        let other_sess = cached_context_meter("sess-beta", &entries);
-        assert_eq!(other_sess, estimate_context_meter(&entries));
-        assert_eq!(
-            CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get),
-            after_first + 4
-        );
-
-        // Returning to sess-alpha is an O(1) cache hit with zero extra computation.
-        let alpha_again = cached_context_meter("sess-alpha", &entries);
-        assert_eq!(alpha_again, after_id_swap);
-        assert_eq!(
-            CONTEXT_METER_COMPUTE_COUNT.with(std::cell::Cell::get),
-            after_first + 4
-        );
     }
 
     #[test]
@@ -4265,7 +4024,7 @@ mod tests {
                 div()
                     .w(px(760.0))
                     .child(render_session_top_bar(SessionTopBarProps {
-                        on_left: Rc::new(|_, _| {}),
+                        sidebar_reopen: None,
                         detail: None,
                         draft_project_name: None,
                         draft_machine_name: None,
@@ -4288,6 +4047,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(|_, _| Header);
         cx.run_until_parked();
+        assert!(cx.debug_bounds("toggle-left-panel").is_none());
         let bell = cx.debug_bounds("top-bar-notifications-btn").expect("bell");
         let badge = cx
             .debug_bounds("top-bar-notifications-count")

@@ -6646,12 +6646,8 @@ impl Render for BeepWorkspace {
             MainScreen::Session => {
                 let usage = self.controller.usage_arc();
                 let top_bar = render_session_top_bar(SessionTopBarProps {
-                    on_left: Rc::new({
-                        let workspace = workspace.clone();
-                        move |_, cx| {
-                            let _ = workspace.update(cx, |this, cx| this.toggle_sidebar(cx));
-                        }
-                    }),
+                    sidebar_reopen: (cfg!(target_os = "macos") && self.sidebar_collapsed)
+                        .then(|| render_sidebar_reopen_button(&palette, cx)),
                     on_move: Rc::new({
                         let workspace = workspace.clone();
                         move |_, cx| {
@@ -7100,7 +7096,9 @@ impl Render for BeepWorkspace {
         };
 
         if self.sidebar_collapsed {
-            if cfg!(target_os = "macos") {
+            if cfg!(target_os = "macos") && self.screen == MainScreen::Session {
+                panes = panes.child(center_pane);
+            } else if cfg!(target_os = "macos") {
                 panes = panes.child(render_macos_collapsed_sidebar_shell(
                     center_pane,
                     &palette,
@@ -10890,7 +10888,7 @@ impl BeepWorkspace {
         let top_offset_px = if split_bottom {
             RIGHT_DOCK_TAB_BAR_HEIGHT_PX + 5.0
         } else if self.screen == MainScreen::Session {
-            macos_collapsed_offset + SESSION_TOP_BAR_HEIGHT_PX + RIGHT_DOCK_TAB_BAR_HEIGHT_PX + 4.0
+            SESSION_TOP_BAR_HEIGHT_PX + RIGHT_DOCK_TAB_BAR_HEIGHT_PX + 4.0
         } else {
             macos_collapsed_offset + RIGHT_DOCK_TAB_BAR_HEIGHT_PX + 4.0
         };

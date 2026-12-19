@@ -366,6 +366,9 @@ pub struct SavedWorkspace {
     pub main: bool,
     pub target: WindowTarget,
     pub bounds: Option<SavedWindowBounds>,
+    /// GPUI's opaque native archive includes the macOS Space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_state: Option<Vec<u8>>,
 }
 
 impl SavedWorkspace {
@@ -453,6 +456,7 @@ mod tests {
         saved.push(SavedWorkspace {
             main: true,
             bounds: Some(SavedWindowBounds::default()),
+            native_state: Some(vec![1, 2, 3]),
             target: WindowTarget::Session {
                 machine: "machine".into(),
                 session: "chat".into(),
@@ -467,6 +471,33 @@ mod tests {
                 main: true,
                 ..Default::default()
             }]
+        );
+    }
+
+    #[test]
+    fn native_state_stays_with_its_window_and_old_records_still_load() {
+        use super::{SavedWorkspace, WINDOWS, WindowTarget};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::write(
+            dir.join(WINDOWS),
+            r#"[{"main":true,"target":"Home","bounds":null}]"#,
+        )
+        .unwrap();
+        let mut windows = SavedWorkspace::restore(dir, true);
+        assert!(windows[0].native_state.is_none());
+        windows[0].native_state = Some(vec![1, 2]);
+        windows.push(SavedWorkspace {
+            target: WindowTarget::Project("example".into()),
+            native_state: Some(vec![3, 4]),
+            ..Default::default()
+        });
+        SavedWorkspace::save_all(dir, &windows).unwrap();
+        assert_eq!(SavedWorkspace::restore(dir, true), windows);
+        assert!(
+            SavedWorkspace::restore(dir, false)[0]
+                .native_state
+                .is_none()
         );
     }
 
