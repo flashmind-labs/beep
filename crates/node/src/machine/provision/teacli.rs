@@ -1,6 +1,4 @@
-//! teacli's config: `configure` writes the node's own file with Beep's Forgejo
-//! servers and the user's, plus a shim first on `PATH` that points teacli at
-//! it.
+//! Add missing Forgejo servers to the native teacli config while connected.
 
 use crate::fs::fsat;
 use anyhow::{Context, Result};
@@ -11,161 +9,94 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The shim's file name: a batch file on Windows, which finds it by its
-/// extension.
-const SHIM: &str = if cfg!(windows) {
-    "teacli.cmd"
-} else {
-    "teacli"
-};
-
-/// The node's teacli config, under its own folder.
-pub(super) fn config_path(dir: &Path) -> PathBuf {
-    dir.join("teacli").join("teacli.ini")
+#[cfg(test)]
+pub(super) fn config_path(dir: &Path) -> Option<PathBuf> {
+    Some(dir.join("test-home/.config/teacli/teacli.ini"))
 }
 
-/// The folder the shim lives in, first on `PATH` while it exists.
-pub(super) fn shims_dir(dir: &Path) -> PathBuf {
-    dir.join("shims")
+#[cfg(not(test))]
+pub(super) fn config_path(_: &Path) -> Option<PathBuf> {
+    let root = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| dirs::home_dir().map(|home| home.join(".config")))?;
+    Some(root.join("teacli/teacli.ini"))
 }
 
-/// The user's own teacli config.
-pub(super) fn user_config(home: &Path) -> PathBuf {
-    home.join(".config/teacli/teacli.ini")
-}
+const START: &str = "\n# BEGIN Beep Forgejo logins\n";
+const END: &str = "# END Beep Forgejo logins\n";
 
-/// Writes the config and the shim for `logins`, run by the teacli at
-/// `teacli`; with no logins or no teacli, removes both so teacli reads the
-/// user's config as usual. Gives whether the shim is in place. teacli takes
-/// tokens from no env var, so the config holds them, readable by the owner
-/// only.
-pub(super) fn configure(
-    dir: &Path,
-    logins: &[ForgejoLogin],
-    user_ini: Option<&str>,
-    teacli: Option<&Path>,
-) -> Result<bool> {
-    let config = config_path(dir);
-    let shim = shims_dir(dir).join(SHIM);
-    let Some(teacli) = teacli.filter(|_| !logins.is_empty()) else {
-        remove(&shim)?;
-        remove(&config)?;
-        return Ok(false);
-    };
-    write_private(&config, render(logins, user_ini).as_bytes())?;
-    let script = if cfg!(windows) {
-        batch_shim(teacli, &config)
+pub(super) fn configure(dir: &Path, path: &Path, logins: &[ForgejoLogin]) -> Result<()> {
+    let legacy = if cfg!(windows) {
+        "teacli.cmd"
     } else {
-        sh_shim(teacli, &config, &shims_dir(dir))
+        "teacli"
     };
-    let shims = shims_dir(dir);
-    fs::create_dir_all(&shims).with_context(|| format!("creating {}", shims.display()))?;
-    let partial = shims.join(".teacli.beep");
-    fs::write(&partial, script)?;
-    fsat::set_mode(&partial, 0o755)?;
-    fs::rename(&partial, &shim).with_context(|| format!("writing {}", shim.display()))?;
-    Ok(true)
-}
+    remove(&dir.join("shims").join(legacy))?;
+    remove(&dir.join("teacli/teacli.ini"))?;
 
-/// One `[name]` section of an ini file.
-struct Section {
-    name: String,
-    /// Its lines after the header, as they were.
-    lines: Vec<String>,
-    url: Option<String>,
-}
+    let path = match path.canonicalize() {
+        Ok(target) => target,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_owned(),
+        Err(e) => return Err(e.into()),
+    };
+    let current = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let mut next = current.clone();
+    if let Some(start) = current.find(START) {
+        let end = current[start..]
+            .find(END)
+            .context("incomplete Beep login block")?;
+        next.replace_range(start..start + end + END.len(), "");
+    }
 
-/// The sections of `text` after its `[global]` one, and its default server.
-fn parse(text: &str) -> (Vec<Section>, Option<String>) {
-    let mut sections: Vec<Section> = Vec::new();
-    let mut default = None;
-    let mut in_global = false;
-
-    for line in text.lines() {
-        let trimmed = line.trim();
-
-        if let Some(name) = trimmed.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            in_global = name.trim() == "global";
-
-            if !in_global {
-                sections.push(Section {
-                    name: name.trim().to_owned(),
-                    lines: Vec::new(),
-                    url: None,
-                });
-            }
-            continue;
-        }
-
-        let value = |key: &str| {
-            let (k, v) = trimmed.split_once('=')?;
-            (k.trim() == key).then(|| v.trim().to_owned())
-        };
-        if in_global {
-            if let Some(name) = value("default_server") {
-                default = Some(name);
-            }
-        } else if let Some(section) = sections.last_mut() {
-            if let Some(url) = value("url") {
-                section.url = Some(url.trim_end_matches('/').to_owned());
-            }
-            section.lines.push(line.to_owned());
+    let mut names = Vec::new();
+    let mut urls = Vec::new();
+    for line in next.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            names.push(name.trim().to_owned());
+        } else if let Some((key, value)) = line.split_once('=')
+            && key.trim() == "url"
+        {
+            urls.push(value.trim().trim_end_matches('/').to_owned());
         }
     }
-    (sections, default)
-}
 
-/// The config: Beep's servers, each named after its host or after the
-/// user's section for the same URL, then the user's other servers.
-fn render(logins: &[ForgejoLogin], user_ini: Option<&str>) -> String {
-    let (mut theirs, default) = user_ini.map(parse).unwrap_or_default();
-    let mut names: Vec<String> = Vec::new();
-    let mut out = String::new();
-
+    let mut shared = String::new();
     for login in logins {
         let url = login.url.trim_end_matches('/');
-        let same = theirs
-            .iter()
-            .position(|section| section.url.as_deref() == Some(url));
-        let mut name = match same {
-            Some(at) => theirs.remove(at).name,
-            None => host_of(url),
-        };
-
-        while names.contains(&name) || theirs.iter().any(|s| s.name == name) {
+        if urls.iter().any(|known| known == url) {
+            continue;
+        }
+        let mut name = host_of(url);
+        while names.contains(&name) {
             name.push_str("-beep");
         }
-
-        out.push_str(&format!(
-            "\n[{name}]\nurl = {url}\ntoken = {}\n",
-            login.token.expose()
-        ));
+        let token = login.token.expose();
+        anyhow::ensure!(
+            !url.contains(['\n', '\r']) && !token.contains(['\n', '\r']),
+            "invalid Forgejo login"
+        );
+        shared.push_str(&format!("[{name}]\nurl = {url}\ntoken = {token}\n"));
         names.push(name);
+        urls.push(url.to_owned());
+    }
+    if !shared.is_empty() {
+        next.push_str(START);
+        next.push_str(&shared);
+        next.push_str(END);
     }
 
-    for section in &theirs {
-        out.push_str(&format!("\n[{}]\n", section.name));
-
-        for line in &section.lines {
-            out.push_str(line);
-            out.push('\n');
-        }
-
-        names.push(section.name.clone());
+    if next == current {
+        return Ok(());
     }
-
-    let default = default
-        .filter(|name| names.contains(name))
-        .or_else(|| names.first().cloned());
-    let mut head = String::from(
-        "# Written by beep-node from the Forgejo servers in Beep's settings and\n\
-         # ~/.config/teacli/teacli.ini. It is rewritten when either changes.\n",
-    );
-
-    if let Some(default) = default {
-        head.push_str(&format!("[global]\ndefault_server = {default}\n"));
+    if next.is_empty() {
+        return remove(&path);
     }
-    head + &out
+    write_private(&path, next.as_bytes())
 }
 
 /// `git.example.com` from `https://git.example.com:3000/forge`, with the
@@ -176,47 +107,11 @@ fn host_of(url: &str) -> String {
     host.replace(':', "-")
 }
 
-/// The shim as a sh script.
-fn sh_shim(teacli: &Path, config: &Path, shims: &Path) -> String {
-    // A teacli moved since (say to ~/.local/bin) is looked up on PATH,
-    // past this folder.
-    format!(
-        "#!/bin/sh\n# Written by beep-node: teacli with the Forgejo servers from Beep.\n\
-         teacli={}\n\
-         if [ ! -x \"$teacli\" ]; then\n\
-         \x20 teacli=$(IFS=:; for d in $PATH; do [ \"$d\" = {} ] || [ ! -x \"$d/teacli\" ] || {{ echo \"$d/teacli\"; break; }}; done)\n\
-         \x20 [ -n \"$teacli\" ] || {{ echo 'teacli: not found' >&2; exit 127; }}\n\
-         fi\n\
-         exec \"$teacli\" --config {} \"$@\"\n",
-        quote(&teacli.to_string_lossy()),
-        quote(&shims.to_string_lossy()),
-        quote(&config.to_string_lossy()),
-    )
-}
-
-/// The shim as a Windows batch file. A Windows path holds no `"`, and `%`
-/// is doubled so the batch file does not expand it.
-fn batch_shim(teacli: &Path, config: &Path) -> String {
-    let quote = |path: &Path| format!("\"{}\"", path.to_string_lossy().replace('%', "%%"));
-    format!(
-        "@echo off\r\nrem Written by beep-node: teacli with the Forgejo servers from Beep.\r\n\
-         {} --config {} %*\r\n",
-        quote(teacli),
-        quote(config),
-    )
-}
-
-/// `text` in single quotes for sh.
-fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
-
-/// Writes `bytes` to `path` so only its owner can read it, in a folder only
-/// the owner can open.
+/// Replace the config with an owner-readable file.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().context("the config has a folder")?;
     fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    fsat::set_mode(parent, 0o700)?;
+
     let partial = parent.join(".teacli.ini.beep");
     remove(&partial)?;
     let mut file = fsat::private(OpenOptions::new().write(true).create_new(true))
