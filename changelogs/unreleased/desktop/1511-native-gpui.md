@@ -7,3 +7,4 @@
 - Desktop users can list, add and remove MCP servers on connected machines and choose where uploads are saved.
 - Desktop users can click line numbers to add review comments without repeated plus signs.
 - Desktop users can create a mesh or join one with a desktop invitation on first launch.
+- Desktop users can right-click project sessions to copy links or move them, or drag them into chat to open alongside it.

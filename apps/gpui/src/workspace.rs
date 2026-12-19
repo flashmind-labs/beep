@@ -6442,14 +6442,7 @@ impl Render for BeepWorkspace {
                             });
                         }
                     })),
-                    on_open_session: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |machine_id, session_id, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.select_session(machine_id, session_id, cx);
-                            });
-                        }
-                    })),
+                    on_open_session: Some(self.project_session_callback(cx)),
                     on_open_forge_url: Some(Rc::new({
                         let workspace = workspace.clone();
                         move |url, _, cx| {
@@ -6492,16 +6485,7 @@ impl Render for BeepWorkspace {
                         move |_, cx| {
                             let _ = workspace.update(cx, |this, cx| {
                                 if let Some(detail) = this.controller.open_session_arc() {
-                                    this.workspace_dialog = Some(WorkspaceDialog::Move {
-                                        row: Box::new(detail.row.clone()),
-                                        busy: false,
-                                        status: SessionMoveStatus {
-                                            message: String::new(),
-                                            can_cancel: false,
-                                            destination: None,
-                                        },
-                                    });
-                                    this.run_move(SessionMoveAction::Status, cx);
+                                    this.open_move_dialog(&detail.row, cx);
                                 }
                             });
                         }
@@ -6968,15 +6952,7 @@ impl Render for BeepWorkspace {
                         });
                     }
                 })),
-                on_open_session: Some(Rc::new({
-                    let workspace = workspace.clone();
-                    move |machine_id, session_id, window, cx| {
-                        let _ = workspace.update(cx, |this, cx| {
-                            this.select_session(machine_id, session_id, cx);
-                            this.focus_chat_composer(window, cx);
-                        });
-                    }
-                })),
+                on_open_session: Some(self.project_session_callback(cx)),
             });
             panes = panes
                 .child(project_rail)
@@ -7023,6 +6999,17 @@ impl Render for BeepWorkspace {
             .bg(palette.sheet)
             .text_color(palette.fg)
             .track_focus(&self.focus_handle)
+            .on_drop(cx.listener(
+                |this, drag: &crate::projects_view::DragSession, window, cx| {
+                    this.project_session_action(
+                        drag.machine.clone(),
+                        drag.session.clone(),
+                        crate::projects_view::ProjectSessionAction::Beside,
+                        window,
+                        cx,
+                    );
+                },
+            ))
             .on_action(cx.listener(Self::handle_unconsumed_input_escape))
             .on_action(cx.listener(Self::handle_unconsumed_input_backspace))
             .capture_key_down(cx.listener(Self::handle_root_key_capture))
@@ -7754,6 +7741,19 @@ impl BeepWorkspace {
         } else {
             self.focus_handle.focus(window, cx);
         }
+    }
+
+    fn open_move_dialog(&mut self, row: &SessionRow, cx: &mut Context<Self>) {
+        self.workspace_dialog = Some(WorkspaceDialog::Move {
+            row: Box::new(row.clone()),
+            busy: false,
+            status: SessionMoveStatus {
+                message: String::new(),
+                can_cancel: false,
+                destination: None,
+            },
+        });
+        self.run_move(SessionMoveAction::Status, cx);
     }
 
     fn run_move(&mut self, action: SessionMoveAction, cx: &mut Context<Self>) {
@@ -10722,6 +10722,57 @@ impl BeepWorkspace {
             .overflow_y_scrollbar()
             .child(list)
             .into_any_element()
+    }
+
+    fn project_session_callback(
+        &self,
+        cx: &Context<Self>,
+    ) -> crate::projects_view::ProjectSessionCallback {
+        let workspace = cx.weak_entity();
+        Rc::new(move |machine, session, action, window, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                this.project_session_action(machine, session, action, window, cx)
+            });
+        })
+    }
+
+    fn project_session_action(
+        &mut self,
+        machine: String,
+        session: String,
+        action: crate::projects_view::ProjectSessionAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::projects_view::ProjectSessionAction;
+        let sessions = self.controller.sessions_arc();
+        let row = sessions
+            .iter()
+            .find(|r| r.id == session && r.machine_id == machine);
+        match action {
+            ProjectSessionAction::Open => {
+                self.select_session(machine, session, cx);
+                self.focus_chat_composer(window, cx);
+            }
+            ProjectSessionAction::Beside => {
+                if let Some(row) = row
+                    && self.controller.open_session_arc().is_some_and(|open| {
+                        open.row.machine_id != machine || open.row.id != session
+                    })
+                {
+                    self.navigate(MainScreen::Session, cx);
+                    self.open_subagents_dock(cx);
+                    self.show_conversation(row.clone(), window, cx);
+                } else {
+                    self.select_session(machine, session, cx);
+                }
+            }
+            ProjectSessionAction::Move => {
+                if let Some(row) = row {
+                    self.open_move_dialog(row, cx);
+                }
+            }
+        }
     }
 
     fn show_conversation(&mut self, row: SessionRow, window: &mut Window, cx: &mut Context<Self>) {
@@ -13955,8 +14006,13 @@ mod tests {
                     Some(super::WorkspaceDialog::AddProject { .. })
                 ));
                 ws.dismiss_workspace_dialog(window, cx);
-                ws.open_subagents_dock(cx);
-                ws.show_conversation(rows[1].clone(), window, cx);
+                ws.project_session_action(
+                    rows[1].machine_id.clone(),
+                    rows[1].id.clone(),
+                    crate::projects_view::ProjectSessionAction::Beside,
+                    window,
+                    cx,
+                );
                 assert_eq!(
                     ws.conversation.as_ref().expect("secondary").row.id,
                     rows[1].id

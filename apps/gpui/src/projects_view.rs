@@ -23,13 +23,13 @@ use beep_app::{
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, Entity, Focusable as _, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ObjectFit, ParentElement as _, RenderImage, RenderOnce, Rgba, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, WindowControlArea, div,
-    img, linear_color_stop, linear_gradient, px, rgb,
+    AnyElement, App, AppContext as _, ElementId, Entity, Focusable as _, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, RenderImage, RenderOnce,
+    Rgba, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
+    WindowControlArea, div, img, linear_color_stop, linear_gradient, px, rgb,
 };
 
 use crate::icons::{self, UiGlyph};
@@ -686,7 +686,106 @@ pub type ToggleProjectPinCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub type ProjectsActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Callback invoked when opening a `(machine_id, session_id)` session inside a project.
-pub type ProjectSessionCallback = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+pub type ProjectSessionCallback =
+    Rc<dyn Fn(String, String, ProjectSessionAction, &mut Window, &mut App)>;
+
+#[derive(Clone, Copy)]
+pub enum ProjectSessionAction {
+    Open,
+    Beside,
+    Move,
+}
+
+#[derive(Clone)]
+pub(crate) struct DragSession {
+    pub machine: String,
+    pub session: String,
+}
+
+struct SessionGhost(String);
+impl gpui_kit::Render for SessionGhost {
+    fn render(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl IntoElement {
+        let palette = BeepPalette::current(cx);
+        div()
+            .px(px(10.))
+            .py(px(6.))
+            .max_w(px(280.))
+            .truncate()
+            .bg(palette.bg_surface)
+            .text_color(palette.fg)
+            .child(self.0.clone())
+    }
+}
+
+trait SessionActions {
+    fn session_actions(
+        self,
+        row: &SessionRow,
+        callback: Option<ProjectSessionCallback>,
+    ) -> AnyElement;
+}
+
+impl SessionActions for gpui_kit::Stateful<gpui_kit::Div> {
+    fn session_actions(
+        self,
+        row: &SessionRow,
+        callback: Option<ProjectSessionCallback>,
+    ) -> AnyElement {
+        let Some(callback) = callback else {
+            return self.into_any_element();
+        };
+        let drag = DragSession {
+            machine: row.machine_id.clone(),
+            session: row.id.clone(),
+        };
+        let title = row.title.clone();
+        let link = format!("beep://session/{}@{}", row.id, row.machine_id);
+        let click = callback.clone();
+        let selected = drag.clone();
+        self.on_click(move |_, window, cx| {
+            click(
+                selected.machine.clone(),
+                selected.session.clone(),
+                ProjectSessionAction::Open,
+                window,
+                cx,
+            )
+        })
+        .on_drag(drag.clone(), move |_, _, _, cx| {
+            cx.new(|_| SessionGhost(title.clone()))
+        })
+        .context_menu(move |mut menu, _, _| {
+            for (label, action) in [
+                ("Open session", ProjectSessionAction::Open),
+                ("Open alongside", ProjectSessionAction::Beside),
+                ("Move session", ProjectSessionAction::Move),
+            ] {
+                let selected = drag.clone();
+                let callback = callback.clone();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    callback(
+                        selected.machine.clone(),
+                        selected.session.clone(),
+                        action,
+                        window,
+                        cx,
+                    )
+                }));
+            }
+            let link = link.clone();
+            menu.item(
+                PopupMenuItem::new("Copy session link").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link.clone()))
+                }),
+            )
+        })
+        .into_any_element()
+    }
+}
 
 /// Callback invoked when starting a new session scoped to an optional `project_id`.
 pub type ProjectNewSessionCallback = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
@@ -3865,7 +3964,13 @@ impl ProjectIndex {
                     ))
                     .on_click(move |_, window, cx| {
                         if let Some(cb) = &open {
-                            cb(machine.clone(), session.clone(), window, cx);
+                            cb(
+                                machine.clone(),
+                                session.clone(),
+                                ProjectSessionAction::Open,
+                                window,
+                                cx,
+                            );
                         }
                     }),
             );
@@ -5297,8 +5402,6 @@ fn render_rail_running_row(
     let active_bg = ctl_fill_hi(&palette);
     let hover_bg = ctl_fill(&palette);
     let item_id = entry.item_id.clone();
-    let m_id = row.machine_id.clone();
-    let s_id = row.id.clone();
 
     let center_col = div()
         .flex_1()
@@ -5423,11 +5526,6 @@ fn render_rail_running_row(
         .flex()
         .items_start()
         .gap(px(9.0))
-        .on_click(move |_, window, cx| {
-            if let Some(ref cb) = on_open_session {
-                cb(m_id.clone(), s_id.clone(), window, cx);
-            }
-        })
         .child(
             div()
                 .mt(px(1.0))
@@ -5436,7 +5534,7 @@ fn render_rail_running_row(
         )
         .child(center_col)
         .child(right_col)
-        .into_any_element()
+        .session_actions(row, on_open_session)
 }
 
 fn render_rail_past_row(
@@ -5452,8 +5550,6 @@ fn render_rail_past_row(
     let active_bg = ctl_fill_hi(&palette);
     let hover_bg = ctl_fill(&palette);
     let item_id = entry.item_id.clone();
-    let m_id = row.machine_id.clone();
-    let s_id = row.id.clone();
 
     div()
         .id(item_id)
@@ -5482,11 +5578,6 @@ fn render_rail_past_row(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .on_click(move |_, window, cx| {
-            if let Some(ref cb) = on_open_session {
-                cb(m_id.clone(), s_id.clone(), window, cx);
-            }
-        })
         .child(icons::render_harness_icon_sized(&row.agent, 14.0, &palette))
         .child(
             div()
@@ -5512,7 +5603,7 @@ fn render_rail_past_row(
                 .text_color(palette.dim)
                 .child(SharedString::from(short_age)),
         )
-        .into_any_element()
+        .session_actions(row, on_open_session)
 }
 
 fn render_single_project_screen(
@@ -6025,8 +6116,7 @@ fn render_project_board_done_row(
     on_open_session: Option<ProjectSessionCallback>,
 ) -> AnyElement {
     let palette = *palette;
-    let m_id = row.machine_id.clone();
-    let s_id = row.id.clone();
+
     let hover_fill = ctl_fill(&palette);
     let age = compact_age(row, now_ms);
 
@@ -6044,11 +6134,6 @@ fn render_project_board_done_row(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .on_click(move |_, window, cx| {
-            if let Some(ref cb) = on_open_session {
-                cb(m_id.clone(), s_id.clone(), window, cx);
-            }
-        })
         .child(
             div()
                 .w(px(18.0))
@@ -6079,7 +6164,7 @@ fn render_project_board_done_row(
                 .text_color(palette.muted)
                 .child(age),
         )
-        .into_any_element()
+        .session_actions(row, on_open_session)
 }
 
 /// Active `.pj-board .bd-card` (`lanes-view.tsx:795-806`, `center.css:1200-1214`, `native.css:585`).
@@ -6092,8 +6177,6 @@ fn render_project_board_card(
 ) -> AnyElement {
     let palette = *palette;
     let _ = card.subagent_count;
-    let m_id = row.machine_id.clone();
-    let s_id = row.id.clone();
 
     let mut title_row = div().w_full().flex().items_start().gap(px(6.0)).child(
         div()
@@ -6253,16 +6336,11 @@ fn render_project_board_card(
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .on_click(move |_, window, cx| {
-            if let Some(ref cb) = on_open_session {
-                cb(m_id.clone(), s_id.clone(), window, cx);
-            }
-        })
         .child(render_lit_top_edge(&palette))
         .child(title_row)
         .child(meta_row)
         .child(footer_row)
-        .into_any_element()
+        .session_actions(row, on_open_session)
 }
 
 fn render_project_floating_composer(
@@ -6720,8 +6798,7 @@ fn render_active_hairline_row(
     let palette = *palette;
     let row = entry.row;
     let row_id = ElementId::Name(SharedString::from(format!("{prefix}-{idx}-{}", row.id)));
-    let m_id = row.machine_id.clone();
-    let s_id = row.id.clone();
+
     let card_hover = card_fill_hi(&palette);
 
     let mut title_line = div().flex().items_center().gap(px(7.0)).min_w_0().child(
@@ -6787,12 +6864,7 @@ fn render_active_hairline_row(
         .hover(move |s| s.bg(card_hover))
         .flex()
         .items_center()
-        .gap(px(10.0))
-        .on_click(move |_, window, cx| {
-            if let Some(ref cb) = on_open_session {
-                cb(m_id.clone(), s_id.clone(), window, cx);
-            }
-        });
+        .gap(px(10.0));
 
     if top_border && !palette.dark {
         container = container.border_t_1().border_color(palette.border);
@@ -6817,7 +6889,7 @@ fn render_active_hairline_row(
             false,
             &palette,
         ))
-        .into_any_element()
+        .session_actions(row, on_open_session)
 }
 
 /// 2-line `.pv-row` inside `ProjectTab::Sessions` (`sessions-view.tsx`, `center.css:335-348`,
@@ -6834,8 +6906,7 @@ fn render_past_session_hairline_row(
     let palette = *palette;
     let row = entry.row;
     let row_id = ElementId::Name(SharedString::from(format!("{prefix}-{idx}-{}", row.id)));
-    let m_id = row.machine_id.clone();
-    let s_id = row.id.clone();
+
     let card_hover = card_fill_hi(&palette);
 
     let (status_word, status_color) = match row.status {
@@ -6932,11 +7003,6 @@ fn render_past_session_hairline_row(
         .flex()
         .flex_col()
         .gap(px(3.0))
-        .on_click(move |_, window, cx| {
-            if let Some(ref cb) = on_open_session {
-                cb(m_id.clone(), s_id.clone(), window, cx);
-            }
-        })
         .child(top_line)
         .child(meta_line);
 
@@ -6944,7 +7010,7 @@ fn render_past_session_hairline_row(
         container = container.border_t_1().border_color(palette.border);
     }
 
-    container.into_any_element()
+    container.session_actions(row, on_open_session)
 }
 
 fn render_subagent_count_badge(count: usize, palette: &BeepPalette) -> AnyElement {
@@ -7118,7 +7184,7 @@ fn render_forge_hairline_row(
             .hover(move |s| s.bg(card_hover))
             .on_click(move |_, window, cx| {
                 if let (Some((m, s)), Some(cb)) = (&session_pair, &on_open_session) {
-                    cb(m.clone(), s.clone(), window, cx);
+                    cb(m.clone(), s.clone(), ProjectSessionAction::Open, window, cx);
                 } else if let (Some(url), Some(cb)) = (&url_target, &on_open_forge_url) {
                     cb(url.clone(), window, cx);
                 }
