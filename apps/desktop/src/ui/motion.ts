@@ -306,7 +306,9 @@ export function itemScroll() {
 
     event.preventDefault();
     travel += Math.abs(dy);
-    const want = travel < FIRST_PX ? 0 : 1 + Math.floor((travel - FIRST_PX) / MORE_PX);
+    // Ignore momentum after one row in Home session lanes.
+    const extra = owner.closest("#sec-running") ? 0 : Math.floor((travel - FIRST_PX) / MORE_PX);
+    const want = travel < FIRST_PX ? 0 : 1 + extra;
     for (; steps < want; steps += 1) stepItem(owner, heading);
     if (!held && atEnd(owner, heading)) held = { list: owner, sign: heading, swipes: 0 };
   }, { passive: false });

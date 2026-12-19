@@ -139,6 +139,13 @@ test("a full lane scrolls on its own and Home fits the window", async ({ page })
   await expect(lane.locator(".bd-card")).toHaveCount(26);
   await expect.poll(() => lane.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
   await expect.poll(() => page.locator("#view").evaluate(element => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(1);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const stride = await lane.evaluate(el => {
+    const tops = Array.from(el.querySelectorAll(".bd-card"), card => card.getBoundingClientRect().top);
+    return Math.min(...tops.filter(top => top > tops[0])) - tops[0];
+  });
+  for (const deltaY of [90, 80, 60, 40, 20]) await lane.dispatchEvent("wheel", { deltaY });
+  expect(await lane.evaluate(el => el.scrollTop)).toBeCloseTo(stride, 0);
 });
 
 test("a crowded lane spreads its cards over columns and an empty one stays narrow", async ({ page }) => {
