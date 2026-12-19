@@ -693,6 +693,7 @@ pub struct BeepWorkspace {
     file_edit_sub: Option<Subscription>,
     file_edit_save_seq: u64,
     file_context_menu: Option<FileContextMenuState>,
+    first_run: Option<Entity<crate::first_run::FirstRun>>,
     workspace_dialog: Option<WorkspaceDialog>,
     workspace_dialog_sub: Option<Subscription>,
     session_image_cache: SessionImageCache,
@@ -1245,6 +1246,7 @@ impl BeepWorkspace {
             file_edit_sub: None,
             file_edit_save_seq: 0,
             file_context_menu: None,
+            first_run: None,
             workspace_dialog: None,
             workspace_dialog_sub: None,
             session_image_cache: Rc::new(RefCell::new(HashMap::new())),
@@ -4756,6 +4758,9 @@ impl BeepWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.first_run.is_some() {
+            return;
+        }
         let ks = &event.keystroke;
         if self.settings.push_to_talk
             && ks.key.eq_ignore_ascii_case("f8")
@@ -5724,6 +5729,13 @@ impl Render for BeepWorkspace {
         self.sync_device_stream(window, cx);
         let palette = BeepPalette::current(cx);
         let banner = self.controller.banner();
+        if matches!(banner, MeshBanner::Unpaired) {
+            let setup = self.first_run.get_or_insert_with(|| {
+                cx.new(|cx| crate::first_run::FirstRun::new(self.controller.clone(), window, cx))
+            });
+            return div().size_full().child(setup.clone()).into_any_element();
+        }
+        self.first_run = None;
         let machines = self.controller.machines_arc();
         let projects = self.controller.projects_arc();
         let sessions = self.controller.sessions_arc();
@@ -7093,6 +7105,7 @@ impl Render for BeepWorkspace {
 
         root.child(self.palette_modal.clone())
             .child(self.shortcuts_sheet.clone())
+            .into_any_element()
     }
 }
 

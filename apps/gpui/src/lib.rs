@@ -9,6 +9,7 @@ pub mod composer;
 pub mod device_view;
 pub mod diff_view;
 pub mod file_tree;
+mod first_run;
 mod git_history;
 pub mod home_view;
 pub mod icons;

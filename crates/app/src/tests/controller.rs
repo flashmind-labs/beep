@@ -3106,3 +3106,29 @@ async fn offline_mcp_list_reports_connection_failure() {
         .expect("response");
     assert!(result.is_err());
 }
+
+#[cfg(feature = "desktop")]
+#[tokio::test]
+async fn invalid_invitation_leaves_initial_setup_available() {
+    let dir = TempDir::new().expect("temp dir");
+    let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
+    let ctrl = AppController::start_offline_preview(
+        paths,
+        RecordingSink::new(),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("preview");
+    let (tx, rx) = oneshot::channel();
+    *ctrl
+        .inner
+        .setup
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(tx);
+    assert!(ctrl.setup_desktop(Some("invalid")).is_err());
+    let result = ctrl.setup_desktop(None).expect("create");
+    let choice = rx.await.expect("request");
+    assert!(choice.invite.is_none());
+    assert!(ctrl.setup_desktop(None).is_err());
+    choice.reply.send(Ok(())).expect("reply");
+    result.await.expect("receive").expect("setup");
+}

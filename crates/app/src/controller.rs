@@ -818,7 +818,15 @@ struct LiveCore {
 
 /// Shared interior referenced by background tasks so dropping `AppController` cleanly aborts
 /// every task without reference cycles.
+#[cfg(feature = "desktop")]
+struct SetupChoice {
+    invite: Option<beep_mesh::Invitation>,
+    reply: oneshot::Sender<Result<()>>,
+}
+
 struct Inner {
+    #[cfg(feature = "desktop")]
+    setup: Mutex<Option<oneshot::Sender<SetupChoice>>>,
     paths: AppPaths,
     sink: SharedSink,
     runtime: tokio::runtime::Handle,
@@ -877,6 +885,8 @@ impl AppController {
     ) -> Result<ControllerHandle> {
         let voice = VoiceState::for_data_root(paths.root());
         let inner = Arc::new(Inner {
+            #[cfg(feature = "desktop")]
+            setup: Mutex::new(None),
             paths,
             sink,
             runtime: runtime.clone(),
@@ -967,6 +977,8 @@ impl AppController {
         let _ = snapshot.recompute_derived_raw(transcript::now_epoch_ms());
 
         let inner = Arc::new(Inner {
+            #[cfg(feature = "desktop")]
+            setup: Mutex::new(None),
             paths,
             sink,
             runtime,
@@ -3243,6 +3255,26 @@ impl AppController {
         rx
     }
 
+    #[cfg(feature = "desktop")]
+    pub fn setup_desktop(&self, ticket: Option<&str>) -> Result<oneshot::Receiver<Result<()>>> {
+        let invite = ticket
+            .map(|value| value.trim().parse::<beep_mesh::Invitation>())
+            .transpose()
+            .map_err(|_| anyhow!("Paste a valid desktop invitation."))?;
+        let (reply, rx) = oneshot::channel();
+        let sender = self
+            .inner
+            .setup
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .context("Setup is no longer waiting for a choice.")?;
+        sender
+            .send(SetupChoice { invite, reply })
+            .map_err(|_| anyhow!("Desktop setup stopped."))?;
+        Ok(rx)
+    }
+
     pub fn machine_mcp(
         &self,
         machine: String,
@@ -4509,6 +4541,35 @@ fn parse_effort(raw: Option<&str>) -> Option<Effort> {
     }
 }
 
+#[cfg(feature = "desktop")]
+async fn setup_desktop(
+    inner: &Inner,
+    dir: &Path,
+    endpoint: &iroh::Endpoint,
+    name: &str,
+) -> Result<Mesh> {
+    loop {
+        let (tx, rx) = oneshot::channel();
+        *inner.setup.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+        inner.set_banner(MeshBanner::Unpaired);
+        let choice = rx.await.context("Desktop setup stopped")?;
+        let result = match choice.invite {
+            None => Mesh::create(dir, endpoint.clone(), name).await,
+            Some(invite) => Mesh::join(dir, endpoint.clone(), invite, name).await,
+        };
+        match result {
+            Ok(mesh) => {
+                inner.set_banner(MeshBanner::Opening);
+                let _ = choice.reply.send(Ok(()));
+                return Ok(mesh);
+            }
+            Err(error) => {
+                let _ = choice.reply.send(Err(error.into()));
+            }
+        }
+    }
+}
+
 async fn boot_live(inner: Arc<Inner>) {
     if let Err(err) = boot_live_inner(&inner).await {
         let message = format!("{err:#}");
@@ -4592,7 +4653,7 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
         let mesh_fut = async {
             let mesh = match Mesh::open(&mesh_dir, endpoint.clone()).await? {
                 Some(mesh) => mesh,
-                None => Mesh::create(&mesh_dir, endpoint.clone(), &machine_name).await?,
+                None => setup_desktop(inner, &mesh_dir, &endpoint, &machine_name).await?,
             };
             Ok::<_, anyhow::Error>(Some(mesh))
         };
