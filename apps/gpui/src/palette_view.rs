@@ -2317,6 +2317,7 @@ mod tests {
     fn sample_sessions() -> Vec<SessionRow> {
         vec![
             SessionRow {
+                is_idle: false,
                 manager: false,
                 id: "s-1".into(),
                 machine_id: "m-local".into(),
@@ -2339,6 +2340,7 @@ mod tests {
                 is_running: false,
             },
             SessionRow {
+                is_idle: false,
                 manager: false,
                 id: "s-2".into(),
                 machine_id: "m-gpu".into(),
@@ -2485,6 +2487,7 @@ mod tests {
 
         let active_sessions: Vec<SessionRow> = (0..50)
             .map(|idx| SessionRow {
+                is_idle: false,
                 manager: false,
                 id: format!("s-{idx}"),
                 machine_id: "m-local".into(),
@@ -2564,6 +2567,7 @@ mod tests {
 
         let sessions: Vec<SessionRow> = (0..50)
             .map(|idx| SessionRow {
+                is_idle: false,
                 manager: false,
                 id: format!("s-beep-{idx}"),
                 machine_id: "m-local".into(),
@@ -2611,6 +2615,7 @@ mod tests {
         let projects = sample_projects();
         let mut sessions = sample_sessions();
         sessions.push(SessionRow {
+            is_idle: false,
             manager: false,
             id: "s-3".into(),
             machine_id: "m-local".into(),
@@ -2849,6 +2854,7 @@ mod tests {
         let projects = sample_projects();
         let many_sessions: Vec<SessionRow> = (0..85)
             .map(|idx| SessionRow {
+                is_idle: false,
                 manager: false,
                 id: format!("s-{idx}"),
                 machine_id: "m-local".into(),

@@ -1853,7 +1853,7 @@ fn a_plugin_imports_its_other_files_and_they_see_beep() {
 }
 
 #[test]
-fn imports_that_cycle_load_as_quickjs_loads_them() {
+fn cyclic_imports_share_one_module_instance() {
     let mut sandbox = load_with(
         r#"
         import { a } from "./a.js";
@@ -1956,4 +1956,25 @@ fn an_imported_file_runs_under_the_budget_and_reports_its_errors() {
     );
     let error = throwing.err().expect("load fails");
     assert!(error.to_string().contains("imported boom"), "{error}");
+}
+
+#[test]
+fn rejects_oversized_array_buffers() {
+    let fixture = Fixture::new("", "new ArrayBuffer(16 * 1024 * 1024 + 1)");
+    assert!(matches!(
+        fixture.load(Instant::now()),
+        Err(SandboxError::Script(_))
+    ));
+}
+
+#[test]
+fn chained_promise_jobs_are_bounded() {
+    let fixture = Fixture::new(
+        "",
+        "function again(){Promise.resolve().then(again)} again()",
+    );
+    assert!(matches!(
+        fixture.load(Instant::now()),
+        Err(SandboxError::Script(_))
+    ));
 }

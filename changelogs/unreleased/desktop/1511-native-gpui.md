@@ -17,3 +17,4 @@
 - Desktop: Manage Git remotes, choose a dictation language, and toggle the sidebar.
 - Desktop: Resize the artifact list, copy or save agent images, and keep typing focus in plugins.
 - Desktop: Open projects in separate windows and restore them when Beep relaunches.
+- Desktop: Show idle sessions separately from past sessions in the project sidebar.

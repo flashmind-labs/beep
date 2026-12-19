@@ -113,6 +113,7 @@ pub(crate) fn session_row(
         last_message_preview,
         last_command,
         is_running,
+        is_idle: !is_running && matches!(session.status, AgentStatus::Idle {}),
     }
 }
 

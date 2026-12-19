@@ -1,13 +1,21 @@
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use boa_engine::{
+    Context, JsData, JsError, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Source,
+    builtins::promise::PromiseState,
+    context::HostHooks,
+    job::{FutureJob, JobQueue, NativeJob},
+    js_string,
+    object::FunctionObjectBuilder,
+};
+use boa_gc::{Finalize, Trace};
 use cpu_time::ThreadTime;
 use log::Level;
-use rquickjs::{
-    CatchResultExt, Context, Ctx, Function, Module, Object, Persistent, Runtime, Value,
-};
 use thiserror::Error;
 
 use crate::asset::{Asset, Assets, ImageError};
@@ -19,7 +27,7 @@ use crate::lock::locked;
 use crate::manifest::{Manifest, ManifestError};
 use crate::meter::{BUDGET, Meter};
 use crate::net::{FetchReply, NetClient};
-use crate::source::{Imports, Sources};
+use crate::source::Imports;
 use crate::store::{DATA_DIR, Store};
 use crate::tool::{ToolCall, Tools};
 use crate::topic::{Delivery, Subscriptions, Topic};
@@ -30,9 +38,8 @@ use crate::ui::{
 
 const PRELUDE: &str = include_str!("prelude.js");
 
-const MEMORY_LIMIT: usize = 16 * 1024 * 1024;
-const STACK_LIMIT: usize = 256 * 1024;
-/// CPU time one entry into the script may use.
+const MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PENDING_JOBS: usize = 4096;
 const CPU_BUDGET: Duration = Duration::from_millis(50);
 const MAX_TIMERS: usize = 64;
 const MIN_TIMER_MS: f64 = 16.0;
@@ -57,8 +64,6 @@ pub(crate) enum SandboxError {
     },
     #[error("script error: {0}")]
     Script(String),
-    #[error("script engine error: {0}")]
-    Engine(#[from] rquickjs::Error),
     #[error("placed {0} nodes, the limit is {MAX_NODES}")]
     TooManyNodes(usize),
     #[error("rendered {0} placements, the limit is {MAX_ENTRIES}")]
@@ -81,18 +86,16 @@ pub(crate) enum SandboxError {
     OverBudget { used_ms: u64, budget_ms: u64 },
 }
 
-/// One plugin in its own QuickJS runtime. It has no threads or clocks of its
+/// One plugin in its own Boa runtime. It has no threads or clocks of its
 /// own: the caller passes the current time to `load` and `fire_due`.
 pub(crate) struct Sandbox {
-    // Drop order matters: persistent handles, then the context, then the runtime.
-    api: Api,
+    api: JsObject,
     context: Context,
-    runtime: Runtime,
     id: PluginId,
     timers: Arc<Mutex<Timers>>,
     subscriptions: Arc<Mutex<Subscriptions>>,
     tools: Arc<Mutex<Tools>>,
-    budget: Budget,
+    jobs: Rc<Jobs>,
     meter: Meter,
     images: Resolver,
     /// The images the last render used.
@@ -100,33 +103,54 @@ pub(crate) struct Sandbox {
     store: Arc<Mutex<Store>>,
 }
 
-/// The functions the prelude hands back, kept to call into the script.
-struct Api {
-    fire: Persistent<Function<'static>>,
-    tool: Persistent<Function<'static>>,
-    settle_fetch: Persistent<Function<'static>>,
-    emit: Persistent<Function<'static>>,
-    instances: Persistent<Function<'static>>,
-    invoke: Persistent<Function<'static>>,
-    render: Persistent<Function<'static>>,
+impl From<JsError> for SandboxError {
+    fn from(error: JsError) -> Self {
+        Self::Script(error.to_string())
+    }
 }
 
-impl Api {
-    fn save<'js>(ctx: &Ctx<'js>, api: &Object<'js>) -> Result<Self, SandboxError> {
-        let get = |name: &str| -> Result<Persistent<Function<'static>>, SandboxError> {
-            let function: Function = caught(ctx, api.get(name))?;
-            Ok(Persistent::save(ctx, function))
-        };
+struct Hooks;
+impl HostHooks for Hooks {
+    fn max_buffer_size(&self, _: &mut Context) -> u64 {
+        MAX_BUFFER_BYTES as u64
+    }
+}
 
-        Ok(Self {
-            fire: get("fire")?,
-            tool: get("tool")?,
-            settle_fetch: get("settleFetch")?,
-            emit: get("emit")?,
-            instances: get("instances")?,
-            invoke: get("invoke")?,
-            render: get("render")?,
-        })
+#[derive(Default)]
+struct Jobs {
+    pending: RefCell<VecDeque<NativeJob>>,
+    failed: Cell<bool>,
+}
+
+impl JobQueue for Jobs {
+    fn enqueue_promise_job(&self, job: NativeJob, _: &mut Context) {
+        let mut queue = self.pending.borrow_mut();
+        if queue.len() >= MAX_PENDING_JOBS {
+            self.failed.set(true)
+        } else {
+            queue.push_back(job)
+        }
+    }
+
+    fn enqueue_future_job(&self, _: FutureJob, _: &mut Context) {
+        self.failed.set(true)
+    }
+
+    fn run_jobs(&self, ctx: &mut Context) {
+        let cpu = Cpu::start();
+        while let Some(job) = {
+            let mut queue = self.pending.borrow_mut();
+            queue.pop_front()
+        } {
+            if self.failed.get()
+                || cpu.elapsed().is_none_or(|t| t > CPU_BUDGET)
+                || job.call(ctx).is_err()
+            {
+                self.failed.set(true);
+                self.pending.borrow_mut().clear();
+                break;
+            }
+        }
     }
 }
 
@@ -155,29 +179,6 @@ impl Cpu {
     }
 }
 
-/// CPU time an entry into the script may take, enforced by the interrupt
-/// handler. The handler runs on the thread that entered the script, so the
-/// thread's CPU clock is the right one.
-#[derive(Clone, Default)]
-struct Budget(Arc<Mutex<Option<Cpu>>>);
-
-impl Budget {
-    fn start(&self) {
-        *locked(&self.0) = Some(Cpu::start());
-    }
-
-    fn stop(&self) {
-        *locked(&self.0) = None;
-    }
-
-    /// An unreadable clock counts as exceeded, so a loop cannot run unchecked.
-    fn exceeded(&self) -> bool {
-        locked(&self.0)
-            .as_ref()
-            .is_some_and(|cpu| cpu.elapsed().is_none_or(|used| used > CPU_BUDGET))
-    }
-}
-
 impl Sandbox {
     /// Reads the plugin folder and runs its compiled JavaScript entry.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -197,14 +198,17 @@ impl Sandbox {
             path: dir.to_path_buf(),
             source,
         })?;
-        let runtime = Runtime::new()?;
-        runtime.set_memory_limit(MEMORY_LIMIT);
-        runtime.set_max_stack_size(STACK_LIMIT);
-        runtime.set_loader(Imports, Sources::new(root.clone()));
-        let budget = Budget::default();
-        let watched = budget.clone();
-        runtime.set_interrupt_handler(Some(Box::new(move || watched.exceeded())));
-        let context = Context::full(&runtime)?;
+        let imports = Rc::new(Imports::new(root.clone()));
+        let jobs = Rc::new(Jobs::default());
+        let mut context = Context::builder()
+            .module_loader(imports.clone())
+            .host_hooks(&Hooks)
+            .job_queue(jobs.clone())
+            .build()?;
+        let limits = context.runtime_limits_mut();
+        limits.set_loop_iteration_limit(20_000);
+        limits.set_recursion_limit(128);
+        limits.set_stack_size_limit(4096);
         let timers = Arc::new(Mutex::new(Timers {
             now,
             pending: Vec::new(),
@@ -228,23 +232,44 @@ impl Sandbox {
 
         let can_place = manifest.allows(Permission::UiAdd);
         let entry = format!("./{}", manifest.entry.to_string_lossy().replace('\\', "/"));
-        let api = run_script(&context, &runtime, &budget, &mut meter, |ctx| {
-            let schedule = schedule_function(ctx, &timers)?;
-            let (listen, unlisten) = subscribe_functions(ctx, &subscriptions)?;
-            let check_place = Function::new(ctx.clone(), check_place)?;
-            let native = native_functions(ctx, &store, &console, &tools, &net)?;
-            let factory: Function = caught(ctx, ctx.eval(PRELUDE))?;
-            let api: Object = caught(
-                ctx,
-                factory.call((schedule, can_place, listen, unlisten, check_place, native)),
-            )?;
-            let api = Api::save(ctx, &api)?;
-
-            // The entry and what it imports run now, before the first render.
-            let imported = caught(ctx, Module::import(ctx, entry))?;
-            caught(ctx, imported.finish::<Value>())?;
-
-            Ok(api)
+        context.insert_data(Bindings {
+            timers: timers.clone(),
+            subscriptions: subscriptions.clone(),
+            store: store.clone(),
+            console,
+            tools: tools.clone(),
+            net,
+        });
+        let api = run_script(&mut context, &jobs, &mut meter, |ctx| {
+            let native = JsObject::with_null_proto();
+            for method in ["log", "get", "set", "remove", "tool", "settle", "fetch"] {
+                native.set(js_string!(method), binding(ctx, method), true, ctx)?;
+            }
+            native.set(js_string!("tools_available"), true, true, ctx)?;
+            let factory = ctx.eval(Source::from_bytes(PRELUDE))?;
+            let args = [
+                binding(ctx, "schedule"),
+                can_place.into(),
+                binding(ctx, "listen"),
+                binding(ctx, "unlisten"),
+                binding(ctx, "check_place"),
+                native.into(),
+            ];
+            let api = call(factory, &args, ctx)?
+                .as_object()
+                .cloned()
+                .ok_or_else(|| SandboxError::Script("invalid plugin API".into()))?;
+            let imported = imports.load("", &entry, ctx)?.load_link_evaluate(ctx);
+            ctx.run_jobs();
+            match imported.state() {
+                PromiseState::Fulfilled(_) => Ok(api),
+                PromiseState::Rejected(reason) => Err(SandboxError::Script(
+                    reason.to_string(ctx)?.to_std_string_escaped(),
+                )),
+                PromiseState::Pending => {
+                    Err(SandboxError::Script("module did not finish loading".into()))
+                }
+            }
         })?;
         if let Some(missing) = locked(&tools).unregistered() {
             return Err(SandboxError::Unregistered(missing));
@@ -253,12 +278,12 @@ impl Sandbox {
         Ok(Self {
             api,
             context,
-            runtime,
+            jobs,
             id: manifest.id,
             timers,
             subscriptions,
             tools,
-            budget,
+
             meter,
             images: Resolver::new(Assets::new(root)),
             shown_assets: Vec::new(),
@@ -307,10 +332,7 @@ impl Sandbox {
         };
 
         for (id, _) in due {
-            self.enter(|ctx, api| {
-                let fire = api.fire.clone().restore(ctx)?;
-                caught(ctx, fire.call::<_, ()>((id,)))
-            })?;
+            self.enter("fire", &[id.into()])?;
         }
 
         Ok(())
@@ -323,10 +345,8 @@ impl Sandbox {
         let input = call.input.clone();
         let id = locked(&self.tools).start(call, now);
 
-        self.enter(|ctx, api| {
-            let run = api.tool.clone().restore(ctx)?;
-            caught(ctx, run.call::<_, ()>((id, name, input)))
-        })
+        self.enter("tool", &[id.into(), js(&name), js(&input)])
+            .map(|_| ())
     }
 
     /// Settles a pending `beep.fetch` promise and drains any resulting microtasks.
@@ -336,18 +356,13 @@ impl Sandbox {
             Err(error) => (false, error),
         };
 
-        self.enter(|ctx, api| {
-            let settle = api.settle_fetch.clone().restore(ctx)?;
-            caught(ctx, settle.call::<_, ()>((reply.id, ok, payload)))
-        })
+        self.enter("settleFetch", &[reply.id.into(), ok.into(), js(&payload)])
+            .map(|_| ())
     }
 
     /// Hands an update to the callbacks subscribed to its topic.
     pub(crate) fn deliver(&mut self, delivery: &Delivery) -> Result<(), SandboxError> {
-        self.enter(|ctx, api| {
-            let emit = api.emit.clone().restore(ctx)?;
-            caught(ctx, emit.call::<_, ()>((delivery.json(),)))
-        })
+        self.enter("emit", &[js(delivery.json())]).map(|_| ())
     }
 
     /// The distinct topics the plugin follows, once after each change.
@@ -359,10 +374,7 @@ impl Sandbox {
     pub(crate) fn set_instances(&mut self, instances: &[Instance]) -> Result<(), SandboxError> {
         let json = serde_json::to_string(instances)?;
 
-        self.enter(|ctx, api| {
-            let set = api.instances.clone().restore(ctx)?;
-            caught(ctx, set.call::<_, ()>((json,)))
-        })
+        self.enter("instances", &[js(&json)]).map(|_| ())
     }
 
     /// Runs the callback an event names. A callback from an older render, or one
@@ -371,24 +383,19 @@ impl Sandbox {
         let id = Into::<f64>::into(event.id);
         let argument = event.action.argument();
 
-        self.enter(|ctx, api| {
-            let invoke = api.invoke.clone().restore(ctx)?;
-            caught(ctx, invoke.call::<_, bool>((id, argument)))
-        })?;
+        self.enter("invoke", &[id.into(), js(&argument)])?;
 
         Ok(())
     }
 
     /// The placements to show, or `None` when nothing changed since the last call.
     pub(crate) fn render(&mut self) -> Result<Option<Vec<Placement>>, SandboxError> {
-        let entries = self.enter(|ctx, api| {
-            let render = api.render.clone().restore(ctx)?;
-            caught(ctx, render.call::<_, Option<Vec<String>>>(()))
-        })?;
-        let Some(entries) = entries else {
+        let entries = self.enter("render", &[])?;
+        if entries.is_null() {
             return Ok(None);
         };
 
+        let entries: Vec<String> = entries.try_js_into(&mut self.context)?;
         if entries.len() > MAX_ENTRIES {
             return Err(SandboxError::TooManyPlacements(entries.len()));
         }
@@ -434,43 +441,43 @@ impl Sandbox {
     }
 
     /// Runs script code under the CPU budget, then drains promise jobs.
-    fn enter<R>(
-        &mut self,
-        work: impl for<'js> FnOnce(&Ctx<'js>, &Api) -> Result<R, SandboxError>,
-    ) -> Result<R, SandboxError> {
-        let api = &self.api;
-        run_script(
-            &self.context,
-            &self.runtime,
-            &self.budget,
-            &mut self.meter,
-            |ctx| work(ctx, api),
-        )
+    fn enter(&mut self, method: &str, args: &[JsValue]) -> Result<JsValue, SandboxError> {
+        run_script(&mut self.context, &self.jobs, &mut self.meter, |ctx| {
+            let f = self.api.get(js_string!(method), ctx)?;
+            Ok(call(f, args, ctx)?)
+        })
     }
 }
 
+fn call(value: JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    value
+        .as_callable()
+        .ok_or_else(|| JsNativeError::typ().with_message("expected function"))?
+        .call(&JsValue::undefined(), args, ctx)
+}
+
 fn run_script<R>(
-    context: &Context,
-    runtime: &Runtime,
-    budget: &Budget,
+    context: &mut Context,
+    jobs: &Jobs,
     meter: &mut Meter,
-    work: impl for<'js> FnOnce(&Ctx<'js>) -> Result<R, SandboxError>,
+    work: impl FnOnce(&mut Context) -> Result<R, SandboxError>,
 ) -> Result<R, SandboxError> {
     let started = Cpu::start();
-    budget.start();
-    let result = context.with(|ctx| work(&ctx));
-    let mut drained = Ok(());
-    while runtime.is_job_pending() {
-        if runtime.execute_pending_job().is_err() {
-            drained = Err(SandboxError::Script("a promise job threw".to_owned()));
-            break;
-        }
-    }
-    budget.stop();
+    // Boa 0.20 panics when module evaluation tries to reject a promise
+    // with an uncatchable runtime limit. Discard that sandbox on unwind.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = work(context)?;
+        context.run_jobs();
+        Ok(result)
+    }))
+    .unwrap_or_else(|_| Err(SandboxError::Script("plugin execution interrupted".into())));
     let now = Instant::now();
     meter.record(now, started.spent());
-    let value = result?;
-    drained?;
+    if jobs.failed.get() {
+        return Err(SandboxError::Script(
+            "promise job failed or exceeded its budget".into(),
+        ));
+    }
     let used = meter.used(now);
     if used > meter.budget() {
         return Err(SandboxError::OverBudget {
@@ -478,80 +485,106 @@ fn run_script<R>(
             budget_ms: u64::try_from(meter.budget().as_millis()).unwrap_or(u64::MAX),
         });
     }
-    Ok(value)
+    result
 }
 
-/// The native functions behind `console`, `beep.log`, `beep.store`, `beep.tool` and `beep.fetch`.
-fn native_functions<'js>(
-    ctx: &Ctx<'js>,
-    store: &Arc<Mutex<Store>>,
-    console: &Arc<Mutex<Console>>,
-    tools: &Arc<Mutex<Tools>>,
-    net: &Arc<NetClient>,
-) -> Result<Object<'js>, SandboxError> {
-    let console = Arc::clone(console);
-    let log = move |level: String, text: String| {
-        let level = level.parse().unwrap_or(Level::Info);
-        locked(&console).line(Instant::now(), level, &text);
-    };
-    let held = Arc::clone(store);
-    let get = move |key: String| locked(&held).get(&key);
-    let held = Arc::clone(store);
-    let set = move |key: String, json: String| -> String {
-        match locked(&held).set(&key, &json, Instant::now()) {
-            Ok(()) => String::new(),
-            Err(error) => error.to_string(),
-        }
-    };
-    let held = Arc::clone(store);
-    let remove = move |key: String| locked(&held).delete(&key, Instant::now());
-
-    let held = Arc::clone(tools);
-    let tool = move |name: String| locked(&held).register(&name);
-    let held = Arc::clone(tools);
-    let settle = move |id: u32, ok: bool, text: String| locked(&held).settle(id, ok, text);
-
-    let held = Arc::clone(net);
-    let fetch = move |id: u32, url: String, opts: String| held.start(id, &url, &opts);
-
-    let native = Object::new(ctx.clone())?;
-    native.set("log", Function::new(ctx.clone(), log)?)?;
-    native.set("get", Function::new(ctx.clone(), get)?)?;
-    native.set("set", Function::new(ctx.clone(), set)?)?;
-    native.set("remove", Function::new(ctx.clone(), remove)?)?;
-    native.set("tool", Function::new(ctx.clone(), tool)?)?;
-    native.set("settle", Function::new(ctx.clone(), settle)?)?;
-    native.set("fetch", Function::new(ctx.clone(), fetch)?)?;
-    native.set("tools_available", true)?;
-
-    Ok(native)
+// These host resources never contain Boa values.
+#[derive(Trace, Finalize, JsData)]
+#[boa_gc(unsafe_empty_trace)]
+struct Bindings {
+    timers: Arc<Mutex<Timers>>,
+    subscriptions: Arc<Mutex<Subscriptions>>,
+    store: Arc<Mutex<Store>>,
+    tools: Arc<Mutex<Tools>>,
+    console: Arc<Mutex<Console>>,
+    net: Arc<NetClient>,
 }
 
-/// The one native function plugins reach, through the prelude's closures.
-fn schedule_function<'js>(
-    ctx: &Ctx<'js>,
-    timers: &Arc<Mutex<Timers>>,
-) -> Result<Function<'js>, SandboxError> {
-    let timers = Arc::clone(timers);
-    let schedule = move |id: u32, ms: f64| -> bool {
-        let mut timers = locked(&timers);
-        timers.pending.retain(|(pending, _)| *pending != id);
-        if ms < 0.0 {
-            return true;
+fn js(text: &str) -> JsValue {
+    js_string!(text).into()
+}
+
+fn binding(ctx: &Context, method: &'static str) -> JsValue {
+    let function = NativeFunction::from_copy_closure(move |_, args, ctx| {
+        let host = ctx
+            .get_data::<Bindings>()
+            .ok_or_else(|| JsNativeError::typ().with_message("missing host"))?;
+        let arg = |i: usize| {
+            args.get(i)
+                .ok_or_else(|| JsNativeError::typ().with_message("missing argument"))
+        };
+        let string = |i| {
+            arg(i)?
+                .as_string()
+                .map(|s| s.to_std_string_escaped())
+                .ok_or_else(|| JsNativeError::typ().with_message("expected string"))
+        };
+        let number = |i| {
+            arg(i)?
+                .as_number()
+                .ok_or_else(|| JsNativeError::typ().with_message("expected number"))
+        };
+        let id = || number(0).map(|n| n as u32);
+        match method {
+            "log" => locked(&host.console).line(
+                Instant::now(),
+                string(0)?.parse().unwrap_or(Level::Info),
+                &string(1)?,
+            ),
+            "get" => {
+                return Ok(locked(&host.store)
+                    .get(&string(0)?)
+                    .map_or_else(JsValue::undefined, |s| js(&s)));
+            }
+            "set" => {
+                return Ok(js(&locked(&host.store)
+                    .set(&string(0)?, &string(1)?, Instant::now())
+                    .err()
+                    .map(|e| e.to_string())
+                    .unwrap_or_default()));
+            }
+            "remove" => locked(&host.store).delete(&string(0)?, Instant::now()),
+            "tool" => return Ok(js(&locked(&host.tools).register(&string(0)?))),
+            "settle" => locked(&host.tools).settle(id()?, arg(1)?.to_boolean(), string(2)?),
+            "fetch" => return Ok(js(&host.net.start(id()?, &string(1)?, &string(2)?))),
+            "schedule" => return Ok(schedule(&mut locked(&host.timers), id()?, number(1)?).into()),
+            "listen" => {
+                return Ok(js(&locked(&host.subscriptions)
+                    .add(id()?, &string(1)?)
+                    .err()
+                    .map(|e| e.to_string())
+                    .unwrap_or_default()));
+            }
+            "unlisten" => locked(&host.subscriptions).remove(id()?),
+            "check_place" => return Ok(js(&check_place(string(0)?))),
+            _ => {
+                return Err(JsNativeError::typ()
+                    .with_message("unknown host function")
+                    .into());
+            }
         }
-        if timers.pending.len() >= MAX_TIMERS {
-            return false;
-        }
+        Ok(JsValue::undefined())
+    });
+    FunctionObjectBuilder::new(ctx.realm(), function)
+        .build()
+        .into()
+}
 
-        let ms = if ms.is_nan() { 0.0 } else { ms };
-        let delay = Duration::from_millis(ms.clamp(MIN_TIMER_MS, MAX_TIMER_MS) as u64);
-        let due = timers.now + delay;
-        timers.pending.push((id, due));
+fn schedule(timers: &mut Timers, id: u32, ms: f64) -> bool {
+    timers.pending.retain(|(pending, _)| *pending != id);
+    if ms < 0.0 {
+        return true;
+    }
+    if timers.pending.len() >= MAX_TIMERS {
+        return false;
+    }
 
-        true
-    };
+    let ms = if ms.is_nan() { 0.0 } else { ms };
+    let delay = Duration::from_millis(ms.clamp(MIN_TIMER_MS, MAX_TIMER_MS) as u64);
+    let due = timers.now + delay;
+    timers.pending.push((id, due));
 
-    Ok(Function::new(ctx.clone(), schedule)?)
+    true
 }
 
 /// The native function behind `beep.place`: "" when the options are valid, else why not.
@@ -560,34 +593,6 @@ fn check_place(options: String) -> String {
         Ok(_) => String::new(),
         Err(error) => format!("invalid beep.place options: {error}"),
     }
-}
-
-/// The two native functions behind `beep.on`: subscribe and drop. `listen`
-/// returns the reason a subscription is refused, or an empty string.
-fn subscribe_functions<'js>(
-    ctx: &Ctx<'js>,
-    subscriptions: &Arc<Mutex<Subscriptions>>,
-) -> Result<(Function<'js>, Function<'js>), SandboxError> {
-    let held = Arc::clone(subscriptions);
-    let listen = move |id: u32, topic: String| -> String {
-        match locked(&held).add(id, &topic) {
-            Ok(()) => String::new(),
-            Err(error) => error.to_string(),
-        }
-    };
-    let held = Arc::clone(subscriptions);
-    let unlisten = move |id: u32| locked(&held).remove(id);
-
-    Ok((
-        Function::new(ctx.clone(), listen)?,
-        Function::new(ctx.clone(), unlisten)?,
-    ))
-}
-
-fn caught<T>(ctx: &Ctx<'_>, result: rquickjs::Result<T>) -> Result<T, SandboxError> {
-    result
-        .catch(ctx)
-        .map_err(|error| SandboxError::Script(error.to_string()))
 }
 
 impl Drop for Sandbox {

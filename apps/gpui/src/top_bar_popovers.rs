@@ -2710,6 +2710,7 @@ mod tests {
     #[test]
     fn notification_items_deduplicate_and_filter_dismissed_ids() {
         let mut sessions = vec![SessionRow {
+            is_idle: false,
             manager: false,
             id: "s1".into(),
             machine_id: "m1".into(),
@@ -2776,6 +2777,7 @@ mod tests {
             ..notices[1].clone()
         });
         sessions.push(SessionRow {
+            is_idle: false,
             manager: false,
             machine_id: "m2".into(),
             updated_ms: 120,
@@ -2783,6 +2785,7 @@ mod tests {
         });
         sessions.push(sessions[1].clone());
         sessions.push(SessionRow {
+            is_idle: false,
             manager: false,
             id: "s2".into(),
             status: RowStatus::Failed,

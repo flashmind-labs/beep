@@ -313,6 +313,7 @@ fn fingerprint_sessions_slice(sessions: &[SessionRow]) -> u64 {
         h.write_str(&row.updated_label);
         h.write_str(&row.title);
         h.write_u8(u8::from(row.manager));
+        h.write_u8(u8::from(row.is_idle));
         h.write_str(&row.agent);
         h.write_opt_str(row.branch.as_deref());
         h.write_opt_str(row.doing.as_deref());
@@ -418,7 +419,7 @@ struct CachedFoldedSessionsModel {
     folded_subagent_count: usize,
     needs_you: Vec<CachedFoldedIndexEntry>,
     running: Vec<CachedFoldedIndexEntry>,
-    idle_count: usize,
+    past_count: usize,
     branch: SharedString,
 }
 
@@ -441,6 +442,7 @@ struct CachedRailPastRow {
 
 struct CachedProjectRailModel {
     running: Vec<CachedRailRunningRow>,
+    idle: Vec<CachedRailPastRow>,
     past_shown: Vec<CachedRailPastRow>,
     past_total: usize,
     running_count_label: SharedString,
@@ -882,10 +884,11 @@ impl<'a> ProjectBoardLanes<'a> {
     }
 }
 
-/// Filtered and capped session buckets for the `268px` left Project Rail (`RUNNING` + `PAST` capped at 40).
+/// Filtered project sessions. Only the history section is capped.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProjectRailBuckets<'a> {
     pub running: Vec<FoldedSessionRow<'a>>,
+    pub idle: Vec<FoldedSessionRow<'a>>,
     pub past_shown: Vec<FoldedSessionRow<'a>>,
     pub past_total: usize,
 }
@@ -1739,8 +1742,7 @@ fn session_matches_rail_filter(row: &SessionRow, needle_lower: &str) -> bool {
             .is_some_and(|m| contains_ascii_case_insensitive(m, needle_lower))
 }
 
-/// Builds the Project Rail `RUNNING` (needs-you, working, and unread/ready-to-review) and
-/// `PAST` (idle/ended, capped at [`RAIL_PAST_CAP`] = `40` rows) buckets, applying `filter_query`.
+/// Groups matching sessions into Running, Idle and Past.
 pub fn build_project_rail_buckets<'a>(
     rows: &[FoldedSessionRow<'a>],
     filter_query: &str,
@@ -1750,6 +1752,7 @@ pub fn build_project_rail_buckets<'a>(
     let mut needs = Vec::new();
     let mut working = Vec::new();
     let mut review = Vec::new();
+    let mut idle = Vec::new();
     let mut past = Vec::new();
 
     for &entry in rows {
@@ -1769,6 +1772,8 @@ pub fn build_project_rail_buckets<'a>(
             RowStatus::Idle => {
                 if entry.row.is_running {
                     working.push(entry);
+                } else if entry.row.is_idle {
+                    idle.push(entry);
                 } else {
                     past.push(entry);
                 }
@@ -1779,6 +1784,7 @@ pub fn build_project_rail_buckets<'a>(
     sort_folded_by_recent(&mut needs);
     sort_folded_by_recent(&mut working);
     sort_folded_by_recent(&mut review);
+    sort_folded_by_recent(&mut idle);
     sort_folded_by_recent(&mut past);
 
     let mut running = Vec::with_capacity(needs.len() + working.len() + review.len());
@@ -1791,6 +1797,7 @@ pub fn build_project_rail_buckets<'a>(
 
     ProjectRailBuckets {
         running,
+        idle,
         past_shown: past,
         past_total,
     }
@@ -1993,7 +2000,7 @@ fn cached_folded_sessions_model(
 
     let mut needs_you = Vec::new();
     let mut running = Vec::new();
-    let mut idle_count = 0usize;
+    let mut past_count = 0usize;
     for &entry in &top_level {
         let row = &sessions[entry.session_idx];
         match row.status {
@@ -2002,8 +2009,8 @@ fn cached_folded_sessions_model(
             RowStatus::Unread | RowStatus::Idle => {
                 if row.is_running {
                     running.push(entry);
-                } else {
-                    idle_count += 1;
+                } else if !row.is_idle && row.status == RowStatus::Idle {
+                    past_count += 1;
                 }
             }
         }
@@ -2022,7 +2029,7 @@ fn cached_folded_sessions_model(
         folded_subagent_count: is_subagent_map.len(),
         needs_you,
         running,
-        idle_count,
+        past_count,
         branch,
     });
 
@@ -2071,6 +2078,7 @@ fn cached_project_rail_model(
     let mut needs = Vec::new();
     let mut working = Vec::new();
     let mut review = Vec::new();
+    let mut idle = Vec::new();
     let mut past = Vec::new();
 
     for &entry in &folded.top_level {
@@ -2091,6 +2099,8 @@ fn cached_project_rail_model(
             RowStatus::Idle => {
                 if row.is_running {
                     working.push(entry);
+                } else if row.is_idle {
+                    idle.push(entry);
                 } else {
                     past.push(entry);
                 }
@@ -2101,6 +2111,7 @@ fn cached_project_rail_model(
     sort_indexed_folded_by_recent(&mut needs, sessions);
     sort_indexed_folded_by_recent(&mut working, sessions);
     sort_indexed_folded_by_recent(&mut review, sessions);
+    sort_indexed_folded_by_recent(&mut idle, sessions);
     sort_indexed_folded_by_recent(&mut past, sessions);
 
     let mut running_entries = Vec::with_capacity(needs.len() + working.len() + review.len());
@@ -2131,22 +2142,24 @@ fn cached_project_rail_model(
 
     let past_total = past.len();
     past.truncate(RAIL_PAST_CAP);
-    let past_shown: Vec<CachedRailPastRow> = past
-        .into_iter()
-        .enumerate()
-        .map(|(idx, entry)| {
-            let row = &sessions[entry.session_idx];
-            CachedRailPastRow {
-                session_idx: entry.session_idx,
-                subagent_count: entry.subagent_count,
-                item_id: ElementId::Name(SharedString::from(format!(
-                    "pj-rail-past-{idx}-{}",
-                    row.id
-                ))),
-                title: SharedString::from(row.overview_title()),
-            }
-        })
-        .collect();
+    let compact_rows = |entries: Vec<CachedFoldedIndexEntry>, section: &str| {
+        entries
+            .into_iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let row = &sessions[entry.session_idx];
+                CachedRailPastRow {
+                    session_idx: entry.session_idx,
+                    subagent_count: entry.subagent_count,
+                    item_id: ElementId::Name(SharedString::from(format!(
+                        "pj-rail-{section}-{idx}-{}",
+                        row.id
+                    ))),
+                    title: SharedString::from(row.overview_title()),
+                }
+            })
+            .collect()
+    };
 
     let folded_subagent_counts: Vec<(usize, usize)> = folded
         .top_level
@@ -2161,9 +2174,10 @@ fn cached_project_rail_model(
         all_past_button_label: (past_total > RAIL_PAST_CAP)
             .then(|| SharedString::from(format!("All {past_total} sessions"))),
         running,
-        past_shown,
+        idle: compact_rows(idle, "idle"),
+        past_shown: compact_rows(past, "past"),
         past_total,
-        unfiltered_past_count: folded.idle_count,
+        unfiltered_past_count: folded.past_count,
         folded_subagent_counts,
     });
 
@@ -2185,6 +2199,15 @@ pub fn cached_project_rail_buckets<'a>(
     ProjectRailBuckets {
         running: model
             .running
+            .iter()
+            .map(|r| FoldedSessionRow {
+                row: &sessions[r.session_idx],
+                subagent_count: r.subagent_count,
+                is_subagent: false,
+            })
+            .collect(),
+        idle: model
+            .idle
             .iter()
             .map(|r| FoldedSessionRow {
                 row: &sessions[r.session_idx],
@@ -2468,7 +2491,9 @@ fn cached_project_index_model(
 
         let project_sessions = filter_project_sessions(project, sessions);
         let mut open = fold_project_sessions(&project_sessions).top_level;
-        open.retain(|entry| entry.row.is_running || entry.row.status != RowStatus::Idle);
+        open.retain(|entry| {
+            entry.row.is_idle || entry.row.is_running || entry.row.status != RowStatus::Idle
+        });
         sort_folded_by_recent(&mut open);
         let project_machines = filter_project_machines(project, &project_sessions, machines);
         let latest = project_sessions.iter().max_by_key(|s| s.updated_ms);
@@ -2668,7 +2693,7 @@ fn cached_project_workspace_model(
     let total_machines = machine_indices.len();
     let prs_count = prs_vec.len();
     let issues_count = issues_vec.len();
-    let past_count = folded.idle_count;
+    let past_count = folded.past_count;
     let running_count = folded.needs_you.len() + folded.running.len();
 
     let computed = Arc::new(CachedProjectWorkspaceModel {
@@ -4932,7 +4957,8 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
 
     // In `native.css:374-375`, `.cc-rail > .painted-art` shows clearer when the list does not
     // reach down into the bottom-anchored portrait painting.
-    let list_is_short = rail_model.running.len() + rail_model.past_shown.len() <= 6;
+    let list_is_short =
+        rail_model.running.len() + rail_model.idle.len() + rail_model.past_shown.len() <= 6;
     let rail_backdrop = div()
         .absolute()
         .inset_0()
@@ -5133,15 +5159,24 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         }
     }
 
-    if rail_model.past_total > 0 {
-        list_col = list_col.child(render_rail_section_heading(
+    for (heading, count, entries) in [
+        (
+            "IDLE",
+            SharedString::from(rail_model.idle.len().to_string()),
+            &rail_model.idle,
+        ),
+        (
             "PAST",
             rail_model.past_total_label.clone(),
-            10.0,
-            &palette,
-        ));
+            &rail_model.past_shown,
+        ),
+    ] {
+        if entries.is_empty() {
+            continue;
+        }
+        list_col = list_col.child(render_rail_section_heading(heading, count, 10.0, &palette));
 
-        for entry in &rail_model.past_shown {
+        for entry in entries {
             let row = &props.sessions[entry.session_idx];
             let is_current =
                 props.active_session == Some((row.machine_id.as_str(), row.id.as_str()));
@@ -5155,36 +5190,35 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
                 props.on_open_session.clone(),
             ));
         }
-
-        if let Some(ref all_label) = rail_model.all_past_button_label {
-            let tab_cb = props.on_select_tab.clone();
-            list_col = list_col.child(
-                div()
-                    .id("project-rail-all-sessions-btn")
-                    .mx(px(8.0))
-                    .mt(px(6.0))
-                    .h(px(24.0))
-                    .px(px(6.0))
-                    .rounded(px(3.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg).text_color(palette.fg))
-                    .flex()
-                    .items_center()
-                    .font_family(mono_font())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(11.5))
-                    .text_color(palette.muted)
-                    .on_click(move |_, window, cx| {
-                        if let Some(ref cb) = tab_cb {
-                            cb(ProjectTab::Sessions, window, cx);
-                        }
-                    })
-                    .child(all_label.clone()),
-            );
-        }
+    }
+    if let Some(ref all_label) = rail_model.all_past_button_label {
+        let tab_cb = props.on_select_tab.clone();
+        list_col = list_col.child(
+            div()
+                .id("project-rail-all-sessions-btn")
+                .mx(px(8.0))
+                .mt(px(6.0))
+                .h(px(24.0))
+                .px(px(6.0))
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg).text_color(palette.fg))
+                .flex()
+                .items_center()
+                .font_family(mono_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(11.5))
+                .text_color(palette.muted)
+                .on_click(move |_, window, cx| {
+                    if let Some(ref cb) = tab_cb {
+                        cb(ProjectTab::Sessions, window, cx);
+                    }
+                })
+                .child(all_label.clone()),
+        );
     }
 
-    if rail_model.running.is_empty() && rail_model.past_total == 0 {
+    if rail_model.running.is_empty() && rail_model.idle.is_empty() && rail_model.past_total == 0 {
         let empty_hint = if props.filter_query.trim().is_empty() {
             "No sessions yet"
         } else {
@@ -6036,7 +6070,7 @@ fn render_project_board_overview(
                 }
                 col = col.child(log_stack);
 
-                if workspace_model.folded.idle_count > entries.len()
+                if workspace_model.folded.past_count > entries.len()
                     && let Some(tab_cb) = on_select_tab.clone()
                 {
                     let fill = ctl_fill(&palette);
@@ -6060,7 +6094,7 @@ fn render_project_board_overview(
                             .on_click(move |_, window, cx| tab_cb(ProjectTab::Sessions, window, cx))
                             .child(SharedString::from(format!(
                                 "All {}",
-                                workspace_model.folded.idle_count
+                                workspace_model.folded.past_count
                             ))),
                     );
                 }
@@ -6944,6 +6978,7 @@ fn render_past_session_hairline_row(
         RowStatus::Working => ("working", palette.accent),
         RowStatus::Unread => ("ready", palette.fg),
         RowStatus::Idle if row.is_running => ("running", palette.accent),
+        RowStatus::Idle if row.is_idle => ("idle", palette.dim),
         RowStatus::Idle => ("ended", palette.dim),
     };
 
@@ -8184,6 +8219,7 @@ mod tests {
         };
 
         SessionRow {
+            is_idle: false,
             manager: false,
             id: id.to_owned(),
             machine_id: machine_id.to_owned(),
@@ -8606,7 +8642,9 @@ mod tests {
             })
             .collect();
 
-        let mut all = vec![live_need, live_work, review];
+        let mut idle = sample_session("idle", "p1", "m1", None, RowStatus::Idle, false);
+        idle.is_idle = true;
+        let mut all = vec![live_need, live_work, review, idle];
         all.append(&mut past_sessions);
         let refs: Vec<&SessionRow> = all.iter().collect();
         let folded = fold_project_sessions(&refs);
@@ -8616,6 +8654,16 @@ mod tests {
         assert_eq!(unfiltered.running[0].row.id, "need-1");
         assert_eq!(unfiltered.running[1].row.id, "work-1");
         assert_eq!(unfiltered.running[2].row.id, "rev-1");
+        assert_eq!(unfiltered.idle[0].row.id, "idle");
+        let project = sample_project("p1", "example", 0, 0);
+        let cached = cached_project_rail_buckets(&project, &all, "");
+        assert_eq!(cached.idle[0].row.id, "idle");
+        assert_eq!(cached.past_total, 45);
+        assert!(
+            cached_project_rail_buckets(&project, &all, "migration")
+                .idle
+                .is_empty()
+        );
         assert_eq!(unfiltered.past_total, 45);
         assert_eq!(unfiltered.past_shown.len(), RAIL_PAST_CAP);
         assert_eq!(unfiltered.past_shown[0].row.id, "past-44");
@@ -8625,6 +8673,10 @@ mod tests {
         assert_eq!(filtered.running[0].row.id, "need-1");
         assert_eq!(filtered.past_total, 0);
         assert!(filtered.past_shown.is_empty());
+        all[3].is_idle = false;
+        let ended = cached_project_rail_buckets(&project, &all, "");
+        assert!(ended.idle.is_empty());
+        assert_eq!(ended.past_total, 46);
     }
 
     #[test]

@@ -5102,6 +5102,7 @@ mod tests {
         doing: Option<&str>,
     ) -> SessionRow {
         SessionRow {
+            is_idle: false,
             manager: false,
             id: id.to_owned(),
             machine_id: "m1".to_owned(),

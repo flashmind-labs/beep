@@ -254,7 +254,7 @@ fn default_method() -> String {
     "GET".to_owned()
 }
 
-/// Response delivered back into QuickJS when a fetch completes.
+/// Response delivered back into Boa when a fetch completes.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FetchResponse {

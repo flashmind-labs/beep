@@ -4587,6 +4587,7 @@ mod tests {
 
         let detail = SessionDetail {
             row: SessionRow {
+                is_idle: false,
                 manager: false,
                 id: "s-pic".to_owned(),
                 machine_id: "m1".to_owned(),

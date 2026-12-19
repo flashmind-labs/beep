@@ -2246,6 +2246,7 @@ impl AppController {
                         working: true,
                         ..Default::default()
                     });
+                    row.is_idle = false;
                     row.is_running = true;
                     row.updated_ms = now_ms;
                     row.updated_label = "just now".to_owned();
@@ -2277,6 +2278,7 @@ impl AppController {
                     }
                     open.pending_question = None;
                     open.row.status = RowStatus::Working;
+                    open.row.is_idle = false;
                     open.row.is_running = true;
                     open.row.updated_ms = now_ms;
                     open.row.updated_label = "just now".to_owned();
@@ -3004,6 +3006,7 @@ impl AppController {
                             working: true,
                             ..Default::default()
                         });
+                        row.is_idle = false;
                         row.is_running = true;
                     }
                     row.updated_ms = now_ms;
@@ -3047,6 +3050,7 @@ impl AppController {
                             agent = Some(open.row.agent.clone());
                         }
                         open.row.status = RowStatus::Working;
+                        open.row.is_idle = false;
                         open.row.is_running = true;
                         open.row.updated_ms = now_ms;
                         open.row.updated_label = "just now".to_owned();
@@ -3295,6 +3299,7 @@ impl AppController {
         }
 
         let row = SessionRow {
+            is_idle: false,
             manager: false,
             id: pending_id.clone(),
             machine_id: resolved_machine_id.clone(),
@@ -3767,6 +3772,7 @@ impl AppController {
                         was_active = row.is_running || row.status != RowStatus::Idle;
                         affected_project_id = row.project_id.clone();
                         row.status = RowStatus::Idle;
+                        row.is_idle = true;
                         row.is_running = false;
                         row.doing = None;
                         row.updated_ms = now_ms;
@@ -3809,6 +3815,7 @@ impl AppController {
                     |open| {
                         open.pending_question = None;
                         open.row.status = RowStatus::Idle;
+                        open.row.is_idle = true;
                         open.row.is_running = false;
                         open.row.doing = None;
                         open.row.updated_ms = now_ms;
@@ -9212,6 +9219,7 @@ async fn write_work_file_chunks(
 
 fn placeholder_row(machine_id: &str, session_id: &str) -> SessionRow {
     SessionRow {
+        is_idle: false,
         manager: false,
         id: session_id.to_owned(),
         machine_id: machine_id.to_owned(),

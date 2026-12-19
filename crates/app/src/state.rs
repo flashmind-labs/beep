@@ -137,6 +137,9 @@ pub struct SessionRow {
     pub last_command: Option<String>,
     #[serde(default)]
     pub is_running: bool,
+    /// A live agent waiting for input, distinct from a saved transcript.
+    #[serde(default)]
+    pub is_idle: bool,
 }
 
 /// Visual severity tone for a top-bar usage or balance pill.

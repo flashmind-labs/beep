@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Runs JavaScript plugins in a QuickJS sandbox that places UI in named slots"
+description = "Runs JavaScript plugins in a Boa sandbox that places UI in named slots"
 
 [dependencies]
 beep-proto = { workspace = true, features = ["https"] }
@@ -16,7 +16,8 @@ log.workspace = true
 mime_guess.workspace = true
 notify.workspace = true
 reqwest.workspace = true
-rquickjs = { workspace = true, features = ["loader"] }
+boa_engine.workspace = true
+boa_gc.workspace = true
 semver = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true

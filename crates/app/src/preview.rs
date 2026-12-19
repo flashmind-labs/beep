@@ -652,6 +652,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     ];
 
     let s1 = SessionRow {
+        is_idle: false,
         manager: false,
         id: "sess-101".to_owned(),
         machine_id: local_id.clone(),
@@ -680,6 +681,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     };
 
     let s2 = SessionRow {
+        is_idle: false,
         manager: false,
         id: "sess-102".to_owned(),
         machine_id: local_id.clone(),
@@ -706,6 +708,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     };
 
     let s3_running = SessionRow {
+        is_idle: false,
         manager: false,
         id: "sess-103".to_owned(),
         machine_id: local_id.clone(),
@@ -736,6 +739,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     };
 
     let s4_needs_you = SessionRow {
+        is_idle: false,
         manager: false,
         id: "sess-104".to_owned(),
         machine_id: studio_id.clone(),
@@ -764,6 +768,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     };
 
     let s5_unread = SessionRow {
+        is_idle: false,
         manager: false,
         id: "sess-201".to_owned(),
         machine_id: air_id.clone(),
@@ -1131,6 +1136,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     ];
     for item in idle_seeds {
         sessions.push(SessionRow {
+            is_idle: matches!(item.id, "sess-202" | "sess-203" | "sess-204"),
             manager: false,
             id: item.id.to_owned(),
             machine_id: item.machine_id.to_owned(),
@@ -1171,6 +1177,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     ) in subagent_seeds
     {
         sessions.push(SessionRow {
+            is_idle: false,
             manager: false,
             id: id.to_owned(),
             machine_id: m_id.to_owned(),

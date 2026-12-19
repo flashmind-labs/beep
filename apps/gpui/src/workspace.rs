@@ -13530,6 +13530,7 @@ mod tests {
     fn extracts_unique_artifacts_from_session_transcript_entries() {
         let detail = SessionDetail {
             row: SessionRow {
+                is_idle: false,
                 manager: false,
                 id: "s-parent".into(),
                 machine_id: "m1".into(),
@@ -13695,6 +13696,7 @@ mod tests {
     fn cycles_active_and_project_sessions_and_right_dock_tabs() {
         let make_row =
             |id: &str, project_id: &str, status: RowStatus, running: bool, ms: i64| SessionRow {
+                is_idle: false,
                 manager: false,
                 id: id.into(),
                 machine_id: "m1".into(),
@@ -13799,6 +13801,7 @@ mod tests {
         let wt_path = PathBuf::from("/srv/project/.worktrees/native-gpui");
         let detail = SessionDetail {
             row: SessionRow {
+                is_idle: false,
                 manager: false,
                 id: "s1".into(),
                 machine_id: "m1".into(),
@@ -14390,6 +14393,7 @@ mod tests {
 
         let mut detail = SessionDetail {
             row: SessionRow {
+                is_idle: false,
                 manager: false,
                 id: "s1".into(),
                 machine_id: "m1".into(),
