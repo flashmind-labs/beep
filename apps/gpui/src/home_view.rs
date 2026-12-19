@@ -4,7 +4,7 @@
 //! - Sub-navigation tabs (`BOARD`, `PRS AND ISSUES`, `MACHINES`) with `Review | Lanes` switch
 //! - `BOARD` `Review` mode: `NEEDS YOU` queue, `{idx+1} OF {total}` inline Quick Review deck with
 //!   `gpui_kit::component::input::Input` reply field, `RUNNING` cards, and collapsible time-bucketed
-//!   `IDLE` rows (`LAST HOUR`, `YESTERDAY`, `LAST WEEK`, `OLDER`)
+//!   `IDLE` rows (`LAST HOUR`, `TODAY`, `YESTERDAY`, `LAST WEEK`, `OLDER`)
 //! - `BOARD` `Lanes` mode: horizontal project columns (`300px`)
 //! - `PRS AND ISSUES` filterable forge notice list and `MACHINES` grid with phone pairing QR slot.
 
@@ -80,8 +80,6 @@ const SWATCH_HEX: [u32; 8] = [
 ];
 
 const ONE_HOUR_MS: i64 = 3_600_000;
-const FORTY_EIGHT_HOURS_MS: i64 = 48 * ONE_HOUR_MS;
-const ONE_WEEK_MS: i64 = 7 * 24 * ONE_HOUR_MS;
 
 /// Default number of rows rendered inside an expanded `IDLE` time bucket before `"Show 40 more"`.
 pub const DEFAULT_IDLE_BUCKET_LIMIT: usize = 30;
@@ -171,6 +169,7 @@ impl IdleOrder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TimeBucket {
     LastHour,
+    Today,
     Yesterday,
     LastWeek,
     Older,
@@ -178,16 +177,28 @@ pub enum TimeBucket {
 
 impl TimeBucket {
     /// Ordered from most recent to oldest.
-    pub const ALL: [Self; 4] = [Self::LastHour, Self::Yesterday, Self::LastWeek, Self::Older];
+    pub const ALL: [Self; 5] = [
+        Self::LastHour,
+        Self::Today,
+        Self::Yesterday,
+        Self::LastWeek,
+        Self::Older,
+    ];
 
     /// Ordered from oldest to most recent (used when `IdleOrder::Oldest` is active).
-    pub const ALL_OLDEST: [Self; 4] =
-        [Self::Older, Self::LastWeek, Self::Yesterday, Self::LastHour];
+    pub const ALL_OLDEST: [Self; 5] = [
+        Self::Older,
+        Self::LastWeek,
+        Self::Yesterday,
+        Self::Today,
+        Self::LastHour,
+    ];
 
     /// Uppercase micro-mono section title.
     pub const fn label(self) -> &'static str {
         match self {
             Self::LastHour => "LAST HOUR",
+            Self::Today => "TODAY",
             Self::Yesterday => "YESTERDAY",
             Self::LastWeek => "LAST WEEK",
             Self::Older => "OLDER",
@@ -197,7 +208,7 @@ impl TimeBucket {
     /// Default expansion state before user overrides (`LAST HOUR` and `YESTERDAY` start open;
     /// `LAST WEEK` and `OLDER` start folded unless they hold the active review session).
     pub const fn default_expanded(self) -> bool {
-        matches!(self, Self::LastHour | Self::Yesterday)
+        matches!(self, Self::LastHour | Self::Today | Self::Yesterday)
     }
 
     /// Classifies an idle session timestamp (`updated_ms`) relative to `now_ms`.
@@ -343,20 +354,26 @@ impl HomeViewData {
     }
 }
 
-/// Classifies `updated_ms` relative to `now_ms` into one of the four Home idle [`TimeBucket`]s.
+/// Classifies `updated_ms` relative to `now_ms` into one of the five Home idle [`TimeBucket`]s.
 pub fn classify_time_bucket(updated_ms: i64, now_ms: i64) -> TimeBucket {
     if updated_ms <= 0 {
         return TimeBucket::Older;
     }
-    let elapsed = (now_ms - updated_ms).max(0);
-    if elapsed < ONE_HOUR_MS {
-        TimeBucket::LastHour
-    } else if elapsed < FORTY_EIGHT_HOURS_MS {
-        TimeBucket::Yesterday
-    } else if elapsed < ONE_WEEK_MS {
-        TimeBucket::LastWeek
-    } else {
-        TimeBucket::Older
+    if now_ms.saturating_sub(updated_ms) < ONE_HOUR_MS {
+        return TimeBucket::LastHour;
+    }
+    let local_day = |ms| {
+        chrono::DateTime::from_timestamp_millis(ms)
+            .map(|date| date.with_timezone(&chrono::Local).date_naive())
+    };
+    let (Some(today), Some(day)) = (local_day(now_ms), local_day(updated_ms)) else {
+        return TimeBucket::Older;
+    };
+    match (today - day).num_days() {
+        0 => TimeBucket::Today,
+        1 => TimeBucket::Yesterday,
+        2..=7 => TimeBucket::LastWeek,
+        _ => TimeBucket::Older,
     }
 }
 
@@ -588,10 +605,9 @@ pub fn is_session_running(row: &SessionRow) -> bool {
     row.is_running || row.status == RowStatus::Working
 }
 
-/// True when a session belongs in the `IDLE` list and Quick Review deck (finished/idle sessions
-/// that are not actively running and not waiting in the `NEEDS YOU` approval queue).
+/// Only open idle agents belong in Home review. Closed chats remain in project history.
 pub fn is_session_reviewable_idle(row: &SessionRow) -> bool {
-    !is_session_running(row) && row.status != RowStatus::NeedsYou
+    row.is_idle && row.status == RowStatus::Idle && !row.is_running
 }
 
 fn friendly_agent_name(agent: &str) -> String {
@@ -752,6 +768,7 @@ fn fingerprint_sessions(sessions: &[SessionRow]) -> u64 {
         h.write_str(&s.agent);
         h.write_u8(row_status_tag(s.status));
         h.write_bool(s.is_running);
+        h.write_bool(s.is_idle);
         h.write_i64(s.updated_ms);
         h.write_str(&s.updated_label);
         h.write_usize(s.changed_files);
@@ -845,15 +862,10 @@ fn compute_idle_derived_indices(
         }
     });
 
-    let mut per_bucket: [Vec<usize>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut per_bucket: [Vec<usize>; TimeBucket::ALL.len()] = Default::default();
     for &idx in &review_idle {
-        let slot = match classify_time_bucket(sessions[idx].updated_ms, now_ms) {
-            TimeBucket::LastHour => 0,
-            TimeBucket::Yesterday => 1,
-            TimeBucket::LastWeek => 2,
-            TimeBucket::Older => 3,
-        };
-        per_bucket[slot].push(idx);
+        let bucket = classify_time_bucket(sessions[idx].updated_ms, now_ms);
+        per_bucket[bucket as usize].push(idx);
     }
 
     let bucket_order = match idle_order {
@@ -863,12 +875,7 @@ fn compute_idle_derived_indices(
 
     let mut idle_buckets = Vec::with_capacity(bucket_order.len());
     for bucket in bucket_order {
-        let slot = match bucket {
-            TimeBucket::LastHour => 0,
-            TimeBucket::Yesterday => 1,
-            TimeBucket::LastWeek => 2,
-            TimeBucket::Older => 3,
-        };
+        let slot = bucket as usize;
         let rows = std::mem::take(&mut per_bucket[slot]);
         if !rows.is_empty() {
             idle_buckets.push((bucket, rows));
@@ -1021,7 +1028,7 @@ fn compute_derived_home_state(
 
         if is_session_running(row) {
             running.push(idx);
-        } else if row.status != RowStatus::NeedsYou {
+        } else if is_session_reviewable_idle(row) {
             has_any_idle = true;
             if let Some(name) = row
                 .project_name
@@ -1038,6 +1045,7 @@ fn compute_derived_home_state(
         let lane = match row.status {
             RowStatus::NeedsYou => continue,
             _ if is_session_running(row) => 0,
+            RowStatus::Idle if is_session_reviewable_idle(row) => 1,
             RowStatus::Failed | RowStatus::Unread => 1,
             RowStatus::Idle
                 if row.updated_ms > 0
@@ -3030,6 +3038,7 @@ impl HomeView {
                 let expanded = self.is_bucket_expanded(bucket, active_bucket);
                 let bucket_id = match bucket {
                     TimeBucket::LastHour => "home-bucket-hour",
+                    TimeBucket::Today => "home-bucket-today",
                     TimeBucket::Yesterday => "home-bucket-yesterday",
                     TimeBucket::LastWeek => "home-bucket-week",
                     TimeBucket::Older => "home-bucket-older",
@@ -3103,6 +3112,7 @@ impl HomeView {
                         let next_limit = limit.saturating_add(IDLE_BUCKET_SHOW_MORE_STEP);
                         let more_id = match bucket {
                             TimeBucket::LastHour => "home-bucket-more-hour",
+                            TimeBucket::Today => "home-bucket-more-today",
                             TimeBucket::Yesterday => "home-bucket-more-yesterday",
                             TimeBucket::LastWeek => "home-bucket-more-week",
                             TimeBucket::Older => "home-bucket-more-older",
@@ -5102,7 +5112,7 @@ mod tests {
         doing: Option<&str>,
     ) -> SessionRow {
         SessionRow {
-            is_idle: false,
+            is_idle: status == RowStatus::Idle,
             manager: false,
             id: id.to_owned(),
             machine_id: "m1".to_owned(),
@@ -5140,7 +5150,7 @@ mod tests {
     #[test]
     fn home_lanes_group_by_status_and_keep_questions_in_the_queue() {
         let now = 172_800_100;
-        let sessions = [
+        let mut sessions = [
             RowStatus::Working,
             RowStatus::NeedsYou,
             RowStatus::Unread,
@@ -5158,6 +5168,8 @@ mod tests {
             )
         })
         .collect::<Vec<_>>();
+        sessions[3].is_idle = false;
+        sessions[4].is_idle = false;
         let home = super::compute_derived_home_state(
             &[],
             &sessions,
@@ -5178,8 +5190,16 @@ mod tests {
     }
 
     #[test]
-    fn classifies_all_four_time_buckets_accurately() {
-        let now_ms: i64 = 1_800_000_000_000;
+    fn classifies_local_days_and_excludes_closed_sessions() {
+        use chrono::TimeZone;
+        let now_ms = chrono::Local
+            .with_ymd_and_hms(2026, 1, 14, 12, 0, 0)
+            .unwrap()
+            .timestamp_millis();
+        let mut row = sample_session_at("closed", RowStatus::Idle, now_ms, None);
+        assert!(is_session_reviewable_idle(&row));
+        row.is_idle = false;
+        assert!(!is_session_reviewable_idle(&row));
 
         assert_eq!(
             classify_time_bucket(now_ms - 15 * 60_000, now_ms),
@@ -5191,7 +5211,7 @@ mod tests {
         );
         assert_eq!(
             classify_time_bucket(now_ms - 2 * ONE_HOUR_MS, now_ms),
-            TimeBucket::Yesterday
+            TimeBucket::Today
         );
         assert_eq!(
             classify_time_bucket(now_ms - 30 * ONE_HOUR_MS, now_ms),
@@ -5232,7 +5252,7 @@ mod tests {
     fn idle_sorting_and_bucketing_respect_latest_and_oldest_orders() {
         let now_ms: i64 = 1_800_000_000_000;
         let s_recent = sample_session_at("recent", RowStatus::Idle, now_ms - 10 * 60_000, None);
-        let s_yest = sample_session_at("yest", RowStatus::Unread, now_ms - 20 * ONE_HOUR_MS, None);
+        let s_yest = sample_session_at("yest", RowStatus::Unread, now_ms - 24 * ONE_HOUR_MS, None);
         let s_week =
             sample_session_at("week", RowStatus::Idle, now_ms - 4 * 24 * ONE_HOUR_MS, None);
         let s_old = sample_session_at("old", RowStatus::Idle, now_ms - 14 * 24 * ONE_HOUR_MS, None);

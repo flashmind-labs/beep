@@ -1424,12 +1424,19 @@ impl BeepWorkspace {
                 }
             }
             WindowTarget::Session { machine, session } => {
+                // Closed and older chats may never appear in the startup catalog.
+                // Fetch the transcript directly as soon as its host is available.
                 if matches!(self.controller.banner(), MeshBanner::Ready { .. })
-                    && self
+                    && (self
                         .controller
-                        .sessions_arc()
+                        .machines_arc()
                         .iter()
-                        .any(|row| &row.id == session && &row.machine_id == machine)
+                        .any(|m| &m.id == machine && m.online)
+                        || self
+                            .controller
+                            .sessions_arc()
+                            .iter()
+                            .any(|row| &row.id == session && &row.machine_id == machine))
                 {
                     self.select_session(machine.clone(), session.clone(), cx);
                 } else {
@@ -5488,6 +5495,7 @@ impl BeepWorkspace {
                     self.settings.local_node_status = format_local_node_status(banner);
                 }
                 AppEvent::MachinesChanged => {
+                    catalog_changed = true;
                     home_needs_sync = true;
                     let machines = self.controller.machines_arc();
                     self.settings.machines_count = machines.len();
@@ -14462,6 +14470,33 @@ mod tests {
             cx.add_window_view(move |window, cx| BeepWorkspace::new(controller, rx, window, cx));
 
         test(workspace, cx);
+    }
+
+    #[gpui_kit::test]
+    fn restores_chat_by_id_outside_the_session_catalog(cx: &mut TestAppContext) {
+        with_preview_workspace(cx, |workspace, cx| {
+            workspace.update_in(cx, |ws, _, cx| {
+                let machine = ws
+                    .controller
+                    .machines_arc()
+                    .iter()
+                    .find(|m| m.online)
+                    .unwrap()
+                    .id
+                    .clone();
+                let target = super::WindowTarget::Session {
+                    machine,
+                    session: "closed-chat".into(),
+                };
+                ws.restore_window(target.clone(), cx);
+                assert_eq!(ws.active_screen(), MainScreen::Session);
+                assert_eq!(ws.window_target(), target);
+                assert_eq!(
+                    ws.controller.open_session_arc().unwrap().row.id,
+                    "closed-chat"
+                );
+            });
+        });
     }
 
     #[gpui_kit::test]

@@ -20,6 +20,7 @@ base64.workspace = true
 auto-launch.workspace = true
 beep-app = { workspace = true, features = ["desktop"] }
 beep-plugins.workspace = true
+chrono.workspace = true
 tempfile.workspace = true
 dirs.workspace = true
 ghostty-vt = { workspace = true, optional = true }

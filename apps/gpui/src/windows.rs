@@ -109,18 +109,25 @@ pub(super) fn start(
                 .borrow()
                 .slots
                 .iter()
-                .filter_map(|slot| slot.open.as_ref().map(|(handle, _)| (slot.id, *handle)))
+                .filter_map(|slot| slot.open.clone().map(|open| (slot.id, open)))
                 .collect::<Vec<_>>();
-            for (id, handle) in handles {
-                if let Ok(Some(archive)) =
-                    handle.update(cx, |_, window, _| window.native_window_state())
-                    && let Some(slot) = quitting
-                        .borrow_mut()
-                        .slots
-                        .iter_mut()
-                        .find(|slot| slot.id == id)
+            for (id, (handle, workspace)) in handles {
+                // Capture the final selection even if its change notification is queued.
+                let target = workspace.read(cx).window_target();
+                let archive = handle
+                    .update(cx, |_, window, _| window.native_window_state())
+                    .ok()
+                    .flatten();
+                if let Some(slot) = quitting
+                    .borrow_mut()
+                    .slots
+                    .iter_mut()
+                    .find(|slot| slot.id == id)
                 {
-                    slot.saved.native_state = Some(archive);
+                    slot.saved.target = target;
+                    if archive.is_some() {
+                        slot.saved.native_state = archive;
+                    }
                 }
             }
             quitting.borrow().save();

@@ -15,8 +15,8 @@ use crate::{
         AppSnapshot, ChatEntry, ChatEntryKind, FileBrowserAction, ForgeNotice, FoundFolderSummary,
         ImageAttachment, MachineSummary, MeshBanner, ModelChoice, ProjectGroupSummary,
         ProjectSummary, RemoteFileEntry, SendPromptRequest, SessionDetail, SessionImageState,
-        SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TranscriptLoad,
-        UsageSnapshot, WorktreeSummary, deterministic_color_index,
+        SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, ToolStep,
+        TranscriptLoad, UsageSnapshot, WorktreeSummary, deterministic_color_index,
     },
     status::{RowStatus, RowStatusFacts},
     transcript, usage,
@@ -416,6 +416,65 @@ impl StateValue for MeshPinRecord {}
 
 type PreviewTranscriptMap = HashMap<(String, String), (Vec<ChatEntry>, Vec<TodoItem>)>;
 
+/// Keep only a small recent tail for instant display while the host refreshes it.
+/// Never cache controls, pending approvals, or the user's queued prompts here.
+#[derive(Default)]
+struct RecentChats(VecDeque<CachedTail>);
+
+struct CachedTail {
+    machine: String,
+    session: String,
+    entries: Vec<ChatEntry>,
+}
+
+impl RecentChats {
+    fn remember(&mut self, detail: &SessionDetail) {
+        const MAX_CHATS: usize = 12;
+        const MAX_ENTRIES: usize = 36;
+        const MAX_BYTES: usize = 512 * 1024;
+        if detail.entries.is_empty() || detail.row.id.starts_with("pending-") {
+            return;
+        }
+        let mut remaining = MAX_BYTES;
+        let mut start = detail.entries.len();
+        for entry in detail.entries.iter().rev().take(MAX_ENTRIES) {
+            let mut size = entry.id.len() + entry.markdown.len() + size_of::<ChatEntry>();
+            if let ChatEntryKind::Assistant { tools, .. } = &entry.kind {
+                for step in tools {
+                    size += size_of::<ToolStep>()
+                        + step.id.len()
+                        + step.label.len()
+                        + step.detail.as_ref().map_or(0, String::len);
+                }
+            }
+            let Some(left) = remaining.checked_sub(size) else {
+                break;
+            };
+            remaining = left;
+            start -= 1;
+        }
+        let row = &detail.row;
+        self.take(&row.machine_id, &row.id);
+        if start == detail.entries.len() {
+            return;
+        }
+        self.0.push_front(CachedTail {
+            machine: row.machine_id.clone(),
+            session: row.id.clone(),
+            entries: detail.entries[start..].to_vec(),
+        });
+        self.0.truncate(MAX_CHATS);
+    }
+
+    fn take(&mut self, machine: &str, session: &str) -> Option<Vec<ChatEntry>> {
+        let index = self
+            .0
+            .iter()
+            .position(|tail| tail.machine == machine && tail.session == session)?;
+        self.0.remove(index).map(|tail| tail.entries)
+    }
+}
+
 #[derive(Default)]
 struct Snapshot {
     banner: MeshBanner,
@@ -428,6 +487,7 @@ struct Snapshot {
     project_places: Vec<(String, String, String)>,
     sessions: Arc<[SessionRow]>,
     open_session: Option<Arc<SessionDetail>>,
+    recent_chats: RecentChats,
     open_diff: Option<Arc<WorktreeDiff>>,
     diff_scope: DiffScope,
     open_files: Vec<RemoteFileEntry>,
@@ -1074,6 +1134,7 @@ impl AppController {
             project_places: Vec::new(),
             sessions: Arc::from(seed.sessions),
             open_session: seed.open_session.map(Arc::new),
+            recent_chats: RecentChats::default(),
             open_diff: seed.open_diff.map(Arc::new),
             diff_scope: DiffScope::Branch,
             open_files: Vec::new(),
@@ -2380,7 +2441,17 @@ impl AppController {
 
             let (entries, todos, load) = match &preview_data {
                 Some((entries, todos)) => (entries.clone(), todos.clone(), TranscriptLoad::Loaded),
-                None => (Vec::new(), Vec::new(), TranscriptLoad::Loading),
+                None => {
+                    let snapshot = &mut *snap.guard;
+                    if let Some(previous) = &snapshot.open_session {
+                        snapshot.recent_chats.remember(previous);
+                    }
+                    let entries = snapshot
+                        .recent_chats
+                        .take(&machine_id, &session_id)
+                        .unwrap_or_default();
+                    (entries, Vec::new(), TranscriptLoad::Loading)
+                }
             };
             let pending_question = snap
                 .pending_questions
@@ -3670,7 +3741,7 @@ impl AppController {
                     .client(parse_target_machine(&row.machine_id, core.me)?)
                     .await?;
                 let id = SessionId::from(row.id.as_str());
-                let page = timeout(MACHINE_READ_LIMIT, full_transcript(&client, &id))
+                let page = timeout(MACHINE_READ_LIMIT, full_transcript(&client, &id, |_| {}))
                     .await
                     .context("Timed out loading the conversation")??;
                 Ok(transcript::chat_entries(
@@ -6700,7 +6771,9 @@ async fn fetch_machine_sessions(
 async fn full_transcript(
     client: &beep_mesh::PeerClient,
     id: &SessionId,
+    newest: impl FnOnce(&[beep_proto::node::agent::Entry]),
 ) -> Result<Vec<beep_proto::node::agent::Entry>> {
+    let mut newest = Some(newest);
     let mut pages = Vec::new();
     let mut before = None;
     loop {
@@ -6710,6 +6783,9 @@ async fn full_transcript(
         // Older nodes can ignore the cursor and repeat the newest page.
         if before.is_some_and(|cursor| next >= cursor) || page.entries.is_empty() {
             break;
+        }
+        if let Some(show) = newest.take() {
+            show(&page.entries);
         }
         pages.push(page.entries);
         if page.at_start || next == 0 {
@@ -6755,7 +6831,39 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
 
     let (listed, page) = tokio::join!(
         timeout(MACHINE_READ_LIMIT, sessions::list_all(&client)),
-        timeout(MACHINE_READ_LIMIT, full_transcript(&client, &sid),),
+        timeout(
+            MACHINE_READ_LIMIT,
+            full_transcript(&client, &sid, |page| {
+                let waiting = |open: &SessionDetail| {
+                    open.row.machine_id == machine_id
+                        && open.row.id == session_id
+                        && open.entries.is_empty()
+                        && open.load == TranscriptLoad::Loading
+                };
+                if !inner
+                    .read_snapshot()
+                    .open_session
+                    .as_deref()
+                    .is_some_and(waiting)
+                {
+                    return;
+                }
+                let entries = transcript::chat_entries(
+                    entries_for(page.to_vec(), false),
+                    &initial_row.agent,
+                    initial_row.model.as_deref(),
+                );
+                let changed = inner
+                    .write_snapshot()
+                    .update_open_session_if(waiting, |open| open.entries = entries);
+                if changed {
+                    inner.sink.emit(AppEvent::TranscriptUpdated {
+                        machine_id: machine_id.clone(),
+                        session_id: session_id.clone(),
+                    });
+                }
+            })
+        ),
     );
 
     let (projects, places) = {
@@ -6798,7 +6906,7 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
         ),
     };
 
-    let (entries, load) = match page {
+    let (mut entries, load) = match page {
         Ok(Ok(transcript_page)) => {
             let agent_entries = entries_for(transcript_page, false);
             let chat =
@@ -6854,6 +6962,11 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
             .as_ref()
             .is_some_and(|open| open.row.machine_id == machine_id && open.row.id == session_id);
         if still_selected {
+            if matches!(load, TranscriptLoad::Failed(_))
+                && let Some(open) = &snap.open_session
+            {
+                entries.clone_from(&open.entries);
+            }
             let (prev_worktrees, prev_active, prev_manual) = snap
                 .open_session
                 .as_ref()

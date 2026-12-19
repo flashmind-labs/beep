@@ -3210,3 +3210,31 @@ async fn project_windows_share_the_catalog_but_select_conversations_independentl
     assert_eq!(primary.open_session_arc().unwrap().row.id, first.row.id);
     assert!(!primary.receive_window_event(&other, &AppEvent::FilesUpdated));
 }
+
+#[tokio::test]
+async fn recent_chats_keep_only_the_selected_hosts_bounded_tail() {
+    let dir = TempDir::new().unwrap();
+    let controller = AppController::start_offline_preview(
+        AppPaths::new(dir.path().into()).unwrap(),
+        RecordingSink::new(),
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let mut chat = controller.open_session().unwrap();
+    let mut cache = RecentChats::default();
+    chat.entries = (0..60)
+        .map(|n| ChatEntry {
+            id: n.to_string(),
+            markdown: n.to_string(),
+            kind: ChatEntryKind::User,
+            timestamp_label: None,
+        })
+        .collect();
+    cache.remember(&chat);
+    assert!(cache.take("another-host", &chat.row.id).is_none());
+    let tail = cache.take(&chat.row.machine_id, &chat.row.id).unwrap();
+    assert_eq!(tail, chat.entries[24..]);
+    chat.entries.last_mut().unwrap().markdown = "x".repeat(600_000);
+    cache.remember(&chat);
+    assert!(cache.take(&chat.row.machine_id, &chat.row.id).is_none());
+}
