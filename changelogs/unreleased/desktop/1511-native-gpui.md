@@ -5,3 +5,4 @@
 - Desktop users can search Git history and view patches, open conversations side by side, move sessions to another host and track file upload progress.
 - Desktop users can review redacted diagnostic reports before sending them. Panels fade in when motion is enabled.
 - Desktop users can list, add and remove MCP servers on connected machines and choose where uploads are saved.
+- Desktop users can click line numbers to add review comments without repeated plus signs.

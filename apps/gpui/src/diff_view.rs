@@ -990,15 +990,16 @@ impl DiffPane {
         }
     }
 
-    fn with_comment(
+    fn review_gutter(
         &self,
         file: &DiffFile,
         file_idx: usize,
-        line_idx: usize,
-        rendered: AnyElement,
+        index: (usize, usize),
+        gutter: gpui_kit::Div,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (line_idx, side) = index;
         if let Some(target) = &self.review_target
             && let Some(location) = review_location(&file.path, &file.lines[line_idx])
         {
@@ -1006,28 +1007,29 @@ impl DiffPane {
                 .reviews
                 .get(target)
                 .is_some_and(|r| r.comments.contains_key(&location));
-            div()
-                .flex()
-                .h(px(DIFF_ROW_HEIGHT_PX))
-                .child(
+            let mut gutter = gutter
+                .id(SharedString::from(format!(
+                    "review-{file_idx}-{line_idx}-{side}"
+                )))
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.edit_comment(location.clone(), window, cx)
+                }));
+            if pending {
+                gutter = gutter.child(
                     div()
-                        .id(SharedString::from(format!("review-{file_idx}-{line_idx}")))
-                        .w(px(18.))
-                        .cursor_pointer()
-                        .text_color(if pending {
-                            palette.accent
-                        } else {
-                            palette.muted
-                        })
-                        .child(if pending { "*" } else { "+" })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.edit_comment(location.clone(), window, cx)
-                        })),
-                )
-                .child(div().flex_1().min_w_0().child(rendered))
-                .into_any_element()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(3.))
+                        .bg(palette.accent),
+                );
+            }
+            gutter.into_any_element()
         } else {
-            rendered
+            gutter.into_any_element()
         }
     }
 
@@ -1096,9 +1098,12 @@ impl DiffPane {
                         .file_metas
                         .get(file_idx)
                         .map_or(BASE_GUTTER_CELL_WIDTH_PX, |m| m.gutter_cell_px);
-                    let rendered = if self.split {
+                    if self.split {
                         let mut pair = div().flex().w_full().h(px(DIFF_ROW_HEIGHT_PX));
-                        for hidden in [DiffLineKind::Added, DiffLineKind::Removed] {
+                        for (side_idx, hidden) in [DiffLineKind::Added, DiffLineKind::Removed]
+                            .into_iter()
+                            .enumerate()
+                        {
                             let mut side = div()
                                 .flex_1()
                                 .min_w_0()
@@ -1106,22 +1111,35 @@ impl DiffPane {
                                 .border_r_1()
                                 .border_color(palette.border);
                             if line.kind != hidden {
-                                side = side.child(render_diff_line(line, gutter_px, palette));
+                                side =
+                                    side.child(render_diff_line(line, gutter_px, palette, |g| {
+                                        self.review_gutter(
+                                            file,
+                                            file_idx,
+                                            (line_idx, side_idx),
+                                            g,
+                                            palette,
+                                            cx,
+                                        )
+                                    }));
                             }
                             pair = pair.child(side);
                         }
                         pair.into_any_element()
                     } else {
-                        render_diff_line(line, gutter_px, palette)
-                    };
-                    self.with_comment(file, file_idx, line_idx, rendered, palette, cx)
+                        render_diff_line(line, gutter_px, palette, |g| {
+                            self.review_gutter(file, file_idx, (line_idx, 0), g, palette, cx)
+                        })
+                    }
                 }
                 DiffRow::Replacement { file_idx, old, new } => {
                     let file = &worktree.files[file_idx];
                     let gutter = self.file_metas[file_idx].gutter_cell_px;
                     let mut pair = div().flex().w_full().h(px(DIFF_ROW_HEIGHT_PX));
                     for idx in [old, new] {
-                        let line = render_diff_line(&file.lines[idx], gutter, palette);
+                        let line = render_diff_line(&file.lines[idx], gutter, palette, |g| {
+                            self.review_gutter(file, file_idx, (idx, 0), g, palette, cx)
+                        });
                         pair = pair.child(
                             div()
                                 .flex_1()
@@ -1129,7 +1147,7 @@ impl DiffPane {
                                 .overflow_hidden()
                                 .border_r_1()
                                 .border_color(palette.border)
-                                .child(self.with_comment(file, file_idx, idx, line, palette, cx)),
+                                .child(line),
                         );
                     }
                     pair.into_any_element()
@@ -2250,7 +2268,12 @@ pub(crate) fn render_file_section(
         );
     } else {
         for line in &file.lines {
-            body = body.child(render_diff_line(line, cell_width_px, palette));
+            body = body.child(render_diff_line(
+                line,
+                cell_width_px,
+                palette,
+                IntoElement::into_any_element,
+            ));
         }
     }
 
@@ -2347,7 +2370,12 @@ fn diff_line_paint(kind: DiffLineKind, palette: &BeepPalette) -> DiffLinePaint {
     }
 }
 
-fn render_diff_line(line: &DiffLine, gutter_cell_px: f32, palette: &BeepPalette) -> AnyElement {
+fn render_diff_line(
+    line: &DiffLine,
+    gutter_cell_px: f32,
+    palette: &BeepPalette,
+    decorate: impl FnOnce(gpui_kit::Div) -> AnyElement,
+) -> AnyElement {
     if line.kind == DiffLineKind::HunkHeader {
         return render_hunk_header_row(&line.text, gutter_cell_px, palette);
     }
@@ -2419,7 +2447,7 @@ fn render_diff_line(line: &DiffLine, gutter_cell_px: f32, palette: &BeepPalette)
         row = row.bg(bg);
     }
 
-    row.child(gutter)
+    row.child(decorate(gutter))
         .child(sign_cell)
         .child(code_cell)
         .into_any_element()
