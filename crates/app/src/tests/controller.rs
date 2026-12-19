@@ -3132,3 +3132,18 @@ async fn invalid_invitation_leaves_initial_setup_available() {
     choice.reply.send(Ok(())).expect("reply");
     result.await.expect("receive").expect("setup");
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+fn sign_in_links_use_https_without_embedded_credentials() {
+    assert!(validate_sign_in_url("https://example.org/login?method=device").is_ok());
+    for invalid in [
+        "file:///example",
+        "http://example.org",
+        "https://user@example.org",
+        "custom:example",
+        "https://example.org\n",
+    ] {
+        assert!(validate_sign_in_url(invalid).is_err());
+    }
+}

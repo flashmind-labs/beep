@@ -6793,6 +6793,25 @@ impl Render for BeepWorkspace {
                             }
                         }
                     })),
+                    on_sign_in: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |window, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                let view = cx.new(|cx| {
+                                    crate::sign_in_view::SignInView::new(
+                                        this.controller.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                });
+                                this.workspace_dialog = Some(WorkspaceDialog::Panel {
+                                    title: "Agent sign-in",
+                                    view: view.into(),
+                                });
+                                cx.notify();
+                            });
+                        }
+                    })),
                     on_report: Some(Rc::new({
                         let workspace = workspace.clone();
                         move |window, cx| {

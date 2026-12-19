@@ -3275,6 +3275,35 @@ impl AppController {
         Ok(rx)
     }
 
+    #[cfg(feature = "desktop")]
+    pub fn agent_sign_in(
+        &self,
+        machine: String,
+        request: crate::sign_in::Request,
+    ) -> oneshot::Receiver<Result<crate::sign_in::State>> {
+        let (tx, rx) = oneshot::channel();
+        let inner = self.inner.clone();
+        let task = self.inner.runtime.spawn(async move {
+            let result = async {
+                let core = inner
+                    .live_core()
+                    .context("Connect a machine before signing in.")?;
+                let client = timeout(MACHINE_READ_LIMIT, core.machines.client(machine.parse()?))
+                    .await
+                    .context("Machine connection timed out")??;
+                let state = beep_mesh::machine::sign_in(&client, &request).await?;
+                if let crate::sign_in::State::Waiting { url, .. } = &state {
+                    validate_sign_in_url(url)?;
+                }
+                Ok(state)
+            }
+            .await;
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(task.abort_handle());
+        rx
+    }
+
     pub fn machine_mcp(
         &self,
         machine: String,
@@ -4539,6 +4568,21 @@ fn parse_effort(raw: Option<&str>) -> Option<Effort> {
         "ultra" => Some(Effort::Ultra),
         _ => lower.parse::<Effort>().ok(),
     }
+}
+
+#[cfg(feature = "desktop")]
+fn validate_sign_in_url(value: &str) -> Result<()> {
+    let url = url::Url::parse(value).context("Invalid sign-in link")?;
+    anyhow::ensure!(
+        value.starts_with("https://")
+            && url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && !value.contains(['\\', '\n', '\r']),
+        "Expected a secure sign-in link without credentials"
+    );
+    Ok(())
 }
 
 #[cfg(feature = "desktop")]

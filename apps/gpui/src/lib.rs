@@ -26,6 +26,7 @@ mod report_view;
 pub mod settings_view;
 pub mod shortcuts;
 pub mod sidebar;
+mod sign_in_view;
 pub mod status;
 pub mod svg_view;
 pub mod terminal;

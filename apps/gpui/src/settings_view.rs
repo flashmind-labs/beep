@@ -284,6 +284,7 @@ pub struct SettingsHandlers {
     pub on_toggle_skills_sync: Option<SettingsToggleCallback>,
     pub on_toggle_push_to_talk: Option<SettingsToggleCallback>,
     pub on_open_data_folder: Option<SettingsOpenPathCallback>,
+    pub on_sign_in: Option<SettingsAction>,
     pub on_report: Option<SettingsAction>,
     pub on_edit_instructions: Option<SettingsAction>,
 }
@@ -301,6 +302,7 @@ impl SettingsHandlers {
             on_toggle_skills_sync: None,
             on_toggle_push_to_talk: None,
             on_open_data_folder: None,
+            on_sign_in: None,
             on_report: None,
             on_edit_instructions: None,
         }
@@ -802,7 +804,7 @@ fn render_active_section_pane(
 ) -> AnyElement {
     let content = match state.active_section {
         SettingsSection::General => render_general_section(state, palette, handlers),
-        SettingsSection::Accounts => render_accounts_section(state, palette),
+        SettingsSection::Accounts => render_accounts_section(state, palette, handlers),
         SettingsSection::Providers => render_providers_section(state, palette, handlers),
         SettingsSection::Instructions => render_instructions_section(state, palette, handlers),
         SettingsSection::Skills => render_skills_section(state, palette, handlers),
@@ -922,9 +924,27 @@ fn render_general_section(
         .into_any_element()
 }
 
-fn render_accounts_section(state: &SettingsState, palette: &BeepPalette) -> AnyElement {
+fn render_accounts_section(
+    state: &SettingsState,
+    palette: &BeepPalette,
+    handlers: &SettingsHandlers,
+) -> AnyElement {
     let mut rows = Vec::new();
 
+    if let Some(open) = handlers.on_sign_in.clone() {
+        rows.push(render_row_shell(
+            "Machine sign-in",
+            "Use an agent’s sign-in flow on a connected computer.",
+            div()
+                .id("machine-sign-in")
+                .cursor_pointer()
+                .text_color(palette.accent)
+                .child("Sign in")
+                .on_click(move |_, window, cx| open(window, cx))
+                .into_any_element(),
+            palette,
+        ));
+    }
     for account in &state.accounts {
         let dot_color = if account.connected {
             palette.ok
@@ -980,9 +1000,9 @@ fn render_accounts_section(state: &SettingsState, palette: &BeepPalette) -> AnyE
                                 palette.muted
                             })
                             .child(if account.connected {
-                                "Signed in"
+                                "Saved"
                             } else {
-                                "Not signed in"
+                                "None saved"
                             }),
                     ),
             );

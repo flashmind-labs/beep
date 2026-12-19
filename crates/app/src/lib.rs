@@ -29,7 +29,7 @@ pub mod worktree;
 pub use approvals::{PendingQuestion, QuestionOption};
 pub use beep_projects::history::{CommitId, History};
 pub use beep_proto::node::agent::StopReason;
-pub use beep_proto::node::mcp_servers;
+pub use beep_proto::node::{mcp_servers, sign_in};
 #[cfg(feature = "desktop")]
 pub use beep_report::{Draft as ReportDraft, Period as ReportPeriod};
 pub use controller::{
