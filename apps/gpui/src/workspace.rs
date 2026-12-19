@@ -6806,6 +6806,21 @@ impl Render for BeepWorkspace {
                             }
                         }
                     })),
+                    on_plugins: Some(Rc::new({
+                        let workspace = workspace.clone();
+                        move |_, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                let dir = this.controller.paths().root().join("plugins");
+                                let view =
+                                    cx.new(|cx| crate::plugin_view::PluginView::new(dir, cx));
+                                this.workspace_dialog = Some(WorkspaceDialog::Panel {
+                                    title: "Plugins",
+                                    view: view.into(),
+                                });
+                                cx.notify();
+                            });
+                        }
+                    })),
                     on_manage: Some(Rc::new({
                         let workspace = workspace.clone();
                         move |window, cx| {

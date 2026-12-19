@@ -42,6 +42,7 @@ publish = false
 beep-app = { path = "crates/app", default-features = false }
 beep-fleet = { path = "crates/fleet" }
 beep-mesh = { path = "crates/mesh" }
+beep-plugins = { path = "crates/plugins" }
 # The phone leaves out the host; a node and the desktop turn it on.
 beep-node = { path = "crates/node", default-features = false }
 beep-projects = { path = "crates/projects" }

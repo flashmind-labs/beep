@@ -21,6 +21,7 @@ pub mod painted_art;
 pub mod palette_view;
 pub mod pdf_view;
 pub mod platform;
+mod plugin_view;
 pub mod projects_view;
 mod report_view;
 pub mod settings_view;

@@ -13,3 +13,4 @@
 - Desktop users can filter and sort Home pull requests and issues by date.
 - Desktop users can manage skill libraries across machines, edit default agent models and set OpenRouter sorting and precisions.
 - Desktop users can preview artifacts in the list, copy their paths and open project files directly.
+- Desktop users can review, install and manage local plugins and open their views from Settings.

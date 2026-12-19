@@ -284,6 +284,7 @@ pub struct SettingsHandlers {
     pub on_toggle_skills_sync: Option<SettingsToggleCallback>,
     pub on_toggle_push_to_talk: Option<SettingsToggleCallback>,
     pub on_open_data_folder: Option<SettingsOpenPathCallback>,
+    pub on_plugins: Option<SettingsAction>,
     pub on_manage: Option<SettingsAction>,
     pub on_sign_in: Option<SettingsAction>,
     pub on_report: Option<SettingsAction>,
@@ -303,6 +304,7 @@ impl SettingsHandlers {
             on_toggle_skills_sync: None,
             on_toggle_push_to_talk: None,
             on_open_data_folder: None,
+            on_plugins: None,
             on_manage: None,
             on_sign_in: None,
             on_report: None,
@@ -1329,7 +1331,7 @@ fn render_mesh_section(
         ),
     ];
 
-    let runtime_rows = [
+    let mut runtime_rows = vec![
         render_row_shell(
             "GPUI backend",
             "Native GPU renderer and component kit version.",
@@ -1345,6 +1347,20 @@ fn render_mesh_section(
         ),
     ];
 
+    if let Some(open) = handlers.on_plugins.clone() {
+        runtime_rows.push(render_row_shell(
+            "Plugins",
+            "Review and install a local plugin or open an installed view.",
+            div()
+                .id("manage-plugins")
+                .cursor_pointer()
+                .text_color(palette.accent)
+                .child("Manage")
+                .on_click(move |_, window, cx| open(window, cx))
+                .into_any_element(),
+            palette,
+        ));
+    }
     div()
         .w_full()
         .flex()
