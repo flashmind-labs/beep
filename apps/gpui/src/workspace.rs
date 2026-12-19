@@ -667,6 +667,7 @@ pub struct BeepWorkspace {
     right_dock: RightDockMode,
     right_dock_dismissed: bool,
     right_dock_zoomed: bool,
+    selected_artifact: Option<PathBuf>,
     preview_origin: RightDockMode,
     file_tree: Entity<FileTreePane>,
     diff_pane: Entity<DiffPane>,
@@ -1220,6 +1221,7 @@ impl BeepWorkspace {
             right_dock: initial_top_dock,
             right_dock_dismissed: false,
             right_dock_zoomed: false,
+            selected_artifact: None,
             preview_origin: RightDockMode::Files,
             file_tree,
             diff_pane,
@@ -1932,6 +1934,7 @@ impl BeepWorkspace {
         session_id: String,
         cx: &mut Context<Self>,
     ) {
+        self.selected_artifact = None;
         self.worktree_menu_open = false;
         self.sync_current_nav_substate(cx);
         self.set_screen(MainScreen::Session);
@@ -2599,6 +2602,8 @@ impl BeepWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.right_dock_dismissed = false;
+        self.selected_artifact =
+            (self.preview_origin == RightDockMode::Artifacts).then(|| path.to_path_buf());
         self.reset_file_edit_state();
 
         if let Some(machine_id) = self.active_remote_file_machine_id()
@@ -7345,6 +7350,7 @@ impl BeepWorkspace {
         };
         let label_for_err = format!("image-{clean_key}");
         self.preview_origin = RightDockMode::Artifacts;
+        self.selected_artifact = None;
 
         if let Some(full_bytes) = self
             .controller
@@ -9983,6 +9989,74 @@ impl BeepWorkspace {
             RightDockMode::SvgPreview => self.svg_preview.clone().into_any_element(),
             RightDockMode::FilePreview => self.render_local_file_preview(palette, cx),
         };
+        if mode.is_preview()
+            && mode != RightDockMode::PdfPreview
+            && self.preview_origin == RightDockMode::Artifacts
+            && let Some(path) = &self.selected_artifact
+            && artifacts.iter().any(|item| item.resolved_path == *path)
+        {
+            let path_for_copy = path.to_string_lossy().into_owned();
+            let mut actions = div()
+                .flex()
+                .gap(px(12.))
+                .px(px(10.))
+                .py(px(6.))
+                .text_size(px(12.))
+                .text_color(palette.accent)
+                .child(
+                    div()
+                        .id("fold-artifact")
+                        .cursor_pointer()
+                        .child("Fold preview")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_artifacts_dock(cx))),
+                )
+                .child(
+                    div()
+                        .id("copy-artifact-path")
+                        .cursor_pointer()
+                        .child("Copy path")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(path_for_copy.clone()))
+                        }),
+                );
+            if let Ok(relative) = path.strip_prefix(self.active_workspace_root())
+                && !relative.as_os_str().is_empty()
+                && relative
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                let selected = path.clone();
+                actions = actions.child(
+                    div()
+                        .id("artifact-open-file")
+                        .cursor_pointer()
+                        .child("Open file")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_artifacts_dock(cx);
+                            this.open_files_dock(cx);
+                            this.file_tree
+                                .update(cx, |tree, cx| tree.select_file(selected.clone(), cx));
+                        })),
+                );
+            }
+            return Some(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(gpui_kit::relative(0.30))
+                            .min_h(px(48.))
+                            .max_h(px(200.))
+                            .overflow_hidden()
+                            .child(self.render_artifacts_dock_body(artifacts, palette, cx)),
+                    )
+                    .child(actions)
+                    .child(div().flex_1().min_h_0().overflow_hidden().child(body))
+                    .into_any_element(),
+            );
+        }
         Some(body)
     }
 
@@ -10700,6 +10774,11 @@ impl BeepWorkspace {
             list = list.child(
                 div()
                     .id(row_id)
+                    .bg(if self.selected_artifact.as_ref() == Some(&resolved) {
+                        palette.accent.opacity(0.10)
+                    } else {
+                        palette.bg_surface.opacity(0.)
+                    })
                     .w_full()
                     .px(px(8.0))
                     .py(px(5.0))

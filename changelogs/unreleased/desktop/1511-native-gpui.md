@@ -12,3 +12,4 @@
 - Desktop users can view historical spend when daily totals are unavailable.
 - Desktop users can filter and sort Home pull requests and issues by date.
 - Desktop users can manage skill libraries across machines, edit default agent models and set OpenRouter sorting and precisions.
+- Desktop users can preview artifacts in the list, copy their paths and open project files directly.
