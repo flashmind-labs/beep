@@ -723,7 +723,30 @@ fn read_retained() -> Read<'static> {
         retained: RETAINED_ENTRIES,
         from: None,
         to: None,
+        cached: false,
     }
+}
+
+#[test]
+fn live_tail_updates_keep_the_cached_retained_prefix() {
+    let before = page(0, &["p1", "r1", "p2", "r2"]);
+    let prev = held(&before);
+    let mut tail_snap = page(3, &["r2", "tool-1", "tool-2"]);
+    extend_from_cached(&mut tail_snap, Some(&prev), RETAINED_ENTRIES);
+    assert_eq!(tail_snap.earlier, 0);
+    assert_eq!(tail_snap.entries.len(), 6);
+
+    let mut req = request(None);
+    req.patches = true;
+    let (next_window, update) = next_update(tail_snap, Some(prev), &req).unwrap();
+    assert_eq!(next_window.cursor.start, 0);
+    assert_eq!(next_window.cursor.next, 6);
+    let SessionUpdate::Patch(patch) = update else {
+        panic!("expected patch");
+    };
+    assert_eq!(patch.cursor.start, 0);
+    assert_eq!(patch.cursor.next, 6);
+    assert_eq!(patch.ops.len(), 2);
 }
 
 #[tokio::test]

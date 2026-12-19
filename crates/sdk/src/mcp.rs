@@ -3,7 +3,8 @@
 use crate::client::Companion;
 use crate::error::CompanionError;
 use crate::types::{
-    CompanionEvent, DeviceAction, DeviceResult, EVENT_NAMES, EventFilter, RecordedEvent, RemoteRun,
+    CloneProjectArgs, CompanionEvent, CreateProjectArgs, DeviceAction, DeviceResult, EVENT_NAMES,
+    EventFilter, LogsQuery, MetricsQueryArgs, NewRepoArgs, RecordedEvent, RemoteRun, ReviewArgs,
     StartAgent,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -494,6 +495,24 @@ where
     serve_with_options(companion, reader, writer, McpOptions::default()).await
 }
 
+/// Collects an initial batch of mesh and session events for one-shot CLI `read-events`.
+pub async fn read_initial_events(
+    companion: &Companion,
+    since: Option<u64>,
+    filter: &EventFilter,
+    limit: usize,
+    settle: Duration,
+) -> Value {
+    let hub = EventHub::start(companion);
+    let capped = limit.clamp(1, MAX_EVENT_HISTORY);
+    let (cursor, dropped, _, events) = hub.wait(since.or(Some(0)), filter, capped, settle).await;
+    json!({
+        "cursor": cursor,
+        "dropped": dropped,
+        "events": events,
+    })
+}
+
 /// Serves MCP JSON-RPC over any async reader/writer pair with custom [`McpOptions`].
 pub async fn serve_with_options<R, W>(
     companion: Companion,
@@ -699,7 +718,7 @@ async fn handle_message(
                         "name": SERVER_NAME,
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": "Beep mesh companion. Use list_machines, list_projects, and list_sessions to inspect your mesh; start, message, or stop coding agents, read transcripts, run shell commands, sync projects, send files, or drive mobile simulators. Use wait_for_event and read_events (or logging/setLevel and resources/subscribe on beep://events) to react to session_settled, alert_waiting, and machine changes across all machines.",
+                    "instructions": "Beep mesh companion. Use list_machines, list_projects, projects_hosts/projects_create/projects_clone/projects_found/projects_import, and list_sessions (or list_agents) to inspect and manage your mesh; start, message, review, or stop coding agents, read transcripts, run shell commands, sync projects, send files, drive mobile simulators, read/update beep_settings, or inspect Beep diagnostics (beep_status, beep_logs, beep_metrics, beep_report). Use wait_for_event and read_events (or logging/setLevel and resources/subscribe on beep://events) to react to session_settled, alert_waiting, and machine changes across all machines.",
                 }),
             )
         }
@@ -928,30 +947,139 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
             }
             json_result(&projects)
         }
+        "projects_hosts" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {}
+            if let Err(reply) = parse_args::<Args>(args) {
+                return reply;
+            }
+            match companion.projects_hosts().await {
+                Ok(hosts) => json_result(&hosts),
+                Err(err) => err_result(err),
+            }
+        }
+        "projects_create" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                name: String,
+                #[serde(default)]
+                machines: Vec<String>,
+                folder: Option<String>,
+                repository: Option<NewRepoArgs>,
+            }
+            let parsed: Args = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            match companion
+                .projects_create(CreateProjectArgs {
+                    name: parsed.name,
+                    machines: parsed.machines,
+                    folder: parsed.folder,
+                    repository: parsed.repository,
+                })
+                .await
+            {
+                Ok(created) => json_result(&created),
+                Err(err) => err_result(err),
+            }
+        }
+        "projects_clone" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                url: String,
+                #[serde(default)]
+                machines: Vec<String>,
+                name: Option<String>,
+                folder: Option<String>,
+            }
+            let parsed: Args = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            match companion
+                .projects_clone(CloneProjectArgs {
+                    url: parsed.url,
+                    machines: parsed.machines,
+                    name: parsed.name,
+                    folder: parsed.folder,
+                })
+                .await
+            {
+                Ok(cloned) => json_result(&cloned),
+                Err(err) => err_result(err),
+            }
+        }
+        "projects_found" => {
+            #[derive(Deserialize, Default)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                #[serde(default)]
+                machines: Vec<String>,
+            }
+            let Args { machines } = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            match companion.projects_found(machines).await {
+                Ok(found) => json_result(&found),
+                Err(err) => err_result(err),
+            }
+        }
+        "projects_import" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                projects: Vec<String>,
+                #[serde(default)]
+                machines: Vec<String>,
+            }
+            let Args { projects, machines } = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            match companion.projects_import(projects, machines).await {
+                Ok(imported) => json_result(&imported),
+                Err(err) => err_result(err),
+            }
+        }
         "harness_info" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Args {
-                machine: String,
+                machine: Option<String>,
                 harness: String,
             }
             let Args { machine, harness } = match parse_args(args) {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
             };
-            match companion.harness_info(&machine, &harness).await {
+            match companion
+                .harness_info_on(machine.as_deref(), &harness)
+                .await
+            {
                 Ok(info) => json_result(&info),
                 Err(err) => err_result(err),
             }
         }
-        "list_sessions" => {
+        "list_sessions" | "list_agents" => {
             #[derive(Deserialize, Default)]
             #[serde(deny_unknown_fields)]
             struct Args {
                 machine: Option<String>,
                 project: Option<String>,
+                #[serde(default)]
+                #[allow(dead_code)]
+                all: bool,
             }
-            let Args { machine, project } = match parse_args(args) {
+            let Args {
+                machine,
+                project,
+                all: _,
+            } = match parse_args(args) {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
             };
@@ -968,13 +1096,20 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
             #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
-                harness: String,
+                harness: Option<String>,
                 prompt: String,
                 project: Option<String>,
                 cwd: Option<String>,
                 worktree: Option<String>,
                 model: Option<String>,
                 title: Option<String>,
+                persona: Option<String>,
+                account: Option<String>,
+                #[serde(default)]
+                wait: bool,
+                #[serde(default)]
+                #[allow(dead_code)]
+                background: bool,
             }
             let parsed: Args = match parse_args(args) {
                 Ok(parsed) => parsed,
@@ -989,9 +1124,54 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
                 worktree: parsed.worktree,
                 model: parsed.model,
                 title: parsed.title,
+                persona: parsed.persona,
+                account: parsed.account,
+                wait: parsed.wait,
             };
             match companion.start_agent(start).await {
                 Ok(view) => json_result(&view),
+                Err(err) => err_result(err),
+            }
+        }
+        "review" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                machine: String,
+                id: Option<String>,
+                session: Option<String>,
+                project: Option<String>,
+                cwd: Option<String>,
+                base: Option<String>,
+                focus: Option<String>,
+                harness: Option<String>,
+                model: Option<String>,
+            }
+            let parsed: Args = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            match companion
+                .review(ReviewArgs {
+                    machine: parsed.machine,
+                    id: parsed.id,
+                    session: parsed.session,
+                    project: parsed.project,
+                    cwd: parsed.cwd,
+                    base: parsed.base,
+                    focus: parsed.focus,
+                    harness: parsed.harness,
+                    model: parsed.model,
+                })
+                .await
+            {
+                Ok(view) => {
+                    let is_err = view.state == "failed";
+                    match serde_json::to_string_pretty(&view) {
+                        Ok(text) => text_result(text, is_err),
+                        Err(err) => text_result(format!("serialization error: {err}"), true),
+                    }
+                }
                 Err(err) => err_result(err),
             }
         }
@@ -1263,14 +1443,17 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Args {
-                machine: String,
+                machine: Option<String>,
                 project: String,
             }
             let Args { machine, project } = match parse_args(args) {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
             };
-            match companion.sync_project(&machine, &project).await {
+            match companion
+                .sync_project_on(machine.as_deref(), &project)
+                .await
+            {
                 Ok(output) => text_result(output, false),
                 Err(err) => err_result(err),
             }
@@ -1300,16 +1483,51 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
             }
         }
         "device_list" => {
-            #[derive(Deserialize)]
+            #[derive(Deserialize, Default)]
             #[serde(deny_unknown_fields)]
             struct Args {
-                machine: String,
+                machine: Option<String>,
             }
             let Args { machine } = match parse_args(args) {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
             };
-            device_reply(companion.device(&machine, DeviceAction::List).await)
+            if let Some(machine) = machine.as_deref().filter(|m| !m.trim().is_empty()) {
+                device_reply(companion.device(machine, DeviceAction::List).await)
+            } else {
+                match companion.list_devices(None).await {
+                    Ok(all) => json_result(&all),
+                    Err(err) => err_result(err),
+                }
+            }
+        }
+        "device_show" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                machine: String,
+                device: String,
+                session: Option<String>,
+            }
+            let Args {
+                machine,
+                device,
+                session,
+            } = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            device_reply(
+                companion
+                    .device(
+                        &machine,
+                        DeviceAction::Show {
+                            id: DeviceId(device),
+                            session,
+                        },
+                    )
+                    .await,
+            )
         }
         "device_boot" => {
             #[derive(Deserialize)]
@@ -1391,12 +1609,15 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
                 device: String,
                 x: f32,
                 y: f32,
+                #[serde(default)]
+                pixels: bool,
             }
             let Args {
                 machine,
                 device,
                 x,
                 y,
+                pixels,
             } = match parse_args(args) {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
@@ -1405,10 +1626,11 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
                 companion
                     .device(
                         &machine,
-                        DeviceAction::Tap {
+                        DeviceAction::TapAt {
                             id: DeviceId(device),
                             x,
                             y,
+                            pixels,
                         },
                     )
                     .await,
@@ -1420,32 +1642,38 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
             struct Args {
                 machine: String,
                 device: String,
-                x1: f32,
-                y1: f32,
+                x1: Option<f32>,
+                y1: Option<f32>,
+                x: Option<f32>,
+                y: Option<f32>,
                 x2: f32,
                 y2: f32,
+                duration_ms: Option<u64>,
+                #[serde(default)]
+                pixels: bool,
             }
-            let Args {
-                machine,
-                device,
-                x1,
-                y1,
-                x2,
-                y2,
-            } = match parse_args(args) {
+            let parsed: Args = match parse_args(args) {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
+            };
+            let Some(x1) = parsed.x1.or(parsed.x) else {
+                return text_result("invalid arguments: give x1 (or x)".into(), true);
+            };
+            let Some(y1) = parsed.y1.or(parsed.y) else {
+                return text_result("invalid arguments: give y1 (or y)".into(), true);
             };
             device_reply(
                 companion
                     .device(
-                        &machine,
-                        DeviceAction::Swipe {
-                            id: DeviceId(device),
+                        &parsed.machine,
+                        DeviceAction::SwipeAt {
+                            id: DeviceId(parsed.device),
                             x1,
                             y1,
-                            x2,
-                            y2,
+                            x2: parsed.x2,
+                            y2: parsed.y2,
+                            duration_ms: parsed.duration_ms,
+                            pixels: parsed.pixels,
                         },
                     )
                     .await,
@@ -1587,15 +1815,20 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
             struct Args {
                 machine: String,
                 device: String,
-                path: String,
+                path: Option<String>,
+                text: Option<String>,
             }
             let Args {
                 machine,
                 device,
                 path,
+                text,
             } = match parse_args(args) {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
+            };
+            let Some(path) = path.or(text).filter(|p| !p.trim().is_empty()) else {
+                return text_result("invalid arguments: give path (or text)".into(), true);
             };
             device_reply(
                 companion
@@ -1615,15 +1848,20 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
             struct Args {
                 machine: String,
                 device: String,
-                target: String,
+                target: Option<String>,
+                text: Option<String>,
             }
             let Args {
                 machine,
                 device,
                 target,
+                text,
             } = match parse_args(args) {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
+            };
+            let Some(target) = target.or(text).filter(|t| !t.trim().is_empty()) else {
+                return text_result("invalid arguments: give target (or text)".into(), true);
             };
             device_reply(
                 companion
@@ -1643,15 +1881,20 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
             struct Args {
                 machine: String,
                 device: String,
-                app: String,
+                app: Option<String>,
+                text: Option<String>,
             }
             let Args {
                 machine,
                 device,
                 app,
+                text,
             } = match parse_args(args) {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
+            };
+            let Some(app) = app.or(text).filter(|a| !a.trim().is_empty()) else {
+                return text_result("invalid arguments: give app (or text)".into(), true);
             };
             device_reply(
                 companion
@@ -1664,6 +1907,101 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
                     )
                     .await,
             )
+        }
+        "beep_status" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {}
+            if let Err(reply) = parse_args::<Args>(args) {
+                return reply;
+            }
+            match companion.beep_status().await {
+                Ok(status) => text_result(status, false),
+                Err(err) => err_result(err),
+            }
+        }
+        "beep_logs" => {
+            let query: LogsQuery = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            match companion.beep_logs(query).await {
+                Ok(logs) => text_result(logs, false),
+                Err(err) => err_result(err),
+            }
+        }
+        "beep_metrics" => {
+            let query: MetricsQueryArgs = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            match companion.beep_metrics(query).await {
+                Ok(metrics) => text_result(metrics, false),
+                Err(err) => err_result(err),
+            }
+        }
+        "beep_report" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                description: String,
+                period: Option<String>,
+            }
+            let Args {
+                description,
+                period,
+            } = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            match companion.beep_report(&description, period.as_deref()).await {
+                Ok(receipt) => text_result(receipt, false),
+                Err(err) => err_result(err),
+            }
+        }
+        "beep_settings" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                action: String,
+                key: Option<String>,
+                value: Option<Value>,
+                desktop: Option<String>,
+            }
+            let has_value = args.get("value").is_some();
+            let parsed: Args = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            match parsed.action.trim() {
+                "get" => match companion.settings_get(parsed.key.as_deref()) {
+                    Ok(settings) => json_result(&settings),
+                    Err(err) => err_result(err),
+                },
+                "set" => {
+                    let Some(key) = parsed.key.as_deref() else {
+                        return text_result("invalid arguments: give key to set".into(), true);
+                    };
+                    if !has_value {
+                        return text_result(
+                            "invalid arguments: give value (or null for default)".into(),
+                            true,
+                        );
+                    }
+                    let val = parsed.value.unwrap_or(Value::Null);
+                    match companion
+                        .settings_set(key, val, parsed.desktop.as_deref())
+                        .await
+                    {
+                        Ok(reply) => text_result(reply, false),
+                        Err(err) => err_result(err),
+                    }
+                }
+                other => text_result(
+                    format!("invalid arguments: action must be \"get\" or \"set\", got {other:?}"),
+                    true,
+                ),
+            }
         }
         _ => text_result(format!("unknown tool {name:?}"), true),
     }
@@ -1758,11 +2096,83 @@ pub fn tool_catalog() -> Vec<Value> {
             }),
         ),
         tool(
-            "harness_info",
-            "Inspect available models and thinking levels for a coding harness on a machine.",
+            "projects_hosts",
+            "List Git hosts and owners that projects_create can create a repository on.",
             json!({
                 "type": "object",
-                "required": ["machine", "harness"],
+                "properties": {},
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "projects_create",
+            "Create a project on machines in Beep Desktop, optionally creating a new repository on a host and owner from projects_hosts.",
+            json!({
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "machines": { "type": "array", "items": { "type": "string" } },
+                    "folder": { "type": "string" },
+                    "repository": {
+                        "type": "object",
+                        "required": ["host", "owner"],
+                        "properties": {
+                            "host": { "type": "string" },
+                            "owner": { "type": "string" },
+                            "private": { "type": "boolean" }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "projects_clone",
+            "Clone a repository URL as a Beep project on one or more machines.",
+            json!({
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string" },
+                    "machines": { "type": "array", "items": { "type": "string" } },
+                    "name": { "type": "string" },
+                    "folder": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "projects_found",
+            "Find existing checkouts on online machines (or those named) that are not yet imported as Beep projects.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "machines": { "type": "array", "items": { "type": "string" } }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "projects_import",
+            "Import checkouts returned by projects_found into Beep, optionally restricted to specific machines.",
+            json!({
+                "type": "object",
+                "required": ["projects"],
+                "properties": {
+                    "projects": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    "machines": { "type": "array", "items": { "type": "string" } }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "harness_info",
+            "Inspect available models and thinking levels for a coding harness on a machine (or the first online host when machine is omitted).",
+            json!({
+                "type": "object",
+                "required": ["harness"],
                 "properties": {
                     "machine": { "type": "string" },
                     "harness": { "type": "string", "description": "Coding harness name (e.g. claude, codex, agy, pi, flsh)" }
@@ -1777,7 +2187,21 @@ pub fn tool_catalog() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "machine": { "type": "string" },
-                    "project": { "type": "string" }
+                    "project": { "type": "string" },
+                    "all": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "list_agents",
+            "Alias of list_sessions matching Beep's internal MCP catalog: list coding agent sessions across machines.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "machine": { "type": "string" },
+                    "project": { "type": "string" },
+                    "all": { "type": "boolean" }
                 },
                 "additionalProperties": false
             }),
@@ -1787,16 +2211,40 @@ pub fn tool_catalog() -> Vec<Value> {
             "Start a standalone coding agent session on a mesh machine.",
             json!({
                 "type": "object",
-                "required": ["machine", "harness", "prompt"],
+                "required": ["machine", "prompt"],
                 "properties": {
                     "machine": { "type": "string" },
-                    "harness": { "type": "string" },
+                    "harness": { "type": "string", "description": "Optional harness name; defaults to persona's or target machine's default harness" },
                     "prompt": { "type": "string" },
                     "project": { "type": "string", "description": "Mesh project name (mutually exclusive with cwd)" },
                     "cwd": { "type": "string", "description": "Working directory on target machine (mutually exclusive with project)" },
                     "worktree": { "type": "string", "description": "Optional branch name for a new git worktree" },
                     "model": { "type": "string" },
-                    "title": { "type": "string" }
+                    "title": { "type": "string" },
+                    "persona": { "type": "string", "description": "Optional custom agent persona name on the target machine" },
+                    "account": { "type": "string", "description": "Optional named harness account on the target machine" },
+                    "wait": { "type": "boolean", "description": "Wait up to 45 seconds for the initial turn to settle" },
+                    "background": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "review",
+            "Start or poll a read-only diff review agent on a machine's session, project, or working folder.",
+            json!({
+                "type": "object",
+                "required": ["machine"],
+                "properties": {
+                    "machine": { "type": "string" },
+                    "id": { "type": "string", "description": "Review id from an earlier review call to poll" },
+                    "session": { "type": "string", "description": "Session id whose checkout and default harness to review" },
+                    "project": { "type": "string", "description": "Mesh project name (mutually exclusive with cwd)" },
+                    "cwd": { "type": "string", "description": "Checkout folder on target machine" },
+                    "base": { "type": "string", "description": "Branch or commit to compare against; HEAD for uncommitted changes only" },
+                    "focus": { "type": "string", "description": "What the reviewer should focus on" },
+                    "harness": { "type": "string" },
+                    "model": { "type": "string" }
                 },
                 "additionalProperties": false
             }),
@@ -1955,10 +2403,10 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "sync_project",
-            "Scan and sync a mesh project on a machine.",
+            "Scan and sync a mesh project on one machine, or across all online checkouts when machine is omitted.",
             json!({
                 "type": "object",
-                "required": ["machine", "project"],
+                "required": ["project"],
                 "properties": {
                     "machine": { "type": "string" },
                     "project": { "type": "string" }
@@ -1982,10 +2430,9 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_list",
-            "List Android emulators/phones and iOS simulators on a machine.",
+            "List Android emulators/phones and iOS simulators on a machine, or across all online machines when machine is omitted.",
             json!({
                 "type": "object",
-                "required": ["machine"],
                 "properties": { "machine": { "type": "string" } },
                 "additionalProperties": false
             }),
@@ -2011,6 +2458,20 @@ pub fn tool_catalog() -> Vec<Value> {
             }),
         ),
         tool(
+            "device_show",
+            "Verify a device is running and optionally attach it to a session's Device tab in Beep Desktop.",
+            json!({
+                "type": "object",
+                "required": ["machine", "device"],
+                "properties": {
+                    "machine": { "type": "string" },
+                    "device": { "type": "string" },
+                    "session": { "type": "string", "description": "Optional session id to attach the device to" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
             "device_screenshot",
             "Capture a screenshot from a booted device on a machine.",
             json!({
@@ -2026,32 +2487,37 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_tap",
-            "Tap a normalized coordinate (0..1) on a booted device.",
+            "Tap a coordinate on a booted device (normalized 0..1 by default, or screenshot pixels when pixels is true).",
             json!({
                 "type": "object",
                 "required": ["machine", "device", "x", "y"],
                 "properties": {
                     "machine": { "type": "string" },
                     "device": { "type": "string" },
-                    "x": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-                    "y": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+                    "x": { "type": "number", "minimum": 0.0 },
+                    "y": { "type": "number", "minimum": 0.0 },
+                    "pixels": { "type": "boolean" }
                 },
                 "additionalProperties": false
             }),
         ),
         tool(
             "device_swipe",
-            "Swipe between normalized coordinates (0..1) on a booted device.",
+            "Swipe between coordinates on a booted device (normalized 0..1 by default, or screenshot pixels when pixels is true).",
             json!({
                 "type": "object",
-                "required": ["machine", "device", "x1", "y1", "x2", "y2"],
+                "required": ["machine", "device", "x2", "y2"],
                 "properties": {
                     "machine": { "type": "string" },
                     "device": { "type": "string" },
-                    "x1": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-                    "y1": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-                    "x2": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-                    "y2": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+                    "x1": { "type": "number", "minimum": 0.0 },
+                    "y1": { "type": "number", "minimum": 0.0 },
+                    "x": { "type": "number", "minimum": 0.0 },
+                    "y": { "type": "number", "minimum": 0.0 },
+                    "x2": { "type": "number", "minimum": 0.0 },
+                    "y2": { "type": "number", "minimum": 0.0 },
+                    "duration_ms": { "type": "integer", "minimum": 0, "maximum": 5000 },
+                    "pixels": { "type": "boolean" }
                 },
                 "additionalProperties": false
             }),
@@ -2121,11 +2587,12 @@ pub fn tool_catalog() -> Vec<Value> {
             "Install an APK or .app bundle on a booted device.",
             json!({
                 "type": "object",
-                "required": ["machine", "device", "path"],
+                "required": ["machine", "device"],
                 "properties": {
                     "machine": { "type": "string" },
                     "device": { "type": "string" },
-                    "path": { "type": "string" }
+                    "path": { "type": "string" },
+                    "text": { "type": "string" }
                 },
                 "additionalProperties": false
             }),
@@ -2135,11 +2602,12 @@ pub fn tool_catalog() -> Vec<Value> {
             "Launch an app package/bundle id or URL on a booted device.",
             json!({
                 "type": "object",
-                "required": ["machine", "device", "target"],
+                "required": ["machine", "device"],
                 "properties": {
                     "machine": { "type": "string" },
                     "device": { "type": "string" },
-                    "target": { "type": "string" }
+                    "target": { "type": "string" },
+                    "text": { "type": "string" }
                 },
                 "additionalProperties": false
             }),
@@ -2149,11 +2617,85 @@ pub fn tool_catalog() -> Vec<Value> {
             "Stop an Android app and clear its data on a booted device.",
             json!({
                 "type": "object",
-                "required": ["machine", "device", "app"],
+                "required": ["machine", "device"],
                 "properties": {
                     "machine": { "type": "string" },
                     "device": { "type": "string" },
-                    "app": { "type": "string" }
+                    "app": { "type": "string" },
+                    "text": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "beep_status",
+            "Collect Beep version, uptime, mesh status, synced projects, and coding agents across all paired machines (secrets redacted).",
+            json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "beep_logs",
+            "Read newest redacted Beep log lines from a machine over the last minutes (default 60) or UTC start/end window.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "machine": { "type": "string" },
+                    "minutes": { "type": "integer", "minimum": 1, "maximum": 10080 },
+                    "lines": { "type": "integer", "minimum": 1, "maximum": 2000 },
+                    "offset": { "type": "integer", "minimum": 0, "maximum": 100000 },
+                    "search": { "type": "string" },
+                    "regex": { "type": "boolean" },
+                    "start": { "type": "string", "description": "Inclusive UTC RFC 3339 timestamp" },
+                    "end": { "type": "string", "description": "Exclusive UTC RFC 3339 timestamp" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "beep_metrics",
+            "Read Beep counters and sampled metric ranges from a machine over period (default 1h, up to 7d) or UTC start/end.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "machine": { "type": "string" },
+                    "period": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 2048 },
+                    "offset": { "type": "integer", "minimum": 0, "maximum": 100000 },
+                    "search": { "type": "string" },
+                    "regex": { "type": "boolean" },
+                    "start": { "type": "string", "description": "Inclusive UTC RFC 3339 timestamp" },
+                    "end": { "type": "string", "description": "Exclusive UTC RFC 3339 timestamp" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "beep_report",
+            "Submit a redacted Beep problem report with logs and status across machines, after confirming with the user.",
+            json!({
+                "type": "object",
+                "required": ["description"],
+                "properties": {
+                    "description": { "type": "string" },
+                    "period": { "type": "string", "enum": ["hour", "today", "day"] }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "beep_settings",
+            "Read (get) or update (set, after confirming with the user) Beep settings across the mesh or on a desktop.",
+            json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["get", "set"] },
+                    "key": { "type": "string", "description": "Dotted setting key (e.g. flsh.zdr); prefix filter for get" },
+                    "value": { "description": "New JSON value for set (null restores default)" },
+                    "desktop": { "type": "string", "description": "Optional target desktop name for desktop-local keys (theme, layout)" }
                 },
                 "additionalProperties": false
             }),

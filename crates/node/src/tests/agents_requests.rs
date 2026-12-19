@@ -65,6 +65,35 @@ async fn read(agents: &Agents, id: &str, last: u32) -> SessionsReply {
 }
 
 #[tokio::test]
+async fn checking_running_sessions_scans_the_store_once_per_listing() {
+    let codex = tempfile::tempdir().unwrap();
+    let pi = tempfile::tempdir().unwrap();
+    let dir = codex.path().join("sessions/2026/11/02");
+    fs::create_dir_all(&dir).unwrap();
+    let agents = agents(codex.path(), pi.path());
+    let scans = &agents.listings.stores().scans;
+
+    for pass in 1..=2 {
+        for index in 0..10 {
+            let id = format!("session-{pass}-{index}");
+            fs::write(
+                dir.join(format!("rollout-{id}.jsonl")),
+                codex_rollout().replace(CODEX_ID, &id),
+            )
+            .unwrap();
+        }
+
+        let listed = agents
+            .listings
+            .stores_external("codex", 20, None)
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), pass * 10);
+        assert_eq!(scans.load(std::sync::atomic::Ordering::Relaxed), pass);
+    }
+}
+
+#[tokio::test]
 async fn a_codex_session_started_outside_beep_lists_then_reads() {
     let codex = tempfile::tempdir().expect("a temp folder");
     let pi = tempfile::tempdir().expect("a temp folder");

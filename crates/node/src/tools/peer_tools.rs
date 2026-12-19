@@ -81,10 +81,8 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
         }
         if matches!(
             request.tool,
-            Tool::BeepSettings
-                | Tool::ImportKeys
+            Tool::ImportKeys
                 | Tool::ImportPiSettings
-                | Tool::Projects
                 | Tool::TeamJoin
                 | Tool::TeamRoster
                 | Tool::TeamInvite
@@ -98,6 +96,9 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
                 | Tool::AgentCount
                 | Tool::AgentNote
         ) {
+            return fail("Companions do not have mesh-admin or team rights.");
+        }
+        if request.tool == Tool::Projects && !companion_project_action_allowed(&request.args) {
             return fail("Companions do not have mesh-admin or team rights.");
         }
     }
@@ -178,6 +179,10 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
     ) {
         return agent_call(request, &caller).await;
     }
+
+    if request.tool == Tool::Review {
+        return review_call(request, &caller).await;
+    }
     if request.tool == Tool::ForgeReach {
         return from_result(match &caller.agents {
             Some(agents) => serde_json::to_string(&agents.ci.reach()).map_err(|e| e.to_string()),
@@ -224,6 +229,27 @@ async fn agent_call(request: Request, caller: &Caller) -> Reply {
     }
 
     super::children::answer_peer(agents, peer, request).await
+}
+
+fn companion_project_action_allowed(args: &str) -> bool {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(args) else {
+        return false;
+    };
+    matches!(
+        parsed.get("action").and_then(serde_json::Value::as_str),
+        Some("hosts" | "create" | "clone" | "found" | "import")
+    )
+}
+
+async fn review_call(request: Request, caller: &Caller) -> Reply {
+    let Some(agents) = &caller.agents else {
+        return fail("Reviews run on a machine with coding agents.");
+    };
+    let Some(peer) = caller.from else {
+        return fail("Reviews are started through the node's own Beep MCP server.");
+    };
+
+    super::review::answer_peer(agents, peer, caller.commands_off.as_deref(), &request).await
 }
 
 #[derive(Deserialize)]

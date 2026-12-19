@@ -34,12 +34,13 @@ fn the_probe_script_runs_in_sh() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
     }
 
-    let out = std::process::Command::new("sh")
+    let out = std::process::Command::new("/bin/sh")
         .arg("-c")
-        .arg(probe_script())
+        // Keep installed system agents out of the fake distribution.
+        .arg(probe_script().replace(&SYSTEM_BINS.join(":"), "$HOME/bin"))
         .env_clear()
         .env("HOME", home.path())
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", home.path().join("bin"))
         .output()
         .expect("sh runs");
     assert!(out.status.success());

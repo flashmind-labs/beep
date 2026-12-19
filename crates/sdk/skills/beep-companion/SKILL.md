@@ -1,11 +1,11 @@
 ---
 name: beep-companion
-description: Use when connecting an external AI assistant, voice agent, or bot to a Beep mesh via beep-companion (MCP or CLI) to list machines and projects, run remote commands, start/message/stop coding agents, read session transcripts, drive mobile simulators, or watch live session and machine events.
+description: Use when connecting an external AI assistant, voice agent, or bot to a Beep mesh via beep-companion (MCP or CLI) to list or create/clone/import projects, inspect machines and settings, run remote commands, start/message/review/stop coding agents, read transcripts, inspect Beep diagnostics, drive mobile simulators, or watch live session and machine events.
 ---
 
 # Beep Companion
 
-`beep-companion` joins a Beep mesh as a paired companion peer so an external assistant can inspect and coordinate all online machines, coding agents, and mobile simulators.
+`beep-companion` joins a Beep mesh as a paired companion peer so an external assistant can inspect and coordinate all online machines, projects, coding agents, and mobile simulators.
 
 ## Pair once
 
@@ -21,11 +21,13 @@ description: Use when connecting an external AI assistant, voice agent, or bot t
 
 Run `beep-companion mcp` as a stdio MCP server. One long-lived process keeps the mesh connection warm and serves both tools and live push events:
 
-- **Discovery**: `list_machines`, `machine_status`, `list_projects`, `harness_info`, `list_sessions`
-- **Agent control**: `start_agent`, `agent_status`, `send_to_agent`, `stop_agent`, `wait_for_session`, `read_session_transcript`
+- **Discovery**: `list_machines`, `machine_status`, `list_projects`, `harness_info`, `list_sessions` (and `list_agents`)
+- **Project management**: `projects_hosts`, `projects_create`, `projects_clone`, `projects_found`, `projects_import`, `sync_project`
+- **Agent & review control**: `start_agent` (optional `harness`, `persona`, `account`, `worktree`, `wait`), `agent_status`, `send_to_agent`, `stop_agent`, `wait_for_session`, `read_session_transcript`, `review`
 - **Multi-session events**: `read_events`, `wait_for_event`
-- **Commands & files**: `remote_run`, `remote_run_status`, `remote_run_cancel`, `sync_project`, `send_files`
-- **Mobile simulators**: `device_list`, `device_boot`, `device_shutdown`, `device_screenshot`, `device_tap`, `device_swipe`, `device_type`, `device_press`, `device_logs`, `device_ui`, `device_install`, `device_launch`, `device_reset`
+- **Commands & files**: `remote_run`, `remote_run_status`, `remote_run_cancel`, `send_files`
+- **Mobile simulators**: `device_list`, `device_boot`, `device_shutdown`, `device_show`, `device_screenshot`, `device_tap`, `device_swipe`, `device_type`, `device_press`, `device_logs`, `device_ui`, `device_install`, `device_launch`, `device_reset`
+- **Diagnostics & settings**: `beep_status`, `beep_logs`, `beep_metrics`, `beep_report`, `beep_settings` (`get` and `set`)
 
 ### Push notifications in MCP
 
@@ -33,16 +35,16 @@ Run `beep-companion mcp` as a stdio MCP server. One long-lived process keeps the
 - Or call `resources/subscribe` on `beep://events` (plus `beep://machines` and `beep://projects`) for `notifications/resources/updated` notices, then `resources/read`.
 - Event severities: `alert_waiting` is `warning`; `session_settled`, `machine_changed`, `machine_removed` are `notice`; `session_changed`, `session_removed`, `projects_changed`, `sessions_snapshot` are `info`.
 
-## Coordinating a swarm of agents
+## Coordinating projects and agents
 
-1. Call `list_machines` and `list_projects` to pick the right host and repo checkout.
-2. Call `list_sessions` to inspect existing sessions, or `start_agent` to launch new ones (pass `worktree` for an isolated Git branch).
+1. Call `list_machines` and `list_projects` to pick the right host and checkout. If a repository is not yet in Beep, use `projects_clone` (or `projects_found` then `projects_import`, or `projects_create`) so Beep Desktop registers and syncs it before starting an agent.
+2. Call `list_sessions` (or `list_agents`) to inspect existing sessions, or `start_agent` to launch new ones (omit `harness` to use the machine's default or `persona`, and pass `worktree` for an isolated Git branch).
 3. Call `read_events` to note the current `cursor`, then call `wait_for_event` with:
    ```json
    { "since": 12, "events": ["session_settled", "alert_waiting"], "timeout_secs": 300 }
    ```
    This blocks on push updates across all machines and returns as soon as any agent finishes its turn, ends, or asks a question.
-4. Call `read_session_transcript` to inspect what happened.
+4. Call `read_session_transcript` to inspect what happened, or `review` to run a read-only diff review on the session or checkout.
 5. Call `send_to_agent` to steer or give follow-up work, or `stop_agent` (with `turn_only: true` to cancel just the active turn, or omit it to close the session).
 6. Pass the returned `cursor` into the next `wait_for_event` call so no events are missed between turns.
 
@@ -53,13 +55,29 @@ Every subcommand accepts `--json` and `--dir <path>`:
 ```sh
 beep-companion machines
 beep-companion projects
+beep-companion projects-clone https://github.com/org/repo.git --machine build-box
+beep-companion projects-found --machine build-box
+beep-companion projects-import org/repo --machine build-box
 beep-companion sessions
-beep-companion start <machine> --harness codex --project org/repo --prompt "run tests"
+beep-companion start <machine> --project org/repo --prompt "run tests"
+beep-companion review <machine> --project org/repo --base HEAD
+beep-companion read-events --event session_settled
 beep-companion wait-event --event session_settled --event alert_waiting --timeout 300
 beep-companion transcript <machine> <session> --last 20
 beep-companion send <machine> <session> "fix the failing test"
 beep-companion stop <machine> <session>
-beep-companion run <machine> "git status" --cwd /path/to/repo
+beep-companion run <machine> "git status" --cwd /srv/project
+beep-companion devices
+beep-companion device-boot <machine> <device>
+beep-companion device-show <machine> <device> --session <session>
+beep-companion device-screenshot <machine> <device> --out screen.jpg
+beep-companion device-tap <machine> <device> 540 1200 --pixels
+beep-companion device-swipe <machine> <device> 0.5 0.8 0.5 0.2 --duration-ms 300
+beep-companion beep-status
+beep-companion beep-logs --machine <machine> --minutes 30
+beep-companion beep-metrics --machine <machine> --period 1h
+beep-companion settings get flsh.
+beep-companion settings set flsh.zdr true
 beep-companion watch --event session_settled --event alert_waiting
 ```
 
@@ -67,6 +85,6 @@ A companion state directory holds an exclusive lock (`companion.lock`). If you r
 
 ## Permissions and boundaries
 
-- Companions can start, inspect, message, and stop coding agent sessions across all online nodes, read transcripts, run shell commands, sync projects, send files, and control devices.
-- Companions cannot add or remove machines, read or change Beep settings or credentials, use team or skill tools, or approve agent permission prompts (when `alert_waiting` fires, notify the user to answer in Beep Desktop or mobile).
-- A desktop only accepts remote commands and agent starts when "Let Beep use this computer" is enabled.
+- Companions can manage projects through an online Beep Desktop, start/inspect/message/review/stop coding agent sessions across all online nodes, read transcripts, run shell commands, sync projects, send files, control devices, inspect redacted Beep diagnostics, and read or update Beep user settings (confirm with the user before `settings set` or `beep-report`).
+- Companions cannot add or remove machines, export saved API credentials, join or message teams, use skill sync protocols, or approve agent permission prompts (when `alert_waiting` fires, notify the user to answer in Beep Desktop or mobile).
+- A desktop only accepts companion tool calls and agent starts when "Let Beep use this computer" is enabled.

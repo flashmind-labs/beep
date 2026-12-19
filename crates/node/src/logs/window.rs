@@ -26,8 +26,81 @@ pub(crate) fn window(first: u64, len: usize, last: usize, before: Option<u64>) -
 
 /// How much of a session file is read for its first prompt or its name.
 pub(crate) const MAX_HEAD: u64 = 1024 * 1024;
-/// The most of a session file read from its end.
-pub(crate) const MAX_READ: u64 = 32 * 1024 * 1024;
+/// Longest single JSONL line buffered in memory; oversized lines are skipped
+/// to their newline so multi-megabyte tool payloads cannot blow memory.
+pub(crate) const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// A line read from a JSONL stream: its byte length on disk (including any
+/// newline), whether a trailing newline ended it, and whether it exceeded
+/// `max_bytes`.
+pub(crate) struct RawLine {
+    pub(crate) consumed: usize,
+    pub(crate) complete: bool,
+    pub(crate) oversized: bool,
+}
+
+/// Reads the next line from `reader` into `buf` (without trailing `\r` or `\n`),
+/// returning `Ok(None)` at EOF.
+pub(crate) fn read_jsonl_line(
+    reader: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> io::Result<Option<RawLine>> {
+    buf.clear();
+    let mut consumed = 0usize;
+    let mut oversized = false;
+    let mut complete = false;
+
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            break;
+        }
+
+        if let Some(newline) = available.iter().position(|&b| b == b'\n') {
+            let chunk = &available[..newline];
+            if !oversized && buf.len() + chunk.len() <= max_bytes {
+                buf.extend_from_slice(chunk);
+            } else {
+                oversized = true;
+                buf.clear();
+            }
+            reader.consume(newline + 1);
+            consumed += newline + 1;
+            complete = true;
+            break;
+        }
+
+        let len = available.len();
+        if !oversized && buf.len() + len <= max_bytes {
+            buf.extend_from_slice(available);
+        } else {
+            oversized = true;
+            buf.clear();
+        }
+        reader.consume(len);
+        consumed += len;
+    }
+
+    if consumed == 0 {
+        return Ok(None);
+    }
+
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+
+    Ok(Some(RawLine {
+        consumed,
+        complete,
+        oversized,
+    }))
+}
+
+/// Fast byte-slice substring test for JSONL pre-filtering.
+pub(crate) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
 
 /// Bounds a caller's listing `limit` to `1..=max`, using `default` for `0`.
 pub(crate) fn clamp_limit(limit: u32, default: usize, max: usize) -> usize {

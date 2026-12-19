@@ -146,8 +146,14 @@ async fn ask_search(
         silent: "the node took too long to answer",
         closed: "the node closed the stream without an answer",
     };
+    let (_tx, mut rx) = client.open_sending(search::PROTOCOL, &request).await?;
+    let reply = timeout(limit, rx.recv::<search::Reply>())
+        .await
+        .map_err(|e| timed_out(e, words.silent))?
+        .map_err(MeshError::Link)?
+        .ok_or_else(|| stream_closed(words.closed))?;
 
-    match exchange(client, limit, search::PROTOCOL, &request, words).await? {
+    match reply {
         search::Reply::Folder { folder } => Ok(folder),
         search::Reply::Failed { reason } => Err(said(reason)),
         other => Err(unexpected(&other)),
@@ -335,13 +341,12 @@ pub struct Exec {
 
 /// Runs `command` in its own shell in the node's home folder.
 pub async fn exec(client: &PeerClient, command: &str, limit: Duration) -> Result<Exec, MeshError> {
-    let (mut tx, mut rx) = client.open(shell::PROTOCOL).await?;
     let timeout_secs = u32::try_from(limit.as_secs()).unwrap_or(u32::MAX);
     let request = shell::Request::Run {
         command: command.to_owned(),
         timeout_secs,
     };
-    tx.send(&request).await.map_err(MeshError::Link)?;
+    let (_tx, mut rx) = client.open_sending(shell::PROTOCOL, &request).await?;
     let answer = async {
         let mut output = String::new();
 

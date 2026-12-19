@@ -144,6 +144,11 @@ fn other_sections_take_their_keys() {
         Ok(Changed::Dictation)
     );
     assert_eq!(
+        set(&mut settings, "dictation.language", json!("en")),
+        Ok(Changed::Dictation)
+    );
+    assert!(set(&mut settings, "dictation.language", json!("not a lang")).is_err());
+    assert_eq!(
         set(&mut settings, "voice.provider", json!("gemini")),
         Ok(Changed::Voice)
     );
@@ -170,6 +175,8 @@ fn other_sections_take_their_keys() {
     );
     assert_eq!(Settings::default().get()["dictation.shortcut"], json!(true));
     assert_eq!(got["dictation.shortcut"], json!(false));
+    assert_eq!(Settings::default().get()["dictation.language"], json!(null));
+    assert_eq!(got["dictation.language"], json!("en"));
     assert_eq!(got["voice.provider"], json!("gemini"));
     assert_eq!(got["instructions"], json!("Be brief."));
 }
@@ -202,15 +209,13 @@ fn desktop_keys_are_checked_but_hold_nothing() {
 }
 
 #[test]
-fn every_skin_the_desktop_offers_is_known() {
-    let source = include_str!("../../../../apps/desktop/src/ui/skin.ts");
-    let listed: Vec<&str> = source
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("{ id: \""))
-        .filter_map(|rest| rest.split('"').next())
-        .collect();
-
-    assert_eq!(listed, SKINS);
+fn native_and_legacy_skin_names_are_accepted_as_local_settings() {
+    let mut settings = Settings::default();
+    assert!(SKINS.contains(&"linear"));
+    for skin in SKINS {
+        assert_eq!(settings.set("theme", json!(skin)), Ok(Changed::Local));
+    }
+    assert_eq!(settings, Settings::default());
 }
 
 #[test]

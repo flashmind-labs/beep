@@ -18,8 +18,8 @@ use std::{
 
 mod common;
 pub(crate) use common::{
-    Agent, Memos, Seen, first_line, is_jsonl, newest_files, open_database, quiet_presence,
-    unix_millis, unix_seconds, unix_secs, walk_files,
+    Agent, Memos, Seen, first_line, is_jsonl, open_database, quiet_presence, unix_millis,
+    unix_seconds, unix_secs, walk_files,
 };
 pub(crate) use memo::wal_path;
 pub(crate) mod agy;
@@ -55,6 +55,8 @@ const MAX_LOOKUPS: usize = 400;
 /// `spawn_blocking`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Stores {
+    #[cfg(test)]
+    pub(crate) scans: Arc<std::sync::atomic::AtomicUsize>,
     codex: Option<PathBuf>,
     pi: Option<PathBuf>,
     flsh: Option<PathBuf>,
@@ -109,6 +111,8 @@ impl Stores {
             opencode: opencode::configured(),
             opencode_file: opencode::configured_file(),
             agy: agy::conversations_dir(),
+            #[cfg(test)]
+            scans: Arc::default(),
             memos: Arc::default(),
             in_wsl: false,
         }
@@ -129,6 +133,8 @@ impl Stores {
             opencode: Some(home.join(".local").join("share").join("opencode")),
             opencode_file: false,
             agy: Some(agy::root(home).join("conversations")),
+            #[cfg(test)]
+            scans: Arc::default(),
             memos: Arc::default(),
             in_wsl: true,
         }
@@ -178,6 +184,10 @@ impl Stores {
 
     /// Every session in the stores, `agent`'s only when given.
     pub(crate) fn sessions(&self, agent: Option<Agent>) -> Vec<Seen> {
+        #[cfg(test)]
+        self.scans
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
         let wants = |one: Agent| agent.is_none_or(|agent| agent == one);
         let mut seen = Vec::new();
         let memos = &self.memos;
@@ -304,11 +314,20 @@ impl Stores {
         let Some(root) = self.codex.as_deref() else {
             return Vec::new();
         };
-        let mut files = newest_files(&root.join("sessions"), 3, &codex::is_rollout);
-        files.sort_by(|(left, _), (right, _)| left.cmp(right));
+        let mut files = Vec::new();
+        walk_files(
+            &root.join("sessions"),
+            3,
+            &codex::is_rollout,
+            &mut |_, path| {
+                files.push(path);
+                true
+            },
+        );
+        files.sort_unstable();
         files
             .into_iter()
-            .filter_map(|(path, _)| {
+            .filter_map(|path| {
                 let child = self
                     .memos
                     .codex_children

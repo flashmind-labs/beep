@@ -862,3 +862,306 @@ async fn companion_mcp_events_notifications_and_resources() {
         .expect("mcp server clean exit");
     companion.close().await.expect("close companion");
 }
+
+#[tokio::test]
+async fn companion_projects_settings_diagnostics_and_mcp_parity() {
+    use beep_node::tools::ProjectTools;
+    use beep_proto::FlshSettings;
+    use beep_proto::node::tools::Reply as ToolReply;
+    use beep_sdk::{CloneProjectArgs, CreateProjectArgs, LogsQuery, NewRepoArgs, ReviewArgs};
+    use futures::future::BoxFuture;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct FakeDesktopTools {
+        project_calls: Mutex<Vec<Value>>,
+        setting_calls: Mutex<Vec<Value>>,
+    }
+
+    impl ProjectTools for FakeDesktopTools {
+        fn call(&self, args: String) -> BoxFuture<'_, ToolReply> {
+            let parsed: Value = serde_json::from_str(&args).expect("valid project json");
+            let action = parsed["action"].as_str().unwrap_or_default().to_owned();
+            self.project_calls.lock().unwrap().push(parsed.clone());
+            let body = match action.as_str() {
+                "hosts" => json!([{ "host": "github.com", "owners": ["org"] }]),
+                "create" => json!({ "name": parsed["name"], "created": true }),
+                "clone" => json!({ "cloned": [{ "url": parsed["url"] }] }),
+                "found" => {
+                    json!([{ "project": "org/found-app", "remote": "https://example.test/org/found-app.git" }])
+                }
+                "import" => json!({ "imported": parsed["projects"], "skipped": [], "failed": [] }),
+                other => {
+                    let text = format!("unexpected action {other}");
+                    return Box::pin(async move { ToolReply::Done { text, failed: true } });
+                }
+            };
+            Box::pin(async move {
+                ToolReply::Done {
+                    text: body.to_string(),
+                    failed: false,
+                }
+            })
+        }
+
+        fn settings(&self, args: String) -> BoxFuture<'_, ToolReply> {
+            let parsed: Value = serde_json::from_str(&args).expect("valid settings json");
+            let key = parsed["key"].as_str().unwrap_or_default().to_owned();
+            self.setting_calls.lock().unwrap().push(parsed);
+            Box::pin(async move {
+                ToolReply::Done {
+                    text: format!("Set {key}."),
+                    failed: false,
+                }
+            })
+        }
+
+        fn import_keys(&self, _args: String) -> BoxFuture<'_, ToolReply> {
+            Box::pin(async {
+                ToolReply::Done {
+                    text: "unused".into(),
+                    failed: true,
+                }
+            })
+        }
+
+        fn import_pi_settings(&self, _args: String) -> BoxFuture<'_, ToolReply> {
+            Box::pin(async {
+                ToolReply::Done {
+                    text: "unused".into(),
+                    failed: true,
+                }
+            })
+        }
+    }
+
+    let desktop_dir = TempDir::new().expect("desktop dir");
+    let desktop_ep = bind_minimal().await;
+    let desktop_mesh = Mesh::create(desktop_dir.path(), desktop_ep.clone(), "studio-desktop")
+        .await
+        .expect("desktop mesh");
+    let fake_tools = Arc::new(FakeDesktopTools::default());
+    let now_ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let desktop_log_path = desktop_dir.path().join("desktop.log");
+    std::fs::write(
+        &desktop_log_path,
+        format!("{now_ts} INFO desktop boot token=sk-secret1234567890abcdef\n"),
+    )
+    .expect("write desktop log");
+    let mut desktop_offers = Offers::default();
+    desktop_offers.project_tools = Some(fake_tools.clone());
+    desktop_offers.log = desktop_log_path.into();
+    let desktop_peers =
+        Peers::new(desktop_offers.bound(&desktop_ep, desktop_dir.path(), "studio-desktop")).await;
+    desktop_peers.install(desktop_mesh.clone());
+    let (peer, join) = desktop_mesh.protocols();
+    let _desktop_router = mount(
+        &desktop_peers,
+        Router::builder(desktop_ep)
+            .accept(PEER_ALPN, peer)
+            .accept(JOIN_ALPN, join),
+    )
+    .spawn();
+
+    // Seed shared flsh settings in the mesh so `settings_get` sees replicated state.
+    let flsh = FlshSettings {
+        zdr: Some(true),
+        ..FlshSettings::default()
+    };
+    desktop_mesh
+        .set(
+            Key::Flsh,
+            Some(flsh.to_bytes().expect("encode flsh settings")),
+        )
+        .await
+        .expect("set flsh");
+
+    let node_ticket = desktop_mesh
+        .invite(DeviceKind::Node, Duration::from_secs(300))
+        .await
+        .expect("node invite");
+    let node_dir = TempDir::new().expect("node dir");
+    let node_ep = bind_minimal().await;
+    let node_id = node_ep.id();
+    let node_invite: Invitation = node_ticket.encode_string().parse().expect("node invite");
+    let node_mesh = Mesh::join(node_dir.path(), node_ep.clone(), node_invite, "build-box")
+        .await
+        .expect("node joins");
+    let node_log_path = node_dir.path().join("node.log");
+    std::fs::write(&node_log_path, format!("{now_ts} INFO build-box ready\n"))
+        .expect("write node log");
+    let mut node_offers = Offers::default();
+    node_offers.log = node_log_path.into();
+    let node_peers = Peers::new(node_offers.bound(&node_ep, node_dir.path(), "build-box")).await;
+    node_peers.install(node_mesh);
+    let _node_router = mount(&node_peers, Router::builder(node_ep)).spawn();
+
+    let comp_ticket = desktop_mesh
+        .invite_companion(Duration::from_secs(300))
+        .await
+        .expect("companion ticket");
+    let comp_dir = TempDir::new().expect("companion dir");
+    let companion = Companion::join(comp_dir.path(), &comp_ticket.encode_string(), "bot-comp")
+        .await
+        .expect("companion joins");
+
+    wait_until(companion.mesh(), |mesh| {
+        mesh.code_hosts()
+            .iter()
+            .any(|h| h.device.id == node_id && h.online)
+            && mesh
+                .code_hosts()
+                .iter()
+                .any(|h| h.device.name == "studio-desktop" && h.online)
+            && mesh.get(&Key::Flsh).is_some()
+    })
+    .await;
+
+    // 1. Desktop project tools work end-to-end over `tools/1`.
+    let hosts = companion.projects_hosts().await.expect("projects_hosts");
+    assert_eq!(hosts[0]["host"], "github.com");
+
+    let created = companion
+        .projects_create(CreateProjectArgs {
+            name: "org/created".into(),
+            machines: vec!["build-box".into()],
+            folder: None,
+            repository: Some(NewRepoArgs {
+                host: "github.com".into(),
+                owner: "org".into(),
+                private: Some(true),
+            }),
+        })
+        .await
+        .expect("projects_create");
+    assert_eq!(created["created"], true);
+
+    let cloned = companion
+        .projects_clone(CloneProjectArgs {
+            url: "https://example.test/org/cloned.git".into(),
+            machines: vec!["build-box".into()],
+            name: Some("org/cloned".into()),
+            folder: None,
+        })
+        .await
+        .expect("projects_clone");
+    assert_eq!(
+        cloned["cloned"][0]["url"],
+        "https://example.test/org/cloned.git"
+    );
+
+    let found = companion
+        .projects_found(vec!["build-box".into()])
+        .await
+        .expect("projects_found");
+    assert_eq!(found[0]["project"], "org/found-app");
+
+    let imported = companion
+        .projects_import(vec!["org/found-app".into()], vec!["build-box".into()])
+        .await
+        .expect("projects_import");
+    assert_eq!(imported["imported"][0], "org/found-app");
+    assert_eq!(fake_tools.project_calls.lock().unwrap().len(), 5);
+
+    // 2. Settings `get` reads replicated mesh settings; `set` validates locally and writes via Desktop.
+    let got = companion
+        .settings_get(Some("flsh."))
+        .expect("settings_get flsh.");
+    assert_eq!(got["settings"]["flsh.zdr"], true);
+    assert!(got["keys"]["flsh.zdr"].is_string());
+
+    assert!(
+        companion
+            .settings_set("not.a.setting", json!(true), None)
+            .await
+            .is_err()
+    );
+    let set_reply = companion
+        .settings_set("flsh.zdr", json!(false), None)
+        .await
+        .expect("settings_set flsh.zdr");
+    assert_eq!(set_reply, "Set flsh.zdr.");
+    {
+        let calls = fake_tools.setting_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["key"], "flsh.zdr");
+        assert_eq!(calls[0]["before"], true);
+        assert_eq!(calls[0]["value"], false);
+    }
+
+    // 3. Diagnostics (`beep_status` and `beep_logs`) collect across machines and redact secrets.
+    let status_report = companion.beep_status().await.expect("beep_status");
+    assert!(status_report.contains("studio-desktop"), "{status_report}");
+    assert!(status_report.contains("build-box"), "{status_report}");
+
+    let desktop_logs = companion
+        .beep_logs(LogsQuery {
+            machine: Some("studio-desktop".into()),
+            minutes: Some(60),
+            ..LogsQuery::default()
+        })
+        .await
+        .expect("beep_logs");
+    assert!(desktop_logs.contains("desktop boot"), "{desktop_logs}");
+    assert!(
+        !desktop_logs.contains("sk-secret1234567890abcdef"),
+        "secret leaked in beep_logs: {desktop_logs}"
+    );
+
+    // 4. `review` validates arguments and reaches `peer_tools` over `tools/1`.
+    let missing_target = companion
+        .review(ReviewArgs {
+            machine: "build-box".into(),
+            ..ReviewArgs::default()
+        })
+        .await
+        .expect_err("review requires session, project, cwd, or id");
+    assert!(
+        missing_target
+            .to_string()
+            .contains("session, project, or cwd")
+    );
+
+    let no_agents = companion
+        .review(ReviewArgs {
+            machine: "build-box".into(),
+            cwd: Some("/tmp".into()),
+            ..ReviewArgs::default()
+        })
+        .await
+        .expect_err("node with no harnesses refuses review cleanly");
+    assert!(
+        no_agents.to_string().contains("no coding agents"),
+        "{no_agents}"
+    );
+
+    // 5. MCP `list_agents` alias and `beep_settings` work over JSON-RPC.
+    let (mut client_tx, server_rx) = tokio::io::duplex(64 * 1024);
+    let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn({
+        let companion = companion.clone();
+        async move { mcp::serve(companion, BufReader::new(server_rx), server_tx).await }
+    });
+    let mut lines = BufReader::new(client_rx).lines();
+    let call = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "list_agents", "arguments": { "all": true } }
+    });
+    let mut bytes = serde_json::to_vec(&call).unwrap();
+    bytes.push(b'\n');
+    client_tx.write_all(&bytes).await.unwrap();
+    client_tx.flush().await.unwrap();
+    let reply_line = timeout(LIMIT, lines.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let reply_json: Value = serde_json::from_str(&reply_line).unwrap();
+    assert_eq!(reply_json["result"]["isError"], false);
+
+    drop(client_tx);
+    server.await.unwrap().unwrap();
+    companion.close().await.expect("close companion");
+}

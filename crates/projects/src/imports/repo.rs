@@ -260,6 +260,29 @@ pub fn remote_key(remote: &str) -> Option<String> {
         .then(|| format!("{host}/{path}").to_ascii_lowercase())
 }
 
+/// Whether two remote URLs point at the same repository (or match verbatim when not URLs).
+pub fn same_remote_target(left: &str, right: &str) -> bool {
+    let left = left.trim();
+    let right = right.trim();
+    if left == right {
+        return true;
+    }
+    remote_key(left).is_some_and(|key| remote_key(right).is_some_and(|other| key == other))
+}
+
+/// Whether `name` is a safe Git remote name (`origin`, `upstream`, `mirror`, etc.).
+pub fn valid_remote_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_REPO_PART
+        && !name.starts_with(['.', '-', '/'])
+        && !name.ends_with(['.', '/'])
+        && !name.contains("..")
+        && !name.contains("//")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+}
+
 /// Whether `origin` is the repository at `url`, over https or ssh, ignoring case, `.git` and server sub-paths.
 pub fn same_repo(url: &str, origin: &str, servers: &[ForgejoUrl]) -> bool {
     let Some(key) = remote_key(origin) else {

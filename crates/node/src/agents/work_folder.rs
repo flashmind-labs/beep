@@ -168,9 +168,31 @@ pub(super) fn tree(
     depth: u32,
     kept: Option<&GitStatus>,
 ) -> Result<WorkTree> {
+    tree_with_home(
+        root,
+        path,
+        ignored,
+        depth,
+        kept,
+        crate::events::paths::is_home,
+    )
+}
+
+fn tree_with_home(
+    root: &WorkRoot,
+    path: &str,
+    ignored: bool,
+    depth: u32,
+    kept: Option<&GitStatus>,
+    is_home: impl Fn(&Path) -> bool,
+) -> Result<WorkTree> {
     let top = open_folder(root, path)?;
     let status = status_in(root, &top, kept);
-    let depth = depth.clamp(1, MAX_TREE_DEPTH);
+    let depth = if is_home(&top) {
+        1
+    } else {
+        depth.clamp(1, MAX_TREE_DEPTH)
+    };
     let top_rel = root.relative(&top);
     // Each folder by its path under `top`, and how many levels down it is.
     let mut queue = VecDeque::from([(String::new(), 1)]);
@@ -272,7 +294,7 @@ fn read_folder(
             continue;
         }
 
-        let is_ignored = !kept.contains(name);
+        let is_ignored = kept.as_ref().is_some_and(|kept| !kept.contains(name));
 
         if is_ignored && !ignored {
             continue;
@@ -311,24 +333,27 @@ fn read_folder(
 }
 
 /// The names in `dir` git does not ignore, by the `.gitignore` files on
-/// the way from the checkout, its excludes and the global ones. Outside a
-/// checkout, every name.
-fn not_ignored(dir: &Path) -> HashSet<String> {
-    WalkBuilder::new(dir)
-        .max_depth(Some(1))
-        .hidden(false)
-        .ignore(false)
-        .parents(true)
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
-        .require_git(true)
-        .follow_links(false)
-        .build()
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.depth() == 1)
-        .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
-        .collect()
+/// the way from the checkout, its excludes and the global ones. `None`
+/// outside a checkout, where git ignores nothing.
+fn not_ignored(dir: &Path) -> Option<HashSet<String>> {
+    crate::fs::git_read::git_dir(dir)?;
+    Some(
+        WalkBuilder::new(dir)
+            .max_depth(Some(1))
+            .hidden(false)
+            .ignore(false)
+            .parents(true)
+            .git_ignore(true)
+            .git_global(true)
+            .git_exclude(true)
+            .require_git(true)
+            .follow_links(false)
+            .build()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.depth() == 1)
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+            .collect(),
+    )
 }
 
 /// What git sees changed under `dir`: `git status` output and `dir`'s
@@ -372,6 +397,7 @@ fn status_in(root: &WorkRoot, dir: &Path, kept: Option<&GitStatus>) -> Option<Gi
 /// `None` outside a checkout or without git, where there is nothing to
 /// mark.
 pub(super) fn git_status(dir: &Path) -> Option<GitStatus> {
+    crate::fs::git_read::git_dir(dir)?;
     let prefix = git(dir, &["rev-parse", "--show-prefix"])?;
     let out = git(
         dir,

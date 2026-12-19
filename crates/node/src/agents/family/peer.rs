@@ -35,6 +35,9 @@ pub(crate) struct PeerCall {
     /// stops the turn.
     #[serde(default)]
     pub(crate) stop_all: bool,
+    /// Device to attach to the session's Device tab (`AgentStatus` from a companion).
+    #[serde(default)]
+    pub(crate) device: Option<beep_proto::node::agent::SessionDevice>,
 }
 
 impl PeerCall {

@@ -224,3 +224,79 @@ fn git_folders_that_change_on_every_command_are_not_watched() {
     assert!(reports(root, &root.join("src/logs/today")));
     assert!(reports(root, &root.join("objects/model")));
 }
+
+#[test]
+fn a_home_root_only_hears_top_level_entries_and_leaves_child_checkouts_separate() {
+    let home = PathBuf::from("/srv/home");
+    let homes = [home.clone()];
+    let project = home.join("projects/app");
+
+    assert!(affects_in(&home, &home, &homes));
+    assert!(affects_in(&home, &home.join("notes.md"), &homes));
+    assert!(!affects_in(
+        &home,
+        &home.join("Library/Caches/entry"),
+        &homes
+    ));
+    assert!(!affects_in(
+        &home,
+        &home.join(".claude/projects/run.jsonl"),
+        &homes
+    ));
+    assert!(!affects_in(&home, &project.join("src/lib.rs"), &homes));
+
+    assert!(reports_in(&home, &home.join("notes.md"), &homes));
+    assert!(!reports_in(&home, &project, &homes));
+    assert!(!covers_in(&home, &project, &homes));
+
+    let roots = vec![home.clone(), project.clone()];
+    assert_eq!(
+        lost_in(&roots, &project, &homes).collect::<Vec<_>>(),
+        [&project]
+    );
+}
+
+#[tokio::test]
+async fn installing_a_home_root_watches_it_non_recursively_beside_a_child_checkout() {
+    let home_dir = tempfile::tempdir().unwrap();
+    let home = crate::fs::paths::real(home_dir.path()).unwrap();
+    let project = home.join("projects/app");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::create_dir_all(home.join("Library/Caches")).unwrap();
+
+    let homes = [home.clone()];
+    {
+        // Installing synthetic roots on the shared watcher would detach other readers.
+        let (refresh, _rx) = std::sync::mpsc::sync_channel(1);
+        let mut inner = Inner {
+            watcher: FileWatcher::new(false, |_| {}).unwrap(),
+            state: Arc::new(State {
+                readers: Mutex::default(),
+                stale: AtomicBool::new(false),
+                lost: Mutex::default(),
+                #[cfg(target_os = "linux")]
+                moved: Mutex::default(),
+                refresh,
+            }),
+            installed: BTreeMap::new(),
+            #[cfg(target_os = "linux")]
+            folders: BTreeMap::new(),
+        };
+        inner
+            .install_in(&[home.clone(), project.clone()], &homes)
+            .unwrap();
+        assert_eq!(
+            inner.installed.get(&home),
+            Some(&RecursiveMode::NonRecursive)
+        );
+        assert_eq!(
+            inner.installed.get(&project),
+            Some(&RecursiveMode::Recursive)
+        );
+        #[cfg(target_os = "linux")]
+        {
+            assert!(!inner.folders.contains_key(&home));
+            assert!(inner.folders.contains_key(&project));
+        }
+    }
+}

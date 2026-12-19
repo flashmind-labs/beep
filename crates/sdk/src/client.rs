@@ -4,18 +4,22 @@ use crate::error::{CompanionError, Result};
 use crate::events::{EventStream, READ_TIMEOUT, open_agents_watch};
 use crate::identity::{self, BlobGrants, Runtime};
 use crate::types::{
-    AgentView, CompanionPaths, DeviceAction, DeviceResult, EventFilter, MachineDetail, MachineInfo,
-    ProjectInfo, RemoteRun, SessionSummary, StartAgent, TranscriptEntry, TranscriptPage,
-    code_hosts_of, machines_of, projects_of,
+    AgentView, CloneProjectArgs, CompanionPaths, CreateProjectArgs, DeviceAction, DeviceResult,
+    EventFilter, LogsQuery, MachineDetail, MachineDevices, MachineInfo, MetricsQueryArgs,
+    ProjectInfo, RemoteRun, ReviewArgs, ReviewView, SessionSummary, StartAgent, TranscriptEntry,
+    TranscriptPage, code_hosts_of, machines_of, projects_of, slug_name,
 };
 use anyhow::Context;
 use beep_mesh::{DEADLINE as MESH_DEADLINE, Mesh, PeerClient};
 use beep_proto::SessionId;
 use beep_proto::node::{
-    agent::{ParentLink, SessionsReply, SessionsRequest, Status, valid_branch, valid_model},
+    agent::{
+        ParentLink, SessionDevice, SessionsReply, SessionsRequest, Status, valid_branch,
+        valid_model,
+    },
     device::{
-        self, Input as DeviceInput, MAX_LOG_LINES, MAX_SIDE, MAX_TEXT, Reply as DeviceWireReply,
-        Request as DeviceWireRequest, TouchPhase,
+        self, DeviceState, Input as DeviceInput, MAX_LOG_LINES, MAX_SIDE, MAX_TEXT,
+        Reply as DeviceWireReply, Request as DeviceWireRequest, TouchPhase,
     },
     events::{HeldSessions, Value as EventValue},
     status::{self, Report as StatusReport},
@@ -285,12 +289,35 @@ impl Companion {
 
     /// Queries a coding harness's available models and thinking levels on `machine`.
     pub async fn harness_info(&self, machine: &str, harness: &str) -> Result<Value> {
-        let target = self.resolve_online_machine(machine).await?;
+        self.harness_info_on(Some(machine), harness).await
+    }
+
+    /// Queries a coding harness's available models and thinking levels on `machine`,
+    /// or on the first online code host when `machine` is `None`.
+    pub async fn harness_info_on(&self, machine: Option<&str>, harness: &str) -> Result<Value> {
+        let harness = harness.trim();
+        if harness.is_empty() {
+            return Err(CompanionError::InvalidArgument(
+                "harness must not be empty".into(),
+            ));
+        }
+        let target = match machine.map(str::trim).filter(|m| !m.is_empty()) {
+            Some(name) => self.resolve_online_machine(name).await?,
+            None => {
+                if !self.has_online_host() && !self.code_hosts().is_empty() {
+                    let _ = self.wait_online(Duration::from_secs(5)).await;
+                }
+                self.code_hosts()
+                    .into_iter()
+                    .find(|host| host.online)
+                    .ok_or_else(|| CompanionError::MachineOffline("no online code host".into()))?
+            }
+        };
         let text = self
             .call_tool(
                 target.id,
                 Tool::HarnessInfo,
-                json!({ "harness": harness.trim() }),
+                json!({ "harness": harness }),
                 Duration::from_secs(60),
             )
             .await?;
@@ -460,8 +487,9 @@ impl Companion {
         // `parent.session` intentionally differs from `ToolRequest.session` ("companion"):
         // updated nodes take the `is_companion && standalone` branch cleanly, while older
         // nodes (which ignore `standalone`) hit `same_link` and refuse before starting anything.
+        let harness = args.harness.as_deref().map(str::trim).unwrap_or_default();
         let order = json!({
-            "harness": args.harness.trim(),
+            "harness": harness,
             "prompt": args.prompt,
             "cwd": cwd,
             "model": args.model,
@@ -477,8 +505,10 @@ impl Companion {
                 mode: None,
                 background: false,
             },
+            "account": args.account.as_deref().map(str::trim).filter(|a| !a.is_empty()),
             "title": args.title,
             "worktree": args.worktree,
+            "persona": args.persona.as_deref().map(str::trim).filter(|p| !p.is_empty()),
             "standalone": true,
         });
 
@@ -496,6 +526,79 @@ impl Companion {
             })?;
         let mut view: AgentView = serde_json::from_str(&text)
             .context("invalid JSON returned by start_agent")
+            .map_err(CompanionError::Other)?;
+        if view.machine.is_empty() {
+            view.machine = target.name.clone();
+        }
+        if args.wait {
+            let _ = self
+                .wait_for_session(&target.name, &view.id, Duration::from_secs(45))
+                .await;
+            if let Ok(latest) = self.agent_status(&target.name, &view.id).await {
+                view = latest;
+            }
+        }
+        Ok(view)
+    }
+
+    /// Starts or polls a read-only diff review on `args.machine` over `tools/1`.
+    pub async fn review(&self, args: ReviewArgs) -> Result<ReviewView> {
+        let target = self.resolve_online_machine(&args.machine).await?;
+        let payload = if let Some(id) = args.id.as_deref().map(str::trim).filter(|i| !i.is_empty())
+        {
+            let raw_id = parse_session_id(id, &target)?;
+            json!({ "id": raw_id })
+        } else {
+            if let Some(model) = args
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                && !valid_model(model)
+            {
+                return Err(CompanionError::InvalidArgument(format!(
+                    "invalid model {model:?}"
+                )));
+            }
+            let cwd = match (&args.project, &args.cwd) {
+                (Some(_), Some(_)) => {
+                    return Err(CompanionError::InvalidArgument(
+                        "give either project or cwd, not both".into(),
+                    ));
+                }
+                (Some(project), None) => Some(self.resolve_project_folder(project, target.id)?),
+                (None, cwd) => cwd.clone(),
+            };
+            let session = match args
+                .session
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => Some(parse_session_id(raw, &target)?.to_owned()),
+                None => None,
+            };
+            if session.is_none() && cwd.as_deref().map(str::trim).unwrap_or_default().is_empty() {
+                return Err(CompanionError::InvalidArgument(
+                    "give session, project, or cwd to review (or id to check a running review)"
+                        .into(),
+                ));
+            }
+            json!({
+                "session": session,
+                "cwd": cwd,
+                "base": args.base,
+                "focus": args.focus,
+                "harness": args.harness,
+                "model": args.model,
+            })
+        };
+
+        let text = self
+            .call_tool(target.id, Tool::Review, payload, Duration::from_secs(60))
+            .await?;
+        let mut view: ReviewView = serde_json::from_str(&text)
+            .context("invalid JSON returned by review")
             .map_err(CompanionError::Other)?;
         if view.machine.is_empty() {
             view.machine = target.name;
@@ -807,6 +910,120 @@ impl Companion {
         .await
     }
 
+    /// Syncs `project` on `machine`, or across all online checkouts when `machine` is `None`.
+    pub async fn sync_project_on(&self, machine: Option<&str>, project: &str) -> Result<String> {
+        if let Some(name) = machine.map(str::trim).filter(|m| !m.is_empty()) {
+            return self.sync_project(name, project).await;
+        }
+        let found = self.resolve_project(project)?;
+        let online_checkouts: Vec<String> = found
+            .checkouts
+            .into_iter()
+            .filter(|c| c.online)
+            .map(|c| c.machine_name)
+            .collect();
+        if online_checkouts.is_empty() {
+            return Err(CompanionError::MachineOffline(format!(
+                "no online machine has a checkout of {}",
+                found.name
+            )));
+        }
+        let runs = online_checkouts.iter().map(|host| {
+            let project_name = found.name.clone();
+            async move {
+                let res = self.sync_project(host, &project_name).await;
+                (host.clone(), res)
+            }
+        });
+        let mut lines = Vec::with_capacity(online_checkouts.len());
+        let mut any_ok = false;
+        for (host, outcome) in futures::future::join_all(runs).await {
+            match outcome {
+                Ok(line) => {
+                    any_ok = true;
+                    lines.push(format!("{host}: {line}"));
+                }
+                Err(err) => lines.push(format!("{host}: failed ({err})")),
+            }
+        }
+        let joined = lines.join("\n");
+        if any_ok {
+            Ok(joined)
+        } else {
+            Err(CompanionError::NodeRefused(joined))
+        }
+    }
+
+    /// Lists Git hosts and owners configured in Beep Desktop (`projects_hosts`).
+    pub async fn projects_hosts(&self) -> Result<Value> {
+        crate::desktop::projects_hosts(&self.inner.mesh).await
+    }
+
+    /// Creates a new project on one or more machines (`projects_create`).
+    pub async fn projects_create(&self, args: CreateProjectArgs) -> Result<Value> {
+        crate::desktop::projects_create(&self.inner.mesh, args).await
+    }
+
+    /// Clones a repository URL as a Beep project on one or more machines (`projects_clone`).
+    pub async fn projects_clone(&self, args: CloneProjectArgs) -> Result<Value> {
+        crate::desktop::projects_clone(&self.inner.mesh, args).await
+    }
+
+    /// Finds unimported repository checkouts on online machines (`projects_found`).
+    pub async fn projects_found(&self, machines: Vec<String>) -> Result<Value> {
+        crate::desktop::projects_found(&self.inner.mesh, machines).await
+    }
+
+    /// Imports checkouts previously discovered by [`Self::projects_found`] (`projects_import`).
+    pub async fn projects_import(
+        &self,
+        projects: Vec<String>,
+        machines: Vec<String>,
+    ) -> Result<Value> {
+        crate::desktop::projects_import(&self.inner.mesh, projects, machines).await
+    }
+
+    /// Reads Beep settings and their key descriptions from the mesh (`beep_settings` `get`).
+    pub fn settings_get(&self, key: Option<&str>) -> Result<Value> {
+        crate::desktop::settings_get(&self.inner.mesh, key)
+    }
+
+    /// Updates a Beep setting via an online Beep Desktop (`beep_settings` `set`).
+    pub async fn settings_set(
+        &self,
+        key: &str,
+        value: Value,
+        desktop: Option<&str>,
+    ) -> Result<String> {
+        crate::desktop::settings_set(&self.inner.mesh, key, value, desktop).await
+    }
+
+    /// Collects redacted multi-machine status across the mesh (`beep_status`).
+    pub async fn beep_status(&self) -> Result<String> {
+        crate::diagnostics::beep_status(&self.inner.mesh).await
+    }
+
+    /// Queries redacted Beep logs from a machine (`beep_logs`).
+    pub async fn beep_logs(&self, args: LogsQuery) -> Result<String> {
+        crate::diagnostics::beep_logs(&self.inner.mesh, args).await
+    }
+
+    /// Queries redacted Beep metrics from a machine (`beep_metrics`).
+    pub async fn beep_metrics(&self, args: MetricsQueryArgs) -> Result<String> {
+        crate::diagnostics::beep_metrics(&self.inner.mesh, args).await
+    }
+
+    /// Collects and submits a signed, redacted Beep problem report (`beep_report`).
+    pub async fn beep_report(&self, description: &str, period: Option<&str>) -> Result<String> {
+        crate::diagnostics::beep_report(
+            &self.inner.mesh,
+            self.inner.endpoint.secret_key(),
+            description,
+            period,
+        )
+        .await
+    }
+
     /// Sends one or more local files to `machine` over iroh-blobs + `tools/1`.
     /// `dest`, when provided, is a destination folder on `machine`.
     pub async fn send_files(
@@ -940,8 +1157,100 @@ impl Companion {
         Ok(results)
     }
 
+    /// Lists Android emulators/phones and iOS simulators on one machine or all online hosts.
+    pub async fn list_devices(&self, machine: Option<&str>) -> Result<Vec<MachineDevices>> {
+        let targets = match machine.map(str::trim).filter(|m| !m.is_empty()) {
+            Some(name) => vec![self.resolve_online_machine(name).await?],
+            None => {
+                if !self.has_online_host() && !self.code_hosts().is_empty() {
+                    let _ = self.wait_online(Duration::from_secs(5)).await;
+                }
+                self.code_hosts()
+                    .into_iter()
+                    .filter(|host| host.online)
+                    .collect()
+            }
+        };
+        let explicit = machine.is_some();
+        let queries = targets.into_iter().map(|host| {
+            let this = self.clone();
+            async move {
+                let client = PeerClient::over(this.inner.mesh.clone(), host.id);
+                let reply = this
+                    .device_call(&client, DeviceWireRequest::List {}, Duration::from_secs(60))
+                    .await;
+                (host, reply)
+            }
+        });
+
+        let mut out = Vec::new();
+        for (host, result) in futures::future::join_all(queries).await {
+            match result {
+                Ok(DeviceResult::Devices { devices }) => out.push(MachineDevices {
+                    machine_id: host.id,
+                    machine_name: host.name,
+                    devices,
+                }),
+                Ok(_) => {}
+                Err(err) if explicit => return Err(err),
+                Err(err) => {
+                    tracing::debug!(machine = %host.name, "skipping device_list: {err}");
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Drives Android emulators/phones or iOS simulators on `machine` over `device/1`.
     pub async fn device(&self, machine: &str, action: DeviceAction) -> Result<DeviceResult> {
+        // Validate coordinates upfront before opening any network stream.
+        match &action {
+            DeviceAction::Tap { x, y, .. }
+            | DeviceAction::TapAt {
+                x,
+                y,
+                pixels: false,
+                ..
+            } => {
+                validate_unit_coord("x", *x)?;
+                validate_unit_coord("y", *y)?;
+            }
+            DeviceAction::TapAt {
+                x, y, pixels: true, ..
+            } => {
+                validate_pixel_coord("x", *x)?;
+                validate_pixel_coord("y", *y)?;
+            }
+            DeviceAction::Swipe { x1, y1, x2, y2, .. }
+            | DeviceAction::SwipeAt {
+                x1,
+                y1,
+                x2,
+                y2,
+                pixels: false,
+                ..
+            } => {
+                validate_unit_coord("x1", *x1)?;
+                validate_unit_coord("y1", *y1)?;
+                validate_unit_coord("x2", *x2)?;
+                validate_unit_coord("y2", *y2)?;
+            }
+            DeviceAction::SwipeAt {
+                x1,
+                y1,
+                x2,
+                y2,
+                pixels: true,
+                ..
+            } => {
+                validate_pixel_coord("x1", *x1)?;
+                validate_pixel_coord("y1", *y1)?;
+                validate_pixel_coord("x2", *x2)?;
+                validate_pixel_coord("y2", *y2)?;
+            }
+            _ => {}
+        }
+
         let target = self.resolve_online_machine(machine).await?;
         let client = PeerClient::over(self.inner.mesh.clone(), target.id);
 
@@ -951,6 +1260,7 @@ impl Companion {
                     .await
             }
             DeviceAction::Boot { id } => {
+                let id = self.resolve_device_id(&client, id).await;
                 self.device_call(
                     &client,
                     DeviceWireRequest::Boot { id },
@@ -959,6 +1269,7 @@ impl Companion {
                 .await
             }
             DeviceAction::Shutdown { id } => {
+                let id = self.resolve_device_id(&client, id).await;
                 self.device_call(
                     &client,
                     DeviceWireRequest::Shutdown { id },
@@ -966,7 +1277,62 @@ impl Companion {
                 )
                 .await
             }
+            DeviceAction::Show { id, session } => {
+                let DeviceResult::Devices { devices } = self
+                    .device_call(&client, DeviceWireRequest::List {}, Duration::from_secs(60))
+                    .await?
+                else {
+                    return Err(CompanionError::Other(anyhow::anyhow!(
+                        "unexpected device_list reply"
+                    )));
+                };
+                let found = match_device(&devices, &id.0).ok_or_else(|| {
+                    CompanionError::InvalidArgument(format!(
+                        "no device {:?} found on {}",
+                        id.0, target.name
+                    ))
+                })?;
+                if found.state == DeviceState::Off {
+                    return Err(CompanionError::NodeRefused(format!(
+                        "{} on {} is off; boot it first with device_boot.",
+                        found.name, target.name
+                    )));
+                }
+                if let Some(raw_session) =
+                    session.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                {
+                    let (session_host, raw_id) = match raw_session.split_once('@') {
+                        Some((sid, host)) if !host.trim().is_empty() => {
+                            let host_info = self.resolve_online_machine(host.trim()).await?;
+                            (host_info, sid.trim())
+                        }
+                        _ => (target.clone(), raw_session),
+                    };
+                    if raw_id.is_empty() {
+                        return Err(CompanionError::InvalidArgument(
+                            "session id must not be empty".into(),
+                        ));
+                    }
+                    let used = SessionDevice {
+                        machine: target.id,
+                        device: found.id.clone(),
+                    };
+                    let _ = self
+                        .call_tool(
+                            session_host.id,
+                            Tool::AgentStatus,
+                            json!({
+                                "id": raw_id,
+                                "device": used,
+                            }),
+                            FAST_TIMEOUT,
+                        )
+                        .await?;
+                }
+                Ok(DeviceResult::Done)
+            }
             DeviceAction::Logs { id, lines, filter } => {
+                let id = self.resolve_device_id(&client, id).await;
                 let lines = lines.unwrap_or(DEFAULT_LOG_LINES).clamp(1, MAX_LOG_LINES);
                 self.device_call(
                     &client,
@@ -980,6 +1346,7 @@ impl Companion {
                 .await
             }
             DeviceAction::Ui { id } => {
+                let id = self.resolve_device_id(&client, id).await;
                 self.device_call(
                     &client,
                     DeviceWireRequest::Ui { id },
@@ -988,6 +1355,7 @@ impl Companion {
                 .await
             }
             DeviceAction::Install { id, path } => {
+                let id = self.resolve_device_id(&client, id).await;
                 self.device_call(
                     &client,
                     DeviceWireRequest::Install { id, path },
@@ -996,6 +1364,7 @@ impl Companion {
                 .await
             }
             DeviceAction::Launch { id, target } => {
+                let id = self.resolve_device_id(&client, id).await;
                 self.device_call(
                     &client,
                     DeviceWireRequest::Launch { id, target },
@@ -1004,6 +1373,7 @@ impl Companion {
                 .await
             }
             DeviceAction::Reset { id, app } => {
+                let id = self.resolve_device_id(&client, id).await;
                 self.device_call(
                     &client,
                     DeviceWireRequest::Reset { id, app },
@@ -1012,6 +1382,7 @@ impl Companion {
                 .await
             }
             DeviceAction::Screenshot { id, max_side } => {
+                let id = self.resolve_device_id(&client, id).await;
                 let max_side = max_side
                     .unwrap_or(DEFAULT_SCREENSHOT_SIDE)
                     .clamp(128, MAX_SIDE);
@@ -1041,65 +1412,43 @@ impl Companion {
                 }
             }
             DeviceAction::Tap { id, x, y } => {
-                validate_unit_coord("x", x)?;
-                validate_unit_coord("y", y)?;
-                self.send_device_inputs(
-                    &client,
-                    id,
-                    vec![
-                        (
-                            DeviceInput::Touch {
-                                phase: TouchPhase::Down,
-                                x,
-                                y,
-                            },
-                            TOUCH_PACE,
-                        ),
-                        (
-                            DeviceInput::Touch {
-                                phase: TouchPhase::Up,
-                                x,
-                                y,
-                            },
-                            Duration::ZERO,
-                        ),
-                    ],
-                )
+                let id = self.resolve_device_id(&client, id).await;
+                self.send_device_inputs(&client, id, DEFAULT_SCREENSHOT_SIDE, move |_, _| {
+                    Ok(tap_inputs(x, y))
+                })
+                .await
+            }
+            DeviceAction::TapAt { id, x, y, pixels } => {
+                let id = self.resolve_device_id(&client, id).await;
+                self.send_device_inputs(&client, id, DEFAULT_SCREENSHOT_SIDE, move |w, h| {
+                    let (nx, ny) = scale_coords(x, y, w, h, pixels)?;
+                    Ok(tap_inputs(nx, ny))
+                })
                 .await
             }
             DeviceAction::Swipe { id, x1, y1, x2, y2 } => {
-                validate_unit_coord("x1", x1)?;
-                validate_unit_coord("y1", y1)?;
-                validate_unit_coord("x2", x2)?;
-                validate_unit_coord("y2", y2)?;
-                let mut inputs = vec![(
-                    DeviceInput::Touch {
-                        phase: TouchPhase::Down,
-                        x: x1,
-                        y: y1,
-                    },
-                    TOUCH_PACE,
-                )];
-                for step in 1..=5 {
-                    let t = step as f32 / 5.0;
-                    inputs.push((
-                        DeviceInput::Touch {
-                            phase: TouchPhase::Move,
-                            x: x1 + (x2 - x1) * t,
-                            y: y1 + (y2 - y1) * t,
-                        },
-                        TOUCH_PACE,
-                    ));
-                }
-                inputs.push((
-                    DeviceInput::Touch {
-                        phase: TouchPhase::Up,
-                        x: x2,
-                        y: y2,
-                    },
-                    Duration::ZERO,
-                ));
-                self.send_device_inputs(&client, id, inputs).await
+                let id = self.resolve_device_id(&client, id).await;
+                self.send_device_inputs(&client, id, DEFAULT_SCREENSHOT_SIDE, move |_, _| {
+                    Ok(swipe_inputs(x1, y1, x2, y2, None))
+                })
+                .await
+            }
+            DeviceAction::SwipeAt {
+                id,
+                x1,
+                y1,
+                x2,
+                y2,
+                duration_ms,
+                pixels,
+            } => {
+                let id = self.resolve_device_id(&client, id).await;
+                self.send_device_inputs(&client, id, DEFAULT_SCREENSHOT_SIDE, move |w, h| {
+                    let (nx1, ny1) = scale_coords(x1, y1, w, h, pixels)?;
+                    let (nx2, ny2) = scale_coords(x2, y2, w, h, pixels)?;
+                    Ok(swipe_inputs(nx1, ny1, nx2, ny2, duration_ms))
+                })
+                .await
             }
             DeviceAction::Type { id, text } => {
                 if text.is_empty() || text.len() > MAX_TEXT {
@@ -1107,11 +1456,10 @@ impl Companion {
                         "text must be between 1 and {MAX_TEXT} bytes"
                     )));
                 }
-                self.send_device_inputs(
-                    &client,
-                    id,
-                    vec![(DeviceInput::Text { text }, Duration::ZERO)],
-                )
+                let id = self.resolve_device_id(&client, id).await;
+                self.send_device_inputs(&client, id, 256, move |_, _| {
+                    Ok(vec![(DeviceInput::Text { text }, Duration::ZERO)])
+                })
                 .await
             }
             DeviceAction::Press { id, key, button } => {
@@ -1124,8 +1472,11 @@ impl Companion {
                         ));
                     }
                 };
-                self.send_device_inputs(&client, id, vec![(input, Duration::ZERO)])
-                    .await
+                let id = self.resolve_device_id(&client, id).await;
+                self.send_device_inputs(&client, id, 256, move |_, _| {
+                    Ok(vec![(input, Duration::ZERO)])
+                })
+                .await
             }
         }
     }
@@ -1269,25 +1620,42 @@ impl Companion {
         DeviceResult::from_wire(reply).map_err(CompanionError::NodeRefused)
     }
 
+    async fn resolve_device_id(
+        &self,
+        client: &PeerClient,
+        wanted: device::DeviceId,
+    ) -> device::DeviceId {
+        let Ok(DeviceResult::Devices { devices }) = self
+            .device_call(client, DeviceWireRequest::List {}, Duration::from_secs(30))
+            .await
+        else {
+            return wanted;
+        };
+        match_device(&devices, &wanted.0)
+            .map(|dev| dev.id.clone())
+            .unwrap_or(wanted)
+    }
+
     async fn send_device_inputs(
         &self,
         client: &PeerClient,
         id: device::DeviceId,
-        inputs: Vec<(DeviceInput, Duration)>,
+        max_side: u32,
+        build: impl FnOnce(u32, u32) -> Result<Vec<(DeviceInput, Duration)>>,
     ) -> Result<DeviceResult> {
         let (mut tx, mut rx) = client
             .open_sending(
                 device::PROTOCOL,
-                &DeviceWireRequest::Attach { id, max_side: 256 },
+                &DeviceWireRequest::Attach { id, max_side },
             )
             .await?;
         // Wait for the initial attach confirmation frame (or error) before injecting input.
-        match timeout(FAST_TIMEOUT, rx.recv::<DeviceWireReply>())
+        let (width, height) = match timeout(FAST_TIMEOUT, rx.recv::<DeviceWireReply>())
             .await
             .map_err(|_| CompanionError::Timeout("device attach".into()))?
             .map_err(CompanionError::Other)?
         {
-            Some(DeviceWireReply::Frame(_)) => {}
+            Some(DeviceWireReply::Frame(frame)) => (frame.width, frame.height),
             Some(DeviceWireReply::Failed { reason }) | Some(DeviceWireReply::Ended { reason }) => {
                 return Err(CompanionError::NodeRefused(reason));
             }
@@ -1296,7 +1664,8 @@ impl Companion {
                     "unexpected device attach reply: {other:?}"
                 )));
             }
-        }
+        };
+        let inputs = build(width, height)?;
 
         for (input, after) in inputs {
             tx.send(&DeviceWireRequest::Input { input })
@@ -1417,22 +1786,115 @@ impl Companion {
     }
 }
 
-fn slug_name(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut prev_dash = false;
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
+fn match_device<'a>(
+    devices: &'a [beep_proto::node::device::Device],
+    wanted: &str,
+) -> Option<&'a beep_proto::node::device::Device> {
+    let trimmed = wanted.trim();
+    if let Some(exact) = devices.iter().find(|dev| dev.id.0 == trimmed) {
+        return Some(exact);
     }
-    while out.ends_with('-') {
-        out.pop();
+    if let Some(named) = devices
+        .iter()
+        .find(|dev| dev.name.eq_ignore_ascii_case(trimmed))
+    {
+        return Some(named);
     }
-    out
+    let wanted_slug = slug_name(trimmed);
+    (!wanted_slug.is_empty())
+        .then(|| {
+            devices
+                .iter()
+                .find(|dev| slug_name(&dev.name) == wanted_slug)
+        })
+        .flatten()
+}
+
+fn validate_pixel_coord(name: &str, value: f32) -> Result<()> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(CompanionError::InvalidArgument(format!(
+            "{name} must be a non-negative finite pixel coordinate"
+        )));
+    }
+    Ok(())
+}
+
+fn scale_coords(x: f32, y: f32, width: u32, height: u32, pixels: bool) -> Result<(f32, f32)> {
+    if !pixels {
+        return Ok((x, y));
+    }
+    if width == 0 || height == 0 {
+        return Err(CompanionError::Other(anyhow::anyhow!(
+            "device screenshot returned zero dimensions"
+        )));
+    }
+    Ok((
+        (x / width as f32).clamp(0.0, 1.0),
+        (y / height as f32).clamp(0.0, 1.0),
+    ))
+}
+
+fn tap_inputs(x: f32, y: f32) -> Vec<(DeviceInput, Duration)> {
+    vec![
+        (
+            DeviceInput::Touch {
+                phase: TouchPhase::Down,
+                x,
+                y,
+            },
+            TOUCH_PACE,
+        ),
+        (
+            DeviceInput::Touch {
+                phase: TouchPhase::Up,
+                x,
+                y,
+            },
+            Duration::ZERO,
+        ),
+    ]
+}
+
+fn swipe_inputs(
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    duration_ms: Option<u64>,
+) -> Vec<(DeviceInput, Duration)> {
+    const STEPS: u64 = 5;
+    let pace = match duration_ms {
+        Some(ms) => Duration::from_millis(ms.min(5_000) / (STEPS + 1)),
+        None => TOUCH_PACE,
+    };
+    let mut inputs = vec![(
+        DeviceInput::Touch {
+            phase: TouchPhase::Down,
+            x: x1,
+            y: y1,
+        },
+        pace,
+    )];
+    for step in 1..=STEPS {
+        let t = step as f32 / STEPS as f32;
+        inputs.push((
+            DeviceInput::Touch {
+                phase: TouchPhase::Move,
+                x: x1 + (x2 - x1) * t,
+                y: y1 + (y2 - y1) * t,
+            },
+            pace,
+        ));
+    }
+    inputs.push((
+        DeviceInput::Touch {
+            phase: TouchPhase::Up,
+            x: x2,
+            y: y2,
+        },
+        Duration::ZERO,
+    ));
+    inputs
 }
 
 fn resolve_in(devices: &[MachineInfo], machine: &str) -> Result<MachineInfo> {

@@ -78,11 +78,13 @@ wire_structs! {
 
     /// `settings/dictation`: voice dictation preferences shared across desktops and phones.
     /// `model` is `None` until picked, which uses the first configured speech-to-text model.
+    /// `language` is `None` for automatic detection, or an ISO 639 code such as `"en"`.
     #[serde(default)]
     pub struct DictationSettings {
         pub enabled: bool,
         pub model: Option<String>,
         pub shortcut: bool,
+        pub language: Option<String>,
     }
 
     /// `settings/voice`: the live voice mode provider and voices. `provider` is `None` until
@@ -106,6 +108,7 @@ impl Default for DictationSettings {
             enabled: false,
             model: None,
             shortcut: true,
+            language: None,
         }
     }
 }
@@ -113,13 +116,31 @@ impl Default for DictationSettings {
 impl DictationSettings {
     /// Whether these settings can be saved.
     pub fn check(&self) -> Result<(), crate::ApiError> {
-        match self.model.as_deref() {
-            Some(model) if !super::agent::valid_model(model) => {
-                Err(crate::ApiError::bad_request("Enter a valid model id."))
-            }
-            _ => Ok(()),
+        if let Some(model) = self.model.as_deref()
+            && !super::agent::valid_model(model)
+        {
+            return Err(crate::ApiError::bad_request("Enter a valid model id."));
         }
+
+        if let Some(language) = self.language.as_deref()
+            && !valid_language(language)
+        {
+            return Err(crate::ApiError::bad_request("Enter a valid language code."));
+        }
+
+        Ok(())
     }
+}
+
+fn valid_language(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    (2..=16).contains(&bytes.len())
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        && !code.contains("--")
 }
 
 impl VoiceSettings {
@@ -282,6 +303,9 @@ pub struct ProjectRecord {
     /// every harness. Each node refuses a session of another harness there.
     #[serde(default)]
     pub harnesses: Option<Vec<AgentSlug>>,
+    /// Saved additions, moves and removals of Git remotes, replayed on machines that were offline.
+    #[serde(default)]
+    pub remote_changes: Vec<RemoteChange>,
 }
 
 impl ProjectRecord {
@@ -298,6 +322,14 @@ impl ProjectRecord {
 pub struct RemoteRename {
     pub from: String,
     pub to: String,
+}
+
+/// A saved change to a named Git remote (`from: None` adds, `to: None` removes, both replaces).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteChange {
+    pub name: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
 }
 
 /// `project/<org/repo>/<machine>`: one machine's checkout of a project.

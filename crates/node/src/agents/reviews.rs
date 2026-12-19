@@ -34,6 +34,23 @@ pub(crate) const NUDGE: &str = "Call submit_review with your findings.";
 impl Starter {
     /// Starts a reviewer as `order` says and gives its review as it starts.
     pub(crate) async fn start_review(&self, order: ReviewOrder) -> Result<ReviewRun, String> {
+        self.start_review_with(order, None).await
+    }
+
+    /// Starts a reviewer requested over `tools/1` by `peer`.
+    pub(crate) async fn start_peer_review(
+        &self,
+        peer: iroh::EndpointId,
+        order: ReviewOrder,
+    ) -> Result<ReviewRun, String> {
+        self.start_review_with(order, Some(peer)).await
+    }
+
+    async fn start_review_with(
+        &self,
+        order: ReviewOrder,
+        peer: Option<iroh::EndpointId>,
+    ) -> Result<ReviewRun, String> {
         self.catalog.kind_or_refusal(&order.agent)?;
 
         let (cwd, base, harness) = (order.cwd.clone(), order.base.clone(), order.agent.clone());
@@ -114,6 +131,7 @@ impl Starter {
             run: run.clone(),
             parent,
             parent_key,
+            peer,
             _watch: Some(AbortOnDropHandle::new(watch)),
         });
         Ok(run)
@@ -139,6 +157,36 @@ impl Reviews {
             (kept.parent.as_ref() == Some(who)).then(|| kept.run.clone())
         })
         .flatten()
+    }
+
+    /// The review `id`, when `peer` asked for it over `tools/1`.
+    pub(crate) fn review_for_peer(
+        &self,
+        peer: iroh::EndpointId,
+        id: &SessionId,
+    ) -> Option<ReviewRun> {
+        self.with(id, |kept| {
+            (kept.peer == Some(peer)).then(|| kept.run.clone())
+        })
+        .flatten()
+    }
+
+    /// The review `id` of `peer` once it is no longer running.
+    pub(crate) async fn review_ended_for_peer(
+        &self,
+        peer: iroh::EndpointId,
+        id: &SessionId,
+    ) -> Option<ReviewRun> {
+        loop {
+            let changed = self.changed.notified();
+            let run = self.review_for_peer(peer, id)?;
+
+            if !run.running() {
+                return Some(run);
+            }
+
+            changed.await;
+        }
     }
 
     /// The review `id` of `who` once it is no longer running, or as it was

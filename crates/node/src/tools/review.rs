@@ -7,9 +7,10 @@ use crate::agents::reply::{fail, json_done, ok, parse};
 use crate::agents::{Agents, family::WAIT_LIMIT, reviews::MAX_FINDINGS};
 use beep_proto::SessionId;
 use beep_proto::node::{
-    agent::{ReviewOrder, ReviewRun, SessionInfo, SubmittedReview},
+    agent::{ReviewOrder, ReviewRun, SessionInfo, SubmittedReview, valid_model},
     tools::{Reply, Request},
 };
+use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
@@ -59,6 +60,144 @@ impl From<ReviewRun> for ReviewView {
 /// Answers `review` for the session that called it.
 pub(super) async fn review(node: &Node, request: &Request) -> Reply {
     run_review(node, request).await.unwrap_or_else(fail)
+}
+
+/// Answers `review` for a mesh peer or companion over `tools/1`.
+pub(super) async fn answer_peer(
+    agents: &Agents,
+    peer: EndpointId,
+    commands_off: Option<&str>,
+    request: &Request,
+) -> Reply {
+    run_peer_review(agents, peer, commands_off, request)
+        .await
+        .unwrap_or_else(fail)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerReviewArgs {
+    id: Option<String>,
+    session: Option<String>,
+    cwd: Option<String>,
+    base: Option<String>,
+    focus: Option<String>,
+    harness: Option<String>,
+    model: Option<String>,
+}
+
+async fn run_peer_review(
+    agents: &Agents,
+    peer: EndpointId,
+    commands_off: Option<&str>,
+    request: &Request,
+) -> Result<Reply, String> {
+    let args: PeerReviewArgs = parse(&request.args)?;
+
+    let run = match args.id {
+        Some(id) => {
+            let trimmed = id.trim();
+            agents
+                .reviews
+                .review_for_peer(peer, &Into::<SessionId>::into(trimmed))
+                .ok_or_else(|| format!("You have no review {trimmed} on this machine."))?
+        }
+        None => {
+            if let Some(reason) = commands_off {
+                return Err(reason.to_owned());
+            }
+            if let Some(model) = args
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                && !valid_model(model)
+            {
+                return Err(format!("Invalid model id {model:?}."));
+            }
+
+            let session_arg = args
+                .session
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let cwd_arg = args
+                .cwd
+                .map(|c| c.trim().to_owned())
+                .filter(|c| !c.is_empty());
+
+            let order = if let Some(raw_session) = session_arg {
+                let target_session = agents
+                    .sessions
+                    .companion_session(peer, &Into::<SessionId>::into(raw_session))
+                    .ok_or_else(|| format!("There is no session {raw_session} here."))?;
+
+                if target_session.reviewer {
+                    return Err("A reviewer does not start reviews.".to_owned());
+                }
+
+                let info = target_session.info();
+                let (agent, model) = target(&info, args.harness, args.model);
+                ReviewOrder {
+                    cwd: cwd_arg.unwrap_or(info.cwd),
+                    agent,
+                    model,
+                    effort: None,
+                    fast: None,
+                    base: args.base.unwrap_or_default(),
+                    focus: args.focus.unwrap_or_default(),
+                    parent: Some(target_session.id.clone()),
+                }
+            } else {
+                let cwd = cwd_arg
+                    .ok_or_else(|| "Give `cwd`, `project`, or `session` to review.".to_owned())?;
+                let agent = args
+                    .harness
+                    .map(|h| h.trim().to_owned())
+                    .filter(|h| !h.is_empty())
+                    .or_else(|| agents.catalog.auto_harness().map(|kind| kind.name))
+                    .ok_or_else(|| "This machine has no coding agents available.".to_owned())?;
+                let model = args
+                    .model
+                    .map(|m| m.trim().to_owned())
+                    .filter(|m| !m.is_empty());
+                ReviewOrder {
+                    cwd,
+                    agent,
+                    model,
+                    effort: None,
+                    fast: None,
+                    base: args.base.unwrap_or_default(),
+                    focus: args.focus.unwrap_or_default(),
+                    parent: None,
+                }
+            };
+
+            agents.starter.start_peer_review(peer, order).await?
+        }
+    };
+
+    Ok(answer(&waited_peer(agents, peer, run).await))
+}
+
+async fn waited_peer(agents: &Agents, peer: EndpointId, run: ReviewRun) -> ReviewView {
+    match timeout(
+        WAIT_LIMIT,
+        agents.reviews.review_ended_for_peer(peer, &run.id),
+    )
+    .await
+    {
+        Ok(ended) => ReviewView::from(ended.unwrap_or(run)),
+        Err(_) => {
+            let mut view =
+                ReviewView::from(agents.reviews.review_for_peer(peer, &run.id).unwrap_or(run));
+            view.note = Some(format!(
+                "Still reviewing after {} seconds. Call review with this id to check again.",
+                WAIT_LIMIT.as_secs()
+            ));
+            view
+        }
+    }
 }
 
 /// Answers `submit_review` for the session that called it.

@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "beep-node"
-version = "0.9.12"
+version = "0.9.15"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -1458,12 +1458,16 @@ dependencies = [
  "beep-mesh",
  "beep-node",
  "beep-proto",
+ "beep-report",
+ "chrono",
  "clap",
  "dirs 7.0.0",
  "futures",
+ "humantime",
  "iroh",
  "iroh-blobs",
  "iroh-tickets",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

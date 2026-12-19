@@ -135,6 +135,24 @@ impl Sessions {
         crate::lock(&self.companions).get(id).copied()
     }
 
+    /// Finds a session `peer` (a paired companion) can inspect, message, or review.
+    pub(crate) fn companion_session(
+        &self,
+        peer: EndpointId,
+        id: &SessionId,
+    ) -> Option<Arc<Session>> {
+        if let Some(session) = self
+            .get(id)
+            .filter(|session| self.companion_owner(&session.id) == Some(peer))
+        {
+            return Some(session);
+        }
+
+        self.peers(Some(0))
+            .into_iter()
+            .find(|session| session.id == *id || session.link_name() == *id)
+    }
+
     /// Every named session but the reviewers, oldest first.
     pub(super) fn list(&self) -> Vec<SessionInfo> {
         self.listed(false)

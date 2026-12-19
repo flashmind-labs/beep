@@ -31,6 +31,10 @@ pub(in crate::agents) fn read(root: &Path, ask: &DiffAsk) -> Result<WorkDiff> {
         bail!("{} is not a folder", root.display());
     }
 
+    if crate::fs::git_read::git_dir(root).is_none() {
+        bail!("{} is not in a git checkout", root.display());
+    }
+
     let inside = git(root, &["rev-parse", "--is-inside-work-tree"])
         .ok()
         .is_some_and(|out| out.trim() == "true");

@@ -11,7 +11,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError, SyncSender},
     },
@@ -511,10 +511,14 @@ struct Installed {
 
 impl Inner {
     fn install(&mut self, roots: &[PathBuf]) -> Result<Installed> {
+        self.install_in(roots, &HOME)
+    }
+
+    fn install_in(&mut self, roots: &[PathBuf], home: &[PathBuf]) -> Result<Installed> {
         let mut wanted = BTreeMap::new();
         let anchors: Vec<_> = roots
             .iter()
-            .filter_map(|root| existing(root).ok().map(|anchor| (root, anchor)))
+            .filter_map(|root| existing_in(root, home).ok().map(|anchor| (root, anchor)))
             .collect();
 
         for (_, (path, mode)) in anchors.iter().cloned() {
@@ -533,13 +537,13 @@ impl Inner {
             .filter(|(_, mode)| **mode == RecursiveMode::Recursive)
             .map(|(path, _)| path.clone())
             .collect();
-        wanted.retain(|path, _| !recursive.iter().any(|parent| covers(parent, path)));
+        wanted.retain(|path, _| !recursive.iter().any(|parent| covers_in(parent, path, home)));
         let stale = self.state.stale.swap(false, Ordering::AcqRel);
         // A root's folder replaced at the same path keeps its entry but not
         // its OS watch: it is made again, and only it.
         let lost: Vec<_> = std::mem::take(&mut *crate::lock(&self.state.lost))
             .iter()
-            .filter_map(|root| existing(root).ok().map(|(path, _)| path))
+            .filter_map(|root| existing_in(root, home).ok().map(|(path, _)| path))
             .collect();
         let again = |path: &PathBuf| stale || lost.contains(path);
 
@@ -564,7 +568,8 @@ impl Inner {
             .iter()
             .filter(|(_, (anchor, _))| {
                 added.iter().any(|(path, mode)| {
-                    path == anchor || (*mode == RecursiveMode::Recursive && covers(path, anchor))
+                    path == anchor
+                        || (*mode == RecursiveMode::Recursive && covers_in(path, anchor, home))
                 })
             })
             .map(|(root, _)| (*root).clone())
@@ -734,11 +739,45 @@ fn kind_of(event: &notify::Result<notify::Event>) -> &'static str {
     }
 }
 
+static HOME: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let mut paths = vec![home.clone()];
+
+    if let Ok(real) = crate::fs::paths::canonicalize(&home)
+        && real != home
+    {
+        paths.push(real);
+    }
+
+    paths
+});
+
+/// Whether `path` is the user's home folder, which holds OS caches, agent
+/// stores and unrelated checkouts and is therefore never watched or walked
+/// recursively as a single work folder.
+pub(crate) fn is_home(path: &Path) -> bool {
+    is_home_in(path, &HOME)
+}
+
+fn is_home_in(path: &Path, home: &[PathBuf]) -> bool {
+    home.iter().any(|candidate| candidate == path)
+}
+
 /// Git's own folder is left out of a checkout's root: objects, logs and
 /// fetch results change on every Git command. Callers that need its refs or
 /// index watch those paths as roots of their own.
 fn affects(root: &Path, path: &Path) -> bool {
+    affects_in(root, path, &HOME)
+}
+
+fn affects_in(root: &Path, path: &Path, home: &[PathBuf]) -> bool {
     if let Ok(relative) = path.strip_prefix(root) {
+        if is_home_in(root, home) && relative.components().count() > 1 {
+            return false;
+        }
+
         return !unwatched(relative)
             && !relative
                 .components()
@@ -749,22 +788,38 @@ fn affects(root: &Path, path: &Path) -> bool {
 }
 
 /// Whether a recursive watch of `parent` holds the watch for `path` below
-/// it. On Linux it does not reach into `UNWATCHED` folders.
-fn covers(parent: &Path, path: &Path) -> bool {
+/// it. On Linux it does not reach into `UNWATCHED` folders, and a home folder
+/// is only watched at its top level.
+fn covers_in(parent: &Path, path: &Path, home: &[PathBuf]) -> bool {
+    if is_home_in(parent, home) {
+        return false;
+    }
+
     if cfg!(target_os = "linux") {
-        return reports(parent, path);
+        return reports_in(parent, path, home);
     }
 
     path != parent && path.starts_with(parent)
 }
 
+#[cfg(target_os = "linux")]
+fn covers(parent: &Path, path: &Path) -> bool {
+    covers_in(parent, path, &HOME)
+}
+
 /// Whether changes at `path`, below `parent`, reach a watch of `parent`:
-/// not those inside an `UNWATCHED` folder, such as a linked worktree.
+/// not those inside an `UNWATCHED` folder, such as a linked worktree, or
+/// below a home folder's top level.
 pub(crate) fn reports(parent: &Path, path: &Path) -> bool {
+    reports_in(parent, path, &HOME)
+}
+
+fn reports_in(parent: &Path, path: &Path, home: &[PathBuf]) -> bool {
     path != parent
-        && path
-            .strip_prefix(parent)
-            .is_ok_and(|relative| !unwatched(relative))
+        && path.strip_prefix(parent).is_ok_and(|relative| {
+            (!is_home_in(parent, home) || relative.components().count() == 1)
+                && !unwatched(relative)
+        })
 }
 
 /// Whether a relative path passes through an `UNWATCHED` folder.
@@ -785,17 +840,34 @@ fn unwatched(relative: &Path) -> bool {
 /// most commands, and the recursive watch of the checkout still covers it, so
 /// that alone does not watch it again.
 fn lost<'a>(roots: &'a [PathBuf], path: &'a Path) -> impl Iterator<Item = &'a PathBuf> {
+    lost_in(roots, path, &HOME)
+}
+
+fn lost_in<'a>(
+    roots: &'a [PathBuf],
+    path: &'a Path,
+    home: &'a [PathBuf],
+) -> impl Iterator<Item = &'a PathBuf> {
     roots.iter().filter(move |root| {
         root.starts_with(path)
             && !roots
                 .iter()
-                .any(|other| covers(other, root) && !other.starts_with(path))
+                .any(|other| covers_in(other, root, home) && !other.starts_with(path))
     })
 }
 
 fn existing(root: &Path) -> Result<(PathBuf, RecursiveMode)> {
+    existing_in(root, &HOME)
+}
+
+fn existing_in(root: &Path, home: &[PathBuf]) -> Result<(PathBuf, RecursiveMode)> {
     if root.exists() {
-        return Ok((root.to_owned(), RecursiveMode::Recursive));
+        let mode = if is_home_in(root, home) {
+            RecursiveMode::NonRecursive
+        } else {
+            RecursiveMode::Recursive
+        };
+        return Ok((root.to_owned(), mode));
     }
 
     for parent in root.ancestors().skip(1) {

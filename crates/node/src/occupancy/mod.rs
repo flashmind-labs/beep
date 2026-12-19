@@ -29,7 +29,7 @@ use beep_proto::{
 };
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -194,47 +194,43 @@ impl Occupancy {
             return registered.presence;
         }
 
-        let held = self.held(agent, std::slice::from_ref(found)).await;
+        if found.pid.is_some() {
+            return found.presence;
+        }
+
+        // Claude Code does not hold its transcript open. Its processes were
+        // checked when listing the session.
+        if agent == Agent::Claude {
+            return settle(found.presence, None, Holding::Closed);
+        }
+
+        let stores = self.stores().clone();
+        let id = found.id.clone();
+        let file = tokio::task::spawn_blocking(move || stores.file(Some(agent), &id))
+            .await
+            .unwrap_or_else(|e| {
+                log::warn!("could not find the session's file: {e}");
+                None
+            });
+        let Some(file) = file else {
+            return found.presence;
+        };
+
+        let held = self
+            .held_files(HashMap::from([(file, found.id.clone())]))
+            .await;
         settle(
             found.presence,
-            found.pid,
+            None,
             held.get(&found.id).copied().unwrap_or(Holding::Unknown),
         )
     }
 
-    /// What holds the file of each of `found` that no process was seen
-    /// running, by session id, all looked up at once.
-    pub(crate) async fn held(
+    /// Check all known paths in one pass, ignoring files opened by this node.
+    pub(crate) async fn held_files(
         &self,
-        agent: Agent,
-        found: &[ExternalSession],
+        files: HashMap<PathBuf, SessionId>,
     ) -> HashMap<SessionId, Holding> {
-        let ids: Vec<SessionId> = found
-            .iter()
-            .filter(|found| found.pid.is_none())
-            .map(|found| found.id.clone())
-            .collect();
-        // Claude Code does not keep its transcript open, but its processes
-        // were looked at already and none runs these sessions.
-        if agent == Agent::Claude {
-            return ids.into_iter().map(|id| (id, Holding::Closed)).collect();
-        }
-
-        if ids.is_empty() {
-            return HashMap::new();
-        }
-
-        let stores = self.stores().clone();
-        let files = tokio::task::spawn_blocking(move || {
-            ids.into_iter()
-                .filter_map(|id| Some((stores.file(Some(agent), &id)?, id)))
-                .collect::<HashMap<std::path::PathBuf, SessionId>>()
-        })
-        .await
-        .unwrap_or_else(|e| {
-            log::warn!("could not find the sessions' files: {e}");
-            HashMap::new()
-        });
         let open = self
             .0
             .holders

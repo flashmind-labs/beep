@@ -192,3 +192,81 @@ fn event_filter_with_machine_id_does_not_overmatch_duplicate_display_name() {
     assert!(!filter.matches(&from_one));
     assert!(filter.matches(&from_two));
 }
+
+#[test]
+fn tool_catalog_lists_all_companion_and_beep_parity_tools_with_valid_schemas() {
+    use std::collections::HashSet;
+
+    let catalog = super::tool_catalog();
+    let mut names = HashSet::new();
+    for entry in &catalog {
+        let name = entry["name"].as_str().expect("tool name");
+        assert!(names.insert(name), "duplicate tool name {name}");
+        assert!(
+            entry["description"]
+                .as_str()
+                .is_some_and(|d| !d.trim().is_empty()),
+            "missing description on {name}"
+        );
+        assert_eq!(
+            entry["inputSchema"]["type"], "object",
+            "non-object schema on {name}"
+        );
+        assert_eq!(
+            entry["inputSchema"]["additionalProperties"], false,
+            "additionalProperties must be false on {name}"
+        );
+    }
+
+    for expected in [
+        "list_machines",
+        "machine_status",
+        "list_projects",
+        "projects_hosts",
+        "projects_create",
+        "projects_clone",
+        "projects_found",
+        "projects_import",
+        "harness_info",
+        "list_sessions",
+        "list_agents",
+        "start_agent",
+        "agent_status",
+        "send_to_agent",
+        "stop_agent",
+        "wait_for_session",
+        "review",
+        "read_events",
+        "wait_for_event",
+        "read_session_transcript",
+        "remote_run",
+        "remote_run_status",
+        "remote_run_cancel",
+        "sync_project",
+        "send_files",
+        "device_list",
+        "device_boot",
+        "device_shutdown",
+        "device_show",
+        "device_screenshot",
+        "device_tap",
+        "device_swipe",
+        "device_type",
+        "device_press",
+        "device_logs",
+        "device_ui",
+        "device_install",
+        "device_launch",
+        "device_reset",
+        "beep_status",
+        "beep_logs",
+        "beep_metrics",
+        "beep_report",
+        "beep_settings",
+    ] {
+        assert!(
+            names.contains(expected),
+            "missing expected tool {expected} in tool_catalog()"
+        );
+    }
+}

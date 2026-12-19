@@ -28,6 +28,8 @@ pub(super) struct Kept {
     pub(super) parent: Option<Who>,
     /// The parent's id on this node.
     pub(super) parent_key: Option<SessionId>,
+    /// Peer endpoint when a mesh peer or companion requested the review over `tools/1`.
+    pub(super) peer: Option<iroh::EndpointId>,
     /// Follows the reviewer until it is done.
     pub(super) _watch: Option<AbortOnDropHandle<()>>,
 }

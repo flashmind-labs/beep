@@ -1,7 +1,7 @@
 //! A transcript read from the files Codex, pi, flsh and Antigravity keep (`Stores::transcript`):
 //! the last entries as the node answers a transcript request with them.
 
-use super::common::{Agent, Launches, unix_millis};
+use super::common::{Agent, CodexTranscript, Launches, unix_millis};
 use super::{Stores, agy, codex_run};
 use crate::calls::Tool as BeepTool;
 use crate::logs::subagent::Subagent;
@@ -10,8 +10,8 @@ use crate::logs::subagent::{
 };
 use crate::logs::window::Excerpt;
 use crate::logs::window::{
-    MAX_ENTRY, MAX_HEAD, MAX_READ, STARTED_AGENT, append_started_child, content_text, entry,
-    finish_tool_call, tail_lines, titled_call, window,
+    MAX_ENTRY, MAX_HEAD, MAX_LINE_BYTES, STARTED_AGENT, append_started_child, contains_bytes,
+    content_text, entry, finish_tool_call, read_jsonl_line, titled_call, window,
 };
 use crate::tags;
 use crate::text::cut;
@@ -22,13 +22,39 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-/// Reads a transcript file into entries.
-type Parse = fn(&Path) -> io::Result<Vec<Entry>>;
+/// Streams parsed JSON objects from byte 0 of `path` without truncating old history.
+struct JsonLines {
+    reader: BufReader<File>,
+    buf: Vec<u8>,
+}
+
+impl Iterator for JsonLines {
+    type Item = Value;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Ok(Some(raw)) = read_jsonl_line(&mut self.reader, &mut self.buf, MAX_LINE_BYTES) {
+            if raw.oversized {
+                continue;
+            }
+            if let Ok(value) = serde_json::from_slice::<Value>(&self.buf) {
+                return Some(value);
+            }
+        }
+        None
+    }
+}
+
+fn json_lines(path: &Path) -> io::Result<JsonLines> {
+    Ok(JsonLines {
+        reader: BufReader::new(File::open(path)?),
+        buf: Vec::new(),
+    })
+}
 
 impl Stores {
     /// The last `last` entries of session `id` in the files these stores
@@ -75,19 +101,26 @@ impl Stores {
             }));
         }
 
-        let (parse, file): (Parse, _) = match (seen.agent, &seen.file) {
-            (Agent::Codex, Some(file)) => (codex, file),
-            (Agent::Pi, Some(file)) => (pi, file),
-            (Agent::Flsh, Some(file)) => (flsh, file),
+        let mut entries = match (seen.agent, &seen.file) {
+            (Agent::Codex, Some(file)) => {
+                self.memos
+                    .codex_transcripts
+                    .read_since(file, |prior| codex_since(file, prior))?
+                    .entries
+            }
+            (Agent::Pi, Some(file)) => self
+                .memos
+                .transcripts
+                .read(file, || pi(file).map(Arc::new))?,
+            (Agent::Flsh, Some(file)) => self
+                .memos
+                .transcripts
+                .read(file, || flsh(file).map(Arc::new))?,
             (agent, _) => bail!(
                 "{}'s transcript cannot be read yet, only its title and folder",
                 agent.as_ref()
             ),
         };
-        let mut entries = self
-            .memos
-            .transcripts
-            .read(file, || parse(file).map(Arc::new))?;
         if seen.agent == Agent::Codex {
             let parent = id
                 .as_ref()
@@ -152,10 +185,37 @@ impl Stores {
     }
 }
 
-/// The lines of the last `MAX_READ` bytes of the file at `path`; a line cut
-/// by the start of that stretch is left out.
-fn lines(path: &Path) -> io::Result<impl Iterator<Item = Value>> {
-    Ok(tail_lines(path, MAX_READ)?.filter_map(|line| serde_json::from_str::<Value>(&line).ok()))
+const HEAD_CHECK_BYTES: usize = 4096;
+
+fn head_prefix(file: &mut File) -> io::Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut buf = vec![0u8; HEAD_CHECK_BYTES];
+    let mut total = 0;
+
+    while total < buf.len() {
+        let read = file.read(&mut buf[total..])?;
+        if read == 0 {
+            break;
+        }
+        total += read;
+    }
+
+    buf.truncate(total);
+    Ok(buf)
+}
+
+fn prefix_hash(head: &[u8], offset: u64) -> [u8; 32] {
+    let check = usize::try_from(offset)
+        .unwrap_or(head.len())
+        .min(head.len());
+    *blake3::hash(&head[..check]).as_bytes()
+}
+
+fn codex_relevant(line: &[u8]) -> bool {
+    contains_bytes(line, b"response_item")
+        || contains_bytes(line, b"user_message")
+        || contains_bytes(line, b"UserMessage")
+        || contains_bytes(line, b"compacted")
 }
 
 /// A prompt's text from its `content`, a bare brief Beep sent ahead of it
@@ -176,135 +236,196 @@ fn prompt_of(content: &Value) -> String {
 /// A Codex rollout: prompts from `user_message` events (the `response_item`
 /// ones also hold the context Codex adds), its replies, reasoning summaries
 /// and calls, named as a subagent's steps are (`codex_run::call_title`).
-fn codex(path: &Path) -> io::Result<Vec<Entry>> {
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut calls: HashMap<String, usize> = HashMap::new();
-    let head = super::common::first_line(path)?.unwrap_or_default();
-    let meta: Value = serde_json::from_str(&head).unwrap_or_default();
-    let native = meta["payload"]["source"].is_object();
-    let skip = meta["payload"]["subagent_history_start_ordinal"]
-        .as_u64()
-        .unwrap_or(0);
-    // Forked threads start with copied parent history. Count original lines,
-    // including malformed ones, before parsing only the child's own entries.
-    let values: Box<dyn Iterator<Item = Value>> = if native {
-        Box::new(
-            BufReader::new(File::open(path)?.take(MAX_READ))
-                .lines()
-                .enumerate()
-                .filter(move |(at, _)| (*at as u64) >= skip)
-                .filter_map(|(_, line)| serde_json::from_str(&line.ok()?).ok()),
-        )
-    } else {
-        Box::new(lines(path)?)
+/// Incrementally advances from `prior` when the file grows by append.
+fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexTranscript> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let head = head_prefix(&mut file)?;
+    let mut state = match prior {
+        Some(prior)
+            if prior.offset > 0
+                && prior.offset <= file_len
+                && prefix_hash(&head, prior.offset) == prior.head_hash =>
+        {
+            prior
+        }
+        _ => CodexTranscript::default(),
     };
 
-    for value in values {
-        let payload = &value["payload"];
-        let kind = payload["type"].as_str();
-        let made = match (value["type"].as_str(), kind) {
-            (Some("event_msg"), Some("user_message")) => entry(
-                EntryKind::User,
-                &tags::untagged(payload["message"].as_str().unwrap_or_default()),
-            ),
-            (Some("event_msg"), Some("item_completed"))
-                if payload["item"]["type"] == "UserMessage" =>
-            {
-                entry(EntryKind::User, &prompt_of(&payload["item"]["content"]))
-            }
-            (Some("response_item"), Some("message")) if payload["role"] == "assistant" => entry(
-                EntryKind::Agent,
-                &content_text(&payload["content"]).unwrap_or_default(),
-            ),
-            (Some("response_item"), Some("reasoning")) => entry(
-                EntryKind::Thought,
-                &content_text(&payload["summary"]).unwrap_or_default(),
-            ),
-            (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
-                let name = payload["name"].as_str().unwrap_or("tool");
-                let args = payload["arguments"]
-                    .as_str()
-                    .and_then(|text| serde_json::from_str::<Value>(text).ok());
-                let beep = BeepTool::of_name(name).map(|beep| beep.title(args.as_ref()));
-                let title = if let Some(beep) = beep {
-                    Some(beep)
-                } else if native {
-                    let detail = args
-                        .as_ref()
-                        .and_then(|args| {
-                            ["cmd", "command", "file_path", "path", "pattern", "query"]
-                                .iter()
-                                .find_map(|key| args[key].as_str())
-                        })
-                        .or_else(|| payload["input"].as_str());
-                    Some(
-                        detail
-                            .map_or_else(|| name.to_owned(), |detail| format!("{name}: {detail}")),
-                    )
-                } else {
-                    codex_run::call_title(payload)
-                };
-                if (native
-                    || title
-                        .as_deref()
-                        .is_some_and(|t| t.starts_with(STARTED_AGENT)))
-                    && let Some(id) = payload["call_id"].as_str()
-                {
-                    calls.insert(id.to_owned(), entries.len());
-                }
-                title.and_then(|title| {
-                    entry(
-                        EntryKind::Tool,
-                        &if native {
-                            format!("{title} [in_progress]")
-                        } else {
-                            title
-                        },
-                    )
-                })
-            }
-            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
-                if let Some(call) = payload["call_id"]
-                    .as_str()
-                    .and_then(|id| calls.get(id))
-                    .and_then(|&at| entries.get_mut(at))
-                {
-                    let output = content_text(&payload["output"])
-                        .unwrap_or_else(|| payload["output"].to_string());
-                    if native {
-                        let failed = payload["output"]["exit_code"]
-                            .as_i64()
-                            .is_some_and(|code| code != 0)
-                            || output.lines().any(|line| {
-                                ["Process exited with code", "Exit code:"]
-                                    .iter()
-                                    .any(|prefix| {
-                                        line.trim()
-                                            .strip_prefix(prefix)
-                                            .and_then(|code| {
-                                                code.trim_start_matches([' ', ':'])
-                                                    .split_whitespace()
-                                                    .next()
-                                            })
-                                            .and_then(|code| code.parse::<i32>().ok())
-                                            .is_some_and(|code| code != 0)
-                                    })
-                            });
-                        finish_tool_call(&mut call.text, failed, &output, MAX_ENTRY);
-                    } else {
-                        append_started_child(&mut call.text, &output, MAX_ENTRY);
-                    }
-                }
+    file.seek(SeekFrom::Start(state.offset))?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut entries: Option<Vec<Entry>> = None;
+    let mut calls: Option<HashMap<String, usize>> = None;
 
-                None
+    // Forked threads start with copied parent history. Count original lines,
+    // including malformed ones, before parsing only the child's own entries.
+    while let Some(raw) = read_jsonl_line(&mut reader, &mut line, MAX_LINE_BYTES)? {
+        let at = state.line_count;
+
+        if raw.oversized {
+            if !raw.complete {
+                break;
             }
-            (Some("compacted"), _) => entry(EntryKind::Compacted, "[conversation compacted]"),
-            _ => None,
+            state.offset += raw.consumed as u64;
+            state.line_count += 1;
+            continue;
+        }
+
+        if at > 0 && raw.complete && !codex_relevant(&line) {
+            state.offset += raw.consumed as u64;
+            state.line_count += 1;
+            continue;
+        }
+
+        let parsed = serde_json::from_slice::<Value>(&line);
+        if !raw.complete && !matches!(parsed, Ok(Value::Object(_))) {
+            break;
+        }
+
+        state.offset += raw.consumed as u64;
+        state.line_count += 1;
+
+        let Ok(value) = parsed else {
+            continue;
         };
-        entries.extend(made);
+
+        if at == 0 && value["type"] == "session_meta" {
+            state.native = value["payload"]["source"].is_object();
+            state.skip = value["payload"]["subagent_history_start_ordinal"]
+                .as_u64()
+                .unwrap_or(0);
+            continue;
+        }
+
+        if at < state.skip {
+            continue;
+        }
+
+        let entries_mut = entries.get_or_insert_with(|| (*state.entries).clone());
+        let calls_mut = calls.get_or_insert_with(|| (*state.calls).clone());
+        codex_line(&value, state.native, entries_mut, calls_mut);
     }
 
-    Ok(entries)
+    if let Some(entries) = entries {
+        state.entries = Arc::new(entries);
+    }
+    if let Some(calls) = calls {
+        state.calls = Arc::new(calls);
+    }
+    state.head_hash = prefix_hash(&head, state.offset);
+
+    Ok(state)
+}
+
+#[cfg(test)]
+fn codex(path: &Path) -> io::Result<Vec<Entry>> {
+    Ok((*codex_since(path, None)?.entries).clone())
+}
+
+fn codex_line(
+    value: &Value,
+    native: bool,
+    entries: &mut Vec<Entry>,
+    calls: &mut HashMap<String, usize>,
+) {
+    let payload = &value["payload"];
+    let kind = payload["type"].as_str();
+    let made = match (value["type"].as_str(), kind) {
+        (Some("event_msg"), Some("user_message")) => entry(
+            EntryKind::User,
+            &tags::untagged(payload["message"].as_str().unwrap_or_default()),
+        ),
+        (Some("event_msg"), Some("item_completed")) if payload["item"]["type"] == "UserMessage" => {
+            entry(EntryKind::User, &prompt_of(&payload["item"]["content"]))
+        }
+        (Some("response_item"), Some("message")) if payload["role"] == "assistant" => entry(
+            EntryKind::Agent,
+            &content_text(&payload["content"]).unwrap_or_default(),
+        ),
+        (Some("response_item"), Some("reasoning")) => entry(
+            EntryKind::Thought,
+            &content_text(&payload["summary"]).unwrap_or_default(),
+        ),
+        (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
+            let name = payload["name"].as_str().unwrap_or("tool");
+            let args = payload["arguments"]
+                .as_str()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            let beep = BeepTool::of_name(name).map(|beep| beep.title(args.as_ref()));
+            let title = if let Some(beep) = beep {
+                Some(beep)
+            } else if native {
+                let detail = args
+                    .as_ref()
+                    .and_then(|args| {
+                        ["cmd", "command", "file_path", "path", "pattern", "query"]
+                            .iter()
+                            .find_map(|key| args[key].as_str())
+                    })
+                    .or_else(|| payload["input"].as_str());
+                Some(detail.map_or_else(|| name.to_owned(), |detail| format!("{name}: {detail}")))
+            } else {
+                codex_run::call_title(payload)
+            };
+            if (native
+                || title
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with(STARTED_AGENT)))
+                && let Some(id) = payload["call_id"].as_str()
+            {
+                calls.insert(id.to_owned(), entries.len());
+            }
+            title.and_then(|title| {
+                entry(
+                    EntryKind::Tool,
+                    &if native {
+                        format!("{title} [in_progress]")
+                    } else {
+                        title
+                    },
+                )
+            })
+        }
+        (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+            if let Some(call) = payload["call_id"]
+                .as_str()
+                .and_then(|id| calls.get(id))
+                .and_then(|&at| entries.get_mut(at))
+            {
+                let output = content_text(&payload["output"])
+                    .unwrap_or_else(|| payload["output"].to_string());
+                if native {
+                    let failed = payload["output"]["exit_code"]
+                        .as_i64()
+                        .is_some_and(|code| code != 0)
+                        || output.lines().any(|line| {
+                            ["Process exited with code", "Exit code:"]
+                                .iter()
+                                .any(|prefix| {
+                                    line.trim()
+                                        .strip_prefix(prefix)
+                                        .and_then(|code| {
+                                            code.trim_start_matches([' ', ':'])
+                                                .split_whitespace()
+                                                .next()
+                                        })
+                                        .and_then(|code| code.parse::<i32>().ok())
+                                        .is_some_and(|code| code != 0)
+                                })
+                        });
+                    finish_tool_call(&mut call.text, failed, &output, MAX_ENTRY);
+                } else {
+                    append_started_child(&mut call.text, &output, MAX_ENTRY);
+                }
+            }
+
+            None
+        }
+        (Some("compacted"), _) => entry(EntryKind::Compacted, "[conversation compacted]"),
+        _ => None,
+    };
+    entries.extend(made);
 }
 
 /// The most steps kept for a saved flsh subagent card; all are counted.
@@ -392,7 +513,7 @@ fn pi(path: &Path) -> io::Result<Vec<Entry>> {
     let mut id = None;
     let mut forked = None;
 
-    for value in lines(path)? {
+    for value in json_lines(path)? {
         launches.note(&value);
 
         if value["type"] == "session" {
@@ -498,18 +619,13 @@ fn pi(path: &Path) -> io::Result<Vec<Entry>> {
 /// gives the agent's short id (`Agent spawned: <name> (<short id>)`), and the
 /// notice that it finished gives its whole id (`flsh_finished`).
 fn flsh(path: &Path) -> io::Result<Vec<Entry>> {
-    let values: Vec<Value> = lines(path)?.collect();
-    let undone = flsh_undone(&values);
-    let session = values
-        .iter()
-        .find(|value| value["subtype"] == "session_metadata")
-        .and_then(|header| header["sessionId"].as_str())
-        .unwrap_or_default();
+    let (undone, session) = flsh_scan(path)?;
+    let session = session.as_str();
     let mut entries = Vec::new();
     let mut delegations: Vec<Delegation> = Vec::new();
     let mut started: HashMap<String, usize> = HashMap::new();
 
-    for (number, value) in values.iter().enumerate() {
+    for (number, value) in json_lines(path)?.enumerate() {
         if undone.contains(&number) {
             continue;
         }
@@ -679,15 +795,14 @@ fn flsh_children_in_dir(dir: &Path, parent: &str) -> Vec<(String, PathBuf)> {
 
 /// The tool steps and last answer recorded in a flsh subagent's own JSONL file.
 fn read_flsh_child(path: &Path) -> io::Result<(usize, Vec<RunStep>, Option<String>)> {
-    let values: Vec<Value> = lines(path)?.collect();
-    let undone = flsh_undone(&values);
+    let (undone, _) = flsh_scan(path)?;
     let mut count = 0usize;
     let mut dropped = 0usize;
     let mut steps: Vec<RunStep> = Vec::new();
     let mut calls: HashMap<String, usize> = HashMap::new();
     let mut result: Option<String> = None;
 
-    for (number, value) in values.iter().enumerate() {
+    for (number, value) in json_lines(path)?.enumerate() {
         if undone.contains(&number) {
             continue;
         }
@@ -761,11 +876,19 @@ fn flsh_finished(content: &str) -> Option<&str> {
 /// removes the last `dropped` of them. A compaction keeps the last `kept`
 /// before it and puts its summary ahead of them, and a summary without `kept`
 /// replaces the window.
-fn flsh_undone(values: &[Value]) -> HashSet<usize> {
+fn flsh_scan(path: &Path) -> io::Result<(HashSet<usize>, String)> {
     let mut window: Vec<usize> = Vec::new();
     let mut undone = HashSet::new();
+    let mut session = String::new();
 
-    for (number, value) in values.iter().enumerate() {
+    for (number, value) in json_lines(path)?.enumerate() {
+        if session.is_empty()
+            && value["subtype"] == "session_metadata"
+            && let Some(id) = value["sessionId"].as_str()
+        {
+            session = id.to_owned();
+        }
+
         let message = &value["message"];
         let developer = match value["type"].as_str() {
             Some("user" | "assistant" | "tool") => None,
@@ -816,7 +939,7 @@ fn flsh_undone(values: &[Value]) -> HashSet<usize> {
         }
     }
 
-    undone
+    Ok((undone, session))
 }
 
 #[cfg(test)]

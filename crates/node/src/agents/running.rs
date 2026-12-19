@@ -523,6 +523,11 @@ impl Starter {
             account: start
                 .account
                 .filter(|_| AgentAccount::from_str(&kind.name).is_ok()),
+            persona: start.persona.as_ref().map(Into::<Persona>::into),
+            instructions: start
+                .persona
+                .as_ref()
+                .map(crate::custom_agents::persona_brief),
             ..Begin::default()
         };
         let session = self

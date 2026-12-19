@@ -182,6 +182,7 @@ async fn follow(
     let mut held = None;
     // Where they end.
     let mut held_next = None;
+    let mut children_changed = false;
     // A newly opened view reads enough entries to cover `last` folded rows at
     // once; later updates read the full retained window to validate and patch.
     let mut retained = match &request.after {
@@ -196,16 +197,18 @@ async fn follow(
             watched::read_and_update(live, |_| ());
         }
 
+        let cached = !std::mem::take(&mut children_changed) && reader.caches_held();
         let read = Read {
             followed: followed.as_mut(),
             stale: stale.swap(false, Ordering::AcqRel),
             retained,
             from: held,
             to: held_next,
+            cached,
         };
         retained = RETAINED_ENTRIES;
-        let snapshot = match snapshot(agents, request, read).await {
-            Ok(snapshot) => snapshot,
+        let (mut snapshot, tail_only) = match snapshot_with_mode(agents, request, read).await {
+            Ok(found) => found,
             Err(error) => {
                 send(
                     tx,
@@ -237,6 +240,9 @@ async fn follow(
         let requested = request.clone();
         let encoding = Instant::now();
         let (window, update, changed) = spawn_blocking(move || {
+            if tail_only {
+                extend_from_cached(&mut snapshot, prior.as_ref(), RETAINED_ENTRIES);
+            }
             let held = prior
                 .as_ref()
                 .map(|prior| (prior.cursor.clone(), prior.source.clone()));
@@ -295,7 +301,7 @@ async fn follow(
                             }
                         }
                     }
-                } => {},
+                } => children_changed = true,
                 changed = async {
                     if follow_presence { presence.changed().await } else { pending().await }
                 } => {
@@ -375,6 +381,13 @@ impl Reader {
 
     fn take(&self) -> Option<Window> {
         crate::lock(&WINDOWS).take(self.id)
+    }
+
+    fn caches_held(&self) -> bool {
+        crate::lock(&WINDOWS)
+            .held
+            .get(&self.id)
+            .is_some_and(|(_, window)| window.caches_held())
     }
 
     fn keep(&self, window: Window) {
@@ -909,6 +922,45 @@ fn next_update(
     Ok((window, SessionUpdate::Snapshot(Box::new(update))))
 }
 
+/// Prepends immutable history entries cached in `prior` before a live-tail-only
+/// `snapshot` so the retained window stays up to `max_entries` wide without
+/// reading disk on every live token tick.
+fn extend_from_cached(snapshot: &mut SessionSnapshot, prior: Option<&Window>, max_entries: usize) {
+    let Some(prior) = prior else {
+        return;
+    };
+    if !prior.caches_held()
+        || snapshot.entries.len() >= max_entries
+        || snapshot.earlier <= prior.earlier
+    {
+        return;
+    }
+    let Some(prefix_end) = snapshot
+        .earlier
+        .checked_sub(prior.earlier)
+        .and_then(|diff| usize::try_from(diff).ok())
+    else {
+        return;
+    };
+    if prefix_end == 0 || prefix_end > prior.entries.len() {
+        return;
+    }
+
+    let keep = prefix_end.min(max_entries - snapshot.entries.len());
+    if keep == 0 {
+        return;
+    }
+
+    let prefix_start = prefix_end - keep;
+    let mut combined = Vec::with_capacity(keep + snapshot.entries.len());
+    combined.extend_from_slice(&prior.entries[prefix_start..prefix_end]);
+    combined.append(&mut snapshot.entries);
+    snapshot.entries = combined;
+    snapshot.earlier -= keep as u64;
+    snapshot.cursor.start = snapshot.earlier;
+    snapshot.cursor.prefix_next = snapshot.earlier;
+}
+
 /// Whether entries before `earlier` came that a view holding up to `to` lacks.
 fn gap(to: Option<u64>, earlier: u64) -> bool {
     to.is_some_and(|to| earlier > to)
@@ -927,19 +979,31 @@ struct Read<'a> {
     /// Where the reader's held entries end: the live tail serves only when it
     /// starts at or before this, else entries came that the view lacks.
     to: Option<u64>,
+    /// Whether the reader still caches its retained entries in memory.
+    cached: bool,
 }
 
+#[cfg(test)]
 async fn snapshot(
     agents: &Agents,
     request: &FollowSession,
     read: Read<'_>,
 ) -> Result<SessionSnapshot> {
+    Ok(snapshot_with_mode(agents, request, read).await?.0)
+}
+
+async fn snapshot_with_mode(
+    agents: &Agents,
+    request: &FollowSession,
+    read: Read<'_>,
+) -> Result<(SessionSnapshot, bool)> {
     let Read {
         mut followed,
         stale,
         retained,
         from,
         to,
+        cached,
     } = read;
     let started = Instant::now();
     let full = retained;
@@ -948,13 +1012,12 @@ async fn snapshot(
         Some(session) => {
             let mut info = session.info();
 
-            // A view that holds entries needs only what the session still
-            // keeps live, which is all that can change: the history on disk
-            // is read when it opens. A session that gave its tail up has none.
-            if from.is_some() {
+            // A view whose window is still cached needs only what the session
+            // keeps live; `extend_from_cached` supplies the immutable prefix.
+            if from.is_some() && cached {
                 let tail = watched::read(&session.live, |live| live.retained_range().1);
 
-                if tail > 0 {
+                if tail > 0 && tail < retained {
                     retained = tail;
                 }
             }
@@ -1033,10 +1096,12 @@ async fn snapshot(
 
     // More came since the view's last update than the tail holds: read back
     // far enough to reach what it holds, instead of replacing its view.
-    if retained < full && gap(to, page.earlier) {
+    let mut tail_only = retained < full;
+    if tail_only && gap(to, page.earlier) {
         page = read(full)
             .await?
             .context("session transcript is no longer on the machine")?;
+        tail_only = false;
     }
 
     let entries = page.entries;
@@ -1045,20 +1110,23 @@ async fn snapshot(
     let next = earlier
         .checked_add(u64::try_from(entries.len())?)
         .context("transcript position overflow")?;
-    Ok(SessionSnapshot {
-        source,
-        entries,
-        earlier,
-        cursor: SessionCursor {
-            start: earlier,
-            next,
-            fingerprint: String::new(),
-            prefix_next: earlier,
-            prefix_fingerprint: String::new(),
+    Ok((
+        SessionSnapshot {
+            source,
+            entries,
+            earlier,
+            cursor: SessionCursor {
+                start: earlier,
+                next,
+                fingerprint: String::new(),
+                prefix_next: earlier,
+                prefix_fingerprint: String::new(),
+            },
+            resumed: false,
+            controls: false,
         },
-        resumed: false,
-        controls: false,
-    })
+        tail_only,
+    ))
 }
 
 async fn paths(

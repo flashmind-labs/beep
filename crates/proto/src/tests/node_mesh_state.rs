@@ -16,11 +16,17 @@ fn project_names_and_remote_renames_preserve_positional_compatibility() {
     let decoded = ProjectRecord::from_bytes(&rmp_serde::to_vec(&old).unwrap()).unwrap();
     assert_eq!(decoded.display_name, None);
     assert!(decoded.remote_renames.is_empty());
+    assert!(decoded.remote_changes.is_empty());
     let current = ProjectRecord {
         display_name: Some("New name".into()),
         remote_renames: vec![RemoteRename {
             from: old.url.clone(),
             to: "https://github.com/team/new".into(),
+        }],
+        remote_changes: vec![RemoteChange {
+            name: "origin".into(),
+            from: None,
+            to: Some("https://github.com/team/new.git".into()),
         }],
         ..decoded
     };
@@ -43,6 +49,12 @@ fn dictation_settings_preserve_positional_compatibility() {
         enabled: bool,
         model: Option<String>,
     }
+    #[derive(Debug, Serialize, Deserialize, PartialEq)]
+    struct ReleasedDictationWithShortcut {
+        enabled: bool,
+        model: Option<String>,
+        shortcut: bool,
+    }
     assert_eq!(
         DictationSettings::from_bytes(&rmp_serde::to_vec(&[(); 0]).unwrap()).unwrap(),
         DictationSettings::default(),
@@ -54,6 +66,7 @@ fn dictation_settings_preserve_positional_compatibility() {
             enabled: true,
             model: None,
             shortcut: true,
+            language: None,
         },
     );
     let with_model = ReleasedDictationWithModel {
@@ -66,12 +79,28 @@ fn dictation_settings_preserve_positional_compatibility() {
             enabled: true,
             model: Some("elevenlabs:scribe_v3_live".into()),
             shortcut: true,
+            language: None,
+        },
+    );
+    let with_shortcut = ReleasedDictationWithShortcut {
+        enabled: true,
+        model: Some("elevenlabs:scribe_v3_live".into()),
+        shortcut: false,
+    };
+    assert_eq!(
+        DictationSettings::from_bytes(&rmp_serde::to_vec(&with_shortcut).unwrap()).unwrap(),
+        DictationSettings {
+            enabled: true,
+            model: Some("elevenlabs:scribe_v3_live".into()),
+            shortcut: false,
+            language: None,
         },
     );
     let saved = DictationSettings {
         enabled: true,
         model: Some("elevenlabs:scribe_v3_live".into()),
         shortcut: false,
+        language: Some("en".into()),
     };
     let bytes = saved.to_bytes().unwrap();
     assert_eq!(
@@ -82,7 +111,27 @@ fn dictation_settings_preserve_positional_compatibility() {
         crate::lenient::from_slice::<ReleasedDictationWithModel>(&bytes).unwrap(),
         with_model,
     );
+    assert_eq!(
+        crate::lenient::from_slice::<ReleasedDictationWithShortcut>(&bytes).unwrap(),
+        with_shortcut,
+    );
     assert_eq!(DictationSettings::from_bytes(&bytes).unwrap(), saved);
+    assert!(
+        DictationSettings {
+            language: Some("en".into()),
+            ..Default::default()
+        }
+        .check()
+        .is_ok()
+    );
+    assert!(
+        DictationSettings {
+            language: Some("bad code".into()),
+            ..Default::default()
+        }
+        .check()
+        .is_err()
+    );
 }
 
 #[test]

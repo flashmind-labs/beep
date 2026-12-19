@@ -2,6 +2,8 @@
 //! external assistants, bots, CLIs, and MCP servers joining a Beep mesh.
 
 mod client;
+mod desktop;
+mod diagnostics;
 mod error;
 mod events;
 mod identity;
@@ -16,7 +18,8 @@ pub use client::Companion;
 pub use error::{CompanionError, Result};
 pub use events::EventStream;
 pub use types::{
-    AgentView, CompanionEvent, CompanionPaths, DeviceAction, DeviceResult, EVENT_NAMES,
-    EventFilter, MachineDetail, MachineInfo, ProjectCheckout, ProjectInfo, RecordedEvent,
-    RemoteRun, SessionSummary, StartAgent, TranscriptEntry, TranscriptPage,
+    AgentView, CloneProjectArgs, CompanionEvent, CompanionPaths, CreateProjectArgs, DeviceAction,
+    DeviceResult, EVENT_NAMES, EventFilter, LogsQuery, MachineDetail, MachineDevices, MachineInfo,
+    MetricsQueryArgs, NewRepoArgs, ProjectCheckout, ProjectInfo, RecordedEvent, RemoteRun,
+    ReviewArgs, ReviewView, SessionSummary, StartAgent, TranscriptEntry, TranscriptPage,
 };

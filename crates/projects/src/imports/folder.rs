@@ -77,27 +77,69 @@ const MAX_LISTED: u32 = 400;
 /// Reads `folder` and, `depth` levels down, the folders in it: each prints `path`, then
 /// `git <origin>`, `full`, and `dir <name>` or `repo <name>` (a folder that is a checkout) lines
 /// as they apply. Below the first, levels are read breadth first, at most [`MAX_LISTED`] folders
-/// in all, skipping links, checkouts' insides and folders that cannot be opened.
+/// in all, skipping links, checkouts' insides, non-project system, media and build trees, and
+/// folders that cannot be opened.
 pub fn script(folder: &FolderPath, depth: u8) -> String {
     format!(
-        "one() {{\n\
+        "cr=$(printf '\\r')\n\
+         git_origin() {{\n\
+         \x20 u=\n\
+         \x20 if [ -d \"$1/.git\" ]; then\n\
+         \x20   [ -f \"$1/.git/config\" ] || return 0\n\
+         \x20   s=\n\
+         \x20   while IFS= read -r l || [ -n \"$l\" ]; do\n\
+         \x20     l=${{l%\"$cr\"}}\n\
+         \x20     l=${{l#\"${{l%%[![:space:]]*}}\"}}\n\
+         \x20     case $l in\n\
+         \x20       ''|'#'*|';'*) continue ;;\n\
+         \x20       '['*)\n\
+         \x20         case $l in\n\
+         \x20           '[remote \"origin\"]'|'[remote \"origin\"]'[[:space:]]*|'[remote \"origin\"]'\\;*|'[remote \"origin\"]'\\#*) s=1 ;;\n\
+         \x20           '[include'*|'[remote.origin]'*) u=$(git -C \"$1\" remote get-url origin 2>/dev/null); return 0 ;;\n\
+         \x20           *) s= ;;\n\
+         \x20         esac ;;\n\
+         \x20       [uU][rR][lL]=*|[uU][rR][lL][[:space:]]*)\n\
+         \x20         [ \"$s\" = 1 ] || continue\n\
+         \x20         v=${{l#[uU][rR][lL]}}; v=${{v#\"${{v%%[![:space:]]*}}\"}}\n\
+         \x20         case $v in '='*) v=${{v#=}}; v=${{v#\"${{v%%[![:space:]]*}}\"}} ;; *) continue ;; esac\n\
+         \x20         case $v in *\\\"*|*\\\\*|*\\;*|*\\#*) u=$(git -C \"$1\" remote get-url origin 2>/dev/null); return 0 ;; esac\n\
+         \x20         [ -z \"$u\" ] && u=${{v%\"${{v##*[![:space:]]}}\"}} ;;\n\
+         \x20     esac\n\
+         \x20   done < \"$1/.git/config\"\n\
+         \x20 else\n\
+         \x20   u=$(git -C \"$1\" remote get-url origin 2>/dev/null)\n\
+         \x20 fi\n\
+         }}\n\
+         one() {{\n\
          \x20 printf '\\n{MARK} path %s\\n' \"$1\"\n\
-         \x20 if [ -e \"$1/.git\" ]; then printf '{MARK} git %s\\n' \"$(git -C \"$1\" remote get-url origin 2>/dev/null)\"; fi\n\
-         \x20 for f in \"$1\"/* \"$1\"/.[!.]* \"$1\"/..?*; do\n\
-         \x20   if [ -e \"$f\" ] || [ -L \"$f\" ]; then printf '{MARK} full\\n'; break; fi\n\
-         \x20 done\n\
-         \x20 n=0\n\
-         \x20 for f in \"$1\"/*; do\n\
+         \x20 has_git=\n\
+         \x20 if [ -e \"$1/.git\" ]; then has_git=1; git_origin \"$1\"; printf '{MARK} git %s\\n' \"$u\"; fi\n\
+         \x20 p=${{1%/}}; n=0\n\
+         \x20 for f in \"$p\"/*/; do\n\
+         \x20   f=${{f%/}}\n\
          \x20   [ -d \"$f\" ] || continue\n\
          \x20   f=${{f##*/}}\n\
          \x20   case $f in *'\n'*) continue;; esac\n\
          \x20   n=$((n+1))\n\
-         \x20   if [ -e \"$1/$f/.git\" ]; then k=repo; else k=dir; fi\n\
+         \x20   if [ -e \"$p/$f/.git\" ]; then k=repo; else k=dir; fi\n\
          \x20   if [ $n -le {MAX_FOLDERS} ]; then printf '{MARK} %s %s\\n' $k \"$f\"; fi\n\
          \x20 done\n\
+         \x20 if [ -n \"$has_git\" ] || [ $n -gt 0 ]; then\n\
+         \x20   printf '{MARK} full\\n'\n\
+         \x20 else\n\
+         \x20   for f in \"$p\"/* \"$p\"/.[!.]* \"$p\"/..?*; do\n\
+         \x20     if [ -e \"$f\" ] || [ -L \"$f\" ]; then printf '{MARK} full\\n'; break; fi\n\
+         \x20   done\n\
+         \x20 fi\n\
          \x20 if [ $n -gt {MAX_FOLDERS} ]; then printf '{MARK} more %s\\n' $((n-{MAX_FOLDERS})); fi\n\
          }}\n\
-         opens() {{ [ -d \"$1\" ] && [ ! -L \"$1\" ] && [ -r \"$1\" ] && [ -x \"$1\" ]; }}\n\
+         pruned() {{\n\
+         \x20 case ${{1##*/}} in\n\
+         \x20   node_modules|target|Library|Applications|AppData|Pictures|Movies|Music|Videos|Public|snap) return 0 ;;\n\
+         \x20   *) return 1 ;;\n\
+         \x20 esac\n\
+         }}\n\
+         opens() {{ ! pruned \"$1\" && [ -d \"$1\" ] && [ ! -L \"$1\" ] && [ -r \"$1\" ] && [ -x \"$1\" ]; }}\n\
          d={word}\n\
          if [ -d \"$d\" ]; then\n\
          \x20 cd \"$d\" 2>/dev/null || {{ printf '\\n{MARK} denied %s\\n' \"$d\"; exit 0; }}\n\
@@ -105,16 +147,19 @@ pub fn script(folder: &FolderPath, depth: u8) -> String {
          \x20 one \"${{top:-/}}\"\n\
          \x20 listed=1\n\
          \x20 if [ {depth} -gt 0 ] && [ ! -e \"$top/.git\" ]; then\n\
-         \x20   for c in \"$top\"/*; do\n\
+         \x20   for c in \"$top\"/*/; do\n\
+         \x20     c=${{c%/}}\n\
          \x20     opens \"$c\" || continue\n\
          \x20     [ $listed -lt {MAX_LISTED} ] || break\n\
          \x20     listed=$((listed+1)); one \"$c\"\n\
          \x20   done\n\
          \x20 fi\n\
          \x20 if [ {depth} -gt 1 ] && [ ! -e \"$top/.git\" ]; then\n\
-         \x20   for c in \"$top\"/*; do\n\
+         \x20   for c in \"$top\"/*/; do\n\
+         \x20     c=${{c%/}}\n\
          \x20     opens \"$c\" && [ ! -e \"$c/.git\" ] || continue\n\
-         \x20     for g in \"$c\"/*; do\n\
+         \x20     for g in \"$c\"/*/; do\n\
+         \x20       g=${{g%/}}\n\
          \x20       opens \"$g\" || continue\n\
          \x20       [ $listed -lt {MAX_LISTED} ] || break 2\n\
          \x20       listed=$((listed+1)); one \"$g\"\n\

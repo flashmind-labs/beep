@@ -8,7 +8,9 @@ use super::common::{
     prompt_title,
 };
 use crate::logs::subagent::Conversation;
-use crate::logs::window::{MAX_HEAD, MAX_READ, content_text, head_lines, tail_lines};
+use crate::logs::window::{
+    MAX_HEAD, MAX_LINE_BYTES, contains_bytes, content_text, head_lines, read_jsonl_line,
+};
 use crate::text::valid_id;
 use beep_proto::SessionId;
 use serde_json::Value;
@@ -16,6 +18,8 @@ use std::{
     collections::HashMap,
     env,
     ffi::OsString,
+    fs::File,
+    io::BufReader,
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -147,9 +151,14 @@ impl Launches {
     pub(crate) fn read(path: &Path) -> Self {
         let mut launches = Self::default();
 
-        if let Ok(lines) = tail_lines(path, MAX_READ) {
-            for line in lines.filter(|line| line.contains("\"subagent")) {
-                if let Ok(value) = serde_json::from_str::<Value>(&line) {
+        if let Ok(file) = File::open(path) {
+            let mut reader = BufReader::new(file);
+            let mut buf = Vec::new();
+            while let Ok(Some(raw)) = read_jsonl_line(&mut reader, &mut buf, MAX_LINE_BYTES) {
+                if !raw.oversized
+                    && contains_bytes(&buf, b"\"subagent")
+                    && let Ok(value) = serde_json::from_slice::<Value>(&buf)
+                {
                     launches.note(&value);
                 }
             }
