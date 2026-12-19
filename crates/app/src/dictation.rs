@@ -27,21 +27,34 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const DRAIN_TIMEOUT: Duration = Duration::from_millis(2500);
 
 pub(crate) enum Provider {
-    ElevenLabs(SecretString),
-    Mistral(SecretString),
+    ElevenLabs(SecretString, Option<String>),
+    Mistral(SecretString, Option<String>),
 }
 
+fn language(requested: Option<String>, max: usize) -> Option<String> {
+    let base = requested?.trim().split('-').next()?.to_ascii_lowercase();
+    match base.as_str() {
+        "nb" | "nn" => Some("no".into()),
+        _ if (2..=max).contains(&base.len()) && base.bytes().all(|b| b.is_ascii_alphabetic()) => {
+            Some(base)
+        }
+        _ => None,
+    }
+}
 impl Provider {
     pub(crate) fn from_desk(desk: &Desk) -> Option<Self> {
         desk.api_key_secret(ApiKey::ElevenLabs)
-            .map(Self::ElevenLabs)
-            .or_else(|| desk.api_key_secret(ApiKey::Mistral).map(Self::Mistral))
+            .map(|key| Self::ElevenLabs(key, language(desk.dictation().language, 3)))
+            .or_else(|| {
+                desk.api_key_secret(ApiKey::Mistral)
+                    .map(|key| Self::Mistral(key, language(desk.dictation().language, 2)))
+            })
     }
 
     pub(crate) fn label(&self) -> &'static str {
         match self {
-            Self::ElevenLabs(_) => "scribe_v3_live",
-            Self::Mistral(_) => "voxtral-mini-transcribe-realtime-3-0",
+            Self::ElevenLabs(..) => "scribe_v3_live",
+            Self::Mistral(..) => "voxtral-mini-transcribe-realtime-3-0",
         }
     }
 }
@@ -124,20 +137,30 @@ async fn transcribe(
     };
     let model = provider.label();
     match provider {
-        Provider::ElevenLabs(key) => {
+        Provider::ElevenLabs(key, language) => {
             let provider = ElevenLabsProvider::new(key)
                 .map_err(|_| "Could not configure ElevenLabs dictation.")?;
             let request = elevenlabs::RealtimeTranscriptionRequest::new(model)
                 .with_commit_strategy(elevenlabs::CommitStrategy::Vad);
+            let request = if let Some(code) = language {
+                request.with_language_code(code)
+            } else {
+                request
+            };
             let session = timeout(HANDSHAKE_TIMEOUT, provider.realtime_transcription(request))
                 .await
                 .map_err(|_| "Timed out connecting to ElevenLabs.")?
                 .map_err(|_| "Could not start ElevenLabs dictation.")?;
             stream_audio!(session, audio, emit, sent.bytes, apply_elevenlabs)
         }
-        Provider::Mistral(key) => {
+        Provider::Mistral(key, language) => {
             let provider = MistralProvider::new(key);
             let request = mistral::RealtimeTranscriptionRequest::new(model);
+            let request = if let Some(code) = language {
+                request.with_language(code)
+            } else {
+                request
+            };
             let session = timeout(HANDSHAKE_TIMEOUT, provider.realtime_transcription(request))
                 .await
                 .map_err(|_| "Timed out connecting to Mistral.")?

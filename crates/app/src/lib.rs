@@ -55,3 +55,9 @@ pub use state::{
 pub use status::{RowStatus, RowStatusFacts};
 pub use voice::{VoiceState, VoiceStatus};
 pub use worktree::{list_local_worktrees, parse_worktree_porcelain, resolve_active_worktree};
+
+pub use beep_fleet::{
+    ProjectRemotes, PushOutcome, RemoteOutcomeStatus, RemoteSource, SaveRemoteRequest,
+};
+
+pub use beep_proto::MachineFolder;

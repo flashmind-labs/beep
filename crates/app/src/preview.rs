@@ -652,6 +652,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     ];
 
     let s1 = SessionRow {
+        manager: false,
         id: "sess-101".to_owned(),
         machine_id: local_id.clone(),
         machine_name: "build-box".to_owned(),
@@ -679,6 +680,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     };
 
     let s2 = SessionRow {
+        manager: false,
         id: "sess-102".to_owned(),
         machine_id: local_id.clone(),
         machine_name: "build-box".to_owned(),
@@ -704,6 +706,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     };
 
     let s3_running = SessionRow {
+        manager: false,
         id: "sess-103".to_owned(),
         machine_id: local_id.clone(),
         machine_name: "build-box".to_owned(),
@@ -733,6 +736,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     };
 
     let s4_needs_you = SessionRow {
+        manager: false,
         id: "sess-104".to_owned(),
         machine_id: studio_id.clone(),
         machine_name: "mac-studio".to_owned(),
@@ -760,6 +764,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     };
 
     let s5_unread = SessionRow {
+        manager: false,
         id: "sess-201".to_owned(),
         machine_id: air_id.clone(),
         machine_name: "macbook-air".to_owned(),
@@ -1126,6 +1131,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     ];
     for item in idle_seeds {
         sessions.push(SessionRow {
+            manager: false,
             id: item.id.to_owned(),
             machine_id: item.machine_id.to_owned(),
             machine_name: item.machine_name.to_owned(),
@@ -1165,6 +1171,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     ) in subagent_seeds
     {
         sessions.push(SessionRow {
+            manager: false,
             id: id.to_owned(),
             machine_id: m_id.to_owned(),
             machine_name: m_name.to_owned(),

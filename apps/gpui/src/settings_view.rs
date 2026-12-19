@@ -185,6 +185,8 @@ pub struct SettingsState {
     pub openrouter_zdr_only: bool,
     pub quantizations: Vec<String>,
     pub instructions_preview: String,
+    pub language: Option<String>,
+    pub mistral: bool,
     pub skills_sync_enabled: bool,
     pub skills: Vec<SkillPackSummary>,
     pub voice_model_label: String,
@@ -213,6 +215,8 @@ impl SettingsState {
             openrouter_zdr_only: false,
             quantizations: Vec::new(),
             instructions_preview: String::new(),
+            language: None,
+            mistral: false,
             skills_sync_enabled: false,
             skills: Vec::new(),
             voice_model_label: DEFAULT_VOICE_MODEL_LABEL.to_owned(),
@@ -282,6 +286,7 @@ pub struct SettingsHandlers {
     pub on_toggle_window_restoration: Option<SettingsToggleCallback>,
     pub on_toggle_zdr_only: Option<SettingsToggleCallback>,
     pub on_toggle_skills_sync: Option<SettingsToggleCallback>,
+    pub on_language: Option<Rc<dyn Fn(Option<String>)>>,
     pub on_toggle_push_to_talk: Option<SettingsToggleCallback>,
     pub on_open_data_folder: Option<SettingsOpenPathCallback>,
     pub on_plugins: Option<SettingsAction>,
@@ -302,6 +307,7 @@ impl SettingsHandlers {
             on_toggle_window_restoration: None,
             on_toggle_zdr_only: None,
             on_toggle_skills_sync: None,
+            on_language: None,
             on_toggle_push_to_talk: None,
             on_open_data_folder: None,
             on_plugins: None,
@@ -1270,7 +1276,146 @@ fn render_voice_section(
         row.into_any_element()
     };
 
+    use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+    const LANGUAGES: &[(&str, &str, bool)] = &[
+        ("", "Automatic", true),
+        ("af", "Afrikaans", true),
+        ("am", "Amharic", false),
+        ("ar", "Arabic", true),
+        ("as", "Assamese", false),
+        ("ast", "Asturian", false),
+        ("az", "Azerbaijani", false),
+        ("ba", "Bashkir", false),
+        ("be", "Belarusian", false),
+        ("bg", "Bulgarian", true),
+        ("bn", "Bengali", true),
+        ("bo", "Tibetan", false),
+        ("bs", "Bosnian", false),
+        ("ca", "Catalan", true),
+        ("ceb", "Cebuano", false),
+        ("ckb", "Sorani Kurdish", false),
+        ("cs", "Czech", true),
+        ("cy", "Welsh", false),
+        ("da", "Danish", true),
+        ("de", "German", true),
+        ("el", "Greek", true),
+        ("en", "English", true),
+        ("es", "Spanish", true),
+        ("et", "Estonian", true),
+        ("eu", "Basque", false),
+        ("fa", "Persian", true),
+        ("ff", "Fula", false),
+        ("fi", "Finnish", true),
+        ("fil", "Filipino", false),
+        ("fr", "French", true),
+        ("ga", "Irish", false),
+        ("gl", "Galician", false),
+        ("gu", "Gujarati", true),
+        ("ha", "Hausa", false),
+        ("he", "Hebrew", true),
+        ("hi", "Hindi", true),
+        ("hr", "Croatian", true),
+        ("hu", "Hungarian", true),
+        ("hy", "Armenian", false),
+        ("id", "Indonesian", true),
+        ("is", "Icelandic", false),
+        ("it", "Italian", true),
+        ("ja", "Japanese", true),
+        ("jv", "Javanese", false),
+        ("ka", "Georgian", false),
+        ("kk", "Kazakh", false),
+        ("km", "Khmer", false),
+        ("kn", "Kannada", true),
+        ("ko", "Korean", true),
+        ("ky", "Kyrgyz", false),
+        ("lb", "Luxembourgish", false),
+        ("lg", "Luganda", false),
+        ("ln", "Lingala", false),
+        ("lo", "Lao", false),
+        ("lt", "Lithuanian", true),
+        ("lv", "Latvian", true),
+        ("mg", "Malagasy", false),
+        ("mi", "Maori", false),
+        ("mk", "Macedonian", false),
+        ("ml", "Malayalam", true),
+        ("mn", "Mongolian", false),
+        ("mr", "Marathi", true),
+        ("ms", "Malay", true),
+        ("mt", "Maltese", false),
+        ("my", "Burmese", false),
+        ("ne", "Nepali", false),
+        ("nl", "Dutch", true),
+        ("no", "Norwegian", true),
+        ("oc", "Occitan", false),
+        ("or", "Odia", false),
+        ("pa", "Punjabi", true),
+        ("pl", "Polish", true),
+        ("ps", "Pashto", false),
+        ("pt", "Portuguese", true),
+        ("ro", "Romanian", true),
+        ("ru", "Russian", true),
+        ("rw", "Kinyarwanda", false),
+        ("sd", "Sindhi", false),
+        ("si", "Sinhala", false),
+        ("sk", "Slovak", true),
+        ("sl", "Slovenian", true),
+        ("sn", "Shona", false),
+        ("so", "Somali", false),
+        ("sr", "Serbian", true),
+        ("su", "Sundanese", false),
+        ("sv", "Swedish", true),
+        ("sw", "Swahili", true),
+        ("ta", "Tamil", true),
+        ("te", "Telugu", true),
+        ("tg", "Tajik", false),
+        ("th", "Thai", true),
+        ("ti", "Tigrinya", false),
+        ("tn", "Tswana", false),
+        ("tr", "Turkish", true),
+        ("tt", "Tatar", false),
+        ("ug", "Uyghur", false),
+        ("uk", "Ukrainian", true),
+        ("ur", "Urdu", true),
+        ("uz", "Uzbek", false),
+        ("vi", "Vietnamese", true),
+        ("wo", "Wolof", false),
+        ("yo", "Yoruba", false),
+        ("yue", "Cantonese", false),
+        ("zh", "Chinese", true),
+        ("zu", "Zulu", false),
+    ];
+    let selected = state.language.clone().unwrap_or_default();
+    let mistral = state.mistral;
+    let label = LANGUAGES
+        .iter()
+        .find(|&&(code, _, supported)| code == selected && (!mistral || supported))
+        .map_or("Automatic", |row| row.1);
+    let handler = handlers.on_language.clone();
+    let picker = gpui_kit::component::button::Button::new("voice-language")
+        .child(label)
+        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
+            for &(code, name, supported) in LANGUAGES {
+                if mistral && !supported {
+                    continue;
+                }
+                let handler = handler.clone();
+                menu = menu.item(PopupMenuItem::new(name).checked(label == name).on_click(
+                    move |_, _, _| {
+                        if let Some(f) = &handler {
+                            f((!code.is_empty()).then(|| code.to_owned()));
+                        }
+                    },
+                ));
+            }
+            menu
+        });
     let dictation_rows = [
+        render_row_shell(
+            "Language",
+            "Use automatic detection or choose a spoken language.",
+            picker.into_any_element(),
+            palette,
+        ),
         render_switch_row(
             "settings-push-to-talk",
             "Push-to-talk dictation",

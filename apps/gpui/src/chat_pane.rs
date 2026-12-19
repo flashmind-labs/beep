@@ -372,6 +372,7 @@ fn entry_matches_lower_query(entry: &ChatEntry, needle_lower: &str) -> bool {
 
 /// Props for the unified full-width `42px` Beep session top bar spanning Chat + Right Dock.
 pub struct SessionTopBarProps<'a> {
+    pub on_left: ChatAction,
     pub on_move: ChatAction,
     pub detail: Option<&'a SessionDetail>,
     pub draft_project_name: Option<&'a str>,
@@ -1592,7 +1593,22 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
         props.new_session_mode,
     );
 
-    let left = session_identity(&meta, &palette);
+    let left = div()
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .id("toggle-left-panel")
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(palette.muted)
+                .hover(move |s| s.text_color(palette.fg))
+                .child("Sidebar")
+                .on_click(move |_, window, cx| (props.on_left)(window, cx)),
+        )
+        .child(session_identity(&meta, &palette));
     let stats = session_stats(
         &meta,
         palette,
@@ -4249,6 +4265,7 @@ mod tests {
                 div()
                     .w(px(760.0))
                     .child(render_session_top_bar(SessionTopBarProps {
+                        on_left: Rc::new(|_, _| {}),
                         detail: None,
                         draft_project_name: None,
                         draft_machine_name: None,
@@ -4570,6 +4587,7 @@ mod tests {
 
         let detail = SessionDetail {
             row: SessionRow {
+                manager: false,
                 id: "s-pic".to_owned(),
                 machine_id: "m1".to_owned(),
                 machine_name: "build-box".to_owned(),

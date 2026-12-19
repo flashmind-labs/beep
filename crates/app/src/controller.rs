@@ -97,6 +97,8 @@ pub struct DesktopSettings {
     pub provider_sort: Option<String>,
     pub quantizations: Vec<String>,
     pub flsh_zdr: Option<bool>,
+    pub language: Option<String>,
+    pub mistral: bool,
     pub skill_sync: bool,
     pub instructions: String,
 }
@@ -177,7 +179,17 @@ pub enum SharedChange {
     RemoveLibrary(String),
 }
 
+pub enum RemoteOperation {
+    List,
+    Save(beep_fleet::SaveRemoteRequest),
+    Remove(String),
+}
+pub enum RemoteReply {
+    List(beep_fleet::ProjectRemotes),
+    Changed(beep_fleet::SaveRemoteResult),
+}
 pub enum DesktopSetting {
+    Language(Option<String>),
     FlshZdr(bool),
     SkillSync(bool),
 }
@@ -1443,6 +1455,9 @@ impl AppController {
                 label.to_owned()
             }),
             flsh_zdr: flsh.zdr,
+            language: core.desk.dictation().language,
+            mistral: core.desk.api_key_secret(ApiKey::ElevenLabs).is_none()
+                && core.desk.api_key_secret(ApiKey::Mistral).is_some(),
             skill_sync: core.desk.skill_sync_enabled(),
             instructions: core
                 .desk
@@ -1579,6 +1594,11 @@ impl AppController {
             let result: Result<()> = async {
                 let core = inner.live_core().context("Mesh is unavailable")?;
                 match setting {
+                    DesktopSetting::Language(language) => {
+                        let mut settings = core.desk.dictation();
+                        settings.language = language;
+                        core.desk.save_dictation(&settings).await?;
+                    }
                     DesktopSetting::SkillSync(enabled) => {
                         core.desk.set_skill_sync_enabled(enabled).await?
                     }
@@ -1705,6 +1725,34 @@ impl AppController {
             }
         });
         self.inner.track_task(handle.abort_handle());
+    }
+
+    pub fn browse_project_folders(
+        &self,
+        machine: String,
+        path: String,
+    ) -> oneshot::Receiver<Result<Vec<beep_proto::MachineFolder>>> {
+        use beep_projects::imports::folder::{self, FolderPath};
+        let (tx, rx) = oneshot::channel();
+        let inner = self.inner.clone();
+        let task = self.inner.runtime.spawn(async move {
+            let result = async {
+                let start =
+                    FolderPath::parse(&path)?.unwrap_or_else(|| FolderPath::Home(String::new()));
+                let core = inner.live_core().context("Mesh is unavailable")?;
+                let client = core
+                    .machines
+                    .client(parse_target_machine(&machine, core.me)?)
+                    .await?;
+                let windows = beep_mesh::machine::agent_files::on_windows(&client).await?;
+                let shell = beep_fleet::PeerShell::new(client, windows).complete_output();
+                Ok(folder::tree(&shell, &machine, &start, 2).await?)
+            }
+            .await;
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(task.abort_handle());
+        rx
     }
 
     pub fn add_project(
@@ -3184,6 +3232,7 @@ impl AppController {
         }
 
         let row = SessionRow {
+            manager: false,
             id: pending_id.clone(),
             machine_id: resolved_machine_id.clone(),
             machine_name: resolved_machine_name,
@@ -3416,6 +3465,35 @@ impl AppController {
         rx
     }
 
+    pub fn project_remote(
+        &self,
+        project: String,
+        op: RemoteOperation,
+    ) -> oneshot::Receiver<Result<RemoteReply>> {
+        let (tx, rx) = oneshot::channel();
+        let inner = self.inner.clone();
+        let task = self.inner.runtime.spawn(async move {
+            let result = async {
+                let core = inner.live_core().context("Mesh is unavailable")?;
+                Ok(match op {
+                    RemoteOperation::List => {
+                        RemoteReply::List(core.desk.project_remotes(&project).await?)
+                    }
+                    RemoteOperation::Save(request) => RemoteReply::Changed(
+                        core.desk.save_project_remote(&project, &request).await?,
+                    ),
+                    RemoteOperation::Remove(name) => RemoteReply::Changed(
+                        core.desk.remove_project_remote(&project, &name).await?,
+                    ),
+                })
+            }
+            .await;
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(task.abort_handle());
+        rx
+    }
+
     pub fn machine_mcp(
         &self,
         machine: String,
@@ -3524,14 +3602,11 @@ impl AppController {
                     .client(parse_target_machine(&row.machine_id, core.me)?)
                     .await?;
                 let id = SessionId::from(row.id.as_str());
-                let page = timeout(
-                    MACHINE_READ_LIMIT,
-                    sessions::transcript_before(&client, &id, MAX_TRANSCRIPT_ENTRIES, false, None),
-                )
-                .await
-                .context("Timed out loading the conversation")??;
+                let page = timeout(MACHINE_READ_LIMIT, full_transcript(&client, &id))
+                    .await
+                    .context("Timed out loading the conversation")??;
                 Ok(transcript::chat_entries(
-                    entries_for(page.entries, false),
+                    entries_for(page, false),
                     &row.agent,
                     row.model.as_deref(),
                 ))
@@ -4511,7 +4586,7 @@ async fn run_voice_dictation(
 ) {
     let mut usage = DictationUsage {
         inner: &inner,
-        billed: matches!(provider, dictation::Provider::ElevenLabs(_)),
+        billed: matches!(provider, dictation::Provider::ElevenLabs(..)),
         ms: 0,
     };
     let outcome = dictation::run(
@@ -6517,6 +6592,29 @@ async fn fetch_machine_sessions(
         .unwrap_or_default()
 }
 
+async fn full_transcript(
+    client: &beep_mesh::PeerClient,
+    id: &SessionId,
+) -> Result<Vec<beep_proto::node::agent::Entry>> {
+    let mut pages = Vec::new();
+    let mut before = None;
+    loop {
+        let page =
+            sessions::transcript_before(client, id, MAX_TRANSCRIPT_ENTRIES, false, before).await?;
+        let next = u64::from(page.earlier);
+        // Older nodes can ignore the cursor and repeat the newest page.
+        if before.is_some_and(|cursor| next >= cursor) || page.entries.is_empty() {
+            break;
+        }
+        pages.push(page.entries);
+        if page.at_start || next == 0 {
+            break;
+        }
+        before = Some(next);
+    }
+    Ok(pages.into_iter().rev().flatten().collect())
+}
+
 async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
     let machine_id = initial_row.machine_id.clone();
     let session_id = initial_row.id.clone();
@@ -6552,10 +6650,7 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
 
     let (listed, page) = tokio::join!(
         timeout(MACHINE_READ_LIMIT, sessions::list_all(&client)),
-        timeout(
-            MACHINE_READ_LIMIT,
-            sessions::transcript_before(&client, &sid, MAX_TRANSCRIPT_ENTRIES, false, None),
-        ),
+        timeout(MACHINE_READ_LIMIT, full_transcript(&client, &sid),),
     );
 
     let (projects, places) = {
@@ -6600,7 +6695,7 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
 
     let (entries, load) = match page {
         Ok(Ok(transcript_page)) => {
-            let agent_entries = entries_for(transcript_page.entries, false);
+            let agent_entries = entries_for(transcript_page, false);
             let chat =
                 transcript::chat_entries(agent_entries, &row.agent, model_for_entries.as_deref());
             (chat, TranscriptLoad::Loaded)
@@ -9019,6 +9114,7 @@ async fn write_work_file_chunks(
 
 fn placeholder_row(machine_id: &str, session_id: &str) -> SessionRow {
     SessionRow {
+        manager: false,
         id: session_id.to_owned(),
         machine_id: machine_id.to_owned(),
         machine_name: machine_id.to_owned(),

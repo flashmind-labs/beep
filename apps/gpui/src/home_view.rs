@@ -748,6 +748,7 @@ fn fingerprint_sessions(sessions: &[SessionRow]) -> u64 {
         h.write_opt_str(s.project_name.as_deref());
         h.write_opt_str(s.parent_id.as_deref());
         h.write_str(&s.title);
+        h.write_u8(u8::from(s.manager));
         h.write_str(&s.agent);
         h.write_u8(row_status_tag(s.status));
         h.write_bool(s.is_running);
@@ -967,7 +968,7 @@ fn compute_derived_home_state(
                 needs_you_items.push(NeedsYouItem {
                     id: format!("approval:{}:{}", row.machine_id, row.id),
                     kind: ForgeNoticeKind::Approval,
-                    title: row.title.clone(),
+                    title: row.overview_title(),
                     project_name,
                     project_color_index: swatch_idx,
                     subtitle: format!(
@@ -2572,7 +2573,7 @@ impl HomeView {
                     session_id: title_session.clone(),
                 });
             }))
-            .child(SharedString::from(row.title.clone()));
+            .child(SharedString::from(row.overview_title()));
 
         let preview_raw = row
             .last_message_preview
@@ -2809,7 +2810,7 @@ impl HomeView {
             .text_size(px(13.0))
             .line_height(px(18.0))
             .text_color(palette.fg)
-            .child(SharedString::from(row.title.clone()));
+            .child(SharedString::from(row.overview_title()));
 
         let line2 = div()
             .w_full()
@@ -3259,7 +3260,7 @@ impl HomeView {
                             } else {
                                 palette.fg.opacity(0.92)
                             })
-                            .child(SharedString::from(row.title.clone())),
+                            .child(SharedString::from(row.overview_title())),
                     ),
             )
             .child(
@@ -3527,7 +3528,7 @@ impl HomeView {
                     .text_size(px(13.0))
                     .line_height(px(18.0))
                     .text_color(palette.fg)
-                    .child(SharedString::from(row.title.clone())),
+                    .child(SharedString::from(row.overview_title())),
             );
 
         let meta_left = match row.project_name.as_deref() {
@@ -5024,7 +5025,7 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                                 .text_size(px(13.0))
                                 .line_height(px(18.0))
                                 .text_color(palette.fg.opacity(0.92))
-                                .child(SharedString::from(row.title.clone())),
+                                .child(SharedString::from(row.overview_title())),
                         ),
                 )
                 .child(
@@ -5101,6 +5102,7 @@ mod tests {
         doing: Option<&str>,
     ) -> SessionRow {
         SessionRow {
+            manager: false,
             id: id.to_owned(),
             machine_id: "m1".to_owned(),
             machine_name: "build-box".to_owned(),

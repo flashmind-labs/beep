@@ -551,6 +551,14 @@ async fn transcript_conversion_folds_tools_and_maps_row_status() {
 
     let row = transcript::session_row(&ms, None, &[], &[], false, transcript::now_epoch_ms());
     assert_eq!(row.status, RowStatus::NeedsYou);
+    assert!(!row.manager);
+    let mut manager = ms;
+    manager.assistant = true;
+    let places = [("project".into(), "m1".into(), "/srv/project/".into())];
+    let row = transcript::session_row(&manager, None, &[], &places, false, 0);
+    assert!(row.manager);
+    manager.cwd.push_str("/subfolder");
+    assert!(!transcript::session_row(&manager, None, &[], &places, false, 0).manager);
 }
 
 #[tokio::test]
@@ -2399,6 +2407,7 @@ async fn ui_startup_cache_round_trips_and_hydrates_snapshot_before_mesh_boot() {
             last_activity_ms: 1_700_000_000_000,
         }],
         sessions: vec![SessionRow {
+            manager: false,
             id: "s-cached-1".to_owned(),
             machine_id: "m-local".to_owned(),
             machine_name: "build-box".to_owned(),
@@ -2538,6 +2547,7 @@ async fn streaming_machine_session_merges_preserve_peers_until_offline_prune() {
     .expect("offline preview");
 
     let make_row = |machine_id: &str, id: &str, title: &str, updated_ms: i64| SessionRow {
+        manager: false,
         id: id.to_owned(),
         machine_id: machine_id.to_owned(),
         machine_name: machine_id.to_owned(),

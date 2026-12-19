@@ -97,6 +97,10 @@ pub const SHORTCUTS: &[ShortcutSection] = &[
                 does: "Previous running session in this project",
             },
             ShortcutRow {
+                keys: "⇧⌘E",
+                does: "Show or hide the left panel",
+            },
+            ShortcutRow {
                 keys: "⌘E",
                 does: "Fold the sidebar; beside a project's sessions, show it over them",
             },
@@ -457,6 +461,7 @@ pub enum WorkspaceShortcut {
     OpenSettings,
     ToggleShortcuts,
     ToggleSidebar,
+    ToggleLeftPanel,
     NewSession,
     NewTerminal,
     NavBack,
@@ -648,6 +653,9 @@ pub fn resolve_workspace_shortcut(
     }
 
     if m.shift {
+        if key.eq_ignore_ascii_case("e") {
+            return Some(WorkspaceShortcut::ToggleLeftPanel);
+        }
         if ctx.find_open && key.eq_ignore_ascii_case("g") {
             return Some(WorkspaceShortcut::FindPrev);
         }
@@ -1788,6 +1796,12 @@ mod tests {
         let ctx = ShortcutContext::default();
 
         for make in [ks_cmd, ks_ctrl] {
+            let mut toggle = make("e");
+            toggle.modifiers.shift = true;
+            assert_eq!(
+                resolve_workspace_shortcut(&toggle, ctx),
+                Some(WorkspaceShortcut::ToggleLeftPanel)
+            );
             assert_eq!(
                 resolve_workspace_shortcut(&make("k"), ctx),
                 Some(WorkspaceShortcut::TogglePalette)

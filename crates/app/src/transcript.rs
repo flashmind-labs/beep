@@ -85,6 +85,12 @@ pub(crate) fn session_row(
         });
 
     SessionRow {
+        manager: session.assistant
+            && !session.cwd.is_empty()
+            && project_places.iter().any(|(_, machine, path)| {
+                machine == &session.machine_id
+                    && normalize_folder(path) == normalize_folder(&session.cwd)
+            }),
         id: session.id.to_string(),
         machine_id: session.machine_id.clone(),
         machine_name: session.machine_name.clone(),

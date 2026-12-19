@@ -1006,7 +1006,7 @@ pub fn format_path_mention(path: &Path, workdir: Option<&Path>) -> String {
     }
 }
 
-fn convert_image_bytes_to_png(
+pub(crate) fn convert_image_bytes_to_png(
     bytes: &[u8],
     hint: Option<image::ImageFormat>,
 ) -> Result<Vec<u8>, String> {
@@ -1027,7 +1027,7 @@ fn convert_image_bytes_to_png(
     Ok(png_bytes)
 }
 
-fn png_file_name(original_name: &str) -> String {
+pub(crate) fn png_file_name(original_name: &str) -> String {
     let stem = Path::new(original_name)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -2491,7 +2491,8 @@ impl Composer {
             let end = existing.len();
             state.set_selected_range(end..end, cx);
             state.insert(piece, window, cx);
-            state.focus(window, cx);
+            let end = state.cursor_position();
+            state.set_cursor_position(end, window, cx);
         });
         let updated = self.input.read(cx).value().to_string();
         self.handle_draft_change(&updated, cx);

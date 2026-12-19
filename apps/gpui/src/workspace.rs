@@ -106,6 +106,7 @@ use crate::top_bar_popovers::{
 };
 use crate::viewer_3d::{Viewer3dPane, load_gltf_bytes, load_obj_bytes, load_stl_bytes};
 use crate::webview::LazyHtmlPreview;
+use gpui_kit::prelude::FluentBuilder as _;
 
 /// Default width of the optional right dock (`Files`, `Changes`, `Artifacts`, `Subagents`, `Terminal`, `Devices`, or previews).
 pub const RIGHT_DOCK_WIDTH_PX: f32 = 496.0;
@@ -246,6 +247,7 @@ impl RightDockMode {
 enum ResizeAxis {
     Sidebar,
     RightDock,
+    ArtifactList,
     RightBottomSplit,
 }
 
@@ -483,6 +485,7 @@ enum LocalFilePreview {
     },
     Image {
         title: String,
+        bytes: Arc<[u8]>,
         image: Arc<RenderImage>,
     },
 }
@@ -597,6 +600,7 @@ enum WorkspaceDialog {
         status: SessionMoveStatus,
     },
     AddProject {
+        browser: Option<Entity<crate::folder_picker::FolderPicker>>,
         source: ProjectSource,
         machine: String,
         name: Entity<InputState>,
@@ -654,6 +658,8 @@ pub struct BeepWorkspace {
     show_global_sidebar_in_session: bool,
     sidebar_width_px: f32,
     right_dock_width_px: f32,
+    artifact_height: f32,
+    artifact_collapsed: bool,
     right_bottom_height_px: f32,
     active_resize: Option<ActivePaneResize>,
     top_dock_tabs: Vec<DockTabKind>,
@@ -1208,6 +1214,8 @@ impl BeepWorkspace {
             show_global_sidebar_in_session: false,
             sidebar_width_px: saved_layout.sidebar_width_px,
             right_dock_width_px: saved_layout.right_dock_width_px,
+            artifact_height: default_pane_size(ResizeAxis::ArtifactList),
+            artifact_collapsed: false,
             right_bottom_height_px: saved_layout.right_bottom_height_px,
             active_resize: None,
             top_dock_tabs: saved_layout.top_tabs,
@@ -1569,6 +1577,7 @@ impl BeepWorkspace {
             cx.new(|cx| InputState::new(window, cx).placeholder("Folder on the selected machine"));
         name.update(cx, |state, cx| state.focus(window, cx));
         self.workspace_dialog = Some(WorkspaceDialog::AddProject {
+            browser: None,
             source: ProjectSource::Clone,
             machine,
             name,
@@ -3348,6 +3357,7 @@ impl BeepWorkspace {
         if event.click_count >= 2 {
             self.active_resize = None;
             match axis {
+                ResizeAxis::ArtifactList => self.artifact_height = default_pane_size(axis),
                 ResizeAxis::Sidebar => self.sidebar_width_px = default_pane_size(axis),
                 ResizeAxis::RightDock => self.right_dock_width_px = default_pane_size(axis),
                 ResizeAxis::RightBottomSplit => {
@@ -3360,6 +3370,7 @@ impl BeepWorkspace {
         }
 
         let start_size = match axis {
+            ResizeAxis::ArtifactList => self.artifact_height,
             ResizeAxis::Sidebar => clamp_sidebar_width(self.sidebar_width_px),
             ResizeAxis::RightDock => self.right_dock_width_px.max(RIGHT_DOCK_MIN_WIDTH_PX),
             ResizeAxis::RightBottomSplit => {
@@ -3400,6 +3411,11 @@ impl BeepWorkspace {
             f32::from(viewport.height),
         );
         let changed = match active.axis {
+            ResizeAxis::ArtifactList => {
+                let moved = (self.artifact_height - next_size).abs() > 0.25;
+                self.artifact_height = next_size;
+                moved
+            }
             ResizeAxis::Sidebar => {
                 let moved = (self.sidebar_width_px - next_size).abs() > 0.25;
                 self.sidebar_width_px = next_size;
@@ -5038,6 +5054,11 @@ impl BeepWorkspace {
                 cx.stop_propagation();
                 self.toggle_shortcuts_sheet(window, cx);
             }
+            WorkspaceShortcut::ToggleLeftPanel => {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.toggle_sidebar(cx);
+            }
             WorkspaceShortcut::ToggleSidebar => {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -6373,6 +6394,27 @@ impl Render for BeepWorkspace {
                 };
 
                 self.project_index.render(ProjectsViewProps {
+                    on_remotes: scoped_project.map(|project| {
+                        let project = project.name.clone();
+                        let workspace = workspace.clone();
+                        Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                let view = cx.new(|cx| {
+                                    crate::remotes::Remotes::new(
+                                        this.controller.clone(),
+                                        project.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                });
+                                this.workspace_dialog = Some(WorkspaceDialog::Panel {
+                                    title: "Git remotes",
+                                    view: view.into(),
+                                });
+                                cx.notify();
+                            });
+                        }) as crate::projects_view::ProjectsActionCallback
+                    }),
                     on_history: scoped_project.map(|project| {
                         let project = project.id.clone();
                         let workspace = workspace.clone();
@@ -6493,6 +6535,12 @@ impl Render for BeepWorkspace {
             MainScreen::Session => {
                 let usage = self.controller.usage_arc();
                 let top_bar = render_session_top_bar(SessionTopBarProps {
+                    on_left: Rc::new({
+                        let workspace = workspace.clone();
+                        move |_, cx| {
+                            let _ = workspace.update(cx, |this, cx| this.toggle_sidebar(cx));
+                        }
+                    }),
                     on_move: Rc::new({
                         let workspace = workspace.clone();
                         move |_, cx| {
@@ -6783,6 +6831,12 @@ impl Render for BeepWorkspace {
                                     .update_desktop_setting(DesktopSetting::SkillSync(enabled));
                                 cx.notify();
                             });
+                        }
+                    })),
+                    on_language: Some(Rc::new({
+                        let controller = self.controller.clone();
+                        move |language| {
+                            controller.update_desktop_setting(DesktopSetting::Language(language))
                         }
                     })),
                     on_toggle_push_to_talk: Some(Rc::new({
@@ -7150,7 +7204,9 @@ impl Render for BeepWorkspace {
             let mut shield = div().id("pane-resize-drag-shield").absolute().inset_0();
             shield = match active.axis {
                 ResizeAxis::Sidebar | ResizeAxis::RightDock => shield.cursor_col_resize(),
-                ResizeAxis::RightBottomSplit => shield.cursor_row_resize(),
+                ResizeAxis::ArtifactList | ResizeAxis::RightBottomSplit => {
+                    shield.cursor_row_resize()
+                }
             };
             root = root.child(shield);
         }
@@ -7333,7 +7389,11 @@ impl BeepWorkspace {
             Ok(image) => {
                 self.right_dock_dismissed = false;
                 self.reset_file_edit_state();
-                self.file_preview = Some(LocalFilePreview::Image { title, image });
+                self.file_preview = Some(LocalFilePreview::Image {
+                    title,
+                    image,
+                    bytes: Arc::from(bytes),
+                });
                 self.switch_right_dock(RightDockMode::ImagePreview, cx);
                 cx.notify();
                 true
@@ -7917,6 +7977,7 @@ impl BeepWorkspace {
                 path,
                 saving,
                 error,
+                ..
             }) => {
                 if *saving {
                     return;
@@ -8850,6 +8911,7 @@ impl BeepWorkspace {
                 path,
                 saving,
                 error,
+                browser,
             } => {
                 let mut modes = div().flex().gap(px(14.));
                 for (mode, label) in [
@@ -8901,14 +8963,22 @@ impl BeepWorkspace {
                                 palette.muted
                             })
                             .child(host.name.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(WorkspaceDialog::AddProject {
                                     machine,
+                                    browser,
+                                    path,
                                     saving: false,
                                     ..
                                 }) = &mut this.workspace_dialog
                                 {
-                                    machine.clone_from(&id);
+                                    if *machine != id {
+                                        *browser = None;
+                                        path.update(cx, |field, cx| {
+                                            field.set_value("", window, cx)
+                                        });
+                                        machine.clone_from(&id);
+                                    }
                                     cx.notify();
                                 }
                             })),
@@ -8951,6 +9021,40 @@ impl BeepWorkspace {
                         "Parent folder (optional)"
                     })
                     .child(Input::new(path).w_full())
+                    .child(
+                        div()
+                            .id("browse-machine")
+                            .cursor_pointer()
+                            .text_color(palette.accent)
+                            .child(if browser.is_some() {
+                                "Hide folders"
+                            } else {
+                                "Browse folders"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(WorkspaceDialog::AddProject {
+                                    browser,
+                                    machine,
+                                    path,
+                                    saving: false,
+                                    ..
+                                }) = &mut this.workspace_dialog
+                                {
+                                    if browser.take().is_none() {
+                                        *browser = Some(cx.new(|cx| {
+                                            crate::folder_picker::FolderPicker::new(
+                                                this.controller.clone(),
+                                                machine.clone(),
+                                                path.clone(),
+                                                cx,
+                                            )
+                                        }));
+                                    }
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .children(browser.clone())
                     .child(error.clone().unwrap_or_default())
                     .child(
                         div()
@@ -9569,14 +9673,13 @@ impl BeepWorkspace {
 
     fn render_horizontal_splitter(
         &self,
+        axis: ResizeAxis,
         id: &'static str,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
-        let is_dragging = self
-            .active_resize
-            .is_some_and(|r| r.axis == ResizeAxis::RightBottomSplit);
+        let is_dragging = self.active_resize.is_some_and(|r| r.axis == axis);
         let highlight = palette.accent.opacity(0.45);
         let line_color = if is_dragging {
             highlight
@@ -9596,9 +9699,9 @@ impl BeepWorkspace {
             .justify_center()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    this.begin_or_reset_pane_resize(ResizeAxis::RightBottomSplit, event, cx);
+                    this.begin_or_reset_pane_resize(axis, event, cx);
                 }),
             )
             .child(
@@ -9961,6 +10064,7 @@ impl BeepWorkspace {
                     );
                 dock = dock
                     .child(self.render_horizontal_splitter(
+                        ResizeAxis::RightBottomSplit,
                         "right-dock-bottom-splitter",
                         palette,
                         cx,
@@ -10020,6 +10124,20 @@ impl BeepWorkspace {
                 .text_color(palette.accent)
                 .child(
                     div()
+                        .id("toggle-artifacts")
+                        .cursor_pointer()
+                        .child(if self.artifact_collapsed {
+                            "Show list"
+                        } else {
+                            "Hide list"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.artifact_collapsed = !this.artifact_collapsed;
+                            cx.notify()
+                        })),
+                )
+                .child(
+                    div()
                         .id("fold-artifact")
                         .cursor_pointer()
                         .child("Fold preview")
@@ -10059,14 +10177,22 @@ impl BeepWorkspace {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .h(gpui_kit::relative(0.30))
-                            .min_h(px(48.))
-                            .max_h(px(200.))
-                            .overflow_hidden()
-                            .child(self.render_artifacts_dock_body(artifacts, palette, cx)),
-                    )
+                    .when(!self.artifact_collapsed, |el| {
+                        el.child(
+                            div()
+                                .h(px(self.artifact_height))
+                                .min_h(px(48.))
+                                .max_h(gpui_kit::relative(0.7))
+                                .overflow_hidden()
+                                .child(self.render_artifacts_dock_body(artifacts, palette, cx)),
+                        )
+                        .child(self.render_horizontal_splitter(
+                            ResizeAxis::ArtifactList,
+                            "artifact-splitter",
+                            palette,
+                            cx,
+                        ))
+                    })
                     .child(actions)
                     .child(div().flex_1().min_h_0().overflow_hidden().child(body))
                     .into_any_element(),
@@ -11676,6 +11802,67 @@ impl BeepWorkspace {
         }
     }
 
+    fn export_image(&mut self, save: bool, cx: &mut Context<Self>) {
+        let Some(LocalFilePreview::Image { title, bytes, .. }) = &self.file_preview else {
+            return;
+        };
+        let bytes = bytes.clone();
+        let target = if save {
+            let Some(directory) = dirs::download_dir().or_else(dirs::home_dir) else {
+                self.last_error = Some("Downloads folder unavailable".into());
+                cx.notify();
+                return;
+            };
+            Some(cx.prompt_for_new_path(&directory, Some(&crate::composer::png_file_name(title))))
+        } else {
+            None
+        };
+        cx.spawn(async move |weak, cx| {
+            let result: anyhow::Result<()> = async {
+                let path = match target {
+                    Some(rx) => {
+                        let Some(path) = rx.await?? else {
+                            return Ok(());
+                        };
+                        Some(path)
+                    }
+                    None => None,
+                };
+                let image = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let png = crate::composer::convert_image_bytes_to_png(&bytes, None)
+                            .map_err(anyhow::Error::msg)?;
+                        if let Some(path) = path {
+                            use std::io::Write as _;
+                            std::fs::File::create_new(path)?.write_all(&png)?;
+                            Ok::<_, anyhow::Error>(None)
+                        } else {
+                            Ok(Some(gpui_kit::Image::from_bytes(
+                                gpui_kit::ImageFormat::Png,
+                                png,
+                            )))
+                        }
+                    })
+                    .await?;
+                if let Some(image) = image {
+                    cx.update(|cx| {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&image))
+                    })
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = result {
+                let _ = weak.update(cx, |this, cx| {
+                    this.last_error = Some(format!("Could not export image: {error}"));
+                    cx.notify()
+                });
+            }
+        })
+        .detach();
+    }
+
     fn render_local_file_preview(
         &self,
         palette: &BeepPalette,
@@ -11699,6 +11886,22 @@ impl BeepWorkspace {
 
         let mut controls = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
 
+        if matches!(self.file_preview, Some(LocalFilePreview::Image { .. })) {
+            for (id, label, save) in [
+                ("image-copy", "Copy image", false),
+                ("image-save", "Save PNG", true),
+            ] {
+                controls = controls.child(
+                    div()
+                        .id(id)
+                        .cursor_pointer()
+                        .text_color(palette.accent)
+                        .text_size(px(12.))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| this.export_image(save, cx))),
+                );
+            }
+        }
         if editing {
             let can_save = !self.file_edit_saving;
             let save_border = if self.file_edit_dirty && !self.file_edit_saving {
@@ -12414,6 +12617,8 @@ fn apply_mesh_settings(settings: &mut SettingsState, controller: &ControllerHand
         settings.api_routing_mode = saved
             .provider_sort
             .unwrap_or_else(|| "OpenRouter default".into());
+        settings.language = saved.language;
+        settings.mistral = saved.mistral;
         settings.skills_sync_enabled = saved.skill_sync;
         settings.openrouter_zdr_only = saved.flsh_zdr.unwrap_or(false);
         settings.instructions_preview = saved.instructions;
@@ -12919,6 +13124,7 @@ const fn default_pane_size(axis: ResizeAxis) -> f32 {
     match axis {
         ResizeAxis::Sidebar => SIDEBAR_WIDTH_PX,
         ResizeAxis::RightDock => RIGHT_DOCK_WIDTH_PX,
+        ResizeAxis::ArtifactList => 148.,
         ResizeAxis::RightBottomSplit => DEFAULT_RIGHT_BOTTOM_HEIGHT_PX,
     }
 }
@@ -12940,6 +13146,8 @@ fn compute_resized_pane_size(
                 raw.max(RIGHT_DOCK_MIN_WIDTH_PX)
             }
         }
+        ResizeAxis::ArtifactList => (resize.start_size + mouse_y - resize.start_y)
+            .clamp(48., (window_height_px * 0.65).max(48.)),
         ResizeAxis::RightBottomSplit => {
             let raw = resize.start_size - (mouse_y - resize.start_y);
             if window_height_px > 1.0 {
@@ -13210,6 +13418,7 @@ mod tests {
     fn extracts_unique_artifacts_from_session_transcript_entries() {
         let detail = SessionDetail {
             row: SessionRow {
+                manager: false,
                 id: "s-parent".into(),
                 machine_id: "m1".into(),
                 machine_name: "build-box".into(),
@@ -13374,6 +13583,7 @@ mod tests {
     fn cycles_active_and_project_sessions_and_right_dock_tabs() {
         let make_row =
             |id: &str, project_id: &str, status: RowStatus, running: bool, ms: i64| SessionRow {
+                manager: false,
                 id: id.into(),
                 machine_id: "m1".into(),
                 machine_name: "build-box".into(),
@@ -13477,6 +13687,7 @@ mod tests {
         let wt_path = PathBuf::from("/srv/project/.worktrees/native-gpui");
         let detail = SessionDetail {
             row: SessionRow {
+                manager: false,
                 id: "s1".into(),
                 machine_id: "m1".into(),
                 machine_name: "build-box".into(),
@@ -14067,6 +14278,7 @@ mod tests {
 
         let mut detail = SessionDetail {
             row: SessionRow {
+                manager: false,
                 id: "s1".into(),
                 machine_id: "m1".into(),
                 machine_name: "build-box".into(),

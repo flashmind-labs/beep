@@ -1425,6 +1425,7 @@ mod tests {
     fn sample_sessions() -> Vec<SessionRow> {
         vec![
             SessionRow {
+                manager: false,
                 id: "s-idle".into(),
                 machine_id: "m-1".into(),
                 machine_name: "build-box".into(),
@@ -1446,6 +1447,7 @@ mod tests {
                 is_running: false,
             },
             SessionRow {
+                manager: false,
                 id: "s-needs-you".into(),
                 machine_id: "m-2".into(),
                 machine_name: "gpu-box".into(),
@@ -1467,6 +1469,7 @@ mod tests {
                 is_running: false,
             },
             SessionRow {
+                manager: false,
                 id: "s-working".into(),
                 machine_id: "m-1".into(),
                 machine_name: "build-box".into(),
@@ -1566,6 +1569,7 @@ mod tests {
 
         let mut with_done = sessions;
         with_done.push(SessionRow {
+            manager: false,
             id: "s-done".into(),
             machine_id: "m-1".into(),
             machine_name: "build-box".into(),
@@ -1679,6 +1683,7 @@ mod tests {
 
         let many_sessions: Vec<SessionRow> = (0..90)
             .map(|idx| SessionRow {
+                manager: false,
                 id: format!("qb-{idx}"),
                 machine_id: "m-1".into(),
                 machine_name: "build-box".into(),

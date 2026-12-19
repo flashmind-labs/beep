@@ -512,11 +512,18 @@ fn render_node(
         } => {
             let change = *on_change;
             let submit = *on_submit;
+            let callbacks = window.use_keyed_state(
+                SharedString::from(format!("plugin-callbacks-{key}")),
+                cx,
+                |_, _| (change, submit),
+            );
+            callbacks.update(cx, |v, _| *v = (change, submit));
             let field = window.use_keyed_state(
-                SharedString::from(format!("plugin-input-{key}-{change:?}-{submit:?}")),
+                SharedString::from(format!("plugin-input-{key}")),
                 cx,
                 |window, cx| {
-                    cx.subscribe_self(move |input: &mut InputState, event: &InputEvent, _| {
+                    cx.subscribe_self(move |input: &mut InputState, event: &InputEvent, cx| {
+                        let (change, submit) = *callbacks.read(cx);
                         let callback = match event {
                             InputEvent::Change => change,
                             InputEvent::PressEnter { .. } => submit,

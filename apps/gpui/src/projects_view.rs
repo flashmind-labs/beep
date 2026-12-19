@@ -312,6 +312,7 @@ fn fingerprint_sessions_slice(sessions: &[SessionRow]) -> u64 {
         h.write_i64(row.updated_ms);
         h.write_str(&row.updated_label);
         h.write_str(&row.title);
+        h.write_u8(u8::from(row.manager));
         h.write_str(&row.agent);
         h.write_opt_str(row.branch.as_deref());
         h.write_opt_str(row.doing.as_deref());
@@ -742,7 +743,7 @@ impl SessionActions for gpui_kit::Stateful<gpui_kit::Div> {
             machine: row.machine_id.clone(),
             session: row.id.clone(),
         };
-        let title = row.title.clone();
+        let title = row.overview_title();
         let link = format!("beep://session/{}@{}", row.id, row.machine_id);
         let click = callback.clone();
         let selected = drag.clone();
@@ -933,6 +934,7 @@ pub struct SingleProjectHeaderProps<'a> {
     pub on_back_to_projects: Option<ProjectsActionCallback>,
     pub on_select_tab: Option<SelectProjectTabCallback>,
     pub on_toggle_pin: Option<ToggleProjectPinCallback>,
+    pub on_remotes: Option<ProjectsActionCallback>,
     pub on_history: Option<ProjectsActionCallback>,
     pub on_new_session: Option<ProjectNewSessionCallback>,
 }
@@ -955,6 +957,7 @@ pub struct ProjectsViewProps<'a> {
     pub on_select_tab: Option<SelectProjectTabCallback>,
     pub on_toggle_pin: Option<ToggleProjectPinCallback>,
     pub on_back_to_projects: Option<ProjectsActionCallback>,
+    pub on_remotes: Option<ProjectsActionCallback>,
     pub on_history: Option<ProjectsActionCallback>,
     pub on_new_session: Option<ProjectNewSessionCallback>,
     pub on_open_session: Option<ProjectSessionCallback>,
@@ -2115,7 +2118,7 @@ fn cached_project_rail_model(
                     "pj-rail-live-{idx}-{}",
                     row.id
                 ))),
-                title: SharedString::from(row.title.clone()),
+                title: SharedString::from(row.overview_title()),
                 updated_label: SharedString::from(row.updated_label.clone()),
                 work_preview: SharedString::from(resolve_session_work_preview(row)),
                 subagent_badge: (entry.subagent_count > 0)
@@ -2138,7 +2141,7 @@ fn cached_project_rail_model(
                     "pj-rail-past-{idx}-{}",
                     row.id
                 ))),
-                title: SharedString::from(row.title.clone()),
+                title: SharedString::from(row.overview_title()),
             }
         })
         .collect();
@@ -2252,7 +2255,7 @@ fn build_cached_board_card(
             "pj-board-card-{lane_tag}-{card_idx}-{}",
             row.id
         ))),
-        title: SharedString::from(row.title.clone()),
+        title: SharedString::from(row.overview_title()),
         subagent_badge: (entry.subagent_count > 0)
             .then(|| SharedString::from(format!("+{}", entry.subagent_count))),
         branch_machine_meta: SharedString::from(format_branch_machine_meta(row)),
@@ -2779,6 +2782,17 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
         );
     }
 
+    if let Some(remotes) = props.on_remotes {
+        right = right.child(
+            div()
+                .id("project-remotes")
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(palette.fg)
+                .child("Git remotes")
+                .on_click(move |_, window, cx| remotes(window, cx)),
+        );
+    }
     if let Some(history) = props.on_history {
         right = right.child(
             div()
@@ -3911,7 +3925,7 @@ impl ProjectIndex {
                     .text_size(px(12.5))
                     .line_height(px(18.0))
                     .text_color(palette.fg)
-                    .child(row.title.clone()),
+                    .child(row.overview_title()),
             );
             if state.previews {
                 let preview = resolve_session_work_preview(row);
@@ -5620,6 +5634,7 @@ fn render_single_project_screen(
         on_back_to_projects: props.on_back_to_projects.clone(),
         on_select_tab: props.on_select_tab.clone(),
         on_toggle_pin: props.on_toggle_pin.clone(),
+        on_remotes: props.on_remotes.clone(),
         on_history: props.on_history.clone(),
         on_new_session: props.on_new_session.clone(),
     });
@@ -6810,7 +6825,7 @@ fn render_active_hairline_row(
             .text_size(px(13.0))
             .line_height(px(18.0))
             .text_color(palette.fg)
-            .child(SharedString::from(row.title.clone())),
+            .child(SharedString::from(row.overview_title())),
     );
 
     if entry.subagent_count > 0 {
@@ -6938,7 +6953,7 @@ fn render_past_session_hairline_row(
                 } else {
                     palette.fg
                 })
-                .child(SharedString::from(row.title.clone())),
+                .child(SharedString::from(row.overview_title())),
         )
         .child(
             div()
@@ -8155,6 +8170,7 @@ mod tests {
         };
 
         SessionRow {
+            manager: false,
             id: id.to_owned(),
             machine_id: machine_id.to_owned(),
             machine_name: "build-box".to_owned(),

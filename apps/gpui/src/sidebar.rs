@@ -1931,6 +1931,7 @@ mod tests {
 
     fn sample_row(id: &str, project_id: Option<&str>, parent_id: Option<&str>) -> SessionRow {
         SessionRow {
+            manager: false,
             id: id.to_owned(),
             machine_id: "m1".to_owned(),
             machine_name: "build-box".to_owned(),

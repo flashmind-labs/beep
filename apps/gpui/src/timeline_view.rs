@@ -3271,6 +3271,7 @@ mod tests {
         updated_ms: i64,
     ) -> SessionRow {
         SessionRow {
+            manager: false,
             id: id.to_owned(),
             machine_id: "m-local".to_owned(),
             machine_name: "build-box".to_owned(),

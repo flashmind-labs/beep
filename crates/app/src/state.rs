@@ -101,9 +101,20 @@ pub struct FoundFolderSummary {
     pub last_activity_ms: i64,
 }
 
+impl SessionRow {
+    pub fn overview_title(&self) -> String {
+        if self.manager {
+            format!("[manager] {}", self.title)
+        } else {
+            self.title.clone()
+        }
+    }
+}
 /// One session row in the sidebar or project list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRow {
+    #[serde(default)]
+    pub manager: bool,
     pub id: String,
     pub machine_id: String,
     pub machine_name: String,

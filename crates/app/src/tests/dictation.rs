@@ -57,3 +57,12 @@ fn downmixes_unsigned_stereo_and_reports_zero_rms_for_silence() {
     assert_eq!(pcm_samples(&chunk), [0, 0]);
     assert_eq!(chunk.level, 0);
 }
+
+#[test]
+fn language_codes_follow_provider_limits() {
+    assert_eq!(language(Some("NB-no".into()), 2).as_deref(), Some("no"));
+    assert_eq!(language(Some(" eng ".into()), 3).as_deref(), Some("eng"));
+    assert_eq!(language(Some("eng".into()), 2), None);
+    assert_eq!(language(Some("12".into()), 3), None);
+    assert_eq!(language(None, 3), None);
+}
