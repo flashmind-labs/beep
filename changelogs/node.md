@@ -2,6 +2,20 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.17] - 2026-12-20
+
+### Added
+
+- `beep-node` now supports saving binary file edits (`FileAction::WriteBytes`) and serving `.xlsx` workbooks as media and made files.
+
+### Changed
+
+- Beep Node now leaves Docker containers running when an agent session closes. Add the `beep.temp=true` label to a container or Compose service to stop it automatically on close.
+
+### Fixed
+
+- Node: Retries web page port probes when a starting server or Docker port proxy closes the connection before responding, so container web ports are detected automatically.
+
 ## [0.9.16] - 2026-12-20
 
 ### Added

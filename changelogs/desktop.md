@@ -7,6 +7,21 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.27] - 2026-12-20
+
+### Added
+
+- Beep Desktop now opens `.xlsx` Excel workbooks directly in the session file pane with sheet switching, inline and formula-bar cell editing, row and column addition, undo/redo, copy/paste, and saving changes back to the machine.
+
+### Changed
+
+- Beep Desktop now leaves Docker containers running when an agent session closes. Add the `beep.temp=true` label to a container or Compose service to stop it automatically on close.
+
+### Fixed
+
+- Desktop: Clicking loopback URLs (`localhost`, `127.0.0.1`, `[::1]`, `0.0.0.0`) in remote session replies or previews now forwards the remote port before opening the browser.
+- Desktop: The `Open :port` button above the message field now appears even when the side pane is folded.
+
 ## [0.11.26] - 2026-12-20
 
 ### Added
