@@ -1,5 +1,34 @@
 # Companion changelog
 
+## [0.2.0] - 2026-12-20
+
+### Added
+
+- Companion: emitted `session_settled` push events when a running agent session becomes idle or ends.
+- Companion MCP: added `read_events` and `wait_for_event` tools, `logging/setLevel` + `notifications/message` push notifications (and `beep-companion mcp --notify`), and subscribable MCP resources (`beep://events`, `beep://machines`, `beep://projects`).
+- Companion CLI: added `beep-companion wait-event`, filter flags (`--machine`, `--session`, `--event`) on `beep-companion watch`, and `beep-companion skill [--install]` to print or install the `beep-companion` Agent Skill.
+- `beep-companion`: added project management tools and CLI subcommands (`projects_hosts` / `projects-hosts`, `projects_create` / `projects-create`, `projects_clone` / `projects-clone`, `projects_found` / `projects-found`, `projects_import` / `projects-import`) backed by an online Beep Desktop.
+- `beep-companion`: added mesh-wide diagnostics (`beep_status` / `beep-status`, `beep_logs` / `beep-logs`, `beep_metrics` / `beep-metrics`, `beep_report` / `beep-report`) with secret redaction, plus `beep_settings` (`settings get` and `settings set`).
+- `beep-companion`: added read-only diff `review` (`beep-companion review`) and the `list_agents` MCP tool alias (`beep-companion agents`).
+- `beep-companion`: added `device_show` (`device-show`) and CLI subcommands for all device and event tools (`device-boot`, `device-shutdown`, `device-show`, `device-screenshot`, `device-tap`, `device-swipe`, `device-type`, `device-press`, `device-logs`, `device-ui`, `device-install`, `device-launch`, `device-reset`, and `read-events`).
+- `beep-companion` (Linux): published `.deb` (`amd64`, `arm64`) and `.rpm` (`x86_64`, `aarch64`) packages alongside the tarballs on GitHub Releases and R2.
+- `beep-companion`: added `wait` and optional `timeout_secs` on `send_to_agent` (`beep-companion send --wait [--timeout]`) to send a prompt and wait via push updates for the new turn to finish without racing on the prior idle state.
+- `beep-companion`: added `last_message` to `SessionSummary` results from `wait_for_session`, `send_to_agent(wait: true)`, and `list_sessions`, fetching the full final reply from `agent_status` once the turn settles.
+- `beep-companion`: added optional `after_turn` on `wait_for_session` (`beep-companion wait --after-turn`) to avoid racing on an already-idle session after sending a prompt separately.
+- `beep-companion`: added optional `assistant_only` on `read_session_transcript` (`beep-companion transcript --assistant-only`) to filter transcripts to assistant outputs only.
+- Companion: standalone `beep-companion` CLI and stdio MCP server release binaries for macOS, Linux, and Windows, with `install.sh` and `install.ps1` installers.
+
+### Changed
+
+- `beep-companion`: `sync_project` (`sync`) now syncs across all online checkouts when `machine` is omitted, `harness_info` (`harnesses`) accepts an optional `machine`, and `start_agent` (`start`) accepts optional `harness` (defaulting to the persona or target machine default), `persona`, `account`, and `wait`.
+- `beep-companion`: `device_list` (`devices`) now lists devices across all online machines when `machine` is omitted, device controls match by device name or ID and support pixel coordinates (`--pixels`), and `device_swipe` supports `duration_ms`.
+- `beep-companion`: clarified MCP `initialize` instructions, session and agent tool descriptions (`list_sessions`, `list_agents`, `send_to_agent`, `stop_agent`, `start_agent`, `agent_status`, `read_session_transcript`), and the embedded skill instructions so assistants recognize Beep chats and threads as sessions they can list, read, prompt, and control.
+- `beep-companion`: updated MCP `initialize` instructions, tool descriptions, and the embedded skill instructions so assistants use `send_to_agent(wait: true)` or `wait_for_session` when they need an agent's reply before responding to the user.
+
+### Fixed
+
+- `beep-companion`: waited briefly for online code hosts to settle on startup before fanning out across machines, fixing a race where one-shot CLI commands and cold-start MCP calls (`list_sessions`, `list_devices`, `beep_status`) skipped slower online hosts.
+
 ## [0.1.1] - 2026-12-15
 
 ### Added
