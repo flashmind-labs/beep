@@ -3,10 +3,11 @@
 # The tag must match crates/sdk/Cargo.toml.
 #
 # Linux runners cross-build the static Linux binaries (x86_64 and aarch64 musl)
-# in Docker with zig and x86_64-pc-windows-msvc with cargo-xwin, the Mac runner
-# builds aarch64-apple-darwin and x86_64-apple-darwin, and a last job attaches
-# the archives and SHA256SUMS to the tag's GitHub release and uploads them to
-# the R2 bucket under beep/companion/<version>/, served at
+# in Docker with zig (packaged as .tar.gz, .deb, and .rpm) and
+# x86_64-pc-windows-msvc with cargo-xwin, the Mac runner builds
+# aarch64-apple-darwin and x86_64-apple-darwin, and a last job attaches
+# the archives, packages, and SHA256SUMS to the tag's GitHub release and uploads
+# them to the R2 bucket under beep/companion/<version>/, served at
 # https://releases.flashmind.com/beep/companion/. latest.txt there names the
 # newest version and install.sh reads it:
 #
@@ -42,9 +43,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-            tar -czf "dist/beep-companion-$VERSION-$target.tar.gz" -C "$RUNNER_TEMP/companion-bin/$target" beep-companion
-          done
+          docker build --target companion-packages \
+            --build-arg "VERSION=$VERSION" \
+            --build-context "companion-dist=$RUNNER_TEMP/companion-bin" \
+            --output "type=local,dest=dist" .
 
       - name: Clean up
         if: always()
@@ -54,7 +56,10 @@ jobs:
         with:
           overwrite: true
           name: companion-linux
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
 
   windows:
     runs-on: boat-large
@@ -152,7 +157,7 @@ jobs:
         working-directory: dist
         run: |
           set -euo pipefail
-          sha256sum beep-companion-*.tar.gz beep-companion-*.zip > SHA256SUMS
+          sha256sum beep-companion-*.tar.gz beep-companion-*.zip beep-companion_*.deb beep-companion-*.rpm > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish the release
@@ -167,7 +172,7 @@ jobs:
               --title "beep-companion $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
           gh release upload "$GITHUB_REF_NAME" --clobber \
-            dist/*.tar.gz dist/*.zip dist/SHA256SUMS
+            dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm dist/SHA256SUMS
 
       - name: Stage the R2 upload
         id: r2
@@ -182,7 +187,7 @@ jobs:
           pointer="$RUNNER_TEMP/r2-companion-pointer"
           rm -rf "$files" "$pointer"
           mkdir -p "$files" "$pointer"
-          cp dist/*.tar.gz dist/*.zip dist/SHA256SUMS "$files/"
+          cp dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm dist/SHA256SUMS "$files/"
           cp crates/sdk/install.sh "$pointer/install.sh"
           cp crates/sdk/install.ps1 "$pointer/install.ps1"
           printf '%s\n' "$VERSION" > "$pointer/latest.txt"

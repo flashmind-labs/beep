@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use beep_sdk::{
     CloneProjectArgs, Companion, CompanionEvent, CompanionPaths, CreateProjectArgs, DeviceAction,
-    DeviceButton, DeviceId, DeviceKey, DeviceResult, EventFilter, LogsQuery, MetricsQueryArgs,
-    NewRepoArgs, RemoteRun, ReviewArgs, StartAgent,
+    DeviceButton, DeviceId, DeviceKey, DeviceResult, EventFilter, LogsQuery, MULTI_HOST_SETTLE,
+    MetricsQueryArgs, NewRepoArgs, RemoteRun, ReviewArgs, StartAgent,
     mcp::{self, LogLevel, McpOptions},
 };
 use clap::{Parser, Subcommand};
@@ -139,7 +139,7 @@ enum Command {
         #[arg(long)]
         machine: Option<String>,
     },
-    /// List active coding agent sessions across one or all online machines.
+    /// List active Beep chats and coding agent sessions across one or all online machines.
     #[command(visible_alias = "agents")]
     Sessions {
         #[arg(long)]
@@ -147,7 +147,7 @@ enum Command {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Start a standalone coding agent session on a machine.
+    /// Start a new Beep chat or coding agent session on a machine.
     Start {
         machine: String,
         /// Coding harness name (defaults to persona's or target machine's default harness).
@@ -173,15 +173,15 @@ enum Command {
         #[arg(long, num_args = 0..=1, default_missing_value = "45")]
         wait: Option<u64>,
     },
-    /// Show status of an agent session.
+    /// Show status of a Beep chat or coding agent session.
     AgentStatus { machine: String, session: String },
-    /// Send a follow-up message to a session.
+    /// Send a follow-up prompt to any live session.
     Send {
         machine: String,
         session: String,
         text: String,
     },
-    /// Stop an agent session or cancel its running turn.
+    /// Stop a session or cancel its running turn.
     Stop {
         machine: String,
         session: String,
@@ -705,7 +705,21 @@ async fn main() -> Result<()> {
 
 async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result<()> {
     let companion = Companion::open(dir).await?;
-    let _ = companion.wait_online(CONNECT_WAIT).await;
+    let settle_all = matches!(
+        command,
+        Command::Status
+            | Command::Machines
+            | Command::Projects { .. }
+            | Command::BeepStatus
+            | Command::BeepReport { .. }
+    );
+    if settle_all {
+        let _ = companion
+            .wait_hosts_settled(None, CONNECT_WAIT, MULTI_HOST_SETTLE)
+            .await;
+    } else {
+        let _ = companion.wait_online(CONNECT_WAIT).await;
+    }
 
     let mut exit_code: Option<i32> = None;
     let outcome: Result<()> = async {
@@ -1531,10 +1545,6 @@ async fn wait_for_target_host(
     deadline: tokio::time::Instant,
 ) {
     let connect_deadline = (tokio::time::Instant::now() + CONNECT_WAIT).min(deadline);
-    if let Some(remaining) = connect_deadline.checked_duration_since(tokio::time::Instant::now()) {
-        let _ = companion.wait_online(remaining).await;
-    }
-
     let wanted = machine
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1544,6 +1554,15 @@ async fn wait_for_target_host(
                 .map(|(_, host)| host.trim())
                 .filter(|s| !s.is_empty())
         });
+
+    if let Some(remaining) = connect_deadline.checked_duration_since(tokio::time::Instant::now()) {
+        if wanted.is_some() {
+            let _ = companion.wait_online(remaining).await;
+        } else {
+            let settle = MULTI_HOST_SETTLE.min(remaining);
+            let _ = companion.wait_hosts_settled(None, remaining, settle).await;
+        }
+    }
 
     if let Some(target) = wanted
         && let Ok(host) = companion.resolve_machine(target)

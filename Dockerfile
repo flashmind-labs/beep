@@ -104,6 +104,20 @@ COPY --from=companion-dist-build /dist /
 FROM scratch AS companion-dist-windows
 COPY --from=companion-dist-windows-build /dist /
 
+# Packages the static Linux beep-companion binaries into tarballs, .deb, and .rpm
+# installers. Pass `--build-context companion-dist=<dir>` to reuse prebuilt binaries.
+FROM debian:trixie-slim AS companion-packages-build
+ARG VERSION
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends rpm \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/package-companion-linux.sh /usr/local/bin/package-companion-linux.sh
+RUN --mount=from=companion-dist,target=/in \
+    bash /usr/local/bin/package-companion-linux.sh "$VERSION" /in /out
+
+FROM scratch AS companion-packages
+COPY --from=companion-packages-build /out /
+
 # The beep-node container image: the static binary, git, a shell, CA
 # certificates and curl (the node fetches gh and its tools with it), running as uid 1000 with its state in /data. Its files are
 # put together on the build machine for either architecture, so no emulation

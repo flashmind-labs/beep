@@ -61,6 +61,12 @@ const TRANSCRIPT_TEXT_BUDGET: usize = 64 * 1024;
 const DEFAULT_SCREENSHOT_SIDE: u32 = 1024;
 /// Default number of device log lines.
 const DEFAULT_LOG_LINES: u32 = 200;
+/// Grace window after the first code host connects so remaining online peers can
+/// finish their mesh handshake before cross-machine reads fan out.
+pub const MULTI_HOST_SETTLE: Duration = Duration::from_millis(1500);
+/// Cold-start window after `Companion::open` during which cross-machine reads
+/// give slower online code hosts a chance to connect before fanning out.
+const COLD_START_WINDOW: Duration = Duration::from_secs(3);
 
 struct Inner {
     mesh: Mesh,
@@ -69,6 +75,7 @@ struct Inner {
     blobs: Store,
     grants: Arc<BlobGrants>,
     cancel: CancellationToken,
+    started_at: Instant,
     _events_task: Option<AbortOnDropHandle<()>>,
     _lock: Option<File>,
 }
@@ -122,6 +129,7 @@ impl Companion {
                 blobs: runtime.blobs,
                 grants: runtime.grants,
                 cancel: CancellationToken::new(),
+                started_at: Instant::now(),
                 _events_task: runtime._events_task,
                 _lock: runtime._lock,
             }),
@@ -178,6 +186,113 @@ impl Companion {
             true
         };
         timeout(wait, wait_loop).await.unwrap_or(false)
+    }
+
+    /// Waits for `wanted` code hosts (or every known code host when `wanted` is `None`)
+    /// to come online: up to `first_wait` for the first host, then up to `settle` for
+    /// the remaining hosts, returning immediately once every wanted host is online.
+    pub async fn wait_hosts_settled(
+        &self,
+        wanted: Option<&[EndpointId]>,
+        first_wait: Duration,
+        settle: Duration,
+    ) -> bool {
+        let counts = || {
+            let hosts = self.code_hosts();
+            let mut total = 0usize;
+            let mut online = 0usize;
+            for host in hosts {
+                if wanted.is_some_and(|ids| !ids.contains(&host.id)) {
+                    continue;
+                }
+                total += 1;
+                if host.online {
+                    online += 1;
+                }
+            }
+            (online, total)
+        };
+
+        let (online, total) = counts();
+        if total == 0 {
+            return false;
+        }
+        if online >= total {
+            return true;
+        }
+
+        let mut updates = self.inner.mesh.updates();
+        if online == 0 && !first_wait.is_zero() {
+            let wait_first = async {
+                loop {
+                    let (online, _) = counts();
+                    if online > 0 {
+                        return true;
+                    }
+                    if updates.changed().await.is_err() {
+                        return false;
+                    }
+                }
+            };
+            if !timeout(first_wait, wait_first).await.unwrap_or(false) {
+                return false;
+            }
+        }
+
+        let (online, total) = counts();
+        if online == 0 {
+            return false;
+        }
+        if online >= total || settle.is_zero() {
+            return true;
+        }
+
+        let wait_rest = async {
+            loop {
+                let (online, total) = counts();
+                if total > 0 && online >= total {
+                    return;
+                }
+                if updates.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        let _ = timeout(settle, wait_rest).await;
+        counts().0 > 0
+    }
+
+    /// Waits for code hosts before a cross-machine fan-out. During cold start (or when
+    /// no wanted host is online yet), waits briefly so slower online hosts finish their
+    /// handshake; on a warm companion with online hosts, returns immediately.
+    pub(crate) async fn wait_for_fanout(&self, wanted: Option<&[EndpointId]>) {
+        if self.code_hosts().is_empty() {
+            return;
+        }
+        let any_wanted_online = self
+            .code_hosts()
+            .into_iter()
+            .any(|host| host.online && wanted.is_none_or(|ids| ids.contains(&host.id)));
+        let cold_remaining = COLD_START_WINDOW.saturating_sub(self.inner.started_at.elapsed());
+
+        if !any_wanted_online {
+            let first = if self.has_online_host() {
+                MULTI_HOST_SETTLE
+            } else {
+                Duration::from_secs(5)
+            };
+            let _ = self
+                .wait_hosts_settled(wanted, first, MULTI_HOST_SETTLE)
+                .await;
+        } else if !cold_remaining.is_zero() {
+            let _ = self
+                .wait_hosts_settled(
+                    wanted,
+                    Duration::ZERO,
+                    cold_remaining.min(MULTI_HOST_SETTLE),
+                )
+                .await;
+        }
     }
 
     fn has_online_host(&self) -> bool {
@@ -326,12 +441,16 @@ impl Companion {
             .map_err(CompanionError::Other)
     }
 
-    /// Lists active sessions across one machine or all online code hosts.
+    /// Lists active sessions (Beep chats and coding agent threads) across one machine
+    /// or all online code hosts.
     pub async fn list_sessions(
         &self,
         machine: Option<&str>,
         project: Option<&str>,
     ) -> Result<Vec<SessionSummary>> {
+        if project.is_some() && self.projects().is_empty() && !self.code_hosts().is_empty() {
+            let _ = self.wait_online(Duration::from_secs(5)).await;
+        }
         let resolved_project = match project {
             Some(wanted) => Some(self.resolve_project(wanted)?),
             None => None,
@@ -339,13 +458,21 @@ impl Companion {
         let targets = match machine {
             Some(name) => vec![self.resolve_online_machine(name).await?],
             None => {
-                if !self.has_online_host() && !self.code_hosts().is_empty() {
-                    let _ = self.wait_online(Duration::from_secs(5)).await;
+                if let Some(proj) = resolved_project.as_ref() {
+                    let checkout_ids: Vec<EndpointId> =
+                        proj.checkouts.iter().map(|c| c.machine_id).collect();
+                    self.wait_for_fanout(Some(&checkout_ids)).await;
+                    self.code_hosts()
+                        .into_iter()
+                        .filter(|host| host.online && checkout_ids.contains(&host.id))
+                        .collect()
+                } else {
+                    self.wait_for_fanout(None).await;
+                    self.code_hosts()
+                        .into_iter()
+                        .filter(|host| host.online)
+                        .collect()
                 }
-                self.code_hosts()
-                    .into_iter()
-                    .filter(|host| host.online)
-                    .collect()
             }
         };
 
@@ -915,6 +1042,13 @@ impl Companion {
         if let Some(name) = machine.map(str::trim).filter(|m| !m.is_empty()) {
             return self.sync_project(name, project).await;
         }
+        if self.projects().is_empty() && !self.code_hosts().is_empty() {
+            let _ = self.wait_online(Duration::from_secs(5)).await;
+        }
+        let initial = self.resolve_project(project)?;
+        let checkout_ids: Vec<EndpointId> =
+            initial.checkouts.iter().map(|c| c.machine_id).collect();
+        self.wait_for_fanout(Some(&checkout_ids)).await;
         let found = self.resolve_project(project)?;
         let online_checkouts: Vec<String> = found
             .checkouts
@@ -1000,6 +1134,7 @@ impl Companion {
 
     /// Collects redacted multi-machine status across the mesh (`beep_status`).
     pub async fn beep_status(&self) -> Result<String> {
+        self.wait_for_fanout(None).await;
         crate::diagnostics::beep_status(&self.inner.mesh).await
     }
 
@@ -1162,9 +1297,7 @@ impl Companion {
         let targets = match machine.map(str::trim).filter(|m| !m.is_empty()) {
             Some(name) => vec![self.resolve_online_machine(name).await?],
             None => {
-                if !self.has_online_host() && !self.code_hosts().is_empty() {
-                    let _ = self.wait_online(Duration::from_secs(5)).await;
-                }
+                self.wait_for_fanout(None).await;
                 self.code_hosts()
                     .into_iter()
                     .filter(|host| host.online)

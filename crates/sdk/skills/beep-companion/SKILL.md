@@ -1,11 +1,11 @@
 ---
 name: beep-companion
-description: Use when connecting an external AI assistant, voice agent, or bot to a Beep mesh via beep-companion (MCP or CLI) to list or create/clone/import projects, inspect machines and settings, run remote commands, start/message/review/stop coding agents, read transcripts, inspect Beep diagnostics, drive mobile simulators, or watch live session and machine events.
+description: Use when connecting an external AI assistant, voice agent, or bot to a Beep mesh via beep-companion (MCP or CLI) to list or control Beep chats and coding agent sessions (threads), read transcripts, send prompts, list or create/clone/import projects, inspect machines and settings, run remote commands, inspect Beep diagnostics, drive mobile simulators, or watch live session and machine events.
 ---
 
 # Beep Companion
 
-`beep-companion` joins a Beep mesh as a paired companion peer so an external assistant can inspect and coordinate all online machines, projects, coding agents, and mobile simulators.
+`beep-companion` joins a Beep mesh as a paired companion peer so an external assistant can inspect and control all online machines, projects, Beep chats/threads (sessions), and mobile simulators.
 
 ## Pair once
 
@@ -35,10 +35,12 @@ Run `beep-companion mcp` as a stdio MCP server. One long-lived process keeps the
 - Or call `resources/subscribe` on `beep://events` (plus `beep://machines` and `beep://projects`) for `notifications/resources/updated` notices, then `resources/read`.
 - Event severities: `alert_waiting` is `warning`; `session_settled`, `machine_changed`, `machine_removed` are `notice`; `session_changed`, `session_removed`, `projects_changed`, `sessions_snapshot` are `info`.
 
-## Coordinating projects and agents
+## Coordinating threads, projects, and agents
 
-1. Call `list_machines` and `list_projects` to pick the right host and checkout. If a repository is not yet in Beep, use `projects_clone` (or `projects_found` then `projects_import`, or `projects_create`) so Beep Desktop registers and syncs it before starting an agent.
-2. Call `list_sessions` (or `list_agents`) to inspect existing sessions, or `start_agent` to launch new ones (omit `harness` to use the machine's default or `persona`, and pass `worktree` for an isolated Git branch).
+Every Beep chat or coding agent thread is a session. Companions can list, read, prompt, and stop any live session on online machines, not only sessions started by the companion.
+
+1. Call `list_machines` and `list_projects` to pick the right host and checkout. If a repository is not yet in Beep, use `projects_clone` (or `projects_found` then `projects_import`, or `projects_create`) so Beep Desktop registers and syncs it before starting a session.
+2. Call `list_sessions` (or `list_agents`) with optional `project` or `machine` to find existing live chats/threads by title, project, or machine, or call `start_agent` to open a new thread (omit `harness` to use the machine's default or `persona`, and pass `worktree` for an isolated Git branch).
 3. Call `read_events` to note the current `cursor`, then call `wait_for_event` with:
    ```json
    { "since": 12, "events": ["session_settled", "alert_waiting"], "timeout_secs": 300 }

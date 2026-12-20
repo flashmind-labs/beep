@@ -718,7 +718,7 @@ async fn handle_message(
                         "name": SERVER_NAME,
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": "Beep mesh companion. Use list_machines, list_projects, projects_hosts/projects_create/projects_clone/projects_found/projects_import, and list_sessions (or list_agents) to inspect and manage your mesh; start, message, review, or stop coding agents, read transcripts, run shell commands, sync projects, send files, drive mobile simulators, read/update beep_settings, or inspect Beep diagnostics (beep_status, beep_logs, beep_metrics, beep_report). Use wait_for_event and read_events (or logging/setLevel and resources/subscribe on beep://events) to react to session_settled, alert_waiting, and machine changes across all machines.",
+                    "instructions": "Beep mesh companion. Every Beep chat and coding agent thread is a session: use list_sessions (or list_agents) with optional project or machine to list live threads with their title, status, machine, and id, and read_session_transcript to read messages. Companions can control any live session on online machines: send_to_agent sends a follow-up prompt, stop_agent cancels a running turn (turn_only: true) or closes the session, start_agent opens a new thread, agent_status and wait_for_session track progress, and review runs a read-only diff review. Use list_machines, machine_status, list_projects, projects_hosts/projects_create/projects_clone/projects_found/projects_import, remote_run*, sync_project, send_files, device_*, beep_settings, and beep_status/beep_logs/beep_metrics/beep_report for mesh control and diagnostics. Use wait_for_event and read_events (or logging/setLevel and resources/subscribe on beep://events) to react to session_settled, alert_waiting, and machine changes across all machines. Confirm with the user before beep_settings set or beep_report. Companions cannot approve agent permission prompts (alert_waiting or a session question), so notify the user to answer in Beep Desktop or mobile.",
                 }),
             )
         }
@@ -886,11 +886,7 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
             if let Err(reply) = parse_args::<Args>(args) {
                 return reply;
             }
-            if !companion.code_hosts().is_empty()
-                && !companion.code_hosts().iter().any(|host| host.online)
-            {
-                let _ = companion.wait_online(Duration::from_secs(5)).await;
-            }
+            companion.wait_for_fanout(None).await;
             json_result(&companion.machines())
         }
         "machine_status" => {
@@ -2182,7 +2178,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "list_sessions",
-            "List coding agent sessions across one machine or all online machines.",
+            "List live Beep chats and coding agent sessions (threads) across one machine or all online machines, including title, status, machine, cwd, and id.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2195,7 +2191,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "list_agents",
-            "Alias of list_sessions matching Beep's internal MCP catalog: list coding agent sessions across machines.",
+            "Alias of list_sessions matching Beep's internal MCP catalog: list live Beep chats and coding agent sessions (threads) across machines.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2208,7 +2204,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "start_agent",
-            "Start a standalone coding agent session on a mesh machine.",
+            "Start a new Beep chat or coding agent session (thread) on a mesh machine.",
             json!({
                 "type": "object",
                 "required": ["machine", "prompt"],
@@ -2251,7 +2247,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "agent_status",
-            "Read status, last message, open question, and error for a coding agent session.",
+            "Read status, last message, open question, and error for any live Beep chat or coding agent session.",
             json!({
                 "type": "object",
                 "required": ["machine", "session"],
@@ -2264,7 +2260,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "send_to_agent",
-            "Send a follow-up message to a coding agent session.",
+            "Send a follow-up prompt or message to any live Beep chat or coding agent session on a machine.",
             json!({
                 "type": "object",
                 "required": ["machine", "session", "text"],
@@ -2278,7 +2274,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "stop_agent",
-            "Stop a coding agent session on a machine, or cancel its current turn.",
+            "Stop any live Beep chat or coding agent session on a machine, or cancel only its current turn with turn_only: true.",
             json!({
                 "type": "object",
                 "required": ["machine", "session"],
@@ -2293,7 +2289,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "wait_for_session",
-            "Wait via push updates until a coding agent session becomes idle, asks a question, or ends.",
+            "Wait via push updates until a Beep chat or coding agent session becomes idle, asks a question, or ends.",
             json!({
                 "type": "object",
                 "required": ["machine", "session"],
@@ -2346,7 +2342,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "read_session_transcript",
-            "Read a bounded page of messages from any session on a machine.",
+            "Read a bounded page of messages from any Beep chat or coding agent session on a machine.",
             json!({
                 "type": "object",
                 "required": ["machine", "session"],

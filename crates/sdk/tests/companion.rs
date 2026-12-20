@@ -1135,7 +1135,7 @@ async fn companion_projects_settings_diagnostics_and_mcp_parity() {
         "{no_agents}"
     );
 
-    // 5. MCP `list_agents` alias and `beep_settings` work over JSON-RPC.
+    // 5. MCP `initialize` instructions and `list_agents` alias work over JSON-RPC.
     let (mut client_tx, server_rx) = tokio::io::duplex(64 * 1024);
     let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
     let server = tokio::spawn({
@@ -1143,6 +1143,41 @@ async fn companion_projects_settings_diagnostics_and_mcp_parity() {
         async move { mcp::serve(companion, BufReader::new(server_rx), server_tx).await }
     });
     let mut lines = BufReader::new(client_rx).lines();
+    let init = json!({
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } }
+    });
+    let mut init_bytes = serde_json::to_vec(&init).unwrap();
+    init_bytes.push(b'\n');
+    client_tx.write_all(&init_bytes).await.unwrap();
+    client_tx.flush().await.unwrap();
+    let init_line = timeout(LIMIT, lines.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let init_json: Value = serde_json::from_str(&init_line).unwrap();
+    let instructions = init_json["result"]["instructions"]
+        .as_str()
+        .expect("initialize instructions");
+    for expected in [
+        "chat",
+        "thread",
+        "list_sessions",
+        "send_to_agent",
+        "stop_agent",
+        "read_session_transcript",
+        "beep_settings",
+        "beep_report",
+    ] {
+        assert!(
+            instructions.contains(expected),
+            "initialize instructions missing {expected:?}: {instructions}"
+        );
+    }
+
     let call = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -1164,4 +1199,65 @@ async fn companion_projects_settings_diagnostics_and_mcp_parity() {
     drop(client_tx);
     server.await.unwrap().unwrap();
     companion.close().await.expect("close companion");
+}
+
+#[tokio::test]
+async fn wait_hosts_settled_waits_for_all_online_code_hosts_on_reopen() {
+    let harness = start_mesh_and_node().await;
+
+    let companion_ticket = harness
+        .desktop_mesh
+        .invite_companion(Duration::from_secs(300))
+        .await
+        .expect("companion invite");
+    let companion_dir = TempDir::new().expect("companion temp dir");
+    let companion = Companion::join(
+        companion_dir.path(),
+        &companion_ticket.encode_string(),
+        "multi-host-bot",
+    )
+    .await
+    .expect("companion joins");
+
+    // Wait until both desktop and build-box are known and synced before closing.
+    let expected = [harness.desktop_mesh.me(), harness.node_id];
+    assert!(
+        companion
+            .wait_hosts_settled(Some(&expected), LIMIT, Duration::from_secs(5))
+            .await
+    );
+    companion.close().await.expect("close initial companion");
+
+    // Reopen cold and verify wait_hosts_settled waits for both code hosts rather than
+    // stopping at the first one, and exits well before the 5s settle ceiling once both connect.
+    let reopened = Companion::open(companion_dir.path())
+        .await
+        .expect("reopen companion");
+    let started = tokio::time::Instant::now();
+    assert!(
+        reopened
+            .wait_hosts_settled(None, LIMIT, Duration::from_secs(5))
+            .await
+    );
+    let online_ids: Vec<_> = reopened
+        .code_hosts()
+        .into_iter()
+        .filter(|host| host.online)
+        .map(|host| host.id)
+        .collect();
+    assert!(
+        online_ids.contains(&harness.desktop_mesh.me()),
+        "desktop should be online after wait_hosts_settled"
+    );
+    assert!(
+        online_ids.contains(&harness.node_id),
+        "build-box should be online after wait_hosts_settled"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "wait_hosts_settled should return immediately once all hosts connect (took {:?})",
+        started.elapsed()
+    );
+
+    reopened.close().await.expect("close reopened companion");
 }
