@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { containerRow, runningRow, runningTrees, shownCommand, type RunningProcess } from "../src/stores/agentpane/running-state.ts";
+import { containerRow, loopbackUrl, runningRow, runningTrees, shownCommand, type RunningProcess } from "../src/stores/agentpane/running-state.ts";
 
 const process: RunningProcess = {
   pid: 42, command: "npm run dev", started_at: new Date(2026, 0, 2, 9, 4).getTime() / 1000,
@@ -64,4 +64,47 @@ test("a container row shows its image and page first", () => {
     name: "c0ffee012345", detail: "nginx · since 09:04", page: { label: ":8080", port: 8080 },
     ports: [{ label: ":5432", port: 5432 }],
   });
+});
+
+test("loopback URLs extract their port and rewrite to the forwarded local port", () => {
+  const ipv4 = loopbackUrl("http://127.0.0.1:8130/api/health?q=1#top");
+  assert.equal(ipv4?.port, 8130);
+  assert.equal(ipv4?.withPort(8130), "http://127.0.0.1:8130/api/health?q=1#top");
+  assert.equal(ipv4?.withPort(54321), "http://127.0.0.1:54321/api/health?q=1#top");
+
+  const host = loopbackUrl("http://localhost:3000/dashboard");
+  assert.equal(host?.port, 3000);
+  assert.equal(host?.withPort(4000), "http://localhost:4000/dashboard");
+
+  const tls = loopbackUrl("https://localhost:8443/app");
+  assert.equal(tls?.port, 8443);
+  assert.equal(tls?.withPort(9443), "https://localhost:9443/app");
+
+  const v6 = loopbackUrl("http://[::1]:5173/page");
+  assert.equal(v6?.port, 5173);
+  assert.equal(v6?.withPort(5173), "http://localhost:5173/page");
+
+  const any = loopbackUrl("http://0.0.0.0:8080/test");
+  assert.equal(any?.port, 8080);
+  assert.equal(any?.withPort(9090), "http://localhost:9090/test");
+
+  const defHttp = loopbackUrl("http://localhost/path");
+  assert.equal(defHttp?.port, 80);
+  assert.equal(defHttp?.withPort(80), "http://localhost/path");
+  assert.equal(defHttp?.withPort(51000), "http://localhost:51000/path");
+
+  const defHttps = loopbackUrl("https://localhost/path");
+  assert.equal(defHttps?.port, 443);
+  assert.equal(defHttps?.withPort(443), "https://localhost/path");
+
+  for (const other of [
+    "https://example.com:8130/",
+    "http://localhost.example.com:8130/",
+    "beep://session/abc",
+    "mailto:user@localhost",
+    "http://127.0.0.1:0/",
+    "not a url",
+  ]) {
+    assert.equal(loopbackUrl(other), null, other);
+  }
 });

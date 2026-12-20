@@ -113,6 +113,37 @@ export function containerRow(container: RunningContainer) {
 /// A port a command names: `--port 8788`, `-p 8788`, `PORT=8788` or `localhost:8788`.
 const NAMED = /(?:--port[= ]|-p ?|\bPORT=|:)(\d{2,5})\b/g;
 
+export interface LoopbackUrl {
+  port: number;
+  /// Rewrites the URL to reach `local` on this computer's loopback.
+  withPort(local: number): string;
+}
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "0.0.0.0"]);
+
+/// A web URL aimed at loopback on a session's machine, so the desktop can
+/// forward its port first; null for any other address.
+export function loopbackUrl(href: string): LoopbackUrl | null {
+  let url: URL;
+  try { url = new URL(href); } catch { return null; }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (!LOOPBACK_HOSTS.has(url.hostname)) return null;
+  const rawPort = url.port || (url.protocol === "https:" ? "443" : "80");
+  const port = Number(rawPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+
+  return {
+    port,
+    withPort(local: number) {
+      const next = new URL(url.href);
+      // Forwards bind IPv4 loopback; keep localhost and 127.0.0.1, map ::1 and 0.0.0.0 to localhost.
+      if (next.hostname === "[::1]" || next.hostname === "0.0.0.0") next.hostname = "localhost";
+      next.port = String(local);
+      return next.href;
+    },
+  };
+}
+
 /// The port a row's server shows its page on: among those that answered with a page, the one
 /// its command names, else the first.
 function pagePort(processes: readonly RunningProcess[], ports: readonly number[]) {

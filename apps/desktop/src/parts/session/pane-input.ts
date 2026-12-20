@@ -6,6 +6,7 @@ import { foldDock } from "./dock-actions.ts";
 import { fileBase64 } from "../../stores/chat/pics.ts";
 import { showFailure } from "../../ui/failbanner-view.tsx";
 import { invoke } from "../../ui/tauri.ts";
+import { openMachineUrl } from "./running.ts";
 import { S, windowRequests } from "../../stores/bar/core.ts";
 import { type Dock, frameKey, onZoomKey, paneSize } from "../../stores/agentpane/media-state.ts";
 import { dockHolding, docked, drawPaneNow, foldNarrow, main, paneModel, paneOf, place, rightCol, setHidden, shell, shellSize, shownDocks } from "./media-layout.ts";
@@ -86,7 +87,7 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
     } else if ("url" in data && typeof data.url === "string" && /^beep:\/\/session\//i.test(data.url)) {
       windowRequests.notify({ kind: "open-session-link", href: data.url });
     } else if ("url" in data && typeof data.url === "string" && /^https?:\/\//.test(data.url)) {
-      invoke("open_url", { url: data.url }).catch(e => console.warn("opening a preview link:", e));
+      void openMachineUrl(P.session?.machine_id, data.url);
     }
     return;
   }

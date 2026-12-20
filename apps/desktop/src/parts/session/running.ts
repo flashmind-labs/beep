@@ -4,9 +4,9 @@ import { createStore } from "zustand";
 import type { RunningActions, RunningModel } from "./running-view.tsx";
 import { refreshTopicSubscriptions, topic } from "../../ui/mesh-events.ts";
 import { TopicValues } from "../../ui/topic-values-state.ts";
-import { parseProcesses, runningTrees, type ProcessesValue, type RunningContainer, type RunningProcess } from "../../stores/agentpane/running-state.ts";
+import { loopbackUrl, parseProcesses, runningTrees, type ProcessesValue, type RunningContainer, type RunningProcess } from "../../stores/agentpane/running-state.ts";
 import { paneSession, redraw, type PaneSession } from "../../stores/agentpane/pane-state.ts";
-import { shellSize, shownDocks } from "./media-layout.ts";
+import { shellSize } from "./media-layout.ts";
 import { viewKey } from "../../stores/agentpane/view-memory.ts";
 import { paneShown } from "../../ui/active.ts";
 import { invoke } from "../../ui/tauri.ts";
@@ -127,7 +127,7 @@ export function runningCount() {
   return runningTrees(list).length + containers.length + drawnTasks;
 }
 
-const visible = () => paneShown() && shellSize().width > 0 && shownDocks().length > 0;
+const visible = () => paneShown() && shellSize().width > 0;
 
 function wanted() {
   if (!visible()) return false;
@@ -164,19 +164,36 @@ function render() {
   runningModel.setState({ model: { processes: list, containers, stopping: new Set(stopping), stoppingContainers: new Set(stoppingContainers), whole: new Set(whole), machine: session.machine_name, error }, actions }, true);
 }
 
+/// Opens `url` in the browser, forwarding loopback ports from `machineId` first.
+export async function openMachineUrl(machineId: string | null | undefined, url: string, onError?: (message: string) => void) {
+  const target = machineId ? loopbackUrl(url) : null;
+  if (!target || !machineId) {
+    await invoke("open_url", { url }).catch(e => {
+      if (onError) onError(readError(e));
+      else console.warn("opening a link:", e);
+    });
+    return;
+  }
+
+  try {
+    const local = await invoke<number>("machine_forward_port", { machineId, port: target.port });
+    await invoke("open_url", { url: target.withPort(local) });
+  } catch (e) {
+    if (onError) onError(readError(e));
+    else console.warn("opening a forwarded link:", e);
+  }
+}
+
 /// Another machine's port opens through a forward to this computer, on the same port when it is free.
 async function openPort(port: number) {
   const s = paneSession(), asked = key;
   if (!s) return;
 
-  try {
-    const local = await invoke<number>("machine_forward_port", { machineId: s.machine_id, port });
-    await invoke("open_url", { url: `http://localhost:${local}/` });
-  } catch (e) {
+  await openMachineUrl(s.machine_id, `http://localhost:${port}/`, message => {
     if (key !== asked) return;
-    error = readError(e);
+    error = message;
     render();
-  }
+  });
 }
 
 /// Stops processes `pids` and containers `ids` together, and shows every failure.

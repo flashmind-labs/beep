@@ -144,3 +144,51 @@ test("idle session drops its process subscription after an empty snapshot and re
   }, { ...idle, status: "working" });
   await expect.poll(watchedTopics).toContain("processes.idle-one");
 });
+
+test("loopback links in a session reply forward their port before opening", async ({ page }) => {
+  const session = { kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "link-one", agent: "codex", title: "Link test", cwd: "/srv/project", status: "working" as const, doing: null, started_at: 1, last_activity: 1, external: false, question: null, assistant: false };
+  const view = {
+    session,
+    plan: [],
+    entries: [
+      {
+        kind: "agent",
+        text: "Running at http://127.0.0.1:8130/api/health and docs at https://example.com/docs.",
+        html: '<p>Running at <a href="http://127.0.0.1:8130/api/health" rel="noopener noreferrer">http://127.0.0.1:8130/api/health</a> and docs at <a href="https://example.com/docs" rel="noopener noreferrer">https://example.com/docs</a>.</p>',
+      },
+    ],
+    earlier: 0,
+    error: null,
+    queued: 0,
+    queued_messages: [],
+    turns: 1,
+    usage: null,
+  };
+  await openDesktop(page, false, {
+    agent_sessions: [session],
+    agent_view: view,
+    agent_views: { "link-one": view },
+    machine_forward_port: 49152,
+  });
+
+  await page.evaluate(value => window.__navigation.open({ agent: value }), session);
+  await page.getByRole("link", { name: "http://127.0.0.1:8130/api/health" }).click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "machine_forward_port").map(c => c.args))).toEqual([{ machineId: "build-box", port: 8130 }]);
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "open_url").map(c => c.args))).toEqual([{ url: "http://127.0.0.1:49152/api/health" }]);
+
+  await page.getByRole("link", { name: "https://example.com/docs" }).click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "open_url").map(c => c.args))).toEqual([
+    { url: "http://127.0.0.1:49152/api/health" },
+    { url: "https://example.com/docs" },
+  ]);
+  expect(await page.evaluate(() => window.__navigation.calls().filter(c => c.command === "machine_forward_port").length)).toBe(1);
+});
+
+test("Open :port shows above the message field even when the side pane is folded", async ({ page }) => {
+  await openDesktop(page, true);
+  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "folded-one", agent: "codex", title: "Folded pane", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await page.getByRole("button", { name: "Hide the pane" }).click();
+  const container = { id: "c0ffee", name: "web-1", image: "nginx:latest", started_at: 1, ports: [8080], pages: [8080] };
+  await page.evaluate(value => window.__navigation.processes([], "folded-one", value), [container]);
+  await expect(page.getByRole("button", { name: "Open :8080" })).toBeVisible();
+});

@@ -76,13 +76,42 @@ mod pages {
                     let status = reply.status();
                     return Some(status.is_success() || status.is_redirection());
                 }
-                Err(e) if e.is_connect() => continue,
                 Err(e) if e.is_timeout() => return None,
+                Err(e) if e.is_connect() || closed_early(&e) => continue,
                 Err(_) => return Some(false),
             }
         }
 
-        Some(false)
+        None
+    }
+
+    /// True when the peer dropped the connection before answering with HTTP,
+    /// such as Docker's port proxy before the server inside the container listens.
+    fn closed_early(error: &reqwest::Error) -> bool {
+        let mut source = std::error::Error::source(error);
+
+        while let Some(cause) = source {
+            if let Some(io) = cause.downcast_ref::<std::io::Error>()
+                && matches!(
+                    io.kind(),
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::UnexpectedEof
+                )
+            {
+                return true;
+            }
+            #[cfg(unix)]
+            if let Some(hyper) = cause.downcast_ref::<hyper::Error>()
+                && (hyper.is_incomplete_message() || hyper.is_closed())
+            {
+                return true;
+            }
+            source = cause.source();
+        }
+
+        false
     }
 }
 
@@ -372,7 +401,7 @@ impl Processes {
                 let due = WATCH_PORTS.load(Ordering::Relaxed) && Instant::now() >= ports_due;
                 let scan = forced_scan
                     || due
-                    || (starting && followers_now > 0)
+                    || ((starting || observed.has_unsettled()) && followers_now > 0)
                     || followers_now > followers
                     || watched::read_sent(&publish, Option::is_none);
                 followers = followers_now;
@@ -672,6 +701,13 @@ fn ended() -> anyhow::Error {
 }
 
 impl Observed {
+    fn has_unsettled(&self) -> bool {
+        self.pages
+            .values()
+            .chain(self.container_pages.values())
+            .any(Page::unsettled)
+    }
+
     /// Reads the listening ports of the visible processes and the session's
     /// containers, and tests them for pages.
     async fn scan(&mut self, docker: Option<&Docker>) {

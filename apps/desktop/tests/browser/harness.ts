@@ -366,7 +366,7 @@ function installNativeBoundary(data: Fixture & { responses: Record<string, unkno
           return structuredClone(command === "list_machine_tree" ? (listing ? [listing] : []) : listing);
         }
 
-        if (command === "machine_forward_port") { return args.port; }
+        if (command === "machine_forward_port" && !("machine_forward_port" in answers)) { return args.port; }
 
         if (command === "work_diff" && !("work_diff" in answers)) {
           const context = typeof args.context === "number" ? args.context : 3;
