@@ -34,8 +34,12 @@ export function closeTab(id: string) {
   // The tab goes once its terminal stopped, and says why when it could not.
   const tab = openTabs()[i];
 
-  if (tab.edit?.dirty) {
-    discardSheet(tab, () => { tab.edit = null; closeTab(id); });
+  if (tab.edit?.dirty || tab.sheet?.dirty) {
+    discardSheet(tab, () => {
+      tab.edit = null;
+      if (tab.sheet) tab.sheet.dirty = false;
+      closeTab(id);
+    });
     return;
   }
 
@@ -134,6 +138,6 @@ function fixedCount(id: Fixed, counts: PaneCounts, subCount: number) {
 
 const TAB_ICONS: Record<TabKind | Fixed, IconName> = {
   files: "paneFiles", changes: "paneChanges", text: "paneText", term: "paneTerm", session: "paneSubagents", image: "paneImage", model: "paneModel",
-  video: "paneVideo", audio: "paneAudio", pdf: "panePdf", artifacts: "paneArtifacts", running: "paneRunning", subagents: "paneSubagents", device: "paneDevice",
+  video: "paneVideo", audio: "paneAudio", pdf: "panePdf", sheet: "paneSheet", artifacts: "paneArtifacts", running: "paneRunning", subagents: "paneSubagents", device: "paneDevice",
 };
 

@@ -112,12 +112,17 @@ function followed(): Follow[] {
       return [{ key: `${t.id}\n${root}\n${path}`, machine, root, path, fallback: isHtmlFile(path) ? "page" : "text", src: t.preview?.src || null, shown, reload: () => reloadText(t, { machine, root, path }) }];
     }
 
+    if (t.kind === "sheet" && t.rel) {
+      const root = t.root ?? s.cwd, path = t.rel;
+      return [{ key: `${t.id}\n${root}\n${path}`, machine, root, path, fallback: "size", src: null, shown, reload: async () => reloadMedia(t) }];
+    }
+
     if (t.kind === "term" || !t.path) return [];
     return [{ key: `${t.id}\n${t.path}`, machine, ...followedAt(roots, t.path), fallback: "size", src: null, shown, reload: async () => reloadMedia(t) }];
   });
 
   const picked = followedArtifact();
-  if (!picked || picked.artifact.kind === "pdf") return tabs;
+  if (!picked || picked.artifact.kind === "pdf" || picked.artifact.kind === "sheet") return tabs;
   const a = picked.artifact;
 
   return [...tabs, {
@@ -144,7 +149,12 @@ async function reloadText(t: MediaTab, at: { machine: string; root: string; path
 
 /// A media tab reads its file again once its first read is done.
 function reloadMedia(t: MediaTab) {
-  if (!t.url) return false;
+  if (t.kind === "sheet") {
+    if (!t.bytes || t.sheet?.dirty) return false;
+    void load(t, true);
+    return true;
+  }
+  if (!t.url && !t.bytes) return false;
   void load(t, true);
   return true;
 }

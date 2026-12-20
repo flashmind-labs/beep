@@ -268,6 +268,8 @@ pub fn run() {
             agents::moving::session_moves,
             agents::files::agent_tree,
             agents::files::agent_tree_edit,
+            agents::files::agent_tree_read_bytes,
+            agents::files::agent_tree_write_bytes,
             agents::files::agent_lsp_definition,
             agents::files::agent_tree_save_many,
             agents::files::agent_tree_save,

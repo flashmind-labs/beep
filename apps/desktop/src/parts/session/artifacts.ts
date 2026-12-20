@@ -248,8 +248,8 @@ async function load(a: Artifact) {
 
   A.version = version;
 
-  if (a.kind === "pdf") {
-    drawShown({ kind: "pdf", name: a.name });
+  if (a.kind === "pdf" || a.kind === "sheet") {
+    drawShown({ kind: a.kind, name: a.name });
     note(about(a, null));
     return;
   }
@@ -299,7 +299,7 @@ function action(act: ArtifactAction) {
   const key = A.key, version = A.version;
   const stillPicked = () => A.key === key && A.picked === a.path && A.version === version;
 
-  if (act === "pdf") openPath(a.path);
+  if (act === "pdf" || act === "sheet") openPath(a.path);
   else if (act === "claude" && a.url) invoke("open_url", { url: a.url }).catch(e => { if (stillPicked()) note(readError(e)); });
   else if (act === "file") {
     const rel = relativeTo(s.cwd, a.path);

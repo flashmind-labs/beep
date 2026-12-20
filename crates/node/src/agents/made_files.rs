@@ -13,7 +13,7 @@ use std::{
 
 /// The kinds the Artifacts tab shows, by file extension.
 const KINDS: &[&str] = &[
-    "html", "htm", "md", "markdown", "svg", "png", "jpg", "jpeg", "gif", "webp", "pdf",
+    "html", "htm", "md", "markdown", "svg", "png", "jpg", "jpeg", "gif", "webp", "pdf", "xlsx",
 ];
 /// The most files named for one turn, the newest.
 const MAX_PER_TURN: usize = 20;

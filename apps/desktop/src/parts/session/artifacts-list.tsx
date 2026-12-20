@@ -10,7 +10,7 @@ import { artifactsModel, readArtifact } from "./artifacts.ts";
 import { clock } from "../../ui/format.ts";
 import { artifactVersion, FRAME_SANDBOX, KIND_NAMES, relativeTo, type Artifact } from "../../stores/agentpane/artifacts-state.ts";
 
-export type ArtifactAction = "fold" | "fold-list" | "pdf" | "claude" | "file" | "copy";
+export type ArtifactAction = "fold" | "fold-list" | "pdf" | "sheet" | "claude" | "file" | "copy";
 
 export interface ArtifactsModel {
   artifacts: readonly Artifact[]; cwd: string; picked: string | null; gone: ReadonlySet<string>; when: (artifact: Artifact) => number | undefined;
@@ -201,6 +201,7 @@ export type ArtifactPreview =
   | { kind: "message"; text: string; error: boolean }
   | { kind: "loading"; name: string; machine: string }
   | { kind: "pdf"; name: string }
+  | { kind: "sheet"; name: string }
   | { kind: "html"; name: string; path: string; src: string }
   | { kind: "md"; html: string }
   | { kind: "image"; name: string; mime: string; data: string };
@@ -211,6 +212,7 @@ function ArtifactPreviewView({ value, model }: { value: ArtifactPreview; model: 
     case "message": return <div className={`agpmsg${value.error ? " derr" : ""}`}>{value.text}</div>;
     case "loading": return <div className="agpmsg"><Spinner />Reading {value.name} from {value.machine}…</div>;
     case "pdf": return <div className="agpmsg">PDFs open in a tab of their own. <Button onClick={() => act("pdf")}>Open {value.name}</Button></div>;
+    case "sheet": return <div className="agpmsg">Spreadsheets open in a tab of their own. <Button onClick={() => act("sheet")}>Open {value.name}</Button></div>;
     case "html": return onPhone() ? <div className="agartframe-box"><iframe className="agartframe" sandbox={FRAME_SANDBOX} referrerPolicy="no-referrer" title={value.name} src={live ? value.src : "about:blank"} /></div> : <HtmlArtifacts value={value} model={model} />;
     case "md": return <div className="agartmd" dangerouslySetInnerHTML={{ __html: value.html }} />;
     case "image": return <div className="agartimg"><img alt={value.name} src={`data:${value.mime};base64,${value.data}`} /></div>;

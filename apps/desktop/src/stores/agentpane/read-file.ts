@@ -44,6 +44,32 @@ export async function readFile(machine: string, path: string, session: string | 
   return joined(parts, done, mime);
 }
 
+/// Reads all of `path` inside `root` from `machine` a chunk at a time via
+/// `agent_tree_read_bytes`. Works on older nodes regardless of `media_mime`.
+export async function readWorkBytes(machine: string, root: string, path: string, progress: (done: number, size: number) => void) {
+  const parts: Uint8Array[] = [];
+  let done = 0, mime = "";
+  let size: number | null = null;
+
+  do {
+    const part = await invoke<FilePart>("agent_tree_read_bytes", { machineId: machine, root, path, offset: done });
+    if (!Number.isSafeInteger(part.size) || part.size < 0) throw new Error("The file size is out of range.");
+    if (size === null) { size = part.size; mime = part.mime; }
+    else if (part.size !== size) throw new Error("The file changed while it was loading. Open it again.");
+
+    const bytes = bytesOf(part.data);
+    const next = done + bytes.length;
+    if (!Number.isSafeInteger(next)) throw new Error("The file size is out of range.");
+    if (next > size || (!bytes.length && done < size)) throw new Error("The file changed while it was loading. Open it again.");
+
+    parts.push(bytes);
+    done = next;
+    progress(done, size);
+  } while (done < size);
+
+  return joined(parts, done, mime);
+}
+
 function joined(parts: readonly Uint8Array[], done: number, mime: string) {
   const all = new Uint8Array(done);
   let at = 0;

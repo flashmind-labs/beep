@@ -157,6 +157,13 @@ test("SVG files use the image viewer and appear among media links", () => {
   assert.ok(MEDIA_EXTENSIONS.includes("svg"));
 });
 
+test("Excel workbooks use the sheet viewer and appear among media links", () => {
+  assert.equal(mediaKind("budget/plan.xlsx"), "sheet");
+  assert.equal(mediaKind("budget/PLAN.XLSX"), "sheet");
+  assert.equal(mediaKind("budget/plan.xlsx.bak"), null);
+  assert.ok(MEDIA_EXTENSIONS.includes("xlsx"));
+});
+
 test("folding a dock leaves the layout it came from as it was", () => {
   const folded = withFolded(DEFAULT_LAYOUT, "right", true);
   assert.deepEqual(folded.hidden, { right: true, rightBottom: false, bottom: false });

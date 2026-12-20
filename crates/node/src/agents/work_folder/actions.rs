@@ -13,6 +13,8 @@ use std::{
 
 const MAX_ITEMS: usize = 50_000;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum payload accepted by `FileAction::WriteBytes` (safely inside the 4 MB mesh frame).
+pub const MAX_WRITE_BYTES: usize = 3 * 1024 * 1024;
 
 #[derive(Default)]
 struct CopyBudget {
@@ -253,6 +255,15 @@ pub(in crate::agents) fn edit(root: &WorkRoot, action: &FileAction) -> Result<()
             let path = checked(path)?;
             let (dir, file) = (parent(root, &path)?, name(&path)?);
             replace(&dir, file, text.as_bytes())
+                .with_context(|| format!("Could not save {}", path.display()))?;
+        }
+        FileAction::WriteBytes { path, data } => {
+            if data.len() > MAX_WRITE_BYTES {
+                bail!("Files over 3 MB cannot be edited here");
+            }
+            let path = checked(path)?;
+            let (dir, file) = (parent(root, &path)?, name(&path)?);
+            replace(&dir, file, data)
                 .with_context(|| format!("Could not save {}", path.display()))?;
         }
     }

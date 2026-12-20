@@ -571,6 +571,13 @@ pub enum FileAction {
         path: RelPath,
         text: String,
     },
+    /// Replaces the bytes of the file `path`, keeping its permissions. Older
+    /// nodes refuse it.
+    WriteBytes {
+        path: RelPath,
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+    },
 }
 
 /// A path inside a working folder, `/`-separated on every system, with no

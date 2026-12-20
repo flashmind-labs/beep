@@ -94,6 +94,8 @@ export interface MediaTab {
   model?: ModelView | null;
   wire?: boolean;
   bytes?: ArrayBuffer;
+  /// Editable spreadsheet state tracked across tab switches and close prompts.
+  sheet?: { dirty: boolean; hash: string | null };
   /// A text tab's path in the worktree it was opened from, that worktree's
   /// folder, and what was read of it.
   rel?: string;

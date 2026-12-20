@@ -68,6 +68,14 @@ export function openPath(path: string) {
   const kind = mediaKind(path);
   if (!kind || !P.session) return false;
   const full = resolvePath(P.session.cwd, path);
+  if (kind === "sheet") {
+    const roots = [paneRoot(), P.session.cwd].map(r => r.replace(/\/+$/, "")).filter(Boolean);
+    const root = roots.find(r => full.startsWith(`${r}/`));
+    if (root) {
+      open({ id: full, kind, name: baseName(full), path: full, url: null, root, rel: full.slice(root.length + 1) });
+      return true;
+    }
+  }
   open({ id: full, kind, name: baseName(full), path: full, url: null });
   return true;
 }
@@ -107,7 +115,8 @@ export function openIn(root: string, rel: string, elsewhere: WorkFile[] = []) {
   // A file of the session's own folder keeps its tab through a switch.
   const id = kind ? full : root === P.session?.cwd.replace(/\/+$/, "") ? `text:${rel}` : `text:${root}\n${rel}`;
 
-  if (kind) open({ id, kind, name: baseName(full), path: full, url: null, elsewhere });
+  if (kind === "sheet") open({ id, kind, name: baseName(full), path: full, url: null, rel, root, elsewhere });
+  else if (kind) open({ id, kind, name: baseName(full), path: full, url: null, elsewhere });
   else open({ id, kind: "text", name: baseName(rel), path: null, url: null, rel, root, elsewhere });
 
   return openTabs().find(t => t.id === id) ?? null;

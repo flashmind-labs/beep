@@ -428,6 +428,32 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .agpstage.pdf { display: block; overflow: auto }
 .agpstage.pdf canvas:not([hidden]) { display: block; width: 100%; height: auto }
 .agpstage.model canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none }
+.agsheet-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 8px; background: var(--surface); border-bottom: 1px solid var(--border) }
+.agsheet-addr { flex: none; min-width: 44px; padding: 2px 6px; text-align: center; font: 500 11px/18px var(--mono); color: var(--muted); background: var(--ink); border: 1px solid var(--border); border-radius: var(--radius-sm); font-variant-numeric: tabular-nums }
+.agsheet-fx { flex: 1; min-width: 0; height: 24px; padding: 0 8px; font: 11.5px/22px var(--mono); color: var(--fg); background: var(--ink); border: 1px solid var(--border); border-radius: var(--radius-sm); outline: 0 }
+.agsheet-fx:focus-visible { border-color: var(--accent) }
+.agsheet-bar .dbtn { flex: none; padding: 2px 8px; min-height: 24px; font-size: 11.5px }
+.agsheet { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: auto; outline: 0; background: var(--deep) }
+.agsheet-tbl { border-collapse: separate; border-spacing: 0; font: 12px/18px var(--body); color: var(--fg); table-layout: auto; width: max-content; min-width: 100% }
+.agsheet-tbl th, .agsheet-tbl td { border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 0; vertical-align: middle; white-space: nowrap }
+.agsheet-tbl thead th { position: sticky; top: 0; z-index: 2; height: 24px; min-width: 96px; padding: 0 8px; text-align: center; font: 500 10.5px/24px var(--mono); color: var(--dim); background: var(--surface); user-select: none }
+.agsheet-tbl tbody th { position: sticky; left: 0; z-index: 1; min-width: 40px; padding: 0 8px; text-align: right; font: 500 10.5px/24px var(--mono); font-variant-numeric: tabular-nums; color: var(--dim); background: var(--surface); user-select: none }
+.agsheet-tbl th.agsheet-corner { left: 0; z-index: 3; min-width: 40px }
+.agsheet-tbl th.on { color: var(--fg); background: color-mix(in srgb, var(--accent) 14%, var(--surface)) }
+.agsheet-tbl td { position: relative; height: 25px; max-width: 320px; background: var(--ink); cursor: cell }
+.agsheet-tbl td > span { display: block; padding: 3px 8px; overflow: hidden; text-overflow: ellipsis; min-height: 24px }
+.agsheet-tbl td.num { text-align: right; font-family: var(--mono); font-size: 11.5px; font-variant-numeric: tabular-nums }
+.agsheet-tbl td.err { color: var(--hot); font-family: var(--mono); font-size: 11.5px }
+.agsheet-tbl td.mod { background: color-mix(in srgb, var(--accent) 8%, var(--ink)) }
+.agsheet-tbl td.sel { outline: 2px solid var(--accent); outline-offset: -2px; z-index: 1 }
+.agsheet-tbl td.ed { padding: 0 }
+.agsheet-in { display: block; width: 100%; height: 24px; padding: 0 7px; border: 0; outline: 0; font: 12px/24px var(--body); color: var(--fg); background: var(--elev) }
+.agsheet-tabs { flex: none; display: flex; align-items: center; gap: 2px; padding: 4px 8px 0; background: var(--surface); border-top: 1px solid var(--border); overflow-x: auto; scrollbar-width: none }
+.agsheet-tab { flex: none; padding: 4px 10px; border: 1px solid transparent; border-bottom: 0; border-radius: var(--radius-sm) var(--radius-sm) 0 0; background: transparent; color: var(--muted); font: 500 11.5px/16px var(--mono); cursor: pointer }
+.agsheet-tab.on { color: var(--fg); background: var(--ink); border-color: var(--border); box-shadow: inset 0 2px 0 var(--accent) }
+.agsheet-tab.dirty::after { content: " *"; color: var(--accent) }
+.agsheet-tab:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px }
+@media (hover: hover) and (pointer: fine) { .agsheet-tab:hover:not(.on) { color: var(--fg); background: var(--ctl-fill) } }
 .agpmsg { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 20px; font-size: 13px; color: var(--muted); text-align: center }
 .agpmsg.derr { color: var(--hot) }
 .agpload { flex-basis: 100%; height: 3px; max-width: 220px; border-radius: 2px; background: var(--border); overflow: hidden }

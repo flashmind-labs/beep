@@ -63,7 +63,7 @@ export type ViewerAct = "prev" | "next" | "close" | "save" | "copy" | "open";
 /// Shows `path`, a file in or under `cwd` on `machine`, over the window while it is read.
 export function openFileViewer(machine: string, session: string, cwd: string, path: string) {
   const media = mediaKind(path);
-  const elsewhere = media === "pdf" || media === "model";
+  const elsewhere = media === "pdf" || media === "model" || media === "sheet";
   const file: ViewerFile = { machine, session, path, name: baseName(path), read: elsewhere ? { kind: "elsewhere" } : { kind: "loading" } };
   takeOver(bar);
   V.file = file;

@@ -11,7 +11,7 @@ import { resolvePath } from "../../stores/agentpane/media-state.ts";
 import { invoke, listen } from "../../ui/tauri.ts";
 import { paneShown } from "../../ui/active.ts";
 import { RETRY_MS } from "../../stores/agents/reconnect-state.ts";
-import { errorText, fileError, isMissing, readError, readFile, tooOld } from "../../stores/agentpane/read-file.ts";
+import { errorText, fileError, isMissing, readError, readFile, readWorkBytes, tooOld } from "../../stores/agentpane/read-file.ts";
 
 /// Reads the start of a text tab's file.
 export async function loadText(t: MediaTab) {
@@ -76,9 +76,10 @@ function lookElsewhere(t: MediaTab) {
   const there = t.elsewhere?.shift();
   if (!there) return false;
 
-  if (t.kind === "text") {
+  if (t.kind === "text" || (t.kind === "sheet" && t.rel)) {
     t.root = there.root;
     t.rel = there.rel;
+    if (t.kind === "sheet") t.path = resolvePath(there.root, there.rel);
   } else {
     t.path = resolvePath(there.root, there.rel);
   }
@@ -138,28 +139,42 @@ function drawTermStatus(t: MediaTab) {
 /// shows stays until the new bytes are here, and stays when they cannot be read.
 export async function load(t: MediaTab, again = false) {
   const s = P.session;
-  if (!s || !t.path) return;
+  if (!s || (!t.path && !(t.kind === "sheet" && t.rel))) return;
   if (!again) t.started = Date.now();
 
   try {
-    const { bytes, mime } = await readFile(s.machine_id, t.path, s.id, (done, size) => {
+    const progress = (done: number, size: number) => {
       if (again) return;
       t.done = done;
       t.size = size;
       touchTab(t);
-    });
+    };
+    const root = t.root ?? s.cwd;
+    const { bytes, mime } = t.kind === "sheet" && t.rel
+      ? await readWorkBytes(s.machine_id, root, t.rel, progress)
+      : await readFile(s.machine_id, t.path!, s.id, progress);
     if (!openTabs().includes(t)) return;
     if (again) replacing(t);
     const was = t.url;
     t.size = bytes.length;
-    t.bytes = t.kind === "model" || t.kind === "pdf" ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : undefined;
-    t.url = t.kind === "pdf" ? null : URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime || "application/octet-stream" }));
+    t.bytes = t.kind === "model" || t.kind === "pdf" || t.kind === "sheet"
+      ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+      : undefined;
+    t.url = t.kind === "pdf" || t.kind === "sheet" ? null : URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime || "application/octet-stream" }));
     if (was?.startsWith("blob:")) URL.revokeObjectURL(was);
     t.tries = 0;
+
+    if (t.kind === "sheet" && t.rel) {
+      const hash = await invoke<(string | null)[] | null>("agent_file_hashes", { machineId: s.machine_id, root, paths: [t.rel] })
+        .then(list => list?.[0] ?? null, () => null);
+      if (openTabs().includes(t)) {
+        t.sheet = { dirty: false, hash };
+      }
+    }
   } catch (e) {
     if (!openTabs().includes(t) || again) return;
     if (isMissing(errorText(e)) && lookElsewhere(t)) return load(t);
-    t.error = fileError(e, t.path);
+    t.error = fileError(e, t.path ?? t.rel ?? t.name);
     readLater(t, e);
   }
 

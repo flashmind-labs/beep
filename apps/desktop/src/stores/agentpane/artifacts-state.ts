@@ -7,7 +7,7 @@ import { imageLines, parseTool } from "../agents/agentlog.ts";
 import { baseName, extension, mediaKind, resolvePath } from "./media-state.ts";
 
 /// How the tab shows an artifact.
-type ArtifactKind = "html" | "md" | "svg" | "image" | "pdf";
+type ArtifactKind = "html" | "md" | "svg" | "image" | "pdf" | "sheet";
 
 const KINDS: Record<string, ArtifactKind> = {
   html: "html", htm: "html",
@@ -15,10 +15,11 @@ const KINDS: Record<string, ArtifactKind> = {
   svg: "svg",
   png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image",
   pdf: "pdf",
+  xlsx: "sheet",
 };
 
 /// What a kind is called in the list.
-export const KIND_NAMES: Record<ArtifactKind, string> = { html: "HTML", md: "Markdown", svg: "SVG", image: "Image", pdf: "PDF" };
+export const KIND_NAMES: Record<ArtifactKind, string> = { html: "HTML", md: "Markdown", svg: "SVG", image: "Image", pdf: "PDF", sheet: "Excel" };
 
 /// What the frame of an HTML artifact may do: run its scripts, nothing more.
 export const FRAME_SANDBOX = "allow-scripts";
@@ -137,7 +138,7 @@ const GROUP_NAMES: Record<MadeGroup, { label: string; one: string; many: string 
   other: { label: "Other", one: "other file", many: "other files" },
 };
 
-const BY_KIND: Record<ArtifactKind, MadeGroup> = { image: "images", svg: "images", md: "documents", pdf: "pdfs", html: "pages" };
+const BY_KIND: Record<ArtifactKind, MadeGroup> = { image: "images", svg: "images", md: "documents", pdf: "pdfs", sheet: "documents", html: "pages" };
 
 /// The group a made file goes in.
 export function madeGroup(path: string): MadeGroup {

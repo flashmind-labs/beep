@@ -24,6 +24,16 @@ use uuid::Uuid;
 
 /// The most of a file the text view shows.
 const TEXT_CAP: u32 = 512 * 1024;
+/// Maximum payload accepted by `agent_tree_write_bytes`.
+const MAX_WRITE_BYTES: usize = 3 * 1024 * 1024;
+
+/// Part of a worktree file read as raw bytes (`agent_tree_read_bytes`).
+#[derive(Debug, Serialize)]
+pub struct TreeBytesPart {
+    size: u64,
+    mime: String,
+    data: String,
+}
 
 /// The start of a file, for the text view: `text` is its first bytes as
 /// UTF-8, `cut` when there is more, `binary` when it does not read as text,
@@ -255,6 +265,69 @@ pub async fn agent_tree_edit(
         DesktopError::BadRequest("Connect this machine to the mesh to edit its files".into())
     })?;
     direct::edit_files(&fleet, machine, root, action).await
+}
+
+/// Reads up to `AGENT_FILE_CHUNK` bytes of `path` in `root` from `offset`,
+/// base64-encoded. Works on any node regardless of `media_mime`.
+#[tauri::command]
+pub async fn agent_tree_read_bytes(
+    fleet: Machines<'_>,
+    machine_id: String,
+    root: String,
+    path: String,
+    offset: u64,
+) -> Result<TreeBytesPart> {
+    let chunk = u32::try_from(AGENT_FILE_CHUNK).map_err(anyhow::Error::from)?;
+    let part = read_part(
+        &fleet,
+        ReadWorkFile {
+            machine_id,
+            root,
+            path,
+            offset,
+            len: chunk,
+        },
+    )
+    .await?;
+    Ok(TreeBytesPart {
+        size: part.size,
+        mime: part.mime,
+        data: STANDARD.encode(&part.data),
+    })
+}
+
+/// Replaces `path` in `root` with the decoded base64 `data`, preserving its permissions.
+#[tauri::command]
+pub async fn agent_tree_write_bytes(
+    fleet: Machines<'_>,
+    machine_id: String,
+    root: String,
+    path: String,
+    data: String,
+) -> Result<()> {
+    let rel = beep_proto::node::agent::RelPath::try_from(path)
+        .map_err(|e| DesktopError::BadRequest(e.to_string()))?;
+    let bytes = STANDARD
+        .decode(data.as_bytes())
+        .map_err(|e| DesktopError::BadRequest(format!("the file's bytes did not read: {e}")))?;
+    if bytes.len() > MAX_WRITE_BYTES {
+        return Err(DesktopError::BadRequest(
+            "Files over 3 MB cannot be edited here".into(),
+        ));
+    }
+    let machine = fleet.member(&machine_id).ok_or_else(|| {
+        DesktopError::BadRequest("Connect this machine to the mesh to edit its files".into())
+    })?;
+    direct::edit_files(
+        &fleet,
+        machine,
+        root,
+        beep_proto::node::agent::FileAction::WriteBytes {
+            path: rel,
+            data: bytes,
+        },
+    )
+    .await
 }
 
 /// Resolves code definitions on the owning machine via an installed language server.

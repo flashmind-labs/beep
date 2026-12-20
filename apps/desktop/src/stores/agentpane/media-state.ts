@@ -3,13 +3,22 @@ import { commandKey } from "../../ui/platform.ts";
 export function bytesOf(b64: string) {
   return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 }
+
+export function bytesToBase64(bytes: Uint8Array) {
+  let binary = "";
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(binary);
+}
 // The media pane of a coding agent session: what kind of file a path
 // names, where a path the agent wrote points, and where the pane sits
 // (each tab docked right or at the bottom, how big each dock is, folded
 // or not), kept per window.
 
 /// What the pane shows a file as.
-export type MediaKind = "image" | "video" | "audio" | "model" | "pdf";
+export type MediaKind = "image" | "video" | "audio" | "model" | "pdf" | "sheet";
 
 const KINDS: Record<string, MediaKind> = {
   svg: "image", png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image", avif: "image",
@@ -17,6 +26,7 @@ const KINDS: Record<string, MediaKind> = {
   mp3: "audio", m4a: "audio", aac: "audio", wav: "audio", flac: "audio", ogg: "audio", oga: "audio", opus: "audio",
   glb: "model", gltf: "model", obj: "model", stl: "model",
   pdf: "pdf",
+  xlsx: "sheet",
 };
 
 /// A 3D model's animation clip, as its picker names it: by its own
