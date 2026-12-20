@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { openDesktop } from "./harness.ts";
 
 test("artifact list updates retain focus and the selected preview frame", async ({ page }) => {
@@ -181,17 +181,26 @@ test("artifacts folder can be minimized and its top list bar resized and reset",
   await expect(grip).toBeVisible();
 });
 
-test("HTML element edits stay in their frame and draft only the requested change", async ({ page }) => {
+async function openEditablePage(page: Page, html: string) {
   const script = readFileSync(new URL("../../src-tauri/src/agents/preview-script.html", import.meta.url), "utf8");
-  const html = script + '<h1 id="hero">Orbit<br>Studio</h1><button onclick="this.textContent=123"><i></i>Start</button><p><strong>Keep</strong> this</p><svg width="30" height="30"><rect width="30" height="30"/></svg>';
+  const src = "https://preview.test/second.html";
+  await page.route("https://preview.test/**", route => route.fulfill({
+    contentType: "text/html",
+    body: script + (route.request().url() === src ? html : "<h1>Other page</h1>"),
+  }));
   const entries = ["first", "second"].map(name => ({ kind: "tool", text: "Artifact: /srv/project/" + name + ".html" }));
   await openDesktop(page, false, {
     agent_view: { entries },
-    agent_artifact: { kind: "html", size: html.length, src: "data:text/html," + encodeURIComponent(html) },
+    agent_artifact: { kind: "html", size: html.length, src },
   });
   await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
   await page.getByRole("tab", { name: /Artifacts/ }).click();
-  const editor = page.locator(".art-editor").first();
+  return page.locator(".art-editor").first();
+}
+
+test("HTML element edits stay in their frame and draft only the requested change", async ({ page }) => {
+  const html = '<h1 id="hero">Orbit<br>Studio</h1><button onclick="this.textContent=123"><i></i>Start</button><p><strong>Keep</strong> this</p><svg width="30" height="30"><rect width="30" height="30"/></svg>';
+  const editor = await openEditablePage(page, html);
   const frame = editor.frameLocator("iframe");
   const title = frame.locator("h1");
   const chat = page.locator("#agmsg");
@@ -234,10 +243,68 @@ test("HTML element edits stay in their frame and draft only the requested change
   await editor.getByRole("button", { name: "Compare with" }).click();
   await page.getByRole("menuitemradio", { name: "first.html" }).click();
   await expect(page.locator(".art-editor").last().frameLocator("iframe").locator("h1")).toHaveText("OrbitStudio");
+  const comparison = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_artifact").at(-1));
+  expect(comparison?.args.alongside).toBe(await editor.locator("iframe").getAttribute("src"));
   await expect(title).toHaveText("Planet");
   await editor.getByRole("button", { name: "Zoom out" }).click();
   await expect(editor.getByRole("button", { name: "Reset preview zoom" })).toHaveText("75%");
   await expect(page.locator(".art-editor").last().getByRole("button", { name: "Reset preview zoom" })).toHaveText("100%");
   await page.getByText("Close comparison").click();
   await expect(page.locator(".art-editor")).toHaveCount(1);
+});
+
+test("element picking blocks page capture handlers until Done", async ({ page }) => {
+  const editor = await openEditablePage(page, `<button>Start</button><script>
+    window.addEventListener("click", e => e.target.textContent = "Activated", true);
+  </script>`);
+  const button = editor.frameLocator("iframe").locator("button");
+  await editor.getByText("Edit element").click();
+  await button.click();
+  await expect(editor.getByLabel("Element text")).toBeVisible();
+  expect(await button.innerText()).toBe("Start");
+  await editor.getByText("Done", { exact: true }).click();
+  await button.click();
+  await expect(button).toHaveText("Activated");
+});
+
+test("navigating to a sibling page cannot draft edits against the original artifact", async ({ page }) => {
+  const editor = await openEditablePage(page, '<a href="other.html">Next</a>');
+  const frame = editor.frameLocator("iframe");
+  await frame.getByText("Next").click();
+  await expect(frame.getByText("Other page")).toBeVisible();
+  await editor.getByText("Return to artifact").click({ timeout: 2500 });
+  await expect(frame.getByText("Next")).toBeVisible();
+  await expect(editor.getByText("Edit element")).toBeEnabled();
+});
+
+test("reselecting a component after a page update reads its current contents", async ({ page }) => {
+  const editor = await openEditablePage(page, '<h1>First</h1><button onclick="document.querySelector(\'h1\').textContent=\'Second\'">Refresh</button>');
+  const frame = editor.frameLocator("iframe");
+  await editor.getByText("Edit element").click();
+  await frame.locator("h1").click();
+  await expect(editor.getByLabel("Element text")).toHaveValue("First");
+  await editor.getByText("Done", { exact: true }).click();
+  await frame.locator("button").click();
+  await editor.getByText("Edit element").click();
+  await frame.locator("h1").click();
+  await expect(editor.getByLabel("Element text")).toHaveValue("Second", { timeout: 2000 });
+});
+
+test("unsent element requests stay with the selected element until drafted", async ({ page }) => {
+  const editor = await openEditablePage(page, "<h1>Title</h1><p>Caption</p>");
+  const frame = editor.frameLocator("iframe");
+  const request = editor.getByLabel("Element request");
+  await editor.getByText("Edit element").click();
+  await frame.locator("h1").click();
+  await request.fill("Shorten the title");
+  await frame.locator("p").click();
+  await expect(request).toHaveValue("");
+  await request.fill("Change the caption");
+  await frame.locator("h1").click();
+  await expect(request).toHaveValue("Shorten the title");
+  await editor.getByText("Draft in chat").click();
+  await expect(request).toHaveValue("");
+  await expect(page.locator("#agmsg")).not.toHaveValue(/caption/);
+  await frame.locator("p").click();
+  await expect(request).toHaveValue("Change the caption");
 });

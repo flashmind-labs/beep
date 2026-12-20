@@ -61,14 +61,16 @@ interface EditorProps { name: string; path: string; src: string; live: boolean; 
 
 export function ArtifactEditor({ name, path, src, live, children }: EditorProps) {
   const port = useRef<MessagePort | null>(null);
-  const [ready, setReady] = useState(false);
+  const [page, setPage] = useState<"loading" | "ready" | "other">("loading");
+  const [revision, setRevision] = useState(0);
   const [picking, setPicking] = useState(false);
   const [target, setTarget] = useState<Target | null>(null);
   const [edits, setEdits] = useState(new Map<number, Changes>());
   const [sizeInput, setSizeInput] = useState<string | null>(null);
   const grouping = useRef(false);
   const [undo, setUndo] = useState<Step[]>([]);
-  const [request, setRequest] = useState("");
+  const [requests, setRequests] = useState(new Map<number, string>());
+  const request = target ? requests.get(target.id) ?? "" : "";
   const [note, setNote] = useState("");
   const [zoom, setZoom] = useState(100);
 
@@ -78,17 +80,26 @@ export function ArtifactEditor({ name, path, src, live, children }: EditorProps)
     grouping.current = false;
     setSizeInput(null);
     setTarget(next);
-    setRequest("");
     setNote("");
+  }
+
+  function updateRequest(id: number, text: string) {
+    setRequests(current => {
+      const next = new Map(current);
+      if (text) next.set(id, text);
+      else next.delete(id);
+      return next;
+    });
   }
 
   function connect(frame: HTMLIFrameElement) {
     port.current?.close();
     port.current = null;
-    setReady(false);
+    setPage("loading");
     setPicking(false);
     choose(null);
     setEdits(new Map());
+    setRequests(new Map());
     setUndo([]);
     if (!live || !frame.contentWindow) return;
 
@@ -98,11 +109,29 @@ export function ArtifactEditor({ name, path, src, live, children }: EditorProps)
       if (port.current !== port1 || !data || typeof data !== "object" || !("kind" in data)) return;
 
       switch (data.kind) {
-        case "ready": setReady(true); break;
+        case "ready": {
+          const url = new URL(src, document.baseURI);
+          const path = url.protocol === "data:" ? null : url.pathname;
+          setPage("path" in data && data.path === path ? "ready" : "other");
+          break;
+        }
         case "exit": setPicking(false); choose(null); break;
         case "clear": choose(null); break;
         case "selection": choose(selection(data)); break;
-        case "stale": choose(null); setNote("The page changed. Pick the element again."); break;
+        case "stale": {
+          if (!("id" in data) || typeof data.id !== "number") return;
+          const id = data.id;
+          setEdits(current => {
+            const next = new Map(current);
+            next.delete(id);
+            return next;
+          });
+          updateRequest(id, "");
+          setUndo(steps => steps.filter(step => step.target.id !== id));
+          choose(null);
+          setNote("The page changed. Pick the element again.");
+          break;
+        }
       }
     };
     frame.contentWindow.postMessage({ beep: "inspect" }, "*", [port2]);
@@ -155,13 +184,14 @@ export function ArtifactEditor({ name, path, src, live, children }: EditorProps)
 
     field.setSelectionRange(field.value.length, field.value.length);
     insert(field, (field.value ? "\n\n" : "") + instruction(path, { target, changes }, request));
-    setRequest("");
+    updateRequest(target.id, "");
     setNote("Draft added. Send it to apply changes to source.");
   }
 
   return <div className="art-editor">
     <div className="art-tools">
-      <Button small aria-pressed={picking} disabled={!ready} onClick={() => pick(!picking)}>{picking ? "Done" : "Edit element"}</Button>
+      {page === "other" ? <Button small onClick={() => setRevision(revision + 1)}>Return to artifact</Button>
+        : <Button small aria-pressed={picking} disabled={page !== "ready"} onClick={() => pick(!picking)}>{picking ? "Done" : "Edit element"}</Button>}
       <span className="art-name" title={path}>{name}</span>
       {children}
       <Button small look="quiet" aria-label="Zoom out" disabled={zoom <= 25} onClick={() => setZoom(zoom - 25)}>−</Button>
@@ -169,7 +199,7 @@ export function ArtifactEditor({ name, path, src, live, children }: EditorProps)
       <Button small look="quiet" aria-label="Zoom in" disabled={zoom >= 200} onClick={() => setZoom(zoom + 25)}>+</Button>
     </div>
     <div className="agartframe-box">
-      <iframe className="agartframe" sandbox={FRAME_SANDBOX} referrerPolicy="no-referrer" title={name}
+      <iframe key={revision} className="agartframe" sandbox={FRAME_SANDBOX} referrerPolicy="no-referrer" title={name}
         src={live ? src : "about:blank"} onLoad={event => connect(event.currentTarget)}
         style={{ width: 10000 / zoom + "%", height: 10000 / zoom + "%", transform: `scale(${zoom / 100})` }} />
     </div>
@@ -195,7 +225,7 @@ export function ArtifactEditor({ name, path, src, live, children }: EditorProps)
             }} />{target.media ? "%" : "px"}</label>
         </div>
         <div className="art-tools">
-          <input type="text" aria-label="Element request" placeholder="Ask for a change to this element…" value={request} onChange={e => setRequest(e.target.value)} />
+          <input type="text" aria-label="Element request" placeholder="Ask for a change to this element…" value={request} onChange={e => updateRequest(target.id, e.target.value)} />
           <Button small look="primary" disabled={!request.trim() && !edits.has(target.id)} onClick={draft}>Draft in chat</Button>
         </div>
       </>}

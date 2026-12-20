@@ -52,7 +52,7 @@ use uuid::Uuid;
 /// The largest artifact read, a page or a file beside it.
 const MAX_ARTIFACT: u64 = 5 * 1024 * 1024;
 
-/// How many pages are kept to serve; the oldest goes first.
+/// How many pages are kept to serve, including both sides of a comparison.
 const KEPT_PAGES: usize = 3;
 
 /// How many files beside it one page may load.
@@ -272,7 +272,8 @@ impl RelPath {
 impl Pages {
     /// Keeps `html`, read from `place`, to serve, returning its URL; a
     /// preview's `entry` is its file in the URL.
-    fn keep(&self, html: Vec<u8>, place: Place, entry: String) -> String {
+    fn keep(&self, html: Vec<u8>, place: Place, entry: String, alongside: Option<&str>) -> String {
+        let primary = alongside.and_then(Self::token);
         let token = Uuid::new_v4();
         let mut kept = lock(&self.kept);
         kept.push_back(Arc::new(Page {
@@ -285,9 +286,12 @@ impl Pages {
             loaded: Mutex::default(),
         }));
 
-        while kept.len() > KEPT_PAGES {
-            kept.pop_front();
+        // Cycling through comparisons must not evict the page still on screen.
+        if kept.len() > KEPT_PAGES {
+            let skip_first = kept.front().is_some_and(|page| Some(page.token) == primary);
+            kept.remove(usize::from(skip_first));
         }
+        drop(kept);
 
         let mut url = url::Url::parse(&format!("{SCHEME}://localhost/{token}/"))
             .expect("the fixed preview URL is valid");
@@ -305,13 +309,19 @@ impl Pages {
         kept.iter().find(|page| page.token == token).cloned()
     }
 
+    fn token(src: &str) -> Option<Uuid> {
+        url::Url::parse(src)
+            .ok()?
+            .path_segments()?
+            .next()?
+            .parse()
+            .ok()
+    }
+
     /// The files the page served at `src` asked for, by their path in its
     /// root; none for a page no longer kept.
     fn loaded(&self, src: &str) -> Vec<String> {
-        let token = url::Url::parse(src)
-            .ok()
-            .and_then(|url| url.path_segments()?.next()?.parse::<Uuid>().ok());
-        token
+        Self::token(src)
             .and_then(|token| self.get(token))
             .map(|page| lock(&page.loaded).clone())
             .unwrap_or_default()
@@ -379,6 +389,7 @@ pub async fn agent_artifact(
     root: String,
     path: String,
     preview: Option<bool>,
+    alongside: Option<String>,
 ) -> Result<ArtifactView> {
     let kind = kind_of(&path).ok_or_else(|| {
         DesktopError::BadRequest("Only pages, documents and pictures show here.".into())
@@ -408,7 +419,7 @@ pub async fn agent_artifact(
     Ok(match kind {
         Kind::Html => ArtifactView::Html {
             size,
-            src: pages.keep(data, place, entry),
+            src: pages.keep(data, place, entry, alongside.as_deref()),
         },
         Kind::Markdown => ArtifactView::Md {
             size,

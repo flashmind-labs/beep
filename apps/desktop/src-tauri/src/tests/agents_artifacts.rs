@@ -74,6 +74,7 @@ async fn file_previews_load_scripts_fonts_and_parent_assets_inside_the_project()
         b"<script src='../mermaid.js'></script>".to_vec(),
         at,
         "mockups/desktop/index.html".into(),
+        None,
     );
     let page = done(&pages, &src);
     assert_eq!(page.headers()[header::CONTENT_SECURITY_POLICY], PAGE_CSP);
@@ -110,7 +111,12 @@ async fn file_previews_load_scripts_fonts_and_parent_assets_inside_the_project()
 #[test]
 fn preview_entry_paths_encode_spaces_and_percent_signs() {
     let pages = Pages::default();
-    let src = pages.keep(b"page".to_vec(), place(), "reports/100% done.html".into());
+    let src = pages.keep(
+        b"page".to_vec(),
+        place(),
+        "reports/100% done.html".into(),
+        None,
+    );
     assert!(src.ends_with("reports/100%25%20done.html"));
     assert_eq!(done(&pages, &src).body(), &with_pane_script(b"page"));
 }
@@ -118,7 +124,7 @@ fn preview_entry_paths_encode_spaces_and_percent_signs() {
 #[test]
 fn a_kept_page_is_served_with_its_sandbox_and_others_are_not() {
     let pages = Pages::default();
-    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new());
+    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None);
     assert!(src.ends_with('/'), "relative links resolve under {src}");
     let page = done(&pages, &src);
     assert_eq!(page.status(), StatusCode::OK);
@@ -151,7 +157,12 @@ fn a_kept_page_is_served_with_its_sandbox_and_others_are_not() {
 #[tokio::test]
 async fn a_relative_image_is_read_from_beside_the_page() {
     let pages = Pages::default();
-    let src = pages.keep(b"<img src=\"chart.png\">".to_vec(), place(), String::new());
+    let src = pages.keep(
+        b"<img src=\"chart.png\">".to_vec(),
+        place(),
+        String::new(),
+        None,
+    );
     let image = fetch(&pages, &format!("{src}chart.png")).await;
     assert_eq!(image.status(), StatusCode::OK);
     assert_eq!(image.body(), b"\x89PNG");
@@ -165,7 +176,12 @@ async fn a_relative_image_is_read_from_beside_the_page() {
 #[tokio::test]
 async fn a_page_lists_the_files_it_loaded_once_each() {
     let pages = Pages::default();
-    let src = pages.keep(b"<img src=\"chart.png\">".to_vec(), place(), String::new());
+    let src = pages.keep(
+        b"<img src=\"chart.png\">".to_vec(),
+        place(),
+        String::new(),
+        None,
+    );
     assert!(pages.loaded(&src).is_empty());
     fetch(&pages, &format!("{src}chart.png")).await;
     fetch(&pages, &format!("{src}chart.png")).await;
@@ -183,7 +199,7 @@ async fn a_page_lists_the_files_it_loaded_once_each() {
 #[test]
 fn a_path_out_of_the_folder_is_refused() {
     let pages = Pages::default();
-    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new());
+    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None);
     for escape in [
         "%2e%2e/secret.txt",
         "..%2fsecret.txt",
@@ -217,7 +233,7 @@ fn files_resolve_under_the_page_folder() {
 #[tokio::test]
 async fn a_page_loads_a_bounded_number_of_files() {
     let pages = Pages::default();
-    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new());
+    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None);
 
     const { assert!(MAX_PAGE_FILES > 100, "large mocks need more than 64 assets") };
     for _ in 0..MAX_PAGE_FILES {
@@ -246,4 +262,21 @@ fn pages_include_the_pane_script_after_their_doctype() {
         served(b"\xEF\xBB\xBF<!doctype html>"),
         format!("\u{FEFF}<!doctype html>{script}")
     );
+}
+
+#[test]
+fn comparing_several_pages_keeps_the_primary_preview_available() {
+    let pages = Pages::default();
+    let primary = pages.keep(b"primary".to_vec(), place(), String::new(), None);
+    for _ in 0..=KEPT_PAGES {
+        let comparison = pages.keep(
+            b"comparison".to_vec(),
+            place(),
+            String::new(),
+            Some(&primary),
+        );
+        assert_eq!(done(&pages, &comparison).status(), StatusCode::OK);
+    }
+    assert_eq!(done(&pages, &primary).status(), StatusCode::OK);
+    assert_eq!(lock(&pages.kept).len(), KEPT_PAGES);
 }

@@ -228,21 +228,21 @@ function HtmlArtifacts({ value, model }: { value: Extract<ArtifactPreview, { kin
       {options.length > 0 && <Picker label="Compare with" placeholder="Compare" value={other?.path ?? null}
         options={options.map(a => ({ id: a.path, label: label(a.path) }))} onChange={compare} />}
     </ArtifactEditor>
-    {other && <Comparison key={JSON.stringify([other.path, artifactVersion(other)])} artifact={other} model={model} close={() => compare(null)} />}
+    {other && <Comparison key={JSON.stringify([other.path, artifactVersion(other)])} artifact={other} primary={value.src} model={model} close={() => compare(null)} />}
   </div>;
 }
 
-function Comparison({ artifact, model, close }: { artifact: Artifact; model: ArtifactsModel; close(): void }) {
+function Comparison({ artifact, primary, model, close }: { artifact: Artifact; primary: string; model: ArtifactsModel; close(): void }) {
   const { machineId, cwd, live } = model;
   const { path, name } = artifact;
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     let current = true;
-    readArtifact(machineId, cwd, path).then(page => {
+    readArtifact(machineId, cwd, path, primary).then(page => {
       if (current) setSrc(page.kind === "html" ? page.src : "");
     }, () => { if (current) setSrc(""); });
     return () => { current = false; };
-  }, [machineId, cwd, path]);
+  }, [machineId, cwd, path, primary]);
 
   const dismiss = <Button small look="quiet" onClick={close}>Close comparison</Button>;
   return src ? <ArtifactEditor name={name} path={relativeTo(cwd, path) ?? path} src={src} live={live}>{dismiss}</ArtifactEditor>

@@ -108,6 +108,18 @@
 // Only the desktop Artifacts editor supplies a port. Keep page data inside
 // the sandbox except for the description of the element the user picks.
 (() => {
+  // Register before the page installs its own capture handlers.
+  let picking = false, select;
+  const path = location.protocol === "data:" ? null : location.pathname;
+  for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "auxclick", "dblclick"]) {
+    addEventListener(type, event => {
+      if (!picking || !event.isTrusted) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (type === "click") select(event);
+    }, true);
+  }
+
   addEventListener("message", function connect(event) {
     if (event.source !== parent || event.data?.beep !== "inspect" || !event.ports[0]) return;
     removeEventListener("message", connect);
@@ -115,7 +127,7 @@
   });
 
   function inspect(port) {
-    let picking = false, selected, hover;
+    let selected, hover, sequence = 0;
     const originals = new WeakMap();
     const elements = new Map();
 
@@ -155,7 +167,26 @@
       mark();
     }
 
+    // A framework may reuse a node for different content. Never restore a
+    // saved child list over markup the page replaced after selection.
+    function current(entry) {
+      const { el, info, label } = entry;
+      if (!el.isConnected || selector(el) !== info.selector) return false;
+      if (info.text === null) return true;
+      if (label) return label.parentNode === el && label.data === entry.value;
+      return el.childNodes.length === entry.children.length &&
+        entry.children.every((node, i) => node === el.childNodes[i]) && el.textContent === entry.value;
+    }
+
+    function invalidate(entry) {
+      elements.delete(entry.info.id);
+      originals.delete(entry.el);
+      port.postMessage({ kind: "stale", id: entry.info.id });
+    }
+
     function describe(el) {
+      const previous = originals.get(el);
+      if (previous && !current(previous)) invalidate(previous);
       if (!originals.has(el)) {
         const css = getComputedStyle(el);
         const media = el.matches("svg,img,video,canvas,picture");
@@ -168,20 +199,22 @@
         const value = plain ? nodes.map(node => node.data ?? "\n").join("") : label?.data;
         const text = value?.trim() && value.length <= 2048 ? value : null;
         const info = {
-          id: elements.size + 1, selector: selector(el), tag: el.localName, media,
+          id: ++sequence, selector: selector(el), tag: el.localName, media,
           text, size: media ? 100 : parseFloat(css.fontSize),
           color: css.color, background: css.backgroundColor,
         };
-        originals.set(el, info);
-        elements.set(info.id, { el, info, label, styles: new Map() });
+        const entry = { el, info, label, styles: new Map(), children: nodes, value: label ? label.data : el.textContent };
+        originals.set(el, entry);
+        elements.set(info.id, entry);
       }
-      return originals.get(el);
+      return originals.get(el).info;
     }
 
     function apply({ id, changes }) {
       const entry = elements.get(id);
-      if (!entry || !entry.el.isConnected) {
-        port.postMessage({ kind: "stale" });
+      if (!entry) return;
+      if (!current(entry)) {
+        invalidate(entry);
         return;
       }
       const { el, info, styles } = entry;
@@ -197,6 +230,8 @@
           el.replaceChildren(...lines.flatMap((line, i) => i ? [document.createElement("br"), line] : [line]));
         }
         entry.edited = changes.text !== undefined;
+        entry.children = Array.from(el.childNodes);
+        entry.value = entry.label ? entry.label.data : el.textContent;
       }
 
       function style(name, value) {
@@ -229,7 +264,7 @@
       if (data.kind === "pick") mode(data.on);
       if (data.kind === "apply") apply(data);
     };
-    port.postMessage({ kind: "ready" });
+    port.postMessage({ kind: "ready", path });
 
     function target(event) {
       const el = event.target;
@@ -249,18 +284,12 @@
     }, true);
     addEventListener("scroll", () => { if (picking) mark(); }, true);
     addEventListener("resize", () => { if (picking) mark(); });
-    for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "auxclick", "dblclick"]) {
-      addEventListener(type, event => {
-        if (!picking || !event.isTrusted) return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        if (type !== "click") return;
-        selected = target(event);
-        hover = null;
-        point(selected);
-        port.postMessage(selected ? { kind: "selection", ...describe(selected) } : { kind: "clear" });
-      }, true);
-    }
+    select = event => {
+      selected = target(event);
+      hover = null;
+      point(selected);
+      port.postMessage(selected ? { kind: "selection", ...describe(selected) } : { kind: "clear" });
+    };
     addEventListener("keydown", event => {
       if (!picking || event.key !== "Escape" || event.shiftKey) return;
       event.preventDefault();

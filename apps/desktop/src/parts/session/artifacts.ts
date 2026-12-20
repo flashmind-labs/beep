@@ -228,9 +228,9 @@ function readError(e: unknown) {
   return text;
 }
 
-export function readArtifact(machineId: string, cwd: string, path: string) {
+export function readArtifact(machineId: string, cwd: string, path: string, alongside: string | null = null) {
   const place = readPlace(cwd, path);
-  return invoke<Shown>("agent_artifact", { machineId, root: place.root, path: place.path });
+  return invoke<Shown>("agent_artifact", { machineId, root: place.root, path: place.path, alongside });
 }
 
 /// Reads `a` from the machine and shows it, unless a newer read started.
