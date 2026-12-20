@@ -15,6 +15,7 @@ fn summary(status: Status, turns: u32) -> SessionSummary {
         status,
         turns,
         subagents: 0,
+        last_message: None,
         doing: None,
         error: None,
         question: None,

@@ -180,6 +180,12 @@ enum Command {
         machine: String,
         session: String,
         text: String,
+        /// Wait via push updates for the new turn to settle and print the session summary with `last_message`.
+        #[arg(long)]
+        wait: bool,
+        /// Maximum seconds to wait when `--wait` is set.
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
     },
     /// Stop a session or cancel its running turn.
     Stop {
@@ -196,6 +202,9 @@ enum Command {
         session: String,
         #[arg(long, default_value_t = 300)]
         timeout: u64,
+        /// Wait for a new turn past this turn count instead of returning an already-idle prior turn.
+        #[arg(long)]
+        after_turn: Option<u32>,
     },
     /// Read a page of transcript entries from a session.
     Transcript {
@@ -205,6 +214,9 @@ enum Command {
         last: u32,
         #[arg(long)]
         before: Option<u64>,
+        /// Keep only assistant outputs (`agent` entries), omitting prompts and tool calls.
+        #[arg(long)]
+        assistant_only: bool,
     },
     /// Start or poll a read-only diff review on a machine (`review`).
     Review {
@@ -936,9 +948,23 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                 machine,
                 session,
                 text,
+                wait,
+                timeout,
             } => {
-                let reply = companion.send_to_agent(&machine, &session, &text).await?;
-                print_text_or_json(json_out, "reply", &reply)?;
+                if wait {
+                    let settled = companion
+                        .send_to_agent_and_wait(
+                            &machine,
+                            &session,
+                            &text,
+                            Duration::from_secs(timeout.max(1)),
+                        )
+                        .await?;
+                    print_json(&settled)?;
+                } else {
+                    let reply = companion.send_to_agent(&machine, &session, &text).await?;
+                    print_text_or_json(json_out, "reply", &reply)?;
+                }
             }
             Command::Stop {
                 machine,
@@ -955,9 +981,15 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                 machine,
                 session,
                 timeout,
+                after_turn,
             } => {
                 let settled = companion
-                    .wait_for_session(&machine, &session, Duration::from_secs(timeout.max(1)))
+                    .wait_for_session_after(
+                        &machine,
+                        &session,
+                        Duration::from_secs(timeout.max(1)),
+                        after_turn,
+                    )
                     .await?;
                 print_json(&settled)?;
             }
@@ -966,9 +998,10 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                 session,
                 last,
                 before,
+                assistant_only,
             } => {
                 let page = companion
-                    .read_transcript(&machine, &session, last, before)
+                    .read_transcript_filtered(&machine, &session, last, before, assistant_only)
                     .await?;
                 print_json(&page)?;
             }
@@ -1781,6 +1814,59 @@ mod tests {
             set_cmd.command,
             Command::Settings {
                 action: SettingsCommand::Set { .. }
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "beep-companion",
+                "send",
+                "build-box",
+                "s1",
+                "continue",
+                "--wait",
+                "--timeout",
+                "90"
+            ])
+            .unwrap()
+            .command,
+            Command::Send {
+                wait: true,
+                timeout: 90,
+                ..
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "beep-companion",
+                "wait",
+                "build-box",
+                "s1",
+                "--after-turn",
+                "4"
+            ])
+            .unwrap()
+            .command,
+            Command::Wait {
+                after_turn: Some(4),
+                ..
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "beep-companion",
+                "transcript",
+                "build-box",
+                "s1",
+                "--last",
+                "1",
+                "--assistant-only"
+            ])
+            .unwrap()
+            .command,
+            Command::Transcript {
+                last: 1,
+                assistant_only: true,
+                ..
             }
         ));
     }

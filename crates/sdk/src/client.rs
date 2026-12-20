@@ -14,7 +14,7 @@ use beep_mesh::{DEADLINE as MESH_DEADLINE, Mesh, PeerClient};
 use beep_proto::SessionId;
 use beep_proto::node::{
     agent::{
-        ParentLink, SessionDevice, SessionsReply, SessionsRequest, Status, valid_branch,
+        EntryKind, ParentLink, SessionDevice, SessionsReply, SessionsRequest, Status, valid_branch,
         valid_model,
     },
     device::{
@@ -771,6 +771,40 @@ impl Companion {
             .await
     }
 
+    /// Sends a follow-up message to a session and waits via push updates for the new turn
+    /// to settle (`Idle`, `Asking`, or `Ended`), returning the settled status with full
+    /// `last_message`. If `wait` elapses while the session is still working, returns its
+    /// current in-progress status instead of failing so callers do not resend the prompt.
+    pub async fn send_to_agent_and_wait(
+        &self,
+        machine: &str,
+        session: &str,
+        text: &str,
+        wait: Duration,
+    ) -> Result<SessionSummary> {
+        if text.trim().is_empty() {
+            return Err(CompanionError::InvalidArgument(
+                "text must not be empty".into(),
+            ));
+        }
+        let target = self.resolve_online_machine(machine).await?;
+        let before = self.agent_status(&target.name, session).await?;
+        let prior_turn = u32::try_from(before.turns).unwrap_or(u32::MAX);
+        self.send_to_agent(&target.name, session, text).await?;
+
+        match self
+            .wait_for_session_after(&target.name, session, wait, Some(prior_turn))
+            .await
+        {
+            Ok(summary) => Ok(summary),
+            Err(CompanionError::Timeout(_)) => {
+                let latest = self.agent_status(&target.name, session).await?;
+                Ok(summary_from_view(target.id, &target.name, latest))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Stops a visible coding agent session on `machine` (or only its current turn when `turn_only` is true).
     pub async fn stop_agent(
         &self,
@@ -802,6 +836,20 @@ impl Companion {
         session: &str,
         wait: Duration,
     ) -> Result<SessionSummary> {
+        self.wait_for_session_after(machine, session, wait, None)
+            .await
+    }
+
+    /// Waits using push updates (`peer-subscriptions/1`) until `session` on `machine`
+    /// settles, optionally requiring a new turn beyond `after_turn` (or an observed
+    /// working -> settled transition) so an already-idle session does not return stale state.
+    pub async fn wait_for_session_after(
+        &self,
+        machine: &str,
+        session: &str,
+        wait: Duration,
+        after_turn: Option<u32>,
+    ) -> Result<SessionSummary> {
         let waiting = async {
             let target = self.resolve_online_machine(machine).await?;
             let raw_id = parse_session_id(session, &target)?;
@@ -811,6 +859,7 @@ impl Companion {
             let mut wanted_key =
                 (!current.key.is_empty()).then(|| SessionId::from(current.key.as_str()));
             let wanted_raw = SessionId::from(raw_id);
+            let mut saw_working = current.state == "working";
 
             loop {
                 let (_tx, mut rx) = match open_agents_watch(&self.inner.mesh, target.id, true).await
@@ -859,12 +908,33 @@ impl Companion {
                                 wanted_key.as_ref().is_some_and(|key| row.id == *key)
                                     || row.id == wanted_raw
                             }) {
-                                if session_settled(&info.state) {
-                                    return Ok(SessionSummary::from_info(
+                                if !session_settled(&info.state) {
+                                    saw_working = true;
+                                } else if settled_after_turn(
+                                    info.state.status,
+                                    info.turns,
+                                    after_turn,
+                                    saw_working,
+                                ) {
+                                    let mut summary = SessionSummary::from_info(
                                         target.id,
                                         target.name.clone(),
                                         info.clone(),
-                                    ));
+                                    );
+                                    if let Ok(view) = self.agent_status(machine, session).await {
+                                        if !view.last_message.is_empty() {
+                                            summary.last_message = Some(view.last_message);
+                                        }
+                                        if summary.error.is_none() {
+                                            summary.error = view.error;
+                                        }
+                                        if summary.title.is_empty()
+                                            && let Some(title) = view.title
+                                        {
+                                            summary.title = title;
+                                        }
+                                    }
+                                    return Ok(summary);
                                 }
                             } else {
                                 // Session vanished (deleted/evicted) or restarted under a new key.
@@ -873,9 +943,19 @@ impl Companion {
                                 if !latest.key.is_empty() {
                                     wanted_key = Some(SessionId::from(latest.key.as_str()));
                                 }
-                                if matches!(
-                                    latest.state.as_str(),
-                                    "idle" | "waiting_on_user" | "ended"
+                                let latest_status = match latest.state.as_str() {
+                                    "idle" => Status::Idle,
+                                    "waiting_on_user" => Status::Asking,
+                                    "ended" => Status::Ended,
+                                    _ => Status::Working,
+                                };
+                                if latest_status == Status::Working {
+                                    saw_working = true;
+                                } else if settled_after_turn(
+                                    latest_status,
+                                    u32::try_from(latest.turns).unwrap_or(u32::MAX),
+                                    after_turn,
+                                    saw_working,
                                 ) {
                                     return Ok(summary_from_view(target.id, &target.name, latest));
                                 }
@@ -903,6 +983,20 @@ impl Companion {
         last: u32,
         before: Option<u64>,
     ) -> Result<TranscriptPage> {
+        self.read_transcript_filtered(machine, session, last, before, false)
+            .await
+    }
+
+    /// Reads bounded transcript entries for any session on `machine`,
+    /// optionally keeping only assistant (`EntryKind::Agent`) outputs.
+    pub async fn read_transcript_filtered(
+        &self,
+        machine: &str,
+        session: &str,
+        last: u32,
+        before: Option<u64>,
+        assistant_only: bool,
+    ) -> Result<TranscriptPage> {
         if !(1..=50).contains(&last) {
             return Err(CompanionError::InvalidArgument(
                 "last must be between 1 and 50".into(),
@@ -916,6 +1010,7 @@ impl Companion {
                 "session must be between 1 and 512 bytes".into(),
             ));
         }
+        let ask_last = if assistant_only { 50 } else { last };
         let client = PeerClient::over(self.inner.mesh.clone(), target.id);
         let reply: SessionsReply = client
             .call_within(
@@ -923,7 +1018,7 @@ impl Companion {
                 TRANSCRIPT_PROTOCOL,
                 &SessionsRequest::Transcript {
                     session: SessionId::from(session_id),
-                    last,
+                    last: ask_last,
                     thoughts: false,
                     before,
                 },
@@ -936,26 +1031,12 @@ impl Companion {
                 earlier,
                 at_start,
             } => {
-                // Spend the byte budget from newest entry backward so the most recent
-                // reply is never wiped out by an earlier giant tool output.
-                let mut used = 0usize;
-                let mut reversed = Vec::with_capacity(entries.len());
-                for entry in entries.into_iter().rev() {
-                    let remaining = TRANSCRIPT_TEXT_BUDGET.saturating_sub(used);
-                    let (text, truncated) = truncate_utf8(entry.text, remaining);
-                    used = used.saturating_add(text.len());
-                    reversed.push(TranscriptEntry {
-                        kind: entry.kind,
-                        text,
-                        truncated,
-                    });
-                }
-                reversed.reverse();
+                let entries = select_transcript_entries(entries, last as usize, assistant_only);
                 let next_before = (!at_start && earlier > 0).then_some(u64::from(earlier));
                 Ok(TranscriptPage {
                     machine: target.name,
                     session: SessionId::from(session_id),
-                    entries: reversed,
+                    entries,
                     next_before,
                 })
             }
@@ -2172,6 +2253,7 @@ fn summary_from_view(
         status,
         turns: u32::try_from(view.turns).unwrap_or(u32::MAX),
         subagents: 0,
+        last_message: (!view.last_message.is_empty()).then_some(view.last_message),
         doing: None,
         error: view.error,
         question: None,
@@ -2187,6 +2269,49 @@ fn session_settled(state: &beep_proto::node::agent::State) -> bool {
         Status::Idle => state.subagents == 0,
         _ => false,
     }
+}
+
+fn settled_after_turn(
+    status: Status,
+    turns: u32,
+    after_turn: Option<u32>,
+    saw_working: bool,
+) -> bool {
+    match after_turn {
+        None => true,
+        Some(prior) => {
+            saw_working || turns > prior || matches!(status, Status::Asking | Status::Ended)
+        }
+    }
+}
+
+fn select_transcript_entries(
+    entries: Vec<beep_proto::node::agent::Entry>,
+    limit: usize,
+    assistant_only: bool,
+) -> Vec<TranscriptEntry> {
+    // Spend the byte budget from newest entry backward so the most recent
+    // reply is never wiped out by an earlier giant tool output.
+    let mut used = 0usize;
+    let mut reversed = Vec::with_capacity(entries.len().min(limit));
+    for entry in entries.into_iter().rev() {
+        if assistant_only && entry.kind != EntryKind::Agent {
+            continue;
+        }
+        if reversed.len() >= limit {
+            break;
+        }
+        let remaining = TRANSCRIPT_TEXT_BUDGET.saturating_sub(used);
+        let (text, truncated) = truncate_utf8(entry.text, remaining);
+        used = used.saturating_add(text.len());
+        reversed.push(TranscriptEntry {
+            kind: entry.kind,
+            text,
+            truncated,
+        });
+    }
+    reversed.reverse();
+    reversed
 }
 
 fn truncate_utf8(mut text: String, limit: usize) -> (String, bool) {
@@ -2211,3 +2336,7 @@ fn is_executable(meta: &fs::Metadata) -> bool {
 fn is_executable(_meta: &fs::Metadata) -> bool {
     false
 }
+
+#[cfg(test)]
+#[path = "tests/client.rs"]
+mod tests;

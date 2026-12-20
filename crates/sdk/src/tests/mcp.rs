@@ -269,4 +269,18 @@ fn tool_catalog_lists_all_companion_and_beep_parity_tools_with_valid_schemas() {
             "missing expected tool {expected} in tool_catalog()"
         );
     }
+
+    let by_name = |tool: &str| {
+        catalog
+            .iter()
+            .find(|entry| entry["name"] == tool)
+            .expect("tool present")
+    };
+    assert!(by_name("send_to_agent")["inputSchema"]["properties"]["wait"].is_object());
+    assert!(by_name("send_to_agent")["inputSchema"]["properties"]["timeout_secs"].is_object());
+    assert!(by_name("wait_for_session")["inputSchema"]["properties"]["after_turn"].is_object());
+    assert!(
+        by_name("read_session_transcript")["inputSchema"]["properties"]["assistant_only"]
+            .is_object()
+    );
 }

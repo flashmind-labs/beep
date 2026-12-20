@@ -46,9 +46,9 @@ Every Beep chat or coding agent thread is a session. Companions can list, read, 
    { "since": 12, "events": ["session_settled", "alert_waiting"], "timeout_secs": 300 }
    ```
    This blocks on push updates across all machines and returns as soon as any agent finishes its turn, ends, or asks a question.
-4. Call `read_session_transcript` to inspect what happened, or `review` to run a read-only diff review on the session or checkout.
-5. Call `send_to_agent` to steer or give follow-up work, or `stop_agent` (with `turn_only: true` to cancel just the active turn, or omit it to close the session).
-6. Pass the returned `cursor` into the next `wait_for_event` call so no events are missed between turns.
+4. Call `read_session_transcript` (pass `assistant_only: true` and `last: 1` for only the latest assistant output) to inspect what happened, or `review` to run a read-only diff review on the session or checkout.
+5. Call `send_to_agent` to steer or give follow-up work (pass `wait: true` when you need the agent's reply before answering the user; it waits via push updates and returns status plus `last_message`), or `stop_agent` (with `turn_only: true` to cancel just the active turn, or omit it to close the session).
+6. Call `wait_for_session` to wait on an already-running session (returns `last_message`), or pass the returned `cursor` into the next `wait_for_event` call so no events are missed between turns.
 
 ## CLI workflow
 
@@ -65,8 +65,9 @@ beep-companion start <machine> --project org/repo --prompt "run tests"
 beep-companion review <machine> --project org/repo --base HEAD
 beep-companion read-events --event session_settled
 beep-companion wait-event --event session_settled --event alert_waiting --timeout 300
-beep-companion transcript <machine> <session> --last 20
-beep-companion send <machine> <session> "fix the failing test"
+beep-companion transcript <machine> <session> --last 1 --assistant-only
+beep-companion send <machine> <session> "fix the failing test" --wait
+beep-companion wait <machine> <session> --after-turn 4
 beep-companion stop <machine> <session>
 beep-companion run <machine> "git status" --cwd /srv/project
 beep-companion devices
