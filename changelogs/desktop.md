@@ -7,6 +7,16 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.26] - 2026-12-20
+
+### Added
+
+- On desktop, compare HTML artifacts side by side, click an element to try text, color or size changes, and undo edits. Draft the changes in chat for the agent to apply to the source.
+
+### Fixed
+
+- Desktop: render PDF files in session tabs with pdf.js instead of a collapsed blank iframe.
+
 ## [0.11.25] - 2026-12-20
 
 ### Added
