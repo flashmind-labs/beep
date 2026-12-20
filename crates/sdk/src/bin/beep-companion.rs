@@ -7,6 +7,7 @@ use beep_sdk::{
     DeviceButton, DeviceId, DeviceKey, DeviceResult, EventFilter, LogsQuery, MULTI_HOST_SETTLE,
     MetricsQueryArgs, NewRepoArgs, RemoteRun, ReviewArgs, StartAgent,
     mcp::{self, LogLevel, McpOptions},
+    update::{self, UpdateOutcome},
 };
 use clap::{Parser, Subcommand};
 use std::{fs, path::PathBuf, str::FromStr, time::Duration};
@@ -465,6 +466,12 @@ enum Command {
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
         install: Option<String>,
     },
+    /// Check for or install the newest beep-companion release.
+    Update {
+        /// Check whether a newer release is available without installing it.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[tokio::main]
@@ -571,6 +578,39 @@ async fn main() -> Result<()> {
                 )?;
             } else {
                 print!("{COMPANION_SKILL}");
+            }
+            return Ok(());
+        }
+        Command::Update { check } => {
+            let outcome = update::run(check).await?;
+            if cli.json {
+                print_json(&outcome)?;
+            } else {
+                match outcome {
+                    UpdateOutcome::UpToDate { current, .. } => {
+                        println!("beep-companion {current} is the newest");
+                    }
+                    UpdateOutcome::Ahead { current, latest } => {
+                        println!(
+                            "beep-companion {current} is newer than the newest release ({latest})"
+                        );
+                    }
+                    UpdateOutcome::Available { current, latest } => {
+                        println!(
+                            "beep-companion {latest} is available (installed: {current}). Run `beep-companion update` to install it."
+                        );
+                    }
+                    UpdateOutcome::Updated {
+                        current,
+                        latest,
+                        path,
+                    } => {
+                        println!(
+                            "Updated beep-companion from {current} to {latest} ({}). Restart any running `beep-companion mcp` process to use it.",
+                            path.display()
+                        );
+                    }
+                }
             }
             return Ok(());
         }
@@ -1422,7 +1462,8 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
             | Command::Mcp { .. }
             | Command::Watch { .. }
             | Command::WaitEvent { .. }
-            | Command::Skill { .. } => unreachable!(),
+            | Command::Skill { .. }
+            | Command::Update { .. } => unreachable!(),
         }
         Ok(())
     }
@@ -1868,6 +1909,18 @@ mod tests {
                 assistant_only: true,
                 ..
             }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["beep-companion", "update"])
+                .unwrap()
+                .command,
+            Command::Update { check: false }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["beep-companion", "update", "--check"])
+                .unwrap()
+                .command,
+            Command::Update { check: true }
         ));
     }
 }

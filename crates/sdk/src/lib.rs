@@ -9,6 +9,7 @@ mod events;
 mod identity;
 pub mod mcp;
 mod types;
+pub mod update;
 
 pub use beep_mesh::{DeviceKind, Mesh};
 pub use beep_proto::SessionId;
