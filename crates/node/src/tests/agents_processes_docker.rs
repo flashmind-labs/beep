@@ -1,29 +1,43 @@
 use super::unix::{Docker, LABEL};
+use crate::{
+    agents::{live::Live, processes::Processes},
+    lock,
+};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::{Request, Response, StatusCode, body::Incoming, header, service::service_fn};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use std::{convert::Infallible, path::Path, time::Duration};
+use std::{
+    convert::Infallible,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
-    sync::mpsc,
+    sync::watch,
     time::timeout,
 };
 
-/// A daemon that keeps each container definition it is sent, lists one
-/// container, and echoes what an attach sends.
-fn daemon(socket: &Path) -> mpsc::UnboundedReceiver<Value> {
+#[derive(Default)]
+struct Daemon {
+    containers: Vec<Value>,
+    stopped: Vec<String>,
+}
+
+fn daemon(socket: &Path) -> Arc<Mutex<Daemon>> {
     let listener = UnixListener::bind(socket).unwrap();
-    let (created, receiver) = mpsc::unbounded_channel();
+    let state = Arc::new(Mutex::new(Daemon::default()));
+    let daemon = state.clone();
 
     tokio::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
-            let created = created.clone();
+            let daemon = daemon.clone();
             tokio::spawn(async move {
-                let service = service_fn(move |request| answer(request, created.clone()));
+                let service = service_fn(move |request| answer(request, daemon.clone()));
                 let _ = hyper::server::conn::http1::Builder::new()
                     .serve_connection(TokioIo::new(stream), service)
                     .with_upgrades()
@@ -32,12 +46,12 @@ fn daemon(socket: &Path) -> mpsc::UnboundedReceiver<Value> {
         }
     });
 
-    receiver
+    state
 }
 
 async fn answer(
     mut request: Request<Incoming>,
-    created: mpsc::UnboundedSender<Value>,
+    daemon: Arc<Mutex<Daemon>>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let path = request.uri().path().to_owned();
 
@@ -63,21 +77,10 @@ async fn answer(
     let reply = match path.as_str() {
         "/v1.47/containers/create" => {
             let body = request.into_body().collect().await.unwrap().to_bytes();
-            created
-                .send(serde_json::from_slice(&body).unwrap())
-                .unwrap();
-            json!({ "Id": "c0ffee" })
-        }
-        "/v1.47/containers/c0ffee/start" => {
-            let mut reply = Response::new(Full::default());
-            *reply.status_mut() = StatusCode::NO_CONTENT;
-            return Ok(reply);
-        }
-        "/containers/json" => {
-            let query = request.uri().query().unwrap_or_default().to_owned();
-            assert!(query.contains("beep.session"), "{query}");
-            json!([{
+            let create: Value = serde_json::from_slice(&body).unwrap();
+            lock(&daemon).containers.push(json!({
                 "Id": "c0ffee",
+                "Labels": create["Labels"],
                 "Names": ["/web"],
                 "Image": "nginx",
                 "Created": 1_700_000_000,
@@ -87,7 +90,45 @@ async fn answer(
                     { "PrivatePort": 9000, "Type": "tcp" },
                     { "IP": "0.0.0.0", "PrivatePort": 53, "PublicPort": 5353, "Type": "udp" }
                 ]
-            }])
+            }));
+            json!({ "Id": "c0ffee" })
+        }
+        "/v1.47/containers/c0ffee/start" => {
+            let mut reply = Response::new(Full::default());
+            *reply.status_mut() = StatusCode::NO_CONTENT;
+            return Ok(reply);
+        }
+        "/containers/json" => {
+            let query = request.uri().query().unwrap();
+            let (_, filters) = url::form_urlencoded::parse(query.as_bytes())
+                .find(|(key, _)| key == "filters")
+                .unwrap();
+            let filters: Value = serde_json::from_str(&filters).unwrap();
+            let token = filters["label"][0]
+                .as_str()
+                .unwrap()
+                .strip_prefix("beep.session=")
+                .unwrap();
+            let state = lock(&daemon);
+            json!(
+                state
+                    .containers
+                    .iter()
+                    .filter(|c| c["Labels"][LABEL] == token)
+                    .collect::<Vec<_>>()
+            )
+        }
+        path if path.ends_with("/stop") => {
+            assert_eq!(request.method(), hyper::Method::POST);
+            let id = path
+                .strip_prefix("/containers/")
+                .unwrap()
+                .strip_suffix("/stop")
+                .unwrap();
+            let mut state = lock(&daemon);
+            state.stopped.push(id.to_owned());
+            state.containers.retain(|c| c["Id"] != id);
+            json!({})
         }
         _ => json!({}),
     };
@@ -105,23 +146,27 @@ async fn send(socket: &Path, request: Request<Full<Bytes>>) -> Response<Incoming
     sender.send_request(request).await.unwrap()
 }
 
-#[tokio::test]
-async fn labels_what_the_agent_creates_and_lists_it_with_its_ports() {
-    let dir = tempfile::tempdir().unwrap();
-    let upstream = dir.path().join("docker.sock");
-    let mut created = daemon(&upstream);
-    let docker = Docker::listen(&dir.path().join("sessions"), upstream).unwrap();
-    let socket = docker.host().strip_prefix("unix://").unwrap().to_owned();
-    let socket = Path::new(&socket);
-
-    let definition = json!({ "Image": "nginx", "Labels": { "app": "web" } }).to_string();
+async fn create(socket: &Path, labels: Value) {
+    let definition = json!({ "Image": "nginx", "Labels": labels }).to_string();
     let request = Request::post("/v1.47/containers/create")
         .header(header::HOST, "docker")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Full::new(Bytes::from(definition)))
         .unwrap();
     assert!(send(socket, request).await.status().is_success());
-    let labels = &created.recv().await.unwrap()["Labels"];
+}
+
+#[tokio::test]
+async fn labels_what_the_agent_creates_and_lists_it_with_its_ports() {
+    let dir = tempfile::tempdir().unwrap();
+    let upstream = dir.path().join("docker.sock");
+    let state = daemon(&upstream);
+    let docker = Docker::listen(&dir.path().join("sessions"), upstream).unwrap();
+    let socket = docker.host().strip_prefix("unix://").unwrap().to_owned();
+    let socket = Path::new(&socket);
+
+    create(socket, json!({"app": "web"})).await;
+    let labels = lock(&state).containers[0]["Labels"].clone();
     assert_eq!(labels["app"], "web");
     assert!(
         labels[LABEL]
@@ -145,10 +190,56 @@ async fn labels_what_the_agent_creates_and_lists_it_with_its_ports() {
 }
 
 #[tokio::test]
+async fn only_automatic_stop_requires_the_temp_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let upstream = dir.path().join("docker.sock");
+    let state = daemon(&upstream);
+    let docker = Docker::listen(dir.path(), upstream).unwrap();
+    let host = docker.host();
+    let socket = Path::new(host.strip_prefix("unix://").unwrap());
+    create(
+        socket,
+        json!({"beep.temp": "true", "com.docker.compose.service": "web"}),
+    )
+    .await;
+    let compose = lock(&state).containers[0]["Labels"].clone();
+    assert_eq!(compose["com.docker.compose.service"], "web");
+    assert_eq!(compose["beep.temp"], "true");
+
+    let token = &compose[LABEL];
+    lock(&state).containers = vec![
+        json!({"Id": "a1", "Labels": {LABEL: token}}),
+        json!({"Id": "a2", "Labels": {LABEL: token}}),
+        json!({"Id": "a3", "Labels": {LABEL: token, "beep.temp": "false"}}),
+        json!({"Id": "a4", "Labels": {LABEL: token, "beep.temp": "TRUE"}}),
+        json!({"Id": "a5", "Labels": {LABEL: token, "beep.temp": true}}),
+        json!({"Id": "b1", "Labels": {LABEL: token, "beep.temp": "true"}}),
+        json!({"Id": "b2", "Labels": compose}),
+        json!({"Id": "c1", "Labels": {LABEL: "other", "beep.temp": "true"}}),
+    ];
+
+    let processes = Processes::new(None, Some(docker));
+    let (_session, live) = watch::channel(Live::default());
+    let _task = processes.watch(live);
+
+    let running = processes.list().await.unwrap();
+    let ids: Vec<_> = running.containers.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["a1", "a2", "a3", "a4", "a5", "b1", "b2"]);
+    assert!(processes.stop_container("c1").await.is_err());
+    processes.stop_container("a1").await.unwrap();
+    assert_eq!(lock(&state).stopped, ["a1"]);
+
+    processes.close().await;
+    let mut stopped = lock(&state).stopped.clone();
+    stopped.sort();
+    assert_eq!(stopped, ["a1", "b1", "b2"]);
+}
+
+#[tokio::test]
 async fn an_attach_takes_over_the_connection_both_ways() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = dir.path().join("docker.sock");
-    let _created = daemon(&upstream);
+    daemon(&upstream);
     let docker = Docker::listen(&dir.path().join("sessions"), upstream).unwrap();
     let socket = docker.host().strip_prefix("unix://").unwrap().to_owned();
 
@@ -175,7 +266,7 @@ async fn an_attach_takes_over_the_connection_both_ways() {
 async fn the_socket_goes_with_the_session() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = dir.path().join("docker.sock");
-    let _created = daemon(&upstream);
+    daemon(&upstream);
     let docker = Docker::listen(&dir.path().join("sessions"), upstream).unwrap();
     let socket = docker.host().strip_prefix("unix://").unwrap().to_owned();
     assert!(Path::new(&socket).exists());

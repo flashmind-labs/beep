@@ -661,9 +661,9 @@ impl Processes {
                 return;
             };
 
-            match docker.containers().await {
-                Ok(containers) => {
-                    let stops = containers.iter().map(|c| docker.stop(&c.id));
+            match docker.temporary_ids().await {
+                Ok(ids) => {
+                    let stops = ids.iter().map(|id| docker.stop(id));
                     for result in futures::future::join_all(stops).await {
                         if let Err(e) = result {
                             log::warn!("could not stop a session's container: {e:#}");
