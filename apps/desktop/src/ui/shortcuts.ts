@@ -71,6 +71,8 @@ export const SHORTCUTS: readonly ShortcutSection[] = [
     { keys: "end / ⌘↓", does: "End of the log" },
   ] },
   { title: "Side pane", rows: [
+    { keys: "⌘J Right", does: "Hide or show the right pane" },
+    { keys: "⌘J Down", does: "Hide or show the bottom pane" },
     { keys: "⌘1", does: "Focus chat" },
     { keys: "⌘2-9", does: "Pane tab by its place" },
     { keys: "⌘O", does: "Open folder in the editor, or from the bar the session in the window" },

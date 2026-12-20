@@ -1,6 +1,8 @@
 // What the user does to the pane's docks: ⇧esc to zoom one, ⌃tab between tabs,
 // the dividers, and what a sandboxed preview sends to its pane. Above the
 // commands in media.ts, which it calls.
+import { commandKey } from "../../ui/platform.ts";
+import { foldDock } from "./dock-actions.ts";
 import { fileBase64 } from "../../stores/chat/pics.ts";
 import { showFailure } from "../../ui/failbanner-view.tsx";
 import { invoke } from "../../ui/tauri.ts";
@@ -38,8 +40,36 @@ function toggleZoom() {
   }
 }
 
-// S.view stays "agent" while the center shows another page; only a session on screen zooms.
-onZoomKey(() => S.view === "agent" && !!P.session && shellSize().width > 0, toggleZoom);
+// S.view can stay "agent" while the center shows another page.
+const sessionVisible = () => S.view === "agent" && !!P.session && shellSize().width > 0;
+onZoomKey(sessionVisible, toggleZoom);
+
+let prefixUntil = 0;
+function cancelPrefix() {
+  prefixUntil = 0;
+}
+
+window.addEventListener("blur", cancelPrefix);
+window.addEventListener("pointerdown", cancelPrefix, true);
+window.addEventListener("keydown", e => {
+  const pending = e.timeStamp < prefixUntil;
+  cancelPrefix();
+  if (e.isComposing || e.altKey || e.shiftKey) return;
+
+  if (commandKey(e) && e.key.toLowerCase() === "j" && sessionVisible()) {
+    prefixUntil = e.timeStamp + 1500;
+  } else {
+    if (!pending || e.repeat || !sessionVisible()) return;
+    const dock = e.key === "ArrowRight" ? "right" : e.key === "ArrowDown" ? "bottom" : null;
+    if (!dock) return;
+
+    const { shown, strip } = paneModel.getState().places[dock];
+    if (shown || strip) foldDock(dock, shown);
+  }
+
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
 
 // Sandboxed previews send links, exports and shortcuts to their owning pane.
 window.addEventListener("message", (event: MessageEvent<unknown>) => {

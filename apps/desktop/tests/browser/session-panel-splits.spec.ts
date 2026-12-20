@@ -81,6 +81,16 @@ test("dragging tabs splits the right column vertically, docks below chat, and co
   await expect(bottomPane.getByRole("tab", { name: "Changes", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(rightPane.getByRole("tab", { name: "Files", exact: true })).toBeVisible();
 
+  for (const [arrow, pane, other] of [["ArrowRight", rightPane, bottomPane], ["ArrowDown", bottomPane, rightPane]] as const) {
+    await page.keyboard.press("Meta+j");
+    await page.keyboard.press(arrow);
+    await expect(pane).toBeHidden();
+    await expect(other).toBeVisible();
+    await page.keyboard.press("Meta+j");
+    await page.keyboard.press(arrow);
+    await expect(pane).toBeVisible();
+  }
+
   expect(errors).toEqual([]);
 });
 
