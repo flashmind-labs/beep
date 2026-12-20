@@ -180,3 +180,64 @@ test("artifacts folder can be minimized and its top list bar resized and reset",
   await expect(list).toBeVisible();
   await expect(grip).toBeVisible();
 });
+
+test("HTML element edits stay in their frame and draft only the requested change", async ({ page }) => {
+  const script = readFileSync(new URL("../../src-tauri/src/agents/preview-script.html", import.meta.url), "utf8");
+  const html = script + '<h1 id="hero">Orbit<br>Studio</h1><button onclick="this.textContent=123"><i></i>Start</button><p><strong>Keep</strong> this</p><svg width="30" height="30"><rect width="30" height="30"/></svg>';
+  const entries = ["first", "second"].map(name => ({ kind: "tool", text: "Artifact: /srv/project/" + name + ".html" }));
+  await openDesktop(page, false, {
+    agent_view: { entries },
+    agent_artifact: { kind: "html", size: html.length, src: "data:text/html," + encodeURIComponent(html) },
+  });
+  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await page.getByRole("tab", { name: /Artifacts/ }).click();
+  const editor = page.locator(".art-editor").first();
+  const frame = editor.frameLocator("iframe");
+  const title = frame.locator("h1");
+  const chat = page.locator("#agmsg");
+  await chat.fill("Keep my draft.");
+  await editor.getByRole("button", { name: "Edit element" }).click();
+  await frame.locator("button").click();
+  await expect(frame.locator("button")).toHaveText("Start");
+  const text = editor.getByLabel("Element text");
+  await text.fill("Launch");
+  await expect(frame.locator("button i")).toHaveCount(1);
+  await expect(frame.locator("button")).toHaveText("Launch");
+  await title.click();
+  await expect(text).toHaveValue("Orbit\nStudio");
+  await text.fill("Planet");
+  await editor.getByText("Undo").click();
+  await expect(title.locator("br")).toHaveCount(1);
+  await text.fill("Planet");
+  await expect(title).toHaveText("Planet");
+  await editor.getByRole("spinbutton").fill("42");
+  await expect(title).toHaveCSS("font-size", "42px");
+  await editor.getByText("Undo").click();
+  await expect(title).not.toHaveCSS("font-size", "42px");
+  await editor.getByLabel("Text", { exact: true }).fill("#4455cc");
+  await expect(title).toHaveCSS("color", "rgb(68, 85, 204)");
+  await editor.getByLabel("Element request").fill("Make this bold.");
+  await editor.getByText("Draft in chat").click();
+  await expect(chat).toHaveValue(/^Keep my draft\.\n\nEdit only.*second\.html.*#hero.*Orbit.*Planet.*Make this bold\.$/s);
+  await expect(chat).toHaveValue(/#4455cc/);
+  await expect(chat).not.toHaveValue(/Launch/);
+  await frame.locator("p").click({ position: { x: 100, y: 5 } });
+  await expect(text).toBeHidden();
+  await frame.locator("rect").click();
+  await editor.getByLabel("Hue").fill("90");
+  await expect(frame.locator("svg")).toHaveCSS("filter", "hue-rotate(90deg)");
+  await editor.getByText("Undo").click();
+  await expect(frame.locator("svg")).toHaveCSS("filter", "none");
+  await editor.getByText("Done", { exact: true }).click();
+  await frame.locator("button").click();
+  await expect(frame.locator("button")).toHaveText("123");
+  await editor.getByRole("button", { name: "Compare with" }).click();
+  await page.getByRole("menuitemradio", { name: "first.html" }).click();
+  await expect(page.locator(".art-editor").last().frameLocator("iframe").locator("h1")).toHaveText("OrbitStudio");
+  await expect(title).toHaveText("Planet");
+  await editor.getByRole("button", { name: "Zoom out" }).click();
+  await expect(editor.getByRole("button", { name: "Reset preview zoom" })).toHaveText("75%");
+  await expect(page.locator(".art-editor").last().getByRole("button", { name: "Reset preview zoom" })).toHaveText("100%");
+  await page.getByText("Close comparison").click();
+  await expect(page.locator(".art-editor")).toHaveCount(1);
+});

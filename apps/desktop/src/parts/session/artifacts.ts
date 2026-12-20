@@ -204,7 +204,7 @@ function render() {
     model: {
       artifacts: A.list, cwd: s.cwd, picked: A.picked, gone: A.gone, when,
       actions: { shown: !!a, folded: fold, listFolded: hideList, note: A.note, url: a?.url ?? null, inside },
-      preview, live: drawnLive, pick, act: action,
+      preview, live: drawnLive, pick, act: action, machineId: s.machine_id,
     },
   });
 }
@@ -226,6 +226,11 @@ function readError(e: unknown) {
   if (isMissing(text)) return `This file is not on ${paneSession()?.machine_name ?? "the machine"} any more, or it is offline.`;
   if (tooOld(text)) return "Update beep-node on that machine to show this.";
   return text;
+}
+
+export function readArtifact(machineId: string, cwd: string, path: string) {
+  const place = readPlace(cwd, path);
+  return invoke<Shown>("agent_artifact", { machineId, root: place.root, path: place.path });
 }
 
 /// Reads `a` from the machine and shows it, unless a newer read started.
@@ -253,12 +258,11 @@ async function load(a: Artifact) {
   const keep = preview?.value.kind === "html" || preview?.value.kind === "md" || preview?.value.kind === "image";
   if (!keep) drawShown({ kind: "loading", name: a.name, machine: s.machine_name });
   note(about(a, null));
-  const place = readPlace(s.cwd, a.path);
 
   try {
-    const got = await invoke<Shown>("agent_artifact", { machineId: s.machine_id, root: place.root, path: place.path });
+    const got = await readArtifact(s.machine_id, s.cwd, a.path);
     if (A.key !== key || A.picked !== a.path || A.version !== version) return;
-    drawShown(got.kind === "html" ? { kind: "html", name: a.name, src: got.src } : got.kind === "md" ? { kind: "md", html: got.html } : { kind: "image", name: a.name, mime: got.mime, data: got.data });
+    drawShown(got.kind === "html" ? { kind: "html", name: a.name, path: a.path, src: got.src } : got.kind === "md" ? { kind: "md", html: got.html } : { kind: "image", name: a.name, mime: got.mime, data: got.data });
     note(about(a, got.size));
   } catch (e) {
     if (A.key !== key || A.picked !== a.path || A.version !== version) return;

@@ -515,6 +515,29 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .agartshow { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto }
 .agartframe-box { flex: 1; min-height: 0; display: flex; background: #fff }
 .agartframe { flex: 1; border: 0; background: #fff }
+.art-pages { display: flex; flex: 1; min-height: 0; gap: 6px; overflow-x: auto; background: var(--deep) }
+.art-editor { display: flex; flex: 1 0 240px; min-width: 0; flex-direction: column; background: var(--ink); container-type: inline-size }
+.art-editor > .agartframe-box { position: relative; overflow: hidden }
+.art-editor .agartframe { position: absolute; inset: 0; transform-origin: top left }
+.art-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font: 11px var(--mono); color: var(--muted) }
+.art-editor > .art-tools { padding: 5px 7px; border-bottom: 1px solid var(--border) }
+.art-tools > .art-name, .art-tools > .dropdown-trigger { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.art-tools > .art-name { flex: 1 }
+.art-tools > .dropdown-trigger { max-width: 36% }
+.art-tools > button[aria-pressed=true], .art-tools > code { color: var(--accent) }
+.art-inspector { display: grid; gap: 7px; padding: 8px; background: var(--surface); box-shadow: var(--lit); border-top: 1px solid var(--border-hi); max-height: 52%; overflow: auto }
+.art-tools > label { display: flex; align-items: center; gap: 6px; margin-right: 6px }
+.art-tools input[type=color] { width: 26px; padding: 0; cursor: pointer }
+.art-tools input[type=number] { width: 64px }
+.art-tools input[type=range] { width: 102px; accent-color: var(--accent) }
+.art-tools input[type=text] { flex: 1; min-width: 100px }
+.art-inspector > textarea, .art-tools input:not([type=range]) { box-sizing: border-box; height: var(--ctl-h); background: var(--ctl-fill); border: 1px solid var(--border-hi); border-radius: var(--radius-sm); color: var(--fg); font: 13px var(--body); padding: 4px 6px }
+.art-inspector > textarea { height: auto; width: 100%; min-height: var(--ctl-h); max-height: 120px; resize: vertical }
+@container (max-width: 380px) {
+  .art-editor > .art-tools > .art-name { order: -1; flex-basis: 100% }
+  .art-tools > .dropdown-trigger { max-width: 100% }
+  .art-inspector .art-name { white-space: normal }
+}
 .agartimg { flex: 1; min-height: 0; display: grid; place-items: center; padding: 10px; background: var(--deep) }
 .agartimg img { max-width: 100%; max-height: 100%; object-fit: contain }
 .agartmd { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; cursor: auto; -webkit-user-select: text; user-select: text }

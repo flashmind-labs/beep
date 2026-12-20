@@ -2,11 +2,13 @@ import { memo, useEffect, useRef, useState, type CSSProperties, type KeyboardEve
 import { useStore } from "zustand";
 import { dragHandle } from "../../ui/drag.ts";
 import { Icon } from "../../ui/icons.tsx";
-import { Button, Spinner } from "../../ui/kit.tsx";
+import { Button, Picker, Spinner } from "../../ui/kit.tsx";
 import { readWindowPreference, writeWindowPreference } from "../../ui/window-layout.ts";
-import { artifactsModel } from "./artifacts.ts";
+import { ArtifactEditor } from "./artifact-editor.tsx";
+import { onPhone } from "../../ui/platform.ts";
+import { artifactsModel, readArtifact } from "./artifacts.ts";
 import { clock } from "../../ui/format.ts";
-import { FRAME_SANDBOX, KIND_NAMES, relativeTo, type Artifact } from "../../stores/agentpane/artifacts-state.ts";
+import { artifactVersion, FRAME_SANDBOX, KIND_NAMES, relativeTo, type Artifact } from "../../stores/agentpane/artifacts-state.ts";
 
 export type ArtifactAction = "fold" | "fold-list" | "pdf" | "claude" | "file" | "copy";
 
@@ -16,6 +18,7 @@ export interface ArtifactsModel {
   preview: { key: number; value: ArtifactPreview } | null;
   /// Out of sight a page's frame is emptied so its scripts stop.
   live: boolean;
+  machineId: string;
   pick(path: string): void;
   act(action: ArtifactAction): void;
 }
@@ -175,7 +178,7 @@ function ArtifactsPane({ model, listRef, gripRef, resize }: {
       aria-label="Resize artifacts list" aria-valuemin={resize.min} aria-valuemax={resize.max} aria-valuenow={valueNow}
       tabIndex={0} title="Drag to resize, double-click to reset" hidden={!showGrip}
       onDoubleClick={resize.reset} onKeyDown={resize.onKey} />
-    <div className="agartshow" hidden={actions.folded}>{preview && <ArtifactPreviewView key={preview.key} value={preview.value} live={model.live} act={act} />}</div>
+    <div className="agartshow" hidden={actions.folded}>{preview && <ArtifactPreviewView key={preview.key} value={preview.value} model={model} />}</div>
     <div className="agpacts" hidden={!actions.shown}><ArtifactActions folded={actions.folded} note={actions.note} url={actions.url} inside={actions.inside} act={act} /></div>
   </>;
 }
@@ -198,17 +201,50 @@ export type ArtifactPreview =
   | { kind: "message"; text: string; error: boolean }
   | { kind: "loading"; name: string; machine: string }
   | { kind: "pdf"; name: string }
-  | { kind: "html"; name: string; src: string }
+  | { kind: "html"; name: string; path: string; src: string }
   | { kind: "md"; html: string }
   | { kind: "image"; name: string; mime: string; data: string };
 
-function ArtifactPreviewView({ value, live, act }: { value: ArtifactPreview; live: boolean; act(action: ArtifactAction): void }) {
+function ArtifactPreviewView({ value, model }: { value: ArtifactPreview; model: ArtifactsModel }) {
+  const { live, act } = model;
   switch (value.kind) {
     case "message": return <div className={`agpmsg${value.error ? " derr" : ""}`}>{value.text}</div>;
     case "loading": return <div className="agpmsg"><Spinner />Reading {value.name} from {value.machine}…</div>;
     case "pdf": return <div className="agpmsg">PDFs open in a tab of their own. <Button onClick={() => act("pdf")}>Open {value.name}</Button></div>;
-    case "html": return <div className="agartframe-box"><iframe className="agartframe" sandbox={FRAME_SANDBOX} referrerPolicy="no-referrer" title={value.name} src={live ? value.src : "about:blank"} /></div>;
+    case "html": return onPhone() ? <div className="agartframe-box"><iframe className="agartframe" sandbox={FRAME_SANDBOX} referrerPolicy="no-referrer" title={value.name} src={live ? value.src : "about:blank"} /></div> : <HtmlArtifacts value={value} model={model} />;
     case "md": return <div className="agartmd" dangerouslySetInnerHTML={{ __html: value.html }} />;
     case "image": return <div className="agartimg"><img alt={value.name} src={`data:${value.mime};base64,${value.data}`} /></div>;
   }
+}
+
+function HtmlArtifacts({ value, model }: { value: Extract<ArtifactPreview, { kind: "html" }>; model: ArtifactsModel }) {
+  const [comparison, compare] = useState<string | null>(null);
+  const options = model.artifacts.filter(a => a.kind === "html" && a.path !== value.path && !model.gone.has(a.path));
+  const other = options.find(a => a.path === comparison);
+  const label = (path: string) => relativeTo(model.cwd, path) ?? path;
+
+  return <div className="art-pages">
+    <ArtifactEditor name={value.name} path={label(value.path)} src={value.src} live={model.live}>
+      {options.length > 0 && <Picker label="Compare with" placeholder="Compare" value={other?.path ?? null}
+        options={options.map(a => ({ id: a.path, label: label(a.path) }))} onChange={compare} />}
+    </ArtifactEditor>
+    {other && <Comparison key={JSON.stringify([other.path, artifactVersion(other)])} artifact={other} model={model} close={() => compare(null)} />}
+  </div>;
+}
+
+function Comparison({ artifact, model, close }: { artifact: Artifact; model: ArtifactsModel; close(): void }) {
+  const { machineId, cwd, live } = model;
+  const { path, name } = artifact;
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    readArtifact(machineId, cwd, path).then(page => {
+      if (current) setSrc(page.kind === "html" ? page.src : "");
+    }, () => { if (current) setSrc(""); });
+    return () => { current = false; };
+  }, [machineId, cwd, path]);
+
+  const dismiss = <Button small look="quiet" onClick={close}>Close comparison</Button>;
+  return src ? <ArtifactEditor name={name} path={relativeTo(cwd, path) ?? path} src={src} live={live}>{dismiss}</ArtifactEditor>
+    : <div className="agpmsg">{src === null ? <Spinner /> : "Could not load comparison."}{dismiss}</div>;
 }

@@ -249,8 +249,19 @@ body.cbody
                               span "Turn 2 · 12:00"
                         div.agart-grip [aria-label="Resize artifacts list" aria-orientation="horizontal" aria-valuemax="640" aria-valuemin="64" aria-valuenow="180" role="separator" tabindex="0" title="Drag to resize, double-click to reset"]
                         div.agartshow
-                          div.agartframe-box
-                            iframe.agartframe [referrerpolicy="no-referrer" sandbox="allow-scripts" src="data:text/html,%3Cp%3EPreview%3C%2Fp%3E…" title="chart.html"]
+                          div.art-pages
+                            div.art-editor
+                              div.art-tools
+                                button.dbtn.small [aria-pressed="false" disabled type="button"] "Edit element"
+                                span.art-name [title="chart.html"] "chart.html"
+                                button#<id>.dbtn.dropdown-trigger.quiet.small [aria-expanded="false" aria-haspopup="true" aria-label="Compare with" data-rac data-react-aria-pressable="true" tabindex="0" type="button"]
+                                  span "Compare"
+                                  svg [fill="none" height="16" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="16"]
+                                button.dbtn.quiet.small [aria-label="Zoom out" type="button"] "−"
+                                button.dbtn.quiet.small [aria-label="Reset preview zoom" type="button"] "100 %"
+                                button.dbtn.quiet.small [aria-label="Zoom in" type="button"] "+"
+                              div.agartframe-box
+                                iframe.agartframe [referrerpolicy="no-referrer" sandbox="allow-scripts" src="data:text/html,%3Cp%3EPreview%3C%2Fp%3E…" title="chart.html"] style(height,transform,width)
                         div.agpacts
                           button.dbtn [aria-expanded="true" title="Fold or show the preview" type="button"] "Fold"
                           span.meta.mono "chart.html · HTML · 30 B"

@@ -104,3 +104,170 @@
   addEventListener("auxclick", openLink);
 })();
 </script>
+<script>
+// Only the desktop Artifacts editor supplies a port. Keep page data inside
+// the sandbox except for the description of the element the user picks.
+(() => {
+  addEventListener("message", function connect(event) {
+    if (event.source !== parent || event.data?.beep !== "inspect" || !event.ports[0]) return;
+    removeEventListener("message", connect);
+    inspect(event.ports[0]);
+  });
+
+  function inspect(port) {
+    let picking = false, selected, hover;
+    const originals = new WeakMap();
+    const elements = new Map();
+
+    function selector(element) {
+      const parts = [];
+      for (let node = element; node; node = node.parentElement) {
+        if (node.id && document.querySelectorAll("#" + CSS.escape(node.id)).length === 1) {
+          parts.unshift("#" + CSS.escape(node.id));
+          break;
+        }
+        const siblings = node.parentElement?.children;
+        const index = siblings ? Array.prototype.indexOf.call(siblings, node) + 1 : 0;
+        parts.unshift(node.localName + (index ? ":nth-child(" + index + ")" : ""));
+      }
+      return parts.join(" > ");
+    }
+
+    function mark() {
+      const el = hover || selected;
+      if (!picking || !el?.isConnected) {
+        outline.remove();
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      outline.style.cssText = "all:initial;position:fixed;pointer-events:none;z-index:2147483647;" +
+        "outline:2px " + (el === selected ? "solid" : "dashed") + " #7986ff;outline-offset:2px;background:#7986ff14;" +
+        "left:" + rect.left + "px;top:" + rect.top + "px;width:" + rect.width + "px;height:" + rect.height + "px";
+      if (!outline.isConnected) document.documentElement.append(outline);
+    }
+
+    const outline = document.createElement("div");
+    outline.setAttribute("aria-hidden", "true");
+    const observer = new ResizeObserver(mark);
+    function point(el) {
+      observer.disconnect();
+      if (el) observer.observe(el);
+      mark();
+    }
+
+    function describe(el) {
+      if (!originals.has(el)) {
+        const css = getComputedStyle(el);
+        const media = el.matches("svg,img,video,canvas,picture");
+        const editable = !media && el instanceof HTMLElement && !el.matches("input,textarea,select,script,style");
+        const nodes = editable ? Array.from(el.childNodes) : [];
+        const plain = nodes.every(node => node.nodeType === Node.TEXT_NODE || node.nodeName === "BR");
+        // Preserve icons, nested formatting and event handlers in a button or link.
+        const labels = nodes.filter(node => node.nodeType === Node.TEXT_NODE && node.data.trim());
+        const label = !plain && el.matches("button,a,[role=button]") && labels.length === 1 ? labels[0] : null;
+        const value = plain ? nodes.map(node => node.data ?? "\n").join("") : label?.data;
+        const text = value?.trim() && value.length <= 2048 ? value : null;
+        const info = {
+          id: elements.size + 1, selector: selector(el), tag: el.localName, media,
+          text, size: media ? 100 : parseFloat(css.fontSize),
+          color: css.color, background: css.backgroundColor,
+        };
+        originals.set(el, info);
+        elements.set(info.id, { el, info, label, styles: new Map() });
+      }
+      return originals.get(el);
+    }
+
+    function apply({ id, changes }) {
+      const entry = elements.get(id);
+      if (!entry || !entry.el.isConnected) {
+        port.postMessage({ kind: "stale" });
+        return;
+      }
+      const { el, info, styles } = entry;
+      if (info.text !== null && (changes.text !== undefined || entry.edited)) {
+        if (entry.label) {
+          entry.label.data = changes.text ?? info.text;
+        } else if (changes.text === undefined) {
+          el.replaceChildren(...entry.nodes);
+          entry.nodes = null;
+        } else {
+          entry.nodes ??= Array.from(el.childNodes);
+          const lines = changes.text.split("\n");
+          el.replaceChildren(...lines.flatMap((line, i) => i ? [document.createElement("br"), line] : [line]));
+        }
+        entry.edited = changes.text !== undefined;
+      }
+
+      function style(name, value) {
+        if (value !== undefined) {
+          if (!styles.has(name)) styles.set(name, [el.style.getPropertyValue(name), el.style.getPropertyPriority(name)]);
+          el.style.setProperty(name, value, "important");
+        } else if (styles.has(name)) {
+          el.style.setProperty(name, ...styles.get(name));
+          styles.delete(name);
+        }
+      }
+      if (info.media) {
+        style("scale", changes.size === undefined ? undefined : String(changes.size / 100));
+        style("filter", changes.hue === undefined ? undefined : "hue-rotate(" + changes.hue + "deg)");
+      } else {
+        style("font-size", changes.size === undefined ? undefined : changes.size + "px");
+        style("color", changes.color);
+        style("background-color", changes.background);
+      }
+      mark();
+    }
+
+    function mode(on) {
+      picking = on;
+      hover = selected = null;
+      point(null);
+    }
+
+    port.onmessage = ({ data }) => {
+      if (data.kind === "pick") mode(data.on);
+      if (data.kind === "apply") apply(data);
+    };
+    port.postMessage({ kind: "ready" });
+
+    function target(event) {
+      const el = event.target;
+      if (!(el instanceof Element) || el === document.documentElement || el === document.body) return null;
+      return el.closest("button,a,[role=button]") || el.closest("svg") || el;
+    }
+
+    addEventListener("mouseover", event => {
+      if (!picking) return;
+      hover = target(event);
+      point(hover || selected);
+    }, true);
+    addEventListener("mouseout", event => {
+      if (!picking || event.relatedTarget) return;
+      hover = null;
+      point(selected);
+    }, true);
+    addEventListener("scroll", () => { if (picking) mark(); }, true);
+    addEventListener("resize", () => { if (picking) mark(); });
+    for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "auxclick", "dblclick"]) {
+      addEventListener(type, event => {
+        if (!picking || !event.isTrusted) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (type !== "click") return;
+        selected = target(event);
+        hover = null;
+        point(selected);
+        port.postMessage(selected ? { kind: "selection", ...describe(selected) } : { kind: "clear" });
+      }, true);
+    }
+    addEventListener("keydown", event => {
+      if (!picking || event.key !== "Escape" || event.shiftKey) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      mode(false);
+      port.postMessage({ kind: "exit" });
+    }, true);
+  }
+})();
+</script>
