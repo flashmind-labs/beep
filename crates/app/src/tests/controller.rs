@@ -1208,6 +1208,7 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
             true
         });
         snap.set_open_session(Some(SessionDetail {
+            context_usage: None,
             row,
             entries: Vec::new(),
             todos: Vec::new(),
@@ -1284,6 +1285,7 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
             true
         });
         snap.set_open_session(Some(SessionDetail {
+            context_usage: None,
             row,
             entries: vec![entry],
             todos: Vec::new(),
@@ -1870,6 +1872,7 @@ async fn repeated_refresh_with_active_worktree_cwd_stays_stable_and_load_diff_fi
             true
         });
         snap.set_open_session(Some(SessionDetail {
+            context_usage: None,
             row,
             entries,
             todos: Vec::new(),

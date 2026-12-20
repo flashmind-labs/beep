@@ -2482,6 +2482,7 @@ impl AppController {
                 };
 
             snap.set_open_session(Some(SessionDetail {
+                context_usage: None,
                 row: row.clone(),
                 entries,
                 todos,
@@ -3445,6 +3446,7 @@ impl AppController {
                 true
             });
             snap.set_open_session(Some(SessionDetail {
+                context_usage: None,
                 row: row.clone(),
                 entries: vec![first_entry.clone()],
                 todos: Vec::new(),
@@ -6913,6 +6915,11 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
         .and_then(|res| res.ok())
         .and_then(|list| list.into_iter().find(|info| info.id == sid));
 
+    let context_usage = found_info
+        .as_ref()
+        .and_then(|info| info.context.as_ref())
+        .filter(|usage| usage.size > 0)
+        .map(|usage| (usage.used, usage.size));
     let (mut row, todos, model_for_entries, pending_question, live_queued) = match found_info {
         Some(info) => {
             let parent = info.parent.clone();
@@ -7027,6 +7034,7 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
                 None => prev_active,
             };
             snap.set_open_session(Some(SessionDetail {
+                context_usage,
                 row: row.clone(),
                 entries,
                 todos,

@@ -1352,7 +1352,7 @@ struct SessionHeaderMeta<'a> {
     title_label: SharedString,
     location_label: SharedString,
     status: RowStatus,
-    changed_files: usize,
+    context_usage: Option<(u64, u64)>,
 }
 
 fn resolve_session_header_meta<'a>(
@@ -1384,7 +1384,7 @@ fn resolve_session_header_meta<'a>(
                 title_label: SharedString::from(open.row.title.clone()),
                 location_label: SharedString::from(location),
                 status: open.row.status,
-                changed_files: open.row.changed_files,
+                context_usage: open.context_usage,
             }
         }
         None if new_session_mode => SessionHeaderMeta {
@@ -1396,7 +1396,7 @@ fn resolve_session_header_meta<'a>(
                 draft_machine_name,
             )),
             status: RowStatus::Idle,
-            changed_files: 0,
+            context_usage: None,
         },
         None => SessionHeaderMeta {
             agent: "claude",
@@ -1407,21 +1407,25 @@ fn resolve_session_header_meta<'a>(
                 draft_machine_name,
             )),
             status: RowStatus::Idle,
-            changed_files: 0,
+            context_usage: None,
         },
     }
 }
 
-fn session_identity(meta: &SessionHeaderMeta<'_>, palette: &BeepPalette) -> gpui_kit::Div {
+fn session_identity(
+    meta: &SessionHeaderMeta<'_>,
+    palette: &BeepPalette,
+    on_move: Option<ChatAction>,
+) -> gpui_kit::Div {
     div()
         .flex()
         .items_center()
         .gap(px(9.0))
         .min_w(px(138.0))
         .flex_auto()
-        .flex_basis(px(168.0))
+        .flex_basis(px(320.0))
         .overflow_hidden()
-        .child(icons::render_harness_icon_sized(meta.agent, 18.0, palette))
+        .child(icons::render_harness_icon_sized(meta.agent, 12.0, palette))
         .child(
             div()
                 .flex()
@@ -1440,22 +1444,51 @@ fn session_identity(meta: &SessionHeaderMeta<'_>, palette: &BeepPalette) -> gpui
                 )
                 .child(
                     div()
-                        .truncate()
-                        .font_family(mono_font())
-                        .text_size(px(11.0))
-                        .line_height(px(14.0))
-                        .text_color(palette.muted)
-                        .child(meta.location_label.clone()),
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(mono_font())
+                                .text_size(px(11.))
+                                .line_height(px(14.))
+                                .text_color(palette.muted)
+                                .child(meta.location_label.clone()),
+                        )
+                        .when_some(on_move, |row, action| {
+                            row.child(
+                                div()
+                                    .id("session-move")
+                                    .cursor_pointer()
+                                    .child(icons::render_glyph(
+                                        icons::UiGlyph::ChevronDown,
+                                        12.,
+                                        palette.muted,
+                                    ))
+                                    .on_click(move |_, window, cx| action(window, cx)),
+                            )
+                        }),
                 ),
         )
 }
 
-fn session_stats(
-    meta: &SessionHeaderMeta<'_>,
-    palette: BeepPalette,
-    files_id: &'static str,
-    on_toggle_diff: ChatAction,
-) -> gpui_kit::Div {
+fn context_size_label(size: u64) -> String {
+    let (unit, suffix) = match size {
+        0..1000 => return size.to_string(),
+        1000..1_000_000 => (1000., "k"),
+        _ => (1_000_000., "M"),
+    };
+    let value = format!("{:.2}", size as f64 / unit);
+    format!(
+        "{}{suffix}",
+        value.trim_end_matches('0').trim_end_matches('.')
+    )
+}
+
+fn session_stats(meta: &SessionHeaderMeta<'_>, palette: BeepPalette) -> gpui_kit::Div {
     let (label, color) = match meta.status {
         RowStatus::Working => ("WORKING", palette.accent),
         RowStatus::NeedsYou => ("WAITING FOR YOU", palette.hot),
@@ -1475,27 +1508,38 @@ fn session_stats(
         .text_size(px(11.0))
         .text_color(palette.muted);
 
-    if meta.changed_files > 0 {
-        stats = stats.child(
-            div()
-                .id(files_id)
-                .h(px(22.0))
-                .px(px(6.0))
-                .whitespace_nowrap()
-                .rounded(px(RADIUS_XS))
-                .bg(palette.dark_tint(0.04, palette.bg_elevated))
-                .cursor_pointer()
-                .hover(move |s| s.bg(palette.hover).text_color(palette.fg))
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    on_toggle_diff(window, cx);
-                })
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .child(icons::changes(palette.muted))
-                .child(meta.changed_files.to_string()),
-        );
+    if let Some((used, size)) = meta.context_usage
+        && size > 0
+    {
+        let percent = (used as f64 * 100. / size as f64).round();
+        let fill = if percent >= 90. {
+            palette.err
+        } else if percent >= 70. {
+            palette.hot
+        } else {
+            palette.accent
+        };
+        stats = stats
+            .child(
+                div()
+                    .w(px(36.))
+                    .h(px(4.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(palette.muted.opacity(0.25))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui_kit::relative((percent.min(100.) / 100.) as f32))
+                            .bg(fill),
+                    ),
+            )
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_color(palette.fg)
+                    .child(format!("{percent:.0}% of {}", context_size_label(size))),
+            );
     }
 
     stats.child(
@@ -1513,7 +1557,7 @@ fn session_stats(
 }
 
 /// Renders the unified full-width `42px` Beep Session Top Bar (`#0f1011`, `1px` bottom border,
-/// draggable) with left harness/title/location + files/status, and right live
+/// draggable) with left harness/title/location + context/status, and right live
 /// inline `UsageSnapshot` pills + notification bell badge + reopen-dock button.
 pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
     let palette = *props.palette;
@@ -1532,19 +1576,21 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
 
     let left = div()
         .flex()
+        .flex_1()
         .min_w_0()
         .items_center()
         .gap(px(8.))
         .when_some(props.sidebar_reopen, |left, button| {
             left.pl(px(64.)).child(button)
         })
-        .child(session_identity(&meta, &palette));
-    let stats = session_stats(
-        &meta,
-        palette,
-        "session-top-bar-changed-files",
-        props.on_toggle_diff,
-    );
+        .child(session_identity(
+            &meta,
+            &palette,
+            detail
+                .is_some_and(|d| d.row.project_name.is_some())
+                .then_some(props.on_move),
+        ));
+    let stats = session_stats(&meta, palette);
 
     let mut right = div()
         .flex()
@@ -1553,19 +1599,6 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
         .min_w_0()
         .max_w(gpui_kit::relative(0.5))
         .gap(px(12.0));
-
-    if detail.is_some_and(|d| d.row.project_name.is_some()) {
-        right = right.child(
-            div()
-                .id("session-move")
-                .cursor_pointer()
-                .text_size(px(12.))
-                .text_color(palette.muted)
-                .hover(move |s| s.text_color(palette.fg))
-                .child("Move...")
-                .on_click(move |_, window, cx| (props.on_move)(window, cx)),
-        );
-    }
 
     let cluster = render_top_bar_right_cluster(
         &TopBarCluster {
@@ -1641,14 +1674,8 @@ fn render_header(
         draft_agent,
         new_session_mode,
     );
-    let left = session_identity(&meta, &palette);
-    let mut right = session_stats(
-        &meta,
-        palette,
-        "chat-header-changed-files",
-        Rc::clone(&handlers.on_toggle_diff),
-    );
-
+    let left = session_identity(&meta, &palette, None);
+    let mut right = session_stats(&meta, palette);
     if !dock_open {
         let on_reopen = Rc::clone(&handlers.on_reopen_dock);
         right = right.child(
@@ -3761,6 +3788,12 @@ mod tests {
     use beep_app::{ChatEntry, ChatEntryKind, RowStatus};
 
     #[test]
+    fn header_uses_reported_context_size() {
+        assert_eq!(super::context_size_label(258400), "258.4k");
+        assert_eq!(super::context_size_label(1000000), "1M");
+    }
+
+    #[test]
     fn hides_todo_dock_when_empty_or_all_completed_and_idle() {
         assert_eq!(todo_dock_summary(&[], RowStatus::Working), None);
 
@@ -4346,6 +4379,7 @@ mod tests {
         }
 
         let detail = SessionDetail {
+            context_usage: None,
             row: SessionRow {
                 is_idle: false,
                 manager: false,

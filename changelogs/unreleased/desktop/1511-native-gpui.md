@@ -28,3 +28,4 @@
 - Desktop windows return to their previous macOS Space after quitting and reopening outside fullscreen mode.
 - Desktop: Restore each window’s last chat even when it’s missing from the startup session list.
 - Desktop: Keep closed chats out of Home Idle, group chats by local day, cache recently viewed messages in memory, and show newest messages first while loading.
+- Desktop: Import Tauri window positions and macOS Spaces, and show agent-reported context in the chat header.

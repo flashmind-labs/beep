@@ -369,6 +369,10 @@ pub struct SavedWorkspace {
     /// GPUI's opaque native archive includes the macOS Space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_state: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 impl SavedWorkspace {
@@ -377,7 +381,7 @@ impl SavedWorkspace {
     }
 
     pub fn restore(dir: &Path, enabled: bool) -> Vec<Self> {
-        let main = Self {
+        let mut main = Self {
             main: true,
             bounds: enabled.then(|| SavedWindowBounds::load(dir)).flatten(),
             ..Self::default()
@@ -385,9 +389,16 @@ impl SavedWorkspace {
         if !enabled {
             return vec![main];
         }
-        if let Ok(bytes) = fs::read(dir.join(WINDOWS))
-            && let Ok(windows) = serde_json::from_slice::<Vec<Self>>(&bytes)
-        {
+        let legacy_path = dir.join("windows.json");
+        let native_path = dir.join(WINDOWS);
+        let modified = |path: &Path| fs::metadata(path).and_then(|m| m.modified()).ok();
+        let geometry_path = dir.join(".window-state.json");
+        let newer = modified(&legacy_path) > modified(&native_path)
+            && modified(&geometry_path) > modified(&native_path);
+        let native = fs::read(&native_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<Self>>(&bytes).ok());
+        if !newer && let Some(windows) = native {
             return if windows.is_empty() {
                 vec![main]
             } else {
@@ -398,6 +409,8 @@ impl SavedWorkspace {
         #[derive(Deserialize)]
         struct Legacy {
             open: bool,
+            #[serde(default)]
+            desktop: serde_json::Value,
         }
         let legacy = fs::read(dir.join("windows.json"))
             .ok()
@@ -405,6 +418,50 @@ impl SavedWorkspace {
                 serde_json::from_slice::<std::collections::BTreeMap<String, Legacy>>(&bytes).ok()
             })
             .unwrap_or_default();
+        let geometry = fs::read(geometry_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .unwrap_or_default();
+        if (legacy.is_empty() || !geometry.is_object())
+            && let Some(windows) = native
+        {
+            return if windows.is_empty() {
+                vec![main]
+            } else {
+                windows
+            };
+        }
+        let bounds = |label: &str| {
+            let value = geometry.get(label)?;
+            let mut rect: SavedWindowBounds = serde_json::from_value(value.clone()).ok()?;
+            if rect.maximized
+                && let (Some(x), Some(y)) = (value["prev_x"].as_i64(), value["prev_y"].as_i64())
+            {
+                rect.x = x as f32;
+                rect.y = y as f32;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                unsafe extern "C" {
+                    fn beep_screen_scale(x: f64, y: f64) -> f64;
+                }
+                // SAFETY: startup runs on the AppKit thread and passes only scalar coordinates.
+                let scale = unsafe {
+                    beep_screen_scale(
+                        f64::from(rect.x + rect.width / 2.),
+                        f64::from(rect.y + rect.height / 2.),
+                    )
+                } as f32;
+                rect.x /= scale;
+                rect.y /= scale;
+                rect.width /= scale;
+                rect.height /= scale;
+            }
+            (rect.width > 0. && rect.height > 0.).then(|| rect.sanitized())
+        };
+        let space = |state: &Legacy| state.desktop.as_str()?.parse().ok();
+        main.bounds = bounds("center").or(main.bounds);
+        main.space = legacy.get("center").and_then(space);
         let mut windows = Vec::new();
         for (label, state) in &legacy {
             if !state.open {
@@ -425,12 +482,27 @@ impl SavedWorkspace {
             {
                 windows.push(Self {
                     target: WindowTarget::Project(name),
+                    bounds: bounds(label),
+                    space: space(state),
                     ..Self::default()
                 });
             }
         }
         if windows.is_empty() || legacy.get("center").is_none_or(|entry| entry.open) {
             windows.insert(0, main)
+        }
+        if let Some(native) = native {
+            for saved in native {
+                if !matches!(saved.target, WindowTarget::Session { .. }) {
+                    continue;
+                }
+                if let Some(window)=windows.iter_mut().find(|w| {
+                    (saved.main && w.main) || (!saved.main && !w.main && matches!(&w.target,WindowTarget::Project(name) if Some(name)==saved.project.as_ref()))
+                }) {
+                    window.target=saved.target;
+                    window.project=saved.project;
+                }
+            }
         }
         windows
     }
@@ -442,6 +514,19 @@ mod tests {
         DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
         SavedWindowBounds, ViewportRect, WINDOW_STATE_FILE,
     };
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn imports_geometry_and_spaces_by_window_label() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::write(dir.join("windows.json"),r#"{"center":{"open":true},"project-61":{"open":true,"desktop":"00000000-0000-0000-0000-000000000001"}}"#).unwrap();
+        std::fs::write(dir.join(".window-state.json"),r#"{"center":{"x":90,"y":50,"width":800,"height":600},"project-61":{"x":-1100,"y":80,"width":1000,"height":700}}"#).unwrap();
+        let saved = super::SavedWorkspace::restore(dir, true);
+        assert_eq!(saved[0].bounds.unwrap().x, 90.);
+        assert_eq!(saved[1].bounds.unwrap().x, -1100.);
+        assert_eq!(saved[1].space, Some(uuid::Uuid::from_u128(1)));
+    }
 
     #[test]
     fn imports_open_projects_once_and_respects_closed_windows() {
@@ -457,6 +542,8 @@ mod tests {
             main: true,
             bounds: Some(SavedWindowBounds::default()),
             native_state: Some(vec![1, 2, 3]),
+            space: None,
+            project: None,
             target: WindowTarget::Session {
                 machine: "machine".into(),
                 session: "chat".into(),

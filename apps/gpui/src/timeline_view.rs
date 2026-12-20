@@ -3482,6 +3482,7 @@ mod tests {
         let row = sample_session("s-open", RowStatus::Working, true, now);
 
         let detail = SessionDetail {
+            context_usage: None,
             row: row.clone(),
             entries: vec![
                 ChatEntry {
@@ -3693,6 +3694,7 @@ mod tests {
         }
 
         let open_detail = SessionDetail {
+            context_usage: None,
             row: sessions[1].clone(),
             entries: vec![
                 ChatEntry {

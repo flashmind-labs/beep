@@ -56,7 +56,11 @@ gtk.workspace = true
 notify-rust.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle.workspace = true
 ghostty-vt.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+
+[build-dependencies]
+cc.workspace = true

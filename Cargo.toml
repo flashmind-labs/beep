@@ -39,6 +39,8 @@ publish = false
 # One version for every crate. Entries carry the features all users share;
 # a crate adds its own with `features = [...]`.
 [workspace.dependencies]
+cc = "1"
+raw-window-handle = "0.6"
 beep-app = { path = "crates/app", default-features = false }
 beep-fleet = { path = "crates/fleet" }
 beep-mesh = { path = "crates/mesh" }

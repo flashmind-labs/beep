@@ -1444,6 +1444,15 @@ impl BeepWorkspace {
         DockTabKind::from_dock_mode(mode, self.preview_origin)
     }
 
+    pub fn window_project(&self) -> Option<String> {
+        let id = self.project_id.as_ref()?;
+        self.controller
+            .projects_arc()
+            .iter()
+            .find(|p| &p.id == id)
+            .map(|p| p.name.clone())
+    }
+
     pub fn window_target(&self) -> WindowTarget {
         if let Some(target) = &self.pending_window {
             return target.clone();
@@ -14477,6 +14486,7 @@ mod tests {
     #[test]
     fn extracts_unique_artifacts_from_session_transcript_entries() {
         let detail = SessionDetail {
+            context_usage: None,
             row: SessionRow {
                 is_idle: false,
                 manager: false,
@@ -14748,6 +14758,7 @@ mod tests {
         let cwd = Path::new("/srv/project");
         let wt_path = PathBuf::from("/srv/project/.worktrees/native-gpui");
         let detail = SessionDetail {
+            context_usage: None,
             row: SessionRow {
                 is_idle: false,
                 manager: false,
@@ -15341,6 +15352,7 @@ mod tests {
         }];
 
         let mut detail = SessionDetail {
+            context_usage: None,
             row: SessionRow {
                 is_idle: false,
                 manager: false,

@@ -574,6 +574,8 @@ pub enum TranscriptLoad {
 /// Full open session view state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDetail {
+    #[serde(default)]
+    pub context_usage: Option<(u64, u64)>,
     pub row: SessionRow,
     pub entries: Vec<ChatEntry>,
     pub todos: Vec<TodoItem>,

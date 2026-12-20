@@ -15,6 +15,31 @@ use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, point, px};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use tokio::sync::mpsc;
 
+#[cfg(target_os = "macos")]
+fn window_space(window: &gpui_kit::Window, restore: Option<uuid::Uuid>) -> Option<uuid::Uuid> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn beep_view_space(view: *mut c_void, bytes: *mut u8) -> bool;
+        fn beep_place_view(view: *mut c_void, bytes: *const u8);
+    }
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+    else {
+        return None;
+    };
+    let mut bytes = [0; 16];
+    // SAFETY: GPUI keeps the NSView alive on the UI thread throughout these synchronous calls.
+    // Both UUID buffers contain exactly 16 bytes.
+    unsafe {
+        if let Some(space) = restore {
+            beep_place_view(handle.ns_view.as_ptr(), space.as_bytes().as_ptr());
+            return None;
+        }
+        beep_view_space(handle.ns_view.as_ptr(), bytes.as_mut_ptr())
+            .then(|| uuid::Uuid::from_bytes(bytes))
+    }
+}
+
 type Bus = mpsc::UnboundedSender<(usize, AppEvent)>;
 type Manager = Rc<RefCell<Windows>>;
 type OpenWindow = (AnyWindowHandle, Entity<BeepWorkspace>);
@@ -114,19 +139,36 @@ pub(super) fn start(
             for (id, (handle, workspace)) in handles {
                 // Capture the final selection even if its change notification is queued.
                 let target = workspace.read(cx).window_target();
-                let archive = handle
-                    .update(cx, |_, window, _| window.native_window_state())
+                #[cfg(target_os = "macos")]
+                let space = handle
+                    .update(cx, |_, window, _| window_space(window, None))
                     .ok()
                     .flatten();
+                let placement = handle
+                    .update(cx, |_, window, _| {
+                        (
+                            SavedWindowBounds::from_gpui(window.window_bounds()),
+                            window.native_window_state(),
+                        )
+                    })
+                    .ok();
                 if let Some(slot) = quitting
                     .borrow_mut()
                     .slots
                     .iter_mut()
                     .find(|slot| slot.id == id)
                 {
+                    slot.saved.project = workspace.read(cx).window_project();
                     slot.saved.target = target;
-                    if archive.is_some() {
-                        slot.saved.native_state = archive;
+                    #[cfg(target_os = "macos")]
+                    {
+                        slot.saved.space = space;
+                    }
+                    if let Some((bounds, archive)) = placement {
+                        slot.saved.bounds = Some(bounds);
+                        if archive.is_some() {
+                            slot.saved.native_state = archive;
+                        }
                     }
                 }
             }
@@ -221,6 +263,10 @@ fn open(manager: &Manager, mut saved: SavedWorkspace, cx: &mut App) {
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
         if let Some(archive) = saved.native_state.as_deref() {
             window.restore_native_window_state(archive);
+        }
+        #[cfg(target_os = "macos")]
+        if saved.space.is_some() {
+            window_space(window, saved.space);
         }
         let workspace = cx.new(|cx| {
             let mut ws = BeepWorkspace::new(controller, rx, window, cx);
