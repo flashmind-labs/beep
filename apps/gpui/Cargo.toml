@@ -21,6 +21,8 @@ auto-launch.workspace = true
 beep-app = { workspace = true, features = ["desktop"] }
 beep-plugins.workspace = true
 chrono.workspace = true
+rusqlite.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 tempfile.workspace = true
 dirs.workspace = true
 ghostty-vt = { workspace = true, optional = true }

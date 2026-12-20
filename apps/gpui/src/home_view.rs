@@ -1111,6 +1111,7 @@ pub struct HomeView {
     notices_fingerprint: u64,
     derived_dirty: bool,
     top_bar_popover: Option<TopBarPopover>,
+    needs_filter: Option<ForgeNoticeKind>,
     cached_needs_you_items: Vec<NeedsYouItem>,
     cached_running: Vec<usize>,
     cached_has_any_idle: bool,
@@ -1190,6 +1191,7 @@ impl HomeView {
             notices_fingerprint: fingerprint_forge_notices(&[]),
             derived_dirty: false,
             top_bar_popover: None,
+            needs_filter: None,
             cached_needs_you_items: Vec::new(),
             cached_running: Vec::new(),
             cached_has_any_idle: false,
@@ -2168,14 +2170,59 @@ impl HomeView {
         let ctl_fill = home_ctl_fill(&palette);
         let ctl_fill_hi = home_ctl_fill_hi(&palette);
 
+        let active = self
+            .needs_filter
+            .filter(|kind| items.iter().any(|item| item.kind == *kind));
+        let mut filters = div().flex().items_center().gap(px(3.)).text_size(px(11.));
+        for (label, kind) in [
+            ("All", None),
+            ("Agents", Some(ForgeNoticeKind::Approval)),
+            ("PRs", Some(ForgeNoticeKind::PullRequest)),
+            ("Issues", Some(ForgeNoticeKind::Issue)),
+        ] {
+            let count = items
+                .iter()
+                .filter(|i| kind.is_none_or(|k| k == i.kind))
+                .count();
+            let mut pill = div()
+                .id(label)
+                .px(px(7.))
+                .py(px(4.))
+                .rounded(px(3.))
+                .text_color(if count == 0 { palette.dim } else { palette.fg })
+                .child(format!("{label} {count}"));
+            if active == kind {
+                pill = pill.bg(ctl_fill_hi);
+            }
+            if count > 0 {
+                pill = pill
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(ctl_fill))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.needs_filter = kind;
+                        cx.notify();
+                    }));
+            }
+            filters = filters.child(pill);
+        }
         let mut container = home_card(&palette)
+            .id((
+                "needs-queue",
+                active.map_or(0, |k| notice_kind_tag(k) as usize),
+            ))
+            .h(px(3. * 52. + 10.))
+            .flex_shrink_0()
+            .overflow_y_scroll()
             .w_full()
             .p(px(4.0))
             .flex()
-            .flex_col()
-            .gap(px(1.0));
+            .flex_col();
 
-        for (idx, item) in items.iter().enumerate() {
+        for (idx, item) in items
+            .iter()
+            .filter(|i| active.is_none_or(|k| k == i.kind))
+            .enumerate()
+        {
             let notice_id = item.id.clone();
             let url = item.url.clone();
             let machine_id = item.machine_id.clone();
@@ -2246,6 +2293,8 @@ impl HomeView {
                 .id(ElementId::Name(SharedString::from(format!(
                     "home-needs-row-{idx}"
                 ))))
+                .h(px(52.))
+                .flex_shrink_0()
                 .w_full()
                 .px(px(10.0))
                 .py(px(7.0))
@@ -2327,12 +2376,19 @@ impl HomeView {
             .flex()
             .flex_col()
             .gap(px(7.0))
-            .child(render_micro_section_header(
-                "NEEDS YOU",
-                items.len(),
-                Some(palette.hot),
-                &palette,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(render_micro_section_header(
+                        "NEEDS YOU",
+                        items.len(),
+                        Some(palette.hot),
+                        &palette,
+                    ))
+                    .child(filters),
+            )
             .child(container)
             .into_any_element()
     }

@@ -3299,6 +3299,41 @@ impl AppController {
         effort: Option<String>,
         fast: Option<bool>,
     ) {
+        self.start_from(req, effort, fast, None);
+    }
+
+    pub fn continue_session(
+        &self,
+        source: &SessionRow,
+        agent: String,
+        model: Option<String>,
+        prompt: String,
+        images: Vec<ImageAttachment>,
+        effort: Option<String>,
+    ) {
+        self.start_from(
+            StartSessionRequest {
+                machine_id: source.machine_id.clone(),
+                project_id: source.project_id.clone(),
+                cwd: source.cwd.clone(),
+                agent,
+                model,
+                prompt,
+                images,
+            },
+            effort,
+            None,
+            Some(SessionId::from(source.id.as_str())),
+        );
+    }
+
+    fn start_from(
+        &self,
+        req: StartSessionRequest,
+        effort: Option<String>,
+        fast: Option<bool>,
+        continues: Option<SessionId>,
+    ) {
         let prompt = req.prompt.trim().to_owned();
         if prompt.is_empty() && req.images.is_empty() {
             self.inner
@@ -3463,6 +3498,7 @@ impl AppController {
                 parsed_effort,
                 fast,
                 resolved_cwd,
+                continues,
                 prompt,
                 uploads,
             )
@@ -7296,6 +7332,7 @@ async fn start_session_live(
     effort: Option<Effort>,
     fast: Option<bool>,
     cwd: Option<PathBuf>,
+    continues: Option<SessionId>,
     prompt: String,
     images: Vec<Upload>,
 ) {
@@ -7323,7 +7360,7 @@ async fn start_session_live(
             checkout: None,
             images,
             assistant: false,
-            continues: None,
+            continues,
         };
         let opened = open_agent_staged(&client, &agent, first)
             .await

@@ -500,7 +500,8 @@ pub(super) mod codex {
 pub(super) mod pi {
     use crate::agents::moving::json::{Step, replace, string_at, string_spans};
     use crate::agents::moving::store::{Folders, Stored};
-    use std::path::{Path, PathBuf};
+    use crate::logs::found::pi::folder_name;
+    use std::path::PathBuf;
 
     pub(in crate::agents::moving) fn rewrite(
         transcript: &[u8],
@@ -527,36 +528,17 @@ pub(super) mod pi {
             path: PathBuf::from(folder_name(&folders.new)).join(file_name),
         }
     }
-
-    fn folder_name(folder: &Path) -> String {
-        let text = folder.to_string_lossy();
-        let text: String = text
-            .trim_start_matches(['/', '\\'])
-            .chars()
-            .map(|c| {
-                if matches!(c, '/' | '\\' | ':') {
-                    '-'
-                } else {
-                    c
-                }
-            })
-            .collect();
-        format!("--{text}--")
-    }
 }
 
 pub(super) mod flsh {
     use crate::agents::moving::json::{Step, replace, string_spans};
     use crate::agents::moving::store::{Folders, Stored};
+    use crate::logs::found::flsh::{file_name, folder_hash};
     use crate::machine::env::output;
     use anyhow::{Result, bail};
     use beep_proto::SessionId;
     use beep_proto::node::harness::{is_newer, parse_version};
-    use sha2::{Digest, Sha256};
-    use std::{
-        hash::{DefaultHasher, Hash, Hasher},
-        path::{Path, PathBuf},
-    };
+    use std::path::PathBuf;
 
     const FIRST_JSONL: &str = "0.2.9";
 
@@ -580,16 +562,6 @@ pub(super) mod flsh {
             bytes,
             path: PathBuf::from(folder_hash(&folders.new)).join(file_name(id.as_ref())),
         }
-    }
-
-    fn folder_hash(folder: &Path) -> String {
-        let mut hasher = DefaultHasher::new();
-        folder.hash(&mut hasher);
-        format!("{:016x}", hasher.finish())
-    }
-
-    fn file_name(id: &str) -> String {
-        format!("{}.jsonl", hex::encode(Sha256::digest(id.as_bytes())))
     }
 
     pub(in crate::agents::moving) async fn check(program: &str, machine: &str) -> Result<()> {

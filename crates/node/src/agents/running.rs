@@ -147,7 +147,7 @@ impl Starter {
             }
             None => brief,
         };
-        // Only the first start reads the earlier session; a resume has it.
+
         let brief = match begin.continues.as_ref().filter(|_| begin.resume.is_none()) {
             Some(earlier) => {
                 if begin.title.is_none()
@@ -165,7 +165,7 @@ impl Starter {
                     begin.title = Some(title);
                     begin.named = true;
                 }
-                let said = super::brief::continues(earlier);
+                let said = super::brief::continues(earlier, !begin.earlier.is_empty());
                 Some(Cow::Owned(match brief {
                     Some(brief) => format!("{brief}\n\n{said}"),
                     None => said,
@@ -197,6 +197,9 @@ impl Starter {
             projects::may_run(&mesh, &cwd, &kind.name).map_err(anyhow::Error::msg)?;
         }
 
+        if begin.resume.is_none() && begin.continues.is_some() {
+            begin.prepare_continuation(kind, &cwd).await?;
+        }
         let resume = begin.resume.clone();
         // The id is taken first, so no other start takes it while this one
         // spawns. Recovery reads the starts under way.

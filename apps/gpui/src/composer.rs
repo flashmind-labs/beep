@@ -1422,11 +1422,143 @@ impl ComposerPickerState {
     }
 }
 
-#[derive(Default)]
-struct Draft {
+use anyhow::{Context as _, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::fs::OpenOptions;
+use uuid::Uuid;
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Attachment {
+    name: String,
+    mime: String,
+    size: u64,
+    data: String,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+struct Message {
     text: String,
-    images: Vec<PendingImage>,
-    pastes: Vec<(String, String)>,
+    images: Vec<Attachment>,
+    files: Vec<Attachment>,
+    paths: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Entry {
+    id: String,
+    text: String,
+    images: Vec<String>,
+    files: Vec<String>,
+}
+
+fn open_stash(path: &Path) -> anyhow::Result<Connection> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?;
+    let db = Connection::open(path)?;
+    db.busy_timeout(Duration::ZERO)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS stash (id TEXT PRIMARY KEY, project TEXT NOT NULL, body TEXT NOT NULL, summary TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS stash_project ON stash(project);")?;
+    Ok(db)
+}
+
+fn put_stash(db: &Connection, project: &str, message: &Message) -> anyhow::Result<String> {
+    if project.is_empty() {
+        bail!("Choose a project before stashing a message");
+    }
+
+    if message.text.trim().is_empty()
+        && message.images.is_empty()
+        && message.files.is_empty()
+        && message.paths.is_empty()
+    {
+        bail!("There is no message to stash");
+    }
+
+    let id = Uuid::new_v4().to_string();
+    let summary = Entry {
+        id: id.clone(),
+        text: message.text.chars().take(1024).collect(),
+        images: message
+            .images
+            .iter()
+            .map(|file| file.name.clone())
+            .collect(),
+        files: message
+            .files
+            .iter()
+            .map(|file| file.name.clone())
+            .chain(message.paths.iter().cloned())
+            .collect(),
+    };
+    db.execute(
+        "INSERT INTO stash (id, project, body, summary) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            id,
+            project,
+            serde_json::to_string(message)?,
+            serde_json::to_string(&summary)?
+        ],
+    )?;
+    Ok(id)
+}
+
+fn swap_stash(
+    path: &Path,
+    project: &str,
+    pop: bool,
+    selected: Option<&str>,
+    current: Option<&Message>,
+) -> anyhow::Result<(String, Vec<ImageAttachment>)> {
+    let mut db = open_stash(path)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut text = String::new();
+    let mut images = Vec::new();
+    if pop {
+        let (id, body): (String, String) = tx
+            .query_row(
+                "SELECT id,body FROM stash WHERE project=?1 AND (?2 IS NULL OR id=?2) ORDER BY rowid DESC LIMIT 1",
+                params![project,selected],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .context("Project stash is empty.")?;
+        let stored: Message = serde_json::from_str(&body)?;
+        if !stored.files.is_empty() || stored.images.len() > MAX_ATTACHMENTS {
+            bail!("This draft has unsupported attachments. It remains in the stash.")
+        }
+        text = stored.text;
+        for path in stored.paths {
+            text.push_str(&format!(" @{path}"));
+        }
+        for image in stored.images {
+            let data = STANDARD.decode(&image.data)?;
+            if data.len() as u64 != image.size {
+                bail!("Incomplete stashed image")
+            }
+            images.push(ImageAttachment {
+                name: image.name,
+                mime: image.mime,
+                data,
+            });
+        }
+        tx.execute(
+            "DELETE FROM stash WHERE id=?1 AND project=?2",
+            params![id, project],
+        )?;
+    }
+    if let Some(message) = current {
+        put_stash(&tx, project, message)?;
+    }
+    tx.commit()?;
+    Ok((text, images))
 }
 
 fn expand_pastes(text: &str, pastes: &[(String, String)]) -> String {
@@ -1467,7 +1599,7 @@ pub struct Composer {
     menu_focus: FocusHandle,
     menu_scroll: ScrollHandle,
     model_scroll: ScrollHandle,
-    stashes: HashMap<String, Vec<Draft>>,
+
     pastes: Vec<(String, String)>,
     pending_images: Vec<PendingImage>,
     upload_choices: Vec<PathBuf>,
@@ -1475,6 +1607,8 @@ pub struct Composer {
     uploads: HashMap<u64, PendingFile>,
     next_attachment_id: u64,
     pending_mentions: Vec<String>,
+    stash_panel: Option<Vec<Entry>>,
+    just_stashed: bool,
     attachment_notice: Option<String>,
     prewarmed: bool,
     show_more_hints: bool,
@@ -1594,7 +1728,7 @@ impl Composer {
             menu_focus: cx.focus_handle(),
             menu_scroll: ScrollHandle::new(),
             model_scroll: ScrollHandle::new(),
-            stashes: HashMap::new(),
+
             pastes: Vec::new(),
             pending_images: Vec::new(),
             uploads: HashMap::new(),
@@ -1602,6 +1736,8 @@ impl Composer {
             queued_send: None,
             next_attachment_id: 1,
             pending_mentions: Vec::new(),
+            stash_panel: None,
+            just_stashed: false,
             attachment_notice: None,
             prewarmed: false,
             show_more_hints: false,
@@ -1747,6 +1883,8 @@ impl Composer {
         if !self.picker.set_target(target) {
             return;
         }
+        self.stash_panel = None;
+        self.just_stashed = false;
         self.uploads.clear();
         self.upload_choices.clear();
         self.queued_send = None;
@@ -1835,6 +1973,8 @@ impl Composer {
             || !self.uploads.is_empty()
             || !self.pending_images.is_empty()
             || self.attachment_notice.is_some();
+        self.stash_panel = None;
+        self.just_stashed = false;
         self.uploads.clear();
         self.upload_choices.clear();
         self.queued_send = None;
@@ -2518,17 +2658,7 @@ impl Composer {
             return;
         }
 
-        self.pastes.clear();
-        let images: Vec<ImageAttachment> = self
-            .pending_images
-            .drain(..)
-            .map(|item| item.attachment)
-            .collect();
-        self.attachment_notice = None;
-        self.picker.close_menu();
-        self.reset_search_input(window, cx);
-        self.input.update(cx, |state, cx| state.clean(window, cx));
-        self.prewarmed = false;
+        let images = self.take_attachments_and_clear(window, cx);
 
         match self.picker.target.clone() {
             ComposerTarget::Existing {
@@ -2585,7 +2715,52 @@ impl Composer {
         cx.notify();
     }
 
+    fn take_attachments_and_clear(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<ImageAttachment> {
+        self.pastes.clear();
+        let images: Vec<ImageAttachment> = self
+            .pending_images
+            .drain(..)
+            .map(|item| item.attachment)
+            .collect();
+        self.attachment_notice = None;
+        self.picker.close_menu();
+        self.reset_search_input(window, cx);
+        self.input.update(cx, |state, cx| state.clean(window, cx));
+        self.prewarmed = false;
+
+        images
+    }
+
+    pub(crate) fn continuation_prompt(
+        &mut self,
+        row: &beep_app::SessionRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, Vec<ImageAttachment>)> {
+        if matches!(&self.picker.target, ComposerTarget::Existing{machine_id,session_id} if machine_id==&row.machine_id && session_id==&row.id)
+        {
+            if !self.upload_choices.is_empty() || !self.uploads.is_empty() {
+                return None;
+            }
+            self.flush_pending_mentions(window, cx);
+            let prompt = expand_pastes(&self.input.read(cx).value(), &self.pastes)
+                .trim()
+                .to_owned();
+            if !prompt.is_empty() || !self.pending_images.is_empty() {
+                return Some((prompt, self.take_attachments_and_clear(window, cx)));
+            }
+        }
+        Some(("Continue.".into(), Vec::new()))
+    }
+
     fn handle_draft_change(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !text.is_empty() {
+            self.just_stashed = false;
+        }
         if let ComposerTarget::NewDraft { cwd, .. } = &self.picker.target {
             let empty = text.trim().is_empty()
                 && self.pending_images.is_empty()
@@ -2611,7 +2786,7 @@ impl Composer {
         }
     }
 
-    fn stash_draft(&mut self, pop: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn stash_project(&self) -> Option<String> {
         let project = match &self.picker.target {
             ComposerTarget::NewDraft { project_id, .. } => project_id.clone(),
             ComposerTarget::Existing {
@@ -2622,7 +2797,56 @@ impl Composer {
                 .open_session_arc()
                 .filter(|open| open.row.id == *session_id && open.row.machine_id == *machine_id)
                 .and_then(|open| open.row.project_id.clone()),
-        };
+        }?;
+        let project = self
+            .controller
+            .projects_arc()
+            .iter()
+            .find(|p| p.id == project)
+            .map(|p| p.name.clone())
+            .unwrap_or(project);
+        Some(project)
+    }
+
+    fn show_stash(&mut self, remove: Option<&str>, cx: &mut Context<Self>) {
+        let result = (|| -> anyhow::Result<Vec<Entry>> {
+            let project = self
+                .stash_project()
+                .context("Choose a project to use the stash.")?;
+            let db = open_stash(&self.controller.paths().root().join("prompt-stash.sqlite"))?;
+            if let Some(id) = remove {
+                db.execute(
+                    "DELETE FROM stash WHERE project=?1 AND id=?2",
+                    params![project, id],
+                )?;
+            }
+            let mut query =
+                db.prepare("SELECT summary FROM stash WHERE project=?1 ORDER BY rowid DESC")?;
+            query
+                .query_map([project], |row| row.get::<_, String>(0))?
+                .map(|row| Ok(serde_json::from_str(&row?)?))
+                .collect()
+        })();
+        match result {
+            Ok(entries) => self.stash_panel = Some(entries),
+            Err(error) => self.attachment_notice = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn stash_draft(
+        &mut self,
+        pop: bool,
+        selected: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.uploads.is_empty() || !self.upload_choices.is_empty() {
+            self.attachment_notice = Some("Finish uploading before switching drafts.".into());
+            cx.notify();
+            return;
+        }
+        let project = self.stash_project();
         let Some(project) = project else {
             self.attachment_notice = Some("Choose a project to use the stash.".into());
             cx.notify();
@@ -2631,36 +2855,50 @@ impl Composer {
         self.flush_pending_mentions(window, cx);
         let text = self.input.read(cx).value().to_string();
         let has_draft = !text.is_empty() || !self.pending_images.is_empty();
-        let stack = self.stashes.entry(project).or_default();
-        let next = if pop {
-            let Some(draft) = stack.pop() else {
-                self.attachment_notice = Some("Project stash is empty.".into());
-                cx.notify();
-                return;
-            };
-            draft
-        } else {
-            if !has_draft {
-                return;
-            }
-            Draft::default()
-        };
-        if has_draft {
-            stack.push(Draft {
-                text,
-                images: std::mem::take(&mut self.pending_images),
-                pastes: std::mem::take(&mut self.pastes),
-            });
+        if !has_draft && !pop {
+            return;
         }
-        self.pending_images = next.images;
-        self.pastes = next.pastes;
-        self.input
-            .update(cx, |state, cx| state.set_value(next.text, window, cx));
-        self.attachment_notice = if pop {
-            None
-        } else {
-            Some("Draft stashed in this window. Ctrl+P to restore.".into())
-        };
+        let current = has_draft.then(|| Message {
+            text: expand_pastes(&text, &self.pastes),
+            images: self
+                .pending_images
+                .iter()
+                .map(|img| {
+                    let a = &img.attachment;
+                    Attachment {
+                        name: a.name.clone(),
+                        mime: a.mime.clone(),
+                        size: a.data.len() as u64,
+                        data: STANDARD.encode(&a.data),
+                    }
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let path = self.controller.paths().root().join("prompt-stash.sqlite");
+        match swap_stash(&path, &project, pop, selected, current.as_ref()) {
+            Ok((text, images)) => {
+                self.stash_panel = None;
+                self.pending_images.clear();
+                self.pastes.clear();
+                for a in images {
+                    let format = match a.mime.as_str() {
+                        "image/jpeg" => ImageFormat::Jpeg,
+                        "image/webp" => ImageFormat::Webp,
+                        "image/gif" => ImageFormat::Gif,
+                        _ => ImageFormat::Png,
+                    };
+                    let id = self.alloc_attachment_id();
+                    self.pending_images
+                        .push(PendingImage::new(id, a, format, cx));
+                }
+                self.input
+                    .update(cx, |state, cx| state.set_value(text, window, cx));
+                self.attachment_notice = None;
+                self.just_stashed = !pop;
+            }
+            Err(error) => self.attachment_notice = Some(error.to_string()),
+        }
         cx.notify();
     }
 
@@ -2671,6 +2909,12 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let ks = &event.keystroke;
+        if ks.key == "escape" && self.stash_panel.take().is_some() {
+            cx.stop_propagation();
+            self.focus_input(window, cx);
+            cx.notify();
+            return;
+        }
         if ks.modifiers.control
             && !ks.modifiers.platform
             && !ks.modifiers.alt
@@ -2680,7 +2924,7 @@ impl Composer {
         {
             window.prevent_default();
             cx.stop_propagation();
-            self.stash_draft(ks.key == "p", window, cx);
+            self.stash_draft(ks.key == "p", None, window, cx);
             return;
         }
         let is_paste_shortcut = (ks.modifiers.platform || ks.modifiers.control)
@@ -4557,6 +4801,27 @@ impl Render for Composer {
                     .text_color(hint_color)
                     .child(hints_left_text),
             )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("stash-toggle")
+                    .text_size(px(11.))
+                    .text_color(hint_color)
+                    .cursor_pointer()
+                    .child(if self.just_stashed {
+                        "Stashed · Ctrl+P"
+                    } else {
+                        "Stash"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.just_stashed = false;
+                        if this.stash_panel.take().is_none() {
+                            this.show_stash(None, cx);
+                        } else {
+                            cx.notify();
+                        }
+                    })),
+            )
             .child(
                 div()
                     .id("composer-hints-show-more")
@@ -4572,6 +4837,76 @@ impl Render for Composer {
                     }))
                     .child(hints_right_text),
             );
+
+        let stash = self.stash_panel.as_ref().map(|entries| {
+            let mut panel = div()
+                .id("stash-list")
+                .max_h(px(180.))
+                .overflow_y_scroll()
+                .bg(palette.sheet)
+                .text_color(palette.fg)
+                .text_size(px(12.))
+                .p(px(8.));
+            panel =
+                panel.child(
+                    div()
+                        .id("stash-save")
+                        .cursor_pointer()
+                        .text_color(palette.accent)
+                        .child("Stash current draft   Ctrl+S")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.stash_draft(false, None, window, cx)
+                        })),
+                );
+            if entries.is_empty() {
+                panel = panel.child("No stashed drafts");
+            }
+            for (index, entry) in entries.iter().enumerate() {
+                let id = entry.id.clone();
+                let remove = id.clone();
+                let label = if entry.text.trim().is_empty() {
+                    entry
+                        .images
+                        .iter()
+                        .chain(&entry.files)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else {
+                    entry.text.clone()
+                };
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .py(px(4.))
+                        .child(
+                            div()
+                                .id(("stash-pop", index))
+                                .cursor_pointer()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(label)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.stash_draft(true, Some(&id), window, cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(("stash-delete", index))
+                                .cursor_pointer()
+                                .text_color(palette.muted)
+                                .child("Remove")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.show_stash(Some(&remove), cx)
+                                })),
+                        ),
+                );
+            }
+            panel
+        });
 
         let steer_queue = self
             .active_queued_messages()
@@ -4598,6 +4933,7 @@ impl Render for Composer {
             }))
             .flex()
             .flex_col()
+            .when_some(stash, |root, panel| root.child(panel))
             .when_some(steer_queue, |root, queue| root.child(queue))
             .child(container)
             .child(hints_bar)
@@ -4927,6 +5263,34 @@ mod tests {
             assert!(composer.is_draft_empty(cx));
         });
         assert_eq!(controller.sessions_arc().len(), before_count + 1);
+    }
+
+    #[test]
+    fn stash_is_project_scoped_and_swaps_atomically() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("prompt-stash.sqlite");
+        let draft = |text: &str| super::Message {
+            text: text.into(),
+            images: vec![],
+            files: vec![],
+            paths: vec![],
+        };
+        super::swap_stash(&path, "a", false, None, Some(&draft("first")))?;
+        assert!(super::swap_stash(&path, "b", true, None, None).is_err());
+        assert!(super::swap_stash(&path, "a", true, None, Some(&draft(""))).is_err());
+        assert_eq!(
+            super::swap_stash(&path, "a", true, None, Some(&draft("second")))?.0,
+            "first"
+        );
+        let id = super::put_stash(&super::open_stash(&path)?, "a", &draft("third"))?;
+        assert!(super::swap_stash(&path, "b", true, Some(&id), None).is_err());
+        assert_eq!(
+            super::swap_stash(&path, "a", true, Some(&id), None)?.0,
+            "third"
+        );
+        assert_eq!(super::swap_stash(&path, "a", true, None, None)?.0, "second");
+        assert!(super::swap_stash(&path, "a", true, None, None).is_err());
+        Ok(())
     }
 
     #[test]

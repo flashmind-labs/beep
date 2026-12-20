@@ -178,9 +178,15 @@ pub(crate) fn assistant(cx: &Context) -> Option<String> {
     ))
 }
 
-/// What a session that carries on `session` (`Request::Start::continues`)
-/// hears: to read that one's transcript before it answers.
-pub(crate) fn continues(session: &beep_proto::SessionId) -> String {
+/// A converted chat still links to details that have no portable representation.
+pub(crate) fn continues(session: &beep_proto::SessionId, imported: bool) -> String {
+    if imported {
+        return format!(
+            "This chat continues Beep session `{session}`. The earlier messages are already here. \
+             Use `read_session_transcript` on that session if you need tool details. Continue without a recap."
+        );
+    }
+
     format!(
         "## Continued conversation\n\n\
          This chat carries on Beep session `{session}`, which ran on another harness. Before you \

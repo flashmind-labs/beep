@@ -19,6 +19,9 @@
 - Desktop: Open projects in separate windows and restore them when Beep relaunches.
 - Desktop: Show idle sessions separately from past sessions in the project sidebar.
 - Desktop: Removed the duplicate sidebar button and estimated context meter, and moved the macOS reopen icon beside the chat window controls.
+- Desktop: Drag file and chat tabs below the conversation or between right panes, and right-click tabs for placement options.
+- Desktop: Keep stashed project drafts between sessions and filter the Needs you list.
+- Desktop: Choose another agent, model and reasoning level to continue a conversation.
 
 ### Fixed
 

@@ -106,6 +106,7 @@ use crate::top_bar_popovers::{
 };
 use crate::viewer_3d::{Viewer3dPane, load_gltf_bytes, load_obj_bytes, load_stl_bytes};
 use crate::webview::LazyHtmlPreview;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 
 /// Default width of the optional right dock (`Files`, `Changes`, `Artifacts`, `Subagents`, `Terminal`, `Devices`, or previews).
@@ -206,6 +207,7 @@ pub enum NavEntry {
 /// Active panel mounted in the optional right dock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RightDockMode {
+    Document(u64),
     #[default]
     Closed,
     Diff,
@@ -249,6 +251,7 @@ enum ResizeAxis {
     RightDock,
     ArtifactList,
     RightBottomSplit,
+    BelowSplit,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -262,6 +265,7 @@ struct ActivePaneResize {
 /// Movable and splittable tab kind in the Right Dock (`Top` and optional `Bottom` split).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DockTabKind {
+    Document(u64),
     Files,
     Changes,
     Artifacts,
@@ -281,6 +285,7 @@ impl DockTabKind {
     /// Uppercase mono display label rendered inside the dock tab bar and drag ghost pill.
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Document(_) => "TAB",
             Self::Files => "FILES",
             Self::Changes => "CHANGES",
             Self::Artifacts => "ARTIFACTS",
@@ -292,6 +297,13 @@ impl DockTabKind {
 
     const fn element_id(self, slot: DockSlot) -> &'static str {
         match (slot, self) {
+            (_, Self::Document(_)) => "document",
+            (DockSlot::Below, Self::Files) => "below-files",
+            (DockSlot::Below, Self::Changes) => "below-changes",
+            (DockSlot::Below, Self::Artifacts) => "below-artifacts",
+            (DockSlot::Below, Self::Agents) => "below-agents",
+            (DockSlot::Below, Self::Terminal) => "below-terminal",
+            (DockSlot::Below, Self::Devices) => "below-devices",
             (DockSlot::Top, Self::Files) => "right-dock-tab-files",
             (DockSlot::Top, Self::Changes) => "right-dock-tab-changes",
             (DockSlot::Top, Self::Artifacts) => "right-dock-tab-artifacts",
@@ -310,6 +322,7 @@ impl DockTabKind {
     /// Maps a dock tab identifier to its corresponding [`RightDockMode`].
     pub const fn to_dock_mode(self) -> RightDockMode {
         match self {
+            Self::Document(id) => RightDockMode::Document(id),
             Self::Files => RightDockMode::Files,
             Self::Changes => RightDockMode::Diff,
             Self::Artifacts => RightDockMode::Artifacts,
@@ -325,6 +338,7 @@ impl DockTabKind {
         preview_origin: RightDockMode,
     ) -> Option<Self> {
         match mode {
+            RightDockMode::Document(id) => Some(Self::Document(id)),
             RightDockMode::Files => Some(Self::Files),
             RightDockMode::Diff => Some(Self::Changes),
             RightDockMode::Artifacts => Some(Self::Artifacts),
@@ -346,6 +360,7 @@ impl DockTabKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DockSlot {
+    Below,
     Top,
     Bottom,
 }
@@ -372,8 +387,23 @@ struct DraggedDockTab {
     from: DockSlot,
 }
 
+#[derive(Clone, Copy)]
+enum DockDrop {
+    Place(DockSlot),
+    KeepTop,
+    PushDown,
+    RightEdge,
+}
+
 struct DragDockTabGhost {
-    label: &'static str,
+    label: SharedString,
+    source: Rc<Cell<Option<DockSlot>>>,
+}
+
+impl Drop for DragDockTabGhost {
+    fn drop(&mut self) {
+        self.source.set(None);
+    }
 }
 
 impl Render for DragDockTabGhost {
@@ -391,7 +421,7 @@ impl Render for DragDockTabGhost {
             .text_size(px(11.0))
             .text_color(Hsla::from(rgb(0xF3F4F6)))
             .whitespace_nowrap()
-            .child(self.label)
+            .child(self.label.clone())
     }
 }
 
@@ -403,6 +433,10 @@ struct SavedDockLayout {
     top_tabs: Vec<DockTabKind>,
     #[serde(default)]
     bottom_tabs: Vec<DockTabKind>,
+    #[serde(default)]
+    below_tabs: Vec<DockTabKind>,
+    #[serde(default)]
+    below_height: f32,
 }
 
 impl Default for SavedDockLayout {
@@ -413,12 +447,21 @@ impl Default for SavedDockLayout {
             right_bottom_height_px: DEFAULT_RIGHT_BOTTOM_HEIGHT_PX,
             top_tabs: DockTabKind::DEFAULT_TOP.to_vec(),
             bottom_tabs: Vec::new(),
+            below_tabs: vec![],
+            below_height: DEFAULT_RIGHT_BOTTOM_HEIGHT_PX,
         }
     }
 }
 
 impl SavedDockLayout {
-    fn sanitized(self) -> Self {
+    fn sanitized(mut self) -> Self {
+        for tabs in [
+            &mut self.top_tabs,
+            &mut self.bottom_tabs,
+            &mut self.below_tabs,
+        ] {
+            tabs.retain(|t| !matches!(t, DockTabKind::Document(_)));
+        }
         let sidebar_width_px = clamp_sidebar_width(if self.sidebar_width_px.is_finite() {
             self.sidebar_width_px
         } else {
@@ -434,13 +477,29 @@ impl SavedDockLayout {
         } else {
             DEFAULT_RIGHT_BOTTOM_HEIGHT_PX
         };
-        let (top_tabs, bottom_tabs) = sanitize_dock_tab_lists(self.top_tabs, self.bottom_tabs);
+        let (mut top_tabs, mut bottom_tabs) =
+            sanitize_dock_tab_lists(self.top_tabs, self.bottom_tabs);
+        let mut below_tabs = Vec::new();
+        for tab in self.below_tabs {
+            if below_tabs.contains(&tab) || (top_tabs.len() == 1 && top_tabs.contains(&tab)) {
+                continue;
+            }
+            top_tabs.retain(|t| *t != tab);
+            bottom_tabs.retain(|t| *t != tab);
+            below_tabs.push(tab);
+        }
         Self {
             sidebar_width_px,
             right_dock_width_px,
             right_bottom_height_px,
             top_tabs,
             bottom_tabs,
+            below_tabs,
+            below_height: if self.below_height >= RIGHT_BOTTOM_MIN_HEIGHT_PX {
+                self.below_height
+            } else {
+                DEFAULT_RIGHT_BOTTOM_HEIGHT_PX
+            },
         }
     }
 
@@ -553,6 +612,32 @@ impl DesktopPreferences {
     }
 }
 
+#[derive(Default)]
+struct FileTab {
+    file_preview: Option<LocalFilePreview>,
+    file_edit_active: bool,
+    file_edit_dirty: bool,
+    file_edit_saving: bool,
+    file_edit_status: Option<String>,
+    file_edit_textarea: Option<Entity<TextareaState>>,
+    file_edit_sub: Option<Subscription>,
+    file_edit_save_seq: u64,
+    origin: RightDockMode,
+}
+struct ParkedTab {
+    id: u64,
+    slot: DockSlot,
+    position: usize,
+    selected: bool,
+}
+
+struct ViewerTab {
+    title: String,
+    view: gpui_kit::AnyView,
+    html: Option<Entity<LazyHtmlPreview>>,
+    _subscription: Subscription,
+}
+
 struct DockConversation {
     row: SessionRow,
     input: Entity<InputState>,
@@ -583,6 +668,11 @@ fn panel_entry(
 }
 
 enum WorkspaceDialog {
+    Continue {
+        row: Box<SessionRow>,
+        agent: Option<String>,
+        model: Option<String>,
+    },
     Question {
         machine: String,
         session: String,
@@ -674,6 +764,11 @@ pub struct BeepWorkspace {
     active_resize: Option<ActivePaneResize>,
     top_dock_tabs: Vec<DockTabKind>,
     bottom_dock_tabs: Vec<DockTabKind>,
+    below_tabs: Vec<DockTabKind>,
+    below_mode: Option<RightDockMode>,
+    below_height: f32,
+    drag_source: Rc<Cell<Option<DockSlot>>>,
+    below_scroll: DockTabScroll,
     top_tab_scroll: DockTabScroll,
     bottom_tab_scroll: DockTabScroll,
     right_bottom_dock: Option<RightDockMode>,
@@ -689,31 +784,26 @@ pub struct BeepWorkspace {
     diff_pane: Entity<DiffPane>,
     device_pane: Entity<DeviceMirrorPane>,
     device_stream: Option<DeviceStream>,
-    conversation: Option<DockConversation>,
+    conversations: HashMap<u64, DockConversation>,
+    parked_tabs: HashMap<(String, String), Vec<ParkedTab>>,
+    next_document: u64,
+    files: HashMap<u64, FileTab>,
+    viewers: HashMap<u64, ViewerTab>,
     pick_conversation: bool,
     hidden_children: HashSet<(String, String)>,
     attached_terminal: Option<Entity<TerminalPane>>,
     terminal: Entity<TerminalPane>,
     preview: Entity<LazyHtmlPreview>,
-    pdf_preview: Entity<PdfPreviewPane>,
-    model_3d_preview: Entity<Viewer3dPane>,
-    svg_preview: Entity<SvgPreviewPane>,
     diff_scope: DiffScope,
     custom_diff: Option<Arc<WorktreeDiff>>,
     custom_diff_rev: u64,
-    file_preview: Option<LocalFilePreview>,
-    file_edit_active: bool,
-    file_edit_dirty: bool,
-    file_edit_saving: bool,
-    file_edit_status: Option<String>,
-    file_edit_textarea: Option<Entity<TextareaState>>,
-    file_edit_sub: Option<Subscription>,
-    file_edit_save_seq: u64,
+
     file_context_menu: Option<FileContextMenuState>,
     first_run: Option<Entity<crate::first_run::FirstRun>>,
     workspace_dialog: Option<WorkspaceDialog>,
     workspace_dialog_sub: Option<Subscription>,
     session_image_cache: SessionImageCache,
+    pending_image_tab: Option<u64>,
     pending_preview_image: Option<(String, String, String)>,
     worktree_menu_open: bool,
     remote_file_seq: u64,
@@ -869,9 +959,6 @@ impl BeepWorkspace {
         });
         let terminal = cx.new(|cx| TerminalPane::new_idle(initial_cwd, cx));
         let preview = cx.new(|_| LazyHtmlPreview::new());
-        let pdf_preview = cx.new(|_| PdfPreviewPane::new());
-        let model_3d_preview = cx.new(|_| Viewer3dPane::new());
-        let svg_preview = cx.new(|_| SvgPreviewPane::new());
         let palette_modal = cx.new(|cx| CommandPalette::new(window, cx));
         let shortcuts_sheet = cx.new(|cx| ShortcutsSheet::new(window, cx));
         let composer = cx.new(|cx| Composer::new(controller.clone(), initial_target, window, cx));
@@ -1128,24 +1215,6 @@ impl BeepWorkspace {
             }
         }));
 
-        subscriptions.push(cx.observe(&pdf_preview, |this, pane, cx| {
-            if !pane.read(cx).is_open() {
-                this.close_preview_slot_if_matching(RightDockMode::PdfPreview, cx);
-            }
-        }));
-
-        subscriptions.push(cx.observe(&model_3d_preview, |this, pane, cx| {
-            if !pane.read(cx).is_open() {
-                this.close_preview_slot_if_matching(RightDockMode::Model3dPreview, cx);
-            }
-        }));
-
-        subscriptions.push(cx.observe(&svg_preview, |this, pane, cx| {
-            if !pane.read(cx).is_open() {
-                this.close_preview_slot_if_matching(RightDockMode::SvgPreview, cx);
-            }
-        }));
-
         subscriptions.push(cx.observe_window_visibility(window, |this, _, window, cx| {
             this.sync_device_stream(window, cx);
         }));
@@ -1227,6 +1296,14 @@ impl BeepWorkspace {
             active_resize: None,
             top_dock_tabs: saved_layout.top_tabs,
             bottom_dock_tabs: saved_layout.bottom_tabs,
+            below_mode: saved_layout
+                .below_tabs
+                .first()
+                .map(|tab| tab.to_dock_mode()),
+            below_tabs: saved_layout.below_tabs,
+            below_height: saved_layout.below_height,
+            drag_source: Default::default(),
+            below_scroll: DockTabScroll::default(),
             top_tab_scroll: DockTabScroll::default(),
             bottom_tab_scroll: DockTabScroll::default(),
             right_bottom_dock: initial_bottom_dock,
@@ -1242,31 +1319,26 @@ impl BeepWorkspace {
             diff_pane,
             device_pane,
             device_stream: None,
-            conversation: None,
+            conversations: HashMap::new(),
+            parked_tabs: HashMap::new(),
+            next_document: 0,
+            files: HashMap::new(),
+            viewers: HashMap::new(),
             pick_conversation: false,
             hidden_children: HashSet::new(),
             attached_terminal: None,
             terminal,
             preview,
-            pdf_preview,
-            model_3d_preview,
-            svg_preview,
             diff_scope: DiffScope::Branch,
             custom_diff: None,
             custom_diff_rev: 0,
-            file_preview: None,
-            file_edit_active: false,
-            file_edit_dirty: false,
-            file_edit_saving: false,
-            file_edit_status: None,
-            file_edit_textarea: None,
-            file_edit_sub: None,
-            file_edit_save_seq: 0,
+
             file_context_menu: None,
             first_run: None,
             workspace_dialog: None,
             workspace_dialog_sub: None,
             session_image_cache: Rc::new(RefCell::new(HashMap::new())),
+            pending_image_tab: None,
             pending_preview_image: None,
             worktree_menu_open: false,
             remote_file_seq: 0,
@@ -2052,8 +2124,7 @@ impl BeepWorkspace {
         self.todos_expanded = false;
         self.tool_fold_state = None;
         self.chat_find_match_idx = 0;
-        self.machine_id = Some(machine_id.clone());
-        self.session_id = Some(session_id.clone());
+        self.switch_session_tabs(&machine_id, &session_id, cx);
 
         let mut session_cwd = None;
         if let Some(row) = self
@@ -2600,27 +2671,42 @@ impl BeepWorkspace {
     /// Opens a `.pdf` document in the native zero-webview `PdfPreviewPane`.
     pub fn open_pdf_preview(&mut self, path: impl AsRef<Path>, cx: &mut Context<Self>) {
         let path_buf = path.as_ref().to_path_buf();
-        self.switch_right_dock(RightDockMode::PdfPreview, cx);
-        self.pdf_preview
-            .update(cx, |pane, cx| pane.open_file(path_buf, cx));
+        let label = path_buf
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let pane = cx.new(|_| PdfPreviewPane::new());
+        pane.update(cx, |pane, cx| pane.open_file(path_buf, cx));
+        self.mount_viewer(label, pane.clone(), PdfPreviewPane::is_open, None, cx);
         cx.notify();
     }
 
     /// Opens a `.glb`, `.gltf`, `.obj`, or `.stl` mesh in the native `Viewer3dPane`.
     pub fn open_model_3d_preview(&mut self, path: impl AsRef<Path>, cx: &mut Context<Self>) {
         let path_buf = path.as_ref().to_path_buf();
-        self.switch_right_dock(RightDockMode::Model3dPreview, cx);
-        self.model_3d_preview
-            .update(cx, |pane, cx| pane.open_file(path_buf, cx));
+        let label = path_buf
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let pane = cx.new(|_| Viewer3dPane::new());
+        pane.update(cx, |pane, cx| pane.open_file(path_buf, cx));
+        self.mount_viewer(label, pane.clone(), Viewer3dPane::is_open, None, cx);
         cx.notify();
     }
 
     /// Opens an `.svg` vector document in the native zero-webview `SvgPreviewPane`.
     pub fn open_svg_preview(&mut self, path: impl AsRef<Path>, cx: &mut Context<Self>) {
         let path_buf = path.as_ref().to_path_buf();
-        self.switch_right_dock(RightDockMode::SvgPreview, cx);
-        self.svg_preview
-            .update(cx, |pane, cx| pane.open_file(path_buf, cx));
+        let label = path_buf
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let pane = cx.new(|_| SvgPreviewPane::new());
+        pane.update(cx, |pane, cx| pane.open_file(path_buf, cx));
+        self.mount_viewer(label, pane.clone(), SvgPreviewPane::is_open, None, cx);
         cx.notify();
     }
 
@@ -2712,7 +2798,6 @@ impl BeepWorkspace {
         self.right_dock_dismissed = false;
         self.selected_artifact =
             (self.preview_origin == RightDockMode::Artifacts).then(|| path.to_path_buf());
-        self.reset_file_edit_state();
 
         if let Some(machine_id) = self.active_remote_file_machine_id()
             && (self.is_remote_machine(&machine_id) || !path.is_file())
@@ -2742,9 +2827,16 @@ impl BeepWorkspace {
             }
             ArtifactKind::Html => match std::fs::read_to_string(path) {
                 Ok(html) => {
-                    self.switch_right_dock(RightDockMode::HtmlPreview, cx);
-                    self.preview
-                        .update(cx, |preview, cx| preview.open_html(title, html, window, cx));
+                    let label = title.clone();
+                    let pane = cx.new(|_| LazyHtmlPreview::new());
+                    pane.update(cx, |preview, cx| preview.open_html(title, html, window, cx));
+                    self.mount_viewer(
+                        label,
+                        pane.clone(),
+                        LazyHtmlPreview::is_open,
+                        Some(pane),
+                        cx,
+                    );
                     cx.notify();
                 }
                 Err(err) => {
@@ -2800,17 +2892,19 @@ impl BeepWorkspace {
                         let (lines, line_truncated) =
                             collect_bounded_code_lines(&raw, byte_truncated, MAX_LOCAL_CODE_LINES);
                         let (root, rel_path) = self.resolve_preview_root_and_rel(path);
-                        self.file_preview = Some(LocalFilePreview::Code {
-                            title,
-                            machine_id: "local".to_owned(),
-                            root,
-                            rel_path,
-                            text: raw,
-                            lines,
-                            truncated: line_truncated,
-                            binary,
-                        });
-                        self.switch_right_dock(RightDockMode::FilePreview, cx);
+                        self.mount_file(
+                            LocalFilePreview::Code {
+                                title,
+                                machine_id: "local".to_owned(),
+                                root,
+                                rel_path,
+                                text: raw,
+                                lines,
+                                truncated: line_truncated,
+                                binary,
+                            },
+                            cx,
+                        );
                         cx.notify();
                     }
                     Err(err) => {
@@ -2840,8 +2934,8 @@ impl BeepWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.remote_file_seq = self.remote_file_seq.wrapping_add(1);
         let seq = self.remote_file_seq;
+        let origin = self.preview_origin;
         let resolved_str = path.to_string_lossy().into_owned();
         let title = path
             .file_name()
@@ -2869,6 +2963,7 @@ impl BeepWorkspace {
                 }
                 match outcome {
                     Ok(bytes) => {
+                        this.preview_origin = origin;
                         this.present_loaded_file_bytes(
                             machine_id,
                             &resolved_str,
@@ -2903,12 +2998,13 @@ impl BeepWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.right_dock_dismissed = false;
-        self.reset_file_edit_state();
+
         match kind {
             ArtifactKind::Pdf => {
-                self.switch_right_dock(RightDockMode::PdfPreview, cx);
-                self.pdf_preview
-                    .update(cx, |pane, cx| pane.open_bytes(title, bytes, cx));
+                let label = title.clone();
+                let pane = cx.new(|_| PdfPreviewPane::new());
+                pane.update(cx, |pane, cx| pane.open_bytes(title, bytes, cx));
+                self.mount_viewer(label, pane.clone(), PdfPreviewPane::is_open, None, cx);
             }
             ArtifactKind::Model3d => {
                 let mesh_res = match ext_lower {
@@ -2918,9 +3014,10 @@ impl BeepWorkspace {
                 };
                 match mesh_res {
                     Ok(mesh) => {
-                        self.switch_right_dock(RightDockMode::Model3dPreview, cx);
-                        self.model_3d_preview
-                            .update(cx, |pane, cx| pane.open_mesh(title, mesh, cx));
+                        let label = title.clone();
+                        let pane = cx.new(|_| Viewer3dPane::new());
+                        pane.update(cx, |pane, cx| pane.open_mesh(title, mesh, cx));
+                        self.mount_viewer(label, pane.clone(), Viewer3dPane::is_open, None, cx);
                     }
                     Err(err) => {
                         self.last_error = Some(format!("Failed to parse {display_path}: {err}"));
@@ -2929,9 +3026,10 @@ impl BeepWorkspace {
             }
             ArtifactKind::Svg => {
                 let svg_text = String::from_utf8_lossy(&bytes);
-                self.switch_right_dock(RightDockMode::SvgPreview, cx);
-                self.svg_preview
-                    .update(cx, |pane, cx| pane.open_svg(title, svg_text.as_ref(), cx));
+                let label = title.clone();
+                let pane = cx.new(|_| SvgPreviewPane::new());
+                pane.update(cx, |pane, cx| pane.open_svg(title, svg_text.as_ref(), cx));
+                self.mount_viewer(label, pane.clone(), SvgPreviewPane::is_open, None, cx);
             }
             ArtifactKind::Html | ArtifactKind::Media(_) => {
                 let html = if let ArtifactKind::Media(mime) = kind {
@@ -2950,9 +3048,16 @@ impl BeepWorkspace {
                 } else {
                     String::from_utf8_lossy(&bytes).into_owned()
                 };
-                self.switch_right_dock(RightDockMode::HtmlPreview, cx);
-                self.preview
-                    .update(cx, |preview, cx| preview.open_html(title, html, window, cx));
+                let label = title.clone();
+                let pane = cx.new(|_| LazyHtmlPreview::new());
+                pane.update(cx, |preview, cx| preview.open_html(title, html, window, cx));
+                self.mount_viewer(
+                    label,
+                    pane.clone(),
+                    LazyHtmlPreview::is_open,
+                    Some(pane),
+                    cx,
+                );
             }
             ArtifactKind::Diff => {
                 let (raw, _) = decode_bounded_utf8(&bytes, MAX_LOCAL_PREVIEW_BYTES);
@@ -2977,17 +3082,19 @@ impl BeepWorkspace {
                 let (lines, truncated) =
                     collect_bounded_code_lines(&raw, byte_truncated, MAX_LOCAL_CODE_LINES);
                 let (root, rel_path) = self.resolve_preview_root_and_rel(Path::new(display_path));
-                self.file_preview = Some(LocalFilePreview::Code {
-                    title,
-                    machine_id,
-                    root,
-                    rel_path,
-                    text: raw,
-                    lines,
-                    truncated,
-                    binary,
-                });
-                self.switch_right_dock(RightDockMode::FilePreview, cx);
+                self.mount_file(
+                    LocalFilePreview::Code {
+                        title,
+                        machine_id,
+                        root,
+                        rel_path,
+                        text: raw,
+                        lines,
+                        truncated,
+                        binary,
+                    },
+                    cx,
+                );
             }
         }
         cx.notify();
@@ -3101,6 +3208,89 @@ impl BeepWorkspace {
         }
     }
 
+    fn switch_session_tabs(&mut self, machine: &str, session: &str, cx: &mut Context<Self>) {
+        if self.machine_id.as_deref() == Some(machine)
+            && self.session_id.as_deref() == Some(session)
+        {
+            return;
+        }
+        self.remote_file_seq = self.remote_file_seq.wrapping_add(1);
+        self.pending_preview_image = None;
+        self.pending_image_tab = None;
+        let mut parked = Vec::new();
+        for (slot, tabs, active) in [
+            (
+                DockSlot::Top,
+                &mut self.top_dock_tabs,
+                Some(self.right_dock),
+            ),
+            (
+                DockSlot::Bottom,
+                &mut self.bottom_dock_tabs,
+                self.right_bottom_dock,
+            ),
+            (DockSlot::Below, &mut self.below_tabs, self.below_mode),
+        ] {
+            for (position, tab) in tabs.iter().enumerate() {
+                if let DockTabKind::Document(id) = *tab {
+                    parked.push(ParkedTab {
+                        id,
+                        slot,
+                        position,
+                        selected: active == Some(tab.to_dock_mode()),
+                    });
+                }
+            }
+            tabs.retain(|tab| !matches!(tab, DockTabKind::Document(_)));
+        }
+        if !parked.is_empty() {
+            if let Some(key) = self.machine_id.take().zip(self.session_id.take()) {
+                self.parked_tabs.insert(key, parked);
+            }
+            if self.top_dock_tabs.is_empty()
+                && let Some(tab) = self
+                    .bottom_dock_tabs
+                    .pop()
+                    .or_else(|| self.below_tabs.pop())
+            {
+                self.top_dock_tabs.push(tab);
+            }
+            if matches!(self.right_dock, RightDockMode::Document(_)) {
+                self.right_dock = self
+                    .top_dock_tabs
+                    .first()
+                    .map_or(RightDockMode::Closed, |t| t.to_dock_mode());
+            }
+            for (mode, tabs) in [
+                (&mut self.right_bottom_dock, &self.bottom_dock_tabs),
+                (&mut self.below_mode, &self.below_tabs),
+            ] {
+                if mode.is_some_and(|m| !tabs.iter().any(|t| t.to_dock_mode() == m)) {
+                    *mode = tabs.first().map(|t| t.to_dock_mode());
+                }
+            }
+        }
+        let key = (machine.to_owned(), session.to_owned());
+        let restore = self.parked_tabs.remove(&key).unwrap_or_default();
+        self.machine_id = Some(key.0);
+        self.session_id = Some(key.1);
+        for saved in restore {
+            let tab = DockTabKind::Document(saved.id);
+            let tabs = match saved.slot {
+                DockSlot::Top => &mut self.top_dock_tabs,
+                DockSlot::Bottom => &mut self.bottom_dock_tabs,
+                DockSlot::Below => &mut self.below_tabs,
+            };
+            tabs.insert(saved.position.min(tabs.len()), tab);
+            if saved.selected {
+                self.set_dock_slot_mode(saved.slot, tab.to_dock_mode(), cx);
+            }
+            if self.conversations.contains_key(&saved.id) {
+                self.refresh_conversation(saved.id, cx);
+            }
+        }
+    }
+
     fn save_dock_layout(&self) {
         let layout = SavedDockLayout {
             sidebar_width_px: self.sidebar_width_px,
@@ -3108,21 +3298,26 @@ impl BeepWorkspace {
             right_bottom_height_px: self.right_bottom_height_px,
             top_tabs: self.top_dock_tabs.clone(),
             bottom_tabs: self.bottom_dock_tabs.clone(),
+            below_tabs: self.below_tabs.clone(),
+            below_height: self.below_height,
         };
-        layout.save(self.controller.paths().root());
+        layout.sanitized().save(self.controller.paths().root());
     }
 
     fn is_dock_mode_open(&self, mode: RightDockMode) -> bool {
-        self.right_dock != RightDockMode::Closed
-            && (self.right_dock == mode || self.right_bottom_dock == Some(mode))
+        self.below_mode == Some(mode)
+            || self.right_dock != RightDockMode::Closed
+                && (self.right_dock == mode || self.right_bottom_dock == Some(mode))
     }
 
     fn has_dock_tab(&self, tab: DockTabKind) -> bool {
-        self.top_dock_tabs.contains(&tab) || self.bottom_dock_tabs.contains(&tab)
+        self.slot_for_tab(tab).is_some()
     }
 
     fn slot_for_tab(&self, tab: DockTabKind) -> Option<DockSlot> {
-        if self.bottom_dock_tabs.contains(&tab) {
+        if self.below_tabs.contains(&tab) {
+            Some(DockSlot::Below)
+        } else if self.bottom_dock_tabs.contains(&tab) {
             Some(DockSlot::Bottom)
         } else if self.top_dock_tabs.contains(&tab) {
             Some(DockSlot::Top)
@@ -3136,7 +3331,9 @@ impl BeepWorkspace {
             RightDockMode::Artifacts => DockTabKind::Artifacts,
             _ => DockTabKind::Files,
         };
-        if self.bottom_dock_tabs.contains(&origin_tab) {
+        if self.below_tabs.contains(&origin_tab) {
+            DockSlot::Below
+        } else if self.bottom_dock_tabs.contains(&origin_tab) {
             DockSlot::Bottom
         } else {
             DockSlot::Top
@@ -3204,20 +3401,12 @@ impl BeepWorkspace {
             RightDockMode::HtmlPreview => {
                 self.preview.update(cx, |preview, cx| preview.close(cx));
             }
-            RightDockMode::PdfPreview => {
-                self.pdf_preview.update(cx, |pane, cx| pane.close(cx));
-            }
-            RightDockMode::Model3dPreview => {
-                self.model_3d_preview.update(cx, |pane, cx| pane.close(cx));
-            }
-            RightDockMode::SvgPreview => {
-                self.svg_preview.update(cx, |pane, cx| pane.close(cx));
-            }
-            RightDockMode::FilePreview => {
-                self.reset_file_edit_state();
-                self.file_preview = None;
-            }
-            RightDockMode::Closed
+            RightDockMode::PdfPreview => {}
+            RightDockMode::Model3dPreview => {}
+            RightDockMode::SvgPreview => {}
+            RightDockMode::FilePreview => {}
+            RightDockMode::Document(_)
+            | RightDockMode::Closed
             | RightDockMode::Diff
             | RightDockMode::Artifacts
             | RightDockMode::Subagents
@@ -3230,6 +3419,16 @@ impl BeepWorkspace {
         let prev_bottom = self.right_bottom_dock;
 
         match slot {
+            DockSlot::Below => {
+                let prev = self.below_mode;
+                self.below_mode = (next != RightDockMode::Closed).then_some(next);
+                if let Some(old) = prev {
+                    self.close_unmounted_dock_mode(old, cx);
+                }
+                self.hydrate_dock_mode(next, cx);
+                cx.notify();
+                return;
+            }
             DockSlot::Top => {
                 self.right_dock = next;
                 if next != RightDockMode::Closed && self.right_bottom_dock == Some(next) {
@@ -3301,6 +3500,20 @@ impl BeepWorkspace {
 
     fn close_dock_mode(&mut self, mode: RightDockMode, cx: &mut Context<Self>) {
         let is_transient = matches!(mode, RightDockMode::Terminal | RightDockMode::Devices);
+        if self.below_mode == Some(mode) {
+            if is_transient {
+                self.below_tabs.retain(|tab| tab.to_dock_mode() != mode);
+            }
+            self.below_mode = self
+                .below_tabs
+                .iter()
+                .map(|tab| tab.to_dock_mode())
+                .find(|m| *m != mode);
+            self.close_unmounted_dock_mode(mode, cx);
+            self.save_dock_layout();
+            cx.notify();
+            return;
+        }
         if self.right_bottom_dock == Some(mode) {
             if is_transient {
                 let target_tab = if mode == RightDockMode::Terminal {
@@ -3380,6 +3593,58 @@ impl BeepWorkspace {
     ) {
         let prev_top = self.right_dock;
         let prev_bottom = self.right_bottom_dock;
+        if self.slot_for_tab(drag.tab) != Some(drag.from) {
+            return;
+        }
+        if target_slot == DockSlot::Below || drag.from == DockSlot::Below {
+            if drag.from == DockSlot::Top && self.top_dock_tabs.len() == 1 {
+                return;
+            }
+            let tab = drag.tab;
+            if before_tab == Some(tab) {
+                return;
+            }
+            let previous = self.below_mode;
+            self.top_dock_tabs.retain(|t| *t != tab);
+            self.bottom_dock_tabs.retain(|t| *t != tab);
+            self.below_tabs.retain(|t| *t != tab);
+            let mode = tab.to_dock_mode();
+            if self.right_dock == mode {
+                self.right_dock = self.top_dock_tabs[0].to_dock_mode();
+            }
+            if self.right_bottom_dock == Some(mode) {
+                self.right_bottom_dock = self.bottom_dock_tabs.first().map(|t| t.to_dock_mode());
+            }
+            if self.below_mode == Some(mode) {
+                self.below_mode = self.below_tabs.first().map(|t| t.to_dock_mode());
+            }
+            let list = match target_slot {
+                DockSlot::Top => &mut self.top_dock_tabs,
+                DockSlot::Bottom => &mut self.bottom_dock_tabs,
+                DockSlot::Below => &mut self.below_tabs,
+            };
+            let index = before_tab
+                .and_then(|before| list.iter().position(|t| *t == before))
+                .unwrap_or(list.len());
+            list.insert(index, tab);
+            self.set_dock_slot_mode(target_slot, mode, cx);
+            for active in [
+                Some(self.right_dock),
+                self.right_bottom_dock,
+                self.below_mode,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                self.hydrate_dock_mode(active, cx);
+            }
+            if let Some(old) = previous {
+                self.close_unmounted_dock_mode(old, cx);
+            }
+            self.save_dock_layout();
+            cx.notify();
+            return;
+        }
         let changed = apply_dock_tab_drop(
             &mut self.top_dock_tabs,
             &mut self.bottom_dock_tabs,
@@ -3456,6 +3721,7 @@ impl BeepWorkspace {
         if event.click_count >= 2 {
             self.active_resize = None;
             match axis {
+                ResizeAxis::BelowSplit => self.below_height = default_pane_size(axis),
                 ResizeAxis::ArtifactList => self.artifact_height = default_pane_size(axis),
                 ResizeAxis::Sidebar => self.sidebar_width_px = default_pane_size(axis),
                 ResizeAxis::RightDock => self.right_dock_width_px = default_pane_size(axis),
@@ -3469,6 +3735,7 @@ impl BeepWorkspace {
         }
 
         let start_size = match axis {
+            ResizeAxis::BelowSplit => self.below_height,
             ResizeAxis::ArtifactList => self.artifact_height,
             ResizeAxis::Sidebar => clamp_sidebar_width(self.sidebar_width_px),
             ResizeAxis::RightDock => self.right_dock_width_px.max(RIGHT_DOCK_MIN_WIDTH_PX),
@@ -3523,6 +3790,11 @@ impl BeepWorkspace {
             ResizeAxis::RightDock => {
                 let moved = (self.right_dock_width_px - next_size).abs() > 0.25;
                 self.right_dock_width_px = next_size;
+                moved
+            }
+            ResizeAxis::BelowSplit => {
+                let moved = (self.below_height - next_size).abs() > 0.25;
+                self.below_height = next_size;
                 moved
             }
             ResizeAxis::RightBottomSplit => {
@@ -4116,13 +4388,21 @@ impl BeepWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((_, tab)) =
-            resolve_visual_dock_tab(&self.top_dock_tabs, &self.bottom_dock_tabs, slot_idx)
-        else {
+        let Some((_, tab)) = resolve_visual_dock_tab(
+            &self.top_dock_tabs,
+            &self.bottom_dock_tabs,
+            slot_idx,
+        )
+        .or_else(|| {
+            self.below_tabs
+                .get(slot_idx.checked_sub(self.top_dock_tabs.len() + self.bottom_dock_tabs.len())?)
+                .map(|tab| (DockSlot::Below, *tab))
+        }) else {
             return;
         };
         self.ensure_dock_host_screen(cx);
         match tab {
+            DockTabKind::Document(id) => self.switch_right_dock(RightDockMode::Document(id), cx),
             DockTabKind::Files => self.open_files_dock(cx),
             DockTabKind::Changes => self.open_diff_dock(cx),
             DockTabKind::Artifacts => self.open_artifacts_dock(cx),
@@ -4418,11 +4698,7 @@ impl BeepWorkspace {
                 && self.timeline_state.split != TimelineSplit::None);
         let composer_focused = self.composer.read(cx).is_input_focused(window, cx);
         let file_filter_focused = self.file_tree.read(cx).is_filter_focused(window, cx);
-        let file_edit_focused = self.file_edit_active
-            && self
-                .file_edit_textarea
-                .as_ref()
-                .is_some_and(|ta| ta.read(cx).focus_handle(cx).is_focused(window));
+        let file_edit_focused = self.focused_editor(window, cx).is_some();
         let chat_find_focused = self.chat_find_open
             && self
                 .chat_find_input
@@ -4856,8 +5132,8 @@ impl BeepWorkspace {
         } else if self.chat_find_open {
             self.close_chat_find(window, cx);
             true
-        } else if self.file_edit_active {
-            self.end_file_edit(cx);
+        } else if let Some(id) = self.focused_editor(window, cx) {
+            self.end_file_edit(id, cx);
             if self.screen == MainScreen::Session {
                 self.focus_chat_composer(window, cx);
             } else {
@@ -5066,7 +5342,7 @@ impl BeepWorkspace {
         let cmd_or_ctrl = (ks.modifiers.platform && !ks.modifiers.control)
             || (ks.modifiers.control && !ks.modifiers.platform);
         if !overlay_open
-            && self.file_edit_active
+            && let Some(id) = self.focused_editor(window, cx)
             && cmd_or_ctrl
             && !ks.modifiers.alt
             && !ks.modifiers.shift
@@ -5074,7 +5350,7 @@ impl BeepWorkspace {
         {
             window.prevent_default();
             cx.stop_propagation();
-            self.save_file_edit(cx);
+            self.save_file_edit(id, cx);
             return;
         }
 
@@ -5513,15 +5789,21 @@ impl BeepWorkspace {
                     );
                 }
                 AppEvent::SessionsChanged => {
-                    if self.is_dock_mode_open(RightDockMode::Subagents)
-                        && let Some(chat) = &mut self.conversation
-                        && let Some(row) = self.controller.sessions_arc().iter().find(|row| {
+                    let rows = self.controller.sessions_arc();
+                    let mut refresh = Vec::new();
+                    for (&id, chat) in &mut self.conversations {
+                        if let Some(row) = rows.iter().find(|row| {
                             row.machine_id == chat.row.machine_id && row.id == chat.row.id
-                        })
-                        && row != &chat.row
-                    {
-                        chat.row = row.clone();
-                        self.refresh_conversation(cx);
+                        }) && row != &chat.row
+                        {
+                            chat.row = row.clone();
+                            refresh.push(id);
+                        }
+                    }
+                    for id in refresh {
+                        if self.has_dock_tab(DockTabKind::Document(id)) {
+                            self.refresh_conversation(id, cx);
+                        }
                     }
                     if self.screen == MainScreen::Timeline {
                         self.controller.refresh_turn_history();
@@ -5656,20 +5938,23 @@ impl BeepWorkspace {
                             .controller
                             .session_image_full_bytes(&pending_sid, &pending_key)
                     {
-                        let title = match &self.file_preview {
-                            Some(LocalFilePreview::Image { title, .. })
-                                if !title.trim().is_empty() =>
+                        if let Some(id) = self.pending_image_tab.take() {
+                            if let Some(file) = self.files.get_mut(&id)
+                                && let Some(LocalFilePreview::Image {
+                                    image,
+                                    bytes: stored,
+                                    ..
+                                }) = &mut file.file_preview
+                                && let Ok(full) = decode_frame_render_image(&bytes)
                             {
-                                title.clone()
+                                *image = full;
+                                *stored = Arc::from(bytes.as_ref());
+                                cx.notify();
                             }
-                            _ => format!("image-{pending_key}.png"),
-                        };
-                        if self.is_dock_mode_open(RightDockMode::ImagePreview)
-                            || self.file_preview.is_none()
-                        {
+                        } else {
                             self.open_image_preview_from_bytes(
-                                title,
-                                &format!("image-{pending_key}"),
+                                format!("image-{pending_key}.png"),
+                                &pending_key,
                                 &bytes,
                                 cx,
                             );
@@ -5755,8 +6040,7 @@ impl BeepWorkspace {
             let open_root = active_session_root(&open);
             let machine_id = open.row.machine_id.clone();
             let session_id = open.row.id.clone();
-            self.machine_id = Some(machine_id.clone());
-            self.session_id = Some(session_id.clone());
+            self.switch_session_tabs(&machine_id, &session_id, cx);
             if let Some(ref pid) = open.row.project_id {
                 self.project_id = Some(pid.clone());
             }
@@ -5792,8 +6076,7 @@ impl BeepWorkspace {
                     )
                 })
         {
-            self.machine_id = Some(machine_id.clone());
-            self.session_id = Some(session_id.clone());
+            self.switch_session_tabs(&machine_id, &session_id, cx);
             if self.project_id.is_none() {
                 self.project_id = project_id;
             }
@@ -5871,6 +6154,14 @@ impl Render for BeepWorkspace {
         self.sync_device_stream(window, cx);
         let palette = BeepPalette::current(cx);
         let banner = self.controller.banner();
+        for (&id, viewer) in &self.viewers {
+            if let Some(html) = &viewer.html {
+                let visible = !matches!(banner, MeshBanner::Unpaired)
+                    && self.screen == MainScreen::Session
+                    && self.is_dock_mode_open(RightDockMode::Document(id));
+                html.update(cx, |pane, cx| pane.sync_visibility(visible, cx));
+            }
+        }
         if matches!(banner, MeshBanner::Unpaired) {
             let setup = self.first_run.get_or_insert_with(|| {
                 cx.new(|cx| crate::first_run::FirstRun::new(self.controller.clone(), window, cx))
@@ -6793,7 +7084,91 @@ impl Render for BeepWorkspace {
                         ))
                         .child(chat_el);
 
-                    body_row = body_row.child(chat_col);
+                    let mut column = div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .relative()
+                        .child(chat_col);
+                    if let Some(mode) = self.below_mode
+                        && let Some(body) = self.render_dock_mode_body(
+                            mode,
+                            active_detail,
+                            &sessions,
+                            &self.cached_artifacts,
+                            &palette,
+                            cx,
+                        )
+                    {
+                        let tabs = self.render_dock_slot_tab_bar(
+                            DockSlot::Below,
+                            mode,
+                            &self.below_tabs,
+                            open_diff.as_ref().map_or(0, |d| d.files.len()),
+                            self.cached_artifacts.len(),
+                            self.cached_subagents_count,
+                            None,
+                            &palette,
+                            cx,
+                        );
+                        column = column
+                            .child(self.render_horizontal_splitter(
+                                ResizeAxis::BelowSplit,
+                                "below-splitter",
+                                &palette,
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .id("below-chat")
+                                    .h(px(clamp_right_bottom_height(self.below_height, win_h)))
+                                    .w_full()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .flex_col()
+                                    .overflow_hidden()
+                                    .child(tabs)
+                                    .child(div().flex_1().min_h_0().overflow_hidden().child(body)),
+                            );
+                    }
+                    if self.below_mode.is_none() && !self.below_tabs.is_empty() {
+                        column = column.child(self.render_dock_slot_tab_bar(
+                            DockSlot::Below,
+                            RightDockMode::Closed,
+                            &self.below_tabs,
+                            open_diff.as_ref().map_or(0, |d| d.files.len()),
+                            self.cached_artifacts.len(),
+                            self.cached_subagents_count,
+                            None,
+                            &palette,
+                            cx,
+                        ));
+                    }
+                    if cx.has_active_drag()
+                        && let Some(from) = self.drag_source.get()
+                    {
+                        if from != DockSlot::Below {
+                            column = column.child(self.render_drop_zone(
+                                DockDrop::Place(DockSlot::Below),
+                                0.35,
+                                0.65,
+                                &palette,
+                                cx,
+                            ));
+                        }
+                        if self.right_dock == RightDockMode::Closed && from != DockSlot::Top {
+                            column = column.child(self.render_drop_zone(
+                                DockDrop::RightEdge,
+                                0.,
+                                1.,
+                                &palette,
+                                cx,
+                            ));
+                        }
+                    }
+                    body_row = body_row.child(column);
                     if let Some(dock_el) = dock_el {
                         body_row = body_row
                             .child(self.render_vertical_splitter(
@@ -7322,9 +7697,9 @@ impl Render for BeepWorkspace {
             let mut shield = div().id("pane-resize-drag-shield").absolute().inset_0();
             shield = match active.axis {
                 ResizeAxis::Sidebar | ResizeAxis::RightDock => shield.cursor_col_resize(),
-                ResizeAxis::ArtifactList | ResizeAxis::RightBottomSplit => {
-                    shield.cursor_row_resize()
-                }
+                ResizeAxis::BelowSplit
+                | ResizeAxis::ArtifactList
+                | ResizeAxis::RightBottomSplit => shield.cursor_row_resize(),
             };
             root = root.child(shield);
         }
@@ -7358,8 +7733,7 @@ impl BeepWorkspace {
         self.todos_expanded = false;
         self.tool_fold_state = None;
         self.chat_find_match_idx = 0;
-        self.machine_id = Some(machine_id.clone());
-        self.session_id = Some(session_id.clone());
+        self.switch_session_tabs(&machine_id, &session_id, cx);
         self.timeline_state.selected_session = Some((machine_id.clone(), session_id.clone()));
         self.timeline_state.selected_turn_key = turn_key;
         if let Some(ms) = anchor_ms {
@@ -7506,13 +7880,15 @@ impl BeepWorkspace {
         match decode_frame_render_image(bytes) {
             Ok(image) => {
                 self.right_dock_dismissed = false;
-                self.reset_file_edit_state();
-                self.file_preview = Some(LocalFilePreview::Image {
-                    title,
-                    image,
-                    bytes: Arc::from(bytes),
-                });
-                self.switch_right_dock(RightDockMode::ImagePreview, cx);
+
+                self.mount_file(
+                    LocalFilePreview::Image {
+                        title,
+                        image,
+                        bytes: Arc::from(bytes),
+                    },
+                    cx,
+                );
                 cx.notify();
                 true
             }
@@ -7554,10 +7930,12 @@ impl BeepWorkspace {
             return;
         }
 
+        self.pending_image_tab = None;
         if let SessionImageState::Loaded(thumb_bytes) =
             self.controller.session_image_state(&session_id, &clean_key)
+            && self.open_image_preview_from_bytes(title, &label_for_err, &thumb_bytes, cx)
         {
-            self.open_image_preview_from_bytes(title, &label_for_err, &thumb_bytes, cx);
+            self.pending_image_tab = Some(self.next_document);
         }
 
         self.pending_preview_image =
@@ -8085,7 +8463,7 @@ impl BeepWorkspace {
                     self.answer_home_question(&id, text, window, cx);
                 }
             }
-            Some(WorkspaceDialog::Panel { .. }) => {}
+            Some(WorkspaceDialog::Panel { .. } | WorkspaceDialog::Continue { .. }) => {}
             Some(WorkspaceDialog::History(view)) => view.update(cx, |view, cx| view.search(cx)),
             Some(WorkspaceDialog::Move { .. }) => self.run_move(SessionMoveAction::Status, cx),
             Some(WorkspaceDialog::AddProject {
@@ -8830,6 +9208,126 @@ impl BeepWorkspace {
             .bg(palette.dark_tint(0.08, palette.border));
 
         let body = match dialog_state {
+            WorkspaceDialog::Continue { row, agent, model } => {
+                use crate::composer::{
+                    build_harness_rail, efforts_for_agent, model_rows_for_agent,
+                };
+                let models = self.controller.models_arc();
+                let mut options = div()
+                    .id("continue-choices")
+                    .max_h(px(320.))
+                    .overflow_y_scroll();
+                let choices: Vec<(String, String)> = match (agent, model) {
+                    (None, _) => build_harness_rail(&models, &row.agent, false)
+                        .into_iter()
+                        .filter(|a| a.enabled && !a.active)
+                        .map(|a| (a.agent, a.label))
+                        .collect(),
+                    (Some(a), None) => model_rows_for_agent(a, &models, "")
+                        .0
+                        .into_iter()
+                        .map(|m| (m.value, m.label))
+                        .collect(),
+                    (Some(a), Some(_)) => std::iter::once((String::new(), "Default".into()))
+                        .chain(
+                            efforts_for_agent(a)
+                                .iter()
+                                .map(|e| (e.value.into(), e.label.into())),
+                        )
+                        .collect(),
+                };
+                if choices.is_empty() {
+                    options = options.child("No other agents available");
+                }
+                for (idx, (value, label)) in choices.into_iter().enumerate() {
+                    options = options.child(
+                        div()
+                            .id(("continue-choice", idx))
+                            .cursor_pointer()
+                            .p(px(7.))
+                            .hover(move |s| s.bg(palette.hover))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let Some(WorkspaceDialog::Continue { row, agent, model }) =
+                                    &mut this.workspace_dialog
+                                else {
+                                    return;
+                                };
+                                if agent.is_none() {
+                                    agent.replace(value.clone());
+                                    this.controller.refresh_models_for_session(
+                                        row.machine_id.clone(),
+                                        value.clone(),
+                                    );
+                                } else if let Some(a) = agent.as_ref() {
+                                    let choosing_effort = model.is_some();
+                                    if !choosing_effort {
+                                        model.replace(value.clone());
+                                    }
+                                    if choosing_effort || efforts_for_agent(a).is_empty() {
+                                        let Some((prompt, images)) =
+                                            this.composer.update(cx, |composer, cx| {
+                                                composer.continuation_prompt(row, window, cx)
+                                            })
+                                        else {
+                                            this.workspace_dialog = None;
+                                            this.last_error = Some(
+                                                "Finish uploading files before continuing.".into(),
+                                            );
+                                            cx.notify();
+                                            return;
+                                        };
+                                        this.controller.continue_session(
+                                            row,
+                                            a.clone(),
+                                            model.clone().filter(|v| !v.is_empty()),
+                                            prompt,
+                                            images,
+                                            (choosing_effort && !value.is_empty())
+                                                .then(|| value.clone()),
+                                        );
+                                        this.workspace_dialog = None;
+                                        this.set_screen(MainScreen::Session);
+                                        this.new_session_mode = false;
+                                        this.sync_selection_from_controller(cx);
+                                        this.focus_chat_composer(window, cx);
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                let heading = match (agent, model) {
+                    (None, _) => "Continue with".to_owned(),
+                    (Some(a), None) => format!("Choose a model for {a}"),
+                    _ => "Choose thinking effort".into(),
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .p(px(14.))
+                    .gap(px(8.))
+                    .text_color(palette.fg)
+                    .child(heading)
+                    .child(options)
+                    .child(
+                        div()
+                            .id("continue-back")
+                            .cursor_pointer()
+                            .text_color(palette.muted)
+                            .child(if agent.is_some() { "Back" } else { "Cancel" })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(WorkspaceDialog::Continue { agent, model, .. }) =
+                                    &mut this.workspace_dialog
+                                    && model.take().is_none()
+                                    && agent.take().is_none()
+                                {
+                                    this.dismiss_workspace_dialog(window, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+            }
             WorkspaceDialog::Question {
                 question, input, ..
             } => {
@@ -9832,58 +10330,77 @@ impl BeepWorkspace {
             .into_any_element()
     }
 
-    fn render_split_bottom_drop_zone(
+    fn render_drop_zone(
         &self,
+        target: DockDrop,
+        top: f32,
+        height: f32,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let palette = *palette;
         let accent = palette.accent;
-        let rest_bg = if palette.dark {
-            Hsla::from(rgb(0x141519)).opacity(0.68)
-        } else {
-            palette.elevated.opacity(0.72)
+        let label = match target {
+            DockDrop::KeepTop => "Keep on top, split rest down",
+            DockDrop::PushDown => "Split at top right",
+            DockDrop::Place(DockSlot::Top) | DockDrop::RightEdge => "Dock on the right",
+            DockDrop::Place(DockSlot::Below) => "Dock below conversation",
+            DockDrop::Place(DockSlot::Bottom) => "Dock at bottom right",
         };
-
         div()
-            .id("right-dock-split-drop-zone")
+            .id(label)
             .absolute()
-            .left(px(8.0))
-            .right(px(8.0))
-            .bottom(px(8.0))
-            .h(gpui_kit::relative(0.35))
-            .rounded(px(RADIUS_MD))
-            .bg(rest_bg)
+            .top(gpui_kit::relative(top))
+            .h(gpui_kit::relative(height))
+            .left(gpui_kit::relative(
+                if matches!(target, DockDrop::RightEdge) {
+                    0.8
+                } else {
+                    0.
+                },
+            ))
+            .right(px(0.))
+            .opacity(0.)
+            .bg(palette.sheet.opacity(0.92))
             .border_1()
-            .border_color(accent.opacity(0.35))
+            .border_color(accent)
             .flex()
             .items_center()
             .justify_center()
-            .drag_over::<DraggedDockTab>(move |style, _, _, _| {
-                style.bg(accent.opacity(0.18)).border_color(accent)
-            })
-            .on_drop(cx.listener(|this, drag: &DraggedDockTab, _, cx| {
-                this.drop_dock_tab(*drag, DockSlot::Bottom, None, cx);
-            }))
-            .child(
-                div()
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .rounded(px(RADIUS_SM))
-                    .bg(if palette.dark {
-                        Hsla::from(rgb(0x1B1C1F))
-                    } else {
-                        palette.sheet
-                    })
-                    .border_1()
-                    .border_color(accent.opacity(0.65))
-                    .font_family(mono_font())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(11.0))
-                    .text_color(palette.fg)
-                    .child("Drop to split below"),
+            .drag_over::<DraggedDockTab>(|style, _, _, _| style.opacity(1.))
+            .on_drop(
+                cx.listener(move |this, drag: &DraggedDockTab, _, cx| match target {
+                    DockDrop::Place(slot) => this.drop_dock_tab(*drag, slot, None, cx),
+                    DockDrop::RightEdge => this.drop_dock_tab(*drag, DockSlot::Top, None, cx),
+                    DockDrop::KeepTop | DockDrop::PushDown => this.split_at_top(*drag, cx),
+                }),
             )
+            .child(div().text_size(px(11.)).text_color(palette.fg).child(label))
             .into_any_element()
+    }
+
+    fn split_at_top(&mut self, drag: DraggedDockTab, cx: &mut Context<Self>) {
+        if !self.bottom_dock_tabs.is_empty() || self.slot_for_tab(drag.tab) != Some(drag.from) {
+            return;
+        }
+        let previous = self.right_dock;
+        if drag.from != DockSlot::Top {
+            self.drop_dock_tab(drag, DockSlot::Top, None, cx);
+        }
+        self.top_dock_tabs.retain(|t| *t != drag.tab);
+        self.bottom_dock_tabs = std::mem::replace(&mut self.top_dock_tabs, vec![drag.tab]);
+        self.right_dock = drag.tab.to_dock_mode();
+        self.right_bottom_dock = if previous != self.right_dock && previous != RightDockMode::Closed
+        {
+            Some(previous)
+        } else {
+            self.bottom_dock_tabs.first().map(|t| t.to_dock_mode())
+        };
+        self.hydrate_dock_mode(self.right_dock, cx);
+        if let Some(mode) = self.right_bottom_dock {
+            self.hydrate_dock_mode(mode, cx);
+        }
+        self.save_dock_layout();
+        cx.notify();
     }
 
     fn render_chat_find_bar(
@@ -10095,9 +10612,47 @@ impl BeepWorkspace {
             .overflow_hidden()
             .child(top_body);
 
-        if cx.has_active_drag() && self.top_dock_tabs.len() > 1 {
-            top_body_wrapper =
-                top_body_wrapper.child(self.render_split_bottom_drop_zone(palette, cx));
+        if cx.has_active_drag()
+            && let Some(from) = self.drag_source.get()
+        {
+            if !self.bottom_dock_tabs.is_empty() {
+                if from != DockSlot::Top {
+                    top_body_wrapper = top_body_wrapper.child(self.render_drop_zone(
+                        DockDrop::Place(DockSlot::Top),
+                        0.,
+                        1.,
+                        palette,
+                        cx,
+                    ));
+                }
+            } else if from == DockSlot::Top && self.top_dock_tabs.len() > 1 {
+                top_body_wrapper = top_body_wrapper
+                    .child(self.render_drop_zone(DockDrop::KeepTop, 0., 0.45, palette, cx))
+                    .child(self.render_drop_zone(
+                        DockDrop::Place(DockSlot::Bottom),
+                        0.45,
+                        0.55,
+                        palette,
+                        cx,
+                    ));
+            } else if from != DockSlot::Top {
+                top_body_wrapper = top_body_wrapper
+                    .child(self.render_drop_zone(DockDrop::PushDown, 0., 0.28, palette, cx))
+                    .child(self.render_drop_zone(
+                        DockDrop::Place(DockSlot::Top),
+                        0.28,
+                        0.44,
+                        palette,
+                        cx,
+                    ))
+                    .child(self.render_drop_zone(
+                        DockDrop::Place(DockSlot::Bottom),
+                        0.72,
+                        0.28,
+                        palette,
+                        cx,
+                    ));
+            }
         }
 
         let top_pane = div()
@@ -10178,7 +10733,24 @@ impl BeepWorkspace {
                             .min_h_0()
                             .w_full()
                             .overflow_hidden()
-                            .child(bottom_body),
+                            .relative()
+                            .child(bottom_body)
+                            .when(
+                                cx.has_active_drag()
+                                    && self
+                                        .drag_source
+                                        .get()
+                                        .is_some_and(|from| from != DockSlot::Bottom),
+                                |body| {
+                                    body.child(self.render_drop_zone(
+                                        DockDrop::Place(DockSlot::Bottom),
+                                        0.,
+                                        1.,
+                                        palette,
+                                        cx,
+                                    ))
+                                },
+                            ),
                     );
                 dock = dock
                     .child(self.render_horizontal_splitter(
@@ -10204,6 +10776,22 @@ impl BeepWorkspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let body = match mode {
+            RightDockMode::Document(id) => {
+                let body = if let Some(chat) = self.conversations.get(&id) {
+                    self.render_conversation(id, chat, *palette, cx)
+                } else if let Some(viewer) = self.viewers.get(&id) {
+                    viewer.view.clone().into_any_element()
+                } else {
+                    self.render_local_file_preview(id, palette, cx)
+                };
+                div()
+                    .id(("document", id))
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(body)
+                    .into_any_element()
+            }
             RightDockMode::Closed => return None,
             RightDockMode::Files => self.file_tree.clone().into_any_element(),
             RightDockMode::Diff => self.diff_pane.clone().into_any_element(),
@@ -10221,10 +10809,10 @@ impl BeepWorkspace {
             RightDockMode::Devices => self.device_pane.clone().into_any_element(),
             RightDockMode::Terminal => self.terminal.clone().into_any_element(),
             RightDockMode::HtmlPreview => self.preview.clone().into_any_element(),
-            RightDockMode::PdfPreview => self.pdf_preview.clone().into_any_element(),
-            RightDockMode::Model3dPreview => self.model_3d_preview.clone().into_any_element(),
-            RightDockMode::SvgPreview => self.svg_preview.clone().into_any_element(),
-            RightDockMode::FilePreview => self.render_local_file_preview(palette, cx),
+            RightDockMode::PdfPreview => return None,
+            RightDockMode::Model3dPreview => return None,
+            RightDockMode::SvgPreview => return None,
+            RightDockMode::FilePreview => return None,
         };
         if mode.is_preview()
             && mode != RightDockMode::PdfPreview
@@ -10341,6 +10929,11 @@ impl BeepWorkspace {
         };
 
         let (tabs_id, scroll, visual_slot_offset) = match slot {
+            DockSlot::Below => (
+                "below-tabs",
+                &self.below_scroll,
+                self.top_dock_tabs.len() + self.bottom_dock_tabs.len(),
+            ),
             DockSlot::Top => ("right-dock-tabs", &self.top_tab_scroll, 0),
             DockSlot::Bottom => (
                 "right-bottom-dock-tabs",
@@ -10366,6 +10959,7 @@ impl BeepWorkspace {
                 scroll.reveal(slot_mode, idx);
             }
             let count = match tab {
+                DockTabKind::Document(_) => None,
                 DockTabKind::Changes => (changes_count > 0).then_some(changes_count),
                 DockTabKind::Artifacts => (artifacts_count > 0).then_some(artifacts_count),
                 DockTabKind::Agents => (subagents_count > 0).then_some(subagents_count),
@@ -10388,22 +10982,14 @@ impl BeepWorkspace {
         if slot_mode.is_preview() {
             scroll.reveal(slot_mode, tabs.len());
             let (preview_id, close_id) = match slot {
+                DockSlot::Below => ("below-preview", "below-preview-close"),
                 DockSlot::Top => ("right-dock-tab-preview", "right-dock-tab-preview-close"),
                 DockSlot::Bottom => (
                     "right-bottom-dock-tab-preview",
                     "right-bottom-dock-tab-preview-close",
                 ),
             };
-            let preview_label = match (slot_mode, &self.file_preview) {
-                (
-                    RightDockMode::FilePreview,
-                    Some(
-                        LocalFilePreview::Code { title, .. }
-                        | LocalFilePreview::Image { title, .. },
-                    ),
-                ) if !title.trim().is_empty() => title.clone(),
-                _ => "PREVIEW".to_owned(),
-            };
+            let preview_label = "PREVIEW".to_owned();
             let fg = dock_tab_color(true, &palette);
             let close_hover = palette.dark_tint(0.08, palette.hover);
             left_tabs = left_tabs.child(
@@ -10454,6 +11040,7 @@ impl BeepWorkspace {
         }
 
         let spacer_id = match slot {
+            DockSlot::Below => "below-tab-end",
             DockSlot::Top => "right-dock-tab-bar-empty",
             DockSlot::Bottom => "right-bottom-dock-tab-bar-empty",
         };
@@ -10599,6 +11186,17 @@ impl BeepWorkspace {
                     .child(icons::close(palette.muted));
                 right_actions = right_actions.child(close_btn);
             }
+            DockSlot::Below if self.below_mode.is_none() => {}
+            DockSlot::Below => {
+                right_actions = right_actions.child(
+                    dock_icon_button(&palette)
+                        .id("below-fold")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_dock_slot_mode(DockSlot::Below, RightDockMode::Closed, cx);
+                        }))
+                        .child(icons::close(palette.muted)),
+                );
+            }
             DockSlot::Bottom => {
                 let merge_btn = dock_icon_button(&palette)
                     .id("right-bottom-dock-merge-btn")
@@ -10652,8 +11250,31 @@ impl BeepWorkspace {
     ) -> AnyElement {
         let palette = *palette;
         let accent = palette.accent;
-        let id = tab.element_id(slot);
-        let label = tab.label();
+        let id = if let DockTabKind::Document(key) = tab {
+            format!("document-{key}")
+        } else {
+            tab.element_id(slot).to_owned()
+        };
+        let title = if let DockTabKind::Document(key) = tab {
+            self.conversations
+                .get(&key)
+                .map(|chat| chat.row.title.to_string())
+                .or_else(|| self.viewers.get(&key).map(|viewer| viewer.title.clone()))
+                .or_else(|| {
+                    self.files.get(&key).and_then(|f| match &f.file_preview {
+                        Some(
+                            LocalFilePreview::Code { title, .. }
+                            | LocalFilePreview::Image { title, .. },
+                        ) => Some(title.clone()),
+                        _ => None,
+                    })
+                })
+        } else {
+            None
+        };
+        let label = SharedString::from(title.unwrap_or_else(|| tab.label().to_owned()));
+        let ghost = label.clone();
+        let source = self.drag_source.clone();
         let fg = dock_tab_color(active, &palette);
         let hint_color = match (palette.dark, active) {
             (true, true) => Hsla::from(rgb(0x757A85)),
@@ -10663,9 +11284,12 @@ impl BeepWorkspace {
         };
 
         let mut item = dock_tab_pill(active, &palette)
-            .id(id)
+            .id(SharedString::from(id))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| match tab {
+                DockTabKind::Document(key) => {
+                    this.switch_right_dock(RightDockMode::Document(key), cx)
+                }
                 DockTabKind::Files => this.open_files_dock(cx),
                 DockTabKind::Changes => this.open_diff_dock(cx),
                 DockTabKind::Artifacts => this.open_artifacts_dock(cx),
@@ -10675,7 +11299,13 @@ impl BeepWorkspace {
             }))
             .on_drag(
                 DraggedDockTab { tab, from: slot },
-                move |_drag, _offset, _window, cx| cx.new(|_| DragDockTabGhost { label }),
+                move |_drag, _offset, _window, cx| {
+                    source.set(Some(slot));
+                    cx.new(|_| DragDockTabGhost {
+                        label: ghost.clone(),
+                        source: source.clone(),
+                    })
+                },
             )
             .drag_over::<DraggedDockTab>(move |style, _, _, _| {
                 style
@@ -10698,6 +11328,8 @@ impl BeepWorkspace {
                     })
                     .text_size(px(10.0))
                     .text_color(fg)
+                    .max_w(px(140.))
+                    .truncate()
                     .child(label),
             );
 
@@ -10723,7 +11355,179 @@ impl BeepWorkspace {
             );
         }
 
-        item.into_any_element()
+        let workspace = cx.weak_entity();
+        let movable = slot != DockSlot::Top || self.top_dock_tabs.len() > 1;
+        let split = !self.bottom_dock_tabs.is_empty();
+        let closable = matches!(
+            tab,
+            DockTabKind::Document(_) | DockTabKind::Terminal | DockTabKind::Devices
+        );
+        if let DockTabKind::Document(key) = tab {
+            item = item.child(
+                div()
+                    .id(("close-document", key))
+                    .text_color(fg)
+                    .child("×")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.close_tab(tab, cx);
+                    })),
+            );
+        }
+        if closable {
+            item = item.on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_tab(tab, cx);
+                }),
+            );
+        }
+        let mut main = None;
+        let mut copy_path = None;
+        let mut save = None;
+        if let DockTabKind::Document(key) = tab {
+            if let Some(chat) = self.conversations.get(&key) {
+                main = Some((chat.row.machine_id.clone(), chat.row.id.clone()));
+            }
+            if let Some(file) = self.files.get(&key)
+                && let Some(LocalFilePreview::Code { root, rel_path, .. }) = &file.file_preview
+            {
+                copy_path = Some(
+                    Path::new(root)
+                        .join(rel_path)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+                if file.file_edit_dirty {
+                    save = Some(key);
+                }
+            }
+        }
+        item.context_menu(move |mut menu, _, _| {
+            for (dest, label) in [
+                (DockSlot::Top, "Dock on the right"),
+                (
+                    DockSlot::Bottom,
+                    if split {
+                        "Dock at bottom right"
+                    } else {
+                        "Split down"
+                    },
+                ),
+                (DockSlot::Below, "Dock below conversation"),
+            ] {
+                if dest == slot || !movable {
+                    continue;
+                }
+                let ws = workspace.clone();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    let _ = ws.update(cx, |this, cx| {
+                        this.drop_dock_tab(DraggedDockTab { tab, from: slot }, dest, None, cx)
+                    });
+                }));
+            }
+            if split && slot != DockSlot::Below {
+                let ws = workspace.clone();
+                menu = menu.item(PopupMenuItem::new("Merge right panes").on_click(
+                    move |_, _, cx| {
+                        let _ = ws.update(cx, |this, cx| this.merge_bottom_dock_up(true, cx));
+                    },
+                ));
+            }
+            if let Some((machine, session)) = main.clone() {
+                let ws = workspace.clone();
+                menu = menu.item(PopupMenuItem::new("Open in main pane").on_click(
+                    move |_, _, cx| {
+                        let _ = ws.update(cx, |this, cx| {
+                            this.close_tab(tab, cx);
+                            this.select_session(machine.clone(), session.clone(), cx);
+                        });
+                    },
+                ));
+            }
+            if let Some(path) = copy_path.clone() {
+                menu = menu.item(PopupMenuItem::new("Copy path").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                }));
+            }
+            if let Some(key) = save {
+                let ws = workspace.clone();
+                menu = menu.item(PopupMenuItem::new("Save").on_click(move |_, _, cx| {
+                    let _ = ws.update(cx, |this, cx| this.save_file_edit(key, cx));
+                }));
+            }
+            if closable {
+                let ws = workspace.clone();
+                menu = menu.item(PopupMenuItem::new("Close").on_click(move |_, _, cx| {
+                    let _ = ws.update(cx, |this, cx| this.close_tab(tab, cx));
+                }));
+            }
+            menu
+        })
+        .into_any_element()
+    }
+
+    fn close_tab(&mut self, tab: DockTabKind, cx: &mut Context<Self>) {
+        if let DockTabKind::Document(key) = tab {
+            if self
+                .files
+                .get(&key)
+                .is_some_and(|f| f.file_edit_dirty || f.file_edit_saving)
+            {
+                self.last_error =
+                    Some("Save or discard your edits before closing the file.".into());
+                cx.notify();
+                return;
+            }
+            if let Some(viewer) = self.viewers.remove(&key)
+                && let Some(html) = viewer.html
+            {
+                html.update(cx, |v, cx| v.close(cx));
+            }
+            self.files.remove(&key);
+            self.conversations.remove(&key);
+        }
+        let mode = tab.to_dock_mode();
+        self.top_dock_tabs.retain(|t| *t != tab);
+        self.bottom_dock_tabs.retain(|t| *t != tab);
+        self.below_tabs.retain(|t| *t != tab);
+        if self.top_dock_tabs.is_empty() {
+            if !self.bottom_dock_tabs.is_empty() {
+                self.top_dock_tabs = std::mem::take(&mut self.bottom_dock_tabs);
+                self.right_bottom_dock = None;
+            } else if let Some(tab) = self.below_tabs.pop() {
+                self.top_dock_tabs.push(tab);
+                if self.below_mode == Some(tab.to_dock_mode()) {
+                    self.below_mode = self.below_tabs.first().map(|t| t.to_dock_mode());
+                }
+            }
+        }
+        if self.right_dock == mode {
+            self.right_dock = self
+                .top_dock_tabs
+                .first()
+                .map_or(RightDockMode::Closed, |t| t.to_dock_mode());
+        }
+        if self.right_bottom_dock == Some(mode) {
+            self.right_bottom_dock = self.bottom_dock_tabs.first().map(|t| t.to_dock_mode());
+        }
+        if self.below_mode == Some(mode) {
+            self.below_mode = self.below_tabs.first().map(|t| t.to_dock_mode());
+        }
+        self.close_unmounted_dock_mode(mode, cx);
+        for active in [
+            Some(self.right_dock),
+            self.right_bottom_dock,
+            self.below_mode,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            self.hydrate_dock_mode(active, cx);
+        }
+        self.save_dock_layout();
+        cx.notify();
     }
 
     fn render_worktree_popover(
@@ -11152,10 +11956,19 @@ impl BeepWorkspace {
                     })
                 {
                     self.navigate(MainScreen::Session, cx);
-                    self.open_subagents_dock(cx);
                     self.show_conversation(row.clone(), window, cx);
                 } else {
                     self.select_session(machine, session, cx);
+                }
+            }
+            ProjectSessionAction::Continue => {
+                if let Some(row) = row {
+                    self.workspace_dialog = Some(WorkspaceDialog::Continue {
+                        row: Box::new(row.clone()),
+                        agent: None,
+                        model: None,
+                    });
+                    cx.notify();
                 }
             }
             ProjectSessionAction::Move => {
@@ -11167,29 +11980,48 @@ impl BeepWorkspace {
     }
 
     fn show_conversation(&mut self, row: SessionRow, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((&id, _)) = self.conversations.iter().find(|(id, chat)| {
+            self.has_dock_tab(DockTabKind::Document(**id))
+                && chat.row.id == row.id
+                && chat.row.machine_id == row.machine_id
+        }) {
+            self.switch_right_dock(RightDockMode::Document(id), cx);
+            self.refresh_conversation(id, cx);
+            return;
+        }
+        self.next_document += 1;
+        let id = self.next_document;
+        self.top_dock_tabs.insert(0, DockTabKind::Document(id));
+        self.switch_right_dock(RightDockMode::Document(id), cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Message this session"));
-        let subscription =
-            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
-                    this.send_conversation(window, cx);
+                    this.send_conversation(id, window, cx);
                 }
-            });
+            },
+        );
         input.update(cx, |field, cx| field.focus(window, cx));
-        self.conversation = Some(DockConversation {
-            row,
-            input,
-            entries: Vec::new(),
-            loading: false,
-            pending: false,
-            error: None,
-            _subscription: subscription,
-        });
+        self.conversations.insert(
+            id,
+            DockConversation {
+                row,
+                input,
+                entries: Vec::new(),
+                loading: false,
+                pending: false,
+                error: None,
+                _subscription: subscription,
+            },
+        );
         self.pick_conversation = false;
-        self.refresh_conversation(cx);
+        self.refresh_conversation(id, cx);
     }
 
-    fn send_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(chat) = &self.conversation else {
+    fn send_conversation(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.conversations.get(&id) else {
             return;
         };
         let text = chat.input.read(cx).value().trim().to_owned();
@@ -11203,11 +12035,11 @@ impl BeepWorkspace {
             images: Vec::new(),
         });
         chat.input.update(cx, |field, cx| field.clean(window, cx));
-        self.refresh_conversation(cx);
+        self.refresh_conversation(id, cx);
     }
 
-    fn refresh_conversation(&mut self, cx: &mut Context<Self>) {
-        let Some(chat) = &mut self.conversation else {
+    fn refresh_conversation(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(chat) = self.conversations.get_mut(&id) else {
             return;
         };
         if chat.loading {
@@ -11224,7 +12056,7 @@ impl BeepWorkspace {
                 .await
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Conversation request interrupted")));
             let _ = weak.update(cx, |this, cx| {
-                let Some(chat) = &mut this.conversation else {
+                let Some(chat) = this.conversations.get_mut(&id) else {
                     return;
                 };
                 if chat.input.entity_id() != key {
@@ -11236,7 +12068,7 @@ impl BeepWorkspace {
                     Err(error) => chat.error = Some(format!("{error:#}")),
                 }
                 if std::mem::take(&mut chat.pending) {
-                    this.refresh_conversation(cx);
+                    this.refresh_conversation(id, cx);
                 }
                 cx.notify();
             });
@@ -11246,6 +12078,7 @@ impl BeepWorkspace {
 
     fn render_conversation(
         &self,
+        id: u64,
         chat: &DockConversation,
         palette: BeepPalette,
         cx: &mut Context<Self>,
@@ -11290,43 +12123,47 @@ impl BeepWorkspace {
                     .child(markdown),
             );
         }
-        let mut root = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .p(px(10.))
-            .gap(px(10.))
-            .text_color(palette.fg)
-            .child(
-                div()
-                    .flex()
-                    .gap(px(10.))
-                    .text_size(px(12.))
-                    .child(
-                        div()
-                            .id("back-agents")
-                            .cursor_pointer()
-                            .text_color(palette.accent)
-                            .child("Agents")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.conversation = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().flex_1().truncate().child(chat.row.title.clone()))
-                    .child(
-                        div()
-                            .id("reload-secondary")
-                            .cursor_pointer()
-                            .child(if chat.loading {
-                                "Loading..."
-                            } else {
-                                "Refresh"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_conversation(cx))),
-                    ),
-            )
-            .child(messages);
+        let mut root =
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .p(px(10.))
+                .gap(px(10.))
+                .text_color(palette.fg)
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .text_size(px(12.))
+                        .child(
+                            div()
+                                .id("back-agents")
+                                .cursor_pointer()
+                                .text_color(palette.accent)
+                                .child("Agents")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.close_tab(DockTabKind::Document(id), cx);
+                                    this.open_subagents_dock(cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(div().flex_1().truncate().child(chat.row.title.clone()))
+                        .child(
+                            div()
+                                .id("reload-secondary")
+                                .cursor_pointer()
+                                .child(if chat.loading {
+                                    "Loading..."
+                                } else {
+                                    "Refresh"
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.refresh_conversation(id, cx)
+                                })),
+                        ),
+                )
+                .child(messages);
         if let Some(error) = &chat.error {
             root = root.child(div().text_color(palette.err).child(error.clone()));
         }
@@ -11347,9 +12184,9 @@ impl BeepWorkspace {
                         .cursor_pointer()
                         .text_color(palette.accent)
                         .child("Send")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.send_conversation(window, cx)),
-                        ),
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.send_conversation(id, window, cx)
+                        })),
                 ),
         )
         .into_any_element()
@@ -11368,10 +12205,6 @@ impl BeepWorkspace {
         let parent_row = active_detail
             .and_then(|d| d.row.parent_id.as_deref())
             .and_then(|pid| all_sessions.iter().find(|r| r.id == pid));
-
-        if let Some(chat) = &self.conversation {
-            return self.render_conversation(chat, palette, cx);
-        }
 
         let row_hover = palette.dark_tint(0.05, palette.hover);
         let hairline = palette.dark_tint(0.065, palette.border);
@@ -11681,19 +12514,91 @@ impl BeepWorkspace {
         }
     }
 
-    fn reset_file_edit_state(&mut self) {
-        self.file_edit_active = false;
-        self.file_edit_dirty = false;
-        self.file_edit_saving = false;
-        self.file_edit_status = None;
-        self.file_edit_textarea = None;
-        self.file_edit_sub = None;
-        self.file_edit_save_seq = self.file_edit_save_seq.wrapping_add(1);
+    fn mount_viewer<V: gpui_kit::Render + 'static>(
+        &mut self,
+        title: String,
+        view: Entity<V>,
+        is_open: fn(&V) -> bool,
+        html: Option<Entity<LazyHtmlPreview>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.next_document += 1;
+        let id = self.next_document;
+        let subscription = cx.observe(&view, move |this, pane, cx| {
+            if !is_open(pane.read(cx)) {
+                this.close_tab(DockTabKind::Document(id), cx);
+            }
+        });
+        self.viewers.insert(
+            id,
+            ViewerTab {
+                title,
+                view: view.into(),
+                html,
+                _subscription: subscription,
+            },
+        );
+        self.place_document(id, cx);
     }
 
-    fn can_edit_preview_file(&self) -> bool {
+    fn mount_file(&mut self, preview: LocalFilePreview, cx: &mut Context<Self>) {
+        if let LocalFilePreview::Code {
+            machine_id,
+            root,
+            rel_path,
+            ..
+        } = &preview
+            && let Some((&id, _)) = self.files.iter().find(|(id, file)| {
+                self.has_dock_tab(DockTabKind::Document(**id))
+                    && matches!(&file.file_preview, Some(LocalFilePreview::Code {
+                    machine_id: machine, root: base, rel_path: path, ..
+                }) if machine == machine_id && base == root && path == rel_path)
+            })
+        {
+            if let Some(file) = self.files.get_mut(&id)
+                && !file.file_edit_active
+            {
+                file.file_preview = Some(preview);
+            }
+            self.switch_right_dock(RightDockMode::Document(id), cx);
+            return;
+        }
+        self.next_document += 1;
+        let id = self.next_document;
+        self.files.insert(
+            id,
+            FileTab {
+                file_preview: Some(preview),
+                origin: self.preview_origin,
+                ..Default::default()
+            },
+        );
+        self.place_document(id, cx);
+    }
+
+    fn place_document(&mut self, id: u64, cx: &mut Context<Self>) {
+        let slot = self.slot_for_preview();
+        let tabs = match slot {
+            DockSlot::Top => &mut self.top_dock_tabs,
+            DockSlot::Bottom => &mut self.bottom_dock_tabs,
+            DockSlot::Below => &mut self.below_tabs,
+        };
+        tabs.insert(0, DockTabKind::Document(id));
+        self.set_dock_slot_mode(slot, RightDockMode::Document(id), cx);
+    }
+
+    fn focused_editor(&self, window: &Window, cx: &gpui_kit::App) -> Option<u64> {
+        self.files.iter().find_map(|(&id, file)| {
+            file.file_edit_textarea
+                .as_ref()
+                .is_some_and(|ta| ta.read(cx).focus_handle(cx).is_focused(window))
+                .then_some(id)
+        })
+    }
+
+    fn can_edit_preview_file(file: &FileTab) -> bool {
         matches!(
-            &self.file_preview,
+            &file.file_preview,
             Some(LocalFilePreview::Code {
                 truncated: false,
                 binary: false,
@@ -11768,20 +12673,24 @@ impl BeepWorkspace {
 
     fn handle_file_preview_mouse_down(
         &mut self,
+        id: u64,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if event.click_count == 3 {
-            self.start_file_edit(window, cx);
+            self.start_file_edit(id, window, cx);
         }
     }
 
-    pub fn start_file_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_edit_active || !self.can_edit_preview_file() {
+    pub fn start_file_edit(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.files.get_mut(&id) else {
+            return;
+        };
+        if file.file_edit_active || !Self::can_edit_preview_file(file) {
             return;
         }
-        let Some(LocalFilePreview::Code { text, .. }) = &self.file_preview else {
+        let Some(LocalFilePreview::Code { text, .. }) = &file.file_preview else {
             return;
         };
         let initial_text = text.clone();
@@ -11789,20 +12698,23 @@ impl BeepWorkspace {
         textarea.update(cx, |state, cx| state.focus(window, cx));
         let sub = cx.subscribe(
             &textarea,
-            |this, state, event: &InputEvent, cx| match event {
+            move |this, state, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
+                    let Some(file) = this.files.get_mut(&id) else {
+                        return;
+                    };
                     let current = state.read(cx).value();
                     let matches_saved = matches!(
-                        &this.file_preview,
+                        &file.file_preview,
                         Some(LocalFilePreview::Code { text, .. }) if text == current.as_ref()
                     );
                     let next_dirty = !matches_saved;
-                    if this.file_edit_dirty != next_dirty
-                        || (next_dirty && this.file_edit_status.is_some())
+                    if file.file_edit_dirty != next_dirty
+                        || (next_dirty && file.file_edit_status.is_some())
                     {
-                        this.file_edit_dirty = next_dirty;
+                        file.file_edit_dirty = next_dirty;
                         if next_dirty {
-                            this.file_edit_status = None;
+                            file.file_edit_status = None;
                         }
                         cx.notify();
                     }
@@ -11812,28 +12724,39 @@ impl BeepWorkspace {
             },
         );
 
-        self.file_edit_active = true;
-        self.file_edit_dirty = false;
-        self.file_edit_saving = false;
-        self.file_edit_status = None;
-        self.file_edit_textarea = Some(textarea);
-        self.file_edit_sub = Some(sub);
+        file.file_edit_active = true;
+        file.file_edit_dirty = false;
+        file.file_edit_saving = false;
+        file.file_edit_status = None;
+        file.file_edit_textarea = Some(textarea);
+        file.file_edit_sub = Some(sub);
         cx.notify();
     }
 
-    pub fn end_file_edit(&mut self, cx: &mut Context<Self>) {
-        if !self.file_edit_active {
+    pub fn end_file_edit(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(file) = self.files.get_mut(&id) else {
+            return;
+        };
+        if file.file_edit_saving {
             return;
         }
-        self.reset_file_edit_state();
+        file.file_edit_active = false;
+        file.file_edit_dirty = false;
+        file.file_edit_status = None;
+        file.file_edit_textarea = None;
+        file.file_edit_sub = None;
+
         cx.notify();
     }
 
-    pub fn save_file_edit(&mut self, cx: &mut Context<Self>) {
-        if !self.file_edit_active || self.file_edit_saving {
+    pub fn save_file_edit(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(file) = self.files.get_mut(&id) else {
+            return;
+        };
+        if !file.file_edit_active || file.file_edit_saving {
             return;
         }
-        let Some(ref textarea) = self.file_edit_textarea else {
+        let Some(ref textarea) = file.file_edit_textarea else {
             return;
         };
         let new_text = textarea.read(cx).value().to_string();
@@ -11842,7 +12765,7 @@ impl BeepWorkspace {
             root,
             rel_path,
             ..
-        }) = &self.file_preview
+        }) = &file.file_preview
         else {
             return;
         };
@@ -11850,10 +12773,10 @@ impl BeepWorkspace {
         let root = root.clone();
         let rel_path = rel_path.clone();
 
-        self.file_edit_saving = true;
-        self.file_edit_status = Some("Saving...".to_owned());
-        self.file_edit_save_seq = self.file_edit_save_seq.wrapping_add(1);
-        let seq = self.file_edit_save_seq;
+        file.file_edit_saving = true;
+        file.file_edit_status = Some("Saving...".to_owned());
+        file.file_edit_save_seq = file.file_edit_save_seq.wrapping_add(1);
+        let seq = file.file_edit_save_seq;
         cx.notify();
 
         let mut rx = self.controller.save_file_bytes(
@@ -11863,7 +12786,7 @@ impl BeepWorkspace {
             new_text.as_bytes().to_vec(),
         );
         if let Ok(outcome) = rx.try_recv() {
-            self.finish_file_edit_save(seq, new_text, outcome, cx);
+            self.finish_file_edit_save(id, seq, new_text, outcome, cx);
             return;
         }
 
@@ -11872,7 +12795,7 @@ impl BeepWorkspace {
                 return;
             };
             let _ = weak.update(cx, |this, cx| {
-                this.finish_file_edit_save(seq, new_text, outcome, cx);
+                this.finish_file_edit_save(id, seq, new_text, outcome, cx);
             });
         })
         .detach();
@@ -11880,15 +12803,19 @@ impl BeepWorkspace {
 
     fn finish_file_edit_save(
         &mut self,
+        id: u64,
         seq: u64,
         saved_text: String,
         outcome: anyhow::Result<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.file_edit_save_seq != seq {
+        let Some(file) = self.files.get_mut(&id) else {
+            return;
+        };
+        if file.file_edit_save_seq != seq {
             return;
         }
-        self.file_edit_saving = false;
+        file.file_edit_saving = false;
         match outcome {
             Ok(_) => {
                 if let Some(LocalFilePreview::Code {
@@ -11896,7 +12823,7 @@ impl BeepWorkspace {
                     lines,
                     truncated,
                     ..
-                }) = &mut self.file_preview
+                }) = &mut file.file_preview
                 {
                     let (new_lines, new_truncated) =
                         collect_bounded_code_lines(&saved_text, false, MAX_LOCAL_CODE_LINES);
@@ -11904,24 +12831,27 @@ impl BeepWorkspace {
                     *lines = new_lines;
                     *truncated = new_truncated;
                 }
-                let still_matches = self
+                let still_matches = file
                     .file_edit_textarea
                     .as_ref()
                     .is_none_or(|ta| ta.read(cx).value().as_ref() == saved_text);
-                self.file_edit_dirty = !still_matches;
-                self.file_edit_status = Some("Saved".to_owned());
+                file.file_edit_dirty = !still_matches;
+                file.file_edit_status = Some("Saved".to_owned());
                 self.refresh_active_diff(cx);
             }
             Err(err) => {
-                self.file_edit_status = Some(format!("Save failed: {err}"));
+                file.file_edit_status = Some(format!("Save failed: {err}"));
                 self.last_error = Some(format!("{err}"));
                 cx.notify();
             }
         }
     }
 
-    fn export_image(&mut self, save: bool, cx: &mut Context<Self>) {
-        let Some(LocalFilePreview::Image { title, bytes, .. }) = &self.file_preview else {
+    fn export_image(&mut self, id: u64, save: bool, cx: &mut Context<Self>) {
+        let Some(file) = self.files.get_mut(&id) else {
+            return;
+        };
+        let Some(LocalFilePreview::Image { title, bytes, .. }) = &file.file_preview else {
             return;
         };
         let bytes = bytes.clone();
@@ -11983,20 +12913,25 @@ impl BeepWorkspace {
 
     fn render_local_file_preview(
         &self,
+        id: u64,
         palette: &BeepPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let Some(file) = self.files.get(&id) else {
+            return div().into_any_element();
+        };
+        let origin = file.origin;
         let palette = *palette;
-        let title = match &self.file_preview {
+        let title = match &file.file_preview {
             Some(LocalFilePreview::Code { title, .. } | LocalFilePreview::Image { title, .. }) => {
                 title.clone()
             }
             None => "Preview".to_owned(),
         };
-        let editable = self.can_edit_preview_file();
-        let editing = self.file_edit_active && self.file_edit_textarea.is_some();
+        let editable = Self::can_edit_preview_file(file);
+        let editing = file.file_edit_active && file.file_edit_textarea.is_some();
 
-        let back_label = if self.preview_origin == RightDockMode::Artifacts {
+        let back_label = if origin == RightDockMode::Artifacts {
             "Back to Artifacts"
         } else {
             "Back to Files"
@@ -12004,35 +12939,37 @@ impl BeepWorkspace {
 
         let mut controls = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
 
-        if matches!(self.file_preview, Some(LocalFilePreview::Image { .. })) {
-            for (id, label, save) in [
+        if matches!(file.file_preview, Some(LocalFilePreview::Image { .. })) {
+            for (button_id, label, save) in [
                 ("image-copy", "Copy image", false),
                 ("image-save", "Save PNG", true),
             ] {
                 controls = controls.child(
                     div()
-                        .id(id)
+                        .id(button_id)
                         .cursor_pointer()
                         .text_color(palette.accent)
                         .text_size(px(12.))
                         .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| this.export_image(save, cx))),
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.export_image(id, save, cx)),
+                        ),
                 );
             }
         }
         if editing {
-            let can_save = !self.file_edit_saving;
-            let save_border = if self.file_edit_dirty && !self.file_edit_saving {
+            let can_save = !file.file_edit_saving;
+            let save_border = if file.file_edit_dirty && !file.file_edit_saving {
                 palette.accent
             } else {
                 palette.border_strong
             };
-            let save_bg = if self.file_edit_dirty && !self.file_edit_saving {
+            let save_bg = if file.file_edit_dirty && !file.file_edit_saving {
                 palette.active_pill
             } else {
                 palette.elevated
             };
-            let save_fg = if self.file_edit_dirty && !self.file_edit_saving {
+            let save_fg = if file.file_edit_dirty && !file.file_edit_saving {
                 palette.fg
             } else {
                 palette.muted
@@ -12057,8 +12994,8 @@ impl BeepWorkspace {
                 save_btn = save_btn
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.hover).border_color(palette.accent))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.save_file_edit(cx);
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.save_file_edit(id, cx);
                     }));
             }
 
@@ -12067,8 +13004,8 @@ impl BeepWorkspace {
                     .ghost()
                     .xsmall()
                     .label("Done")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.end_file_edit(cx);
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.end_file_edit(id, cx);
                     })),
             );
         } else if editable {
@@ -12077,8 +13014,8 @@ impl BeepWorkspace {
                     .ghost()
                     .xsmall()
                     .label("Edit")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.start_file_edit(window, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_file_edit(id, window, cx);
                     })),
             );
         }
@@ -12088,8 +13025,8 @@ impl BeepWorkspace {
                 .ghost()
                 .xsmall()
                 .label(back_label)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.preview_origin == RightDockMode::Artifacts {
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if origin == RightDockMode::Artifacts {
                         this.open_artifacts_dock(cx);
                     } else {
                         this.open_files_dock(cx);
@@ -12108,11 +13045,11 @@ impl BeepWorkspace {
         );
 
         if editing {
-            let status_text = if self.file_edit_saving {
+            let status_text = if file.file_edit_saving {
                 "Saving..."
-            } else if let Some(ref status) = self.file_edit_status {
+            } else if let Some(ref status) = file.file_edit_status {
                 status.as_str()
-            } else if self.file_edit_dirty {
+            } else if file.file_edit_dirty {
                 "Editing · Unsaved"
             } else {
                 "Editing"
@@ -12142,8 +13079,8 @@ impl BeepWorkspace {
             .child(left_title)
             .child(controls);
 
-        let body = match (&self.file_preview, &self.file_edit_textarea) {
-            (Some(LocalFilePreview::Code { .. }), Some(textarea)) if self.file_edit_active => {
+        let body = match (&file.file_preview, &file.file_edit_textarea) {
+            (Some(LocalFilePreview::Code { .. }), Some(textarea)) if file.file_edit_active => {
                 let editor_bg = if palette.dark {
                     Hsla::from(rgb(0x0B0C0E))
                 } else {
@@ -12263,7 +13200,7 @@ impl BeepWorkspace {
                     .overflow_y_scrollbar()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(Self::handle_file_preview_mouse_down),
+                        cx.listener(move |this,event,window,cx|this.handle_file_preview_mouse_down(id,event,window,cx)),
                     )
                     .child(code_list)
                     .into_any_element()
@@ -12344,6 +13281,7 @@ fn dock_icon_button(palette: &BeepPalette) -> gpui_kit::Div {
 
 fn render_dock_tab_icon(tab: DockTabKind, color: Hsla) -> AnyElement {
     match tab {
+        DockTabKind::Document(_) => icons::render_glyph(icons::UiGlyph::File, 11., color),
         DockTabKind::Files => icons::render_glyph(icons::UiGlyph::Folder, 11.0, color),
         DockTabKind::Changes => icons::render_glyph(icons::UiGlyph::Changes, 11.0, color),
         DockTabKind::Artifacts => icons::render_glyph(icons::UiGlyph::Artifacts, 11.0, color),
@@ -13243,7 +14181,7 @@ const fn default_pane_size(axis: ResizeAxis) -> f32 {
         ResizeAxis::Sidebar => SIDEBAR_WIDTH_PX,
         ResizeAxis::RightDock => RIGHT_DOCK_WIDTH_PX,
         ResizeAxis::ArtifactList => 148.,
-        ResizeAxis::RightBottomSplit => DEFAULT_RIGHT_BOTTOM_HEIGHT_PX,
+        ResizeAxis::BelowSplit | ResizeAxis::RightBottomSplit => DEFAULT_RIGHT_BOTTOM_HEIGHT_PX,
     }
 }
 
@@ -13266,7 +14204,7 @@ fn compute_resized_pane_size(
         }
         ResizeAxis::ArtifactList => (resize.start_size + mouse_y - resize.start_y)
             .clamp(48., (window_height_px * 0.65).max(48.)),
-        ResizeAxis::RightBottomSplit => {
+        ResizeAxis::BelowSplit | ResizeAxis::RightBottomSplit => {
             let raw = resize.start_size - (mouse_y - resize.start_y);
             if window_height_px > 1.0 {
                 clamp_right_bottom_height(raw, window_height_px)
@@ -13329,11 +14267,13 @@ fn apply_dock_tab_drop(
 
     if drag.from == target_slot {
         let list = match target_slot {
+            DockSlot::Below => return false,
             DockSlot::Top => &mut *top_tabs,
             DockSlot::Bottom => &mut *bottom_tabs,
         };
         if before_tab == Some(tab) {
             match target_slot {
+                DockSlot::Below => return false,
                 DockSlot::Top => *top_mode = target_mode,
                 DockSlot::Bottom => *bottom_mode = Some(target_mode),
             }
@@ -13358,6 +14298,7 @@ fn apply_dock_tab_drop(
         }
 
         match target_slot {
+            DockSlot::Below => return false,
             DockSlot::Top => *top_mode = target_mode,
             DockSlot::Bottom => *bottom_mode = Some(target_mode),
         }
@@ -13365,6 +14306,7 @@ fn apply_dock_tab_drop(
     }
 
     match target_slot {
+        DockSlot::Below => false,
         DockSlot::Bottom => {
             if top_tabs.contains(&tab) && top_tabs.len() <= 1 {
                 return false;
@@ -14017,6 +14959,7 @@ mod tests {
             right_bottom_height_px: 260.0,
             top_tabs: top_tabs.clone(),
             bottom_tabs: bottom_tabs.clone(),
+            ..Default::default()
         };
         saved.save(tmp.path());
         let loaded = SavedDockLayout::load(tmp.path());
@@ -14522,13 +15465,27 @@ mod tests {
                     cx,
                 );
                 assert_eq!(
-                    ws.conversation.as_ref().expect("secondary").row.id,
+                    ws.conversations.values().next().expect("secondary").row.id,
                     rows[1].id
                 );
                 assert_eq!(
                     ws.controller.open_session_arc().expect("primary").row.id,
                     first.id
                 );
+                let tab = ws.active_top_dock_tab().expect("secondary tab");
+                ws.drop_dock_tab(
+                    super::DraggedDockTab {
+                        tab,
+                        from: super::DockSlot::Top,
+                    },
+                    super::DockSlot::Below,
+                    None,
+                    cx,
+                );
+                ws.select_session(rows[1].machine_id.clone(), rows[1].id.clone(), cx);
+                assert!(!ws.has_dock_tab(tab));
+                ws.select_session(first.machine_id.clone(), first.id.clone(), cx);
+                assert_eq!(ws.below_mode, Some(tab.to_dock_mode()));
                 assert!(!ws.new_session_mode);
             });
             cx.run_until_parked();
@@ -14672,8 +15629,10 @@ mod tests {
             workspace.update_in(cx, |ws, window, cx| {
                 ws.navigate(MainScreen::Session, cx);
                 ws.open_artifact_path(&file_path, false, window, cx);
-                assert_eq!(ws.right_dock_mode(), RightDockMode::FilePreview);
-                assert!(!ws.file_edit_active);
+                let RightDockMode::Document(id) = ws.right_dock_mode() else {
+                    panic!("expected a file tab")
+                };
+                assert!(!ws.files[&id].file_edit_active);
 
                 // Single and double clicks do NOT enter edit mode.
                 for count in [1usize, 2usize] {
@@ -14684,8 +15643,11 @@ mod tests {
                         click_count: count,
                         first_mouse: false,
                     };
-                    ws.handle_file_preview_mouse_down(&ev, window, cx);
-                    assert!(!ws.file_edit_active, "click_count={count} must not edit");
+                    ws.handle_file_preview_mouse_down(id, &ev, window, cx);
+                    assert!(
+                        !ws.files[&id].file_edit_active,
+                        "click_count={count} must not edit"
+                    );
                 }
 
                 // Triple-click enters edit mode on LocalFilePreview::Code.
@@ -14696,30 +15658,47 @@ mod tests {
                     click_count: 3,
                     first_mouse: false,
                 };
-                ws.handle_file_preview_mouse_down(&triple, window, cx);
-                assert!(ws.file_edit_active);
-                assert!(!ws.file_edit_dirty);
-                assert!(ws.file_edit_textarea.is_some());
+                ws.handle_file_preview_mouse_down(id, &triple, window, cx);
+                assert!(ws.files[&id].file_edit_active);
+                assert!(!ws.files[&id].file_edit_dirty);
+                assert!(ws.files[&id].file_edit_textarea.is_some());
 
                 // Modify buffer in textarea and save.
                 let updated = "fn greet() {\n    println!(\"new\");\n    println!(\"done\");\n}\n";
-                if let Some(ref ta) = ws.file_edit_textarea {
+                if let Some(ref ta) = ws.files[&id].file_edit_textarea {
                     ta.update(cx, |state, cx| {
                         state.set_value(updated, window, cx);
                     });
                 }
-                ws.file_edit_dirty = true;
-                ws.save_file_edit(cx);
+                ws.files.get_mut(&id).unwrap().file_edit_dirty = true;
+                let second = work_dir.path().join("second.rs");
+                std::fs::write(&second, "// second").expect("seed second file");
+                ws.open_artifact_path(&second, false, window, cx);
+                assert_eq!(ws.files.len(), 2);
+                let tab = DockTabKind::Document(id);
+                ws.drop_dock_tab(
+                    super::DraggedDockTab {
+                        tab,
+                        from: super::DockSlot::Top,
+                    },
+                    super::DockSlot::Below,
+                    None,
+                    cx,
+                );
+                assert_eq!(ws.below_mode, Some(RightDockMode::Document(id)));
+                ws.close_tab(tab, cx);
+                assert!(ws.files[&id].file_edit_dirty);
+                ws.save_file_edit(id, cx);
 
-                assert!(!ws.file_edit_dirty);
-                assert!(!ws.file_edit_saving);
-                assert_eq!(ws.file_edit_status.as_deref(), Some("Saved"));
+                assert!(!ws.files[&id].file_edit_dirty);
+                assert!(!ws.files[&id].file_edit_saving);
+                assert_eq!(ws.files[&id].file_edit_status.as_deref(), Some("Saved"));
                 assert_eq!(
                     std::fs::read_to_string(&file_path).expect("saved disk content"),
                     updated
                 );
 
-                match &ws.file_preview {
+                match &ws.files[&id].file_preview {
                     Some(super::LocalFilePreview::Code { lines, text, .. }) => {
                         assert_eq!(text, updated);
                         assert_eq!(
@@ -14736,9 +15715,12 @@ mod tests {
                 }
 
                 // Exiting edit mode resets edit state cleanly while keeping updated preview lines.
-                ws.end_file_edit(cx);
-                assert!(!ws.file_edit_active);
-                assert!(ws.file_edit_textarea.is_none());
+                ws.end_file_edit(id, cx);
+                assert!(!ws.files[&id].file_edit_active);
+                assert!(ws.files[&id].file_edit_textarea.is_none());
+                ws.close_tab(tab, cx);
+                assert_eq!(ws.files.len(), 1);
+                assert_eq!(ws.below_mode, None);
             });
         });
     }

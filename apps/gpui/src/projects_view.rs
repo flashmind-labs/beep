@@ -694,6 +694,7 @@ pub type ProjectSessionCallback =
 
 #[derive(Clone, Copy)]
 pub enum ProjectSessionAction {
+    Continue,
     Open,
     Beside,
     Move,
@@ -765,6 +766,7 @@ impl SessionActions for gpui_kit::Stateful<gpui_kit::Div> {
             for (label, action) in [
                 ("Open session", ProjectSessionAction::Open),
                 ("Open alongside", ProjectSessionAction::Beside),
+                ("Continue with", ProjectSessionAction::Continue),
                 ("Move session", ProjectSessionAction::Move),
             ] {
                 let selected = drag.clone();

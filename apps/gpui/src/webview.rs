@@ -127,6 +127,17 @@ impl LazyHtmlPreview {
         cx.notify();
     }
 
+    pub(crate) fn sync_visibility(&self, visible: bool, cx: &mut Context<Self>) {
+        if let Some(webview) = &self.webview
+            && webview.read(cx).visible() != visible
+        {
+            webview.update(
+                cx,
+                |view, _| if visible { view.show() } else { view.hide() },
+            );
+        }
+    }
+
     /// Hides and drops the child webview so memory returns to baseline.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if let Some(webview) = self.webview.take() {

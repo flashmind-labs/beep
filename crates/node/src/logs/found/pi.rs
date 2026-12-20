@@ -24,6 +24,22 @@ use std::{
     sync::Arc,
 };
 
+pub(crate) fn folder_name(folder: &Path) -> String {
+    let text = folder.to_string_lossy();
+    let text: String = text
+        .trim_start_matches(['/', '\\'])
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    format!("--{text}--")
+}
+
 /// pi's sessions folder, when it has one here.
 pub(crate) fn locate() -> Option<PathBuf> {
     configured().filter(|sessions| sessions.is_dir())
