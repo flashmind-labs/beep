@@ -7,6 +7,21 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.25] - 2026-12-20
+
+### Added
+
+- On desktop, filter Needs you by agents, pull requests or assigned issues. The list scrolls after three rows and keeps its height when you switch filters.
+- On desktop, press Cmd+J then Right or Down to hide or restore the pane beside or below chat.
+
+### Changed
+
+- Beep desktop no longer lists Hermes in the agent picker.
+
+### Fixed
+
+- On desktop, a single swipe in Home now moves one row of session cards without skipping rows.
+
 ## [0.11.24] - 2026-12-18
 
 ### Fixed
