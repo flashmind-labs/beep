@@ -12,7 +12,7 @@ import { P, type MediaTab } from "../../stores/agentpane/pane-state.ts";
 import { noteTab } from "./pane-tabs.ts";
 import { readError, readFile, saveFile } from "../../stores/agentpane/read-file.ts";
 
-function PdfExportView({ blob, name, note, children }: { blob: Blob; name: string; note: string | null; children: ReactNode }) {
+function PdfCanvasView({ source, name, note, children }: { source: Blob | ArrayBuffer; name: string; note: string | null; children: ReactNode }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [page, setPage] = useState(1);
   const [error, setError] = useState("");
@@ -22,9 +22,14 @@ function PdfExportView({ blob, name, note, children }: { blob: Blob; name: strin
   useEffect(() => {
     let live = true;
     let task: PDFDocumentLoadingTask | null = null;
+    setPdf(null);
+    setPage(1);
+    setDrawn(false);
+    setError("");
     void (async () => {
       const [{ getDocument, GlobalWorkerOptions }, data] = await Promise.all([
-        import("pdfjs-dist/legacy/build/pdf.mjs"), blob.arrayBuffer(),
+        import("pdfjs-dist/legacy/build/pdf.mjs"),
+        source instanceof Blob ? source.arrayBuffer() : Promise.resolve(source.slice(0)),
       ]);
       if (!live) return;
       const assets = new URL("pdfjs/", location.href);
@@ -38,7 +43,7 @@ function PdfExportView({ blob, name, note, children }: { blob: Blob; name: strin
       if (live) setPdf(document);
     })().catch(() => { if (live) setError("Could not open the PDF preview."); });
     return () => { live = false; void task?.destroy().catch(() => {}); };
-  }, [blob]);
+  }, [source]);
 
   useEffect(() => {
     const element = canvas.current;
@@ -60,7 +65,7 @@ function PdfExportView({ blob, name, note, children }: { blob: Blob; name: strin
   }, [pdf, page]);
 
   const turn = (to: number) => { setDrawn(false); setError(""); setPage(to); };
-  return <><div className="agpstage pdf-export">
+  return <><div className="agpstage pdf">
     {error ? <div className="agpmsg derr">{error}</div> : !drawn && <div className="agpmsg"><Spinner />Opening PDF…</div>}
     <canvas ref={canvas} hidden={!drawn || !!error} role="img" aria-label={`${name}, page ${page}`} />
   </div><div className="agpacts">
@@ -126,10 +131,11 @@ function duration(length: number) {
 }
 
 export function PdfView({ tab, machine }: { tab: MediaTab; machine: string | null }) {
-  if (tab.exported) return <PdfExportView blob={tab.exported.blob} name={tab.name} note={tab.note}>
+  const source = tab.exported?.blob ?? tab.bytes;
+  if (!source) return null;
+  return <PdfCanvasView source={source} name={tab.name} note={tab.note ?? `PDF · ${fileSize(tab.size)}`}>
     <FileActions tab={tab} machine={machine} label="Open in Preview" />
-  </PdfExportView>;
-  return <><div className="agpstage pdf"><iframe title={tab.name} src={tab.url ?? undefined} /></div><div className="agpacts"><span className="meta">{tab.note ?? `PDF · ${fileSize(tab.size)}`}</span><span className="sp" /><FileActions tab={tab} machine={machine} label="Open in Preview" /></div></>;
+  </PdfCanvasView>;
 }
 
 function ModelFooter({ tab, machine }: { tab: MediaTab; machine: string | null }) {

@@ -152,8 +152,8 @@ export async function load(t: MediaTab, again = false) {
     if (again) replacing(t);
     const was = t.url;
     t.size = bytes.length;
-    t.bytes = t.kind === "model" ? (bytes.buffer as ArrayBuffer) : undefined;
-    t.url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime || "application/octet-stream" }));
+    t.bytes = t.kind === "model" || t.kind === "pdf" ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : undefined;
+    t.url = t.kind === "pdf" ? null : URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime || "application/octet-stream" }));
     if (was?.startsWith("blob:")) URL.revokeObjectURL(was);
     t.tries = 0;
   } catch (e) {
