@@ -29,6 +29,8 @@ async function attach(name: string, path: string) {
 
 test("a submitted form keeps its account and cannot finish a later form's start", { timeout: 5000 }, async t => {
   t.mock.method(window.HTMLCanvasElement.prototype, "getContext", () => null);
+  Object.defineProperty(window, "matchMedia", { configurable: true, value: () => ({ matches: false }) });
+  t.after(() => { Reflect.deleteProperty(window, "matchMedia"); });
   Object.defineProperty(globalThis, "FileReader", { configurable: true, value: window.FileReader });
   t.after(() => { Reflect.deleteProperty(globalThis, "FileReader"); });
   const host: AgentHost = {
