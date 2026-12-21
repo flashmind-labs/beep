@@ -372,6 +372,10 @@ pub struct TerminalRecord {
     pub cwd: String,
     /// Milliseconds since the Unix epoch.
     pub started_at: u64,
+    /// The coding agent session whose pane owns this terminal, when opened
+    /// from one. Added after `started_at`.
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 /// `session-move/<id>`: a coding agent session a desktop moves from one

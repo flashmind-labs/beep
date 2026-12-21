@@ -47,7 +47,7 @@ export function focusTab(id: string) {
   paneOf(d)?.focus({ preventScroll: true });
 }
 
-export function open(t: Pick<MediaTab, "id" | "kind" | "name" | "path" | "url"> & Partial<MediaTab>) {
+export function open(t: Pick<MediaTab, "id" | "kind" | "name" | "path" | "url"> & Partial<MediaTab>, focus = true) {
   if (!openTabs().some(x => x.id === t.id)) {
     const tab: MediaTab = { size: 0, started: Date.now(), done: 0, error: "", rev: 0, viewHidden: false, note: null, player: null, playerAt: 0, ...t };
     addTab(tab);
@@ -59,7 +59,11 @@ export function open(t: Pick<MediaTab, "id" | "kind" | "name" | "path" | "url"> 
     }
   }
 
-  focusTab(t.id);
+  if (focus) focusTab(t.id);
+  else {
+    rememberPane();
+    redraw();
+  }
 }
 
 /// Opens the file at `path` (relative to the session's folder, absolute, or

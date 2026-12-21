@@ -6,7 +6,7 @@ import { readLayout, withFolded, type PaneLayout } from "../../stores/agentpane/
 import { paneModel, openTabs } from "./media-layout.ts";
 import { P, type MediaTab } from "../../stores/agentpane/pane-state.ts";
 import { PANE } from "../../stores/bar/core.ts";
-import { readView, viewKey, writeView } from "../../stores/agentpane/view-memory.ts";
+import { MAX_INLINE_DATA_URL, readView, viewKey, writeView } from "../../stores/agentpane/view-memory.ts";
 
 const KEY = `beep.mediaPane.${PANE ? "window" : "bar"}`;
 
@@ -32,7 +32,7 @@ export function rememberPane() {
   const key = viewKey(P.session.machine_id, P.session.id);
   const pending = openTabs().filter(t => t.kind === "term" && !t.term && !t.existing && !t.closed);
   if (pending.length) startingTerminals.set(key, pending); else startingTerminals.delete(key);
-  writeView(windowPreferenceKey(key), { on: paneModel.getState().on, layout: keptLayout(), zoom: paneModel.getState().zoom, tabs: openTabs().filter(t => !t.closed && !t.exported).map(savedTab) });
+  writeView(windowPreferenceKey(key), { on: paneModel.getState().on, layout: keptLayout(), zoom: paneModel.getState().zoom, tabs: openTabs().filter(t => !t.closed && !t.exported && !(t.url?.startsWith("data:") && t.url.length > MAX_INLINE_DATA_URL && !t.path)).map(savedTab) });
 }
 
 function savedTab(t: MediaTab) {
@@ -53,8 +53,9 @@ export function readTerminal(value: unknown): TerminalRow | null {
     && "state" in value && typeof value.state === "string"
     && "code" in value && (value.code === null || typeof value.code === "number")
     && "started_at" in value && typeof value.started_at === "number")) return null;
+  const session_id = "session_id" in value && typeof value.session_id === "string" ? value.session_id : null;
   return { id: value.id, project: value.project, machine_id: value.machine_id, machine_name: value.machine_name,
-    name: value.name, command: value.command, cwd: value.cwd, state: value.state, code: value.code, started_at: value.started_at };
+    name: value.name, command: value.command, cwd: value.cwd, state: value.state, code: value.code, started_at: value.started_at, session_id };
 }
 
 /// A shell can finish starting after navigation released its tab.

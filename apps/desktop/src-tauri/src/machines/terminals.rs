@@ -80,6 +80,7 @@ fn view(fleet: &Fleet, row: &Row, state: TerminalState) -> TerminalRow {
         state: state.into(),
         code,
         started_at: record.started_at,
+        session_id: record.session_id.clone(),
     }
 }
 
@@ -312,6 +313,51 @@ pub async fn terminals_all(
     Ok(Some(load_all(&app, &fleet, &held, false).await?))
 }
 
+/// The terminals owned by coding agent session `session_id`, checked against
+/// their machines.
+#[tauri::command]
+pub async fn terminals_for_session(
+    fleet: Machines<'_>,
+    session_id: String,
+) -> Result<Option<Vec<TerminalRow>>> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+
+    let matching: Vec<Row> = rows(&fleet)
+        .into_iter()
+        .filter(|row| {
+            row.record.session_id.as_deref() == Some(session_id)
+                && !fleet.node_ops().is_closing_terminal(row.id)
+        })
+        .collect();
+    if matching.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+
+    Ok(Some(with_states(&fleet, matching).await?))
+}
+
+/// Links terminal `id` to coding agent session `session_id`, such as when a
+/// project draft starts its session with a terminal tab already open.
+#[tauri::command]
+pub async fn terminal_bind_session(
+    fleet: Machines<'_>,
+    id: Uuid,
+    session_id: String,
+) -> Result<()> {
+    let session_id = field("session", &session_id)?.to_owned();
+    let Some(mut row) = find(&fleet, id) else {
+        return Ok(());
+    };
+    if row.record.session_id.as_deref() == Some(session_id.as_str()) {
+        return Ok(());
+    }
+    row.record.session_id = Some(session_id);
+    save(&fleet, &row).await
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewShell {
@@ -322,6 +368,8 @@ pub struct NewShell {
     cwd: String,
     cols: u32,
     rows: u32,
+    #[serde(default)]
+    session_id: Option<String>,
 }
 
 #[tauri::command]
@@ -332,6 +380,10 @@ pub async fn terminal_open(fleet: Machines<'_>, terminal: NewShell) -> Result<Op
         command => Some(field("command", command)?),
     };
     let project = optional("project", &terminal.project)?;
+    let session_id = match terminal.session_id.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(id) => Some(field("session", id)?.to_owned()),
+    };
     let name = match terminal.name.trim() {
         "" => command.unwrap_or("shell").to_owned(),
         name => field("name", name)?.to_owned(),
@@ -361,6 +413,7 @@ pub async fn terminal_open(fleet: Machines<'_>, terminal: NewShell) -> Result<Op
             command: task.command,
             cwd: cwd.unwrap_or_else(|| HOME.to_owned()),
             started_at: epoch_ms(SystemTime::now()),
+            session_id,
         },
     };
     if let Err(e) = save(&fleet, &row).await {

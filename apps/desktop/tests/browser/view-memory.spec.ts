@@ -32,6 +32,10 @@ test("a project draft keeps its terminal and dock mounted as its start, then as 
   const calls = await page.evaluate(() => window.__navigation.calls());
   expect(calls.filter(call => call.command === "terminal_open")).toHaveLength(1);
   expect(calls.filter(call => call.command === "terminal_close")).toHaveLength(0);
+  expect(calls.filter(call => call.command === "terminal_bind_session")).toContainEqual({
+    command: "terminal_bind_session",
+    args: { id: "shell-one", sessionId: "started" },
+  });
 });
 
 test("a reopened session restores its file tab", async ({ page }) => {
@@ -45,6 +49,7 @@ test("a reopened session restores its file tab", async ({ page }) => {
   }}));
   await expect(page.getByRole("tab", { name: /^sample.ts Close/ })).toBeVisible();
   await expect(page.getByRole("tab", { name: /^sample.ts Close/ })).toHaveAttribute("aria-selected", "true");
+  expect(await page.evaluate(() => localStorage.getItem("beep.projectView.build-box\nnotice-one"))).toBeNull();
   const code = page.locator(".agcode:visible");
   await code.evaluate(node => { node.scrollTop = 700; });
   await expect.poll(() => code.evaluate(node => node.scrollTop)).toBe(700);
@@ -237,4 +242,24 @@ test("restoring a cached pane binds its terminal action once", async ({ page }) 
   await page.getByRole("button", { name: "+ Terminal", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "terminal_open").length)).toBe(1);
   await expect(page.locator('[role="tab"][data-mtab^="term:"]')).toHaveCount(1);
+});
+
+test("a session shows running terminals tagged with its session id without saved view memory", async ({ page }) => {
+  await openDesktop(page, true, {
+    terminals_for_session: [
+      { id: "shell-session", project: projectName, machine_id: "build-box", machine_name: "build-box", name: "dev-server", command: "", cwd: "/srv/project", state: "running", code: null, started_at: 1, session_id: "notice-one" },
+      { id: "shell-other", project: projectName, machine_id: "build-box", machine_name: "build-box", name: "other-shell", command: "", cwd: "/srv/project", state: "running", code: null, started_at: 1, session_id: "notice-two" },
+    ],
+  });
+  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  const tab = page.locator('[role="tab"][data-mtab="term:shell-session"]');
+  await expect(tab).toBeVisible();
+  await expect(tab).toContainText("dev-server");
+  await expect(page.locator('[role="tab"][data-mtab="term:shell-other"]')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "terminal_attach").length)).toBeGreaterThan(0);
+  // Opening a new terminal in the session passes sessionId to terminal_open.
+  await page.getByRole("button", { name: "+ Terminal", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "terminal_open").length)).toBe(1);
+  const openCall = await page.evaluate(() => window.__navigation.calls().find(c => c.command === "terminal_open"));
+  expect((openCall?.args as { terminal?: { sessionId?: string } })?.terminal?.sessionId).toBe("notice-one");
 });

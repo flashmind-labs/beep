@@ -361,6 +361,7 @@ pub(crate) fn quit(app: &tauri::AppHandle) {
     }
 
     app.state::<Arc<store::view_cache::ViewCache>>().flush();
+    app.state::<Arc<store::view_memory::ViewMemory>>().flush();
     app.state::<Arc<agents::outbox::Outbox>>().sync();
     app.state::<Arc<agents::starts::Starts>>().sync();
     #[cfg(desktop)]

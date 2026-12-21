@@ -400,6 +400,10 @@ pub fn run() {
             center::usage::usage_get,
             store::view_cache::center_cached,
             store::view_cache::center_keep_pages,
+            store::view_memory::view_memory_all,
+            store::view_memory::view_memory_set,
+            store::view_memory::view_memory_import,
+            store::view_memory::view_memory_forget,
             center::window::center_close_window,
             center::targets::center_open_window,
             center::window::center_open_windows,
@@ -440,6 +444,7 @@ pub fn run() {
             machines::devices::device_platforms,
             machines::devices::device_shutdown,
             machines::terminals::terminal_attach,
+            machines::terminals::terminal_bind_session,
             machines::terminals::terminal_close,
             machines::terminals::terminal_detach,
             machines::terminals::terminal_input,
@@ -447,6 +452,7 @@ pub fn run() {
             machines::terminals::terminal_output,
             machines::terminals::terminal_resize,
             machines::terminals::terminals_all,
+            machines::terminals::terminals_for_session,
             machines::terminals::terminals_list,
             machines::tools::update_machine_tool,
             machines::tools::machine_set_up,
@@ -774,6 +780,9 @@ fn setup(
         dir.join("views.json"),
         env!("CARGO_PKG_VERSION"),
     ));
+    let view_memory = Arc::new(store::view_memory::ViewMemory::load(
+        dir.join("view-memory.json"),
+    ));
 
     let palette_store = palette_store::PaletteStore::load(&views);
     app.manage(palette::PaletteCache::load(&palette_store)?);
@@ -781,6 +790,7 @@ fn setup(
     #[cfg(desktop)]
     app.manage(Arc::new(palette_store::copies::Copies::load(&dir)));
     app.manage(views);
+    app.manage(view_memory);
     app.manage(Arc::new(agents::kept_transcripts::KeptTranscripts::new(
         dir.join("transcripts"),
     )));

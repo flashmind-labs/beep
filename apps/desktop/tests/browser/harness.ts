@@ -294,9 +294,19 @@ function installNativeBoundary(data: Fixture & { responses: Record<string, unkno
     dictation_mic_enter: "00000000-0000-0000-0000-000000000099",
     dictation_mic_leave: true,
   };
-  const emptyLists = ["list_machines", "agent_hosts", "agent_reviews", "agent_tasks", "agent_artifacts", "agent_running", "agent_editors", "editors", "project_groups", "projects_on_top", "project_sync", "found_projects", "project_syncthing", "notes_list", "terminal_list", "terminals_list", "terminals_all", "dictation_local_models", "center_open_windows"];
+  const emptyLists = ["list_machines", "agent_hosts", "agent_reviews", "agent_tasks", "agent_artifacts", "agent_running", "agent_editors", "editors", "project_groups", "projects_on_top", "project_sync", "found_projects", "project_syncthing", "notes_list", "terminal_list", "terminals_list", "terminals_all", "terminals_for_session", "dictation_local_models", "center_open_windows"];
   for (const command of emptyLists) answers[command] = [];
   Object.assign(answers, data.responses);
+  const VIEW_MEMORY_KEY = "__beep_test_view_memory";
+  const readDiskMemory = (): Record<string, unknown> => {
+    try {
+      const parsed: unknown = JSON.parse(sessionStorage.getItem(VIEW_MEMORY_KEY) ?? "{}");
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+    } catch { return {}; }
+  };
+  const writeDiskMemory = (next: Record<string, unknown>) => {
+    try { sessionStorage.setItem(VIEW_MEMORY_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+  };
   // `failing` in the responses names commands that fail from the first call, until `allow`.
   if (Array.isArray(answers.failing)) for (const command of answers.failing) if (typeof command === "string") failing.add(command);
   const boundary: NativeBoundary = {
@@ -400,6 +410,41 @@ function installNativeBoundary(data: Fixture & { responses: Record<string, unkno
             if (page !== undefined) return structuredClone({ Rows: page });
           }
           if (opKey && opKey in table) return structuredClone({ [opKey]: table[opKey] });
+        }
+
+        if (command === "view_memory_all") {
+          return structuredClone(readDiskMemory());
+        }
+
+        if (command === "view_memory_set" && typeof args.key === "string") {
+          const next = readDiskMemory();
+          next[args.key] = structuredClone(args.value);
+          writeDiskMemory(next);
+          return null;
+        }
+
+        if (command === "view_memory_import" && args.entries && typeof args.entries === "object" && !Array.isArray(args.entries)) {
+          const next = readDiskMemory();
+          for (const [k, v] of Object.entries(args.entries as Record<string, unknown>)) {
+            if (!(k in next)) next[k] = structuredClone(v);
+          }
+          writeDiskMemory(next);
+          return null;
+        }
+
+        if (command === "view_memory_forget" && typeof args.prefix === "string") {
+          const next = readDiskMemory();
+          const prefix = args.prefix;
+          for (const k of Object.keys(next)) {
+            if (k === prefix || k.startsWith(prefix + ":")) delete next[k];
+          }
+          writeDiskMemory(next);
+          return null;
+        }
+
+        if (command === "terminals_for_session" && typeof args.sessionId === "string") {
+          const list = Array.isArray(answers.terminals_for_session) ? answers.terminals_for_session : [];
+          return structuredClone(list.filter(row => row && typeof row === "object" && (!("session_id" in row) || row.session_id === args.sessionId)));
         }
 
         return structuredClone(answers[command] ?? null);

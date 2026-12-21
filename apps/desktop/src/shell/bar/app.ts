@@ -20,5 +20,7 @@ perfView("bar");
 initConversationSwitcher({ open: session => openSession(session) });
 import "./events.ts";
 import { show } from "./views.ts";
+import { loadViewMemory } from "../../stores/agentpane/view-memory.ts";
 
+void loadViewMemory().catch(e => console.warn("view memory:", e));
 show(null);

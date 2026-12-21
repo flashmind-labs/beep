@@ -4,7 +4,7 @@
 // session, opening and closing its tabs, showing a tab. Its state is in
 // pane-state.ts, its tabs' files and drawing in media-draw.ts and
 // media-layout.ts.
-import { viewKey } from "../../stores/agentpane/view-memory.ts";
+import { unforgetView, viewKey } from "../../stores/agentpane/view-memory.ts";
 import { hasPreview } from "../../stores/agentpane/html-preview-state.ts";
 import { ARTS, FILES, RUNNING, SUBS, baseName, type Dock, DOCKS, isDock, moveTab, type PaneLayout, readLayout, SIDE_BY_SIDE_MIN, tabDock, withWindowFold } from "../../stores/agentpane/media-state.ts";
 import { terminalName } from "../../stores/agentpane/files-state.ts";
@@ -14,8 +14,9 @@ import { revalidateChanges, writingComment } from "./changes.ts";
 import { pointFilesAt } from "./files.ts";
 import { paneRoot, startWorktrees, stopWorktrees } from "../../stores/agentpane/worktree.ts";
 import { unfollowFiles } from "./reload.ts";
-import { type TermPlace } from "./terminal.ts";
-import type { TerminalRow } from "../../stores/terminals/terminal-state.ts";
+import { bindTermSession, type TermPlace } from "./terminal.ts";
+import { endsForGood, type TerminalRow } from "../../stores/terminals/terminal-state.ts";
+import { invoke } from "../../ui/tauri.ts";
 import { newTermLike } from "../../stores/terminals/newkey-state.ts";
 
 import { readingFrom } from "../../stores/agentpane/read-file.ts";
@@ -32,10 +33,29 @@ import { savedIn } from "../../ui/platform.ts";
 
 export { RUNNING, SUBS };
 let watchedShellEl: HTMLElement | null = null;
+let paneGen = 0;
+
+function realSessionId(id: string): string | undefined {
+  return id && !id.startsWith("start:") ? id : undefined;
+}
+
+/// Attaches running terminals tagged with `sessionId` that are not already open
+/// as tabs in this pane, without stealing focus.
+async function attachSessionTerminals(s: PaneSession, sessionId: string, gen: number) {
+  const rows = await invoke<TerminalRow[] | null>("terminals_for_session", { sessionId }).catch(() => null);
+  if (gen !== paneGen || memory.released || P.session?.id !== s.id || P.session?.machine_id !== s.machine_id) return;
+  for (const row of rows ?? []) {
+    if (endsForGood(row.state)) continue;
+    if (openTabs().some(t => t.term?.row.id === row.id || t.existing?.id === row.id || t.id === `term:${row.id}`)) continue;
+    open({ id: `term:${row.id}`, kind: "term", name: row.name, path: null, url: null, existing: row }, false);
+  }
+}
 
 /// Starts the pane for session `s`, closing what the last one had open.
 export function startPane(s: PaneSession, drawNow = true) {
   closePaneTabs();
+  const gen = ++paneGen;
+  unforgetView(s.machine_id, s.id);
   P.session = s;
   readingFrom.machine = s.machine_name;
   memory.released = true;
@@ -95,6 +115,8 @@ export function startPane(s: PaneSession, drawNow = true) {
   memory.released = false;
   ensureWindowLayout();
   rememberPane();
+  const sessionId = realSessionId(s.id);
+  if (sessionId) void attachSessionTerminals(s, sessionId, gen);
 }
 
 /// The bar opens a session with its docks folded, the conversation first.
@@ -111,6 +133,21 @@ export function rebindPane(s: PaneSession) {
   P.session = s;
   readingFrom.machine = s.machine_name;
   if (was && was.machine_id !== s.machine_id) for (const t of openTabs().filter(x => x.kind !== "term")) closeTab(t.id);
+  const sessionId = realSessionId(s.id);
+  if (sessionId && was?.id !== s.id) {
+    unforgetView(s.machine_id, s.id);
+    for (const t of openTabs()) {
+      if (t.kind !== "term" || t.closed) continue;
+      if (t.at) t.at = { ...t.at, session_id: sessionId };
+      const row = t.term?.row ?? t.existing;
+      if (!row || row.session_id === sessionId) continue;
+      const bound = { ...row, session_id: sessionId };
+      if (t.term) t.term.row = bound;
+      if (t.existing) t.existing = bound;
+      void bindTermSession(row.id, sessionId).catch(e => console.warn("binding terminal to session:", e));
+    }
+    rememberPane();
+  }
   readWorktrees(s);
   pointFilesAt();
   revalidateChanges();
@@ -123,6 +160,7 @@ export function restorePane() {
 }
 
 export function closePaneTabs() {
+  paneGen++;
   rememberPane();
   memory.released = true;
   unfollowFiles();
@@ -183,7 +221,10 @@ export function newTerminal(d?: Dock, zoom = false, like?: Omit<TermPlace, "name
   const { layout } = paneModel.getState();
   const to = d ? d : newest ? tabDock(layout, newest.id) : tabDock(layout, id);
   if (to !== tabDock(layout, id)) paneModel.setState({ layout: moveTab(layout, id, to) });
-  const at = like ?? { machine_id: s.machine_id, machine_name: s.machine_name, cwd: root, project: s.project ?? "" };
+  const sessionId = realSessionId(s.id);
+  const at = like
+    ? { ...like, ...(sessionId ? { session_id: sessionId } : {}) }
+    : { machine_id: s.machine_id, machine_name: s.machine_name, cwd: root, project: s.project ?? "", ...(sessionId ? { session_id: sessionId } : {}) };
   open({ id, kind: "term", name, path: null, url: null, at, error: at.machine_id ? "" : "No machine has a checkout of this project to open a terminal in." });
   if (zoom) { paneModel.setState({ zoom: dockOf(id) }); place(); }
 }

@@ -1,4 +1,4 @@
-import { forgetView } from "../agentpane/view-memory.ts";
+import { forgetView, unforgetView } from "../agentpane/view-memory.ts";
 // Running sessions disappear as soon as closing starts. A refusal restores them.
 import { invoke, listen } from "../../ui/tauri.ts";
 import type { RunningAgent } from "./running-state.ts";
@@ -44,6 +44,7 @@ export async function closeSession(s: Ref & { agent: string }) {
 /// Session `s` was resumed: its row shows again, whatever its close said.
 export function reopened(s: Ref) {
   closings.clear(s);
+  unforgetView(s.machine_id, s.id);
   changed();
 }
 

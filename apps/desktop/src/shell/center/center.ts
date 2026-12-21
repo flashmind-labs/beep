@@ -60,6 +60,7 @@ import { followToolUpdates } from "../../screens/machines/machines.tsx";
 import { dialogOpen } from "../../ui/parts.tsx";
 import { startupDrawn, startupStage } from "../../ui/perf.ts";
 import { dropKeptFrame, followHomeFrame } from "../../screens/center/home-frame.ts";
+import { loadViewMemory } from "../../stores/agentpane/view-memory.ts";
 
 const showShortcuts = () => void import("../../ui/shortcutsheet.tsx").then(m => m.toggleShortcuts());
 const showReport = () => void import("../../screens/report/report.tsx").then(m => m.openReport(document.body, debugWithAgent));
@@ -297,6 +298,7 @@ async function showCached() {
   const [cached, mac] = await Promise.all([
     invoke<CachedViews | null>("center_cached").catch(e => { console.warn("kept views:", e); return null; }),
     ensureMac().catch(() => null),
+    loadViewMemory().catch(e => console.warn("view memory:", e)),
   ]);
   startupStage("kept views read");
   const home = seed(state, cached);

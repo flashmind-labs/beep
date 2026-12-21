@@ -42,6 +42,8 @@ pub struct TerminalRow {
     pub(crate) code: Option<i32>,
     /// In milliseconds since the Unix epoch.
     pub(crate) started_at: u64,
+    /// The coding agent session whose pane owns this terminal, when opened from one.
+    pub(crate) session_id: Option<String>,
 }
 
 impl From<Terminal> for TerminalRow {
@@ -61,6 +63,7 @@ impl From<Terminal> for TerminalRow {
             state: t.state.into(),
             code,
             started_at: epoch_ms(t.started_at),
+            session_id: None,
         }
     }
 }

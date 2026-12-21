@@ -1,7 +1,7 @@
 // Reading a tab's file from the session's machine, a part at a time, and
 // starting a terminal tab.
 import { viewKey } from "../../stores/agentpane/view-memory.ts";
-import { dropTerm, followTerm, forgetTerm, killTerm, openTerm } from "./terminal.ts";
+import { bindTermSession, dropTerm, followTerm, forgetTerm, killTerm, openTerm } from "./terminal.ts";
 import { openTabs } from "./media-layout.ts";
 import { rememberPane, rememberTerminal } from "./pane-memory.ts";
 import { type TreeText, type MediaTab, P, newFileEdit, redraw, refollow } from "../../stores/agentpane/pane-state.ts";
@@ -108,7 +108,15 @@ export async function startTerminal(t: MediaTab) {
     // One that runs already is followed; a new one starts where the tab was opened.
     const term = await (t.existing ? followTerm(t.existing, hooks) : openTerm({ ...t.at!, name: t.name }, hooks));
 
-    if (key) rememberTerminal(key, t, term.row);
+    const active = P.session;
+    const activeId = active && active.id && !active.id.startsWith("start:") ? active.id : null;
+    if (!t.existing && active && activeId && openTabs().includes(t) && term.row.session_id !== activeId) {
+      term.row = { ...term.row, session_id: activeId };
+      void bindTermSession(term.row.id, activeId).catch(e => console.warn("binding terminal to session:", e));
+    }
+
+    const saveKey = active && openTabs().includes(t) ? viewKey(active.machine_id, active.id) : key;
+    if (saveKey) rememberTerminal(saveKey, t, term.row);
 
     if (!openTabs().includes(t)) {
       // Only an explicit tab close stops a shell that was still starting.
@@ -118,6 +126,12 @@ export async function startTerminal(t: MediaTab) {
       }
 
       return dropTerm(term);
+    }
+
+    if (openTabs().some(other => other !== t && (other.term?.row.id === term.row.id || other.existing?.id === term.row.id))) {
+      dropTerm(term);
+      closeTab(t.id);
+      return;
     }
 
     t.term = term;

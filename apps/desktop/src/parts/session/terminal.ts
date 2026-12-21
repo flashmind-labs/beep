@@ -25,6 +25,7 @@ export interface TermPlace {
   cwd: string;
   name: string;
   project: string;
+  session_id?: string;
 }
 
 type TermHooks = Pick<PaneTerm, "onEnd" | "onLink" | "onEscape">;
@@ -32,9 +33,14 @@ type TermHooks = Pick<PaneTerm, "onEnd" | "onLink" | "onEscape">;
 /// Starts a shell at `place` and attaches to it.
 export async function openTerm(place: TermPlace, hooks: TermHooks): Promise<PaneTerm> {
   const row = await invoke<TerminalRow>("terminal_open", {
-    terminal: { project: place.project, machineId: place.machine_id, name: place.name, command: "", cwd: place.cwd, ...START_SIZE },
+    terminal: { project: place.project, machineId: place.machine_id, name: place.name, command: "", cwd: place.cwd, sessionId: place.session_id ?? null, ...START_SIZE },
   });
   return followTerm(row, hooks, true);
+}
+
+/// Associates terminal `id` with coding agent session `sessionId`.
+export function bindTermSession(id: string, sessionId: string): Promise<void> {
+  return invoke("terminal_bind_session", { id, sessionId });
 }
 
 /// Follows terminal `row`, one that already runs, in a tab; `opened` when

@@ -352,6 +352,8 @@ export interface TerminalRow {
   code: number | null;
   /// In milliseconds since the Unix epoch.
   started_at: number;
+  /// The coding agent session whose pane owns this terminal, when opened from one.
+  session_id?: string | null;
 }
 
 /// A terminal with its last lines, as `terminal_output` gives it (OutputView).
