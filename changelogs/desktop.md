@@ -7,6 +7,20 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.28] - 2026-12-21
+
+### Added
+
+- Desktop: `.csv` and `.tsv` files now open in the session spreadsheet viewer, with virtualized rows and `Cmd/Ctrl+F` cell search across `.xlsx`, `.csv`, and `.tsv` files.
+- Desktop: Small `.csv` and `.tsv` files (up to 3 MB) can be edited inline and saved back to the machine, while larger files stay on disk and stream rows and search matches on demand without loading the full file into memory.
+
+### Fixed
+
+- Desktop: move session pane view memory from WebView localStorage to disk (`view-memory.json`), migrate and clear old browser entries, stop persisting inline data-URL images, and un-forget reopened sessions so pane tabs stop disappearing.
+- Desktop: store an optional `session_id` on session terminals so running terminals appear in their session's tabs even without local pane memory.
+- Desktop: Unwrap Antigravity `call_mcp_tool` and Codex MCP argument payloads in session tool details and classify `MCP Tool <name>` and `mcp.<server>.<tool>` entries as MCP calls rather than shell commands.
+- Desktop: store all UI preferences, panel and sidebar fold states, themes, drafts, and model picks on disk (`ui-storage.json`) instead of WebView `localStorage`, and migrate and clear old browser entries once so panel states and preferences stop resetting.
+
 ## [0.11.27] - 2026-12-20
 
 ### Added
