@@ -113,11 +113,14 @@ pub(crate) fn open(app: &AppHandle) -> Result<()> {
     }
 
     let size = logical_size(app, MIN_HEIGHT);
-    let builder = crate::navigation::guard(WebviewWindowBuilder::new(
+    let builder = crate::store::ui_storage::attach(
         app,
-        LABEL,
-        WebviewUrl::App("voice.html".into()),
-    ))
+        crate::navigation::guard(WebviewWindowBuilder::new(
+            app,
+            LABEL,
+            WebviewUrl::App("voice.html".into()),
+        )),
+    )
     .title("Voice")
     .inner_size(size.width, size.height)
     .decorations(false)

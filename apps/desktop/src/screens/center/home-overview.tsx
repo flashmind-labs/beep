@@ -13,6 +13,7 @@ import { conflictList, conflictSub } from "../../parts/project/filesync.ts";
 import { fsync } from "../../parts/project/sections.ts";
 import { syncProjects } from "../../parts/project/syncpage.ts";
 import { HarnessIcon, Icon, PROJECT_COLORS } from "../../ui/icons.tsx";
+import { getItem, setItem } from "../../ui/storage.ts";
 import { type HomeView, needsLine } from "../../stores/center/home-state.ts";
 import { answerNeed, openAsking } from "./needs.ts";
 import { homeSessions } from "./homesessions.ts";
@@ -222,7 +223,7 @@ function Review({ cards, rows }: { cards: readonly BoardCard[]; rows: ReadonlyMa
   const [expanded, setExpanded] = useState(false);
   // The user's own fold choices, true for open; a stretch without one follows its default.
   const [folds, setFolds] = useState<ReadonlyMap<Stretch, boolean>>(new Map());
-  const changeOrder = (next: Order) => { setOrder(next); try { localStorage.setItem(ORDER_KEY, next); } catch { /* kept for this launch only */ } };
+  const changeOrder = (next: Order) => { setOrder(next); setItem(ORDER_KEY, next); };
 
   const lanes = byLane(cards), now = Date.now();
   const projects = [{ id: ALL_PROJECTS, label: "All projects" }, ...[...new Set(lanes.review.flatMap(card => card.project ?? []))].sort().map(name => ({ id: name, label: name }))];
@@ -418,7 +419,7 @@ const ALL_PROJECTS = "";
 const ORDERS = [{ id: "latest", label: "Latest" }, { id: "oldest", label: "Oldest" }] as const;
 type Order = typeof ORDERS[number]["id"];
 const ORDER_KEY = "beep.home.order";
-const readOrder = (): Order => { try { return ORDERS.find(order => order.id === localStorage.getItem(ORDER_KEY))?.id ?? "latest"; } catch { return "latest"; } };
+const readOrder = (): Order => ORDERS.find(order => order.id === getItem(ORDER_KEY))?.id ?? "latest";
 
 /// Open sessions active since `since` (milliseconds), for the Projects overview.
 export function openProjectSessions(home: HomeView, since = 0, now = Date.now()): RunningAgent[] {
@@ -427,7 +428,7 @@ export function openProjectSessions(home: HomeView, since = 0, now = Date.now())
 
 const PREVIEWS_KEY = "beep.projects.previews";
 function readPreviews() {
-  try { return localStorage.getItem(PREVIEWS_KEY) === "true"; } catch { return false; }
+  return getItem(PREVIEWS_KEY) === "true";
 }
 
 /// Group open sessions by project, with sessions outside projects last.
@@ -435,7 +436,7 @@ export function OpenProjects({ home, since }: { home: HomeView; since: number })
   const [previews, setPreviews] = useState(readPreviews);
   const togglePreviews = () => {
     setPreviews(!previews);
-    try { localStorage.setItem(PREVIEWS_KEY, String(!previews)); } catch { /* kept while mounted */ }
+    setItem(PREVIEWS_KEY, String(!previews));
   };
   const openWindows = useOpenProjectWindows();
   const managers = new Set(sessions.filter(s => isManagerChat(s, home.projects || [])).map(runningKey));

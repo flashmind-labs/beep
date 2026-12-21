@@ -27,6 +27,7 @@ import { projectHarnesses, readProjectHarnesses } from "../project/project-harne
 import { addHosts, barCheckout, barPlace, nextBarMachine } from "../../stores/project/projectbar.ts";
 import { pc } from "../../stores/project/barstate.ts";
 import { composeMessage } from "./compose.tsx";
+import { getItem, setItem } from "../../ui/storage.ts";
 import { invoke } from "../../ui/tauri.ts";
 import { reason } from "../../ui/format.ts";
 
@@ -79,7 +80,7 @@ const LAST_MACHINE = "beep.lastMachine.v1";
 
 function lastMachines(): Record<string, string> {
   try {
-    const kept = JSON.parse(localStorage.getItem(LAST_MACHINE) ?? "{}");
+    const kept = JSON.parse(getItem(LAST_MACHINE) ?? "{}");
     return kept && typeof kept === "object" ? kept : {};
   } catch {
     return {};
@@ -94,12 +95,7 @@ export function lastMachine(project: string | null | undefined) {
 
 export function keepMachine(project: string | null | undefined, machine: string) {
   if (!machine) return;
-
-  try {
-    localStorage.setItem(LAST_MACHINE, JSON.stringify({ ...lastMachines(), [project ?? ""]: machine }));
-  } catch {
-    // Only a convenience: the form then opens without a machine.
-  }
+  setItem(LAST_MACHINE, JSON.stringify({ ...lastMachines(), [project ?? ""]: machine }));
 }
 
 type FormError = { kind: "prompt" } | { kind: "failed"; message: string };

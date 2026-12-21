@@ -11,6 +11,7 @@ import { showAgentMenu } from "./composer-ui.tsx";
 import { S } from "../../stores/bar/core.ts";
 import { paneShown } from "../../ui/active.ts";
 import { pushedEach } from "../../ui/snapshot-state.ts";
+import { getItem, setItem } from "../../ui/storage.ts";
 import { invoke } from "../../ui/tauri.ts";
 import { AG, type AgentSession } from "../../stores/agents/agents-state.ts";
 import { sessions } from "../../stores/agents/sessions.ts";
@@ -56,7 +57,7 @@ let remembered: Map<string, AgentCommand[]> | null = null;
 /// The last commands `agent` reported, on any machine.
 function rememberedOf(agent: string): AgentCommand[] {
   if (!remembered) {
-    try { remembered = parseRemembered(localStorage.getItem(REMEMBERED_KEY)); } catch { remembered = new Map(); }
+    try { remembered = parseRemembered(getItem(REMEMBERED_KEY)); } catch { remembered = new Map(); }
   }
   return remembered.get(agent) ?? [];
 }
@@ -64,7 +65,7 @@ function rememberedOf(agent: string): AgentCommand[] {
 function remember(agent: string, value: AgentCommand[]) {
   rememberedOf(agent);
   remembered?.set(agent, value);
-  try { localStorage.setItem(REMEMBERED_KEY, JSON.stringify(Object.fromEntries(remembered ?? []))); } catch { /* kept for this launch only */ }
+  setItem(REMEMBERED_KEY, JSON.stringify(Object.fromEntries(remembered ?? [])));
 }
 let walking = "";
 

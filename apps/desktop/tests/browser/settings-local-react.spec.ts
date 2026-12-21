@@ -16,7 +16,7 @@ test("Appearance keeps the chosen control focused across refresh", async ({ page
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "settings").length)).toBeGreaterThan(reads);
   await expect(skin).toHaveAttribute("aria-pressed", "true");
   expect(await skin.evaluate(el => el === Reflect.get(window, "chosenSkin") && document.activeElement === el)).toBe(true);
-  await page.evaluate(() => { localStorage.setItem("beep.skin", "quiet"); window.dispatchEvent(new StorageEvent("storage", { key: "beep.skin", newValue: "quiet" })); });
+  await page.evaluate(() => { window.__navigation.setStorage("beep.skin", "quiet"); });
   await expect(settings.getByRole("button", { name: "Quiet", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
   await expect.poll(() => page.evaluate(() => { const host: unknown = Reflect.get(window, "appearanceHost"); return host instanceof HTMLElement ? host.isConnected : null; })).toBe(false);

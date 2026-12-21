@@ -24,6 +24,7 @@ import { machinesIn, machinesOut, renderMachines } from "../machines/machines.ts
 import { ensureMac, ensureMachines, MACHINES, machinesChanged, takeMac } from "../../stores/machines/machine-store.ts";
 import type { MacControl } from "../../parts/machines/machine-state.ts";
 import { harnessName } from "../../stores/settings/providers-state.ts";
+import { diskStorage } from "../../ui/storage.ts";
 import { back, CODING_AGENTS, fitPath, isPage, openSub, pageLabel, recallPath, rememberPath, samePath, selectPage, type SettingsPage, type SettingsPath, type SettingsSub } from "../../stores/settings/settings-nav.ts";
 import { flshSettings } from "../../stores/settings/flsh.ts";
 import { routingCatalog } from "../../stores/settings/flsh-state.ts";
@@ -371,13 +372,9 @@ function navCount(page: SettingsPage) {
   return (page === "machines" ? MACHINES.list?.length : 0) ?? 0;
 }
 
-/// localStorage, or null where it cannot be reached.
+/// Disk-backed UI storage for settings navigation state.
 function store() {
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
+  return diskStorage;
 }
 
 const generalPending = new Set<string>();

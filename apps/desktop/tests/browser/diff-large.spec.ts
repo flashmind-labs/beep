@@ -118,7 +118,7 @@ test("the file list marks the files a review commented on", async ({ page }, inf
   const path = "pkg-0/src/area-0/part-0/module-0.ts";
   await page.evaluate(path => {
     const comment = (text: string) => ({ path, side: "new", line: null, text, by: "claude" });
-    localStorage.setItem("beep.diffReview.large-diff", JSON.stringify([comment("high: first"), comment("low: second")]));
+    Reflect.get(window, "saveLargeDiffDraft")([comment("high: first"), comment("low: second")]);
     Reflect.get(window, "openLargeDiff")();
   }, path);
 

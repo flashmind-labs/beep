@@ -29,6 +29,7 @@ import { SidebarProjectRow } from "./sidebar-rows.tsx";
 import { AG } from "../../stores/agents/agents-state.ts";
 import { projectChanged } from "../../stores/project/barstate.ts";
 import { useBuildCapabilities } from "../../ui/tauri.ts";
+import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
 import { SidebarMachine } from "../../screens/machines/sidebar-machine-view.tsx";
 import { jump } from "../../screens/center/home.tsx";
 import { thisMacRow, type MacRow } from "../../parts/machines/machine-state.ts";
@@ -165,15 +166,19 @@ registerSidebarGroup("views", {
 /// The project headings folded in the sidebar, kept between launches. Only
 /// the main window has a sidebar.
 const FOLDED_KEY = "beep.sideFolded";
-let folded = new Set<string>();
-try { folded = parseFolded(localStorage.getItem(FOLDED_KEY)); } catch {}
+let folded = parseFolded(getItem(FOLDED_KEY));
+onStorageChange(key => {
+  if (key !== null && key !== FOLDED_KEY) return;
+  folded = parseFolded(getItem(FOLDED_KEY));
+  drawSide();
+});
 
 /// Makes `head` fold the projects under it. Folded, it lights up while it
 /// holds the open project.
 function toggleFold(p: OrgHeading | GroupHeading) {
   const key = foldKey(p);
   if (!folded.delete(key)) folded.add(key);
-  try { localStorage.setItem(FOLDED_KEY, JSON.stringify([...folded])); } catch { /* kept for this launch only */ }
+  setItem(FOLDED_KEY, JSON.stringify([...folded]));
   drawSide();
 }
 

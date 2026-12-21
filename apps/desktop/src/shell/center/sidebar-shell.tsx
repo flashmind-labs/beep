@@ -1,8 +1,9 @@
-import { memo, useState, Fragment, type ReactNode } from "react";
+import { memo, useEffect, useState, Fragment, type ReactNode } from "react";
 import { IC, Icon } from "../../ui/icons.tsx";
 import { spoken } from "../../ui/format.ts";
 import type { GroupSlot } from "../../stores/center/state.ts";
 import { Button, useLazyCount } from "../../ui/kit.tsx";
+import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
 import { invoke } from "../../ui/tauri.ts";
 import { SideToggle } from "../../parts/center/side-toggle.tsx";
 
@@ -33,8 +34,9 @@ const REPO_URL = "https://github.com/flashmind-labs/beep";
 /// Asks once for a star. The row opens the repository in the browser; the
 /// cross hides it for good. Nothing is starred on the user's behalf.
 function StarPrompt() {
-  const [shown, setShown] = useState(() => { try { return localStorage.getItem(STAR_KEY) === null; } catch { return false; } });
-  const dismiss = () => { setShown(false); try { localStorage.setItem(STAR_KEY, "1"); } catch { /* Storage can be unavailable. */ } };
+  const [shown, setShown] = useState(() => getItem(STAR_KEY) === null);
+  useEffect(() => onStorageChange(key => { if (key === null || key === STAR_KEY) setShown(getItem(STAR_KEY) === null); }), []);
+  const dismiss = () => { setShown(false); setItem(STAR_KEY, "1"); };
   if (!shown) return null;
   return <div className="cc-star"><Button look="quiet" className="open" onClick={() => { void invoke("open_url", { url: REPO_URL }).catch(e => console.warn("opening the repository:", e)); dismiss(); }}><Icon name="star" size={12} />Star on GitHub</Button><Button look="quiet" title="Dismiss" aria-label="Dismiss" onClick={dismiss}><Icon name="close" /></Button></div>;
 }

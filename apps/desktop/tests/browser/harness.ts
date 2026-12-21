@@ -57,6 +57,10 @@ interface NavigationHarness {
   rejectAll(command: string): void;
   /// Ends `rejectAll`: the next call of `command` answers again.
   allow(command: string): void;
+  /// Current simulated disk UI storage entries.
+  storage(): Record<string, string>;
+  /// Sets or removes a simulated disk UI storage entry and broadcasts `ui-storage-changed`.
+  setStorage(key: string, value: string | null): void;
 }
 type NativeHandler = (event: { payload: unknown }) => void;
 interface NativeBoundary {
@@ -173,13 +177,18 @@ async function serveDist(page: Page): Promise<void> {
   });
 }
 
+/// Seeds simulated disk UI storage entries before `openDesktop` runs (applied on initial load).
+export async function seedUiStorage(page: Page, entries: Record<string, string | null>): Promise<void> {
+  await page.addInitScript(patch => {
+    const key = "__BEEP_UI_STORAGE_OVERRIDES__";
+    const list = (Reflect.get(window, key) as Record<string, string | null>[] | undefined) ?? [];
+    list.push(patch);
+    Reflect.set(window, key, list);
+  }, entries);
+}
+
 export async function openDesktop(page: Page, streaming = false, responses: Record<string, unknown> = {}, windowLabel = "center"): Promise<void> {
   await serveDist(page);
-  // Most flows here look at Home's lanes: a test of the review picks it before it opens.
-  await page.addInitScript(() => {
-    try { if (localStorage.getItem("beep.home.grouping") === null) localStorage.setItem("beep.home.grouping", "lanes"); }
-    catch { /* a blank page has no storage */ }
-  });
   await page.addInitScript(installNativeBoundary, { ...fixture, streaming, responses, windowLabel });
   await page.goto("https://app.test/center.html");
   await page.waitForFunction(() => window.__navigation.ready());
@@ -215,8 +224,35 @@ export async function openVoice(page: Page, voice: { events: unknown[]; failure:
 }
 
 function installNativeBoundary(data: Fixture & { responses: Record<string, unknown>; windowLabel: string }): void {
-  // The first-run screen was answered, so it stays out of every test's page.
-  try { localStorage.setItem("beep.firstRunDone", "1"); } catch { /* the page has no storage */ }
+  const UI_STORAGE_KEY = "__beep_test_ui_storage";
+  const readDiskUiStorage = (): Record<string, string> => {
+    try {
+      const raw = sessionStorage.getItem(UI_STORAGE_KEY);
+      if (raw !== null) {
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return Object.fromEntries(Object.entries(parsed as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string"));
+        }
+      }
+    } catch { /* blank page */ }
+    // The first-run screen was answered, and most flows look at Home's lanes.
+    const initial: Record<string, string> = { "beep.firstRunDone": "1", "beep.home.grouping": "lanes" };
+    const overrides = Reflect.get(window, "__BEEP_UI_STORAGE_OVERRIDES__") as Record<string, string | null>[] | undefined;
+    if (Array.isArray(overrides)) {
+      for (const patch of overrides) {
+        for (const [k, v] of Object.entries(patch)) {
+          if (v === null) delete initial[k];
+          else initial[k] = v;
+        }
+      }
+    }
+    try { sessionStorage.setItem(UI_STORAGE_KEY, JSON.stringify(initial)); } catch { /* ignore */ }
+    return initial;
+  };
+  const writeDiskUiStorage = (next: Record<string, string>) => {
+    try { sessionStorage.setItem(UI_STORAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+  };
+  Reflect.set(window, "__BEEP_UI_STORAGE__", readDiskUiStorage());
   interface EventChannel { onmessage(event: unknown): void }
   const channel = (value: unknown): value is EventChannel => value !== null && typeof value === "object" && "onmessage" in value && typeof value.onmessage === "function";
   const rejected = new Map<string, string>();
@@ -412,6 +448,33 @@ function installNativeBoundary(data: Fixture & { responses: Record<string, unkno
           if (opKey && opKey in table) return structuredClone({ [opKey]: table[opKey] });
         }
 
+        if (command === "ui_storage_all") {
+          return structuredClone(readDiskUiStorage());
+        }
+
+        if (command === "ui_storage_set" && typeof args.key === "string" && typeof args.value === "string") {
+          const next = readDiskUiStorage();
+          next[args.key] = args.value;
+          writeDiskUiStorage(next);
+          return null;
+        }
+
+        if (command === "ui_storage_remove" && typeof args.key === "string") {
+          const next = readDiskUiStorage();
+          delete next[args.key];
+          writeDiskUiStorage(next);
+          return null;
+        }
+
+        if (command === "ui_storage_import" && args.entries && typeof args.entries === "object" && !Array.isArray(args.entries)) {
+          const next = readDiskUiStorage();
+          for (const [k, v] of Object.entries(args.entries as Record<string, unknown>)) {
+            if (!(k in next) && typeof v === "string") next[k] = v;
+          }
+          writeDiskUiStorage(next);
+          return null;
+        }
+
         if (command === "view_memory_all") {
           return structuredClone(readDiskMemory());
         }
@@ -499,6 +562,14 @@ function installNativeBoundary(data: Fixture & { responses: Record<string, unkno
     publish(topic, at, payload, machine) {
       const event: MeshEvent = { machine_id: machine ?? data.project.machine_id, topic, revision: at ?? ++revision, initial: false, ...(payload === undefined ? {} : { data: payload }) };
       for (const reader of readers.values()) if (reader.topics.some(interest => interest.topic === topic)) reader.channel.onmessage(event);
+    },
+    storage: () => readDiskUiStorage(),
+    setStorage(key, value) {
+      const next = readDiskUiStorage();
+      if (value === null) delete next[key];
+      else next[key] = value;
+      writeDiskUiStorage(next);
+      for (const handler of handlers.get("ui-storage-changed") ?? []) handler({ payload: { key, value } });
     },
     ready: () => (pendingReads > 0 || (typeof answers.center_window_alone === "object" && answers.center_window_alone !== null)) && handlers.has("center-open"),
   };

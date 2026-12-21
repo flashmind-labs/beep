@@ -662,20 +662,9 @@ test("an image sent without typed text gets a default prompt", async () => {
 });
 
 test("session model choices survive a window reload", async t => {
-  const saved = new Map<string, string>();
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  t.after(() => {
-    if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor);
-    else Reflect.deleteProperty(globalThis, "localStorage");
-  });
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
-    get length() { return saved.size; },
-    clear: () => saved.clear(),
-    key: (index: number) => [...saved.keys()][index] ?? null,
-    removeItem: (key: string) => { saved.delete(key); },
-    getItem: (key: string) => saved.get(key) ?? null,
-    setItem: (key: string, value: string) => { saved.set(key, value); },
-  } });
+  const { resetUiStorage } = await import("../src/ui/storage.ts");
+  resetUiStorage();
+  t.after(() => resetUiStorage());
   const { SessionPicks } = await import("../src/stores/agents/agentmodels.ts");
   const choices = new SessionPicks();
   choices.set("saved-model-session", { model: "model-sol", effort: "high", fast: null });

@@ -2,6 +2,7 @@
 // functions so they can be tested without Tauri. importproject.ts draws it.
 import type { ProjectRow, MachineFolder } from "../project/projects-state.ts";
 import { reason } from "../../ui/format.ts";
+import { getItem, setItem } from "../../ui/storage.ts";
 import type { invoke as Invoke } from "../../ui/tauri.ts";
 
 /// "org/repo", a GitHub URL, a Forgejo URL or `git@host:org/repo`: what the
@@ -98,7 +99,7 @@ const LAST_KEY = "beep.lastImport.v1";
 
 export function lastImport(): LastImport | null {
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(LAST_KEY) || "null");
+    const v: unknown = JSON.parse(getItem(LAST_KEY) || "null");
     return v && typeof v === "object" && "machine" in v && typeof v.machine === "string" ? { machine: v.machine } : null;
   } catch {
     return null;
@@ -108,7 +109,7 @@ export function lastImport(): LastImport | null {
 /// Notes the machine `project` landed on, for the next import.
 export function keepLastImport(project: ProjectRow) {
   const last: LastImport = { machine: project.machine_id };
-  try { localStorage.setItem(LAST_KEY, JSON.stringify(last)); } catch { /* kept for this launch only */ }
+  setItem(LAST_KEY, JSON.stringify(last));
 }
 
 /// What importing into the folder `listing` does, as the line under it says.

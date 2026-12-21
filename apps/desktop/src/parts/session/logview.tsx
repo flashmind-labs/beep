@@ -22,6 +22,7 @@ import type { LogShell } from "./log-shell-view.tsx";
 import { stepAt } from "../../stores/agents/plan-state.ts";
 import { Icon } from "../../ui/icons.tsx";
 import { Spinner } from "../../ui/kit.tsx";
+import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
 import { connectingNote } from "../../stores/agents/reconnect-state.ts";
 import { fillLog, pinEnd, type Unit, type TranscriptRow } from "./logwindow.tsx";
 import { answerHtml, blockedReply } from "./turnrows.ts";
@@ -375,7 +376,12 @@ function subOf(at: number) {
 const CLOSED_SUBS_KEY = "closed-subagents";
 const CLOSED_SUBS_KEPT = 500;
 const closedSubs = new Set<string>();
-try { for (const key of JSON.parse(localStorage.getItem(CLOSED_SUBS_KEY) ?? "[]")) closedSubs.add(key); } catch { /* none kept */ }
+function loadClosedSubs() {
+  closedSubs.clear();
+  try { for (const key of JSON.parse(getItem(CLOSED_SUBS_KEY) ?? "[]")) if (typeof key === "string") closedSubs.add(key); } catch { /* none kept */ }
+}
+loadClosedSubs();
+onStorageChange(key => { if (key === null || key === CLOSED_SUBS_KEY) loadClosedSubs(); });
 
 /// The pane's list: the subagents shown in the log, less those closed.
 function subData(at: number, inPane: boolean): SubagentRow {
@@ -498,7 +504,7 @@ function paneSubs(p: AgentPage) {
 /// Takes a finished subagent's row out of the pane.
 export function closeSub(at: number) {
   closedSubs.add(subKey(at));
-  try { localStorage.setItem(CLOSED_SUBS_KEY, JSON.stringify([...closedSubs].slice(-CLOSED_SUBS_KEPT))); } catch { /* kept for this launch only */ }
+  setItem(CLOSED_SUBS_KEY, JSON.stringify([...closedSubs].slice(-CLOSED_SUBS_KEPT)));
   if (AG.page) drawPane(paneSubs(AG.page));
 }
 

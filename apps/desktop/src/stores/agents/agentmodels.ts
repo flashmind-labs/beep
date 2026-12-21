@@ -1,4 +1,5 @@
 // The models an agent offers on a machine, as `agent_models` lists them.
+import { getItem, removeItem, setItem } from "../../ui/storage.ts";
 
 export interface ModelInfo {
   id: string;
@@ -30,7 +31,7 @@ export class SessionPicks extends Map<string, SessionPick> {
   constructor() {
     super();
     try {
-      const saved: unknown = JSON.parse(localStorage.getItem(this.key) || "[]");
+      const saved: unknown = JSON.parse(getItem(this.key) || "[]");
       if (!Array.isArray(saved)) return;
 
       for (const entry of saved) {
@@ -52,7 +53,7 @@ export class SessionPicks extends Map<string, SessionPick> {
 
   override clear(): void {
     super.clear();
-    try { localStorage.removeItem(this.key); } catch { /* Keep in memory. */ }
+    removeItem(this.key);
   }
 
   override delete(id: string): boolean {
@@ -62,7 +63,7 @@ export class SessionPicks extends Map<string, SessionPick> {
   }
 
   private save() {
-    try { localStorage.setItem(this.key, JSON.stringify([...this].slice(-500))); } catch { /* Keep in memory. */ }
+    setItem(this.key, JSON.stringify([...this].slice(-500)));
   }
 }
 
@@ -76,7 +77,7 @@ function projectPicks(): Map<string, ProjectPick> {
   const picks = new Map<string, ProjectPick>();
 
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(PROJECT_PICKS) ?? "[]");
+    const saved: unknown = JSON.parse(getItem(PROJECT_PICKS) ?? "[]");
     if (!Array.isArray(saved)) return picks;
 
     for (const entry of saved) {
@@ -102,10 +103,7 @@ export function keepProjectPick(project: string | null, pick: ProjectPick): void
   if (!pick.agent) return;
   const picks = projectPicks();
   picks.set(project ?? "", pick);
-
-  try {
-    localStorage.setItem(PROJECT_PICKS, JSON.stringify([...picks]));
-  } catch { /* The current form keeps its choice. */ }
+  setItem(PROJECT_PICKS, JSON.stringify([...picks]));
 }
 
 const PROJECT_ACCOUNTS = "beep.projectAccounts.v1";
@@ -113,7 +111,7 @@ const PROJECT_ACCOUNTS = "beep.projectAccounts.v1";
 /// The account picked for each project and agent, as `project/agent`.
 function projectAccounts(): Map<string, string> {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(PROJECT_ACCOUNTS) ?? "{}");
+    const saved: unknown = JSON.parse(getItem(PROJECT_ACCOUNTS) ?? "{}");
     if (saved === null || typeof saved !== "object" || Array.isArray(saved)) return new Map();
     return new Map(Object.entries(saved).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
   } catch { return new Map(); }
@@ -136,8 +134,5 @@ export function projectAccount(project: string | null, agent: string | null): st
 export function keepProjectAccount(project: string | null, agent: string, name: string | null): void {
   const picks = projectAccounts(), key = `${project ?? ""}/${agent}`;
   if (name) picks.set(key, name); else picks.delete(key);
-
-  try {
-    localStorage.setItem(PROJECT_ACCOUNTS, JSON.stringify(Object.fromEntries(picks)));
-  } catch { /* The current form keeps its choice. */ }
+  setItem(PROJECT_ACCOUNTS, JSON.stringify(Object.fromEntries(picks)));
 }

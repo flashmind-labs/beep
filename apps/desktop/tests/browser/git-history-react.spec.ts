@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { openDesktop, projectName, seedUiStorage } from "./harness.ts";
 
 test("Git switches the displayed checkout and keeps the picker open on refusal", async ({ page }) => {
   const root = "/srv/project", machine = "build-box";
@@ -748,9 +748,11 @@ test("virtualized diff evicts and restores saved inline comments", async ({ page
 });
 
 test("lost diff comments remain editable without duplicate hosts on refresh", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("beep.diffReview.build-box\nnotice-one", JSON.stringify([
-    { path: "removed.ts", side: "new", line: 4, text: "Review a removed file." },
-  ])));
+  await seedUiStorage(page, {
+    "beep.diffReview.build-box\nnotice-one": JSON.stringify([
+      { path: "removed.ts", side: "new", line: 4, text: "Review a removed file." },
+    ]),
+  });
   await openDesktop(page, true);
   await page.evaluate(() => window.__navigation.open({ agent: {
     kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session",
@@ -898,7 +900,7 @@ test("a review arriving after its diff closes is saved for reopening", async ({ 
       review: { verdict: "changes", summary: "Review", findings: [{ file: "src/example.ts", line: 1, severity: "high", summary: "Background finding", scenario: "" }] } }]);
     window.__navigation.release("agent_reviews");
   });
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("beep.diffReview.build-box\nnotice-one"))).toContain("Background finding");
+  await expect.poll(() => page.evaluate(() => window.__navigation.storage()["beep.diffReview.build-box\nnotice-one"] ?? null)).toContain("Background finding");
   await expect(page.locator(".dv-cmt")).toHaveCount(0);
   await open("notice-one");
   const tab = page.getByRole("tab", { name: "Changes", exact: true });

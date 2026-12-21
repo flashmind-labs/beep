@@ -3,6 +3,7 @@ import type { MouseEventHandler } from "react";
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
 import type { PaneTarget } from "../../shell/bar/pane.ts";
+import { getItem, removeItem, setItem } from "../../ui/storage.ts";
 import { windowPreferenceKey } from "../../ui/window-layout.ts";
 import type { WorkPlace } from "../agents/place-state.ts";
 import type { Location } from "../center/state.ts";
@@ -91,19 +92,17 @@ const LAST_SESSION = "beep.windowSession";
 export function keepWindowSession(page: Location) {
   const target = page.view === "pane" ? page.arg : null;
   const key = windowPreferenceKey(LAST_SESSION);
-  try {
-    if (target && typeof target === "object" && "agent" in target) {
-      localStorage.setItem(key, JSON.stringify([target.agent.machine_id, target.agent.id]));
-    } else {
-      localStorage.removeItem(key);
-    }
-  } catch { /* storage can be unavailable */ }
+  if (target && typeof target === "object" && "agent" in target) {
+    setItem(key, JSON.stringify([target.agent.machine_id, target.agent.id]));
+  } else {
+    removeItem(key);
+  }
 }
 
 export function savedWindowSession(): { machine_id: string; id: string } | null {
   if (!window.__BEEP_RESTORING_WINDOW__) return null;
   try {
-    const pair: unknown = JSON.parse(localStorage.getItem(windowPreferenceKey(LAST_SESSION)) ?? "null");
+    const pair: unknown = JSON.parse(getItem(windowPreferenceKey(LAST_SESSION)) ?? "null");
     if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "string") {
       return { machine_id: pair[0], id: pair[1] };
     }

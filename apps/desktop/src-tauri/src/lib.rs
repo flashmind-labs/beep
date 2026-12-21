@@ -400,6 +400,10 @@ pub fn run() {
             center::usage::usage_get,
             store::view_cache::center_cached,
             store::view_cache::center_keep_pages,
+            store::ui_storage::ui_storage_all,
+            store::ui_storage::ui_storage_set,
+            store::ui_storage::ui_storage_remove,
+            store::ui_storage::ui_storage_import,
             store::view_memory::view_memory_all,
             store::view_memory::view_memory_set,
             store::view_memory::view_memory_import,
@@ -754,6 +758,10 @@ fn setup(
     let as_login_item = false;
 
     let dir = beep::identity::data_dir(&handle)?;
+    let ui_storage = Arc::new(store::ui_storage::UiStorage::load(
+        dir.join("ui-storage.json"),
+    ));
+    app.manage(ui_storage);
     #[cfg(desktop)]
     app.manage(store::window_session::WindowSession::load(
         dir.join("windows.json"),

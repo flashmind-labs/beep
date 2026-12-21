@@ -122,7 +122,7 @@ test("a restored project window returns to its conversation and divider size", a
   await openDesktop(other, false, { center_window_alone: { kind: "project", project: projectName } }, "project-other");
   await other.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "First notification", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
   await other.locator("#agdiv-right").press("ArrowRight");
-  expect(await other.evaluate(() => localStorage.getItem("beep.mediaPane.window"))).toBeNull();
+  expect(await other.evaluate(() => window.__navigation.storage()["beep.mediaPane.window"] ?? null)).toBeNull();
   await page.addInitScript(() => { window.__BEEP_RESTORING_WINDOW__ = true; });
   await page.reload();
   await expect(divider).toBeVisible();

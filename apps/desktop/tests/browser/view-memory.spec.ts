@@ -263,3 +263,43 @@ test("a session shows running terminals tagged with its session id without saved
   const openCall = await page.evaluate(() => window.__navigation.calls().find(c => c.command === "terminal_open"));
   expect((openCall?.args as { terminal?: { sessionId?: string } })?.terminal?.sessionId).toBe("notice-one");
 });
+
+test("hiding right panel and left sidebar persists on disk even when localStorage throws", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: {
+        getItem() { throw new DOMException("QuotaExceededError", "QuotaExceededError"); },
+        setItem() { throw new DOMException("QuotaExceededError", "QuotaExceededError"); },
+        removeItem() { throw new DOMException("QuotaExceededError", "QuotaExceededError"); },
+        clear() {},
+        key() { return null; },
+        length: 0,
+      },
+    });
+  });
+  await openDesktop(page, true);
+  const open = async (id: string) => page.evaluate(id => window.__navigation.open({ agent: {
+    kind: "agent", machine_id: "build-box", machine_name: "build-box", id, agent: "codex", title: id,
+    cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false,
+  } }), id);
+  await open("notice-one");
+  await expect(page.locator("#agpane-right")).toBeVisible();
+  await page.getByRole("button", { name: "Hide the pane", exact: true }).click();
+  await expect(page.locator("#agpane-right")).toBeHidden();
+  await expect(page.locator("#agpstrip-right")).toBeVisible();
+
+  // Switching to another session and back keeps the right panel hidden.
+  await open("notice-two");
+  await expect(page.locator("#agpane-right")).toBeHidden();
+  await open("notice-one");
+  await expect(page.locator("#agpane-right")).toBeHidden();
+  await expect(page.locator("#agpstrip-right")).toBeVisible();
+
+  // Reloading keeps the hidden right panel state from disk UI storage.
+  await page.reload();
+  await page.waitForFunction(() => window.__navigation.ready());
+  await open("notice-one");
+  await expect(page.locator("#agpane-right")).toBeHidden();
+  await expect(page.locator("#agpstrip-right")).toBeVisible();
+});

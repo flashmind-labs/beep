@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, openStartForm, projectName } from "./harness.ts";
+import { openDesktop, openStartForm, projectName, seedUiStorage } from "./harness.ts";
 
 const hosts = [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex", "claude"], workspace: "/srv/project", home: "/path/to/work", capabilities: [] }];
 const models = { pick: "listed", current: "alpha", models: [
@@ -91,10 +91,8 @@ test("model results preserve a typed query, caret and input identity", async ({ 
 });
 
 test("delayed model results clear the previous keyboard highlight", async ({ page }) => {
-  await page.addInitScript(cached => {
-    const entry = { list: cached, at: Date.now() };
-    localStorage.setItem("beep.agentModels.v1", JSON.stringify({ "build-box/claude": entry, "build-box/codex": entry }));
-  }, { pick: "listed", current: "alpha", models: [{ id: "alpha", name: "Alpha", description: null }] });
+  const entry = { list: { pick: "listed", current: "alpha", models: [{ id: "alpha", name: "Alpha", description: null }] }, at: Date.now() };
+  await seedUiStorage(page, { "beep.agentModels.v1": JSON.stringify({ "build-box/claude": entry, "build-box/codex": entry }) });
   const updated = { pick: "listed", current: "beta", models: [{ id: "beta", name: "Beta", description: null }] };
   await openDesktop(page, false, { agent_hosts: hosts, agent_models: updated });
   await page.evaluate(() => window.__navigation.hold("agent_models"));
@@ -172,10 +170,8 @@ test("new-agent machine and folder menus keep their choices", async ({ page }) =
 
 test("model search keeps its query, focus and highlight while lists stream in (#564)", async ({ page }) => {
   const listed = (ids: string[]) => ({ pick: "listed", current: ids[0], models: ids.map(id => ({ id, name: id.replace("-", " "), description: null })) });
-  await page.addInitScript(cached => {
-    const entry = { list: cached, at: Date.now() };
-    localStorage.setItem("beep.agentModels.v1", JSON.stringify({ "build-box/claude": entry, "build-box/codex": entry }));
-  }, listed(["haiku-4", "opus-5.5"]));
+  const entry = { list: listed(["haiku-4", "opus-5.5"]), at: Date.now() };
+  await seedUiStorage(page, { "beep.agentModels.v1": JSON.stringify({ "build-box/claude": entry, "build-box/codex": entry }) });
   await openDesktop(page, false, { agent_hosts: hosts, agent_models: listed(["haiku-4", "opus-5.5", "opus-5.5-fast"]) });
   await page.evaluate(() => window.__navigation.hold("agent_models"));
   // The project page is still reading its machines, git state and branches.

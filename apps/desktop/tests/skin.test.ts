@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { nativeEvent } from "./bar-env.ts";
 
-const storage = new Map<string, string>();
 const styles = new Map<string, string>();
 const dataset: Record<string, string | undefined> = {};
 let prefersLight = false;
@@ -15,12 +14,6 @@ Object.defineProperty(globalThis, "navigator", {
   value: { platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64)", maxTouchPoints: 0 },
   configurable: true,
 });
-g.localStorage = {
-  getItem: (key: string) => storage.get(key) ?? null,
-  setItem: (key: string, value: string) => { storage.set(key, value); },
-  removeItem: (key: string) => { storage.delete(key); },
-  clear: () => { storage.clear(); },
-};
 Object.assign(g.document as Record<string, unknown>, {
   documentElement: {
     dataset,

@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 import { flushSync } from "react-dom";
 import type { FeedbackState } from "./feedback-view.tsx";
 import { subscribeEach, topic } from "../../ui/mesh-events.ts";
+import { getItem, setItem } from "../../ui/storage.ts";
 import { windowRequests } from "../../stores/bar/core.ts";
 // Review with agent: the diff header's button, the start form's picker
 // under it, and what follows a pick. A pick asks the node of the diff's
@@ -74,7 +75,7 @@ const TAKEN_KEY = "beep.reviewsTaken";
 /// them again.
 function taken(): Record<string, string[]> {
   try {
-    const got: unknown = JSON.parse(localStorage.getItem(TAKEN_KEY) || "{}");
+    const got: unknown = JSON.parse(getItem(TAKEN_KEY) || "{}");
     return got && typeof got === "object" ? got as Record<string, string[]> : {};
   } catch {
     return {};
@@ -88,12 +89,7 @@ function wasTaken(key: string, id: string) {
 function markTaken(key: string, id: string) {
   const all = taken();
   all[key] = [...(all[key] ?? []).filter(x => x !== id), id].slice(-50);
-
-  try {
-    localStorage.setItem(TAKEN_KEY, JSON.stringify(all));
-  } catch {
-    // Without storage the review is only offered again.
-  }
+  setItem(TAKEN_KEY, JSON.stringify(all));
 }
 
 // ----- Following a review -----

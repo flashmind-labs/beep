@@ -7,6 +7,7 @@ import { flushSync } from "react-dom";
 import { createStore, type StoreApi } from "zustand";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { latest } from "../../ui/active.ts";
+import { getItem, setItem } from "../../ui/storage.ts";
 import { readView, writeView } from "../agentpane/view-memory.ts";
 import type { Feedback } from "../../parts/review/feedback.ts";
 import { loadDraft } from "./draftstore.ts";
@@ -329,14 +330,12 @@ export const SPLIT_KEY = "beep.diffSplit";
 export const FILES_KEY = "beep.diffFiles";
 
 function loadFlag(key: string, fallback: boolean) {
-  try {
-    const saved = localStorage.getItem(key);
-    return saved === null ? fallback : saved === "1";
-  } catch { return fallback; }
+  const saved = getItem(key);
+  return saved === null ? fallback : saved === "1";
 }
 
 export function saveFlag(key: string, on: boolean) {
-  try { localStorage.setItem(key, on ? "1" : "0"); } catch { /* kept for this launch only */ }
+  setItem(key, on ? "1" : "0");
 }
 
 export function reasonOf(e: unknown) {

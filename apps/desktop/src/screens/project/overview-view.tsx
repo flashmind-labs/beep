@@ -16,6 +16,7 @@ import { OverviewCardView, overviewCardModel } from "./overview-card.tsx";
 import { editGroup, groupMenu, removeGroup, renameGroup, startRename } from "./groups.tsx";
 import { state } from "../../stores/center/state.ts";
 import { dialogOpen } from "../../ui/parts.tsx";
+import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
 import { Button, NO_AUTO, useLazyCount } from "../../ui/kit.tsx";
 
 type Group = OverviewGroup<Project>;
@@ -24,8 +25,8 @@ let kept = "";
 
 /// The groups folded on this page, kept between launches.
 const FOLDED_KEY = "beep.overviewFolded";
-let folded = new Set<string>();
-try { folded = parseFolded(localStorage.getItem(FOLDED_KEY)); } catch { /* none kept */ }
+let folded = parseFolded(getItem(FOLDED_KEY));
+onStorageChange(key => { if (key === null || key === FOLDED_KEY) folded = parseFolded(getItem(FOLDED_KEY)); });
 const groupKey = (group: Group) => group.group ? `group:${group.group.id}` : `org:${group.org ?? ""}`;
 const openProjectCard = (name: string) => openFromMain({ view: "projects", arg: { project: name } }, name);
 
@@ -43,7 +44,7 @@ export function ProjectsOverview({ groups: all, active, sync, editing, add, sort
     if (!next.delete(key)) next.add(key);
     folded = next;
     setShut(next);
-    try { localStorage.setItem(FOLDED_KEY, JSON.stringify([...next])); } catch { /* kept for this launch only */ }
+    setItem(FOLDED_KEY, JSON.stringify([...next]));
   };
   // A search or Today filter shows every match, folded or not.
   const searching = !!query.trim();

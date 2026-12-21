@@ -38,7 +38,7 @@ export function formatLocationLabel(location: LspLocation): string {
   return `${location.path}:${location.line + 1}`;
 }
 
-/// Reconciles localStorage (`"true"` | `"false"` | `null`) with mesh-synced
+/// Reconciles local disk UI storage (`"true"` | `"false"` | `null`) with mesh-synced
 /// `EditorSettings.vim` (`boolean | null`). Mesh wins once saved; otherwise an
 /// existing local preference is promoted to the mesh.
 export function resolveVimSync(local: string | null, remote: boolean | null): {

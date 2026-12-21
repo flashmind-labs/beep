@@ -38,17 +38,18 @@ import { type RunningAgent } from "../../stores/agents/running-state.ts";
 import { agentCanFix, gitLine, movingLabel, moveKey, moveTitle, withRow, type GitMove, type GitRow } from "../../stores/project/gitsync-state.ts";
 import { openHandoff } from "./handoff.tsx";
 import { perfFresh } from "../../ui/perf.ts";
+import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
 
 // ---------- Switching projects ----------
 
 /// The projects opened last, newest first, kept for next time.
 const RECENT_KEY = "beep.center.recentProjects";
-let recent: string[] = [];
-try { recent = parseRecent(localStorage.getItem(RECENT_KEY)); } catch {}
+let recent: string[] = parseRecent(getItem(RECENT_KEY));
+onStorageChange(key => { if (key === null || key === RECENT_KEY) recent = parseRecent(getItem(RECENT_KEY)); });
 
 export function noteRecent(name: string) {
   recent = touchRecent(recent, name);
-  try { localStorage.setItem(RECENT_KEY, JSON.stringify(recent)); } catch {}
+  setItem(RECENT_KEY, JSON.stringify(recent));
 }
 
 // What a project page shows changes with these topics, which the window

@@ -1,5 +1,6 @@
 // What the pane remembers of a session: its tabs, docks and layout, kept for
 // the next time the session shows. Below the tabs, which ask it to save.
+import { getItem, setItem } from "../../ui/storage.ts";
 import { readWindowPreference, writeWindowPreference, windowPreferenceKey } from "../../ui/window-layout.ts";
 import type { TerminalRow } from "../../stores/terminals/terminal-state.ts";
 import { readLayout, withFolded, type PaneLayout } from "../../stores/agentpane/media-state.ts";
@@ -87,14 +88,12 @@ function keptLayout(): PaneLayout {
 /// main window does not flip an already-open detached window.
 export function ensureWindowLayout() {
   if (memory.released || !PANE) return;
-  try {
-    const key = windowPreferenceKey(KEY);
-    if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(keptLayout()));
-  } catch { /* kept while the window is open */ }
+  const key = windowPreferenceKey(KEY);
+  if (getItem(key) === null) setItem(key, JSON.stringify(keptLayout()));
 }
 
 export function saveLayout() {
   if (memory.released) return;
-  try { writeWindowPreference(KEY, JSON.stringify(keptLayout())); } catch { /* kept while the window is open */ }
+  writeWindowPreference(KEY, JSON.stringify(keptLayout()));
   rememberPane();
 }

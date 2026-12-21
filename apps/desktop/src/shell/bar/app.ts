@@ -21,6 +21,8 @@ initConversationSwitcher({ open: session => openSession(session) });
 import "./events.ts";
 import { show } from "./views.ts";
 import { loadViewMemory } from "../../stores/agentpane/view-memory.ts";
+import { loadUiStorage } from "../../ui/storage.ts";
 
+void loadUiStorage().catch(e => console.warn("ui storage:", e));
 void loadViewMemory().catch(e => console.warn("view memory:", e));
 show(null);

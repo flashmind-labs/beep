@@ -3,7 +3,8 @@
 // text are made up.
 import { diffView } from "../../src/parts/review/diff.tsx";
 import { windowDiffOwner } from "../../src/parts/review/diff-owner.ts";
-import type { DiffFile, DiffLine, DiffView } from "../../src/stores/review/diff-state.ts";
+import type { DiffFile, DiffLine, DiffView, ReviewComment } from "../../src/stores/review/diff-state.ts";
+import { saveDraft } from "../../src/stores/review/draftstore.ts";
 
 function random(seed: number) {
   let state = seed >>> 0;
@@ -92,6 +93,7 @@ Reflect.set(window, "showHiddenLargeDiff", () => {
   if (agp) agp.hidden = false;
   current?.sync();
 });
+Reflect.set(window, "saveLargeDiffDraft", (draft: readonly ReviewComment[]) => saveDraft("large-diff", draft));
 Reflect.set(window, "prepareLargeDiff", (variant: number) => { view = largeDiff(variant); ready = structuredClone(view); });
 Reflect.set(window, "updateLargeDiff", () => current?.reload());
 Reflect.set(window, "largeDiffStats", () => {

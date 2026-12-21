@@ -22,7 +22,7 @@ test("a project's session shows the project's sessions in the sidebar's column, 
   expect(Math.round((await rail.boundingBox())?.width ?? 0)).toBe(300);
   await page.locator("#side-grip").press("ArrowRight");
   await expect.poll(async () => Math.round((await rail.boundingBox())?.width ?? 0)).toBe(316);
-  expect(await page.evaluate(() => localStorage.getItem("beep.sideWidth"))).toBe("316");
+  expect(await page.evaluate(() => window.__navigation.storage()["beep.sideWidth"])).toBe("316");
   await page.locator("#side-grip").press("ArrowLeft");
 
   await expect(rail.locator(".rail-back b")).toHaveText("widget");
@@ -263,7 +263,7 @@ test("⇧⌘E hides the left panel completely on Home and in sessions, with a he
   await expect(side).toBeHidden();
   await expect(grip).toBeHidden();
   expect((await main.boundingBox())?.x ?? 99).toBeLessThanOrEqual(10);
-  expect(await page.evaluate(() => localStorage.getItem("beep.sideHidden"))).toBe("1");
+  expect(await page.evaluate(() => window.__navigation.storage()["beep.sideHidden"])).toBe("1");
 
   const showHome = page.getByRole("button", { name: "Show sidebar" });
   await expect(showHome).toBeVisible();
@@ -272,7 +272,7 @@ test("⇧⌘E hides the left panel completely on Home and in sessions, with a he
   await expect(win).not.toHaveClass(/side-hidden/);
   await expect(side).toBeVisible();
   await expect(page.locator(".cc-side-show")).toHaveCount(0);
-  expect(await page.evaluate(() => localStorage.getItem("beep.sideHidden"))).toBe("0");
+  expect(await page.evaluate(() => window.__navigation.storage()["beep.sideHidden"])).toBe("0");
 
   // Agent session: hides the project sessions rail and shows the restore icon beside the session title.
   await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);

@@ -20,7 +20,7 @@
 
 import { EMPTY } from "../../src/stores/settings/flsh-state.ts";
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, openStartForm, projectName } from "./harness.ts";
+import { openDesktop, openStartForm, projectName, seedUiStorage } from "./harness.ts";
 import { audit, auditing } from "./ui-audit.ts";
 
 /// The frozen wall clock every state renders at.
@@ -33,7 +33,7 @@ test.beforeEach(async ({ page, browserName }, info) => {
   test.skip(!process.env.WK && (browserName !== "chromium" || info.project.name !== "macOS"), "The baseline is recorded once, on Chromium");
   await page.clock.setFixedTime(NOW);
   await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
-  await page.addInitScript(() => localStorage.setItem("beep.starPrompt.dismissed", "1"));
+  await seedUiStorage(page, { "beep.starPrompt.dismissed": "1" });
 });
 
 // Fixtures
@@ -216,7 +216,7 @@ test("home first start", async ({ page }) => {
 });
 
 test("sidebar star prompt", async ({ page }) => {
-  await page.addInitScript(() => localStorage.removeItem("beep.starPrompt.dismissed"));
+  await seedUiStorage(page, { "beep.starPrompt.dismissed": null });
   await openDesktop(page, false, { center_home: home });
   await expect(page.locator(".cc-star")).toBeVisible();
   await baseline(page, "sidebar-star-prompt", ".cc-side-list");
@@ -1095,7 +1095,7 @@ test("phone projects overflow", async ({ page }) => {
 async function openFirstRun(page: Page) {
   const env = { os: "macos", os_version: "macOS 26", arch: "aarch64", hostname: "build-box", cpus: 8, memory_mb: 16384, home: "/Users/me", avds: [], gpus: [], tools: [{ name: "git", version: "2.50.1" }, { name: "node", version: "25.9.0" }, { name: "claude", version: "2.1.0" }], logins: [] };
   await openDesktop(page, false, { center_home: home, list_machines: [{ ...machine(machineId, machineId, true, 0), env }] });
-  await page.addInitScript(() => localStorage.removeItem("beep.firstRunDone"));
+  await page.evaluate(() => window.__navigation.setStorage("beep.firstRunDone", null));
   await page.reload();
   await page.waitForFunction(() => window.__navigation.ready());
   await expect(page.getByRole("dialog", { name: "First run" })).toBeVisible();

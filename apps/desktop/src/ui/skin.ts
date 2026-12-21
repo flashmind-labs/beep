@@ -1,11 +1,11 @@
 // The skin every window draws in: a set of style tokens (dist/skins.css), or
-// the tokens of a skin plugin over the default. The pick is kept in
-// localStorage, which all of the app's windows share, so a change in one shows
-// in the others at once. Also the layout picked for Home and a project's front
-// page.
+// the tokens of a skin plugin over the default. The pick is kept on disk and
+// shared across all of the app's windows, so a change in one shows in the
+// others at once. Also the layout picked for Home and a project's front page.
 import { createStore } from "zustand";
 import { parseRows, pluginSkins, type PluginSkin } from "./plugin-rows.ts";
 import { APPLE, onPhone } from "./platform.ts";
+import { getItem, onStorageChange, setItem } from "./storage.ts";
 import { invoke, listen } from "./tauri.ts";
 
 interface Skin {
@@ -66,7 +66,6 @@ interface SkinPreference {
 /// The skins installed plugins offer, read from the desktop. Empty on a phone.
 export const skinPlugins = createStore<{ skins: readonly PluginSkin[] }>(() => ({ skins: [] }));
 let pluginsRead = false;
-const memoryStore = new Map<string, string>();
 /// What Windows or Linux reported for the OS theme while following the system;
 /// null when `prefers-color-scheme` speaks for itself.
 let nativeLight: boolean | null = null;
@@ -77,12 +76,11 @@ const isDarkBuiltin = (id: string | null): id is string => id !== null && SKINS.
 const isLightBuiltin = (id: string | null): id is string => id !== null && SKINS.some(s => s.id === id && s.light === true);
 
 function readItem(key: string): string | null {
-  try { return localStorage.getItem(key); } catch { return memoryStore.get(key) ?? null; }
+  return getItem(key);
 }
 
 function writeItem(key: string, value: string) {
-  memoryStore.set(key, value);
-  try { localStorage.setItem(key, value); } catch {}
+  setItem(key, value);
 }
 
 /// Whether the window follows the system's light or dark appearance.
@@ -253,7 +251,7 @@ export function setSkin(id: string) {
 /// theme changes, and skin plugins turned on, off or changed.
 export function followSkin() {
   apply();
-  addEventListener("storage", e => { if (e.key === null || SKIN_KEYS.has(e.key)) apply(); });
+  onStorageChange(key => { if (key === null || SKIN_KEYS.has(key)) apply(); });
   if (typeof matchMedia === "function") {
     matchMedia("(prefers-color-scheme: light)").addEventListener("change", e => {
       if (nativeLight !== null) nativeLight = e.matches;
@@ -312,7 +310,7 @@ function takePluginSkins(raw: unknown, mine: number) {
 export type FrontLayout = "board" | "list";
 export type FrontPage = "project";
 const layoutKey = (page: FrontPage) => `beep.layout.${page}`;
-const kept = (page: FrontPage): FrontLayout => { try { return localStorage.getItem(layoutKey(page)) === "list" ? "list" : "board"; } catch { return "board"; } };
+const kept = (page: FrontPage): FrontLayout => getItem(layoutKey(page)) === "list" ? "list" : "board";
 const layouts: Record<FrontPage, FrontLayout> = { project: kept("project") };
 export const frontLayout = (page: FrontPage) => layouts[page];
 /// Called when the user picks a layout: every page that shows it draws again.
@@ -321,6 +319,14 @@ export const layoutChanged = new Set<() => void>();
 export function setFrontLayout(page: FrontPage, next: FrontLayout) {
   if (next === layouts[page]) return;
   layouts[page] = next;
-  try { localStorage.setItem(layoutKey(page), next); } catch { /* kept for this launch only */ }
+  setItem(layoutKey(page), next);
   for (const draw of layoutChanged) draw();
 }
+
+onStorageChange(key => {
+  if (key !== null && key !== layoutKey("project")) return;
+  const next = kept("project");
+  if (next === layouts.project) return;
+  layouts.project = next;
+  for (const draw of layoutChanged) draw();
+});

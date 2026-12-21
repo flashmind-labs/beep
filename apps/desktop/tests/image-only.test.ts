@@ -11,6 +11,7 @@ import { staysInline } from "../src/parts/session/images.tsx";
 import { disposeLogShell } from "../src/parts/session/log-shell.tsx";
 import { showSessionBody } from "./session-frame-env.ts";
 import { conversationKey } from "../src/stores/agents/conversation-state.ts";
+import { getItem, resetUiStorage } from "../src/ui/storage.ts";
 import type { Attached } from "../src/stores/agents/agentqueue.ts";
 
 const png = { name: "shot.png", mime: "image/png", size: 8, data: "iVBORw0KGgo=", url: "data:image/png;base64,iVBORw0KGgo=", original: null };
@@ -186,11 +187,9 @@ test("files read for a message the outbox no longer holds go back in the field, 
 });
 
 test("Stop all returns text and images to its session when navigation interrupts the drain", async t => {
-  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: window.localStorage });
+  resetUiStorage();
   t.after(() => {
-    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
-    else Reflect.deleteProperty(globalThis, "localStorage");
+    resetUiStorage();
     delete answers.outbox_drain;
   });
   const { session } = openSession("working");
@@ -209,7 +208,7 @@ test("Stop all returns text and images to its session when navigation interrupts
 
   const sent = calls.filter(call => call.cmd === "agent_steer");
   assert.deepEqual(sent.map(call => call.args), [{ machineId: "m1", agent: "claude", session: "s1", steer: "stop_all", seen: null }]);
-  assert.equal(localStorage.getItem(`beep.promptDraft.v1.${conversationKey(session)}`), "Recover this draft");
+  assert.equal(getItem(`beep.promptDraft.v1.${conversationKey(session)}`), "Recover this draft");
   assert.deepEqual(original.images.map(image => image.name), [png.name]);
   assert.equal(field().value, "Other conversation");
   assert.deepEqual(AG.att, []);

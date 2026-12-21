@@ -1,3 +1,5 @@
+import { getItem, setItem } from "./storage.ts";
+
 // The detached window label identifies its project or conversation across launches.
 export function windowPreferenceKey(key: string): string {
   const label = window.__TAURI__?.webviewWindow?.getCurrentWebviewWindow().label;
@@ -6,9 +8,9 @@ export function windowPreferenceKey(key: string): string {
 
 export function readWindowPreference(key: string): string | null {
   const scoped = windowPreferenceKey(key);
-  return localStorage.getItem(scoped) ?? (scoped === key ? null : localStorage.getItem(key));
+  return getItem(scoped) ?? (scoped === key ? null : getItem(key));
 }
 
 export function writeWindowPreference(key: string, value: string) {
-  localStorage.setItem(windowPreferenceKey(key), value);
+  setItem(windowPreferenceKey(key), value);
 }

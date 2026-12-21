@@ -1,6 +1,7 @@
 // The first launch: start here, or link another desktop. Start sets this computer up for
 // agents when it lacks something.
 import { createDocumentScope } from "../../ui/document-root.tsx";
+import { getItem, setItem } from "../../ui/storage.ts";
 import { joinTicket } from "../machines/jointicket.tsx";
 import { buildCapabilities } from "../../ui/tauri.ts";
 import { ensureMachines, MACHINES, nextMachines } from "../../stores/machines/machine-store.ts";
@@ -10,11 +11,11 @@ import { setupRun, thisComputer } from "./firstrun-setup.ts";
 const KEY = "beep.firstRunDone";
 
 function stored() {
-  try { return localStorage.getItem(KEY); } catch { return null; }
+  return getItem(KEY);
 }
 
 function keep() {
-  try { localStorage.setItem(KEY, "1"); } catch { /* shown again next launch */ }
+  setItem(KEY, "1");
 }
 
 /// Whether this Mac's mesh holds other machines. The list is empty until the mesh opens, so an

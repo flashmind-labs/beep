@@ -119,11 +119,14 @@ fn build<R: Runtime>(
     #[cfg(mobile)]
     let _ = restoring;
     join_dock(app);
-    let mut builder = crate::navigation::guard(WebviewWindowBuilder::new(
+    let mut builder = crate::store::ui_storage::attach(
         app,
-        label,
-        WebviewUrl::App("center.html".into()),
-    ))
+        crate::navigation::guard(WebviewWindowBuilder::new(
+            app,
+            label,
+            WebviewUrl::App("center.html".into()),
+        )),
+    )
     .title(title)
     .resizable(true)
     // Files dragged in from Finder reach the page as HTML drops, as in

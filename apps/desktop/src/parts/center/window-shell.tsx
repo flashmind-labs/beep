@@ -6,7 +6,8 @@ import { createStore, useStore } from "zustand";
 import { dragHandle } from "../../ui/drag.ts";
 import { WINDOWS } from "../../ui/platform.ts";
 import { SIDEBAR, WidthGrip } from "../../ui/width-grip.tsx";
-import { readWindowPreference, writeWindowPreference } from "../../ui/window-layout.ts";
+import { onStorageChange } from "../../ui/storage.ts";
+import { readWindowPreference, windowPreferenceKey, writeWindowPreference } from "../../ui/window-layout.ts";
 import { HazeArt } from "../../ui/painted-art.tsx";
 import type { ViewName } from "../../stores/center/state.ts";
 
@@ -49,6 +50,14 @@ const sameRail = (a: Rail | null, b: Rail | null) =>
 export const railProject = (rail: Rail | null) => rail?.project ?? null;
 
 export const shell = createStore<Shell>(() => ({ view: null, timelineHasSession: false, timelineSplit: "bottom", parts: { title: "Home" }, side: { collapsed: false, hidden: loadSideHidden(), rail: null, railHidden: false, over: false } }));
+
+onStorageChange(key => {
+  if (key !== null && key !== windowPreferenceKey(SIDE_HIDDEN_KEY) && key !== SIDE_HIDDEN_KEY) return;
+  const hidden = loadSideHidden();
+  if (shell.getState().side.hidden !== hidden) {
+    shell.setState(({ side }) => ({ side: { ...side, hidden, over: false } }));
+  }
+});
 
 /// Whether the sidebar shows only its icons, as the user left it. Beside a project's session the
 /// sidebar and the project's sessions take turns in its full column, so the session stays put.

@@ -4,6 +4,7 @@ import { addMention } from "../../stores/agents/mentions.ts";
 import { Button, ChipToggle } from "../../ui/kit.tsx";
 import { openMenu } from "../../ui/menu.tsx";
 import { onPhone, primaryModifier } from "../../ui/platform.ts";
+import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
 import { invoke } from "../../ui/tauri.ts";
 import { highlight, languageOf, MAX_LINES, shortSize } from "../../stores/agentpane/files-state.ts";
 import { hasPreview } from "../../stores/agentpane/html-preview-state.ts";
@@ -27,24 +28,24 @@ const vimPreference = "beep.editor.vim";
 const BUSY_NOTE = "Looking up definition…";
 
 function readLocalVim(): string | null {
-  try { return localStorage.getItem(vimPreference); } catch { return null; }
+  return getItem(vimPreference);
 }
 
 function writeLocalVim(enabled: boolean) {
-  try { localStorage.setItem(vimPreference, String(enabled)); } catch { /* Keep it for this window. */ }
+  setItem(vimPreference, String(enabled));
 }
 
 const useVimKeys = create<boolean>(() => readLocalVim() === "true");
 
-window.addEventListener("storage", event => {
-  if (event.key === vimPreference || event.key === null) useVimKeys.setState(event.newValue === "true");
+onStorageChange((key, value) => {
+  if (key === vimPreference || key === null) useVimKeys.setState((key === null ? readLocalVim() : value) === "true");
 });
 
 let vimSyncState: "idle" | "loading" | "done" = "idle";
 let vimTouched = false;
 
 /// Hydrates Vim mode from mesh settings once per window so the choice persists
-/// across restarts and machines, while keeping `localStorage` for instant boot.
+/// across restarts and machines, while keeping disk UI storage for instant boot.
 function syncVimPreference() {
   if (vimSyncState !== "idle" || onPhone()) return;
   vimSyncState = "loading";

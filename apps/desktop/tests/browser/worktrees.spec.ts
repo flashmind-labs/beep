@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { openDesktop, seedUiStorage } from "./harness.ts";
 
 test("the worktree picker can pause following and search branches or paths", async ({ page }) => {
   const errors: string[] = [];
@@ -121,9 +121,7 @@ test("leaving a session or opening a folder outside git drops worktree and menti
   });
 
   // Fold the right dock so only worktree and @-mention watches subscribe to `files`.
-  await page.addInitScript(() => {
-    localStorage.setItem("beep.mediaPane.window", JSON.stringify({ hidden: { right: true, rightBottom: true, bottom: true } }));
-  });
+  await seedUiStorage(page, { "beep.mediaPane.window": JSON.stringify({ hidden: { right: true, rightBottom: true, bottom: true } }) });
   await openDesktop(page, true, { agent_tree: listing });
 
   await page.evaluate(([list, session]) => {

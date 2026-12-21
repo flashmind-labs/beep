@@ -1,6 +1,7 @@
 // Home: its tabs and the board.
 import { useState } from "react";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
+import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
 import { invoke, openUrl } from "../../ui/tauri.ts";
 import { Dropdown } from "../../ui/dropdown.tsx";
 import { Button } from "../../ui/kit.tsx";
@@ -41,8 +42,8 @@ function ConnectingView({ stuck: isStuck, text, retry, log }: { stuck: boolean; 
 }
 
 function HomeGit({ view }: { view: GitItemsView }) {
-  const [sort, setSort] = useState(() => { try { return parseGitSort(localStorage.getItem(SORT_KEY)); } catch { return "default"; } });
-  const changeSort = (value: GitSort) => { setSort(value); try { localStorage.setItem(SORT_KEY, value); } catch { /* kept for this launch only */ } };
+  const [sort, setSort] = useState(() => parseGitSort(getItem(SORT_KEY)));
+  const changeSort = (value: GitSort) => { setSort(value); setItem(SORT_KEY, value); };
   const [period, setPeriod] = useState(keptPeriod);
   const changePeriod = (next: GitPeriod) => { keptPeriod = next; setPeriod(next); };
   const now = Date.now(), back = period.kind === "day" ? period.back : 0;
@@ -97,12 +98,13 @@ const homeTabChanged = () => document.dispatchEvent(new Event(HOME_TAB_EVENT));
 const GROUPINGS = [{ id: "review", label: "Review" }, { id: "lanes", label: "Lanes" }] as const;
 type Grouping = typeof GROUPINGS[number]["id"];
 const GROUPING_KEY = "beep.home.grouping";
-const readGrouping = (): Grouping => { try { return GROUPINGS.find(grouping => grouping.id === localStorage.getItem(GROUPING_KEY))?.id ?? "review"; } catch { return "review"; } };
+const readGrouping = (): Grouping => GROUPINGS.find(grouping => grouping.id === getItem(GROUPING_KEY))?.id ?? "review";
 let grouping = readGrouping();
+onStorageChange(key => { if (key === null || key === GROUPING_KEY) grouping = readGrouping(); });
 
 function changeGrouping(next: Grouping) {
   grouping = next;
-  try { localStorage.setItem(GROUPING_KEY, next); } catch { /* kept for this launch only */ }
+  setItem(GROUPING_KEY, next);
   draw();
 }
 

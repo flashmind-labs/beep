@@ -4,6 +4,7 @@ import { onPhone } from "../../ui/platform.ts";
 import { ComposeOverlay, ComposePopup } from "./compose-overlay.tsx";
 import { composeMessage as compose, expandPills, fenceSpans, hasOverlay, imagePath, lineCount, normalizeNewlines, PASTE_PILL_LINES, pillAt, pillsIn, Pastes, quoteAppend, snapCaret, snapSelection } from "../../stores/chat/compose-text.ts";
 import { bytesOf } from "../../stores/agentpane/media-state.ts";
+import { getItem, removeItem, setItem } from "../../ui/storage.ts";
 import { invoke } from "../../ui/tauri.ts";
 import { sessionBody } from "../../stores/agents/session-frame-state.ts";
 import { ZOOMED } from "../../ui/zoom-state.ts";
@@ -53,16 +54,15 @@ const VALUE = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "va
 const draftKeyOf = (draft: string) => `beep.promptDraft.v1.${draft}`;
 
 function keptDraft(key: string | null) {
-  try { return key ? localStorage.getItem(key) ?? "" : ""; } catch { return ""; }
+  return key ? getItem(key) ?? "" : "";
 }
 
 /// Puts `text` in front of the draft kept for a field not on screen, as `ComposeOptions.draft`
 /// names it, so it shows when that field is drawn.
 export function prependDraft(draft: string, text: string) {
-  try {
-    const kept = localStorage.getItem(draftKeyOf(draft));
-    localStorage.setItem(draftKeyOf(draft), kept ? `${text}\n${kept}` : text);
-  } catch { /* Storage can be unavailable. */ }
+  const key = draftKeyOf(draft);
+  const kept = getItem(key);
+  setItem(key, kept ? `${text}\n${kept}` : text);
 }
 
 /// Starts the field on screen with `text`, unless it starts with it already, and leaves the
@@ -113,13 +113,11 @@ export function ComposeField({ draft, images, grow, removeLast, ref, className, 
   const writeDraftTo = useCallback((key: string | null, text: string) => {
     if (!key) return;
 
-    try {
-      // Pill IDs only live in this window. Keep their text without changing
-      // whitespace or adding the code fences that sending would add.
-      const kept = expandPills(text, pastes);
-      if (kept) localStorage.setItem(key, kept);
-      else localStorage.removeItem(key);
-    } catch { /* Keep the field usable when storage is full or unavailable. */ }
+    // Pill IDs only live in this window. Keep their text without changing
+    // whitespace or adding the code fences that sending would add.
+    const kept = expandPills(text, pastes);
+    if (kept) setItem(key, kept);
+    else removeItem(key);
   }, []);
 
   const flushDraft = useCallback(() => {

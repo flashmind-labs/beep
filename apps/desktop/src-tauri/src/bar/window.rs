@@ -240,6 +240,10 @@ pub(crate) fn build<R: Runtime>(app: &AppHandle<R>) -> anyhow::Result<()> {
         .iter()
         .find(|window| window.label == LABEL)
         .ok_or_else(|| anyhow::anyhow!("bar window config missing"))?;
-    crate::navigation::guard(tauri::WebviewWindowBuilder::from_config(app, bar)?).build()?;
+    crate::store::ui_storage::attach(
+        app,
+        crate::navigation::guard(tauri::WebviewWindowBuilder::from_config(app, bar)?),
+    )
+    .build()?;
     Ok(())
 }

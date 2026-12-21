@@ -1,13 +1,12 @@
 // Where a diff's review comments wait to be sent: one entry per diff id.
+import { getItem, removeItem, setItem } from "../../ui/storage.ts";
 import { type ReviewComment, parseDraft } from "./diff-state.ts";
 
 export function loadDraft(id: string) {
-  try { return parseDraft(localStorage.getItem(`beep.diffReview.${id}`)); } catch { return []; }
+  return parseDraft(getItem(`beep.diffReview.${id}`));
 }
 
 export function saveDraft(id: string, draft: readonly ReviewComment[]) {
-  try {
-    if (draft.length) localStorage.setItem(`beep.diffReview.${id}`, JSON.stringify(draft));
-    else localStorage.removeItem(`beep.diffReview.${id}`);
-  } catch { /* kept for this launch only */ }
+  if (draft.length) setItem(`beep.diffReview.${id}`, JSON.stringify(draft));
+  else removeItem(`beep.diffReview.${id}`);
 }

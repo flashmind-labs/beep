@@ -2,6 +2,7 @@
 import type { AgentModels } from "./agentmodels.ts";
 import { subscribeEach, topic } from "../../ui/mesh-events.ts";
 import { pushedEach } from "../../ui/snapshot-state.ts";
+import { getItem, setItem } from "../../ui/storage.ts";
 import { invoke, logError } from "../../ui/tauri.ts";
 
 /// The models each machine's agents offer, by `machine/agent`: `null` when it
@@ -17,7 +18,7 @@ const MODELS_STORE_MAX_MS = 14 * 24 * 60 * 60 * 1000;
 
 function restoreModels() {
   let kept: Record<string, { list: AgentModels; at: number }> = {};
-  try { kept = JSON.parse(localStorage.getItem(MODELS_STORE) || "{}") || {}; } catch { return; }
+  try { kept = JSON.parse(getItem(MODELS_STORE) || "{}") || {}; } catch { return; }
   const now = Date.now();
 
   for (const [key, v] of Object.entries(kept)) {
@@ -31,7 +32,7 @@ function restoreModels() {
 function storeModels() {
   const out: Record<string, { list: AgentModels; at: number }> = {};
   for (const [key, v] of MODELS) if (v.list) out[key] = { list: v.list, at: v.at || Date.now() };
-  try { localStorage.setItem(MODELS_STORE, JSON.stringify(out)); } catch { /* kept for this launch only */ }
+  setItem(MODELS_STORE, JSON.stringify(out));
 }
 
 restoreModels();
