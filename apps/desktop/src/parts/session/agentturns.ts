@@ -147,6 +147,7 @@ const DEVICE_VERBS: Record<DeviceVerb, [string, string]> = {
 const BEEP_VERBS: Record<string, [string, string]> = {
   List: ["Listed", "Listing"], Run: ["Ran", "Running"], Start: ["Started", "Starting"], Sync: ["Synced", "Syncing"],
   Send: ["Sent", "Sending"], Check: ["Checked", "Checking"], Cancel: ["Cancelled", "Cancelling"], Ask: ["Asked", "Asking"], Read: ["Read", "Reading"],
+  Change: ["Changed", "Changing"], See: ["Saw", "Seeing"],
   Boot: ["Booted", "Booting"], Shut: ["Shut", "Shutting"], Show: ["Showed", "Showing"], Capture: ["Captured", "Capturing"],
   Tap: ["Tapped", "Tapping"], Swipe: ["Swiped", "Swiping"], Type: ["Typed", "Typing"], Press: ["Pressed", "Pressing"],
 };
@@ -174,15 +175,25 @@ const NAMED: Record<string, ToolKind> = {
 /// What kind of tool an entry's text names.
 export function toolKind(text: string): ToolKind {
   const title = parseTool(text).title.trim();
-  if (MCP.test(title)) return "mcp";
+  if (mcpCall(title)) return "mcp";
   const named = /^([A-Za-z]+): /.exec(title);
   if (named) return NAMED[named[1].toLowerCase()] ?? "other";
   if (/^web search\b/i.test(title)) return "web";
   return NAMED[title.split(/\s/)[0].toLowerCase()] ?? "command";
 }
 
-/// An MCP server's tool as Claude Code names it: `mcp__linear__get_issue`.
-const MCP = /^mcp__([A-Za-z0-9_-]+?)__([A-Za-z0-9_-]+)(.*)$/s;
+/// An MCP server's tool: Claude/node `mcp__linear__get_issue`, Codex
+/// `mcp.linear.get_issue`, or Antigravity's `MCP Tool get_issue`.
+const MCP = /^mcp(?:__([A-Za-z0-9_-]+?)__|\.([A-Za-z0-9_-]+)\.)([A-Za-z0-9_-]+)(.*)$/s;
+const AGY_MCP = /^MCP Tool (\S+)(.*)$/s;
+
+function mcpCall(title: string): { verb: string; target: string } | null {
+  const m = MCP.exec(title);
+  if (m) return { verb: m[1] ?? m[2], target: (m[3] + m[4]).trim() };
+  const agy = AGY_MCP.exec(title);
+  if (agy) return { verb: "MCP", target: (agy[1] + agy[2]).trim() };
+  return null;
+}
 
 /// A tool row's parts: its kind, the verb that leads it, what it acts on
 /// and what the right side says (an edit's +2 -1, a read's line range,
@@ -216,8 +227,8 @@ export function rowParts(text: string, running = false, whole = false): RowParts
   const kind = toolKind(text), failed = status === "failed";
   const exit = failed ? exitCode(output, true) : null;
   let detail = failed ? (exit !== null ? `exit ${exit}` : "failed") : "";
-  const mcp = MCP.exec(title.trim());
-  if (mcp) return { kind, verb: mcp[1], target: (mcp[2] + mcp[3]).trim(), detail: detail || "MCP", bad: failed };
+  const mcp = mcpCall(title.trim());
+  if (mcp) return { kind, verb: mcp.verb, target: mcp.target, detail: detail || "MCP", bad: failed };
   const label = stepLabel(text, running, whole).replace(/ …$/, "");
   const first = /^(\S+)\s+([\s\S]*)$/.exec(label);
   const known = first ? VERBS[first[1].toLowerCase()] : undefined;

@@ -198,6 +198,11 @@ test("beepToolCall names an agent only for the tools whose id is one", () => {
   assert.equal(beepToolCall(tool("stop_agent", { id: "a1b2" }))?.id, "a1b2");
   assert.equal(beepToolCall(tool("mcp__beep__agent_status", { id: "a1b2" }))?.id, "a1b2");
   assert.deepEqual(beepToolCall(tool("mcp__beep__read_session_transcript", { session: "c3d4", machine: "box" })), { tool: "read_session_transcript", id: "c3d4", machine: "box" });
+  assert.deepEqual(beepToolCall(tool("mcp_beep_remote_run", { machine: "build-box", command: "cargo test" })), { tool: "remote_run", id: null, machine: "build-box" });
+  assert.deepEqual(beepToolCall(tool("call_mcp_tool", { ServerName: "beep", ToolName: "remote_run", Arguments: { machine: "build-box", command: "cargo test" } })), { tool: "remote_run", id: null, machine: "build-box" });
+  assert.deepEqual(beepToolCall(tool("call_mcp_tool", { ServerName: "beep", ToolName: "send_to_agent", Arguments: { id: "a1b2", text: "hi" } })), { tool: "send_to_agent", id: "a1b2", machine: "" });
+  assert.deepEqual(beepToolCall(tool("", { server: "beep", tool: "read_session_transcript", arguments: { session: "c3d4", machine: "box" } })), { tool: "read_session_transcript", id: "c3d4", machine: "box" });
+  assert.equal(beepToolCall(tool("call_mcp_tool", { ServerName: "linear", ToolName: "remote_run", Arguments: { machine: "build-box" } })), null);
   assert.equal(beepToolCall(tool("mcp__linear__get_issue", { id: "x" })), null);
 });
 

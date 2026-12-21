@@ -385,3 +385,98 @@ fn native_invocations_keep_their_card_state_and_open_the_child_transcript() {
             .starts_with("Review fixtures [failed]")
     );
 }
+
+#[test]
+fn call_mcp_tool_steps_title_beep_and_other_servers_from_disk() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().join("conversations");
+    std::fs::create_dir_all(&root).expect("conversations dir");
+
+    let db = Connection::open(root.join("session.db")).expect("session db");
+    db.execute_batch(
+        "CREATE TABLE trajectory_metadata_blob (data BLOB);
+         CREATE TABLE steps (idx INTEGER, step_type INTEGER, status INTEGER, step_payload BLOB);",
+    )
+    .expect("schema");
+    db.execute(
+        "INSERT INTO trajectory_metadata_blob VALUES (?1)",
+        [Trajectory {
+            workspaces: vec![Workspace {
+                uri: "file:///srv/project".into(),
+            }],
+            created: Some(Time { seconds: 100 }),
+        }
+        .encode_to_vec()],
+    )
+    .expect("metadata");
+
+    let remote_run = Call {
+        id: "c1".into(),
+        name: "call_mcp_tool".into(),
+        args: r#"{"ServerName":"beep","ToolName":"remote_run","Arguments":{"machine":"build-box","command":"cargo test"}}"#.into(),
+    };
+    let start_agent = Call {
+        id: "c2".into(),
+        name: "call_mcp_tool".into(),
+        args: r#"{"ServerName":"beep","ToolName":"start_agent","Arguments":{"harness":"agy","machine":"build-box","prompt":"Check logs"}}"#.into(),
+    };
+    let external = Call {
+        id: "c3".into(),
+        name: "call_mcp_tool".into(),
+        args: r#"{"ServerName":"linear","ToolName":"get_issue","Arguments":{"id":"ENG-1"}}"#.into(),
+    };
+    db.execute(
+        "INSERT INTO steps VALUES (0, ?1, ?2, ?3)",
+        rusqlite::params![
+            REPLY,
+            SUCCEEDED,
+            ReplyStep {
+                reply: Some(Reply {
+                    calls: vec![remote_run, start_agent.clone(), external],
+                    ..Reply::default()
+                }),
+            }
+            .encode_to_vec()
+        ],
+    )
+    .expect("reply step");
+
+    let child_json = r#"{"id":"kid-2@build-box","key":"kid-2","harness":"agy","machine":"build-box","state":"working","title":"Check logs","last_message":"","files_changed":0,"question":null,"turns":0,"tokens":0,"cost_usd":null,"error":null}"#;
+    let mut started = CallStep {
+        meta: Some(StepMeta {
+            call: Some(start_agent),
+        }),
+    }
+    .encode_to_vec();
+    started.extend(
+        InvocationStep {
+            output: Some(InvocationResult {
+                response: Some(InvocationResponse {
+                    text: child_json.into(),
+                    result: None,
+                }),
+            }),
+        }
+        .encode_to_vec(),
+    );
+    db.execute(
+        "INSERT INTO steps VALUES (1, ?1, ?2, ?3)",
+        rusqlite::params![CALL, SUCCEEDED, started],
+    )
+    .expect("call step");
+
+    let stores = super::super::Stores {
+        agy: Some(root),
+        ..Default::default()
+    };
+    let page = stores
+        .transcript(&SessionId::from("session"), 10, None)
+        .expect("read transcript")
+        .expect("session exists");
+    assert_eq!(page.entries[0].text, "Beep: Run on build-box: cargo test");
+    assert_eq!(
+        page.entries[1].text,
+        format!("Beep: Start agy agent on build-box: Check logs\n{child_json}")
+    );
+    assert_eq!(page.entries[2].text, "mcp__linear__get_issue");
+}

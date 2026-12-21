@@ -5,10 +5,19 @@ function json(text: string | null | undefined): unknown {
   try { return text == null ? null : JSON.parse(text); } catch { return null; }
 }
 
-function input(call: AgentToolCall | null | undefined): Record<string, unknown> | null {
+function rawInput(call: AgentToolCall | null | undefined): Record<string, unknown> | null {
   if (call?.input_truncated) return null;
   const value = json(call?.input);
   return value != null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+/// Unwraps Codex (`arguments` with `tool`) and Antigravity's `call_mcp_tool`
+/// (`Arguments` with `ToolName`) to the tool's own argument object.
+function input(call: AgentToolCall | null | undefined): Record<string, unknown> | null {
+  const raw = rawInput(call);
+  if (!raw) return null;
+  const nested = typeof raw.tool === "string" ? raw.arguments : typeof raw.ToolName === "string" ? raw.Arguments : null;
+  return nested != null && typeof nested === "object" && !Array.isArray(nested) ? nested as Record<string, unknown> : raw;
 }
 
 /// A call's named string argument, such as a command's `description`.
@@ -48,16 +57,25 @@ export function resultText(call: AgentToolCall | null | undefined) {
   return value == null ? call.result : JSON.stringify(value, null, 2);
 }
 
-const BEEP_PREFIX = /^mcp__beep__/;
+const BEEP_PREFIX = /^mcp(?:__beep__|_beep_)/;
 /// The Beep tools whose `id` names an agent; the others take a job or routine id, or none.
 const AGENT_ID_TOOLS = new Set(["agent_status", "send_to_agent", "stop_agent"]);
 const BEEP_TOOLS = new Set(["ToolSearch", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "harness_info", "list_agents", "agent_status", "read_session_transcript", "list_machines", "list_projects", "beep_status", "beep_logs", "send_to_agent", "stop_agent", "remote_run", "sync_project", "send_files"]);
 
-/// A call to one of Beep's tools, by name with or without the `mcp__beep__` prefix: the tool, the
-/// agent session it names and the machine, found when the call is read.
+function wrappedBeepTool(raw: Record<string, unknown> | null): string | null {
+  if (!raw) return null;
+  if (raw.server === "beep" && typeof raw.tool === "string" && raw.tool.trim()) return raw.tool.trim();
+  if (raw.ServerName === "beep" && typeof raw.ToolName === "string" && raw.ToolName.trim()) return raw.ToolName.trim();
+  return null;
+}
+
+/// A call to one of Beep's tools, by name (`mcp__beep__*`, `mcp_beep_*`, bare) or wrapped
+/// (`call_mcp_tool` / Codex MCP): the tool, the agent session it names and the machine.
 export function beepToolCall(call: AgentToolCall | null | undefined) {
-  const raw = call?.name ?? "", tool = raw.replace(BEEP_PREFIX, "");
-  if (!tool || (!BEEP_PREFIX.test(raw) && !BEEP_TOOLS.has(tool))) return null;
+  const name = call?.name ?? "";
+  const wrapped = wrappedBeepTool(rawInput(call));
+  const tool = wrapped ?? name.replace(BEEP_PREFIX, "");
+  if (!tool || (!wrapped && !BEEP_PREFIX.test(name) && !BEEP_TOOLS.has(tool))) return null;
   const id = tool === "read_session_transcript" ? argText(call, "session") : AGENT_ID_TOOLS.has(tool) ? argText(call, "id") : null;
   return { tool, id, machine: argText(call, "machine") ?? "" };
 }

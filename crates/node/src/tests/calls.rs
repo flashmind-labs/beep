@@ -89,3 +89,80 @@ fn renamed_tools_read_by_either_name() {
         Some(Tool::FileReport)
     );
 }
+
+#[test]
+fn agy_call_mcp_tool_unwraps_server_tool_and_arguments() {
+    let remote = json!({
+        "ServerName": "beep",
+        "ToolName": "remote_run",
+        "Arguments": {"machine": "build-box", "command": "cargo test"}
+    });
+    let tool = Tool::of_call(
+        Some("call_mcp_tool"),
+        "MCP Tool remote_run",
+        None,
+        Some(&remote),
+    )
+    .expect("remote_run via call_mcp_tool");
+    assert_eq!(tool, Tool::RunOn);
+    assert_eq!(
+        tool.title(Some(&remote)),
+        "Beep: Run on build-box: cargo test"
+    );
+
+    let settings = json!({
+        "ServerName": "beep",
+        "ToolName": "beep_settings",
+        "Arguments": {"action": "set", "key": "flsh.zdr"}
+    });
+    let settings_tool = Tool::of_call(
+        Some("call_mcp_tool"),
+        "MCP Tool beep_settings",
+        None,
+        Some(&settings),
+    )
+    .expect("beep_settings via call_mcp_tool");
+    assert_eq!(settings_tool, Tool::BeepSettings);
+    assert_eq!(
+        settings_tool.title(Some(&settings)),
+        "Beep: Change settings: flsh.zdr"
+    );
+
+    let other_server = json!({
+        "ServerName": "linear",
+        "ToolName": "remote_run",
+        "Arguments": {"machine": "build-box", "command": "cargo test"}
+    });
+    assert_eq!(
+        Tool::of_call(
+            Some("call_mcp_tool"),
+            "MCP Tool remote_run",
+            None,
+            Some(&other_server),
+        ),
+        None
+    );
+    assert_eq!(
+        mcp_title(&other_server).as_deref(),
+        Some("mcp__linear__remote_run")
+    );
+
+    let plugin = json!({
+        "ServerName": "beep",
+        "ToolName": "generate_image",
+        "Arguments": {"prompt": "a boat"}
+    });
+    assert_eq!(
+        Tool::of_call(
+            Some("call_mcp_tool"),
+            "MCP Tool generate_image",
+            None,
+            Some(&plugin),
+        ),
+        None
+    );
+    assert_eq!(
+        mcp_title(&plugin).as_deref(),
+        Some("mcp__beep__generate_image")
+    );
+}

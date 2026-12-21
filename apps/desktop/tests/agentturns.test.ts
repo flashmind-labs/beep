@@ -233,3 +233,12 @@ test("a failed command shows its first exit code or a failure label", () => {
   assert.equal(detail("exit code 1\nrun exit 0 to quit"), "exit 1");
   assert.equal(detail("no code here"), "failed");
 });
+
+test("MCP tool titles across harnesses classify as mcp instead of shell commands", () => {
+  assert.equal(toolKind("mcp__linear__get_issue [in_progress]"), "mcp");
+  assert.deepEqual(rowParts("mcp__linear__get_issue [in_progress]", true), { kind: "mcp", verb: "linear", target: "get_issue", detail: "MCP", bad: false });
+  assert.equal(toolKind("mcp.linear.get_issue [completed]"), "mcp");
+  assert.deepEqual(rowParts("mcp.linear.get_issue [completed]"), { kind: "mcp", verb: "linear", target: "get_issue", detail: "MCP", bad: false });
+  assert.equal(toolKind("MCP Tool remote_run [in_progress]"), "mcp");
+  assert.deepEqual(rowParts("MCP Tool remote_run [in_progress]", true), { kind: "mcp", verb: "MCP", target: "remote_run", detail: "MCP", bad: false });
+});

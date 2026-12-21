@@ -33,6 +33,12 @@ fn tool_name(name: Option<&str>, meta: Option<&Map<String, Value>>) -> Option<St
         .or_else(|| tool_details::name(meta))
 }
 
+/// Whether `name` or `title` is an Antigravity lazy MCP call (`call_mcp_tool`
+/// or `MCP Tool <name>`).
+fn is_agy_mcp_call(name: Option<&str>, title: &str) -> bool {
+    name == Some("call_mcp_tool") || title.starts_with("MCP Tool ")
+}
+
 /// A Codex subagent among a session's entries, whose steps are read from
 /// its rollout.
 #[derive(Debug, Clone)]
@@ -266,22 +272,31 @@ impl Live {
             call.raw_input.as_ref(),
             self.agent_session.as_ref().map(AsRef::as_ref),
         );
+        let beep = BeepTool::of_call(
+            name.as_deref(),
+            &call.title,
+            call.meta.as_ref(),
+            call.raw_input.as_ref(),
+        )
+        .map(|tool| BeepCall {
+            tool,
+            input: call.raw_input.clone(),
+        });
+        let title = if beep.is_none()
+            && is_agy_mcp_call(name.as_deref(), &call.title)
+            && let Some(titled) = call.raw_input.as_ref().and_then(crate::calls::mcp_title)
+        {
+            titled
+        } else {
+            call.title.clone()
+        };
         let mut tool = ToolCall {
-            title: call.title.clone(),
+            title,
             kind: call.kind,
             status: call.status,
             paths: paths(&call.locations, call.raw_input.as_ref()),
             parent: parent.clone(),
-            beep: BeepTool::of_call(
-                name.as_deref(),
-                &call.title,
-                call.meta.as_ref(),
-                call.raw_input.as_ref(),
-            )
-            .map(|tool| BeepCall {
-                tool,
-                input: call.raw_input.clone(),
-            }),
+            beep,
             details: AgentToolCall {
                 name,
                 ..AgentToolCall::default()
@@ -629,13 +644,15 @@ impl Live {
         let codex = call.subagent.as_ref().is_some_and(|sub| sub.codex);
 
         if let Some(title) = &fields.title {
-            // A Codex subagent keeps the title its task or prompt gave it.
-            if !codex {
+            // A Codex subagent keeps the title its task or prompt gave it, and
+            // a resolved `call_mcp_tool` keeps its `mcp__<server>__<tool>` name.
+            let keep_mcp = call.title.starts_with("mcp__") && title.starts_with("MCP Tool ");
+            if !codex && !keep_mcp {
                 call.title.clone_from(title);
             }
 
             if self.open_thought.is_none() {
-                self.info.state.summary = cut(title, MAX_LINE);
+                self.info.state.summary = cut(&call.own_title(), MAX_LINE);
             }
         }
         // Claude Code sends a call's arguments once they have all come.
@@ -654,6 +671,13 @@ impl Live {
                 beep.input = Some(input.clone());
             }
             self.info.state.summary = cut(&call.own_title(), MAX_LINE);
+        } else if is_agy_mcp_call(call.details.name.as_deref(), &call.title)
+            && let Some(titled) = fields.raw_input.as_ref().and_then(crate::calls::mcp_title)
+        {
+            call.title = titled;
+            if self.open_thought.is_none() {
+                self.info.state.summary = cut(&call.own_title(), MAX_LINE);
+            }
         }
 
         if call.skill.is_none() {
